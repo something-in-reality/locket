@@ -32,12 +32,18 @@ pub const GUESTS: &str = "guests";
 struct Component;
 
 impl wit::Guest for Component {
-    async fn plan(machines: Vec<wit::Machine>) -> std::result::Result<Vec<wit::Change>, types::Error> {
-        let changes = guests()?.plan(machines.into_iter().map(Machine::from).collect()).await?;
+    async fn plan(
+        machines: Vec<wit::Machine>,
+    ) -> std::result::Result<Vec<wit::Change>, types::Error> {
+        let changes = guests()?
+            .plan(machines.into_iter().map(Machine::from).collect())
+            .await?;
         Ok(changes.into_iter().map(wit::Change::from).collect())
     }
 
-    async fn apply(changes: Vec<wit::Change>) -> std::result::Result<Vec<wit::Outcome>, types::Error> {
+    async fn apply(
+        changes: Vec<wit::Change>,
+    ) -> std::result::Result<Vec<wit::Outcome>, types::Error> {
         let changes = changes.into_iter().map(Change::from).collect();
         let outcomes = provider::apply(&guests()?, changes).await?;
         Ok(outcomes.into_iter().map(wit::Outcome::from).collect())
@@ -46,7 +52,11 @@ impl wit::Guest for Component {
 
 /// Returns the guests the settings name.
 fn guests() -> Result<Guests> {
-    Guests::new(&setting(GUESTS)?, &setting(IMAGES)?, &setting(locket::setting::LOCKET)?)
+    Guests::new(
+        &setting(GUESTS)?,
+        &setting(IMAGES)?,
+        &setting(locket::setting::LOCKET)?,
+    )
 }
 
 /// Returns the setting `name`.
@@ -70,7 +80,10 @@ impl From<wit::Machine> for Machine {
             image: machine.image,
             credential: machine.credential,
             addresses: machine.addresses,
-            ports: Ports { tcp: machine.ports.tcp, udp: machine.ports.udp },
+            ports: Ports {
+                tcp: machine.ports.tcp,
+                udp: machine.ports.udp,
+            },
         }
     }
 }
@@ -88,7 +101,10 @@ impl From<Machine> for wit::Machine {
             image: machine.image,
             credential: machine.credential,
             addresses: machine.addresses,
-            ports: wit::Ports { tcp: machine.ports.tcp, udp: machine.ports.udp },
+            ports: wit::Ports {
+                tcp: machine.ports.tcp,
+                udp: machine.ports.udp,
+            },
         }
     }
 }
@@ -97,9 +113,10 @@ impl From<wit::Change> for Change<Machine> {
     fn from(change: wit::Change) -> Change<Machine> {
         match change {
             wit::Change::Create(machine) => Change::Create(machine.into()),
-            wit::Change::Update(wit::Update { from, to }) => {
-                Change::Update { from: from.into(), to: to.into() }
-            }
+            wit::Change::Update(wit::Update { from, to }) => Change::Update {
+                from: from.into(),
+                to: to.into(),
+            },
             wit::Change::Delete(machine) => Change::Delete(machine.into()),
         }
     }
@@ -109,9 +126,10 @@ impl From<Change<Machine>> for wit::Change {
     fn from(change: Change<Machine>) -> wit::Change {
         match change {
             Change::Create(machine) => wit::Change::Create(machine.into()),
-            Change::Update { from, to } => {
-                wit::Change::Update(wit::Update { from: from.into(), to: to.into() })
-            }
+            Change::Update { from, to } => wit::Change::Update(wit::Update {
+                from: from.into(),
+                to: to.into(),
+            }),
             Change::Delete(machine) => wit::Change::Delete(machine.into()),
         }
     }

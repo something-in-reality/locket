@@ -154,38 +154,73 @@ async fn main() -> ExitCode {
 async fn run(verb: Verb) -> Result<Exit> {
     let mut out = anstream::stdout();
     match verb {
-        Verb::Kernel { credential, state } => kernel(&credential, state).await.map(|()| Exit::Converged),
+        Verb::Kernel { credential, state } => {
+            kernel(&credential, state).await.map(|()| Exit::Converged)
+        }
         Verb::Deploy { locket, yes } => {
             let deploy = command(&locket)?.deploy(Options { diff: false, yes }, &mut out);
             interruptible(deploy).await
         }
-        Verb::Diff { locket } => command(&locket)?.deploy(Options { diff: true, yes: false }, &mut out).await,
-        Verb::Status { locket } => command(&locket)?.status(&mut out).await,
-        Verb::Logs { locket, host, component } => {
-            command(&locket)?.logs(host.as_deref(), component.as_deref(), &mut out).await
+        Verb::Diff { locket } => {
+            command(&locket)?
+                .deploy(
+                    Options {
+                        diff: true,
+                        yes: false,
+                    },
+                    &mut out,
+                )
+                .await
         }
-        Verb::Ssh { locket, target, command: argv } => {
+        Verb::Status { locket } => command(&locket)?.status(&mut out).await,
+        Verb::Logs {
+            locket,
+            host,
+            component,
+        } => {
+            command(&locket)?
+                .logs(host.as_deref(), component.as_deref(), &mut out)
+                .await
+        }
+        Verb::Ssh {
+            locket,
+            target,
+            command: argv,
+        } => {
             let (user, host) = target.split_once('@').unwrap_or(("root", &target));
             let code = command(&locket)?.ssh(host, user, &argv).await?;
             std::process::exit(code.into());
         }
-        Verb::Seal { locket, component, secret } => {
+        Verb::Seal {
+            locket,
+            component,
+            secret,
+        } => {
             let files = Files::read(&directory(&locket)?)?;
             let value = read_secret(&format!("{component}'s {secret}: "))?;
             files::seal(&key::read()?, &files, &component, &secret, &value)?;
-            anstream::eprintln!("sealed `{}`", files::secret(component.as_str(), &secret).display());
+            anstream::eprintln!(
+                "sealed `{}`",
+                files::secret(component.as_str(), &secret).display()
+            );
             Ok(Exit::Converged)
         }
-        Verb::Key { command: KeyVerb::New } => key::new().map(|()| Exit::Converged),
-        Verb::Key { command: KeyVerb::Words } => key::words().map(|()| Exit::Converged),
-        Verb::New { command: NewVerb::App { name } } => {
+        Verb::Key {
+            command: KeyVerb::New,
+        } => key::new().map(|()| Exit::Converged),
+        Verb::Key {
+            command: KeyVerb::Words,
+        } => key::words().map(|()| Exit::Converged),
+        Verb::New {
+            command: NewVerb::App { name },
+        } => {
             new::app(Path::new("."), &name, &release()?)?;
             anstream::eprintln!("wrote the app `{name}` in {name}/");
             Ok(Exit::Converged)
         }
-        Verb::Update { locket, inputs } => {
-            update::run(&directory(&locket)?, &inputs, &mut out).await.map(|()| Exit::Converged)
-        }
+        Verb::Update { locket, inputs } => update::run(&directory(&locket)?, &inputs, &mut out)
+            .await
+            .map(|()| Exit::Converged),
     }
 }
 
@@ -226,17 +261,27 @@ fn release() -> Result<Release> {
 fn command(locket: &Locket) -> Result<Command> {
     let state = state()?;
     let machine = Machine {
-        directories: Directories { root: "/".into(), state },
+        directories: Directories {
+            root: "/".into(),
+            state,
+        },
         proc: Arc::new(System),
         kernel: Box::new(|credential: Credential<Host>, directories: Directories| {
             async move {
-                let wire = Iroh::bind(credential.seed().endpoint_key()).await.map_err(std::io::Error::other)?;
+                let wire = Iroh::bind(credential.seed().endpoint_key())
+                    .await
+                    .map_err(std::io::Error::other)?;
                 Ok(Kernel::host(credential, wire, directories))
             }
             .boxed()
         }),
     };
-    Ok(Command { root: key::read()?, directory: directory(locket)?, release: release()?, machine })
+    Ok(Command {
+        root: key::read()?,
+        directory: directory(locket)?,
+        release: release()?,
+        machine,
+    })
 }
 
 /// Returns the directory of the command's kernel's state: `locket` in `$XDG_STATE_HOME`, or in
@@ -258,24 +303,37 @@ fn read_secret(prompt: &str) -> Result<Vec<u8>> {
         return Ok(line.into_bytes());
     }
     let mut value = Vec::new();
-    std::io::stdin().read_to_end(&mut value).context("failed to read the secret")?;
+    std::io::stdin()
+        .read_to_end(&mut value)
+        .context("failed to read the secret")?;
     Ok(value)
 }
 
 /// Runs the kernel of the host whose credential is the file `credential`, its state under
 /// `state`, until a signal ends it.
 async fn kernel(credential: &Path, state: PathBuf) -> Result<()> {
-    tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).with_writer(std::io::stderr).init();
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(std::io::stderr)
+        .init();
     let credential = Credential::<Host>::read(credential)
         .with_context(|| format!("failed to read the credential `{}`", credential.display()))?;
     let host = credential.names().host.as_str().to_owned();
     let keys = ssh::Keys::from(credential.seed());
-    let wire = Iroh::bind(credential.seed().endpoint_key()).await.context("failed to bind the endpoint")?;
-    let directories = Directories { root: "/".into(), state };
+    let wire = Iroh::bind(credential.seed().endpoint_key())
+        .await
+        .context("failed to bind the endpoint")?;
+    let directories = Directories {
+        root: "/".into(),
+        state,
+    };
     let builder = Kernel::host(credential, wire, directories.clone());
     let (builder, _) = host::natives(builder, &host, &keys, &directories, Arc::new(System))
         .context("failed to write `ssh`'s files")?;
-    let kernel = builder.start().await.context("failed to start the kernel")?;
+    let kernel = builder
+        .start()
+        .await
+        .context("failed to start the kernel")?;
     let mut terminate = signal(SignalKind::terminate()).context("failed to watch for SIGTERM")?;
     tokio::select! {
         interrupted = tokio::signal::ctrl_c() => interrupted.context("failed to watch for SIGINT")?,

@@ -95,7 +95,11 @@ pub(crate) fn name(host: &str) -> Result<()> {
 ///
 /// [`Error::Reject`] for a stated guest of a platform other than `aarch64-linux`, or one whose
 /// directory is held without the locket's mark.
-pub(crate) fn plan(stated: Vec<Machine>, found: &[Found], mark: &str) -> Result<Vec<Change<Machine>>> {
+pub(crate) fn plan(
+    stated: Vec<Machine>,
+    found: &[Found],
+    mark: &str,
+) -> Result<Vec<Change<Machine>>> {
     for machine in &stated {
         name(&machine.host)?;
         if machine.platform != Platform::Aarch64Linux {
@@ -108,7 +112,9 @@ pub(crate) fn plan(stated: Vec<Machine>, found: &[Found], mark: &str) -> Result<
     }
     let ours = |found: &Found| found.made.as_ref().is_some_and(|made| made.mark == mark);
     provider::unmarked(&stated, |machine| {
-        let unmarked = found.iter().any(|found| found.host == machine.host && !ours(found));
+        let unmarked = found
+            .iter()
+            .any(|found| found.host == machine.host && !ours(found));
         unmarked.then(|| format!("guest `{}`", machine.host))
     })?;
     let held = found
@@ -116,7 +122,12 @@ pub(crate) fn plan(stated: Vec<Machine>, found: &[Found], mark: &str) -> Result<
         .filter(|found| found.disk && ours(found))
         .filter_map(|found| Some(found.made.clone()?.machine(found.host.clone())))
         .collect();
-    Ok(provider::diff(stated, held, |machine| machine.host.clone(), |_, _| true))
+    Ok(provider::diff(
+        stated,
+        held,
+        |machine| machine.host.clone(),
+        |_, _| true,
+    ))
 }
 
 #[cfg(test)]
@@ -131,13 +142,20 @@ mod tests {
             image: "aarch64-linux.raw.zst".into(),
             credential: b"credential".to_vec(),
             addresses: Vec::new(),
-            ports: Ports { tcp: vec![22], udp: Vec::new() },
+            ports: Ports {
+                tcp: vec![22],
+                udp: Vec::new(),
+            },
         }
     }
 
     fn found(host: &str, mark: Option<&str>, disk: bool) -> Found {
         let made = mark.map(|mark| Made::of(&machine(host, Platform::Aarch64Linux), mark));
-        Found { host: host.into(), made, disk }
+        Found {
+            host: host.into(),
+            made,
+            disk,
+        }
     }
 
     // A guest stated and not held is made, one held and not stated deleted, and one held is
@@ -158,7 +176,11 @@ mod tests {
         old.credential.clear();
         assert_eq!(
             plan(vec![dev, new.clone(), half.clone()], &found, "locket home"),
-            Ok(vec![Change::Create(new), Change::Create(half), Change::Delete(old)])
+            Ok(vec![
+                Change::Create(new),
+                Change::Create(half),
+                Change::Delete(old)
+            ])
         );
     }
 
@@ -168,12 +190,24 @@ mod tests {
     fn a_plan_refuses_a_guest_held_unmarked() {
         for mark in [Some("locket work"), None] {
             let found = [found("dev", mark, true)];
-            let refused = plan(vec![machine("dev", Platform::Aarch64Linux)], &found, "locket home");
+            let refused = plan(
+                vec![machine("dev", Platform::Aarch64Linux)],
+                &found,
+                "locket home",
+            );
             assert!(matches!(refused, Err(Error::Reject(_))));
         }
-        let refused = plan(vec![machine("pc", Platform::X86_64Linux)], &[], "locket home");
+        let refused = plan(
+            vec![machine("pc", Platform::X86_64Linux)],
+            &[],
+            "locket home",
+        );
         assert!(matches!(refused, Err(Error::Reject(_))));
-        let refused = plan(vec![machine("../etc", Platform::Aarch64Linux)], &[], "locket home");
+        let refused = plan(
+            vec![machine("../etc", Platform::Aarch64Linux)],
+            &[],
+            "locket home",
+        );
         assert!(matches!(refused, Err(Error::Reject(_))));
     }
 
@@ -182,6 +216,12 @@ mod tests {
         let made = Made::of(&machine("dev", Platform::Aarch64Linux), "locket home");
         let json = serde_json::to_string(&made).expect("JSON");
         assert!(!json.contains("credential"), "{json}");
-        assert_eq!(serde_json::from_str::<Made>(&json).expect("JSON").machine("dev".into()).credential, b"");
+        assert_eq!(
+            serde_json::from_str::<Made>(&json)
+                .expect("JSON")
+                .machine("dev".into())
+                .credential,
+            b""
+        );
     }
 }

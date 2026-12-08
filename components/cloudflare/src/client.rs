@@ -48,7 +48,10 @@ impl Client {
             url.query_pairs_mut().extend_pairs(query);
         }
         let request = provider::http::request(method, url.as_str(), &self.token, body)?;
-        provider::http::send(request).await?.success(wire::reason)?.json()
+        provider::http::send(request)
+            .await?
+            .success(wire::reason)?
+            .json()
     }
 
     /// Returns every object of the list at `path`, page by page.
@@ -58,7 +61,8 @@ impl Client {
         loop {
             let number = page.to_string();
             let query = [("per_page", PER_PAGE), ("page", number.as_str())];
-            let answer: Envelope<Vec<T>> = self.call(Method::GET, path, &query, Bytes::new()).await?;
+            let answer: Envelope<Vec<T>> =
+                self.call(Method::GET, path, &query, Bytes::new()).await?;
             let empty = answer.result.is_empty();
             items.extend(answer.result);
             let pages = answer.result_info.and_then(|info| info.total_pages);
@@ -80,7 +84,11 @@ impl Client {
     }
 
     /// Creates `record` in the zone `zone`, and returns it as Cloudflare holds it.
-    pub(crate) async fn create_record(&self, zone: &str, record: &WriteRecord) -> Result<DnsRecord> {
+    pub(crate) async fn create_record(
+        &self,
+        zone: &str,
+        record: &WriteRecord,
+    ) -> Result<DnsRecord> {
         let path = format!("zones/{zone}/dns_records");
         let body = provider::http::json(record);
         Ok(self.call(Method::POST, &path, &[], body).await?.result)
@@ -88,7 +96,12 @@ impl Client {
 
     /// Changes the record `id` of the zone `zone` to `record`, and returns it as Cloudflare
     /// holds it.
-    pub(crate) async fn change_record(&self, zone: &str, id: &str, record: &WriteRecord) -> Result<DnsRecord> {
+    pub(crate) async fn change_record(
+        &self,
+        zone: &str,
+        id: &str,
+        record: &WriteRecord,
+    ) -> Result<DnsRecord> {
         let path = format!("zones/{zone}/dns_records/{id}");
         let body = provider::http::json(record);
         Ok(self.call(Method::PATCH, &path, &[], body).await?.result)

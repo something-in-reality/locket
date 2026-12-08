@@ -76,8 +76,7 @@ impl Settings {
     fn read() -> Result<Settings> {
         let invalid = |name: &str| Error::Reject(format!("invalid setting `{name}`"));
         let key = setting(locket::setting::KEY)?;
-        let seed =
-            Seed::<Component>::from_hex(&key).map_err(|_| invalid(locket::setting::KEY))?;
+        let seed = Seed::<Component>::from_hex(&key).map_err(|_| invalid(locket::setting::KEY))?;
         let locket = setting(locket::setting::LOCKET_ID)?;
         Ok(Settings {
             signing: seed.endpoint_key(),
@@ -129,7 +128,12 @@ pub fn believed(signed: &Signed, locket: &Id<Locket>) -> Option<Declaration> {
 
 /// Returns the person `headers` name in [`locket::PRINCIPAL`], where they name one.
 pub fn person(headers: &http::HeaderMap) -> Option<String> {
-    let principal = headers.get(locket::PRINCIPAL)?.to_str().ok()?.parse().ok()?;
+    let principal = headers
+        .get(locket::PRINCIPAL)?
+        .to_str()
+        .ok()?
+        .parse()
+        .ok()?;
     match principal {
         Principal::Person(address) => Some(address),
         Principal::Component(_) | Principal::Anonymous => None,
@@ -142,11 +146,17 @@ pub fn failed(error: &Error) -> Page {
     match error {
         Error::Retry(_) => {
             let text = "This cannot be done now. Try again in a moment.";
-            html(StatusCode::SERVICE_UNAVAILABLE, page::message("Not done", text))
+            html(
+                StatusCode::SERVICE_UNAVAILABLE,
+                page::message("Not done", text),
+            )
         }
         Error::Reject(_) => {
             let text = "Something went wrong.";
-            html(StatusCode::INTERNAL_SERVER_ERROR, page::message("Not done", text))
+            html(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                page::message("Not done", text),
+            )
         }
     }
 }
@@ -221,7 +231,10 @@ async fn respond(parts: &Parts, body: IncomingRequestBody) -> Result<Page> {
             }
             let Some(form) = read(body).await.as_deref().map(Form::parse) else {
                 let text = "The form could not be read.";
-                return Ok(html(StatusCode::BAD_REQUEST, page::message("Refused", text)));
+                return Ok(html(
+                    StatusCode::BAD_REQUEST,
+                    page::message("Refused", text),
+                ));
             };
             let to = target(form.to);
             if path == link::PATH {

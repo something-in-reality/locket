@@ -25,8 +25,14 @@ impl Command {
     /// [`Refusal::Unreachable`] where the log does not answer, and the errors of the files, the
     /// kernel and `out`.
     pub async fn status(self, out: &mut (dyn Write + Send)) -> Result<Exit> {
-        let deploy::Published { started, declaration, .. } = deploy::published(self).await?;
-        let observed: Observed = follow::observe(&started.log, &declaration).await.map_err(Refusal::Unreachable)?;
+        let deploy::Published {
+            started,
+            declaration,
+            ..
+        } = deploy::published(self).await?;
+        let observed: Observed = follow::observe(&started.log, &declaration)
+            .await
+            .map_err(Refusal::Unreachable)?;
         for line in render::status(&declaration, &observed.statuses, &observed.switches) {
             writeln!(out, "{line}")?;
         }
@@ -40,19 +46,31 @@ impl Command {
     /// # Errors
     ///
     /// As [`Command::status`].
-    pub async fn logs(self, host: Option<&str>, component: Option<&str>, out: &mut (dyn Write + Send)) -> Result<Exit> {
+    pub async fn logs(
+        self,
+        host: Option<&str>,
+        component: Option<&str>,
+        out: &mut (dyn Write + Send),
+    ) -> Result<Exit> {
         let deploy::Published { started, .. } = deploy::published(self).await?;
         let diagnostics = topic(Diagnostic::TOPIC);
         let mut from = Offset::from(0);
         loop {
-            let events = started.log.range(locket::native::LOCKET, &diagnostics, from, PAGE).await;
+            let events = started
+                .log
+                .range(locket::native::LOCKET, &diagnostics, from, PAGE)
+                .await;
             let events = events.map_err(Refusal::Unreachable)?;
             let Some(last) = events.last() else {
                 return Ok(Exit::Converged);
             };
             from = last.offset.next();
             for event in &events {
-                let Some(diagnostic) = event.value.as_deref().and_then(|value| locket::decode::<Diagnostic>(value).ok()) else {
+                let Some(diagnostic) = event
+                    .value
+                    .as_deref()
+                    .and_then(|value| locket::decode::<Diagnostic>(value).ok())
+                else {
                     continue;
                 };
                 let shown = host.is_none_or(|host| diagnostic.host == host)
@@ -70,8 +88,12 @@ impl Command {
     ///
     /// Returns the errors of the files, the kernel and the session.
     pub async fn ssh(self, host: &str, user: &str, argv: &[String]) -> Result<u8> {
-        let deploy::Published { locket, started, .. } = deploy::published(self).await?;
-        let name: identity::Name = host.parse().with_context(|| format!("invalid host `{host}`"))?;
+        let deploy::Published {
+            locket, started, ..
+        } = deploy::published(self).await?;
+        let name: identity::Name = host
+            .parse()
+            .with_context(|| format!("invalid host `{host}`"))?;
         let keys = ssh::Keys::from(&locket.child(&name));
         let stream = ssh::open(&started.kernel, host).await?;
         let session = ssh::Session::connect(stream, &keys, user).await?;

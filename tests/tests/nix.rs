@@ -146,7 +146,9 @@ fn free() -> u16 {
 /// Returns the milliseconds since the Unix epoch.
 fn now() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+    since.map_or(0, |since| {
+        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+    })
 }
 
 /// Returns `name` as a topic.
@@ -156,7 +158,10 @@ fn named(name: &str) -> Topic {
 
 /// Returns `arguments` as owned strings.
 fn strings(arguments: &[&str]) -> Vec<String> {
-    arguments.iter().map(|&argument| argument.to_owned()).collect()
+    arguments
+        .iter()
+        .map(|&argument| argument.to_owned())
+        .collect()
 }
 
 /// Awaits `future`, failing past `seconds`.
@@ -173,7 +178,10 @@ async fn until<T, E: Debug, F: Future<Output = Result<T, E>>>(mut attempt: impl 
         match attempt().await {
             Ok(value) => return value,
             Err(error) => {
-                assert!(tokio::time::Instant::now() < deadline, "still failing: {error:?}");
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "still failing: {error:?}"
+                );
             }
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -191,7 +199,10 @@ async fn once<T: Debug, F: Future<Output = T>>(
         if holds(&read) {
             return read;
         }
-        assert!(tokio::time::Instant::now() < deadline, "never held: {read:?}");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never held: {read:?}"
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -199,12 +210,18 @@ async fn once<T: Debug, F: Future<Output = T>>(
 /// Returns the status `cache` answers `GET path` with.
 async fn asked(cache: Cache, path: &str) -> std::io::Result<u16> {
     let mut stream = tokio::net::TcpStream::connect(cache.address()).await?;
-    let request = format!("GET {path} HTTP/1.1\r\nhost: {}\r\nconnection: close\r\n\r\n", cache.address());
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nhost: {}\r\nconnection: close\r\n\r\n",
+        cache.address()
+    );
     stream.write_all(request.as_bytes()).await?;
     let mut response = Vec::new();
     stream.read_to_end(&mut response).await?;
     let response = String::from_utf8_lossy(&response);
-    let status = response.split(' ').nth(1).and_then(|status| status.parse().ok());
+    let status = response
+        .split(' ')
+        .nth(1)
+        .and_then(|status| status.parse().ok());
     status.ok_or_else(|| std::io::Error::other(format!("no status line: {response}")))
 }
 
@@ -346,7 +363,10 @@ impl Test {
     /// Waits until `component` runs on `to` and no longer on `from`.
     async fn moved(&self, component: &str, from: &str, to: &str) {
         let placed = || {
-            let (from, to) = (self.locket.host(from).status(), self.locket.host(to).status());
+            let (from, to) = (
+                self.locket.host(from).status(),
+                self.locket.host(to).status(),
+            );
             let running = to.components.get(component) == Some(&locket::kernel::State::Running);
             std::future::ready(running && !from.components.contains_key(component))
         };
@@ -359,7 +379,12 @@ impl Test {
             path: StorePath(DRV.into()),
             platform: Platform::X86_64Linux,
         };
-        self.put(Derivation::TOPIC, Some(DRV), Some(locket::encode(&derivation))).await;
+        self.put(
+            Derivation::TOPIC,
+            Some(DRV),
+            Some(locket::encode(&derivation)),
+        )
+        .await;
     }
 
     /// Returns the newest run of [`DRV`].
@@ -371,7 +396,9 @@ impl Test {
     /// Returns every run of [`DRV`], in order.
     async fn runs(&self) -> Vec<Run> {
         let events = self.events(Run::TOPIC).await;
-        let of = events.into_iter().filter(|event| event.key.as_deref() == Some(DRV));
+        let of = events
+            .into_iter()
+            .filter(|event| event.key.as_deref() == Some(DRV));
         let decode = |value: Vec<u8>| locket::decode(&value).expect("a run");
         of.filter_map(|event| event.value).map(decode).collect()
     }
@@ -379,7 +406,10 @@ impl Test {
     /// Returns whether the store of `host` holds the blob `hash` whole.
     async fn holds(&self, host: &str, hash: Hash) -> bool {
         let store = self.locket.host(host).store().expect("the kernel runs");
-        let status = store.blobs().status(iroh_blobs::Hash::from_bytes(hash.0)).await;
+        let status = store
+            .blobs()
+            .status(iroh_blobs::Hash::from_bytes(hash.0))
+            .await;
         matches!(status, Ok(BlobStatus::Complete { .. }))
     }
 }
@@ -402,7 +432,9 @@ impl Nix {
     /// Returns a nix with an empty store, and a `nix.conf` that names no substituter.
     fn new() -> Nix {
         let directory = tempfile::tempdir().expect("a directory");
-        for name in ["conf", "home", "cache", "config", "data", "state", "tmp", "store"] {
+        for name in [
+            "conf", "home", "cache", "config", "data", "state", "tmp", "store",
+        ] {
             std::fs::create_dir(directory.path().join(name)).expect("a directory");
         }
         std::fs::write(directory.path().join("conf/nix.conf"), "substituters =\n")
@@ -439,22 +471,43 @@ impl Nix {
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         };
-        println!("$ nix {}\n{}\n{}{}", arguments.join(" "), output.status, ran.stdout, ran.stderr);
+        println!(
+            "$ nix {}\n{}\n{}{}",
+            arguments.join(" "),
+            output.status,
+            ran.stdout,
+            ran.stderr
+        );
         ran
     }
 
     /// Builds `attribute` of `closure.nix`, and returns its output's path.
     async fn build(&self, attribute: &str) -> StorePath {
         let file = self.path("closure.nix");
-        let arguments = ["build", "--impure", "--no-link", "--print-out-paths", "--file", &file];
-        let ran = self.run(nix(strings(&arguments).into_iter().chain([attribute.to_owned()])).arguments).await;
+        let arguments = [
+            "build",
+            "--impure",
+            "--no-link",
+            "--print-out-paths",
+            "--file",
+            &file,
+        ];
+        let ran = self
+            .run(
+                nix(strings(&arguments)
+                    .into_iter()
+                    .chain([attribute.to_owned()]))
+                .arguments,
+            )
+            .await;
         assert!(ran.success, "`{attribute}` builds");
         ran.stdout.trim().parse().expect("a store path")
     }
 
     /// Publishes `paths` to `cache` as the nix components do.
     async fn publish(&self, cache: Cache, paths: &[&StorePath]) -> Ran {
-        self.run(nix(cache.publish(paths.iter().copied())).arguments).await
+        self.run(nix(cache.publish(paths.iter().copied())).arguments)
+            .await
     }
 
     /// Substitutes `path` from `cache` as the nix components do.
@@ -509,7 +562,15 @@ async fn a_path_the_cache_lacks_is_not_found_and_nix_builds_it_itself() {
     assert_eq!(asked(test.cache, &narinfo).await.expect("an answer"), 404);
     let other = Nix::new();
     let file = other.path("closure.nix");
-    let mut arguments = strings(&["build", "--impure", "--no-link", "--print-out-paths", "--file", &file, "a"]);
+    let mut arguments = strings(&[
+        "build",
+        "--impure",
+        "--no-link",
+        "--print-out-paths",
+        "--file",
+        &file,
+        "a",
+    ]);
     arguments.extend(test.cache.substitute());
     let ran = other.run(nix(arguments).arguments).await;
     assert!(ran.success);
@@ -559,7 +620,9 @@ async fn a_closure_s_narinfos_are_published_after_their_references() {
     assert!(source.publish(test.cache, &[&c]).await.success);
     let events = test.events(Published::TOPIC).await;
     let at = |path: &StorePath| -> Vec<Offset> {
-        let of = events.iter().filter(|event| event.key.as_deref() == Some(path.hash_part()));
+        let of = events
+            .iter()
+            .filter(|event| event.key.as_deref() == Some(path.hash_part()));
         of.map(|event| event.offset).collect()
     };
     let (a, b, c) = (at(&a), at(&b), at(&c));
@@ -575,7 +638,10 @@ async fn a_path_published_through_the_cache_on_one_host_is_substituted_from_the_
     let b = source.build("b").await;
     assert!(source.publish(test.cache, &[&b]).await.success);
     test.declare(|declaration| {
-        let cache = declaration.components.get_mut(CACHE).expect("the cache is declared");
+        let cache = declaration
+            .components
+            .get_mut(CACHE)
+            .expect("the cache is declared");
         cache.hosts = vec![OTHER.into()];
     });
     test.moved(CACHE, STORE, OTHER).await;
@@ -627,7 +693,9 @@ async fn after_a_declaration_that_no_longer_reaches_a_path_its_narinfo_and_nar_a
         assert!(test.object(NAR, &narinfo.nar).await.is_some(), "{path}");
     }
     let status = async |path: &StorePath| {
-        asked(test.cache, &format!("/{}.narinfo", path.hash_part())).await.expect("an answer")
+        asked(test.cache, &format!("/{}.narinfo", path.hash_part()))
+            .await
+            .expect("an answer")
     };
     assert_eq!((status(&b).await, status(&c).await), (200, 404));
 }
@@ -641,11 +709,17 @@ struct StandIn {
 
 impl StandIn {
     /// Returns the program, which fails each build where `fails`.
-    fn program(&self, fails: bool) -> impl Fn(Command, Vec<u8>) -> std::future::Ready<Output> + Send + Sync + 'static {
+    fn program(
+        &self,
+        fails: bool,
+    ) -> impl Fn(Command, Vec<u8>) -> std::future::Ready<Output> + Send + Sync + 'static {
         let commands = Arc::clone(&self.commands);
         move |command: Command, _| {
             let building = command.arguments.iter().any(|argument| argument == "build");
-            commands.lock().expect("the commands").push(command.arguments);
+            commands
+                .lock()
+                .expect("the commands")
+                .push(command.arguments);
             let output = match (building, fails) {
                 (true, false) => Output {
                     stdout: format!(r#"[{{"drvPath":"{DRV}","outputs":{{"out":"{OUT}"}}}}]"#).into(),
@@ -676,7 +750,8 @@ impl StandIn {
     /// Returns how many commands named `subcommand`.
     fn count(&self, subcommand: &str) -> usize {
         let commands = self.commands.lock().expect("the commands");
-        let named = |arguments: &&Vec<String>| arguments.iter().any(|argument| argument == subcommand);
+        let named =
+            |arguments: &&Vec<String>| arguments.iter().any(|argument| argument == subcommand);
         commands.iter().filter(named).count()
     }
 }
@@ -695,15 +770,29 @@ fn ended(run: &Option<Run>) -> bool {
 #[tokio::test(flavor = "multi_thread")]
 async fn two_builders_told_one_derivation_realise_it_once_and_publish_its_outcome_once() {
     let stand_in = StandIn::default();
-    let test = built(&[], &HOSTS, |builder| builder.program(NIX, stand_in.program(false))).await;
+    let test = built(&[], &HOSTS, |builder| {
+        builder.program(NIX, stand_in.program(false))
+    })
+    .await;
     test.publish().await;
     test.derive().await;
     let run = once(|| test.run(), ended).await;
-    assert!(matches!(run, Some(Run { state: State::Built { .. }, .. })), "{run:?}");
+    assert!(
+        matches!(
+            run,
+            Some(Run {
+                state: State::Built { .. },
+                ..
+            })
+        ),
+        "{run:?}"
+    );
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(stand_in.count("build"), 1);
     let runs = test.runs().await;
-    let built = runs.iter().filter(|run| matches!(run.state, State::Built { .. }));
+    let built = runs
+        .iter()
+        .filter(|run| matches!(run.state, State::Built { .. }));
     assert_eq!(built.count(), 1, "{runs:?}");
     let builders: BTreeSet<&str> = runs
         .iter()
@@ -718,7 +807,10 @@ async fn two_builders_told_one_derivation_realise_it_once_and_publish_its_outcom
 #[tokio::test(flavor = "multi_thread")]
 async fn a_derivation_whose_claim_s_builder_is_no_longer_declared_is_taken_over() {
     let stand_in = StandIn::default();
-    let test = built(&[], &[STORE], |builder| builder.program(NIX, stand_in.program(false))).await;
+    let test = built(&[], &[STORE], |builder| {
+        builder.program(NIX, stand_in.program(false))
+    })
+    .await;
     test.publish().await;
     let gone = Run {
         derivation: StorePath(DRV.into()),
@@ -728,14 +820,25 @@ async fn a_derivation_whose_claim_s_builder_is_no_longer_declared_is_taken_over(
             line: String::new(),
         },
     };
-    test.put(Run::TOPIC, Some(DRV), Some(locket::encode(&gone))).await;
+    test.put(Run::TOPIC, Some(DRV), Some(locket::encode(&gone)))
+        .await;
     test.derive().await;
     let run = once(|| test.run(), ended).await;
-    assert!(matches!(run, Some(Run { state: State::Built { .. }, .. })), "{run:?}");
+    assert!(
+        matches!(
+            run,
+            Some(Run {
+                state: State::Built { .. },
+                ..
+            })
+        ),
+        "{run:?}"
+    );
     let runs = test.runs().await;
     assert_eq!(runs.first(), Some(&gone));
     assert!(
-        runs.iter().any(|run| matches!(&run.state, State::Building { host, .. } if host == STORE)),
+        runs.iter()
+            .any(|run| matches!(&run.state, State::Building { host, .. } if host == STORE)),
         "{runs:?}"
     );
     assert_eq!(stand_in.count("build"), 1);
@@ -744,7 +847,10 @@ async fn a_derivation_whose_claim_s_builder_is_no_longer_declared_is_taken_over(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_build_that_fails_publishes_failed_with_nix_s_last_lines_and_changes_nothing_else() {
     let stand_in = StandIn::default();
-    let test = built(&[], &[STORE], |builder| builder.program(NIX, stand_in.program(true))).await;
+    let test = built(&[], &[STORE], |builder| {
+        builder.program(NIX, stand_in.program(true))
+    })
+    .await;
     test.publish().await;
     test.derive().await;
     let run = once(|| test.run(), ended).await;
@@ -756,7 +862,10 @@ async fn a_build_that_fails_publishes_failed_with_nix_s_last_lines_and_changes_n
         panic!("the build fails: {run:?}");
     };
     assert_eq!(host, STORE);
-    assert_eq!(reason, format!("error: builder for '{DRV}' failed with exit code 1"));
+    assert_eq!(
+        reason,
+        format!("error: builder for '{DRV}' failed with exit code 1")
+    );
     assert_eq!(stand_in.count("copy"), 0);
     assert!(test.events(COMPONENT).await.is_empty());
     assert!(test.events(Published::TOPIC).await.is_empty());
@@ -765,10 +874,18 @@ async fn a_build_that_fails_publishes_failed_with_nix_s_last_lines_and_changes_n
 #[tokio::test(flavor = "multi_thread")]
 async fn a_built_component_is_an_object_of_locket_component_whose_bytes_are_the_output_s_file() {
     let stand_in = StandIn::default();
-    let test = built(&[], &[STORE], |builder| builder.program(NIX, stand_in.program(false))).await;
+    let test = built(&[], &[STORE], |builder| {
+        builder.program(NIX, stand_in.program(false))
+    })
+    .await;
     let bytes = b"\0asm\x0d\0\x01\0 a component".to_vec();
     let name = OUT.trim_start_matches("/nix/store/");
-    let directory = test.locket.directories(STORE).root.join("nix/store").join(name);
+    let directory = test
+        .locket
+        .directories(STORE)
+        .root
+        .join("nix/store")
+        .join(name);
     std::fs::create_dir_all(&directory).expect("the output's directory is created");
     std::fs::write(directory.join("component.wasm"), &bytes).expect("the file is written");
     test.publish().await;
@@ -789,7 +906,10 @@ async fn a_built_component_is_an_object_of_locket_component_whose_bytes_are_the_
     assert_eq!(component, Some(object));
     let held = test.object(COMPONENT, &format!("{name}.wasm")).await;
     assert_eq!(held, Some(object));
-    assert!(test.holds(STORE, object.hash).await, "the builder's store holds the blob");
+    assert!(
+        test.holds(STORE, object.hash).await,
+        "the builder's store holds the blob"
+    );
 }
 
 /// Returns whether `interface` is of `wasi:cli`, `wasi:clocks` or `wasi:random`, at any version:
@@ -813,8 +933,18 @@ fn stated(name: &str) -> (BTreeSet<String>, BTreeSet<String>) {
         matches!(item, WorldItem::Interface { .. }).then(|| resolve.name_world_key(key))
     };
     let unserved = |interface: &String| !served(interface);
-    let imports = world.imports.iter().filter_map(interface).filter(unserved).collect();
-    let exports = world.exports.iter().filter_map(interface).filter(unserved).collect();
+    let imports = world
+        .imports
+        .iter()
+        .filter_map(interface)
+        .filter(unserved)
+        .collect();
+    let exports = world
+        .exports
+        .iter()
+        .filter_map(interface)
+        .filter(unserved)
+        .collect();
     (imports, exports)
 }
 
@@ -827,11 +957,19 @@ async fn each_built_component_imports_and_exports_exactly_what_its_world_wit_sta
     }
     let locket = builder.build().await;
     let unserved = |interfaces: &[String]| -> BTreeSet<String> {
-        interfaces.iter().filter(|interface| !served(interface)).cloned().collect()
+        interfaces
+            .iter()
+            .filter(|interface| !served(interface))
+            .cloned()
+            .collect()
     };
     for name in names {
         let built = &locket.declaration().components[name].world;
         let built = (unserved(&built.imports), unserved(&built.exports));
-        assert_eq!(built, stated(name), "`{name}`: the built component, then its world.wit");
+        assert_eq!(
+            built,
+            stated(name),
+            "`{name}`: the built component, then its world.wit"
+        );
     }
 }

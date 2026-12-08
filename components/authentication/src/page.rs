@@ -159,7 +159,12 @@ mod tests {
     #[test]
     fn the_message_mails_the_link_to_the_address_alone() {
         let url = "https://sign-in.example.org/link?token=t";
-        let message = mail("sign-in@example.org", "alice@example.org", url, "example.org");
+        let message = mail(
+            "sign-in@example.org",
+            "alice@example.org",
+            url,
+            "example.org",
+        );
         assert_eq!(message.from, "sign-in@example.org");
         assert_eq!(message.to, ["alice@example.org"]);
         assert_eq!(message.subject, "Sign in to example.org");

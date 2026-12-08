@@ -40,7 +40,10 @@ impl Files {
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("failed to read `{}`", path.display()))?;
         let manifest = Manifest::parse(&text).map_err(crate::Refusal::Manifest)?;
-        Ok(Files { directory: directory.to_owned(), manifest })
+        Ok(Files {
+            directory: directory.to_owned(),
+            manifest,
+        })
     }
 
     /// Returns the locket's seed, which `root` derives by the locket's name.
@@ -69,7 +72,10 @@ impl Files {
                     let bytes = kernel::setting::seal(&seed, component.as_str(), name, &value);
                     (host.as_str().to_owned(), bytes)
                 });
-                sealed.insert((component.as_str().to_owned(), name.clone()), hosts.collect());
+                sealed.insert(
+                    (component.as_str().to_owned(), name.clone()),
+                    hosts.collect(),
+                );
             }
         }
         Ok(sealed)
@@ -88,21 +94,30 @@ impl Files {
         };
         let failed = || format!("failed to open the secret `{}`", path.display());
         let sealed = Sealed::decode(&bytes).with_context(failed)?;
-        let opened = locket.open(&[associated(path).as_bytes()], &sealed).with_context(failed)?;
+        let opened = locket
+            .open(&[associated(path).as_bytes()], &sealed)
+            .with_context(failed)?;
         let value = String::from_utf8(opened.to_vec()).ok();
-        value.map(Some).with_context(|| format!("the secret `{}` is no text", path.display()))
+        value
+            .map(Some)
+            .with_context(|| format!("the secret `{}` is no text", path.display()))
     }
 }
 
 /// Returns the path, in the locket's directory, of the file of the secret `secret` of the
 /// component `component`.
 pub fn secret(component: &str, secret: &str) -> PathBuf {
-    Path::new(SECRETS).join(component).join(format!("{secret}{SUFFIX}"))
+    Path::new(SECRETS)
+        .join(component)
+        .join(format!("{secret}{SUFFIX}"))
 }
 
 /// Returns the associated data a secret's file is sealed with: its path, `/`-separated.
 fn associated(path: &Path) -> String {
-    let parts: Vec<String> = path.iter().map(|part| part.to_string_lossy().into_owned()).collect();
+    let parts: Vec<String> = path
+        .iter()
+        .map(|part| part.to_string_lossy().into_owned())
+        .collect();
     parts.join("/")
 }
 
@@ -113,7 +128,13 @@ fn associated(path: &Path) -> String {
 ///
 /// Returns an error where `locket.toml` places no such component or states no such secret of
 /// it, `value` is no text, or the file does not write.
-pub fn seal(root: &Seed<Root>, files: &Files, component: &Name, name: &str, value: &[u8]) -> Result<()> {
+pub fn seal(
+    root: &Seed<Root>,
+    files: &Files,
+    component: &Name,
+    name: &str,
+    value: &[u8],
+) -> Result<()> {
     let Some(placed) = files.manifest.components.get(component) else {
         bail!("`{component}` is no component of `{}`", Manifest::FILE);
     };
@@ -124,12 +145,17 @@ pub fn seal(root: &Seed<Root>, files: &Files, component: &Name, name: &str, valu
         bail!("the secret is no text");
     }
     let path = secret(component.as_str(), name);
-    let sealed = files.locket(root).seal(&[associated(&path).as_bytes()], value);
+    let sealed = files
+        .locket(root)
+        .seal(&[associated(&path).as_bytes()], value);
     let file = files.directory.join(&path);
     let parent = file.parent().unwrap_or(&files.directory);
-    std::fs::create_dir_all(parent).with_context(|| format!("failed to create `{}`", parent.display()))?;
-    identity::file::write(&file, 0o600, |out| std::io::Write::write_all(out, &sealed.encode()))
-        .with_context(|| format!("failed to write `{}`", file.display()))?;
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("failed to create `{}`", parent.display()))?;
+    identity::file::write(&file, 0o600, |out| {
+        std::io::Write::write_all(out, &sealed.encode())
+    })
+    .with_context(|| format!("failed to write `{}`", file.display()))?;
     Ok(())
 }
 
@@ -137,7 +163,12 @@ pub fn seal(root: &Seed<Root>, files: &Files, component: &Name, name: &str, valu
 pub(crate) fn hosts(root: &Seed<Root>, files: &Files) -> BTreeMap<String, [u8; 32]> {
     let locket = files.locket(root);
     let key = |host: &Name| -> [u8; 32] { *locket.child(host).id().as_bytes() };
-    files.manifest.hosts.keys().map(|host| (host.as_str().to_owned(), key(host))).collect()
+    files
+        .manifest
+        .hosts
+        .keys()
+        .map(|host| (host.as_str().to_owned(), key(host)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -176,19 +207,39 @@ mod tests {
     fn a_sealed_secret_reaches_each_host_of_its_component_alone() {
         let (_directory, files) = files();
         let root = Seed::<Root>::generate();
-        assert_eq!(files.sealed(&root).expect("no secret yet"), manifest::Sealed::new());
+        assert_eq!(
+            files.sealed(&root).expect("no secret yet"),
+            manifest::Sealed::new()
+        );
         seal(&root, &files, &name("resend"), "token", b"re_123").expect("sealed");
-        assert!(files.directory.join("secrets/resend/token.secret").is_file());
+        assert!(
+            files
+                .directory
+                .join("secrets/resend/token.secret")
+                .is_file()
+        );
         let sealed = files.sealed(&root).expect("the secrets");
         assert_eq!(sealed, files.sealed(&root).expect("the secrets again"));
         let hosts = &sealed[&("resend".to_owned(), "token".to_owned())];
         assert_eq!(hosts.keys().collect::<Vec<_>>(), ["exeter"]);
         let exeter: Seed<Host> = files.locket(&root).child(&name("exeter"));
-        let opened = exeter.open(&[b"resend".as_slice(), b"token".as_slice()], &Sealed::decode(&hosts["exeter"]).expect("sealed"));
+        let opened = exeter.open(
+            &[b"resend".as_slice(), b"token".as_slice()],
+            &Sealed::decode(&hosts["exeter"]).expect("sealed"),
+        );
         assert_eq!(*opened.expect("it opens"), b"re_123");
         let york: Seed<Host> = files.locket(&root).child(&name("york"));
-        assert!(york.open(&[b"resend".as_slice(), b"token".as_slice()], &Sealed::decode(&hosts["exeter"]).expect("sealed")).is_err());
-        assert!(files.sealed(&Seed::<Root>::generate()).is_err(), "another key opens nothing");
+        assert!(
+            york.open(
+                &[b"resend".as_slice(), b"token".as_slice()],
+                &Sealed::decode(&hosts["exeter"]).expect("sealed")
+            )
+            .is_err()
+        );
+        assert!(
+            files.sealed(&Seed::<Root>::generate()).is_err(),
+            "another key opens nothing"
+        );
     }
 
     // A secret no component states is refused.

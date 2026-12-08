@@ -38,6 +38,7 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Message d0913481b5f7123e
-        "#]].assert_eq(&schemas!(Message));
+        "#]]
+        .assert_eq(&schemas!(Message));
     }
 }

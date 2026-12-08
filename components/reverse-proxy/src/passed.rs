@@ -40,9 +40,10 @@ pub(crate) fn passed(value: &str) -> Result<BTreeMap<String, SocketAddr>, Invali
             if name.is_empty() {
                 return Err(form());
             }
-            let address: SocketAddr = address
-                .parse()
-                .map_err(|source| InvalidLine::Address { address: address.into(), source })?;
+            let address: SocketAddr = address.parse().map_err(|source| InvalidLine::Address {
+                address: address.into(),
+                source,
+            })?;
             if !address.ip().is_loopback() {
                 return Err(InvalidLine::Remote(address));
             }
@@ -59,20 +60,35 @@ mod tests {
     fn each_line_names_a_name_and_its_loopback_address() {
         let passed = passed("Git.example.org = 127.0.0.1:2222\n\n  mail.example.org=[::1]:993 \n")
             .expect("two lines");
-        assert_eq!(passed["git.example.org"], "127.0.0.1:2222".parse().expect("an address"));
-        assert_eq!(passed["mail.example.org"], "[::1]:993".parse().expect("an address"));
+        assert_eq!(
+            passed["git.example.org"],
+            "127.0.0.1:2222".parse().expect("an address")
+        );
+        assert_eq!(
+            passed["mail.example.org"],
+            "[::1]:993".parse().expect("an address")
+        );
         assert_eq!(passed.len(), 2);
     }
 
     #[test]
     fn a_line_of_another_form_is_refused() {
-        assert!(matches!(passed("git.example.org"), Err(InvalidLine::Form(_))));
+        assert!(matches!(
+            passed("git.example.org"),
+            Err(InvalidLine::Form(_))
+        ));
         assert!(matches!(passed("= 127.0.0.1:1"), Err(InvalidLine::Form(_))));
-        assert!(matches!(passed("a = localhost:1"), Err(InvalidLine::Address { .. })));
+        assert!(matches!(
+            passed("a = localhost:1"),
+            Err(InvalidLine::Address { .. })
+        ));
     }
 
     #[test]
     fn a_remote_address_is_refused() {
-        assert!(matches!(passed("a = 10.0.0.1:22"), Err(InvalidLine::Remote(_))));
+        assert!(matches!(
+            passed("a = 10.0.0.1:22"),
+            Err(InvalidLine::Remote(_))
+        ));
     }
 }

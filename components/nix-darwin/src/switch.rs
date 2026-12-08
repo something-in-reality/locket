@@ -121,39 +121,59 @@ mod tests {
     fn a_mac_begins_a_switch_to_a_system_it_does_not_run_and_waits_where_it_runs_it() {
         let old = observed(OLD, false, false, Job::Ended);
         assert_eq!(step(None, old), Step::Publish(Stage::Substituting));
-        assert_eq!(step(None, observed(NEW, false, false, Job::Ended)), Step::Wait);
+        assert_eq!(
+            step(None, observed(NEW, false, false, Job::Ended)),
+            Step::Wait
+        );
     }
 
     #[test]
     fn a_substituted_system_s_job_is_started_observed_and_its_outcome_published() {
         let substituting = || Some(Stage::Substituting);
         let old = |substituted, activated, job| observed(OLD, substituted, activated, job);
-        assert_eq!(step(substituting(), old(false, false, Job::Ended)), Step::Substitute);
+        assert_eq!(
+            step(substituting(), old(false, false, Job::Ended)),
+            Step::Substitute
+        );
         assert_eq!(
             step(substituting(), old(true, false, Job::Ended)),
             Step::Publish(Stage::Switching)
         );
         let switching = || Some(Stage::Switching);
-        assert_eq!(step(switching(), old(false, false, Job::Ended)), Step::Activate);
-        assert_eq!(step(switching(), old(false, true, Job::Running)), Step::Poll);
+        assert_eq!(
+            step(switching(), old(false, false, Job::Ended)),
+            Step::Activate
+        );
+        assert_eq!(
+            step(switching(), old(false, true, Job::Running)),
+            Step::Poll
+        );
         assert_eq!(
             step(switching(), observed(NEW, false, true, Job::Ended)),
             Step::Publish(Stage::Done(Ok(())))
         );
         assert_eq!(
-            step(switching(), old(false, true, Job::Failed("error: no disk".into()))),
+            step(
+                switching(),
+                old(false, true, Job::Failed("error: no disk".into()))
+            ),
             Step::Publish(Stage::Done(Err("activation failed: error: no disk".into())))
         );
         assert_eq!(
             step(switching(), old(false, true, Job::Ended)),
-            Step::Publish(Stage::Done(Err(format!("activated, and the host runs `{OLD}`"))))
+            Step::Publish(Stage::Done(Err(format!(
+                "activated, and the host runs `{OLD}`"
+            ))))
         );
     }
 
     #[test]
     fn a_job_this_round_did_not_start_is_waited_for_then_started_again() {
         let switching = || Some(Stage::Switching);
-        assert_eq!(step(switching(), observed(OLD, false, false, Job::Running)), Step::Poll);
+        assert_eq!(
+            step(switching(), observed(OLD, false, false, Job::Running)),
+            Step::Poll
+        );
         let failed = observed(OLD, false, false, Job::Failed("exit code 1".into()));
         assert_eq!(step(switching(), failed), Step::Activate);
         assert_eq!(

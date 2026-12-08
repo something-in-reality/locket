@@ -184,7 +184,10 @@ mod tests {
     #[test]
     fn a_store_path_is_written_and_parsed() {
         let path = "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-hello-2.12.drv";
-        assert_eq!(path.parse::<StorePath>().map(|path| path.to_string()), Ok(path.into()));
+        assert_eq!(
+            path.parse::<StorePath>().map(|path| path.to_string()),
+            Ok(path.into())
+        );
         for invalid in ["hello", "/nix/store/", "/nix/store/a/b"] {
             assert!(invalid.parse::<StorePath>().is_err(), "{invalid}");
         }
@@ -207,6 +210,9 @@ mod tests {
             Narinfo b17366327f980d9a
             Switch efec93ee1ab3bbe1
             Stage 18e31af99d729afd
-        "#]].assert_eq(&schemas!(StorePath, Derivation, Run, State, Narinfo, Switch, Stage));
+        "#]]
+        .assert_eq(&schemas!(
+            StorePath, Derivation, Run, State, Narinfo, Switch, Stage
+        ));
     }
 }

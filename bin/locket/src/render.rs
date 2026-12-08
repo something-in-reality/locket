@@ -63,7 +63,10 @@ pub struct Line {
 impl Line {
     /// Returns the line of `mark` and `text`.
     pub fn new(mark: Mark, text: impl Into<String>) -> Line {
-        Line { mark, text: text.into() }
+        Line {
+            mark,
+            text: text.into(),
+        }
     }
 }
 
@@ -90,7 +93,14 @@ pub fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<
     let none = empty(declaration);
     let running = running.unwrap_or(&none);
     let mut lines = Vec::new();
-    let hosts = compare("host", &running.hosts, &declaration.hosts, host_changes, host_summary, &mut lines);
+    let hosts = compare(
+        "host",
+        &running.hosts,
+        &declaration.hosts,
+        host_changes,
+        host_summary,
+        &mut lines,
+    );
     let components = compare(
         "component",
         &running.components,
@@ -99,17 +109,37 @@ pub fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<
         placement,
         &mut lines,
     );
-    let topics = compare("topic", &running.topics, &declaration.topics, |_, _| vec!["keep"], keep, &mut lines);
+    let topics = compare(
+        "topic",
+        &running.topics,
+        &declaration.topics,
+        |_, _| vec!["keep"],
+        keep,
+        &mut lines,
+    );
     if running.stores != declaration.stores {
-        lines.push(Line::new(Mark::Change, format!("stores: {}", declaration.stores.join(", "))));
+        lines.push(Line::new(
+            Mark::Change,
+            format!("stores: {}", declaration.stores.join(", ")),
+        ));
     }
     if running.issuer != declaration.issuer {
-        let issuer = declaration.issuer.as_ref().map_or("none", |issuer| issuer.component.as_str());
+        let issuer = declaration
+            .issuer
+            .as_ref()
+            .map_or("none", |issuer| issuer.component.as_str());
         lines.push(Line::new(Mark::Change, format!("issuer: {issuer}")));
     }
-    for (count, noun) in [(hosts, "host"), (components, "component"), (topics, "topic")] {
+    for (count, noun) in [
+        (hosts, "host"),
+        (components, "component"),
+        (topics, "topic"),
+    ] {
         if count > 0 {
-            lines.push(Line::new(Mark::Same, format!("{} unchanged", counted(count, noun))));
+            lines.push(Line::new(
+                Mark::Same,
+                format!("{} unchanged", counted(count, noun)),
+            ));
         }
     }
     lines
@@ -143,7 +173,10 @@ fn compare<T: PartialEq>(
     for name in names {
         match (old.get(name), new.get(name)) {
             (None, Some(new)) => {
-                lines.push(Line::new(Mark::New, format!("{kind} {name}: {}", summary(new))));
+                lines.push(Line::new(
+                    Mark::New,
+                    format!("{kind} {name}: {}", summary(new)),
+                ));
             }
             (Some(_), None) => lines.push(Line::new(Mark::Remove, format!("{kind} {name}"))),
             (Some(old), Some(new)) if old != new => {
@@ -158,7 +191,11 @@ fn compare<T: PartialEq>(
 
 /// Returns the names of the fields that differ.
 fn differing<const N: usize>(fields: [(&'static str, bool); N]) -> Vec<&'static str> {
-    fields.into_iter().filter(|(_, differs)| *differs).map(|(name, _)| name).collect()
+    fields
+        .into_iter()
+        .filter(|(_, differs)| *differs)
+        .map(|(name, _)| name)
+        .collect()
 }
 
 /// Returns the fields of a host that differ.
@@ -213,7 +250,10 @@ fn keep(keep: &Keep) -> String {
 /// Returns a line for each WebAssembly component of `declaration` and what its imports reach:
 /// new where `running` lacks it, changed where its grants differ.
 pub fn grants(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line> {
-    let webassembly = declaration.components.iter().filter(|(_, component)| component.source != Source::Native);
+    let webassembly = declaration
+        .components
+        .iter()
+        .filter(|(_, component)| component.source != Source::Native);
     webassembly
         .map(|(name, component)| {
             let held = running.and_then(|running| running.components.get(name));
@@ -222,7 +262,10 @@ pub fn grants(running: Option<&Declaration>, declaration: &Declaration) -> Vec<L
                 Some(held) if held.grants != component.grants => Mark::Change,
                 Some(_) => Mark::Same,
             };
-            Line::new(mark, format!("{name} reaches {}", reached(&component.grants)))
+            Line::new(
+                mark,
+                format!("{name} reaches {}", reached(&component.grants)),
+            )
         })
         .collect()
 }
@@ -236,14 +279,20 @@ fn reached(grants: &Grants) -> String {
     let listed = |items: Vec<String>| items.join(", ");
     let mut parts = Vec::new();
     if !grants.filesystem.is_empty() {
-        let paths = grants.filesystem.iter().map(|(path, how)| format!("{path} {}", mode(how)));
+        let paths = grants
+            .filesystem
+            .iter()
+            .map(|(path, how)| format!("{path} {}", mode(how)));
         parts.push(format!("filesystem {}", listed(paths.collect())));
     }
     if grants.state {
         parts.push("state".to_owned());
     }
     if !grants.sockets.listen.is_empty() {
-        parts.push(format!("listen {}", listed(grants.sockets.listen.iter().map(u16::to_string).collect())));
+        parts.push(format!(
+            "listen {}",
+            listed(grants.sockets.listen.iter().map(u16::to_string).collect())
+        ));
     }
     if !grants.sockets.connect.is_empty() {
         parts.push(format!("connect {}", grants.sockets.connect.join(", ")));
@@ -265,10 +314,17 @@ fn reached(grants: &Grants) -> String {
         parts.push(format!("topics {}", listed(topics.collect())));
     }
     if !grants.containers.is_empty() {
-        let containers = grants.containers.iter().map(|(name, how)| format!("{name} {}", mode(how)));
+        let containers = grants
+            .containers
+            .iter()
+            .map(|(name, how)| format!("{name} {}", mode(how)));
         parts.push(format!("containers {}", listed(containers.collect())));
     }
-    if parts.is_empty() { "nothing".to_owned() } else { parts.join("; ") }
+    if parts.is_empty() {
+        "nothing".to_owned()
+    } else {
+        parts.join("; ")
+    }
 }
 
 /// Returns a line for each change of the plan of `provider`, or one that it changes nothing.
@@ -280,7 +336,9 @@ pub fn plan<R: fmt::Display>(provider: &str, changes: &[Change<R>]) -> Vec<Line>
         .iter()
         .map(|change| match change {
             Change::Create(resource) => Line::new(Mark::New, format!("{provider}: {resource}")),
-            Change::Update { from, to } => Line::new(Mark::Change, format!("{provider}: {from} -> {to}")),
+            Change::Update { from, to } => {
+                Line::new(Mark::Change, format!("{provider}: {from} -> {to}"))
+            }
             Change::Delete(resource) => Line::new(Mark::Remove, format!("{provider}: {resource}")),
         })
         .collect()
@@ -299,7 +357,14 @@ pub fn outcome<R: fmt::Display>(provider: &str, outcome: &Outcome<R>) -> Line {
 /// derivation of: `system of exeter`, `component site`.
 pub fn builds(unbuilt: &[(String, Derivation)]) -> Vec<Line> {
     let line = |(of, derivation): &(String, Derivation)| {
-        Line::new(Mark::New, format!("build {of}: {} on {}", derivation.path, derivation.platform.as_str()))
+        Line::new(
+            Mark::New,
+            format!(
+                "build {of}: {} on {}",
+                derivation.path,
+                derivation.platform.as_str()
+            ),
+        )
     };
     unbuilt.iter().map(line).collect()
 }
@@ -309,7 +374,10 @@ pub(crate) fn switch(switch: &Switch) -> (Mark, String) {
     let system = &switch.system;
     match &switch.stage {
         Stage::Done(Ok(())) => (Mark::Done, format!("system {system}")),
-        Stage::Done(Err(reason)) => (Mark::Failed, format!("its switch to {system} reverted: {reason}")),
+        Stage::Done(Err(reason)) => (
+            Mark::Failed,
+            format!("its switch to {system} reverted: {reason}"),
+        ),
         Stage::Substituting => (Mark::Working, format!("substituting {system}")),
         Stage::Switching => (Mark::Working, format!("switching to {system}")),
         Stage::Rebooting { .. } => (Mark::Working, format!("rebooting into {system}")),
@@ -342,9 +410,16 @@ pub fn status(
                 "no declaration".to_owned()
             }
         };
-        let running = status.components.values().filter(|state| **state == State::Running).count();
+        let running = status
+            .components
+            .values()
+            .filter(|state| **state == State::Running)
+            .count();
         let total = counted(status.components.len(), "component");
-        let mut text = format!("{name}: {}, {serial}, {running} of {total} running", status.version);
+        let mut text = format!(
+            "{name}: {}, {serial}, {running} of {total} running",
+            status.version
+        );
         if let Some(switch) = switches.get(name) {
             let (switched, said) = self::switch(switch);
             text.push_str(&format!(", {said}"));
@@ -372,7 +447,10 @@ pub fn status(
 
 /// Returns a line a component wrote to standard error, after its host and component.
 pub fn diagnostic(diagnostic: &Diagnostic) -> String {
-    format!("{}/{}: {}", diagnostic.host, diagnostic.component, diagnostic.line)
+    format!(
+        "{}/{}: {}",
+        diagnostic.host, diagnostic.component, diagnostic.line
+    )
 }
 
 /// The words of a key on each line of [`words`].
@@ -422,7 +500,10 @@ mod tests {
 
     fn component(hosts: &[&str]) -> Component {
         Component {
-            source: Source::Blob(Object { hash: Hash([1; 32]), size: 1 }),
+            source: Source::Blob(Object {
+                hash: Hash([1; 32]),
+                size: 1,
+            }),
             world: World::default(),
             hosts: hosts.iter().map(|&host| host.to_owned()).collect(),
             names: Vec::new(),
@@ -434,7 +515,12 @@ mod tests {
     }
 
     fn host() -> Host {
-        Host { id: [1; 32], platform: Platform::Aarch64Linux, system: None, machine: None }
+        Host {
+            id: [1; 32],
+            platform: Platform::Aarch64Linux,
+            system: None,
+            machine: None,
+        }
     }
 
     /// A locket of the host `exeter`, which runs `site` and `log`.
@@ -446,7 +532,10 @@ mod tests {
             serial: 1,
             hosts: BTreeMap::from([("exeter".to_owned(), host())]),
             stores: vec!["exeter".into()],
-            components: BTreeMap::from([("log".to_owned(), log), ("site".to_owned(), component(&["exeter"]))]),
+            components: BTreeMap::from([
+                ("log".to_owned(), log),
+                ("site".to_owned(), component(&["exeter"])),
+            ]),
             topics: BTreeMap::from([("site:visit@1".to_owned(), Keep::Newest)]),
             issuer: None,
         }
@@ -468,8 +557,18 @@ mod tests {
         );
         let mut next = first.clone();
         next.serial = 2;
-        let machine = Machine { provider: "google-cloud".into(), settings: BTreeMap::new() };
-        next.hosts.insert("rome".into(), Host { id: [2; 32], machine: Some(machine), ..host() });
+        let machine = Machine {
+            provider: "google-cloud".into(),
+            settings: BTreeMap::new(),
+        };
+        next.hosts.insert(
+            "rome".into(),
+            Host {
+                id: [2; 32],
+                machine: Some(machine),
+                ..host()
+            },
+        );
         next.components.remove("log");
         let site = next.components.get_mut("site").expect("site");
         site.hosts.push("rome".into());
@@ -503,7 +602,9 @@ mod tests {
         let site = declaration.components.get_mut("site").expect("site");
         site.grants.filesystem.insert("/locket".into(), Mode::Read);
         site.grants.proc.push("nix".into());
-        site.grants.topics.insert("site:visit@1".into(), [Use::Produce, Use::Read].into());
+        site.grants
+            .topics
+            .insert("site:visit@1".into(), [Use::Produce, Use::Read].into());
         site.grants.sockets.listen.push(5000);
         check(
             &grants(None, &declaration),
@@ -516,11 +617,18 @@ mod tests {
     // A plan is a line for each change, or one that the provider changes nothing.
     #[test]
     fn a_plan_is_a_line_for_each_change() {
-        let record = Record { name: "example.org".into(), kind: locket::provider::Kind::A, value: "192.0.2.1".into() };
+        let record = Record {
+            name: "example.org".into(),
+            kind: locket::provider::Kind::A,
+            value: "192.0.2.1".into(),
+        };
         let mut lines = plan("cloudflare", &[Change::Create(record.clone())]);
         lines.extend(plan::<Record>("google-cloud", &[]));
         lines.push(outcome("cloudflare", &Outcome::Made(record)));
-        lines.push(outcome::<Record>("cloudflare", &Outcome::Failed("answered 403".into())));
+        lines.push(outcome::<Record>(
+            "cloudflare",
+            &Outcome::Failed("answered 403".into()),
+        ));
         let derivation = Derivation {
             path: StorePath("/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system.drv".into()),
             platform: Platform::X86_64Linux,
@@ -543,7 +651,13 @@ mod tests {
     #[test]
     fn status_shows_each_host_beside_its_switch() {
         let mut declaration = declaration();
-        declaration.hosts.insert("rome".into(), Host { id: [2; 32], ..host() });
+        declaration.hosts.insert(
+            "rome".into(),
+            Host {
+                id: [2; 32],
+                ..host()
+            },
+        );
         let status = Status {
             host: "exeter".into(),
             version: "1.0.0".into(),

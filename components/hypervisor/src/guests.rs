@@ -65,12 +65,18 @@ impl Guests {
             Err(code) => return Err(failed(&format!("make guest `{host}`"), code)),
         }
         let mut image = image::open(&self.images, &machine.image).await?;
-        let (create, flags) = (OpenFlags::CREATE | OpenFlags::TRUNCATE, DescriptorFlags::WRITE);
+        let (create, flags) = (
+            OpenFlags::CREATE | OpenFlags::TRUNCATE,
+            DescriptorFlags::WRITE,
+        );
         let (part_path, disk_path) = (format!("{host}/{PART}"), format!("{host}/{DISK}"));
         let part = open(&self.guests, &part_path, create, flags).await?;
         let mut stamp = Stamp::new(&machine.credential);
         let unstamped = |error: std::io::Error| {
-            Error::Reject(format!("image `{}` takes no credential: {error}", machine.image))
+            Error::Reject(format!(
+                "image `{}` takes no credential: {error}",
+                machine.image
+            ))
         };
         while let Some(bytes) = image.next().await? {
             for (at, run) in stamp.take(bytes).map_err(unstamped)? {
@@ -89,7 +95,10 @@ impl Guests {
         let file = open(&self.guests, &format!("{host}/{MADE}"), create, flags).await?;
         write(&file, 0, json).await?;
         drop(file);
-        let renamed = self.guests.rename_at(part_path, &self.guests, disk_path).await;
+        let renamed = self
+            .guests
+            .rename_at(part_path, &self.guests, disk_path)
+            .await;
         renamed.map_err(writing)?;
         Ok(made.machine(host))
     }
@@ -100,10 +109,12 @@ impl Guests {
         let found = self.found().await?;
         match found.into_iter().find(|found| found.host == host) {
             None => Ok(()),
-            Some(Found { made: Some(made), .. }) if made.mark == self.mark => {
-                remove(&self.guests, host.to_owned()).await
-            }
-            Some(_) => Err(Error::Reject(format!("guest `{host}` was not made by this locket"))),
+            Some(Found {
+                made: Some(made), ..
+            }) if made.mark == self.mark => remove(&self.guests, host.to_owned()).await,
+            Some(_) => Err(Error::Reject(format!(
+                "guest `{host}` was not made by this locket"
+            ))),
         }
     }
 }
@@ -129,8 +140,15 @@ impl Account<Machine> for Guests {
 }
 
 /// Opens `path` of `directory`.
-async fn open(directory: &Descriptor, path: &str, open: OpenFlags, flags: DescriptorFlags) -> Result<Descriptor> {
-    let opened = directory.open_at(PathFlags::empty(), path.to_owned(), open, flags).await;
+async fn open(
+    directory: &Descriptor,
+    path: &str,
+    open: OpenFlags,
+    flags: DescriptorFlags,
+) -> Result<Descriptor> {
+    let opened = directory
+        .open_at(PathFlags::empty(), path.to_owned(), open, flags)
+        .await;
     opened.map_err(|code| failed(&format!("open `{path}`"), code))
 }
 
@@ -138,7 +156,8 @@ async fn open(directory: &Descriptor, path: &str, open: OpenFlags, flags: Descri
 async fn entries(directory: &Descriptor, what: &str) -> Result<Vec<DirectoryEntry>> {
     let (entries, end) = directory.read_directory();
     let entries = entries.collect().await;
-    end.await.map_err(|code| failed(&format!("list {what}"), code))?;
+    end.await
+        .map_err(|code| failed(&format!("list {what}"), code))?;
     Ok(entries)
 }
 
@@ -154,14 +173,23 @@ async fn exists(directory: &Descriptor, path: &str) -> Result<bool> {
 /// Returns the bytes of the file `path` of `directory`, or `None` where it holds none.
 async fn read(directory: &Descriptor, path: &str) -> Result<Option<Vec<u8>>> {
     let flags = DescriptorFlags::READ;
-    let file = match directory.open_at(PathFlags::empty(), path.to_owned(), OpenFlags::empty(), flags).await {
+    let file = match directory
+        .open_at(
+            PathFlags::empty(),
+            path.to_owned(),
+            OpenFlags::empty(),
+            flags,
+        )
+        .await
+    {
         Ok(file) => file,
         Err(ErrorCode::NoEntry | ErrorCode::NotDirectory) => return Ok(None),
         Err(code) => return Err(failed(&format!("read `{path}`"), code)),
     };
     let (stream, end) = file.read_via_stream(0);
     let bytes = stream.collect().await;
-    end.await.map_err(|code| failed(&format!("read `{path}`"), code))?;
+    end.await
+        .map_err(|code| failed(&format!("read `{path}`"), code))?;
     Ok(Some(bytes))
 }
 
@@ -185,7 +213,13 @@ async fn write(file: &Descriptor, offset: u64, bytes: Vec<u8>) -> Result<()> {
 /// Removes `path` of `directory`, a directory, with all it holds.
 fn remove(directory: &Descriptor, path: String) -> Pin<Box<dyn Future<Output = Result<()>> + '_>> {
     Box::pin(async move {
-        let listed = open(directory, &path, OpenFlags::DIRECTORY, DescriptorFlags::READ).await?;
+        let listed = open(
+            directory,
+            &path,
+            OpenFlags::DIRECTORY,
+            DescriptorFlags::READ,
+        )
+        .await?;
         for entry in entries(&listed, &format!("`{path}`")).await? {
             let inner = format!("{path}/{}", entry.name);
             if matches!(entry.type_, DescriptorType::Directory) {

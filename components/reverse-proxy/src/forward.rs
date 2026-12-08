@@ -25,7 +25,10 @@ static HOP_BY_HOP: [HeaderName; 7] = [
 pub(crate) fn sign_in(declaration: &Declaration) -> Option<String> {
     let issuer = declaration.issuer.as_ref()?;
     let component = declaration.components.get(&issuer.component)?;
-    component.names.first().map(|name| name.to_ascii_lowercase())
+    component
+        .names
+        .first()
+        .map(|name| name.to_ascii_lowercase())
 }
 
 /// Returns the authority `request` is for, in lowercase: its URI's, as HTTP/2's `:authority`
@@ -101,7 +104,10 @@ fn https(authority: Authority, path: Option<&PathAndQuery>) -> Uri {
     let mut parts = http::uri::Parts::default();
     parts.scheme = Some(Scheme::HTTPS);
     parts.authority = Some(authority);
-    parts.path_and_query = Some(path.cloned().unwrap_or_else(|| PathAndQuery::from_static("/")));
+    parts.path_and_query = Some(
+        path.cloned()
+            .unwrap_or_else(|| PathAndQuery::from_static("/")),
+    );
     Uri::from_parts(parts).expect("a scheme, an authority and a path make a URI")
 }
 
@@ -151,7 +157,10 @@ mod tests {
         let request = request("/a?b", &[("host", "App.example.org"), ("cookie", &cookie)]);
         let request = forwarded(request).expect("an authority");
         assert_eq!(request.uri(), "https://app.example.org/a?b");
-        assert_eq!(request.headers()[header::AUTHORIZATION], "Bearer v4.public.abc");
+        assert_eq!(
+            request.headers()[header::AUTHORIZATION],
+            "Bearer v4.public.abc"
+        );
         assert_eq!(request.headers()[header::COOKIE], cookie.as_str());
         assert!(!request.headers().contains_key(header::HOST));
     }
@@ -159,7 +168,10 @@ mod tests {
     #[test]
     fn an_authorization_of_the_request_s_own_is_kept() {
         let cookie = format!("{}=v4.public.abc", locket::SESSION);
-        let headers = [("authorization", "Bearer mine"), ("cookie", cookie.as_str())];
+        let headers = [
+            ("authorization", "Bearer mine"),
+            ("cookie", cookie.as_str()),
+        ];
         let request = forwarded(request("https://app.example.org/", &headers)).expect("forwarded");
         assert_eq!(request.headers()[header::AUTHORIZATION], "Bearer mine");
     }
@@ -186,7 +198,10 @@ mod tests {
     #[test]
     fn port_80_redirects_to_the_https_url_at_the_name_without_its_port() {
         let request = request("/a?b", &[("host", "app.example.org:80")]);
-        assert_eq!(secure(&request).expect("a URL"), "https://app.example.org/a?b");
+        assert_eq!(
+            secure(&request).expect("a URL"),
+            "https://app.example.org/a?b"
+        );
     }
 
     #[test]
@@ -198,9 +213,15 @@ mod tests {
         assert_eq!(location, expected);
         assert_eq!(redirect(StatusCode::FORBIDDEN, true, &url, sign_in), None);
         assert_eq!(redirect(StatusCode::UNAUTHORIZED, true, &url, None), None);
-        assert_eq!(redirect(StatusCode::UNAUTHORIZED, false, &url, sign_in), None);
+        assert_eq!(
+            redirect(StatusCode::UNAUTHORIZED, false, &url, sign_in),
+            None
+        );
         let own: Uri = "https://auth.example.org/".parse().expect("a URL");
-        assert_eq!(redirect(StatusCode::UNAUTHORIZED, true, &own, sign_in), None);
+        assert_eq!(
+            redirect(StatusCode::UNAUTHORIZED, true, &own, sign_in),
+            None
+        );
     }
 
     #[test]
@@ -209,7 +230,10 @@ mod tests {
         assert!(!page(&headers));
         headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
         assert!(!page(&headers));
-        headers.append(header::ACCEPT, HeaderValue::from_static("text/html,*/*;q=0.8"));
+        headers.append(
+            header::ACCEPT,
+            HeaderValue::from_static("text/html,*/*;q=0.8"),
+        );
         assert!(page(&headers));
     }
 }

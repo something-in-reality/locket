@@ -24,7 +24,12 @@ pub async fn run(directory: &Path, inputs: &[String], out: &mut (dyn Write + Sen
     let before = locked(directory)?;
     let mut command = tokio::process::Command::new("nix");
     command
-        .args(["--extra-experimental-features", "nix-command flakes", "flake", "update"])
+        .args([
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "flake",
+            "update",
+        ])
         .args(inputs)
         .arg("--flake")
         .arg(directory)
@@ -33,7 +38,10 @@ pub async fn run(directory: &Path, inputs: &[String], out: &mut (dyn Write + Sen
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let last: Vec<&str> = stderr.lines().rev().take(10).collect();
-        bail!("nix failed to lock the flake: {}", last.into_iter().rev().collect::<Vec<_>>().join("\n"));
+        bail!(
+            "nix failed to lock the flake: {}",
+            last.into_iter().rev().collect::<Vec<_>>().join("\n")
+        );
     }
     let lines = moved(&before, &locked(directory)?);
     if lines.is_empty() {
@@ -51,24 +59,43 @@ fn locked(directory: &Path) -> Result<BTreeMap<String, String>> {
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(error) => return Err(error).with_context(|| format!("failed to read `{}`", path.display())),
+        Err(error) => {
+            return Err(error).with_context(|| format!("failed to read `{}`", path.display()));
+        }
     };
-    let lock: Value = serde_json::from_str(&text).with_context(|| format!("invalid `{}`", path.display()))?;
-    let nodes = lock.get("nodes").and_then(Value::as_object).cloned().unwrap_or_default();
+    let lock: Value =
+        serde_json::from_str(&text).with_context(|| format!("invalid `{}`", path.display()))?;
+    let nodes = lock
+        .get("nodes")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
     let revision = |node: &Value| {
         let locked = node.get("locked")?;
-        locked.get("rev").or_else(|| locked.get("narHash"))?.as_str().map(str::to_owned)
+        locked
+            .get("rev")
+            .or_else(|| locked.get("narHash"))?
+            .as_str()
+            .map(str::to_owned)
     };
-    Ok(nodes.iter().filter_map(|(name, node)| Some((name.clone(), revision(node)?))).collect())
+    Ok(nodes
+        .iter()
+        .filter_map(|(name, node)| Some((name.clone(), revision(node)?)))
+        .collect())
 }
 
 /// Returns a line for each input whose revision `after` differs from `before`'s, with both.
 fn moved(before: &BTreeMap<String, String>, after: &BTreeMap<String, String>) -> Vec<Line> {
-    let moved = after.iter().filter(|(input, revision)| before.get(*input) != Some(revision));
+    let moved = after
+        .iter()
+        .filter(|(input, revision)| before.get(*input) != Some(revision));
     moved
         .map(|(input, revision)| {
             let was = before.get(input).map_or("-", |revision| short(revision));
-            Line::new(Mark::Change, format!("{input}: {was} -> {}", short(revision)))
+            Line::new(
+                Mark::Change,
+                format!("{input}: {was} -> {}", short(revision)),
+            )
         })
         .collect()
 }
@@ -91,14 +118,22 @@ mod tests {
     #[test]
     fn each_input_that_moved_is_shown_by_its_revisions() {
         let before = BTreeMap::from([
-            ("nixpkgs".to_owned(), "e713fda5c1d1f4a4d3c0d8b26d1f9d0b5a1c2e3f".to_owned()),
-            ("locket".to_owned(), "sha256-xGE8dfzjbWHHBekBW4Vol8k=".to_owned()),
+            (
+                "nixpkgs".to_owned(),
+                "e713fda5c1d1f4a4d3c0d8b26d1f9d0b5a1c2e3f".to_owned(),
+            ),
+            (
+                "locket".to_owned(),
+                "sha256-xGE8dfzjbWHHBekBW4Vol8k=".to_owned(),
+            ),
         ]);
         let mut after = before.clone();
         after.insert("nixpkgs".into(), "0123456789abcdef".into());
         after.insert("crane".into(), "fedcba9876543210".into());
-        let shown: String =
-            moved(&before, &after).iter().map(|line| format!("{}\n", anstream::adapter::strip_str(&line.to_string()))).collect();
+        let shown: String = moved(&before, &after)
+            .iter()
+            .map(|line| format!("{}\n", anstream::adapter::strip_str(&line.to_string())))
+            .collect();
         expect![[r#"
             ~ crane: - -> fedcba9
             ~ nixpkgs: e713fda -> 0123456

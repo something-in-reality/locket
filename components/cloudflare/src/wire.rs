@@ -34,9 +34,15 @@ struct Message {
 /// alone tells whether it is transient.
 pub(crate) fn reason(body: &[u8]) -> Option<Reason> {
     let errors: Errors = serde_json::from_slice(body).ok()?;
-    let errors: Vec<String> =
-        errors.errors.iter().map(|error| format!("{}: {}", error.code, error.message)).collect();
-    (!errors.is_empty()).then(|| Reason { message: errors.join("; "), transient: false })
+    let errors: Vec<String> = errors
+        .errors
+        .iter()
+        .map(|error| format!("{}: {}", error.code, error.message))
+        .collect();
+    (!errors.is_empty()).then(|| Reason {
+        message: errors.join("; "),
+        transient: false,
+    })
 }
 
 /// A zone.
@@ -140,13 +146,17 @@ mod tests {
             }
         );
         let data = page.result[1].data.clone().expect("data");
-        assert_eq!((data.priority, data.weight, data.port), (Some(10), Some(1), Some(5060)));
+        assert_eq!(
+            (data.priority, data.weight, data.port),
+            (Some(10), Some(1), Some(5060))
+        );
         assert_eq!(data.target.as_deref(), Some("sip.example.org"));
     }
 
     #[test]
     fn an_error_reads_as_its_codes_and_messages() {
-        let body = br#"{"success": false, "errors": [{"code": 9109, "message": "Invalid access token"}],
+        let body =
+            br#"{"success": false, "errors": [{"code": 9109, "message": "Invalid access token"}],
             "messages": [], "result": null}"#;
         let reason = reason(body).expect("a reason");
         assert_eq!(reason.message, "9109: Invalid access token");

@@ -40,7 +40,10 @@ fn switch_to_configuration(system: &str) -> String {
 /// invocation.
 pub fn show() -> Command {
     let property = "--property=Id,ActiveState,Result,InvocationID";
-    command(SYSTEMCTL, arguments(["show", property, TIMER, REVERT, ACTIVATION]))
+    command(
+        SYSTEMCTL,
+        arguments(["show", property, TIMER, REVERT, ACTIVATION]),
+    )
 }
 
 /// Returns the command that prints the last lines the unit's invocation `invocation` wrote.
@@ -48,7 +51,10 @@ pub fn journal(invocation: &str) -> Command {
     let matched = format!("_SYSTEMD_INVOCATION_ID={invocation}");
     let lines = format!("--lines={LINES}");
     let options = ["--output=cat", "--no-pager", "--quiet", &lines];
-    command(JOURNALCTL, arguments([matched.as_str()].into_iter().chain(options)))
+    command(
+        JOURNALCTL,
+        arguments([matched.as_str()].into_iter().chain(options)),
+    )
 }
 
 /// Returns the command that prints the files that state the layouts of the system the host runs
@@ -60,33 +66,49 @@ pub fn layouts(target: &StorePath) -> Command {
 
 /// Returns the command that resets `units` from failed.
 pub fn reset(units: &[&str]) -> Command {
-    command(SYSTEMCTL, arguments(["reset-failed"].into_iter().chain(units.iter().copied())))
+    command(
+        SYSTEMCTL,
+        arguments(["reset-failed"].into_iter().chain(units.iter().copied())),
+    )
 }
 
 /// Returns the command that starts the trial: its timer, which after [`PERIOD`] starts its
 /// service, which activates the system the profile names.
 pub fn trial() -> Command {
-    let (unit, after) = (format!("--unit={TRIAL}"), format!("--on-active={}", PERIOD.as_secs()));
+    let (unit, after) = (
+        format!("--unit={TRIAL}"),
+        format!("--on-active={}", PERIOD.as_secs()),
+    );
     let revert = switch_to_configuration(PROFILE);
-    let options = ["--timer-property=RemainAfterElapse=no", "--service-type=exec", "--quiet"];
+    let options = [
+        "--timer-property=RemainAfterElapse=no",
+        "--service-type=exec",
+        "--quiet",
+    ];
     let words = [unit.as_str(), &after].into_iter().chain(options);
-    command(SYSTEMD_RUN, arguments(words.chain([revert.as_str(), "test"])))
+    command(
+        SYSTEMD_RUN,
+        arguments(words.chain([revert.as_str(), "test"])),
+    )
 }
 
 /// Returns the command that activates `system`, a toplevel or a profile, in the transient unit
 /// `unit`, and returns once the unit has started.
 pub fn activate(unit: &str, system: &str) -> Command {
     let (unit, activate) = (format!("--unit={unit}"), switch_to_configuration(system));
-    let words = [unit.as_str(), "--service-type=exec", "--quiet", &activate, "test"];
+    let words = [
+        unit.as_str(),
+        "--service-type=exec",
+        "--quiet",
+        &activate,
+        "test",
+    ];
     command(SYSTEMD_RUN, arguments(words))
 }
 
 /// Returns the commands that revert now: start the trial's service, then stop its timer.
 pub fn revert() -> [Command; 2] {
-    [
-        command(SYSTEMCTL, arguments(["start", REVERT])),
-        stop(),
-    ]
+    [command(SYSTEMCTL, arguments(["start", REVERT])), stop()]
 }
 
 /// Returns the command that stops the trial's timer.
@@ -98,8 +120,17 @@ pub fn stop() -> Command {
 /// default, and returns once it is installed, with its output.
 pub fn boot(system: &StorePath) -> Command {
     let (unit, install) = (format!("--unit={BOOT}"), switch_to_configuration(&system.0));
-    let options = ["--wait", "--pipe", "--collect", "--service-type=exec", "--quiet"];
-    let words = [unit.as_str()].into_iter().chain(options).chain([install.as_str(), "boot"]);
+    let options = [
+        "--wait",
+        "--pipe",
+        "--collect",
+        "--service-type=exec",
+        "--quiet",
+    ];
+    let words = [unit.as_str()]
+        .into_iter()
+        .chain(options)
+        .chain([install.as_str(), "boot"]);
     command(SYSTEMD_RUN, arguments(words))
 }
 
@@ -118,45 +149,62 @@ mod tests {
 
     /// Asserts `command` is `expected`: its program, then each argument, one per line.
     fn check(command: Command, expected: Expect) {
-        let words: Vec<String> = [command.program].into_iter().chain(command.arguments).collect();
+        let words: Vec<String> = [command.program]
+            .into_iter()
+            .chain(command.arguments)
+            .collect();
         expected.assert_eq(&words.join("\n"));
     }
 
     #[test]
     fn the_trial_s_units_are_shown_and_a_failed_activation_s_lines_read_from_the_journal() {
-        check(show(), expect![[r#"
+        check(
+            show(),
+            expect![[r#"
             systemctl
             show
             --property=Id,ActiveState,Result,InvocationID
             locket-trial.timer
             locket-trial.service
-            locket-switch.service"#]]);
-        check(journal("0b5e0a1d"), expect![[r#"
+            locket-switch.service"#]],
+        );
+        check(
+            journal("0b5e0a1d"),
+            expect![[r#"
             journalctl
             _SYSTEMD_INVOCATION_ID=0b5e0a1d
             --output=cat
             --no-pager
             --quiet
-            --lines=25"#]]);
+            --lines=25"#]],
+        );
     }
 
     #[test]
     fn each_system_s_layout_is_read_through_its_links_whether_or_not_it_exists() {
-        check(layouts(&StorePath(NEW.into())), expect![[r#"
+        check(
+            layouts(&StorePath(NEW.into())),
+            expect![[r#"
             readlink
             -m
             /run/current-system/configuration.json
-            /nix/store/11111111111111111111111111111111-nixos-system-york/configuration.json"#]]);
+            /nix/store/11111111111111111111111111111111-nixos-system-york/configuration.json"#]],
+        );
     }
 
     #[test]
     fn a_trial_reverts_to_the_profile_s_system_after_its_period_unless_stopped() {
-        check(reset(&[ACTIVATION, REVERT]), expect![[r#"
+        check(
+            reset(&[ACTIVATION, REVERT]),
+            expect![[r#"
             systemctl
             reset-failed
             locket-switch.service
-            locket-trial.service"#]]);
-        check(trial(), expect![[r#"
+            locket-trial.service"#]],
+        );
+        check(
+            trial(),
+            expect![[r#"
             systemd-run
             --unit=locket-trial
             --on-active=600
@@ -164,32 +212,44 @@ mod tests {
             --service-type=exec
             --quiet
             /nix/var/nix/profiles/system/bin/switch-to-configuration
-            test"#]]);
+            test"#]],
+        );
         let [start, stopped] = revert();
-        check(start, expect![[r#"
+        check(
+            start,
+            expect![[r#"
             systemctl
             start
-            locket-trial.service"#]]);
-        check(stopped, expect![[r#"
+            locket-trial.service"#]],
+        );
+        check(
+            stopped,
+            expect![[r#"
             systemctl
             stop
-            locket-trial.timer"#]]);
+            locket-trial.timer"#]],
+        );
     }
 
     #[test]
     fn a_system_is_activated_by_its_own_switch_to_configuration_in_a_transient_unit() {
-        check(activate(crate::switch::SWITCH, NEW), expect![[r#"
+        check(
+            activate(crate::switch::SWITCH, NEW),
+            expect![[r#"
             systemd-run
             --unit=locket-switch
             --service-type=exec
             --quiet
             /nix/store/11111111111111111111111111111111-nixos-system-york/bin/switch-to-configuration
-            test"#]]);
+            test"#]],
+        );
     }
 
     #[test]
     fn a_boot_entry_is_installed_in_a_unit_waited_for_then_the_host_rebooted() {
-        check(boot(&StorePath(NEW.into())), expect![[r#"
+        check(
+            boot(&StorePath(NEW.into())),
+            expect![[r#"
             systemd-run
             --unit=locket-boot
             --wait
@@ -198,9 +258,13 @@ mod tests {
             --service-type=exec
             --quiet
             /nix/store/11111111111111111111111111111111-nixos-system-york/bin/switch-to-configuration
-            boot"#]]);
-        check(reboot(), expect![[r#"
+            boot"#]],
+        );
+        check(
+            reboot(),
+            expect![[r#"
             systemctl
-            reboot"#]]);
+            reboot"#]],
+        );
     }
 }

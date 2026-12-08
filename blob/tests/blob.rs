@@ -46,7 +46,9 @@ fn guest(name: &str) -> PathBuf {
 /// Returns the milliseconds since the Unix epoch.
 fn now() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+    since.map_or(0, |since| {
+        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+    })
 }
 
 /// Returns the byte of the app's pattern at `offset`.
@@ -136,13 +138,22 @@ async fn read(
     object: (&str, &str),
     range: (u64, u64),
 ) -> Result<u64, Error> {
-    ask(locket, host, "read", &(object.0, object.1, range.0, range.1)).await
+    ask(
+        locket,
+        host,
+        "read",
+        &(object.0, object.1, range.0, range.1),
+    )
+    .await
 }
 
 /// Returns whether the store of `host` holds the blob `hash` whole.
 async fn holds(locket: &Locket, host: &str, hash: Hash) -> bool {
     let store = locket.host(host).store().expect("the kernel runs");
-    let status = store.blobs().status(iroh_blobs::Hash::from_bytes(hash.0)).await;
+    let status = store
+        .blobs()
+        .status(iroh_blobs::Hash::from_bytes(hash.0))
+        .await;
     matches!(status, Ok(BlobStatus::Complete { .. }))
 }
 
@@ -178,8 +189,14 @@ async fn written_and_read(locket: &Locket, writer: &str, reader: &str, size: u64
     assert_eq!(write(locket, writer, large, size).await, Ok(()));
     assert_eq!(read(locket, reader, large, (0, size - 1)).await, Ok(size));
     let (start, end) = (size / 7 + 13, size / 5 * 4 + 17);
-    assert_eq!(read(locket, reader, large, (start, end)).await, Ok(end - start + 1));
-    assert_eq!(read(locket, reader, large, (size - 100, u64::MAX)).await, Ok(100));
+    assert_eq!(
+        read(locket, reader, large, (start, end)).await,
+        Ok(end - start + 1)
+    );
+    assert_eq!(
+        read(locket, reader, large, (size - 100, u64::MAX)).await,
+        Ok(100)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -218,19 +235,38 @@ async fn a_store_host_keeps_what_the_log_names_and_a_sweep_removes_a_blob_no_eve
     let every = Duration::from_millis(200);
     let locket = built(builder(&["one", "two"], MEMORY).collect(every)).await;
     assert_eq!(write(&locket, "one", (FILES, "here"), SIZE).await, Ok(()));
-    assert_eq!(write(&locket, "two", (FILES, "there"), SIZE + 1).await, Ok(()));
+    assert_eq!(
+        write(&locket, "two", (FILES, "there"), SIZE + 1).await,
+        Ok(())
+    );
     pulled(&locket, STORE, written(SIZE + 1)).await;
     let store = locket.host(STORE).store().expect("the kernel runs");
-    let unnamed = store.blobs().add_slice(b"named by no event").temp_tag().await;
+    let unnamed = store
+        .blobs()
+        .add_slice(b"named by no event")
+        .temp_tag()
+        .await;
     let unnamed = Hash(*unnamed.expect("the blob is added").hash().as_bytes());
     lapsed(&locket, STORE).await;
-    assert!(holds(&locket, STORE, written(SIZE)).await, "an object written here");
-    assert!(holds(&locket, STORE, written(SIZE + 1)).await, "an object pulled from `two`");
+    assert!(
+        holds(&locket, STORE, written(SIZE)).await,
+        "an object written here"
+    );
+    assert!(
+        holds(&locket, STORE, written(SIZE + 1)).await,
+        "an object pulled from `two`"
+    );
     let Source::Blob(app) = locket.declaration().components["app"].source else {
         panic!("the app is WebAssembly");
     };
-    assert!(holds(&locket, STORE, app.hash).await, "a component of the declaration");
-    assert!(!holds(&locket, STORE, unnamed).await, "a blob no event names");
+    assert!(
+        holds(&locket, STORE, app.hash).await,
+        "a component of the declaration"
+    );
+    assert!(
+        !holds(&locket, STORE, unnamed).await,
+        "a blob no event names"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -239,11 +275,17 @@ async fn a_removed_object_s_blob_is_removed_by_the_next_sweep_once_its_hold_laps
     let locket = built(builder(&["one"], MEMORY).collect(every)).await;
     assert_eq!(write(&locket, "one", (FILES, "notes"), SIZE).await, Ok(()));
     lapsed(&locket, STORE).await;
-    assert!(holds(&locket, STORE, written(SIZE)).await, "an object named");
+    assert!(
+        holds(&locket, STORE, written(SIZE)).await,
+        "an object named"
+    );
     let deleted: Result<(), Error> = ask(&locket, "one", "delete", &(FILES, "notes")).await;
     assert_eq!(deleted, Ok(()));
     swept(&locket, STORE).await;
-    assert!(!holds(&locket, STORE, written(SIZE)).await, "an object removed");
+    assert!(
+        !holds(&locket, STORE, written(SIZE)).await,
+        "an object removed"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -258,13 +300,18 @@ async fn a_pull_that_would_fill_the_disk_is_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_host_cut_off_from_the_author_s_host_holds_the_blob_once_the_network_heals() {
     let hosts = ["one", "two", "three"];
-    let builder = builder(&hosts, MEMORY).stores(&[STORE, "three"]).free(STORE, 0);
+    let builder = builder(&hosts, MEMORY)
+        .stores(&[STORE, "three"])
+        .free(STORE, 0);
     let locket = built(builder).await;
     let (two, three) = (locket.host("two").id(), locket.host("three").id());
     locket.network().partition(two, three);
     assert_eq!(write(&locket, "two", (FILES, "cut"), SIZE).await, Ok(()));
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(!holds(&locket, "three", written(SIZE)).await, "pulled across the cut");
+    assert!(
+        !holds(&locket, "three", written(SIZE)).await,
+        "pulled across the cut"
+    );
     locket.network().heal(two, three);
     pulled(&locket, "three", written(SIZE)).await;
 }

@@ -35,21 +35,23 @@ struct Held {
 pub(crate) struct Certificates(Mutex<Held>);
 
 impl Certificates {
-    /// Serves the chain of each of this edge's certificates `own` for its name, answers each
-    /// challenge of `others` and then of `own`, so that a name's own challenge is the one
-    /// answered, with the keys `key` derives, and serves nothing else. A chain that cannot be
-    /// served leaves the name's chain served before; each is returned with why.
+    /// Serves the chain of each of this edge's certificates `own` for its name, answers for each
+    /// name of `answering` the challenge whose key authorization's digest it names, with the keys
+    /// `key` derives, and serves nothing else. A chain that cannot be served leaves the name's
+    /// chain served before; each is returned with why.
     pub(crate) fn hold(
         &self,
         own: &[Certificate],
-        others: &[Certificate],
+        answering: &BTreeMap<String, [u8; 32]>,
         key: &Key,
     ) -> Vec<(String, Error)> {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut named, mut challenges, mut refused) = (Served::new(), Served::new(), Vec::new());
         for Certificate { name, chain, .. } in own {
             let Some(chain) = chain else { continue };
-            match made(&held.named, name, chain, || certified(chain, key.certificate(name))) {
+            match made(&held.named, name, chain, || {
+                certified(chain, key.certificate(name))
+            }) {
                 Ok(served) => {
                     named.insert(name.clone(), served);
                 }
@@ -61,9 +63,8 @@ impl Certificates {
                 }
             }
         }
-        for Certificate { name, challenge, .. } in others.iter().chain(own) {
-            let Some(digest) = challenge else { continue };
-            let answer = || self::challenge(name, digest, key.certificate(name));
+        for (name, digest) in answering {
+            let answer = || challenge(name, digest, key.certificate(name));
             match made(&held.challenges, name, digest, answer) {
                 Ok(served) => {
                     challenges.insert(name.clone(), served);
@@ -73,19 +74,6 @@ impl Certificates {
         }
         *held = Held { named, challenges };
         refused
-    }
-
-    /// Answers the challenge of `name` whose key authorization's digest is `digest`, with a key
-    /// `key` derives, until the next [`hold`](Certificates::hold) that lacks it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Challenge`] where `name` is not a DNS name.
-    pub(crate) fn answer(&self, name: &str, digest: [u8; 32], key: &Key) -> Result<(), Error> {
-        let answer = challenge(name, &digest, key.certificate(name))?;
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        held.challenges.insert(name.to_owned(), (digest, answer));
-        Ok(())
     }
 }
 
@@ -106,12 +94,18 @@ fn made<T: PartialEq + Clone>(
 impl ResolvesServerCert for Certificates {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let name = hello.server_name()?.to_ascii_lowercase();
-        let acme = hello.alpn().is_some_and(|mut offered| offered.any(|alpn| alpn == ACME_TLS));
+        let acme = hello
+            .alpn()
+            .is_some_and(|mut offered| offered.any(|alpn| alpn == ACME_TLS));
         let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if acme {
-            held.challenges.get(&name).map(|(_, certified)| Arc::clone(certified))
+            held.challenges
+                .get(&name)
+                .map(|(_, certified)| Arc::clone(certified))
         } else {
-            held.named.get(&name).map(|(_, certified)| Arc::clone(certified))
+            held.named
+                .get(&name)
+                .map(|(_, certified)| Arc::clone(certified))
         }
     }
 }
@@ -172,8 +166,14 @@ fn challenge(
     let certificate = params.self_signed(&pair).map_err(Error::Challenge)?;
     // The certificate is self-signed with `key`, and its critical `acmeIdentifier` is one webpki
     // does not parse, so the pair is made without `CertifiedKey::from_der`'s check of it.
-    let signing = provider().key_provider.load_private_key(key.into()).map_err(Error::Unsigned)?;
-    Ok(Arc::new(CertifiedKey::new(vec![certificate.der().clone()], signing)))
+    let signing = provider()
+        .key_provider
+        .load_private_key(key.into())
+        .map_err(Error::Unsigned)?;
+    Ok(Arc::new(CertifiedKey::new(
+        vec![certificate.der().clone()],
+        signing,
+    )))
 }
 
 #[cfg(test)]
@@ -192,7 +192,12 @@ mod tests {
     }
 
     fn certificate(name: &str, chain: Option<String>, challenge: Option<[u8; 32]>) -> Certificate {
-        Certificate { host: "edge".into(), name: name.into(), chain, challenge }
+        Certificate {
+            host: "edge".into(),
+            name: name.into(),
+            chain,
+            challenge,
+        }
     }
 
     /// Returns the digest of the challenge answered for `name`.
@@ -220,34 +225,34 @@ mod tests {
         let (key, certificates) = (key(), Certificates::default());
         let served = chain(&key, "example.org");
         let held = [certificate("example.org", Some(served.clone()), None)];
-        assert!(certificates.hold(&held, &[], &key).is_empty());
-        let unsigned = [certificate("example.org", Some(chain(&key, "other.example.org")), None)];
-        let refused = certificates.hold(&unsigned, &[], &key);
+        assert!(certificates.hold(&held, &BTreeMap::new(), &key).is_empty());
+        let unsigned = [certificate(
+            "example.org",
+            Some(chain(&key, "other.example.org")),
+            None,
+        )];
+        let refused = certificates.hold(&unsigned, &BTreeMap::new(), &key);
         assert!(matches!(refused[..], [(_, Error::Unsigned(_))]));
         let held = certificates.0.lock().expect("whole");
-        assert_eq!(held.named.get("example.org").map(|(chain, _)| chain), Some(&served));
+        assert_eq!(
+            held.named.get("example.org").map(|(chain, _)| chain),
+            Some(&served)
+        );
     }
 
     #[test]
     fn a_name_the_topic_no_longer_holds_is_served_no_more() {
         let (key, certificates) = (key(), Certificates::default());
-        let held = [certificate("example.org", Some(chain(&key, "example.org")), Some([1; 32]))];
-        assert!(certificates.hold(&held, &[], &key).is_empty());
-        assert!(certificates.hold(&[], &[], &key).is_empty());
+        let held = [certificate(
+            "example.org",
+            Some(chain(&key, "example.org")),
+            None,
+        )];
+        let answering = BTreeMap::from([("example.org".to_owned(), [1; 32])]);
+        assert!(certificates.hold(&held, &answering, &key).is_empty());
+        assert_eq!(answered(&certificates, "example.org"), Some([1; 32]));
+        assert!(certificates.hold(&[], &BTreeMap::new(), &key).is_empty());
         let held = certificates.0.lock().expect("whole");
         assert!(held.named.is_empty() && held.challenges.is_empty());
-    }
-
-    #[test]
-    fn another_edge_s_challenge_is_answered_and_this_edge_s_own_first() {
-        let (key, certificates) = (key(), Certificates::default());
-        let other = [certificate("example.org", Some(chain(&key, "example.org")), Some([2; 32]))];
-        assert!(certificates.hold(&[], &other, &key).is_empty());
-        assert_eq!(answered(&certificates, "example.org"), Some([2; 32]));
-        let own = [certificate("example.org", None, Some([1; 32]))];
-        assert!(certificates.hold(&own, &other, &key).is_empty());
-        assert_eq!(answered(&certificates, "example.org"), Some([1; 32]));
-        let held = certificates.0.lock().expect("whole");
-        assert!(held.named.is_empty(), "another edge's chain is not served");
     }
 }

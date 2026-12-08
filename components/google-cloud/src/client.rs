@@ -32,14 +32,20 @@ pub(crate) struct Client {
 
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Client").field("project", &self.project).finish_non_exhaustive()
+        f.debug_struct("Client")
+            .field("project", &self.project)
+            .finish_non_exhaustive()
     }
 }
 
 impl Client {
     /// Returns the client of `project` as the service account of `key`.
     pub(crate) fn new(project: String, key: Key) -> Client {
-        Client { project, key, token: RefCell::default() }
+        Client {
+            project,
+            key,
+            token: RefCell::default(),
+        }
     }
 
     /// Returns the project's id.
@@ -68,8 +74,13 @@ impl Client {
             .uri(&self.key.token_uri)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Bytes::from(form))
-            .map_err(|_| Error::Reject(format!("invalid token endpoint `{}`", self.key.token_uri)))?;
-        let token: Token = provider::http::send(request).await?.success(wire::reason)?.json()?;
+            .map_err(|_| {
+                Error::Reject(format!("invalid token endpoint `{}`", self.key.token_uri))
+            })?;
+        let token: Token = provider::http::send(request)
+            .await?
+            .success(wire::reason)?
+            .json()?;
         *self.token.borrow_mut() = Some(token.access_token.clone());
         Ok(token.access_token)
     }
@@ -86,8 +97,16 @@ impl Client {
     /// # Errors
     ///
     /// The failure an answer of an error stands for.
-    pub(crate) async fn call<T: DeserializeOwned>(&self, method: Method, url: &str, body: Option<&Value>) -> Result<T> {
-        self.send(method, url, body).await?.success(wire::reason)?.json()
+    pub(crate) async fn call<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<&Value>,
+    ) -> Result<T> {
+        self.send(method, url, body)
+            .await?
+            .success(wire::reason)?
+            .json()
     }
 
     /// Returns the object at `url`, or `None` where it is absent.
@@ -113,7 +132,12 @@ impl Client {
     /// # Errors
     ///
     /// [`Error::Reject`] with the errors the operation ended with.
-    pub(crate) async fn operate(&self, method: Method, url: &str, body: Option<&Value>) -> Result<()> {
+    pub(crate) async fn operate(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<&Value>,
+    ) -> Result<()> {
         self.done(self.call(method, url, body).await?).await
     }
 
@@ -134,10 +158,17 @@ impl Client {
     /// [`Error::Reject`] with the errors the operation ended with.
     async fn done(&self, mut operation: Operation) -> Result<()> {
         while operation.status != Operation::DONE {
-            let path = operation.self_link.split_once("/compute/v1/").map_or("", |(_, path)| path);
-            operation = self.call(Method::POST, &format!("{COMPUTE}{path}/wait"), None).await?;
+            let path = operation
+                .self_link
+                .split_once("/compute/v1/")
+                .map_or("", |(_, path)| path);
+            operation = self
+                .call(Method::POST, &format!("{COMPUTE}{path}/wait"), None)
+                .await?;
         }
-        operation.failure().map_or(Ok(()), |failure| Err(Error::Reject(failure)))
+        operation
+            .failure()
+            .map_or(Ok(()), |failure| Err(Error::Reject(failure)))
     }
 
     /// Returns each object of the list at `url`, page by page: `items` of each page, read by
@@ -150,7 +181,8 @@ impl Client {
         let mut items = Vec::new();
         let mut token: Option<String> = None;
         loop {
-            let mut next = url::Url::parse(url).map_err(|_| Error::Reject(format!("invalid URL `{url}`")))?;
+            let mut next =
+                url::Url::parse(url).map_err(|_| Error::Reject(format!("invalid URL `{url}`")))?;
             if let Some(token) = &token {
                 next.query_pairs_mut().append_pair("pageToken", token);
             }
@@ -167,7 +199,11 @@ impl Client {
     pub(crate) async fn instances(&self) -> Result<Vec<Instance>> {
         let url = self.compute("aggregated/instances?returnPartialSuccess=true");
         self.pages(&url, |page: AggregatedInstances| {
-            let instances = page.items.into_values().flat_map(|scope| scope.instances).collect();
+            let instances = page
+                .items
+                .into_values()
+                .flat_map(|scope| scope.instances)
+                .collect();
             (instances, page.next_page_token)
         })
         .await
@@ -175,39 +211,78 @@ impl Client {
 
     /// Returns the instance `name` of `zone`.
     pub(crate) async fn instance(&self, zone: &str, name: &str) -> Result<Instance> {
-        self.call(Method::GET, &self.compute(&format!("zones/{zone}/instances/{name}")), None).await
+        self.call(
+            Method::GET,
+            &self.compute(&format!("zones/{zone}/instances/{name}")),
+            None,
+        )
+        .await
     }
 
     /// Returns the project's images.
     pub(crate) async fn images(&self) -> Result<Vec<wire::Image>> {
         let url = self.compute("global/images");
-        self.pages(&url, |page: wire::Images| (page.items, page.next_page_token)).await
+        self.pages(&url, |page: wire::Images| {
+            (page.items, page.next_page_token)
+        })
+        .await
     }
 
     /// Returns the project's firewall rules.
     pub(crate) async fn firewalls(&self) -> Result<Vec<wire::Firewall>> {
         let url = self.compute("global/firewalls");
-        self.pages(&url, |page: wire::Firewalls| (page.items, page.next_page_token)).await
+        self.pages(&url, |page: wire::Firewalls| {
+            (page.items, page.next_page_token)
+        })
+        .await
     }
 
     /// Returns the project's buckets.
     pub(crate) async fn buckets(&self) -> Result<Vec<wire::Bucket>> {
         let url = format!("{STORAGE}b?project={}", self.project);
-        self.pages(&url, |page: wire::Buckets| (page.items, page.next_page_token)).await
+        self.pages(&url, |page: wire::Buckets| {
+            (page.items, page.next_page_token)
+        })
+        .await
     }
 
     /// Begins the resumable upload of the object `object` of the bucket `bucket`, of
     /// `media_type`.
-    pub(crate) async fn upload(&self, bucket: &str, object: &str, media_type: &str) -> Result<Upload> {
-        let mut url = url::Url::parse(&format!("{UPLOAD}b/{bucket}/o")).expect("Cloud Storage's upload API is a URL");
-        url.query_pairs_mut().append_pair("uploadType", "resumable").append_pair("name", object);
-        let mut request = provider::http::request(Method::POST, url.as_str(), &self.token().await?, Bytes::new())?;
-        let media_type = media_type.parse().map_err(|_| Error::Reject(format!("invalid media type `{media_type}`")))?;
-        request.headers_mut().insert("x-upload-content-type", media_type);
+    pub(crate) async fn upload(
+        &self,
+        bucket: &str,
+        object: &str,
+        media_type: &str,
+    ) -> Result<Upload> {
+        let mut url = url::Url::parse(&format!("{UPLOAD}b/{bucket}/o"))
+            .expect("Cloud Storage's upload API is a URL");
+        url.query_pairs_mut()
+            .append_pair("uploadType", "resumable")
+            .append_pair("name", object);
+        let mut request = provider::http::request(
+            Method::POST,
+            url.as_str(),
+            &self.token().await?,
+            Bytes::new(),
+        )?;
+        let media_type = media_type
+            .parse()
+            .map_err(|_| Error::Reject(format!("invalid media type `{media_type}`")))?;
+        request
+            .headers_mut()
+            .insert("x-upload-content-type", media_type);
         let answer = provider::http::send(request).await?.success(wire::reason)?;
-        let session = answer.headers.get(header::LOCATION).and_then(|location| location.to_str().ok());
-        let session = session.ok_or_else(|| Error::Reject(format!("{} began an upload with no session", answer.host)))?;
-        Ok(Upload { session: session.to_owned(), sent: 0 })
+        let session = answer
+            .headers
+            .get(header::LOCATION)
+            .and_then(|location| location.to_str().ok());
+        let session = session.ok_or_else(|| {
+            Error::Reject(format!("{} began an upload with no session", answer.host))
+        })?;
+        Ok(Upload {
+            session: session.to_owned(),
+            sent: 0,
+        })
     }
 }
 
@@ -219,7 +294,9 @@ pub(crate) struct Upload {
 
 impl fmt::Debug for Upload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Upload").field("sent", &self.sent).finish_non_exhaustive()
+        f.debug_struct("Upload")
+            .field("sent", &self.sent)
+            .finish_non_exhaustive()
     }
 }
 
@@ -241,13 +318,19 @@ impl Upload {
             .map_err(|_| Error::Reject("invalid upload session".into()))?;
         let answer = provider::http::send(request).await?;
         let accepted = |answer: &Answer| {
-            let range = answer.headers.get(header::RANGE).and_then(|range| range.to_str().ok());
+            let range = answer
+                .headers
+                .get(header::RANGE)
+                .and_then(|range| range.to_str().ok());
             range == Some(format!("bytes=0-{}", end - 1).as_str())
         };
         match answer.status {
             StatusCode::PERMANENT_REDIRECT if !last && accepted(&answer) => {}
             StatusCode::PERMANENT_REDIRECT => {
-                return Err(Error::Retry(format!("{} kept part of an upload's chunk", answer.host)));
+                return Err(Error::Retry(format!(
+                    "{} kept part of an upload's chunk",
+                    answer.host
+                )));
             }
             _ => drop(answer.success(wire::reason)?),
         }

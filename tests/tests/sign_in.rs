@@ -155,10 +155,14 @@ fn vendor(sent: &Mutex<Vec<Sent>>, request: &http::Request<Bytes>) -> http::Resp
         .collect();
     let refused = to.iter().any(|to| to == BOB);
     let (status, body) = if refused {
-        let body = r#"{"statusCode":422,"message":"Invalid `to` field.","name":"validation_error"}"#;
+        let body =
+            r#"{"statusCode":422,"message":"Invalid `to` field.","name":"validation_error"}"#;
         (StatusCode::UNPROCESSABLE_ENTITY, body)
     } else {
-        (StatusCode::OK, r#"{"id":"49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"}"#)
+        (
+            StatusCode::OK,
+            r#"{"id":"49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"}"#,
+        )
     };
     sent.lock()
         .expect("the record is whole")
@@ -219,12 +223,13 @@ async fn built() -> Test {
         for (topic, &keep) in &requirements.topics {
             builder = builder.topic(topic, keep);
         }
-        builder = builder
-            .component(component, wasm(component), hosts)
-            .edit(component, move |component| {
+        builder = builder.component(component, wasm(component), hosts).edit(
+            component,
+            move |component| {
                 component.memory = requirements.memory;
                 component.grants = requirements.grants;
-            });
+            },
+        );
     }
     let value = |value: &str| Setting::Value(value.into());
     let settings = BTreeMap::from([
@@ -536,17 +541,17 @@ async fn a_link_for_an_address_no_access_lists_is_not_mailed_and_the_page_is_the
     assert_eq!(test.ask(ALICE).await.0, StatusCode::OK);
     test.link(ALICE).await;
     let mail = test.mail().await;
-    assert!(
-        mail.iter().all(|message| message.to != [CAROL]),
-        "{mail:?}"
-    );
+    assert!(mail.iter().all(|message| message.to != [CAROL]), "{mail:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_declaration_on_the_topic_the_locket_s_key_did_not_sign_is_not_believed() {
     let mut test = built().await;
     let list_carol = |declaration: &mut Declaration| {
-        let site = declaration.components.get_mut("site").expect("`site` is placed");
+        let site = declaration
+            .components
+            .get_mut("site")
+            .expect("`site` is placed");
         site.access.push(Access::Address(CAROL.into()));
     };
     let mut forged = test.declaration.clone();
@@ -565,10 +570,7 @@ async fn a_declaration_on_the_topic_the_locket_s_key_did_not_sign_is_not_believe
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page, authentication::page::sent(CAROL).into_bytes());
     let mail = test.mail().await;
-    assert!(
-        mail.iter().all(|message| message.to != [CAROL]),
-        "{mail:?}"
-    );
+    assert!(mail.iter().all(|message| message.to != [CAROL]), "{mail:?}");
     test.declare(list_carol).await;
     assert_eq!(test.ask(CAROL).await.0, StatusCode::OK);
     test.link(CAROL).await;
@@ -612,19 +614,22 @@ async fn resend_sends_each_message_of_locket_mail_once_to_the_vendor_and_a_messa
         ("resend", Message::TOPIC)
     );
     let accepted = |sent: &Vec<Sent>| -> Vec<Sent> {
-        sent.iter().filter(|(_, _, refused)| !refused).cloned().collect()
+        sent.iter()
+            .filter(|(_, _, refused)| !refused)
+            .cloned()
+            .collect()
     };
-    once(
-        || async { test.sent() },
-        |sent| !accepted(sent).is_empty(),
-    )
-    .await;
+    once(|| async { test.sent() }, |sent| !accepted(sent).is_empty()).await;
     let sent = test.sent();
     let accepted = accepted(&sent);
     assert_eq!(accepted.len(), 1, "{sent:?}");
     assert_eq!(accepted[0].1, [ALICE]);
     let keys: BTreeSet<&str> = sent.iter().map(|(key, ..)| key.as_str()).collect();
-    assert_eq!(keys.len(), 2, "one idempotency key for each message: {sent:?}");
+    assert_eq!(
+        keys.len(),
+        2,
+        "one idempotency key for each message: {sent:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

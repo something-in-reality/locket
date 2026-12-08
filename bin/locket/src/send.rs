@@ -62,10 +62,22 @@ where
 
 /// Hands the kernel of `host` the signed declaration `signed`, trying again until `within` has
 /// passed.
-pub(crate) async fn declare(kernel: &Kernel, host: &str, signed: &locket::declaration::Signed, within: Duration) -> Result<()> {
+pub(crate) async fn declare(
+    kernel: &Kernel,
+    host: &str,
+    signed: &locket::declaration::Signed,
+    within: Duration,
+) -> Result<()> {
     retried(within, || async move {
-        let target = kernel.export(native::LOCKET, native::KERNEL, Declare::INTERFACE, Some(host))?;
-        let response = target.call("declare", Message::of(&Declare(signed.clone()))).await?;
+        let target = kernel.export(
+            native::LOCKET,
+            native::KERNEL,
+            Declare::INTERFACE,
+            Some(host),
+        )?;
+        let response = target
+            .call("declare", Message::of(&Declare(signed.clone())))
+            .await?;
         locket::decode::<()>(&response.bytes)
     })
     .await
@@ -82,7 +94,10 @@ pub(crate) fn topic(topic: &str) -> log::Topic {
 /// # Errors
 ///
 /// Returns the log's error, and [`Error::Reject`] for a value that is no `T`.
-pub(crate) async fn newest<T: Event>(log: &log::Log, key: &str) -> std::result::Result<Option<(log::Event, T)>, log::Error> {
+pub(crate) async fn newest<T: Event>(
+    log: &log::Log,
+    key: &str,
+) -> std::result::Result<Option<(log::Event, T)>, log::Error> {
     let event = log.get(native::LOCKET, &topic(T::TOPIC), key).await?;
     Ok(event.and_then(|event| {
         let value = locket::decode::<T>(event.value.as_deref()?).ok()?;

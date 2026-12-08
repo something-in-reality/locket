@@ -22,7 +22,12 @@ pub const USER_AGENT: &str = concat!("locket/", env!("CARGO_PKG_VERSION"));
 /// # Errors
 ///
 /// [`Error::Reject`] where `uri` is no URI or `token` no header's value.
-pub fn request(method: http::Method, uri: &str, token: &str, body: Bytes) -> Result<Request<Bytes>> {
+pub fn request(
+    method: http::Method,
+    uri: &str,
+    token: &str,
+    body: Bytes,
+) -> Result<Request<Bytes>> {
     let mut request = Request::builder().method(method).uri(uri);
     if !body.is_empty() {
         request = request.header(http::header::CONTENT_TYPE, "application/json");
@@ -64,7 +69,9 @@ pub struct Reason {
 pub async fn send(mut request: Request<Bytes>) -> Result<Answer> {
     let host = request.uri().host().unwrap_or_default().to_owned();
     let agent = http::HeaderValue::from_static(USER_AGENT);
-    request.headers_mut().insert(http::header::USER_AGENT, agent);
+    request
+        .headers_mut()
+        .insert(http::header::USER_AGENT, agent);
     let failed = |code: ErrorCode| unsent(&host, &code);
     let request = http_into_wasi_request(request.map(Full::new))
         .map_err(|code| Error::Reject(format!("invalid request of {host}: {code:?}")))?;
@@ -72,7 +79,12 @@ pub async fn send(mut request: Request<Bytes>) -> Result<Answer> {
     let response = http_from_wasi_response(response).map_err(failed)?;
     let (parts, body) = response.into_parts();
     let body = body.collect().await.map_err(failed)?.to_bytes();
-    Ok(Answer { host, status: parts.status, headers: parts.headers, body })
+    Ok(Answer {
+        host,
+        status: parts.status,
+        headers: parts.headers,
+        body,
+    })
 }
 
 /// Returns the error of a request to `host` that `wasi:http` did not send, or whose answer did
@@ -86,7 +98,9 @@ pub fn unsent(host: &str, code: &ErrorCode) -> Error {
 
 /// Returns `value` as a JSON body.
 pub fn json<T: Serialize + ?Sized>(value: &T) -> Bytes {
-    serde_json::to_vec(value).expect("a vendor's request serializes to JSON").into()
+    serde_json::to_vec(value)
+        .expect("a vendor's request serializes to JSON")
+        .into()
 }
 
 impl Answer {
@@ -102,10 +116,19 @@ impl Answer {
             return Ok(self);
         }
         let reason = reason(&self.body).unwrap_or_else(|| Reason {
-            message: String::from_utf8_lossy(&self.body).trim().chars().take(200).collect(),
+            message: String::from_utf8_lossy(&self.body)
+                .trim()
+                .chars()
+                .take(200)
+                .collect(),
             transient: false,
         });
-        let text = format!("{} answered {}: {}", self.host, self.status.as_u16(), reason.message);
+        let text = format!(
+            "{} answered {}: {}",
+            self.host,
+            self.status.as_u16(),
+            reason.message
+        );
         let status = self.status;
         if reason.transient || status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
             Err(Error::Retry(text))
@@ -139,7 +162,10 @@ mod tests {
     }
 
     fn said(message: &str, transient: bool) -> Option<Reason> {
-        Some(Reason { message: message.into(), transient })
+        Some(Reason {
+            message: message.into(),
+            transient,
+        })
     }
 
     // A success is the answer; a server's error, a rate limit or a transient reason is retried,
@@ -152,10 +178,17 @@ mod tests {
             Err(Error::Retry("api.example.org answered 503: busy".into()))
         );
         assert_eq!(
-            answer(429, "").success(|_| said("slow down", false)).map(drop),
-            Err(Error::Retry("api.example.org answered 429: slow down".into()))
+            answer(429, "")
+                .success(|_| said("slow down", false))
+                .map(drop),
+            Err(Error::Retry(
+                "api.example.org answered 429: slow down".into()
+            ))
         );
-        assert!(matches!(answer(403, "").success(|_| said("rate", true)), Err(Error::Retry(_))));
+        assert!(matches!(
+            answer(403, "").success(|_| said("rate", true)),
+            Err(Error::Retry(_))
+        ));
         assert_eq!(
             answer(403, " no ").success(|_| None).map(drop),
             Err(Error::Reject("api.example.org answered 403: no".into()))
@@ -164,8 +197,14 @@ mod tests {
 
     #[test]
     fn a_request_not_sent_is_refused_where_its_host_is_not_granted() {
-        assert!(matches!(unsent("api.example.org", &ErrorCode::HttpRequestDenied), Error::Reject(_)));
-        assert!(matches!(unsent("api.example.org", &ErrorCode::ConnectionRefused), Error::Retry(_)));
+        assert!(matches!(
+            unsent("api.example.org", &ErrorCode::HttpRequestDenied),
+            Error::Reject(_)
+        ));
+        assert!(matches!(
+            unsent("api.example.org", &ErrorCode::ConnectionRefused),
+            Error::Retry(_)
+        ));
     }
 
     #[test]

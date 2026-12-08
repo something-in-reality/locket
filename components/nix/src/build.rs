@@ -7,10 +7,10 @@
 
 use std::collections::BTreeMap;
 
+use locket::Hash;
 use locket::blob::{COMPONENT, Object};
 use locket::guest::{Container, Topic};
 use locket::nix::{Run, State, StorePath};
-use locket::Hash;
 use nix_store::log::Building;
 use nix_store::proc::{self, Child};
 use nix_store::reconcile::report;
@@ -158,7 +158,12 @@ impl Held {
 /// # Errors
 ///
 /// Returns a failure that may pass ([`Error::is_transient`]).
-pub async fn realise(cache: Cache, host: &str, derivation: &StorePath, held: &mut Held) -> Result<State> {
+pub async fn realise(
+    cache: Cache,
+    host: &str,
+    derivation: &StorePath,
+    held: &mut Held,
+) -> Result<State> {
     match built(cache, host, derivation, held).await {
         Err(error) if !error.is_transient() => Ok(State::Failed {
             host: host.to_owned(),
@@ -199,7 +204,9 @@ async fn built(cache: Cache, host: &str, derivation: &StorePath, held: &mut Held
 /// [`COMPONENT`], and returns it; `None` where `out` holds no such file.
 async fn component(out: &StorePath) -> Result<Option<Object>> {
     let unread = |file: &str, code: ErrorCode| {
-        Error::from(locket::Error::Reject(format!("`{file}` does not read: {code:?}")))
+        Error::from(locket::Error::Reject(format!(
+            "`{file}` does not read: {code:?}"
+        )))
     };
     let store = preopens::get_directories()
         .into_iter()
@@ -207,7 +214,12 @@ async fn component(out: &StorePath) -> Result<Option<Object>> {
         .ok_or_else(|| locket::Error::Reject(format!("`{STORE}` is not granted")))?;
     let file = format!("{}/{FILE}", object(out).trim_end_matches(".wasm"));
     let opened = store
-        .open_at(PathFlags::SYMLINK_FOLLOW, file.clone(), OpenFlags::empty(), DescriptorFlags::READ)
+        .open_at(
+            PathFlags::SYMLINK_FOLLOW,
+            file.clone(),
+            OpenFlags::empty(),
+            DescriptorFlags::READ,
+        )
         .await;
     let opened = match opened {
         Ok(opened) => opened,
@@ -273,12 +285,21 @@ mod tests {
         assert_eq!(
             outputs,
             BTreeMap::from([
-                ("doc".into(), StorePath("/nix/store/rgvx8qcw68vk0jy581zc2ij45vd3ihbd-b-doc".into())),
-                ("out".into(), StorePath("/nix/store/jwq8navmnqrj8mpiy15cyrswz6h0v854-b".into())),
+                (
+                    "doc".into(),
+                    StorePath("/nix/store/rgvx8qcw68vk0jy581zc2ij45vd3ihbd-b-doc".into())
+                ),
+                (
+                    "out".into(),
+                    StorePath("/nix/store/jwq8navmnqrj8mpiy15cyrswz6h0v854-b".into())
+                ),
             ])
         );
         for invalid in [&b"building"[..], br#"[{"outputs":{"out":"b"}}]"#] {
-            assert!(matches!(super::outputs(invalid), Err(Error::Invalid { .. })));
+            assert!(matches!(
+                super::outputs(invalid),
+                Err(Error::Invalid { .. })
+            ));
         }
     }
 
@@ -291,13 +312,24 @@ mod tests {
     #[test]
     fn progress_is_published_as_the_derivations_built_change_with_the_newest_line() {
         let mut progress = Progress::default();
-        let builds = |done| Building::Progress(Builds { done, expected: 2, running: 1, failed: 0 });
+        let builds = |done| {
+            Building::Progress(Builds {
+                done,
+                expected: 2,
+                running: 1,
+                failed: 0,
+            })
+        };
         assert!(!progress.read(builds(0)));
         assert!(!progress.read(Building::Line("compiling".into())));
         assert!(progress.read(builds(1)));
         assert_eq!(
             progress.state("exeter"),
-            State::Building { host: "exeter".into(), built: 1, line: "compiling".into() }
+            State::Building {
+                host: "exeter".into(),
+                built: 1,
+                line: "compiling".into()
+            }
         );
     }
 }

@@ -32,7 +32,12 @@ pub fn command(program: &str, arguments: impl IntoIterator<Item = String>) -> Co
 /// Returns the command that runs [`NIX`] with `arguments`, its feature `nix-command` enabled and
 /// its log written as `internal-json`, which a [`Child`] reads.
 pub fn nix(arguments: impl IntoIterator<Item = String>) -> Command {
-    let options = ["--extra-experimental-features", "nix-command", "--log-format", "internal-json"];
+    let options = [
+        "--extra-experimental-features",
+        "nix-command",
+        "--log-format",
+        "internal-json",
+    ];
     command(NIX, options.map(str::to_owned).into_iter().chain(arguments))
 }
 
@@ -147,7 +152,11 @@ mod tests {
 
     #[test]
     fn nix_runs_with_its_command_line_enabled_and_its_log_as_json() {
-        let command = nix(["copy".to_owned(), "--to".to_owned(), "file:///cache".to_owned()]);
+        let command = nix([
+            "copy".to_owned(),
+            "--to".to_owned(),
+            "file:///cache".to_owned(),
+        ]);
         assert_eq!(command.program, NIX);
         expect![[r#"
             [

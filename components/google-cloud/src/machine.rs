@@ -75,7 +75,9 @@ pub(crate) fn architecture(platform: Platform) -> Result<&'static str> {
     match platform {
         Platform::Aarch64Linux => Ok("ARM64"),
         Platform::X86_64Linux => Ok("X86_64"),
-        Platform::Aarch64Darwin => Err(Error::Reject("Compute Engine runs no `aarch64-darwin`".into())),
+        Platform::Aarch64Darwin => Err(Error::Reject(
+            "Compute Engine runs no `aarch64-darwin`".into(),
+        )),
     }
 }
 
@@ -84,7 +86,11 @@ pub(crate) fn architecture(platform: Platform) -> Result<&'static str> {
 /// Disk, 10 GiB.
 pub(crate) fn disk_type(machine_type: &str) -> (&'static str, u64) {
     let series = machine_type.split('-').next().unwrap_or_default();
-    if HYPERDISK.contains(&series) { ("hyperdisk-balanced", 4) } else { ("pd-balanced", 10) }
+    if HYPERDISK.contains(&series) {
+        ("hyperdisk-balanced", 4)
+    } else {
+        ("pd-balanced", 10)
+    }
 }
 
 /// Returns the last segment of `link`, a Compute Engine URL or a bare name.
@@ -109,7 +115,9 @@ pub(crate) fn stated(machine: &Machine) -> Result<()> {
     if let Some(disk) = machine.settings.get(DISK)
         && disk.parse::<u64>().is_err()
     {
-        return Err(Error::Reject(format!("{what} states `disk` `{disk}`, not a number of GiB")));
+        return Err(Error::Reject(format!(
+            "{what} states `disk` `{disk}`, not a number of GiB"
+        )));
     }
     architecture(machine.platform)?;
     Ok(())
@@ -123,16 +131,27 @@ fn sorted(ports: &Ports) -> Ports {
         ports.dedup();
         ports
     };
-    Ports { tcp: each(&ports.tcp), udp: each(&ports.udp) }
+    Ports {
+        tcp: each(&ports.tcp),
+        udp: each(&ports.udp),
+    }
 }
 
 /// Returns the ports `firewall` admits, of single ports of TCP and UDP.
 fn admitted(firewall: &Firewall) -> Ports {
     let of = |protocol: &str| {
-        let allowed = firewall.allowed.iter().filter(|allowed| allowed.protocol == protocol);
-        allowed.flat_map(|allowed| allowed.ports.iter().filter_map(|port| port.parse().ok())).collect()
+        let allowed = firewall
+            .allowed
+            .iter()
+            .filter(|allowed| allowed.protocol == protocol);
+        allowed
+            .flat_map(|allowed| allowed.ports.iter().filter_map(|port| port.parse().ok()))
+            .collect()
     };
-    sorted(&Ports { tcp: of("tcp"), udp: of("udp") })
+    sorted(&Ports {
+        tcp: of("tcp"),
+        udp: of("udp"),
+    })
 }
 
 /// Returns the body of the firewall rule that admits `machine`'s ports from anywhere, in the
@@ -183,10 +202,19 @@ pub(crate) fn held(instance: &Instance, locket: &str, firewalls: &[Firewall]) ->
         "x86_64-linux" => Platform::X86_64Linux,
         _ => return None,
     };
-    let image = instance.metadata.items.iter().find(|item| item.key == IMAGE)?.value.clone();
+    let image = instance
+        .metadata
+        .items
+        .iter()
+        .find(|item| item.key == IMAGE)?
+        .value
+        .clone();
     let mut settings = BTreeMap::from([
         (ZONE.to_owned(), last(&instance.zone).to_owned()),
-        (MACHINE_TYPE.to_owned(), last(&instance.machine_type).to_owned()),
+        (
+            MACHINE_TYPE.to_owned(),
+            last(&instance.machine_type).to_owned(),
+        ),
     ]);
     let boot = instance.disks.iter().find(|disk| disk.boot);
     if let Some(size) = boot.and_then(|disk| disk.disk_size_gb.clone()) {
@@ -211,11 +239,19 @@ pub(crate) fn held(instance: &Instance, locket: &str, firewalls: &[Firewall]) ->
 pub(crate) fn addresses(instance: &Instance) -> Vec<String> {
     let interfaces = &instance.network_interfaces;
     let external = interfaces.iter().flat_map(|interface| {
-        let v4 = interface.access_configs.iter().filter_map(|config| config.nat_ip.clone());
-        let v6 = interface.ipv6_access_configs.iter().filter_map(|config| config.external_ipv6.clone());
+        let v4 = interface
+            .access_configs
+            .iter()
+            .filter_map(|config| config.nat_ip.clone());
+        let v6 = interface
+            .ipv6_access_configs
+            .iter()
+            .filter_map(|config| config.external_ipv6.clone());
         v4.chain(v6)
     });
-    let internal = interfaces.iter().filter_map(|interface| interface.network_ip.clone());
+    let internal = interfaces
+        .iter()
+        .filter_map(|interface| interface.network_ip.clone());
     external.chain(internal).collect()
 }
 
@@ -237,27 +273,49 @@ pub(crate) fn plan(
     }
     provider::unmarked(&stated, |machine| {
         let name = instance(locket, &machine.host);
-        let instance = instances.iter().find(|held| held.name == name && !ours(held, locket));
-        let firewall = firewalls.iter().find(|held| held.name == name && !marked(held, locket));
+        let instance = instances
+            .iter()
+            .find(|held| held.name == name && !ours(held, locket));
+        let firewall = firewalls
+            .iter()
+            .find(|held| held.name == name && !marked(held, locket));
         match (instance, firewall) {
             (Some(_), _) => Some(format!("instance `{name}`")),
             (None, Some(_)) => Some(format!("firewall rule `{name}`")),
             (None, None) => None,
         }
     })?;
-    let held = instances.iter().filter_map(|instance| held(instance, locket, firewalls)).collect();
+    let held = instances
+        .iter()
+        .filter_map(|instance| held(instance, locket, firewalls))
+        .collect();
     Ok(provider::diff(
         stated,
         held,
-        |machine| (machine.host.clone(), machine.platform, machine.settings.get(ZONE).cloned()),
-        |held, stated| provider::holds(&held.settings, &stated.settings) && sorted(&held.ports) == sorted(&stated.ports),
+        |machine| {
+            (
+                machine.host.clone(),
+                machine.platform,
+                machine.settings.get(ZONE).cloned(),
+            )
+        },
+        |held, stated| {
+            provider::holds(&held.settings, &stated.settings)
+                && sorted(&held.ports) == sorted(&stated.ports)
+        },
     ))
 }
 
 /// Returns the body of the creation of the instance of `machine` in the locket `locket`, its
 /// boot disk made from the image `boot` and its credential's disk from the image `volume`, both
 /// in `project`.
-pub(crate) fn insert(machine: &Machine, locket: &str, project: &str, boot: &str, volume: &str) -> Value {
+pub(crate) fn insert(
+    machine: &Machine,
+    locket: &str,
+    project: &str,
+    boot: &str,
+    volume: &str,
+) -> Value {
     let zone = &machine.settings[ZONE];
     let machine_type = &machine.settings[MACHINE_TYPE];
     let (disk_type, smallest) = disk_type(machine_type);
@@ -272,7 +330,10 @@ pub(crate) fn insert(machine: &Machine, locket: &str, project: &str, boot: &str,
         boot["diskSizeGb"] = json!(size);
     }
     let platform = machine.platform.as_str();
-    let image = MetadataItem { key: IMAGE.into(), value: machine.image.clone() };
+    let image = MetadataItem {
+        key: IMAGE.into(),
+        value: machine.image.clone(),
+    };
     json!({
         "name": name,
         "machineType": format!("zones/{zone}/machineTypes/{machine_type}"),
@@ -310,11 +371,17 @@ mod tests {
         Machine {
             host: host.into(),
             platform: Platform::Aarch64Linux,
-            settings: settings.iter().map(|(name, value)| ((*name).into(), (*value).into())).collect(),
+            settings: settings
+                .iter()
+                .map(|(name, value)| ((*name).into(), (*value).into()))
+                .collect(),
             image: "aarch64-linux.raw.zst".into(),
             credential: b"credential".to_vec(),
             addresses: Vec::new(),
-            ports: Ports { tcp: vec![443, 22], udp: Vec::new() },
+            ports: Ports {
+                tcp: vec![443, 22],
+                udp: Vec::new(),
+            },
         }
     }
 
@@ -326,7 +393,9 @@ mod tests {
     /// Returns the instance Compute Engine answers for the body `insert` writes, as it lists it.
     fn listed(body: &Value, zone: &str, address: &str) -> Instance {
         let mut instance = body.clone();
-        instance["zone"] = json!(format!("https://www.googleapis.com/compute/v1/projects/acme/zones/{zone}"));
+        instance["zone"] = json!(format!(
+            "https://www.googleapis.com/compute/v1/projects/acme/zones/{zone}"
+        ));
         instance["machineType"] = json!(format!(
             "https://www.googleapis.com/compute/v1/projects/acme/{}",
             body["machineType"].as_str().expect("a machine type")
@@ -336,51 +405,145 @@ mod tests {
         instance["networkInterfaces"][0]["accessConfigs"][0]["natIP"] = json!(address);
         let page = json!({ "items": { format!("zones/{zone}"): { "instances": [instance] } } });
         let page: AggregatedInstances = serde_json::from_value(page).expect("a page");
-        page.items.into_values().next().expect("a zone").instances.remove(0)
+        page.items
+            .into_values()
+            .next()
+            .expect("a zone")
+            .instances
+            .remove(0)
     }
 
     // An instance made from a machine's body is held as that machine, with what Compute Engine
     // assigned it and no credential; another locket's instance is not held.
     #[test]
     fn an_instance_is_held_as_its_machine() {
-        let forge = machine("forge", &[("zone", "us-central1-a"), ("machine-type", "c4a-standard-4"), ("disk", "100")]);
+        let forge = machine(
+            "forge",
+            &[
+                ("zone", "us-central1-a"),
+                ("machine-type", "c4a-standard-4"),
+                ("disk", "100"),
+            ],
+        );
         let body = insert(&forge, "home", "acme", "home-abab", "home-forge-volume");
         assert_eq!(body["name"], "home-forge");
-        assert_eq!(body["disks"][1]["initializeParams"]["diskType"], "zones/us-central1-a/diskTypes/hyperdisk-balanced");
+        assert_eq!(
+            body["disks"][1]["initializeParams"]["diskType"],
+            "zones/us-central1-a/diskTypes/hyperdisk-balanced"
+        );
         assert_eq!(body["disks"][1]["initializeParams"]["diskSizeGb"], "4");
         let instance = listed(&body, "us-central1-a", "203.0.113.7");
         let firewalls = [rule(&firewall(&forge, "home").expect("a firewall rule"))];
         let held = held(&instance, "home", &firewalls).expect("the locket's instance");
         assert_eq!(held.addresses, ["203.0.113.7", "10.128.0.2"]);
         assert_eq!(held.credential, b"");
-        assert_eq!(held.ports, Ports { tcp: vec![22, 443], udp: Vec::new() });
-        let expected = Machine { ports: held.ports.clone(), ..forge.clone() };
-        assert_eq!(Machine { credential: forge.credential.clone(), addresses: Vec::new(), ..held }, expected);
+        assert_eq!(
+            held.ports,
+            Ports {
+                tcp: vec![22, 443],
+                udp: Vec::new()
+            }
+        );
+        let expected = Machine {
+            ports: held.ports.clone(),
+            ..forge.clone()
+        };
+        assert_eq!(
+            Machine {
+                credential: forge.credential.clone(),
+                addresses: Vec::new(),
+                ..held
+            },
+            expected
+        );
         assert_eq!(super::held(&instance, "work", &firewalls), None);
-        assert_eq!(super::held(&instance, "home", &[]).map(|held| held.ports), Some(Ports::default()));
-        let closed = Machine { ports: Ports::default(), ..forge };
+        assert_eq!(
+            super::held(&instance, "home", &[]).map(|held| held.ports),
+            Some(Ports::default())
+        );
+        let closed = Machine {
+            ports: Ports::default(),
+            ..forge
+        };
         assert_eq!(firewall(&closed, "home"), None);
     }
 
     // A machine of another machine type or a larger disk is updated; of another zone, made anew.
     #[test]
     fn a_plan_updates_in_place_or_makes_anew() {
-        let settings = [("zone", "us-central1-a"), ("machine-type", "c4a-standard-4")];
-        let held_forge = machine("forge", &[("zone", "us-central1-a"), ("machine-type", "c4a-standard-4"), ("disk", "100")]);
-        let body = insert(&held_forge, "home", "acme", "home-abab", "home-forge-volume");
+        let settings = [
+            ("zone", "us-central1-a"),
+            ("machine-type", "c4a-standard-4"),
+        ];
+        let held_forge = machine(
+            "forge",
+            &[
+                ("zone", "us-central1-a"),
+                ("machine-type", "c4a-standard-4"),
+                ("disk", "100"),
+            ],
+        );
+        let body = insert(
+            &held_forge,
+            "home",
+            "acme",
+            "home-abab",
+            "home-forge-volume",
+        );
         let instances = [listed(&body, "us-central1-a", "203.0.113.7")];
-        let firewalls = [rule(&firewall(&held_forge, "home").expect("a firewall rule"))];
+        let firewalls = [rule(
+            &firewall(&held_forge, "home").expect("a firewall rule"),
+        )];
         let planned = |stated: Machine| plan(vec![stated], &instances, &firewalls, "home");
         let as_held = held(&instances[0], "home", &firewalls).expect("the locket's instance");
         assert_eq!(planned(machine("forge", &settings)), Ok(Vec::new()));
-        let opened = Machine { ports: Ports { tcp: vec![22, 443, 80], udp: Vec::new() }, ..machine("forge", &settings) };
-        assert_eq!(planned(opened.clone()), Ok(vec![Change::Update { from: as_held.clone(), to: opened }]));
-        let larger = machine("forge", &[("zone", "us-central1-a"), ("machine-type", "c4a-standard-8")]);
-        assert_eq!(planned(larger.clone()), Ok(vec![Change::Update { from: as_held.clone(), to: larger }]));
-        let moved = machine("forge", &[("zone", "europe-west4-a"), ("machine-type", "c4a-standard-4")]);
-        assert_eq!(planned(moved.clone()), Ok(vec![Change::Create(moved), Change::Delete(as_held)]));
-        assert!(matches!(planned(machine("forge", &[("zone", "us-central1-a")])), Err(Error::Reject(_))));
-        let big = machine("forge", &[("zone", "a"), ("machine-type", "b"), ("disk", "big")]);
+        let opened = Machine {
+            ports: Ports {
+                tcp: vec![22, 443, 80],
+                udp: Vec::new(),
+            },
+            ..machine("forge", &settings)
+        };
+        assert_eq!(
+            planned(opened.clone()),
+            Ok(vec![Change::Update {
+                from: as_held.clone(),
+                to: opened
+            }])
+        );
+        let larger = machine(
+            "forge",
+            &[
+                ("zone", "us-central1-a"),
+                ("machine-type", "c4a-standard-8"),
+            ],
+        );
+        assert_eq!(
+            planned(larger.clone()),
+            Ok(vec![Change::Update {
+                from: as_held.clone(),
+                to: larger
+            }])
+        );
+        let moved = machine(
+            "forge",
+            &[
+                ("zone", "europe-west4-a"),
+                ("machine-type", "c4a-standard-4"),
+            ],
+        );
+        assert_eq!(
+            planned(moved.clone()),
+            Ok(vec![Change::Create(moved), Change::Delete(as_held)])
+        );
+        assert!(matches!(
+            planned(machine("forge", &[("zone", "us-central1-a")])),
+            Err(Error::Reject(_))
+        ));
+        let big = machine(
+            "forge",
+            &[("zone", "a"), ("machine-type", "b"), ("disk", "big")],
+        );
         assert!(matches!(planned(big), Err(Error::Reject(_))));
     }
 
@@ -388,7 +551,13 @@ mod tests {
     // label or mark is refused.
     #[test]
     fn a_plan_refuses_a_name_held_unmarked() {
-        let forge = machine("forge", &[("zone", "us-central1-a"), ("machine-type", "c4a-standard-4")]);
+        let forge = machine(
+            "forge",
+            &[
+                ("zone", "us-central1-a"),
+                ("machine-type", "c4a-standard-4"),
+            ],
+        );
         let body = insert(&forge, "home", "acme", "home-abab", "home-forge-volume");
         let mut theirs = listed(&body, "us-central1-a", "203.0.113.7");
         theirs.labels.clear();
@@ -396,12 +565,18 @@ mod tests {
         assert!(matches!(refused, Err(Error::Reject(_))));
         let mut rule = rule(&firewall(&forge, "home").expect("a firewall rule"));
         rule.description = None;
-        assert!(matches!(plan(vec![forge], &[], &[rule], "home"), Err(Error::Reject(_))));
+        assert!(matches!(
+            plan(vec![forge], &[], &[rule], "home"),
+            Err(Error::Reject(_))
+        ));
     }
 
     #[test]
     fn names_derive_from_the_locket_and_host() {
-        assert_eq!(image("home", &Hash([0xab; 32])), format!("home-{}", "ab".repeat(16)));
+        assert_eq!(
+            image("home", &Hash([0xab; 32])),
+            format!("home-{}", "ab".repeat(16))
+        );
         assert_eq!(volume("home", "forge"), "home-forge-volume");
         assert_eq!(region("us-central1-a"), "us-central1");
         assert_eq!(disk_type("e2-standard-2"), ("pd-balanced", 10));

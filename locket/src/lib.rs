@@ -129,7 +129,10 @@ impl FromStr for Principal {
             Some(("person", address)) => Principal::Person(address.into()),
             Some(("component", placement)) => {
                 let (component, host) = placement.split_once('@').ok_or_else(invalid)?;
-                Principal::Component(Placement { component: component.into(), host: host.into() })
+                Principal::Component(Placement {
+                    component: component.into(),
+                    host: host.into(),
+                })
             }
             _ => return Err(invalid()),
         })
@@ -251,7 +254,10 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     let (value, rest) = postcard::take_from_bytes(bytes)
         .map_err(|error| Error::Reject(format!("undecodable: {error}")))?;
     if !rest.is_empty() {
-        return Err(Error::Reject(format!("undecodable: {} bytes after the value", rest.len())));
+        return Err(Error::Reject(format!(
+            "undecodable: {} bytes after the value",
+            rest.len()
+        )));
     }
     Ok(value)
 }
@@ -275,7 +281,10 @@ mod tests {
     #[test]
     fn a_principal_is_written_and_parsed() {
         let principals = [
-            Principal::Component(Placement { component: "log".into(), host: "exeter".into() }),
+            Principal::Component(Placement {
+                component: "log".into(),
+                host: "exeter".into(),
+            }),
             Principal::Person("alice@example.org".into()),
             Principal::Anonymous,
         ];
@@ -283,8 +292,11 @@ mod tests {
             assert_eq!(principal.to_string().parse::<Principal>(), Ok(principal));
         }
         assert_eq!(
-            Principal::Component(Placement { component: "log".into(), host: "exeter".into() })
-                .to_string(),
+            Principal::Component(Placement {
+                component: "log".into(),
+                host: "exeter".into()
+            })
+            .to_string(),
             "component:log@exeter"
         );
         for invalid in ["operator", "host:exeter", "component:log"] {
@@ -310,6 +322,7 @@ mod tests {
             Principal 25a80edab43b88ae
             Placement 2db939e9575e3023
             Error 85f31568386043f4
-        "#]].assert_eq(&schemas!(Principal, Placement, Error));
+        "#]]
+        .assert_eq(&schemas!(Principal, Placement, Error));
     }
 }

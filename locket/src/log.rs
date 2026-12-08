@@ -81,6 +81,7 @@ mod tests {
             Request 44434f3d1b00a9d2
             Position 8db4973641a04c57
             DeadLetter 4c36653779489c8b
-        "#]].assert_eq(&schemas!(Request, Position, DeadLetter));
+        "#]]
+        .assert_eq(&schemas!(Request, Position, DeadLetter));
     }
 }

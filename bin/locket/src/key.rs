@@ -32,7 +32,8 @@ pub fn path() -> Result<PathBuf> {
 /// Returns an error where the file does not read or holds no key.
 pub fn read() -> Result<Seed<Root>> {
     let path = path()?;
-    Seed::<Root>::read(&path).with_context(|| format!("failed to read the key `{}`", path.display()))
+    Seed::<Root>::read(&path)
+        .with_context(|| format!("failed to read the key `{}`", path.display()))
 }
 
 /// Makes a new key in a new file, and prints its path and id.

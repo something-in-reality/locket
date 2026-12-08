@@ -28,15 +28,17 @@ use locket::declaration::{Platform, World};
 use locket::deploy::{Component, Evaluated, Host, Requirements};
 use locket::guest::Topic;
 use locket::guest::component::types;
-use locket::setting::DIRECTORY;
 use locket::nix::Derivation;
 use locket::provider::{Bucket, Kind, Ports, Record};
+use locket::setting::DIRECTORY;
 use manifest::Manifest;
 use nix_store::cache::PORT;
 use nix_store::{Cache, file, proc};
 use serde::Serialize;
 use wasip3::filesystem::preopens;
-use wasip3::filesystem::types::{Descriptor, DescriptorFlags, DescriptorType, ErrorCode, OpenFlags, PathFlags};
+use wasip3::filesystem::types::{
+    Descriptor, DescriptorFlags, DescriptorType, ErrorCode, OpenFlags, PathFlags,
+};
 
 pub use error::Error;
 
@@ -80,7 +82,11 @@ async fn evaluate() -> Result<Evaluated, Error> {
 
 /// Runs nix to apply the function `function` of the flake in `directory` to `arguments`, and
 /// returns what it prints.
-async fn eval(directory: &str, function: &str, arguments: &impl Serialize) -> Result<Vec<u8>, Error> {
+async fn eval(
+    directory: &str,
+    function: &str,
+    arguments: &impl Serialize,
+) -> Result<Vec<u8>, Error> {
     let command = proc::nix(evaluation::command(directory, function, arguments));
     Ok(proc::output(command).await?)
 }
@@ -88,14 +94,25 @@ async fn eval(directory: &str, function: &str, arguments: &impl Serialize) -> Re
 /// Returns what the directory `path` of the store states of the component `name`.
 async fn state(store: &Descriptor, name: &str, path: &str) -> Result<Stated, Error> {
     let at = |file: &str| format!("{STORE}/{path}/{file}");
-    let directory = open(store, path).await?.ok_or_else(|| Error::Missing(format!("{STORE}/{path}")))?;
-    let world = world::world(&wit_files(&directory).await?)
-        .map_err(|message| Error::World { component: name.to_owned(), message })?;
+    let directory = open(store, path)
+        .await?
+        .ok_or_else(|| Error::Missing(format!("{STORE}/{path}")))?;
+    let world = world::world(&wit_files(&directory).await?).map_err(|message| Error::World {
+        component: name.to_owned(),
+        message,
+    })?;
     let requirements = read(&directory, manifest::Requirements::FILE).await?;
     let text = text(requirements, || at(manifest::Requirements::FILE))?;
-    let requirements = manifest::Requirements::parse(&text)
-        .map_err(|source| Error::Requirements { component: name.to_owned(), source })?;
-    Ok(Stated { world, requirements, text })
+    let requirements =
+        manifest::Requirements::parse(&text).map_err(|source| Error::Requirements {
+            component: name.to_owned(),
+            source,
+        })?;
+    Ok(Stated {
+        world,
+        requirements,
+        text,
+    })
 }
 
 /// Returns the directory of the store, which the component's grant reads.
@@ -113,7 +130,12 @@ fn unread(path: &str, code: ErrorCode) -> Error {
 /// Opens the directory `path` of `directory`, each link followed; `None` where there is none.
 async fn open(directory: &Descriptor, path: &str) -> Result<Option<Descriptor>, Error> {
     let opened = directory
-        .open_at(PathFlags::SYMLINK_FOLLOW, path.to_owned(), OpenFlags::DIRECTORY, DescriptorFlags::READ)
+        .open_at(
+            PathFlags::SYMLINK_FOLLOW,
+            path.to_owned(),
+            OpenFlags::DIRECTORY,
+            DescriptorFlags::READ,
+        )
         .await;
     match opened {
         Ok(opened) => Ok(Some(opened)),
@@ -126,7 +148,12 @@ async fn open(directory: &Descriptor, path: &str) -> Result<Option<Descriptor>, 
 /// none.
 async fn read(directory: &Descriptor, path: &str) -> Result<Option<Vec<u8>>, Error> {
     let opened = directory
-        .open_at(PathFlags::SYMLINK_FOLLOW, path.to_owned(), OpenFlags::empty(), DescriptorFlags::READ)
+        .open_at(
+            PathFlags::SYMLINK_FOLLOW,
+            path.to_owned(),
+            OpenFlags::empty(),
+            DescriptorFlags::READ,
+        )
         .await;
     let file = match opened {
         Ok(file) => file,
@@ -160,7 +187,9 @@ async fn entries(directory: &Descriptor) -> Result<Vec<(String, DescriptorType)>
     end.await.map_err(|code| unread(".", code))?;
     let mut entries = Vec::with_capacity(listed.len());
     for entry in listed {
-        let stat = directory.stat_at(PathFlags::SYMLINK_FOLLOW, entry.name.clone()).await;
+        let stat = directory
+            .stat_at(PathFlags::SYMLINK_FOLLOW, entry.name.clone())
+            .await;
         let stat = stat.map_err(|code| unread(&entry.name, code))?;
         entries.push((entry.name, stat.type_));
     }
@@ -189,7 +218,9 @@ async fn wit_files(directory: &Descriptor) -> Result<Files, Error> {
             let bytes = read(&deps, &name).await?;
             files.insert(path.clone(), text(bytes, || path)?);
         } else if matches!(kind, DescriptorType::Directory) {
-            let package = open(&deps, &name).await?.ok_or_else(|| Error::Missing(path.clone()))?;
+            let package = open(&deps, &name)
+                .await?
+                .ok_or_else(|| Error::Missing(path.clone()))?;
             for (file, kind) in entries(&package).await? {
                 if is_wit(&file, &kind) {
                     let path = format!("{path}/{file}");
@@ -229,7 +260,9 @@ async fn build(derivations: Vec<Derivation>) -> Result<(), Error> {
 /// Returns the value of the setting `name`.
 fn setting(name: &str) -> Result<String, Error> {
     let value = store::get(name).map_err(|error| match error {
-        store::Error::Upstream(message) | store::Error::Io(message) => locket::Error::Retry(message),
+        store::Error::Upstream(message) | store::Error::Io(message) => {
+            locket::Error::Retry(message)
+        }
     })?;
     Ok(value.ok_or_else(|| locket::Error::Reject(format!("no setting `{name}`")))?)
 }
@@ -238,13 +271,19 @@ impl TryFrom<wit::Derivation> for Derivation {
     type Error = locket::Error;
 
     fn try_from(derivation: wit::Derivation) -> locket::Result<Derivation> {
-        Ok(Derivation { path: derivation.path.parse()?, platform: derivation.platform.into() })
+        Ok(Derivation {
+            path: derivation.path.parse()?,
+            platform: derivation.platform.into(),
+        })
     }
 }
 
 impl From<Derivation> for wit::Derivation {
     fn from(derivation: Derivation) -> wit::Derivation {
-        wit::Derivation { path: derivation.path.0, platform: derivation.platform.into() }
+        wit::Derivation {
+            path: derivation.path.0,
+            platform: derivation.platform.into(),
+        }
     }
 }
 
@@ -286,19 +325,29 @@ impl From<Kind> for wit::Kind {
 
 impl From<Record> for wit::Record {
     fn from(record: Record) -> wit::Record {
-        wit::Record { name: record.name, kind: record.kind.into(), value: record.value }
+        wit::Record {
+            name: record.name,
+            kind: record.kind.into(),
+            value: record.value,
+        }
     }
 }
 
 impl From<Bucket> for wit::Bucket {
     fn from(bucket: Bucket) -> wit::Bucket {
-        wit::Bucket { name: bucket.name, settings: bucket.settings.into_iter().collect() }
+        wit::Bucket {
+            name: bucket.name,
+            settings: bucket.settings.into_iter().collect(),
+        }
     }
 }
 
 impl From<Ports> for wit::Ports {
     fn from(ports: Ports) -> wit::Ports {
-        wit::Ports { tcp: ports.tcp, udp: ports.udp }
+        wit::Ports {
+            tcp: ports.tcp,
+            udp: ports.udp,
+        }
     }
 }
 
@@ -307,9 +356,18 @@ impl From<Requirements> for wit::Requirements {
         let buckets = requirements.buckets.into_iter();
         wit::Requirements {
             names: requirements.names,
-            records: requirements.records.into_iter().map(wit::Record::from).collect(),
+            records: requirements
+                .records
+                .into_iter()
+                .map(wit::Record::from)
+                .collect(),
             buckets: buckets
-                .map(|(provider, buckets)| (provider, buckets.into_iter().map(wit::Bucket::from).collect()))
+                .map(|(provider, buckets)| {
+                    (
+                        provider,
+                        buckets.into_iter().map(wit::Bucket::from).collect(),
+                    )
+                })
                 .collect(),
             ports: requirements.ports.into(),
         }
@@ -318,13 +376,19 @@ impl From<Requirements> for wit::Requirements {
 
 impl From<Host> for wit::Host {
     fn from(host: Host) -> wit::Host {
-        wit::Host { system: host.system.into(), requirements: host.requirements.into() }
+        wit::Host {
+            system: host.system.into(),
+            requirements: host.requirements.into(),
+        }
     }
 }
 
 impl From<World> for wit::World {
     fn from(world: World) -> wit::World {
-        wit::World { imports: world.imports, exports: world.exports }
+        wit::World {
+            imports: world.imports,
+            exports: world.exports,
+        }
     }
 }
 
@@ -341,7 +405,11 @@ impl From<Component> for wit::Component {
 impl From<Evaluated> for wit::Evaluated {
     fn from(evaluated: Evaluated) -> wit::Evaluated {
         wit::Evaluated {
-            hosts: evaluated.hosts.into_iter().map(|(name, host)| (name, host.into())).collect(),
+            hosts: evaluated
+                .hosts
+                .into_iter()
+                .map(|(name, host)| (name, host.into()))
+                .collect(),
             components: evaluated
                 .components
                 .into_iter()

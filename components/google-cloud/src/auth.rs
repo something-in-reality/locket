@@ -27,7 +27,9 @@ pub(crate) const GRANT: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 ///
 /// [`Error::Reject`] where `json` is not a service account's key.
 pub(crate) fn key(json: &str) -> Result<Key> {
-    serde_json::from_str(json).map_err(|_| Error::Reject("the setting `service-account` is no service account's key".into()))
+    serde_json::from_str(json).map_err(|_| {
+        Error::Reject("the setting `service-account` is no service account's key".into())
+    })
 }
 
 /// Returns the JWT by which `key` asserts its service account at `now`, in seconds since the
@@ -37,13 +39,20 @@ pub(crate) fn key(json: &str) -> Result<Key> {
 ///
 /// [`Error::Reject`] where the key's private key is no RSA key in PKCS #8 PEM.
 pub(crate) fn assertion(key: &Key, now: u64) -> Result<String> {
-    let invalid = || Error::Reject("the service account's private key is no RSA key in PKCS #8".into());
-    let der = PrivatePkcs8KeyDer::from_pem_slice(key.private_key.as_bytes()).map_err(|_| invalid())?;
+    let invalid =
+        || Error::Reject("the service account's private key is no RSA key in PKCS #8".into());
+    let der =
+        PrivatePkcs8KeyDer::from_pem_slice(key.private_key.as_bytes()).map_err(|_| invalid())?;
     let pair = RsaKeyPair::from_pkcs8(der.secret_pkcs8_der()).map_err(|_| invalid())?;
     let mut jwt = signing_input(key, now);
     let mut signature = vec![0; pair.public().modulus_len()];
-    pair.sign(&RSA_PKCS1_SHA256, &SystemRandom::new(), jwt.as_bytes(), &mut signature)
-        .map_err(|_| Error::Reject("the service account's key failed to sign".into()))?;
+    pair.sign(
+        &RSA_PKCS1_SHA256,
+        &SystemRandom::new(),
+        jwt.as_bytes(),
+        &mut signature,
+    )
+    .map_err(|_| Error::Reject("the service account's key failed to sign".into()))?;
     jwt.push('.');
     jwt.push_str(&URL_SAFE_NO_PAD.encode(signature));
     Ok(jwt)
@@ -99,7 +108,13 @@ mod tests {
 
     #[test]
     fn a_key_that_is_no_rsa_key_is_refused() {
-        assert!(assertion(&test_key("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"), 0).is_err());
+        assert!(
+            assertion(
+                &test_key("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"),
+                0
+            )
+            .is_err()
+        );
         assert!(key("{}").is_err());
     }
 }

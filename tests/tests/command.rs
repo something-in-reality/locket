@@ -90,7 +90,11 @@ settings = { guests = "/guests" }
 
 /// [`LOCKET`] with `nix`, a builder, on `exeter`; with `exeter`'s modules where `modules`.
 fn builder(modules: bool) -> String {
-    let modules = if modules { "modules = [\"base\"]\n" } else { "" };
+    let modules = if modules {
+        "modules = [\"base\"]\n"
+    } else {
+        ""
+    };
     format!(
         "name = \"test\"\nstores = [\"exeter\"]\n\n[hosts.laptop]\nplatform = \"x86_64-linux\"\n\n\
          [hosts.exeter]\nplatform = \"x86_64-linux\"\n{modules}\n\
@@ -101,7 +105,9 @@ fn builder(modules: bool) -> String {
 
 /// Returns the directory of the component `name`.
 fn source(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../components").join(name)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../components")
+        .join(name)
 }
 
 /// Returns the file of the built component `name`.
@@ -114,7 +120,9 @@ fn wasm(name: &str) -> PathBuf {
 /// Returns the milliseconds since the Unix epoch.
 fn now() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+    since.map_or(0, |since| {
+        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+    })
 }
 
 /// Returns `text` as a name.
@@ -129,7 +137,9 @@ fn topic(name: &str) -> Topic {
 
 /// Awaits `future`, failing past `seconds`.
 async fn within<T>(seconds: u64, future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(seconds), future).await.expect("in time")
+    tokio::time::timeout(Duration::from_secs(seconds), future)
+        .await
+        .expect("in time")
 }
 
 /// Copies the directory `from` to `to`, each link followed.
@@ -165,15 +175,28 @@ struct Evaluation {
 
 /// Returns the stand-in `nix` of `laptop`: it names each component of the release's directory in
 /// [`SOURCE`], evaluates `exeter`'s system as `evaluation` holds it, and copies nothing.
-fn evaluating(evaluation: Arc<Mutex<Evaluation>>) -> impl Fn(Program, Vec<u8>) -> std::future::Ready<Output> + Send + Sync + 'static {
+fn evaluating(
+    evaluation: Arc<Mutex<Evaluation>>,
+) -> impl Fn(Program, Vec<u8>) -> std::future::Ready<Output> + Send + Sync + 'static {
     move |command: Program, _| {
         let applies = |function: &str| {
             let prefix = format!("locket: locket.{function} ");
-            command.arguments.iter().any(|argument| argument.starts_with(&prefix))
+            command
+                .arguments
+                .iter()
+                .any(|argument| argument.starts_with(&prefix))
         };
-        let printed = |json: serde_json::Value| Output { stdout: json.to_string().into(), ..Output::default() };
+        let printed = |json: serde_json::Value| Output {
+            stdout: json.to_string().into(),
+            ..Output::default()
+        };
         let output = if applies("components") {
-            printed(RELEASE.iter().map(|&name| (name, format!("{SOURCE}/components/{name}"))).collect())
+            printed(
+                RELEASE
+                    .iter()
+                    .map(|&name| (name, format!("{SOURCE}/components/{name}")))
+                    .collect(),
+            )
         } else if applies("derivations") {
             let system = evaluation.lock().expect("the evaluation").system;
             let required = serde_json::json!({ "names": [], "records": [], "buckets": {}, "tcp": [], "udp": [] });
@@ -195,7 +218,11 @@ fn failing(command: Program, _: Vec<u8>) -> std::future::Ready<Output> {
     std::future::ready(if building {
         let message = format!("error: builder for '{SYSTEM}' failed with exit code 1");
         let error = serde_json::json!({ "action": "msg", "level": 0, "msg": message });
-        Output { stderr: format!("@nix {error}").into(), status: 1, ..Output::default() }
+        Output {
+            stderr: format!("@nix {error}").into(),
+            status: 1,
+            ..Output::default()
+        }
     } else {
         Output::default()
     })
@@ -217,7 +244,12 @@ async fn built(files: &str) -> Test {
     let hosts = [EXETER, GUEST];
     let logs: BTreeMap<String, log::native::Component> = hosts
         .iter()
-        .map(|&host| (host.to_owned(), log::native::Component::new(host, directory.path().join("logs").join(host), now)))
+        .map(|&host| {
+            (
+                host.to_owned(),
+                log::native::Component::new(host, directory.path().join("logs").join(host), now),
+            )
+        })
         .collect();
     let (made, held) = (logs.clone(), logs.clone());
     let keys = directory.path().join("ssh");
@@ -227,10 +259,18 @@ async fn built(files: &str) -> Test {
     }
     builder = builder
         .native(&hosts, native::log(), move |host: &str| made[host].clone())
-        .native(&hosts, native::blob(), move |host: &str| blob::Component::new(host, held[host].log()))
+        .native(&hosts, native::blob(), move |host: &str| {
+            blob::Component::new(host, held[host].log())
+        })
         .native(&hosts, native::ssh(), move |host: &str| {
-            let seed = Seed::<Root>::generate().child(&name("test")).child(&name(host));
-            let server = ssh::Server::new(keys.join(host), &ssh::Keys::from(&seed), Programs::default());
+            let seed = Seed::<Root>::generate()
+                .child(&name("test"))
+                .child(&name(host));
+            let server = ssh::Server::new(
+                keys.join(host),
+                &ssh::Keys::from(&seed),
+                Programs::default(),
+            );
             server.expect("`ssh`'s files are written")
         })
         .program("nix", failing);
@@ -238,22 +278,40 @@ async fn built(files: &str) -> Test {
         builder = builder.component(name, wasm(name), &[]);
     }
     let locket = builder.build().await;
-    std::fs::create_dir_all(locket.directories(EXETER).root.join("nix/store")).expect("the store directory");
+    std::fs::create_dir_all(locket.directories(EXETER).root.join("nix/store"))
+        .expect("the store directory");
     let evaluation = Arc::new(Mutex::new(Evaluation::default()));
     let programs = Programs::default();
     programs.insert("nix", evaluating(evaluation.clone()));
-    let test = Test { locket, logs, evaluation, programs, directory };
+    let test = Test {
+        locket,
+        logs,
+        evaluation,
+        programs,
+        directory,
+    };
     for name in RELEASE {
         let release = test.release().components.join(name);
         stated(name, &release);
-        std::fs::copy(wasm(name), release.join(locket_cli::release::WASM)).expect("the WebAssembly");
-        stated(name, &test.root().join(format!("{SOURCE}/components/{name}").trim_start_matches('/')));
+        std::fs::copy(wasm(name), release.join(locket_cli::release::WASM))
+            .expect("the WebAssembly");
+        stated(
+            name,
+            &test
+                .root()
+                .join(format!("{SOURCE}/components/{name}").trim_start_matches('/')),
+        );
     }
     for directory in ["locket", "images", "guests"] {
         std::fs::create_dir_all(test.root().join(directory)).expect("the directory");
     }
-    std::fs::write(test.release().images.join(Release::image(locket::declaration::Platform::Aarch64Linux)), frame(&disk()))
-        .expect("the image");
+    std::fs::write(
+        test.release()
+            .images
+            .join(Release::image(locket::declaration::Platform::Aarch64Linux)),
+        frame(&disk()),
+    )
+    .expect("the image");
     test.write(files);
     test
 }
@@ -271,7 +329,10 @@ impl Test {
 
     /// Returns the release.
     fn release(&self) -> Release {
-        Release { components: self.directory.path().join("release"), images: self.root().join("images") }
+        Release {
+            components: self.directory.path().join("release"),
+            images: self.root().join("images"),
+        }
     }
 
     /// Returns `laptop`'s state directory.
@@ -286,7 +347,9 @@ impl Test {
 
     /// Returns the seed of the host `host`.
     fn host(&self, host: &str) -> Seed<Host> {
-        self.key().child(&name(kernel::test::NAME)).child(&name(host))
+        self.key()
+            .child(&name(kernel::test::NAME))
+            .child(&name(host))
     }
 
     /// Writes `text` as the locket's `locket.toml`.
@@ -297,11 +360,16 @@ impl Test {
     /// Returns the command on `laptop`, its kernel on the test locket's network.
     fn command(&self) -> Command {
         let network = self.locket.network().clone();
-        let directories = Directories { root: self.root(), state: self.state() };
+        let directories = Directories {
+            root: self.root(),
+            state: self.state(),
+        };
         let kernel = move |credential: Credential<Host>, directories: Directories| {
             async move {
                 let wire = network.wire(EndpointId::from(credential.seed().id()));
-                Ok(Kernel::host(credential, wire, directories).memory().stderr())
+                Ok(Kernel::host(credential, wire, directories)
+                    .memory()
+                    .stderr())
             }
             .boxed()
         };
@@ -309,7 +377,11 @@ impl Test {
             root: self.key(),
             directory: self.files(),
             release: self.release(),
-            machine: Machine { directories, proc: Arc::new(self.programs.clone()), kernel: Box::new(kernel) },
+            machine: Machine {
+                directories,
+                proc: Arc::new(self.programs.clone()),
+                kernel: Box::new(kernel),
+            },
         }
     }
 
@@ -324,7 +396,12 @@ impl Test {
 
     /// Runs `deploy` with consent, and returns how it ended.
     async fn converge(&self) -> Exit {
-        let (exit, _) = self.deploy(Options { diff: false, yes: true }).await;
+        let (exit, _) = self
+            .deploy(Options {
+                diff: false,
+                yes: true,
+            })
+            .await;
         exit.expect("the deploy runs")
     }
 
@@ -335,21 +412,31 @@ impl Test {
 
     /// Returns each event of `topic`, as `exeter`'s kernel reads it.
     async fn events(&self, topic: &str) -> Vec<log::Event> {
-        let events = self.log().range(native::KERNEL, &self::topic(topic), Offset::from(0), 4096).await;
+        let events = self
+            .log()
+            .range(native::KERNEL, &self::topic(topic), Offset::from(0), 4096)
+            .await;
         events.expect("the log answers")
     }
 
     /// Returns the declaration published.
     async fn published(&self) -> Declaration {
         let events = self.events(Signed::TOPIC).await;
-        let value = events.last().and_then(|event| event.value.clone()).expect("a declaration is published");
+        let value = events
+            .last()
+            .and_then(|event| event.value.clone())
+            .expect("a declaration is published");
         let signed: Signed = locket::decode(&value).expect("a signed declaration");
         locket::decode(&signed.declaration).expect("a declaration")
     }
 
     /// Returns the status `host` published.
     async fn status(&self, host: &str) -> Option<Status> {
-        let event = self.log().get(native::KERNEL, &topic(Status::TOPIC), host).await.expect("the log answers");
+        let event = self
+            .log()
+            .get(native::KERNEL, &topic(Status::TOPIC), host)
+            .await
+            .expect("the log answers");
         locket::decode(event?.value.as_deref()?).ok()
     }
 }
@@ -396,15 +483,25 @@ fn disk() -> Vec<u8> {
 
 /// Returns the bytes of the file `locket` at the root of the ESP of `disk`, a raw GPT disk.
 fn credential(disk: Vec<u8>) -> Vec<u8> {
-    let table = gpt::GptConfig::new().writable(false).open_from_device(Cursor::new(disk.clone()));
+    let table = gpt::GptConfig::new()
+        .writable(false)
+        .open_from_device(Cursor::new(disk.clone()));
     let table = table.expect("a partition table");
     let sector = *table.logical_block_size();
-    let esp = table.partitions().values().find(|partition| partition.part_type_guid == gpt::partition_types::EFI);
+    let esp = table
+        .partitions()
+        .values()
+        .find(|partition| partition.part_type_guid == gpt::partition_types::EFI);
     let esp = esp.expect("an ESP");
     let start = esp.bytes_start(sector).expect("its start") as usize;
-    let volume = Cursor::new(disk[start..start + esp.bytes_len(sector).expect("its length") as usize].to_vec());
+    let volume = Cursor::new(
+        disk[start..start + esp.bytes_len(sector).expect("its length") as usize].to_vec(),
+    );
     let fat = fatfs::FileSystem::new(volume, fatfs::FsOptions::new()).expect("a FAT volume");
-    let mut file = fat.root_dir().open_file("locket").expect("the credential's file");
+    let mut file = fat
+        .root_dir()
+        .open_file("locket")
+        .expect("the credential's file");
     let mut held = Vec::new();
     file.read_to_end(&mut held).expect("its bytes");
     held
@@ -417,16 +514,30 @@ async fn a_deploy_of_a_locket_s_files_converges_with_every_host_running_the_decl
     let declaration = test.published().await;
     assert_eq!(declaration.serial, 1);
     for host in [LAPTOP, EXETER] {
-        let status = test.status(host).await.expect("the host publishes its status");
+        let status = test
+            .status(host)
+            .await
+            .expect("the host publishes its status");
         assert_eq!(status.serial, Some(1), "{host}");
     }
-    assert_eq!(test.locket.host(EXETER).declaration().map(|held| held.serial), Some(1));
+    assert_eq!(
+        test.locket
+            .host(EXETER)
+            .declaration()
+            .map(|held| held.serial),
+        Some(1)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn diff_shows_the_changes_every_grant_and_each_provider_s_plan_and_changes_nothing() {
     let test = built(MACHINES).await;
-    let (exit, shown) = test.deploy(Options { diff: true, yes: false }).await;
+    let (exit, shown) = test
+        .deploy(Options {
+            diff: true,
+            yes: false,
+        })
+        .await;
     assert_eq!(exit.expect("the diff runs"), Exit::Converged);
     expect![[r#"
         + host exeter: x86_64-linux
@@ -460,17 +571,41 @@ async fn diff_shows_the_changes_every_grant_and_each_provider_s_plan_and_changes
     .assert_eq(&shown);
     assert!(test.locket.host(EXETER).declaration().is_none());
     assert!(test.locket.host(GUEST).declaration().is_none());
-    assert_eq!(std::fs::read_dir(test.root().join("guests")).expect("the guests").count(), 0);
-    assert!(!test.state().join("kernel/declaration").exists(), "the command's kernel keeps nothing");
+    assert_eq!(
+        std::fs::read_dir(test.root().join("guests"))
+            .expect("the guests")
+            .count(),
+        0
+    );
+    assert!(
+        !test.state().join("kernel/declaration").exists(),
+        "the command's kernel keeps nothing"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn without_consent_nothing_outside_the_locket_changes() {
     let test = built(MACHINES).await;
-    let (exit, _) = test.deploy(Options { diff: false, yes: false }).await;
-    let refusal = exit.expect_err("no consent").downcast::<Refusal>().expect("a refusal");
-    assert!(matches!(refusal, Refusal::Unasked | Refusal::Cancelled), "{refusal:?}");
-    assert_eq!(std::fs::read_dir(test.root().join("guests")).expect("the guests").count(), 0);
+    let (exit, _) = test
+        .deploy(Options {
+            diff: false,
+            yes: false,
+        })
+        .await;
+    let refusal = exit
+        .expect_err("no consent")
+        .downcast::<Refusal>()
+        .expect("a refusal");
+    assert!(
+        matches!(refusal, Refusal::Unasked | Refusal::Cancelled),
+        "{refusal:?}"
+    );
+    assert_eq!(
+        std::fs::read_dir(test.root().join("guests"))
+            .expect("the guests")
+            .count(),
+        0
+    );
     assert!(test.locket.host(EXETER).declaration().is_none());
     assert!(!test.state().join("kernel/declaration").exists());
 }
@@ -481,36 +616,87 @@ async fn a_build_that_fails_changes_no_host_shows_nix_s_last_lines_and_exits_1()
     assert_eq!(test.converge().await, Exit::Converged);
     test.write(&builder(true));
     test.evaluation.lock().expect("the evaluation").system = Some(SYSTEM);
-    let (exit, shown) = test.deploy(Options { diff: false, yes: true }).await;
+    let (exit, shown) = test
+        .deploy(Options {
+            diff: false,
+            yes: true,
+        })
+        .await;
     assert_eq!(exit.expect("the deploy runs"), Exit::Failed);
-    let reason = format!("build system of exeter: failed on exeter: error: builder for '{SYSTEM}' failed with exit code 1");
+    let reason = format!(
+        "build system of exeter: failed on exeter: error: builder for '{SYSTEM}' failed with exit code 1"
+    );
     assert!(shown.contains(&reason), "{shown}");
-    assert_eq!(test.events(Signed::TOPIC).await.len(), 1, "no declaration is published");
-    assert_eq!(test.locket.host(EXETER).declaration().map(|held| held.serial), Some(1));
-    assert_eq!(test.status(EXETER).await.and_then(|status| status.serial), Some(1));
+    assert_eq!(
+        test.events(Signed::TOPIC).await.len(),
+        1,
+        "no declaration is published"
+    );
+    assert_eq!(
+        test.locket
+            .host(EXETER)
+            .declaration()
+            .map(|held| held.serial),
+        Some(1)
+    );
+    assert_eq!(
+        test.status(EXETER).await.and_then(|status| status.serial),
+        Some(1)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_manifest_refusal_is_shown_as_its_message_before_anything_runs() {
-    let test = built(&format!("{LOCKET}\n[components.log]\nhosts = [\"exeter\"]\n")).await;
-    let (exit, _) = test.deploy(Options { diff: false, yes: true }).await;
+    let test = built(&format!(
+        "{LOCKET}\n[components.log]\nhosts = [\"exeter\"]\n"
+    ))
+    .await;
+    let (exit, _) = test
+        .deploy(Options {
+            diff: false,
+            yes: true,
+        })
+        .await;
     let error = exit.expect_err("a refusal");
-    assert_eq!(error.to_string(), "`log` is a native component, which the files do not place");
+    assert_eq!(
+        error.to_string(),
+        "`log` is a native component, which the files do not place"
+    );
     let refusal = error.downcast::<Refusal>().expect("a refusal");
-    assert!(matches!(refusal, Refusal::Manifest(manifest::Error::Native(_))), "{refusal:?}");
-    assert!(!test.state().join(native::KERNEL).exists(), "the command's kernel never started");
+    assert!(
+        matches!(refusal, Refusal::Manifest(manifest::Error::Native(_))),
+        "{refusal:?}"
+    );
+    assert!(
+        !test.state().join(native::KERNEL).exists(),
+        "the command's kernel never started"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_new_host_is_made_by_its_provider_with_its_credential_handed_the_declaration_and_runs_it() {
+async fn a_new_host_is_made_by_its_provider_with_its_credential_handed_the_declaration_and_runs_it()
+{
     let test = built(MACHINES).await;
     assert_eq!(test.converge().await, Exit::Converged);
-    let disk = std::fs::read(test.root().join("guests").join(GUEST).join("disk.raw")).expect("the guest's disk");
-    let names = Names { locket: name(kernel::test::NAME), host: name(GUEST) };
+    let disk = std::fs::read(test.root().join("guests").join(GUEST).join("disk.raw"))
+        .expect("the guest's disk");
+    let names = Names {
+        locket: name(kernel::test::NAME),
+        host: name(GUEST),
+    };
     let made = Credential::new(&test.key(), names, None);
     assert_eq!(credential(disk), made.to_bytes().to_vec());
-    assert_eq!(test.locket.host(GUEST).declaration().map(|held| held.serial), Some(1));
-    let status = test.status(GUEST).await.expect("the guest publishes its status");
+    assert_eq!(
+        test.locket
+            .host(GUEST)
+            .declaration()
+            .map(|held| held.serial),
+        Some(1)
+    );
+    let status = test
+        .status(GUEST)
+        .await
+        .expect("the guest publishes its status");
     assert_eq!(status.serial, Some(1));
 }
 
@@ -525,7 +711,11 @@ async fn a_second_deploy_of_unchanged_files_changes_nothing_and_exits_0() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sealed_setting_reaches_only_the_host_that_runs_its_component() {
-    let test = built(&LOCKET.replace("settings = { port = \"5000\" }", "settings = { port = \"5000\" }\nsecrets = [\"token\"]")).await;
+    let test = built(&LOCKET.replace(
+        "settings = { port = \"5000\" }",
+        "settings = { port = \"5000\" }\nsecrets = [\"token\"]",
+    ))
+    .await;
     let files = Files::read(&test.files()).expect("the locket");
     files::seal(&test.key(), &files, &name("deploy"), "token", b"hunter2").expect("sealed");
     assert_eq!(test.converge().await, Exit::Converged);
@@ -536,7 +726,9 @@ async fn a_sealed_setting_reaches_only_the_host_that_runs_its_component() {
     assert_eq!(sealed.keys().collect::<Vec<_>>(), [LAPTOP]);
     let opened = |host: &str| {
         let sealed = Sealed::decode(&sealed[LAPTOP]).expect("sealed");
-        test.host(host).open(&[b"deploy".as_slice(), b"token".as_slice()], &sealed).map(|value| value.to_vec())
+        test.host(host)
+            .open(&[b"deploy".as_slice(), b"token".as_slice()], &sealed)
+            .map(|value| value.to_vec())
     };
     assert_eq!(opened(LAPTOP).expect("it opens on its host"), b"hunter2");
     assert!(opened(EXETER).is_err());
@@ -546,13 +738,27 @@ async fn a_sealed_setting_reaches_only_the_host_that_runs_its_component() {
 async fn status_and_logs_print_what_the_log_holds() {
     let test = built(LOCKET).await;
     assert_eq!(test.converge().await, Exit::Converged);
-    let diagnostic = Diagnostic { host: EXETER.into(), component: "log".into(), line: "a line".into() };
-    let put = Put { topic: topic(Diagnostic::TOPIC), key: None, value: Some(locket::encode(&diagnostic)), when: None };
-    test.log().append(native::KERNEL, vec![put]).await.expect("the diagnostic is published");
+    let diagnostic = Diagnostic {
+        host: EXETER.into(),
+        component: "log".into(),
+        line: "a line".into(),
+    };
+    let put = Put {
+        topic: topic(Diagnostic::TOPIC),
+        key: None,
+        value: Some(locket::encode(&diagnostic)),
+        when: None,
+    };
+    test.log()
+        .append(native::KERNEL, vec![put])
+        .await
+        .expect("the diagnostic is published");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let shown = loop {
         let mut out = Vec::new();
-        let exit = within(120, test.command().status(&mut out)).await.expect("the status reads");
+        let exit = within(120, test.command().status(&mut out))
+            .await
+            .expect("the status reads");
         let shown = anstream::adapter::strip_str(&String::from_utf8_lossy(&out)).to_string();
         if exit == Exit::Converged {
             break shown;
@@ -566,7 +772,9 @@ async fn status_and_logs_print_what_the_log_holds() {
     "#]]
     .assert_eq(&shown.replace(identity::VERSION, "<version>"));
     let mut out = Vec::new();
-    let exit = within(120, test.command().logs(Some(EXETER), None, &mut out)).await.expect("the logs read");
+    let exit = within(120, test.command().logs(Some(EXETER), None, &mut out))
+        .await
+        .expect("the logs read");
     assert_eq!(exit, Exit::Converged);
     expect![[r#"
         exeter/log: a line

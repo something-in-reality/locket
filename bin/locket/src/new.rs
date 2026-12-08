@@ -190,13 +190,19 @@ const FLAKE: &str = r#"{
 pub fn app(directory: &Path, name: &Name, release: &Release) -> Result<()> {
     let app = directory.join(name.as_str());
     let mut files = files(name)?;
-    files.extend(wasi(release)?.into_iter().map(|(file, text)| (format!("deps/{file}"), text)));
+    files.extend(
+        wasi(release)?
+            .into_iter()
+            .map(|(file, text)| (format!("deps/{file}"), text)),
+    );
     std::fs::create_dir(&app).with_context(|| format!("failed to create `{}`", app.display()))?;
     for (path, contents) in files {
         let path = app.join(path);
         let parent = path.parent().unwrap_or(&app);
-        std::fs::create_dir_all(parent).with_context(|| format!("failed to create `{}`", parent.display()))?;
-        std::fs::write(&path, contents).with_context(|| format!("failed to write `{}`", path.display()))?;
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create `{}`", parent.display()))?;
+        std::fs::write(&path, contents)
+            .with_context(|| format!("failed to write `{}`", path.display()))?;
     }
     Ok(())
 }
@@ -205,10 +211,15 @@ pub fn app(directory: &Path, name: &Name, release: &Release) -> Result<()> {
 fn files(name: &Name) -> Result<Vec<(String, String)>> {
     let name = name.as_str();
     ensure!(
-        name.split('-').all(|word| word.starts_with(|c: char| c.is_ascii_lowercase())),
+        name.split('-')
+            .all(|word| word.starts_with(|c: char| c.is_ascii_lowercase())),
         "`{name}` is no WIT identifier: each word of it starts with a letter"
     );
-    let fill = |template: &str| template.replace("{name}", name).replace("{file}", &name.replace('-', "_"));
+    let fill = |template: &str| {
+        template
+            .replace("{name}", name)
+            .replace("{file}", &name.replace('-', "_"))
+    };
     Ok(vec![
         ("Cargo.toml".into(), fill(CARGO)),
         ("world.wit".into(), fill(WORLD)),
@@ -230,9 +241,14 @@ fn wasi(release: &Release) -> Result<BTreeMap<String, String>> {
         };
         for file in deps {
             let path = file?.path();
-            let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
-            let Some(name) = name.filter(|name| name.ends_with(".wit")) else { continue };
-            let text = std::fs::read_to_string(&path).with_context(|| format!("failed to read `{}`", path.display()))?;
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+            let Some(name) = name.filter(|name| name.ends_with(".wit")) else {
+                continue;
+            };
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("failed to read `{}`", path.display()))?;
             if text.lines().any(|line| line.starts_with("package wasi:")) {
                 wasi.entry(name).or_insert(text);
             }
@@ -274,6 +290,9 @@ mod tests {
     fn a_word_starting_with_a_digit_is_refused() {
         let name: Name = "app-2x".parse().expect("a name");
         let refused = files(&name).expect_err("no WIT identifier");
-        assert_eq!(refused.to_string(), "`app-2x` is no WIT identifier: each word of it starts with a letter");
+        assert_eq!(
+            refused.to_string(),
+            "`app-2x` is no WIT identifier: each word of it starts with a letter"
+        );
     }
 }

@@ -60,7 +60,10 @@ async fn told(value: &[u8]) -> Result<()> {
     let mut held = Held::new(runs, claimed);
     let outcome = build::realise(cache, &host, &derivation.path, &mut held).await?;
     if !held.publish(outcome).await? {
-        eprintln!("outcome of `{}` not published: its claim was taken over", derivation.path);
+        eprintln!(
+            "outcome of `{}` not published: its claim was taken over",
+            derivation.path
+        );
     }
     Ok(())
 }
@@ -72,7 +75,8 @@ async fn told(value: &[u8]) -> Result<()> {
 /// Returns [`locket::Error::Retry`] where none is published yet.
 async fn declaration() -> Result<Declaration> {
     let signed = Topic::<Signed>::open().await?.newest().await?;
-    let signed = signed.ok_or_else(|| locket::Error::Retry("no declaration is published".into()))?;
+    let signed =
+        signed.ok_or_else(|| locket::Error::Retry("no declaration is published".into()))?;
     Ok(locket::decode(&signed.declaration)?)
 }
 

@@ -28,6 +28,7 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Session ae7e02864c3264af
-        "#]].assert_eq(&schemas!(Session));
+        "#]]
+        .assert_eq(&schemas!(Session));
     }
 }

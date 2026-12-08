@@ -361,7 +361,10 @@ impl Requirements {
             };
             filesystem.insert(path, mode);
         }
-        Ok(Grants { filesystem, ..self.grants.clone() })
+        Ok(Grants {
+            filesystem,
+            ..self.grants.clone()
+        })
     }
 
     /// Returns the settings the `locket` command gives that the grants name.
@@ -402,7 +405,11 @@ impl Build {
                 .iter()
                 .map(|(name, component)| (name.as_str().to_owned(), component.source.clone()))
                 .collect(),
-            names: manifest.components.values().flat_map(|c| c.names.iter().cloned()).collect(),
+            names: manifest
+                .components
+                .values()
+                .flat_map(|c| c.names.iter().cloned())
+                .collect(),
             edge,
         })
     }
@@ -439,8 +446,10 @@ pub fn declare(
     if manifest.stores.is_empty() {
         return Err(Error::NoStores);
     }
-    let mut topics: BTreeMap<String, Keep> =
-        locket::keep().into_iter().map(|(topic, keep)| (topic.to_owned(), keep)).collect();
+    let mut topics: BTreeMap<String, Keep> = locket::keep()
+        .into_iter()
+        .map(|(topic, keep)| (topic.to_owned(), keep))
+        .collect();
     let mut placed = BTreeMap::new();
     for (name, component) in &manifest.components {
         let name = name.as_str();
@@ -453,21 +462,40 @@ pub fn declare(
         let declared = component.declare(name, stated, sealed, built)?;
         if let Some(&source) = built.sources.get(name) {
             let source = Source::Blob(source);
-            placed.insert(name.to_owned(), declaration::Component { source, ..declared });
+            placed.insert(
+                name.to_owned(),
+                declaration::Component { source, ..declared },
+            );
         }
     }
     let mut deploys: Vec<String> = placed
         .values()
-        .filter(|component| component.world.exports.iter().any(|export| export == DEPLOY))
+        .filter(|component| {
+            component
+                .world
+                .exports
+                .iter()
+                .any(|export| export == DEPLOY)
+        })
         .flat_map(|component| component.hosts.iter().cloned())
         .collect();
     deploys.sort_unstable();
     deploys.dedup();
-    let every: Vec<String> = manifest.hosts.keys().map(|host| host.as_str().to_owned()).collect();
-    let containers: BTreeSet<String> =
-        placed.values().flat_map(|component| component.grants.containers.keys().cloned()).collect();
+    let every: Vec<String> = manifest
+        .hosts
+        .keys()
+        .map(|host| host.as_str().to_owned())
+        .collect();
+    let containers: BTreeSet<String> = placed
+        .values()
+        .flat_map(|component| component.grants.containers.keys().cloned())
+        .collect();
     for (name, world, grants) in native::components(containers.iter().map(String::as_str)) {
-        let hosts = if name == native::LOCKET { deploys.clone() } else { every.clone() };
+        let hosts = if name == native::LOCKET {
+            deploys.clone()
+        } else {
+            every.clone()
+        };
         let component = declaration::Component {
             source: Source::Native,
             world,
@@ -482,7 +510,10 @@ pub fn declare(
     }
     let mut hosts = BTreeMap::new();
     for (name, host) in &manifest.hosts {
-        hosts.insert(name.as_str().to_owned(), host.declare(name.as_str(), built)?);
+        hosts.insert(
+            name.as_str().to_owned(),
+            host.declare(name.as_str(), built)?,
+        );
     }
     let issuer = match &manifest.issuer {
         None => None,
@@ -496,7 +527,11 @@ pub fn declare(
         locket: manifest.name.as_str().to_owned(),
         serial: built.serial,
         hosts,
-        stores: manifest.stores.iter().map(|host| host.as_str().to_owned()).collect(),
+        stores: manifest
+            .stores
+            .iter()
+            .map(|host| host.as_str().to_owned())
+            .collect(),
         components: placed,
         topics,
         issuer,
@@ -510,17 +545,25 @@ pub fn declare(
 /// Returns what `components` holds for the component `name` of `locket.toml`, which is no native
 /// component.
 fn stated<'a>(components: &'a BTreeMap<String, Stated>, name: &str) -> Result<&'a Stated, Error> {
-    if native::components([]).iter().any(|(native, ..)| *native == name) {
+    if native::components([])
+        .iter()
+        .any(|(native, ..)| *native == name)
+    {
         return Err(Error::Native(name.to_owned()));
     }
-    components.get(name).ok_or_else(|| Error::Unstated(name.to_owned()))
+    components
+        .get(name)
+        .ok_or_else(|| Error::Unstated(name.to_owned()))
 }
 
 impl Host {
     /// Returns the host `name` as the declaration states it, with its key and the system it
     /// runs.
     fn declare(&self, name: &str, built: &Built) -> Result<declaration::Host, Error> {
-        let id = *built.hosts.get(name).ok_or_else(|| Error::Unkeyed(name.to_owned()))?;
+        let id = *built
+            .hosts
+            .get(name)
+            .ok_or_else(|| Error::Unkeyed(name.to_owned()))?;
         Ok(declaration::Host {
             id,
             platform: self.platform,
@@ -551,25 +594,32 @@ impl Component {
             let mut to = BTreeMap::new();
             for host in &self.hosts {
                 let host = host.as_str();
-                let bytes = sealings.and_then(|sealings| sealings.get(host)).ok_or_else(|| {
-                    Error::Unsealed {
+                let bytes = sealings
+                    .and_then(|sealings| sealings.get(host))
+                    .ok_or_else(|| Error::Unsealed {
                         component: name.to_owned(),
                         secret: secret.clone(),
                         host: host.to_owned(),
-                    }
-                })?;
+                    })?;
                 to.insert(host.to_owned(), bytes.clone());
             }
-            if settings.insert(secret.clone(), Setting::Sealed(to)).is_some() {
+            if settings
+                .insert(secret.clone(), Setting::Sealed(to))
+                .is_some()
+            {
                 return Err(Error::SettingAndSecret {
                     component: name.to_owned(),
                     setting: secret.clone(),
                 });
             }
         }
-        let reserved = |setting: &&String| setting::is_kernels(setting) || setting::is_commands(setting);
+        let reserved =
+            |setting: &&String| setting::is_kernels(setting) || setting::is_commands(setting);
         if let Some(setting) = settings.keys().find(reserved) {
-            return Err(Error::Reserved { component: name.to_owned(), setting: setting.clone() });
+            return Err(Error::Reserved {
+                component: name.to_owned(),
+                setting: setting.clone(),
+            });
         }
         for given in stated.requirements.commands() {
             if let Some(value) = built.settings.get(given) {
@@ -586,7 +636,11 @@ impl Component {
         Ok(declaration::Component {
             source: Source::Native,
             world: stated.world.clone(),
-            hosts: self.hosts.iter().map(|host| host.as_str().to_owned()).collect(),
+            hosts: self
+                .hosts
+                .iter()
+                .map(|host| host.as_str().to_owned())
+                .collect(),
             names: self.names.clone(),
             access: self.access.clone(),
             settings,
@@ -601,7 +655,12 @@ fn parse<T: DeserializeOwned>(text: &str, file: &str) -> Result<T, Error> {
     let deserializer = toml::Deserializer::parse(text).map_err(|error| {
         let start = error.span().map_or(0, |span| span.start);
         Error::Syntax {
-            line: text.bytes().take(start).filter(|&byte| byte == b'\n').count() + 1,
+            line: text
+                .bytes()
+                .take(start)
+                .filter(|&byte| byte == b'\n')
+                .count()
+                + 1,
             message: error.message().to_owned(),
         }
     })?;
@@ -627,9 +686,13 @@ impl Word for Platform {
     const EXPECTED: &'static str = "`aarch64-linux`, `x86_64-linux` or `aarch64-darwin`";
 
     fn parse(text: &str) -> Option<Platform> {
-        [Platform::Aarch64Linux, Platform::X86_64Linux, Platform::Aarch64Darwin]
-            .into_iter()
-            .find(|platform| platform.as_str() == text)
+        [
+            Platform::Aarch64Linux,
+            Platform::X86_64Linux,
+            Platform::Aarch64Darwin,
+        ]
+        .into_iter()
+        .find(|platform| platform.as_str() == text)
     }
 }
 
@@ -664,8 +727,13 @@ impl Word for Keep {
             "newest" => Some(Keep::Newest),
             _ => {
                 let period = text.parse::<Span>().ok()?;
-                let seconds = period.to_duration(SpanRelativeTo::days_are_24_hours()).ok()?;
-                u64::try_from(seconds.as_secs()).ok().filter(|&seconds| seconds > 0).map(Keep::Period)
+                let seconds = period
+                    .to_duration(SpanRelativeTo::days_are_24_hours())
+                    .ok()?;
+                u64::try_from(seconds.as_secs())
+                    .ok()
+                    .filter(|&seconds| seconds > 0)
+                    .map(Keep::Period)
             }
         }
     }
@@ -698,9 +766,9 @@ struct Text<T>(T);
 impl<'de, T: Word> Deserialize<'de> for Text<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Text<T>, D::Error> {
         let text = String::deserialize(deserializer)?;
-        T::parse(&text).map(Text).ok_or_else(|| {
-            de::Error::custom(format!("expected {}, found `{text}`", T::EXPECTED))
-        })
+        T::parse(&text)
+            .map(Text)
+            .ok_or_else(|| de::Error::custom(format!("expected {}, found `{text}`", T::EXPECTED)))
     }
 }
 
@@ -756,14 +824,28 @@ fn grants<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Grants, D::Error
     }
 
     let modes = |modes: BTreeMap<String, Text<Mode>>| -> BTreeMap<String, Mode> {
-        modes.into_iter().map(|(name, Text(mode))| (name, mode)).collect()
+        modes
+            .into_iter()
+            .map(|(name, Text(mode))| (name, mode))
+            .collect()
     };
-    let Table { filesystem, state, sockets, http, proc, key, topics, containers } =
-        Table::deserialize(deserializer)?;
+    let Table {
+        filesystem,
+        state,
+        sockets,
+        http,
+        proc,
+        key,
+        topics,
+        containers,
+    } = Table::deserialize(deserializer)?;
     Ok(Grants {
         filesystem: modes(filesystem),
         state,
-        sockets: Sockets { listen: sockets.listen, connect: sockets.connect },
+        sockets: Sockets {
+            listen: sockets.listen,
+            connect: sockets.connect,
+        },
         http,
         proc,
         key,
@@ -785,7 +867,10 @@ fn topics<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<String,
     }
 
     let topics = BTreeMap::<String, Topic>::deserialize(deserializer)?;
-    Ok(topics.into_iter().map(|(topic, Topic { keep: Text(keep) })| (topic, keep)).collect())
+    Ok(topics
+        .into_iter()
+        .map(|(topic, Topic { keep: Text(keep) })| (topic, keep))
+        .collect())
 }
 
 #[cfg(test)]
@@ -865,11 +950,21 @@ mod tests {
             exports: vec![HTTP_HANDLER.into(), KEYVALUE_WATCHER.into()],
         };
         let requirements = Requirements::parse(SITE).expect("a component's file");
-        BTreeMap::from([("site".to_owned(), Stated { world, requirements })])
+        BTreeMap::from([(
+            "site".to_owned(),
+            Stated {
+                world,
+                requirements,
+            },
+        )])
     }
 
     /// Adds `notes`, a WebAssembly component on `exeter` with an empty world, as stated and built.
-    fn notes(manifest: &mut Manifest, components: &mut BTreeMap<String, Stated>, built: &mut Built) {
+    fn notes(
+        manifest: &mut Manifest,
+        components: &mut BTreeMap<String, Stated>,
+        built: &mut Built,
+    ) {
         let notes = Component {
             source: Some("notes".into()),
             hosts: vec![name("exeter")],
@@ -880,7 +975,13 @@ mod tests {
         };
         manifest.components.insert(name("notes"), notes);
         let requirements = Requirements::parse("memory = \"1 MiB\"").expect("a component's file");
-        components.insert("notes".into(), Stated { world: World::default(), requirements });
+        components.insert(
+            "notes".into(),
+            Stated {
+                world: World::default(),
+                requirements,
+            },
+        );
         built.sources.insert("notes".into(), SITE_BLOB);
     }
 
@@ -891,14 +992,20 @@ mod tests {
     }
 
     /// `site`'s blob, as built.
-    const SITE_BLOB: Object = Object { hash: locket::Hash([4; 32]), size: 4 };
+    const SITE_BLOB: Object = Object {
+        hash: locket::Hash([4; 32]),
+        size: 4,
+    };
 
     /// What the command and a build add to [`LOCKET`]: a key for each host, `exeter`'s system,
     /// `site`'s blob and an issuer's key.
     fn built() -> Built {
         Built {
             serial: 1,
-            hosts: BTreeMap::from([("exeter".to_owned(), [1; 32]), ("laptop".to_owned(), [2; 32])]),
+            hosts: BTreeMap::from([
+                ("exeter".to_owned(), [1; 32]),
+                ("laptop".to_owned(), [2; 32]),
+            ]),
             systems: BTreeMap::from([("exeter".to_owned(), system())]),
             sources: BTreeMap::from([("site".to_owned(), SITE_BLOB)]),
             issuer: vec![[3; 32]],
@@ -937,8 +1044,15 @@ mod tests {
             modules: Some(vec!["base".into(), "mail-server".into()]),
             machine: Some(machine),
         };
-        let laptop = Host { platform: Platform::Aarch64Darwin, modules: None, machine: None };
-        assert_eq!(manifest.hosts, BTreeMap::from([(name("exeter"), exeter), (name("laptop"), laptop)]));
+        let laptop = Host {
+            platform: Platform::Aarch64Darwin,
+            modules: None,
+            machine: None,
+        };
+        assert_eq!(
+            manifest.hosts,
+            BTreeMap::from([(name("exeter"), exeter), (name("laptop"), laptop)])
+        );
         let site = Component {
             source: Some("site".into()),
             hosts: vec![name("exeter")],
@@ -956,7 +1070,10 @@ mod tests {
         let grants = Grants {
             filesystem: [("/var/lib/site".into(), Mode::Read)].into(),
             state: true,
-            sockets: Sockets { listen: vec![8080], connect: vec!["127.0.0.1:5432".into()] },
+            sockets: Sockets {
+                listen: vec![8080],
+                connect: vec!["127.0.0.1:5432".into()],
+            },
             http: vec!["api.example.org".into()],
             proc: vec!["git".into()],
             key: true,
@@ -990,9 +1107,14 @@ mod tests {
 
     #[test]
     fn a_key_the_file_does_not_know_is_refused_with_its_path() {
-        let host = Manifest::parse("name = \"home\"\n[hosts.exeter]\nplatform = \"aarch64-linux\"\nsize = 1");
+        let host = Manifest::parse(
+            "name = \"home\"\n[hosts.exeter]\nplatform = \"aarch64-linux\"\nsize = 1",
+        );
         let grant = Requirements::parse("memory = \"1 MiB\"\n[grants]\ndisk = 1");
-        for (refused, key) in [(host.map(drop), "hosts.exeter"), (grant.map(drop), "grants")] {
+        for (refused, key) in [
+            (host.map(drop), "hosts.exeter"),
+            (grant.map(drop), "grants"),
+        ] {
             match refused {
                 Err(Error::Value { key: path, message }) => assert!(
                     path.starts_with(key) && message.starts_with("unknown field `"),
@@ -1009,11 +1131,20 @@ mod tests {
         let expected = "expected `every`, `newest` or a period, as `30 days`, found `often`";
         assert_eq!(
             keep,
-            Err(Error::Value { key: "topics.visit.keep".into(), message: expected.into() })
+            Err(Error::Value {
+                key: "topics.visit.keep".into(),
+                message: expected.into()
+            })
         );
         let unnamed = Manifest::parse("[hosts]");
         let message = "missing field `name`".into();
-        assert_eq!(unnamed, Err(Error::Value { key: Manifest::FILE.into(), message }));
+        assert_eq!(
+            unnamed,
+            Err(Error::Value {
+                key: Manifest::FILE.into(),
+                message
+            })
+        );
     }
 
     #[test]
@@ -1036,14 +1167,20 @@ mod tests {
         let log = &declared.components[native::LOG];
         assert_eq!((&log.source, &log.world), (&Source::Native, &native::log()));
         assert_eq!(log.hosts, ["exeter", "laptop"]);
-        assert_eq!(declared.components[native::LOCKET].hosts, Vec::<String>::new());
+        assert_eq!(
+            declared.components[native::LOCKET].hosts,
+            Vec::<String>::new()
+        );
         let site = &declared.components["site"];
         assert_eq!(site.source, Source::Blob(SITE_BLOB));
         assert_eq!(site.hosts, ["exeter"]);
         assert_eq!(site.memory, 64 << 20);
         let settings = BTreeMap::from([
             ("greeting".to_owned(), Setting::Value("hello".into())),
-            ("token".to_owned(), Setting::Sealed(BTreeMap::from([("exeter".to_owned(), vec![7])]))),
+            (
+                "token".to_owned(),
+                Setting::Sealed(BTreeMap::from([("exeter".to_owned(), vec![7])])),
+            ),
         ]);
         assert_eq!(site.settings, settings);
         let topics: BTreeMap<String, Keep> = locket::keep()
@@ -1057,14 +1194,20 @@ mod tests {
     #[test]
     fn a_component_with_no_world_or_requirements_is_refused() {
         let unstated = Error::Unstated("site".into());
-        assert_eq!(refusal(&manifest(), &BTreeMap::new(), &sealed(), &built()), unstated);
+        assert_eq!(
+            refusal(&manifest(), &BTreeMap::new(), &sealed(), &built()),
+            unstated
+        );
     }
 
     #[test]
     fn a_locket_with_no_store_host_is_refused() {
         let mut manifest = manifest();
         manifest.stores.clear();
-        assert_eq!(refusal(&manifest, &stated(), &sealed(), &built()), Error::NoStores);
+        assert_eq!(
+            refusal(&manifest, &stated(), &sealed(), &built()),
+            Error::NoStores
+        );
         manifest.stores.push(name("bath"));
         let unknown = Error::Problem(Problem::UnknownStore("bath".into()));
         assert_eq!(refusal(&manifest, &stated(), &sealed(), &built()), unknown);
@@ -1083,7 +1226,12 @@ mod tests {
     #[test]
     fn the_command_s_component_runs_where_a_component_exports_deploy() {
         let mut components = stated();
-        components.get_mut("site").expect("site").world.exports.push(DEPLOY.into());
+        components
+            .get_mut("site")
+            .expect("site")
+            .world
+            .exports
+            .push(DEPLOY.into());
         let declared =
             declare(&manifest(), &components, &sealed(), &built()).expect("the declaration");
         assert_eq!(declared.components[native::LOCKET].hosts, ["exeter"]);
@@ -1095,33 +1243,61 @@ mod tests {
         let site = manifest.components.get_mut(&name("site")).expect("site");
         site.hosts.push(name("bath"));
         site.secrets.clear();
-        let problem = Problem::UnknownHost { component: "site".into(), host: "bath".into() };
-        assert_eq!(refusal(&manifest, &stated(), &sealed(), &built()), Error::Problem(problem));
+        let problem = Problem::UnknownHost {
+            component: "site".into(),
+            host: "bath".into(),
+        };
+        assert_eq!(
+            refusal(&manifest, &stated(), &sealed(), &built()),
+            Error::Problem(problem)
+        );
     }
 
     #[test]
     fn a_topic_granted_that_no_component_and_not_locket_states_is_refused() {
         let mut components = stated();
-        let site = &mut components.get_mut("site").expect("site").requirements.grants;
-        site.topics.insert("site:other@1".into(), [Use::Read].into());
-        let problem = Problem::UnknownTopic { component: "site".into(), topic: "site:other@1".into() };
-        assert_eq!(refusal(&manifest(), &components, &sealed(), &built()), Error::Problem(problem));
+        let site = &mut components
+            .get_mut("site")
+            .expect("site")
+            .requirements
+            .grants;
+        site.topics
+            .insert("site:other@1".into(), [Use::Read].into());
+        let problem = Problem::UnknownTopic {
+            component: "site".into(),
+            topic: "site:other@1".into(),
+        };
+        assert_eq!(
+            refusal(&manifest(), &components, &sealed(), &built()),
+            Error::Problem(problem)
+        );
     }
 
     #[test]
     fn a_topic_stated_twice_is_refused() {
         let (mut files, mut components, mut building) = (manifest(), stated(), built());
         notes(&mut files, &mut components, &mut building);
-        let topics = &mut components.get_mut("notes").expect("notes").requirements.topics;
+        let topics = &mut components
+            .get_mut("notes")
+            .expect("notes")
+            .requirements
+            .topics;
         topics.insert("site:visit@1".into(), Keep::Newest);
         let twice = Error::StatedTwice("site:visit@1".into());
         assert_eq!(refusal(&files, &components, &sealed(), &building), twice);
         let (own, keep) = locket::keep()[0];
         let mut components = stated();
-        let site = &mut components.get_mut("site").expect("site").requirements.topics;
+        let site = &mut components
+            .get_mut("site")
+            .expect("site")
+            .requirements
+            .topics;
         site.insert(own.into(), keep);
         let twice = Error::StatedTwice(own.into());
-        assert_eq!(refusal(&manifest(), &components, &sealed(), &built()), twice);
+        assert_eq!(
+            refusal(&manifest(), &components, &sealed(), &built()),
+            twice
+        );
     }
 
     #[test]
@@ -1131,7 +1307,10 @@ mod tests {
         let notes = manifest.components.get_mut(&name("notes")).expect("notes");
         notes.names.push("example.org".into());
         let problem = Problem::NamedTwice("example.org".into());
-        assert_eq!(refusal(&manifest, &components, &sealed(), &built), Error::Problem(problem));
+        assert_eq!(
+            refusal(&manifest, &components, &sealed(), &built),
+            Error::Problem(problem)
+        );
     }
 
     #[test]
@@ -1141,7 +1320,10 @@ mod tests {
             secret: "token".into(),
             host: "exeter".into(),
         };
-        assert_eq!(refusal(&manifest(), &stated(), &Sealed::new(), &built()), unsealed);
+        assert_eq!(
+            refusal(&manifest(), &stated(), &Sealed::new(), &built()),
+            unsealed
+        );
     }
 
     #[test]
@@ -1149,7 +1331,10 @@ mod tests {
         let mut manifest = manifest();
         let site = manifest.components.get_mut(&name("site")).expect("site");
         site.settings.insert("token".into(), "plain".into());
-        let both = Error::SettingAndSecret { component: "site".into(), setting: "token".into() };
+        let both = Error::SettingAndSecret {
+            component: "site".into(),
+            setting: "token".into(),
+        };
         assert_eq!(refusal(&manifest, &stated(), &sealed(), &built()), both);
     }
 
@@ -1158,7 +1343,10 @@ mod tests {
         let mut files = manifest();
         let site = files.components.get_mut(&name("site")).expect("site");
         site.settings.insert(setting::HOST.into(), "exeter".into());
-        let reserved = Error::Reserved { component: "site".into(), setting: setting::HOST.into() };
+        let reserved = Error::Reserved {
+            component: "site".into(),
+            setting: setting::HOST.into(),
+        };
         assert_eq!(refusal(&files, &stated(), &sealed(), &built()), reserved);
         let mut files = manifest();
         let site = files.components.get_mut(&name("site")).expect("site");
@@ -1166,12 +1354,19 @@ mod tests {
         let mut secrets = sealed();
         let key = BTreeMap::from([("exeter".to_owned(), vec![8])]);
         secrets.insert(("site".into(), setting::KEY.into()), key);
-        let reserved = Error::Reserved { component: "site".into(), setting: setting::KEY.into() };
+        let reserved = Error::Reserved {
+            component: "site".into(),
+            setting: setting::KEY.into(),
+        };
         assert_eq!(refusal(&files, &stated(), &secrets, &built()), reserved);
         let mut files = manifest();
         let site = files.components.get_mut(&name("site")).expect("site");
-        site.settings.insert(setting::DIRECTORY.into(), "/locket".into());
-        let reserved = Error::Reserved { component: "site".into(), setting: setting::DIRECTORY.into() };
+        site.settings
+            .insert(setting::DIRECTORY.into(), "/locket".into());
+        let reserved = Error::Reserved {
+            component: "site".into(),
+            setting: setting::DIRECTORY.into(),
+        };
         assert_eq!(refusal(&files, &stated(), &sealed(), &built()), reserved);
     }
 
@@ -1180,7 +1375,10 @@ mod tests {
         let mut lacking = built();
         lacking.hosts.remove("laptop");
         let unkeyed = Error::Unkeyed("laptop".into());
-        assert_eq!(refusal(&manifest(), &stated(), &sealed(), &lacking), unkeyed);
+        assert_eq!(
+            refusal(&manifest(), &stated(), &sealed(), &lacking),
+            unkeyed
+        );
     }
 
     #[test]
@@ -1199,19 +1397,29 @@ mod tests {
     fn a_grant_of_a_setting_s_directory_is_the_directory_it_holds() {
         let text = "memory = \"1 MiB\"\n[grants]\nfilesystem = { \"uploads\" = \"write\", \"images\" = \"read\" }";
         let mut components = stated();
-        components.get_mut("site").expect("site").requirements = Requirements::parse(text).expect("a component's file");
+        components.get_mut("site").expect("site").requirements =
+            Requirements::parse(text).expect("a component's file");
         let mut files = manifest();
         let site = files.components.get_mut(&name("site")).expect("site");
-        site.settings.insert("uploads".into(), "/var/lib/uploads".into());
+        site.settings
+            .insert("uploads".into(), "/var/lib/uploads".into());
         let mut given = built();
-        given.settings.insert(setting::IMAGES.into(), "/images".into());
+        given
+            .settings
+            .insert(setting::IMAGES.into(), "/images".into());
         let declared = declare(&files, &components, &sealed(), &given).expect("the declaration");
         let site = &declared.components["site"];
         let granted: Vec<&str> = site.grants.filesystem.keys().map(String::as_str).collect();
         assert_eq!(granted, ["/images", "/var/lib/uploads"]);
-        assert_eq!(site.settings[setting::IMAGES], Setting::Value("/images".into()));
+        assert_eq!(
+            site.settings[setting::IMAGES],
+            Setting::Value("/images".into())
+        );
         given.settings.clear();
-        let unset = Error::Unset { component: "site".into(), setting: setting::IMAGES.into() };
+        let unset = Error::Unset {
+            component: "site".into(),
+            setting: setting::IMAGES.into(),
+        };
         assert_eq!(refusal(&files, &components, &sealed(), &given), unset);
     }
 
@@ -1219,9 +1427,11 @@ mod tests {
     fn the_issuer_is_a_component_of_the_locket_with_the_keys_built() {
         let mut manifest = manifest();
         manifest.issuer = Some(name("site"));
-        let declared =
-            declare(&manifest, &stated(), &sealed(), &built()).expect("the declaration");
-        let issuer = Issuer { component: "site".into(), keys: vec![[3; 32]] };
+        let declared = declare(&manifest, &stated(), &sealed(), &built()).expect("the declaration");
+        let issuer = Issuer {
+            component: "site".into(),
+            keys: vec![[3; 32]],
+        };
         assert_eq!(declared.issuer, Some(issuer));
         manifest.issuer = Some(name("authentication"));
         let unknown = Error::UnknownIssuer("authentication".into());
@@ -1231,9 +1441,17 @@ mod tests {
     #[test]
     fn a_build_is_each_system_each_webassembly_source_and_the_names_at_the_edge() {
         let mut components = stated();
-        components.get_mut("site").expect("site").world.imports.push(HTTP_HANDLER.into());
+        components
+            .get_mut("site")
+            .expect("site")
+            .world
+            .imports
+            .push(HTTP_HANDLER.into());
         let build = Build {
-            systems: BTreeMap::from([("exeter".to_owned(), vec!["base".into(), "mail-server".into()])]),
+            systems: BTreeMap::from([(
+                "exeter".to_owned(),
+                vec!["base".into(), "mail-server".into()],
+            )]),
             sources: BTreeMap::from([("site".to_owned(), Some("site".into()))]),
             names: vec!["example.org".into()],
             edge: vec!["exeter".into()],
@@ -1247,23 +1465,38 @@ mod tests {
     fn what_a_person_reads_of_a_refusal() {
         let platform = "name = \"home\"\n[hosts.exeter]\nplatform = \"arm\"";
         let errors = [
-            Error::Syntax { line: 2, message: "invalid table header".into() },
+            Error::Syntax {
+                line: 2,
+                message: "invalid table header".into(),
+            },
             Manifest::parse(platform).expect_err("a refusal"),
             Error::NoStores,
             Error::Native("log".into()),
             Error::Unstated("site".into()),
             Error::StatedTwice("site:visit@1".into()),
-            Error::SettingAndSecret { component: "site".into(), setting: "token".into() },
-            Error::Reserved { component: "site".into(), setting: "host".into() },
+            Error::SettingAndSecret {
+                component: "site".into(),
+                setting: "token".into(),
+            },
+            Error::Reserved {
+                component: "site".into(),
+                setting: "host".into(),
+            },
             Error::Unsealed {
                 component: "site".into(),
                 secret: "token".into(),
                 host: "exeter".into(),
             },
             Error::Unkeyed("laptop".into()),
-            Error::Unset { component: "hypervisor".into(), setting: "guests".into() },
+            Error::Unset {
+                component: "hypervisor".into(),
+                setting: "guests".into(),
+            },
             Error::UnknownIssuer("authentication".into()),
-            Error::Problem(Problem::UnknownHost { component: "log".into(), host: "bath".into() }),
+            Error::Problem(Problem::UnknownHost {
+                component: "log".into(),
+                host: "bath".into(),
+            }),
         ];
         let read: String = errors.iter().map(|error| format!("{error}\n")).collect();
         expect![[r#"

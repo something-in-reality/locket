@@ -28,7 +28,10 @@ pub struct Machine {
     pub proc: Arc<dyn Proc>,
     /// Returns the builder of its kernel, of the host whose credential it is given, with its
     /// wire and the directories given, before the command adds its components.
-    #[allow(clippy::type_complexity, reason = "the one constructor of a host's kernel")]
+    #[allow(
+        clippy::type_complexity,
+        reason = "the one constructor of a host's kernel"
+    )]
     pub kernel: Box<
         dyn FnOnce(Credential<Host>, Directories) -> BoxFuture<'static, io::Result<Builder>> + Send,
     >,
@@ -36,7 +39,9 @@ pub struct Machine {
 
 impl fmt::Debug for Machine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Machine").field("directories", &self.directories).finish_non_exhaustive()
+        f.debug_struct("Machine")
+            .field("directories", &self.directories)
+            .finish_non_exhaustive()
     }
 }
 
@@ -67,15 +72,25 @@ pub fn natives(
 ) -> Result<(Builder, log::native::Component), ssh::Error> {
     let log = log::native::Component::new(host, directories.state.join(native::LOG), now);
     let blob = blob::Component::new(host, log.log());
-    let ssh = ssh::Server::new(directories.state.join(native::SSH), keys, Programs(proc.clone()))?;
-    let builder = builder.proc(Programs(proc)).native(log.clone()).native(blob).native(ssh);
+    let ssh = ssh::Server::new(
+        directories.state.join(native::SSH),
+        keys,
+        Programs(proc.clone()),
+    )?;
+    let builder = builder
+        .proc(Programs(proc))
+        .native(log.clone())
+        .native(blob)
+        .native(ssh);
     Ok((builder, log))
 }
 
 /// Returns the milliseconds since the Unix epoch.
 fn now() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+    since.map_or(0, |since| {
+        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+    })
 }
 
 /// The native component `locket`: what the command's requests are sent as. It exports nothing.
@@ -108,11 +123,21 @@ pub(crate) struct Started {
 /// # Errors
 ///
 /// Returns the error of a kernel that does not build or start.
-pub(crate) async fn start(machine: Machine, credential: Credential<Host>, release: &Path) -> Result<Started> {
+pub(crate) async fn start(
+    machine: Machine,
+    credential: Credential<Host>,
+    release: &Path,
+) -> Result<Started> {
     let host = credential.names().host.as_str().to_owned();
     let keys = ssh::Keys::from(credential.seed());
-    let Machine { directories, proc, kernel } = machine;
-    let builder = kernel(credential, directories.clone()).await.context("failed to make the kernel")?;
+    let Machine {
+        directories,
+        proc,
+        kernel,
+    } = machine;
+    let builder = kernel(credential, directories.clone())
+        .await
+        .context("failed to make the kernel")?;
     let (builder, log) = natives(builder, &host, &keys, &directories, proc)
         .context("failed to write `ssh`'s files")?;
     let kernel = builder
@@ -121,5 +146,8 @@ pub(crate) async fn start(machine: Machine, credential: Credential<Host>, releas
         .start()
         .await
         .context("failed to start the kernel")?;
-    Ok(Started { kernel, log: log.log() })
+    Ok(Started {
+        kernel,
+        log: log.log(),
+    })
 }

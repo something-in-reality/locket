@@ -58,9 +58,14 @@ async fn send(
     };
     let request = http_into_wasi_request(request).map_err(failed)?;
     let response = client::send(request).await.map_err(failed)?;
-    let (parts, body) = http_from_wasi_response(response).map_err(failed)?.into_parts();
+    let (parts, body) = http_from_wasi_response(response)
+        .map_err(failed)?
+        .into_parts();
     let body = body.collect().await.map_err(failed)?.to_bytes();
-    Ok(BytesResponse::from(http::Response::from_parts(parts, Full::new(body))))
+    Ok(BytesResponse::from(http::Response::from_parts(
+        parts,
+        Full::new(body),
+    )))
 }
 
 /// An account at an ACME directory.
@@ -84,7 +89,10 @@ impl Acme {
         directory: &str,
         key: PrivatePkcs8KeyDer<'static>,
     ) -> Result<Acme, Error> {
-        let refused = |source| Error::Acme { step: "account refused", source };
+        let refused = |source| Error::Acme {
+            step: "account refused",
+            source,
+        };
         let signing = instant_acme::Key::from_pkcs8_der(key.clone_key()).map_err(refused)?;
         let (account, _) = Account::builder_with_http(Box::new(Transport))
             .create_from_key((signing, PrivateKeyDer::Pkcs8(key)), directory.into())
@@ -106,12 +114,17 @@ impl Acme {
             .account
             .new_order(&NewOrder::new(&identifiers))
             .await
-            .map_err(|source| Error::Acme { step: "order refused", source })?;
+            .map_err(|source| Error::Acme {
+                step: "order refused",
+                source,
+            })?;
         let digest = {
             let mut authorizations = order.authorizations();
             let authorization = authorizations.next().await.ok_or(Error::Unoffered)?;
-            let mut authorization = authorization
-                .map_err(|source| Error::Acme { step: "authorization unreadable", source })?;
+            let mut authorization = authorization.map_err(|source| Error::Acme {
+                step: "authorization unreadable",
+                source,
+            })?;
             let challenge = authorization.challenge(ChallengeType::TlsAlpn01);
             let authorized = challenge.ok_or(Error::Unoffered)?.key_authorization();
             let digest = authorized.digest();
@@ -129,7 +142,9 @@ pub(crate) struct Pending {
 
 impl fmt::Debug for Pending {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Pending").field("order", &self.order.url()).finish_non_exhaustive()
+        f.debug_struct("Pending")
+            .field("order", &self.order.url())
+            .finish_non_exhaustive()
     }
 }
 
@@ -160,12 +175,22 @@ impl Pending {
             if authorization.status != AuthorizationStatus::Pending {
                 continue;
             }
-            let mut challenge =
-                authorization.challenge(ChallengeType::TlsAlpn01).ok_or(Error::Unoffered)?;
-            challenge.set_ready().await.map_err(failed("challenge refused"))?;
+            let mut challenge = authorization
+                .challenge(ChallengeType::TlsAlpn01)
+                .ok_or(Error::Unoffered)?;
+            challenge
+                .set_ready()
+                .await
+                .map_err(failed("challenge refused"))?;
         }
         loop {
-            match self.order.refresh().await.map_err(failed("order unreadable"))?.status {
+            match self
+                .order
+                .refresh()
+                .await
+                .map_err(failed("order unreadable"))?
+                .status
+            {
                 OrderStatus::Ready => break,
                 OrderStatus::Invalid => return Err(Error::Invalid),
                 _ => pause(deadline).await?,
@@ -179,7 +204,12 @@ impl Pending {
         let finalized = self.order.finalize_csr(request.der()).await;
         finalized.map_err(failed("finalization refused"))?;
         loop {
-            match self.order.certificate().await.map_err(failed("certificate unreadable"))? {
+            match self
+                .order
+                .certificate()
+                .await
+                .map_err(failed("certificate unreadable"))?
+            {
                 Some(chain) => return Ok(chain),
                 None => pause(deadline).await?,
             }

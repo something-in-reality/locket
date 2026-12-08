@@ -62,7 +62,10 @@ pub fn components<'a>(
     containers: impl IntoIterator<Item = &'a str>,
 ) -> [(&'static str, World, Grants); 6] {
     use Use::{Produce, Read};
-    let read = containers.into_iter().map(|container| (container.to_owned(), Mode::Read)).collect();
+    let read = containers
+        .into_iter()
+        .map(|container| (container.to_owned(), Mode::Read))
+        .collect();
     [
         (
             KERNEL,
@@ -73,8 +76,22 @@ pub fn components<'a>(
                 (Diagnostic::TOPIC, &[Produce]),
             ]),
         ),
-        (LOG, log(), topics(&[(Position::TOPIC, &[Read, Produce]), (DeadLetter::TOPIC, &[Produce])])),
-        (BLOB, blob(), Grants { containers: read, ..Grants::default() }),
+        (
+            LOG,
+            log(),
+            topics(&[
+                (Position::TOPIC, &[Read, Produce]),
+                (DeadLetter::TOPIC, &[Produce]),
+            ]),
+        ),
+        (
+            BLOB,
+            blob(),
+            Grants {
+                containers: read,
+                ..Grants::default()
+            },
+        ),
         (PROC, proc(), Grants::default()),
         (SSH, ssh(), Grants::default()),
         (
@@ -95,9 +112,17 @@ pub fn components<'a>(
 fn topics(uses: &[(&str, &[Use])]) -> Grants {
     let topics = uses
         .iter()
-        .map(|&(topic, uses)| (topic.to_owned(), uses.iter().copied().collect::<BTreeSet<Use>>()))
+        .map(|&(topic, uses)| {
+            (
+                topic.to_owned(),
+                uses.iter().copied().collect::<BTreeSet<Use>>(),
+            )
+        })
         .collect();
-    Grants { topics, ..Grants::default() }
+    Grants {
+        topics,
+        ..Grants::default()
+    }
 }
 
 /// Returns the kernel's world: it reads `locket:declaration`, publishes `locket:status` and
@@ -130,7 +155,10 @@ pub fn log() -> World {
 
 /// Returns `blob`'s world: it serves containers, whose objects are events of their topics.
 pub fn blob() -> World {
-    world(&[KEYVALUE_STORE], &[BLOBSTORE_TYPES, BLOBSTORE_CONTAINER, BLOBSTORE])
+    world(
+        &[KEYVALUE_STORE],
+        &[BLOBSTORE_TYPES, BLOBSTORE_CONTAINER, BLOBSTORE],
+    )
 }
 
 /// Returns `proc`'s world: it runs the programs of the host.
@@ -164,7 +192,10 @@ pub fn locket() -> World {
 /// Returns the world that imports `imports` and exports `exports`.
 fn world(imports: &[&str], exports: &[&str]) -> World {
     let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
-    World { imports: names(imports), exports: names(exports) }
+    World {
+        imports: names(imports),
+        exports: names(exports),
+    }
 }
 
 #[cfg(test)]
@@ -196,13 +227,24 @@ mod tests {
         let mut components: BTreeMap<String, Component> = components([crate::blob::COMPONENT])
             .into_iter()
             .map(|(name, world, grants)| {
-                let hosts = if name == LOCKET { &every[..1] } else { &every[..] };
+                let hosts = if name == LOCKET {
+                    &every[..1]
+                } else {
+                    &every[..]
+                };
                 (name.into(), component(Source::Native, world, grants, hosts))
             })
             .collect();
-        let wasm = Source::Blob(Object { hash: Hash([0; 32]), size: 0 });
+        let wasm = Source::Blob(Object {
+            hash: Hash([0; 32]),
+            size: 0,
+        });
         let wasm_components: [(&str, &[&str], &[&str]); 4] = [
-            ("deploy", &[COMPONENT_TYPES, crate::interface::PROC], &[DEPLOY]),
+            (
+                "deploy",
+                &[COMPONENT_TYPES, crate::interface::PROC],
+                &[DEPLOY],
+            ),
             ("cloudflare", &[COMPONENT_TYPES], &[DNS, BUCKET]),
             ("google-cloud", &[COMPONENT_TYPES], &[MACHINE, BUCKET]),
             ("resend", &[], &[MESSAGING_INCOMING_HANDLER]),
@@ -210,16 +252,27 @@ mod tests {
         for (name, imports, exports) in wasm_components {
             let world = world(imports, exports);
             let grants = Grants::default();
-            components.insert(name.into(), component(wasm.clone(), world, grants, &every[..1]));
+            components.insert(
+                name.into(),
+                component(wasm.clone(), world, grants, &every[..1]),
+            );
         }
-        let host = || Host { id: [0; 32], platform: Platform::Aarch64Linux, system: None, machine: None };
+        let host = || Host {
+            id: [0; 32],
+            platform: Platform::Aarch64Linux,
+            system: None,
+            machine: None,
+        };
         let declaration = Declaration {
             locket: "home".into(),
             serial: 1,
             hosts: every.map(|name| (name.to_owned(), host())).into(),
             stores: vec!["exeter".into()],
             components,
-            topics: crate::keep().iter().map(|&(topic, keep)| (topic.into(), keep)).collect(),
+            topics: crate::keep()
+                .iter()
+                .map(|&(topic, keep)| (topic.into(), keep))
+                .collect(),
             issuer: None,
         };
         assert_eq!(declaration.problems(), Vec::new());

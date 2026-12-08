@@ -155,7 +155,12 @@ fn claims(message: &[u8], now: u64) -> Result<Claims, Error> {
 
 /// Returns the token of `message` and `footer`, signed by `key` with the implicit assertion
 /// `implicit`.
-fn signed(key: &SecretKey, message: &[u8], footer: Option<&[u8]>, implicit: Option<&[u8]>) -> String {
+fn signed(
+    key: &SecretKey,
+    message: &[u8],
+    footer: Option<&[u8]>,
+    implicit: Option<&[u8]>,
+) -> String {
     let pair = Zeroizing::new([key.to_bytes(), *key.public().as_bytes()].concat());
     let key = AsymmetricSecretKey::<V4>::from(&pair).expect("an ed25519 seed and its public key");
     PublicToken::sign(&key, message, footer, implicit).expect("a non-empty message signs")

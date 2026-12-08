@@ -137,7 +137,11 @@ impl Objects {
 
     /// Binds the object `to` to the blob of the object `from`, and removes `from`, where `from`
     /// has not changed since it was read.
-    pub(crate) async fn rename(&self, from: (&str, &str), to: (&str, String)) -> Result<(), String> {
+    pub(crate) async fn rename(
+        &self,
+        from: (&str, &str),
+        to: (&str, String),
+    ) -> Result<(), String> {
         let source = self.granted(from.0, Mode::Write)?;
         let target = self.granted(to.0, Mode::Write)?;
         let (event, object) = self.object(&source, from.1).await?;
@@ -278,7 +282,10 @@ mod tests {
         let topic = |name: &str| name.parse::<Topic>().expect("a topic");
         assert_eq!(granted(&grants, FILES, Mode::Write), Ok(topic(FILES)));
         assert_eq!(granted(&grants, FILES, Mode::Read), Ok(topic(FILES)));
-        assert_eq!(granted(&grants, "app:shelf@1", Mode::Read), Ok(topic("app:shelf@1")));
+        assert_eq!(
+            granted(&grants, "app:shelf@1", Mode::Read),
+            Ok(topic("app:shelf@1"))
+        );
         assert!(granted(&grants, "app:shelf@1", Mode::Write).is_err());
         assert!(granted(&grants, "app:other@1", Mode::Read).is_err());
         assert!(granted(&grants, "no topic", Mode::Read).is_err());

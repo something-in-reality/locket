@@ -28,7 +28,11 @@ pub(crate) fn followed(declaration: &Declaration, host: &str) -> BTreeSet<String
     if !declaration.stores().contains(&host) {
         return BTreeSet::new();
     }
-    declaration.containers().into_iter().map(str::to_owned).collect()
+    declaration
+        .containers()
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Returns the blobs this host keeps beside the tags of its store: on a store host, those the
@@ -43,7 +47,9 @@ pub(crate) async fn kept(shared: &Shared) -> Result<HashSet<Hash>> {
     let declaration = declaration.ok_or_else(|| Error::Retry("no declaration".into()))?;
     let mut kept = HashSet::new();
     for container in followed(&declaration, &shared.host) {
-        let topic: Topic = container.parse().map_err(|error: log::Error| failure(&error))?;
+        let topic: Topic = container
+            .parse()
+            .map_err(|error: log::Error| failure(&error))?;
         let events = history(&shared.log, &topic).await?;
         kept.extend(bound(events).into_values().map(|object| object.hash));
     }
@@ -61,7 +67,10 @@ pub(crate) async fn follow(
     loop {
         let containers = followed.borrow_and_update().clone();
         let mut followers = JoinSet::new();
-        for topic in containers.iter().filter_map(|container| container.parse().ok()) {
+        for topic in containers
+            .iter()
+            .filter_map(|container| container.parse().ok())
+        {
             followers.spawn(pull(log.clone(), kernel.clone(), topic));
         }
         if followed.changed().await.is_err() {
@@ -101,7 +110,10 @@ async fn pass(
     }
     backoff.reset();
     loop {
-        let event = log.next(native::BLOB, topic, from).await.map_err(|error| failure(&error))?;
+        let event = log
+            .next(native::BLOB, topic, from)
+            .await
+            .map_err(|error| failure(&error))?;
         hold(kernel, &event).await?;
         from = event.offset.next();
     }
@@ -152,7 +164,9 @@ async fn hold(kernel: &Kernel, event: &Event) -> Result<()> {
 async fn history(log: &Log, topic: &Topic) -> Result<Vec<Event>> {
     let mut events: Vec<Event> = Vec::new();
     loop {
-        let from = events.last().map_or_else(Offset::default, |event| event.offset.next());
+        let from = events
+            .last()
+            .map_or_else(Offset::default, |event| event.offset.next());
         let page = log.range(native::BLOB, topic, from, PAGE).await;
         let page = page.map_err(|error| failure(&error))?;
         let done = page.len() < PAGE;

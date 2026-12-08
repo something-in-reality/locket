@@ -256,7 +256,8 @@ mod tests {
     #[test]
     fn a_failure_resend_may_clear_is_retried_and_any_other_refused() {
         assert_eq!(outcome(StatusCode::OK, br#"{"id":"4ef9"}"#), Ok(()));
-        let limited = br#"{"statusCode":429,"message":"Too many requests.","name":"rate_limit_exceeded"}"#;
+        let limited =
+            br#"{"statusCode":429,"message":"Too many requests.","name":"rate_limit_exceeded"}"#;
         assert!(matches!(
             outcome(StatusCode::TOO_MANY_REQUESTS, limited),
             Err(Error::Retry(_))
@@ -270,7 +271,8 @@ mod tests {
             outcome(StatusCode::CONFLICT, concurrent),
             Err(Error::Retry(_))
         ));
-        let invalid = br#"{"statusCode":422,"message":"Invalid `to` field.","name":"validation_error"}"#;
+        let invalid =
+            br#"{"statusCode":422,"message":"Invalid `to` field.","name":"validation_error"}"#;
         assert_eq!(
             outcome(StatusCode::UNPROCESSABLE_ENTITY, invalid),
             Err(Error::Reject(

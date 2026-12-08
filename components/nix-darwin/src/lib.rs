@@ -96,7 +96,9 @@ async fn told(value: &[u8]) -> Result<()> {
             if error.is_transient() {
                 return Err(error);
             }
-            switches.publish(&target, Stage::Done(Err(error.reason()))).await?;
+            switches
+                .publish(&target, Stage::Done(Err(error.reason())))
+                .await?;
         }
     }
 }
@@ -131,7 +133,10 @@ async fn job() -> Result<Job> {
     };
     let written = file::read(OUTPUT, ACTIVATION).await?.unwrap_or_default();
     let written = String::from_utf8_lossy(&written);
-    let lines: Vec<&str> = written.lines().filter(|line| !line.trim().is_empty()).collect();
+    let lines: Vec<&str> = written
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
     let last = lines[lines.len().saturating_sub(LINES)..].join("\n");
     Ok(Job::Failed(if last.is_empty() { status } else { last }))
 }
@@ -179,7 +184,10 @@ mod tests {
     fn the_activation_s_job_is_started_by_kickstart_and_observed_by_print() {
         for (command, subcommand) in [(kickstart(), "kickstart"), (print(), "print")] {
             assert_eq!(command.program, LAUNCHCTL);
-            assert_eq!(command.arguments, [subcommand, "system/org.nixos.locket-activate"]);
+            assert_eq!(
+                command.arguments,
+                [subcommand, "system/org.nixos.locket-activate"]
+            );
         }
     }
 }

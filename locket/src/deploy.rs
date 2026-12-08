@@ -73,11 +73,16 @@ mod tests {
                 path: StorePath("/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-site.drv".into()),
                 platform: Platform::X86_64Linux,
             }),
-            world: World { imports: vec!["a:b/c@1.0.0".into()], exports: Vec::new() },
+            world: World {
+                imports: vec!["a:b/c@1.0.0".into()],
+                exports: Vec::new(),
+            },
             requirements: "memory = \"1 MiB\"".into(),
         };
         let mut expected = vec![1];
-        expected.extend(crate::encode("/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-site.drv"));
+        expected.extend(crate::encode(
+            "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-site.drv",
+        ));
         expected.push(1);
         expected.extend(crate::encode(&component.world.imports));
         expected.extend(crate::encode(&component.world.exports));

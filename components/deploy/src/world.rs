@@ -28,20 +28,32 @@ pub fn world(files: &Files) -> Result<World, String> {
     let mut main = SourceMap::new();
     let mut deps: BTreeMap<&str, SourceMap> = BTreeMap::new();
     for (path, text) in files {
-        match path.strip_prefix(DEPS).and_then(|path| path.strip_prefix('/')) {
+        match path
+            .strip_prefix(DEPS)
+            .and_then(|path| path.strip_prefix('/'))
+        {
             None => main.push_str(path, text.as_str()),
             Some(dep) => {
                 let package = dep.split_once('/').map_or(dep, |(directory, _)| directory);
-                deps.entry(package).or_default().push_str(path, text.as_str());
+                deps.entry(package)
+                    .or_default()
+                    .push_str(path, text.as_str());
             }
         }
     }
     let parse = |map: SourceMap| map.parse().map_err(|(map, error)| error.render(&map));
     let main = parse(main)?;
-    let deps = deps.into_values().map(parse).collect::<Result<Vec<_>, _>>()?;
+    let deps = deps
+        .into_values()
+        .map(parse)
+        .collect::<Result<Vec<_>, _>>()?;
     let mut resolve = Resolve::default();
-    let package = resolve.push_groups(main, deps).map_err(|error| error.to_string())?;
-    let world = resolve.select_world(&[package], None).map_err(|error| format!("{error:#}"))?;
+    let package = resolve
+        .push_groups(main, deps)
+        .map_err(|error| error.to_string())?;
+    let world = resolve
+        .select_world(&[package], None)
+        .map_err(|error| format!("{error:#}"))?;
     let world = &resolve.worlds[world];
     let interface = |(key, item): (&WorldKey, &WorldItem)| {
         matches!(item, WorldItem::Interface { .. }).then(|| resolve.name_world_key(key))
@@ -61,7 +73,10 @@ mod tests {
 
     /// Returns the files of `entries`, each a path and its text.
     fn files(entries: &[(&str, &str)]) -> Files {
-        entries.iter().map(|&(path, text)| (path.to_owned(), text.to_owned())).collect()
+        entries
+            .iter()
+            .map(|&(path, text)| (path.to_owned(), text.to_owned()))
+            .collect()
     }
 
     /// Returns the WIT files of the directory `directory`, each link followed.
@@ -69,11 +84,16 @@ mod tests {
         let wit = |directory: &Path| -> Vec<PathBuf> {
             let entries = std::fs::read_dir(directory).expect("the directory reads");
             let paths = entries.map(|entry| entry.expect("an entry").path());
-            paths.filter(|path| path.is_file() && path.extension().is_some_and(|e| e == "wit")).collect()
+            paths
+                .filter(|path| path.is_file() && path.extension().is_some_and(|e| e == "wit"))
+                .collect()
         };
         let text = |path: &Path| std::fs::read_to_string(path).expect("the file reads");
         let relative = |path: &Path| {
-            path.strip_prefix(directory).expect("a path of the directory").display().to_string()
+            path.strip_prefix(directory)
+                .expect("a path of the directory")
+                .display()
+                .to_string()
         };
         let mut files = Files::new();
         for path in wit(directory) {
@@ -82,8 +102,15 @@ mod tests {
         let deps = directory.join(DEPS);
         for entry in std::fs::read_dir(&deps).expect("`deps/` reads") {
             let path = entry.expect("an entry").path();
-            let paths = if path.is_dir() { wit(&path) } else { vec![path] };
-            for path in paths.into_iter().filter(|path| path.extension().is_some_and(|e| e == "wit")) {
+            let paths = if path.is_dir() {
+                wit(&path)
+            } else {
+                vec![path]
+            };
+            for path in paths
+                .into_iter()
+                .filter(|path| path.extension().is_some_and(|e| e == "wit"))
+            {
                 files.insert(relative(&path), text(&path));
             }
         }
@@ -107,13 +134,19 @@ mod tests {
 
     /// Returns `world`'s imports and exports, each as a set.
     fn sets(world: World) -> (BTreeSet<String>, BTreeSet<String>) {
-        (world.imports.into_iter().collect(), world.exports.into_iter().collect())
+        (
+            world.imports.into_iter().collect(),
+            world.exports.into_iter().collect(),
+        )
     }
 
     #[test]
     fn a_world_names_each_interface_it_imports_and_exports_with_its_package_and_version() {
         let files = files(&[
-            ("world.wit", "package app:site; interface pages {} world site { import c:d/e@1.0.0; export pages; }"),
+            (
+                "world.wit",
+                "package app:site; interface pages {} world site { import c:d/e@1.0.0; export pages; }",
+            ),
             ("deps/c.wit", "package c:d@1.0.0; interface e {}"),
         ]);
         let expected = World {
@@ -126,17 +159,32 @@ mod tests {
     #[test]
     fn the_files_of_a_directory_of_deps_are_one_package_and_a_use_imports_what_it_uses() {
         let files = files(&[
-            ("world.wit", "package app:site; world site { import g:h/i@1.0.0; }"),
-            ("deps/g/i.wit", "package g:h@1.0.0; interface i { use j.{t}; }"),
-            ("deps/g/j.wit", "package g:h@1.0.0; interface j { type t = u8; }"),
+            (
+                "world.wit",
+                "package app:site; world site { import g:h/i@1.0.0; }",
+            ),
+            (
+                "deps/g/i.wit",
+                "package g:h@1.0.0; interface i { use j.{t}; }",
+            ),
+            (
+                "deps/g/j.wit",
+                "package g:h@1.0.0; interface j { type t = u8; }",
+            ),
         ]);
         let (imports, _) = sets(world(&files).expect("the world"));
-        assert_eq!(imports, BTreeSet::from(["g:h/i@1.0.0".to_owned(), "g:h/j@1.0.0".to_owned()]));
+        assert_eq!(
+            imports,
+            BTreeSet::from(["g:h/i@1.0.0".to_owned(), "g:h/j@1.0.0".to_owned()])
+        );
     }
 
     #[test]
     fn a_package_no_file_states_or_a_second_world_is_refused() {
-        let unstated = files(&[("world.wit", "package app:site; world site { import c:d/e@1.0.0; }")]);
+        let unstated = files(&[(
+            "world.wit",
+            "package app:site; world site { import c:d/e@1.0.0; }",
+        )]);
         assert!(world(&unstated).is_err());
         let two = files(&[("world.wit", "package app:site; world a {} world b {}")]);
         assert!(world(&two).is_err());
@@ -147,7 +195,8 @@ mod tests {
         let components = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         for name in ["deploy", "nix", "nix-cache", "reverse-proxy"] {
             let directory = components.join(name);
-            let world = world(&read(&directory)).unwrap_or_else(|error| panic!("`{name}`: {error}"));
+            let world =
+                world(&read(&directory)).unwrap_or_else(|error| panic!("`{name}`: {error}"));
             assert_eq!(sets(world), sets(resolved(&directory)), "`{name}`");
         }
     }

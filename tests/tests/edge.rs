@@ -150,7 +150,9 @@ fn wasm(name: &str) -> PathBuf {
 
 /// Returns the directory `directory` of the tree.
 fn source(directory: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join(directory)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(directory)
 }
 
 /// Returns what the `component.toml` in `directory`, of the tree, states.
@@ -170,7 +172,9 @@ fn free() -> u16 {
 /// Returns the milliseconds since the Unix epoch.
 fn now() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+    since.map_or(0, |since| {
+        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+    })
 }
 
 /// Returns `name` as a topic.
@@ -180,7 +184,9 @@ fn named(name: &str) -> Topic {
 
 /// Awaits `future`, failing past `seconds`.
 async fn within<T>(seconds: u64, future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(seconds), future).await.expect("in time")
+    tokio::time::timeout(Duration::from_secs(seconds), future)
+        .await
+        .expect("in time")
 }
 
 /// Returns what `attempt` returns once it is `Ok`, trying again for a minute.
@@ -190,7 +196,10 @@ async fn until<T, E: Debug, F: Future<Output = Result<T, E>>>(mut attempt: impl 
         match attempt().await {
             Ok(value) => return value,
             Err(error) => {
-                assert!(tokio::time::Instant::now() < deadline, "still failing: {error:?}");
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "still failing: {error:?}"
+                );
             }
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -208,7 +217,10 @@ async fn once<T: Debug, F: Future<Output = T>>(
         if holds(&read) {
             return read;
         }
-        assert!(tokio::time::Instant::now() < deadline, "never held: {read:?}");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never held: {read:?}"
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -217,23 +229,35 @@ async fn once<T: Debug, F: Future<Output = T>>(
 fn token(address: &str) -> String {
     let issued = EPOCH.as_secs();
     let expires = issued + 365 * 24 * 60 * 60;
-    let claims = Claims { subject: address.into(), issued, expires };
+    let claims = Claims {
+        subject: address.into(),
+        issued,
+        expires,
+    };
     paseto::sign(&SecretKey::from_bytes(&ISSUER), &claims)
 }
 
 /// Returns a `GET` of `path` at `name`, which carries its name in `Host`.
 fn get(name: &str, path: &str) -> http::request::Builder {
-    http::Request::builder().method(Method::GET).uri(path).header(HOST, name)
+    http::Request::builder()
+        .method(Method::GET)
+        .uri(path)
+        .header(HOST, name)
 }
 
 /// Returns the first certificate of `chain`, as PEM.
 fn leaf(chain: &str) -> CertificateDer<'static> {
     let first = CertificateDer::pem_slice_iter(chain.as_bytes()).next();
-    first.expect("a chain holds a certificate").expect("a chain is PEM")
+    first
+        .expect("a chain holds a certificate")
+        .expect("a chain is PEM")
 }
 
 /// Returns rustls's ring provider, which the edge's TLS takes.
-#[expect(deprecated, reason = "the edge's TLS is ring's, which has no post-quantum key exchange")]
+#[expect(
+    deprecated,
+    reason = "the edge's TLS is ring's, which has no post-quantum key exchange"
+)]
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
@@ -260,13 +284,18 @@ async fn tls(
 ) -> io::Result<TlsStream<TcpStream>> {
     let connector = TlsConnector::from(Arc::new(client(verifier, alpn)));
     let name = ServerName::try_from(name.to_owned()).expect("a DNS name");
-    connector.connect(name, TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?).await
+    connector
+        .connect(name, TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?)
+        .await
 }
 
 /// Returns the first certificate `tls`'s server presented.
 fn presented(tls: &TlsStream<TcpStream>) -> CertificateDer<'static> {
     let presented = tls.get_ref().1.peer_certificates().and_then(<[_]>::first);
-    presented.expect("the server presents a certificate").clone().into_owned()
+    presented
+        .expect("the server presents a certificate")
+        .clone()
+        .into_owned()
 }
 
 /// Sends `request` over `io`, HTTP/1.1, and returns the response.
@@ -277,7 +306,10 @@ where
     let handshake = hyper::client::conn::http1::handshake(TokioIo::new(io)).await;
     let (mut sender, connection) = handshake.map_err(io::Error::other)?;
     tokio::spawn(connection);
-    let response = sender.send_request(request).await.map_err(io::Error::other)?;
+    let response = sender
+        .send_request(request)
+        .await
+        .map_err(io::Error::other)?;
     let (parts, body) = response.into_parts();
     let body = body.collect().await.map_err(io::Error::other)?.to_bytes();
     Ok((parts.status, parts.headers, body))
@@ -289,7 +321,9 @@ fn client_hello(name: &str) -> Vec<u8> {
     let name = ServerName::try_from(name.to_owned()).expect("a DNS name");
     let mut connection = rustls::ClientConnection::new(config, name).expect("a connection");
     let mut hello = Vec::new();
-    connection.write_tls(&mut hello).expect("the ClientHello is written");
+    connection
+        .write_tls(&mut hello)
+        .expect("the ClientHello is written");
     hello
 }
 
@@ -317,7 +351,8 @@ impl ServerCertVerifier for Trusted {
         _: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
         let at = UnixTime::since_unix_epoch(EPOCH);
-        self.0.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, at)
+        self.0
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, at)
     }
 
     fn verify_tls12_signature(
@@ -436,7 +471,9 @@ fn url(path: &str) -> String {
 
 /// Returns the JSON `field` of a JWS holds, base64url-encoded; `null` where it is empty.
 fn decoded(field: &serde_json::Value) -> serde_json::Value {
-    let bytes = URL_SAFE_NO_PAD.decode(field.as_str().unwrap_or_default()).expect("base64url");
+    let bytes = URL_SAFE_NO_PAD
+        .decode(field.as_str().unwrap_or_default())
+        .expect("base64url");
     serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
 }
 
@@ -458,18 +495,31 @@ impl Directory {
     fn new(first: First, ports: Vec<u16>) -> Directory {
         let mut params = CertificateParams::new(Vec::<String>::new()).expect("no names");
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        params.distinguished_name.push(DnType::CommonName, "ACME stand-in");
-        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::DigitalSignature];
+        params
+            .distinguished_name
+            .push(DnType::CommonName, "ACME stand-in");
+        params.key_usages = vec![
+            KeyUsagePurpose::KeyCertSign,
+            KeyUsagePurpose::DigitalSignature,
+        ];
         params.not_before = rcgen::date_time_ymd(2025, 1, 1);
         params.not_after = rcgen::date_time_ymd(2027, 1, 1);
         let key = KeyPair::generate().expect("a key");
         let ca = CertifiedIssuer::self_signed(params, key).expect("a CA");
-        Directory { ca, first, validating: Mutex::new(ports), held: Mutex::new(Held::default()) }
+        Directory {
+            ca,
+            first,
+            validating: Mutex::new(ports),
+            held: Mutex::new(Held::default()),
+        }
     }
 
     /// Validates each challenge from now against `ports` alone.
     fn validate_at(&self, ports: Vec<u16>) {
-        *self.validating.lock().unwrap_or_else(PoisonError::into_inner) = ports;
+        *self
+            .validating
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = ports;
     }
 
     /// Returns the CA's certificate.
@@ -479,7 +529,11 @@ impl Directory {
 
     /// Returns the chains issued, in order.
     fn issued(&self) -> Vec<String> {
-        self.held.lock().unwrap_or_else(PoisonError::into_inner).issued.clone()
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .issued
+            .clone()
     }
 
     /// Answers `request` as RFC 8555's resources do.
@@ -488,7 +542,9 @@ impl Directory {
         let segments: Vec<&str> = path.split('/').collect();
         let jws: serde_json::Value = serde_json::from_slice(request.body()).unwrap_or_default();
         let (protected, payload) = (decoded(&jws["protected"]), decoded(&jws["payload"]));
-        let index = segments.get(1).and_then(|index| index.parse::<usize>().ok());
+        let index = segments
+            .get(1)
+            .and_then(|index| index.parse::<usize>().ok());
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         held.nonce += 1;
         let nonce = held.nonce;
@@ -508,14 +564,24 @@ impl Directory {
                     held.accounts.len() - 1
                 });
                 let body = serde_json::json!({ "status": "valid" }).to_string();
-                (StatusCode::CREATED, Some(url(&format!("account/{account}"))), body)
+                (
+                    StatusCode::CREATED,
+                    Some(url(&format!("account/{account}"))),
+                    body,
+                )
             }
             ("POST", ["order"], _) => {
                 let kid = protected["kid"].as_str().unwrap_or_default();
-                let account = kid.rsplit('/').next().and_then(|account| account.parse().ok());
+                let account = kid
+                    .rsplit('/')
+                    .next()
+                    .and_then(|account| account.parse().ok());
                 let thumbprint = account.and_then(|account: usize| held.accounts.get(account));
                 let order = Order {
-                    name: payload["identifiers"][0]["value"].as_str().unwrap_or_default().into(),
+                    name: payload["identifiers"][0]["value"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .into(),
                     thumbprint: thumbprint.cloned().unwrap_or_default(),
                     token: format!("token-{}", held.orders.len()),
                     status: "pending",
@@ -526,7 +592,11 @@ impl Directory {
                 held.orders.push(order);
                 let index = held.orders.len() - 1;
                 let body = order_json(&held.orders[index], index).to_string();
-                (StatusCode::CREATED, Some(url(&format!("order/{index}"))), body)
+                (
+                    StatusCode::CREATED,
+                    Some(url(&format!("order/{index}"))),
+                    body,
+                )
             }
             ("POST", ["order", _], Some(index)) if index < held.orders.len() => {
                 json(order_json(&held.orders[index], index))
@@ -587,9 +657,15 @@ impl Directory {
         let csr = CertificateSigningRequestDer::from(csr);
         let mut request = CertificateSigningRequestParams::from_der(&csr).expect("a request");
         let (from, to) = if ending {
-            (rcgen::date_time_ymd(2025, 11, 1), rcgen::date_time_ymd(2026, 1, 2))
+            (
+                rcgen::date_time_ymd(2025, 11, 1),
+                rcgen::date_time_ymd(2026, 1, 2),
+            )
         } else {
-            (rcgen::date_time_ymd(2025, 12, 1), rcgen::date_time_ymd(2026, 3, 1))
+            (
+                rcgen::date_time_ymd(2025, 12, 1),
+                rcgen::date_time_ymd(2026, 3, 1),
+            )
         };
         request.params.not_before = from;
         request.params.not_after = to;
@@ -604,10 +680,17 @@ impl Directory {
         let (name, authorization) = {
             let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
             let order = &held.orders[index];
-            (order.name.clone(), format!("{}.{}", order.token, order.thumbprint))
+            (
+                order.name.clone(),
+                format!("{}.{}", order.token, order.thumbprint),
+            )
         };
         let expected = digest(&SHA256, authorization.as_bytes());
-        let ports = self.validating.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let ports = self
+            .validating
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let deadline = tokio::time::Instant::now() + VALIDATING;
         let mut valid = false;
         while !valid && tokio::time::Instant::now() < deadline {
@@ -665,10 +748,15 @@ async fn answered(port: u16, name: &str) -> io::Result<Vec<u8>> {
     let (_, certificate) = x509_parser::parse_x509_certificate(&presented)
         .map_err(|error| io::Error::other(error.to_string()))?;
     let extensions = certificate.extensions().iter();
-    let mut identifier = extensions.filter(|extension| extension.oid.to_id_string() == ACME_IDENTIFIER);
-    let extension = identifier.next().ok_or_else(|| io::Error::other("no acmeIdentifier"))?;
+    let mut identifier =
+        extensions.filter(|extension| extension.oid.to_id_string() == ACME_IDENTIFIER);
+    let extension = identifier
+        .next()
+        .ok_or_else(|| io::Error::other("no acmeIdentifier"))?;
     let digest = extension.value.strip_prefix(&[0x04, 0x20]);
-    digest.map(<[u8]>::to_vec).ok_or_else(|| io::Error::other("acmeIdentifier is no digest"))
+    digest
+        .map(<[u8]>::to_vec)
+        .ok_or_else(|| io::Error::other("acmeIdentifier is no digest"))
 }
 
 /// The ports an edge listens on.
@@ -681,7 +769,10 @@ struct Ports {
 impl Ports {
     /// Returns two ports of loopback no socket holds now.
     fn free() -> Ports {
-        Ports { https: free(), http: free() }
+        Ports {
+            https: free(),
+            http: free(),
+        }
     }
 
     /// Returns the settings of an edge on these ports that orders from the stand-in and passes
@@ -690,9 +781,15 @@ impl Ports {
         let value = |value: String| Setting::Value(value);
         BTreeMap::from([
             (reverse_proxy::DIRECTORY.to_owned(), value(url("directory"))),
-            (reverse_proxy::HTTPS.to_owned(), value(self.https.to_string())),
+            (
+                reverse_proxy::HTTPS.to_owned(),
+                value(self.https.to_string()),
+            ),
             (reverse_proxy::HTTP.to_owned(), value(self.http.to_string())),
-            (reverse_proxy::PASS_THROUGH.to_owned(), value(format!("{PASSED} = 127.0.0.1:{upstream}"))),
+            (
+                reverse_proxy::PASS_THROUGH.to_owned(),
+                value(format!("{PASSED} = 127.0.0.1:{upstream}")),
+            ),
         ])
     }
 }
@@ -761,16 +858,18 @@ async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
     });
     for (name, hosts, ports) in [(PROXY, &[EDGE][..], edge), (SECOND, &[][..], west)] {
         let requirements = requirements("components/reverse-proxy");
-        builder = builder.component(name, wasm(PROXY), hosts).edit(name, move |proxy| {
-            proxy.memory = requirements.memory;
-            proxy.grants = requirements.grants;
-            proxy.grants.sockets = Sockets {
-                listen: vec![ports.https, ports.http],
-                connect: vec![format!("127.0.0.1:{port}")],
-            };
-            proxy.grants.http = vec![ACME.into()];
-            proxy.settings = ports.settings(port);
-        });
+        builder = builder
+            .component(name, wasm(PROXY), hosts)
+            .edit(name, move |proxy| {
+                proxy.memory = requirements.memory;
+                proxy.grants = requirements.grants;
+                proxy.grants.sockets = Sockets {
+                    listen: vec![ports.https, ports.http],
+                    connect: vec![format!("127.0.0.1:{port}")],
+                };
+                proxy.grants.http = vec![ACME.into()];
+                proxy.settings = ports.settings(port);
+            });
     }
     let locket = build(builder).build().await;
     let mut test = Test {
@@ -785,7 +884,10 @@ async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
     };
     let keys = vec![*SecretKey::from_bytes(&ISSUER).public().as_bytes()];
     test.declare(|declaration| {
-        declaration.issuer = Some(Issuer { component: TEST.into(), keys });
+        declaration.issuer = Some(Issuer {
+            component: TEST.into(),
+            keys,
+        });
     })
     .await;
     within(60, test.locket.running()).await;
@@ -818,7 +920,11 @@ impl Test {
     /// Returns the newest event of the edge on `host`'s certificate of `name`.
     async fn certificate(&self, host: &str, name: &str) -> Option<Certificate> {
         let (log, topic) = (self.logs[EDGE].log(), named(Certificate::TOPIC));
-        let key = certificate::Key { host: host.into(), name: name.into() }.to_string();
+        let key = certificate::Key {
+            host: host.into(),
+            name: name.into(),
+        }
+        .to_string();
         let event = until(|| log.get(TEST, &topic, &key)).await;
         let value = event.and_then(|event| event.value)?;
         Some(locket::decode(&value).expect("a certificate"))
@@ -828,10 +934,14 @@ impl Test {
     /// no order of it is in flight.
     async fn issued(&self, host: &str, name: &str) -> String {
         let issued = |certificate: &Option<Certificate>| {
-            certificate.as_ref().is_some_and(|held| held.chain.is_some() && held.challenge.is_none())
+            certificate
+                .as_ref()
+                .is_some_and(|held| held.chain.is_some() && held.challenge.is_none())
         };
         let certificate = once(|| self.certificate(host, name), issued).await;
-        certificate.and_then(|held| held.chain).expect("a chain is issued")
+        certificate
+            .and_then(|held| held.chain)
+            .expect("a chain is issued")
     }
 
     /// Waits until `component` runs on `host`, or no longer does, as `running` says.
@@ -848,7 +958,10 @@ impl Test {
     async fn place(&mut self, component: &str, hosts: &[&str]) {
         let hosts: Vec<String> = hosts.iter().map(|&host| host.to_owned()).collect();
         self.declare(|declaration| {
-            let placed = declaration.components.get_mut(component).expect("a declared component");
+            let placed = declaration
+                .components
+                .get_mut(component)
+                .expect("a declared component");
             placed.hosts = hosts;
         })
         .await;
@@ -919,7 +1032,11 @@ async fn each_of_two_edges_obtains_and_serves_its_own_certificate_for_one_name_a
     let (_, restarted) = test.served(|| get(APP, "/")).await;
     assert_eq!(restarted, leaf(&edge));
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(test.acme.issued().len(), 2, "the restarted edge orders nothing");
+    assert_eq!(
+        test.acme.issued().len(),
+        2,
+        "the restarted edge orders nothing"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -944,33 +1061,58 @@ async fn a_person_s_token_in_a_cookie_reaches_the_handler_as_locket_principal_a_
     let test = built(First::Lasting, |builder| builder).await;
     let cookie = format!("theme=dark; {}={}", locket::SESSION, token(ALICE));
     let page = |answer: &Answer| String::from_utf8_lossy(&answer.2).into_owned();
-    let (person, _) = test.served(|| get(APP, "/").header(COOKIE, cookie.as_str())).await;
+    let (person, _) = test
+        .served(|| get(APP, "/").header(COOKIE, cookie.as_str()))
+        .await;
     assert_eq!(person.0, StatusCode::OK);
-    assert!(page(&person).contains("<code>person:alice@example.org</code>"), "{}", page(&person));
+    assert!(
+        page(&person).contains("<code>person:alice@example.org</code>"),
+        "{}",
+        page(&person)
+    );
     let (anonymous, _) = test.served(|| get(APP, "/")).await;
-    assert!(page(&anonymous).contains("<code>anonymous</code>"), "{}", page(&anonymous));
+    assert!(
+        page(&anonymous).contains("<code>anonymous</code>"),
+        "{}",
+        page(&anonymous)
+    );
     let forged = || get(APP, "/").header(locket::PRINCIPAL, "person:alice@example.org");
     let (forged, _) = test.served(forged).await;
-    assert!(page(&forged).contains("<code>anonymous</code>"), "{}", page(&forged));
+    assert!(
+        page(&forged).contains("<code>anonymous</code>"),
+        "{}",
+        page(&forged)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_name_ordinary_software_serves_is_passed_through_to_its_port_bytes_untouched() {
     let test = built(First::Lasting, |builder| builder).await;
-    test.upstream.set_nonblocking(true).expect("a non-blocking listener");
+    test.upstream
+        .set_nonblocking(true)
+        .expect("a non-blocking listener");
     let upstream = test.upstream.try_clone().expect("the listener is shared");
     let upstream = tokio::net::TcpListener::from_std(upstream).expect("a listener of tokio");
     let sent = [client_hello(PASSED), b"and the bytes after it".to_vec()].concat();
     let mut client = until(|| TcpStream::connect((Ipv4Addr::LOCALHOST, test.edge.https))).await;
     client.write_all(&sent).await.expect("the client writes");
-    let (mut software, _) = within(60, upstream.accept()).await.expect("the software accepts");
+    let (mut software, _) = within(60, upstream.accept())
+        .await
+        .expect("the software accepts");
     let mut received = vec![0; sent.len()];
-    within(60, software.read_exact(&mut received)).await.expect("the software reads");
+    within(60, software.read_exact(&mut received))
+        .await
+        .expect("the software reads");
     assert_eq!(received, sent);
-    software.write_all(b"from the software").await.expect("the software writes");
+    software
+        .write_all(b"from the software")
+        .await
+        .expect("the software writes");
     software.shutdown().await.expect("the software closes");
     let mut returned = Vec::new();
-    within(60, client.read_to_end(&mut returned)).await.expect("the client reads");
+    within(60, client.read_to_end(&mut returned))
+        .await
+        .expect("the client reads");
     assert_eq!(returned, b"from the software");
 }
 
@@ -981,8 +1123,13 @@ async fn a_name_the_declaration_does_not_state_is_refused_in_the_handshake() {
     let trusted = Arc::new(Trusted::new(&test.acme.ca()));
     let refused = tls(test.edge.https, UNKNOWN, b"http/1.1", trusted).await;
     let error = refused.expect_err("the handshake is refused");
-    let tls = error.get_ref().and_then(|error| error.downcast_ref::<rustls::Error>());
-    assert!(matches!(tls, Some(rustls::Error::AlertReceived(_))), "{error:?}");
+    let tls = error
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<rustls::Error>());
+    assert!(
+        matches!(tls, Some(rustls::Error::AlertReceived(_))),
+        "{error:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -990,7 +1137,9 @@ async fn port_80_redirects_to_https() {
     let test = built(First::Lasting, |builder| builder).await;
     let plain = || async {
         let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, test.edge.http)).await?;
-        let request = get(APP, "/a?b=c").body(Full::new(Bytes::new())).expect("a request");
+        let request = get(APP, "/a?b=c")
+            .body(Full::new(Bytes::new()))
+            .expect("a request");
         exchange(tcp, request).await
     };
     let (status, headers, _) = until(plain).await;
@@ -1007,16 +1156,26 @@ async fn a_response_s_stream_of_50_mib_passes_through_the_proxy_bounded_to_its_m
     .await;
     let bytes: Vec<u8> = (0..LARGE).map(|index| (index % 251) as u8).collect();
     let store = test.locket.host(EDGE).store().expect("the kernel runs");
-    let added = store.blobs().add_bytes(bytes.clone()).with_tag().await.expect("the store adds");
-    let object = Object { hash: Hash(*added.hash.as_bytes()), size: LARGE as u64 };
-    test.put(TRANSCRIPTS, Some("large.bin"), locket::encode(&object)).await;
+    let added = store
+        .blobs()
+        .add_bytes(bytes.clone())
+        .with_tag()
+        .await
+        .expect("the store adds");
+    let object = Object {
+        hash: Hash(*added.hash.as_bytes()),
+        size: LARGE as u64,
+    };
+    test.put(TRANSCRIPTS, Some("large.bin"), locket::encode(&object))
+        .await;
     let proof = Proof {
         workload: "large".into(),
         steps: 1,
         transcript: "large.bin".into(),
         requester: Principal::Anonymous.to_string(),
     };
-    test.put(Proof::TOPIC, Some("large"), locket::encode(&proof)).await;
+    test.put(Proof::TOPIC, Some("large"), locket::encode(&proof))
+        .await;
     let ((status, _, body), _) = test.served(|| get(APP, "/transcript/large")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(LARGE as u64 > MEMORY);
@@ -1035,14 +1194,23 @@ async fn a_certificate_close_to_its_end_is_replaced_and_connections_are_served_t
     let (ending, lasting) = (leaf(&issued[0]), leaf(&issued[1]));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     while presented != lasting {
-        assert!(tokio::time::Instant::now() < deadline, "never served: {seen:?}");
-        let ((status, ..), next) = test.send(test.edge.https, get(APP, "/")).await.expect("served");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never served: {seen:?}"
+        );
+        let ((status, ..), next) = test
+            .send(test.edge.https, get(APP, "/"))
+            .await
+            .expect("served");
         assert_eq!(status, StatusCode::OK);
         presented = next;
         seen.push(presented.clone());
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(seen.iter().all(|seen| *seen == ending || *seen == lasting), "{seen:?}");
+    assert!(
+        seen.iter().all(|seen| *seen == ending || *seen == lasting),
+        "{seen:?}"
+    );
     assert_eq!(test.issued(EDGE, APP).await, issued[1]);
 }
 
@@ -1058,25 +1226,51 @@ fn served(interface: &str) -> bool {
 /// names.
 fn stated(directory: &str) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut resolve = Resolve::default();
-    let (package, _) = resolve.push_dir(source(directory)).expect("the world resolves");
-    let world = resolve.select_world(&[package], None).expect("the package states one world");
+    let (package, _) = resolve
+        .push_dir(source(directory))
+        .expect("the world resolves");
+    let world = resolve
+        .select_world(&[package], None)
+        .expect("the package states one world");
     let world = &resolve.worlds[world];
     let interface = |(key, item): (&WorldKey, &WorldItem)| {
         matches!(item, WorldItem::Interface { .. }).then(|| resolve.name_world_key(key))
     };
     let unserved = |interface: &String| !served(interface);
-    let imports = world.imports.iter().filter_map(interface).filter(unserved).collect();
-    let exports = world.exports.iter().filter_map(interface).filter(unserved).collect();
+    let imports = world
+        .imports
+        .iter()
+        .filter_map(interface)
+        .filter(unserved)
+        .collect();
+    let exports = world
+        .exports
+        .iter()
+        .filter_map(interface)
+        .filter(unserved)
+        .collect();
     (imports, exports)
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_built_component_imports_and_exports_exactly_what_its_world_wit_states() {
-    let locket = Locket::builder().host(STORE).component(PROXY, wasm(PROXY), &[]).build().await;
+    let locket = Locket::builder()
+        .host(STORE)
+        .component(PROXY, wasm(PROXY), &[])
+        .build()
+        .await;
     let unserved = |interfaces: &[String]| -> BTreeSet<String> {
-        interfaces.iter().filter(|interface| !served(interface)).cloned().collect()
+        interfaces
+            .iter()
+            .filter(|interface| !served(interface))
+            .cloned()
+            .collect()
     };
     let built = &locket.declaration().components[PROXY].world;
     let built = (unserved(&built.imports), unserved(&built.exports));
-    assert_eq!(built, stated("components/reverse-proxy"), "the built component, then its world.wit");
+    assert_eq!(
+        built,
+        stated("components/reverse-proxy"),
+        "the built component, then its world.wit"
+    );
 }

@@ -57,7 +57,11 @@ impl Edge {
     /// Returns the edge that terminates TLS by `config` and passes through the names `passed`
     /// lists to their addresses.
     pub(crate) fn new(config: Arc<ServerConfig>, passed: BTreeMap<String, SocketAddr>) -> Edge {
-        Edge { config, passed, sign_in: RefCell::new(None) }
+        Edge {
+            config,
+            passed,
+            sign_in: RefCell::new(None),
+        }
     }
 
     /// Sets the name a `401` to a browser is redirected to; none where `None`.
@@ -78,7 +82,9 @@ impl Edge {
                 }
             }
         }
-        futures::future::select_all(listening.into_iter().map(Box::pin)).await.0
+        futures::future::select_all(listening.into_iter().map(Box::pin))
+            .await
+            .0
     }
 
     /// Serves each connection `listener` accepts on `port`, each as a task of its own, until the
@@ -87,7 +93,11 @@ impl Edge {
         while let Some(tcp) = listener.accept().await {
             let edge = Rc::clone(&self);
             wit_bindgen::spawn_local(async move {
-                let served = if port == ports.https { edge.https(tcp).await } else { http(tcp).await };
+                let served = if port == ports.https {
+                    edge.https(tcp).await
+                } else {
+                    http(tcp).await
+                };
                 if let Err(error) = served {
                     eprintln!("connection on port {port} ended: {}", crate::report(&error));
                 }
@@ -102,7 +112,9 @@ impl Edge {
         if let Some(&address) = name.and_then(|name| self.passed.get(&name)) {
             return splice(tcp, address).await;
         }
-        let accept = TlsAcceptor::from(Arc::clone(&self.config)).accept(tcp).into_fallible();
+        let accept = TlsAcceptor::from(Arc::clone(&self.config))
+            .accept(tcp)
+            .into_fallible();
         let mut tls = match accept.await {
             Ok(tls) => tls,
             Err((refused, mut tcp)) => {
@@ -123,7 +135,9 @@ impl Edge {
                 let builder = http2::Builder::new(Spawn);
                 Ok(builder.serve_connection(TokioIo::new(tls), service).await?)
             }
-            _ => Ok(http1::Builder::new().serve_connection(TokioIo::new(tls), service).await?),
+            _ => Ok(http1::Builder::new()
+                .serve_connection(TokioIo::new(tls), service)
+                .await?),
         }
     }
 
@@ -188,13 +202,17 @@ async fn hello(tcp: &mut Tcp) -> Result<Option<String>, Error> {
         }
     };
     tcp.unread(&read);
-    Ok(accepted.client_hello().server_name().map(str::to_ascii_lowercase))
+    Ok(accepted
+        .client_hello()
+        .server_name()
+        .map(str::to_ascii_lowercase))
 }
 
 /// Splices `client` to `address`, both ways, untouched.
 async fn splice(mut client: Tcp, address: SocketAddr) -> Result<(), Error> {
-    let mut upstream =
-        Tcp::connect(address).await.map_err(|source| Error::Unreachable { address, source })?;
+    let mut upstream = Tcp::connect(address)
+        .await
+        .map_err(|source| Error::Unreachable { address, source })?;
     tokio::io::copy_bidirectional(&mut client, &mut upstream).await?;
     Ok(())
 }
@@ -214,7 +232,9 @@ async fn http(tcp: Tcp) -> Result<(), Error> {
         };
         std::future::ready(Ok::<_, Infallible>(response))
     });
-    Ok(http1::Builder::new().serve_connection(TokioIo::new(tcp), service).await?)
+    Ok(http1::Builder::new()
+        .serve_connection(TokioIo::new(tcp), service)
+        .await?)
 }
 
 /// Returns an empty response of `status`.

@@ -57,11 +57,16 @@ impl Key {
         let signing = (0..=u8::MAX)
             .find_map(|round| {
                 let mut hasher = blake3::Hasher::new_derive_key(context);
-                hasher.update(&self.0).update(name.as_bytes()).update(&[round]);
+                hasher
+                    .update(&self.0)
+                    .update(name.as_bytes())
+                    .update(&[round]);
                 SigningKey::from_slice(hasher.finalize().as_bytes()).ok()
             })
             .expect("one of 256 derivations is a scalar of the curve");
-        let document = signing.to_pkcs8_der().expect("a P-256 key encodes as PKCS #8");
+        let document = signing
+            .to_pkcs8_der()
+            .expect("a P-256 key encodes as PKCS #8");
         PrivatePkcs8KeyDer::from(document.as_bytes().to_vec())
     }
 }
@@ -78,22 +83,36 @@ mod tests {
     fn a_key_derives_by_name_and_purpose() {
         let key = key(7);
         let name = key.certificate("example.org");
-        assert_eq!(name.secret_pkcs8_der(), key.certificate("example.org").secret_pkcs8_der());
-        assert_ne!(name.secret_pkcs8_der(), key.certificate("other.example.org").secret_pkcs8_der());
-        assert_ne!(name.secret_pkcs8_der(), key.account("example.org").secret_pkcs8_der());
+        assert_eq!(
+            name.secret_pkcs8_der(),
+            key.certificate("example.org").secret_pkcs8_der()
+        );
+        assert_ne!(
+            name.secret_pkcs8_der(),
+            key.certificate("other.example.org").secret_pkcs8_der()
+        );
+        assert_ne!(
+            name.secret_pkcs8_der(),
+            key.account("example.org").secret_pkcs8_der()
+        );
     }
 
     #[test]
     fn another_key_derives_another() {
         let one = key(1).certificate("example.org");
-        assert_ne!(one.secret_pkcs8_der(), key(2).certificate("example.org").secret_pkcs8_der());
+        assert_ne!(
+            one.secret_pkcs8_der(),
+            key(2).certificate("example.org").secret_pkcs8_der()
+        );
     }
 
     #[test]
     fn a_derived_key_is_one_rcgen_and_rustls_take() {
         let der = key(3).certificate("example.org");
         rcgen::KeyPair::try_from(&der).expect("rcgen takes it");
-        let loaded = crate::tls::provider().key_provider.load_private_key(der.into());
+        let loaded = crate::tls::provider()
+            .key_provider
+            .load_private_key(der.into());
         assert!(loaded.is_ok());
     }
 

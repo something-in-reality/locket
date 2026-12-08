@@ -67,7 +67,9 @@ struct Secrets;
 
 impl Guest for Secrets {
     async fn run() -> std::result::Result<(), ()> {
-        place().await.map_err(|error| eprintln!("settings not placed: {error}"))
+        place()
+            .await
+            .map_err(|error| eprintln!("settings not placed: {error}"))
     }
 }
 
@@ -113,7 +115,12 @@ async fn files(directory: &Descriptor) -> Result<Vec<String>> {
 async fn write(directory: &Descriptor, name: &str, content: &[u8]) -> Result<()> {
     let flags = OpenFlags::CREATE | OpenFlags::TRUNCATE;
     let file = directory
-        .open_at(PathFlags::empty(), written(name), flags, DescriptorFlags::WRITE)
+        .open_at(
+            PathFlags::empty(),
+            written(name),
+            flags,
+            DescriptorFlags::WRITE,
+        )
         .await
         .map_err(failed)?;
     let (mut stream, reader) = wasip3::wit_stream::new::<u8>();
@@ -176,7 +183,11 @@ mod tests {
 
     #[test]
     fn each_setting_is_a_file_and_every_other_file_is_removed() {
-        let present = ["token".to_owned(), "old".to_owned(), ".token.new".to_owned()];
+        let present = [
+            "token".to_owned(),
+            "old".to_owned(),
+            ".token.new".to_owned(),
+        ];
         let plan = plan(
             settings(&[("token", "re_123"), ("greeting", "hello")]),
             present,
@@ -192,7 +203,12 @@ mod tests {
 
     #[test]
     fn the_kernel_s_settings_are_no_files() {
-        let given = settings(&[("locket", "test"), ("host", "edge"), ("key", "00"), ("a", "b")]);
+        let given = settings(&[
+            ("locket", "test"),
+            ("host", "edge"),
+            ("key", "00"),
+            ("a", "b"),
+        ]);
         let plan = plan(given, ["host".to_owned()]).expect("a plan");
         assert_eq!(plan.writes.keys().collect::<Vec<_>>(), ["a"]);
         assert_eq!(plan.removals, ["host".to_owned()].into());

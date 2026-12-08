@@ -38,12 +38,18 @@ pub const NIX_ENV: &str = "nix-env";
 pub fn declared(value: &[u8], host: &str) -> Result<Option<StorePath>> {
     let signed: Signed = locket::decode(value)?;
     let declaration: Declaration = locket::decode(&signed.declaration)?;
-    Ok(declaration.hosts.get(host).and_then(|host| host.system.clone()))
+    Ok(declaration
+        .hosts
+        .get(host)
+        .and_then(|host| host.system.clone()))
 }
 
 /// Returns the system a switch is to, given the system `declared` and the host's newest switch
 /// `last`: the newest switch's system while it has not ended, or else `declared`.
-pub fn target<'a>(declared: Option<&'a StorePath>, last: Option<&'a Switch>) -> Option<&'a StorePath> {
+pub fn target<'a>(
+    declared: Option<&'a StorePath>,
+    last: Option<&'a Switch>,
+) -> Option<&'a StorePath> {
     match last {
         Some(switch) if !matches!(switch.stage, Stage::Done(_)) => Some(&switch.system),
         _ => declared,
@@ -53,18 +59,26 @@ pub fn target<'a>(declared: Option<&'a StorePath>, last: Option<&'a Switch>) -> 
 /// Returns the stage of the host's switch to `target`, where its newest switch `last` is to it;
 /// `None` where no switch to it has begun since the newest to another.
 pub fn stage<'a>(target: &StorePath, last: Option<&'a Switch>) -> Option<&'a Stage> {
-    last.filter(|switch| switch.system == *target).map(|switch| &switch.stage)
+    last.filter(|switch| switch.system == *target)
+        .map(|switch| &switch.stage)
 }
 
 /// Returns the command that substitutes `system` and its closure from `cache`, and from no other.
 pub fn substitute(cache: Cache, system: &StorePath) -> Command {
     let head = ["build", "--no-link"].map(str::to_owned);
-    proc::nix(head.into_iter().chain(cache.substitute()).chain([system.to_string()]))
+    proc::nix(
+        head.into_iter()
+            .chain(cache.substitute())
+            .chain([system.to_string()]),
+    )
 }
 
 /// Returns the command that sets the system profile to `system`, which the store holds.
 pub fn set_profile(system: &StorePath) -> Command {
-    command(NIX_ENV, ["--profile", PROFILE, "--set", &system.0].map(str::to_owned))
+    command(
+        NIX_ENV,
+        ["--profile", PROFILE, "--set", &system.0].map(str::to_owned),
+    )
 }
 
 /// Returns the command that prints the system the host runs and the one its profile names, each
@@ -198,7 +212,10 @@ mod tests {
     #[test]
     fn the_stage_is_the_newest_switch_s_where_it_is_to_the_target() {
         let confirming = switch(NEW, Stage::Confirming);
-        assert_eq!(stage(&path(NEW), Some(&confirming)), Some(&Stage::Confirming));
+        assert_eq!(
+            stage(&path(NEW), Some(&confirming)),
+            Some(&Stage::Confirming)
+        );
         assert_eq!(stage(&path(OLD), Some(&confirming)), None);
         assert_eq!(stage(&path(NEW), None), None);
     }
@@ -224,17 +241,37 @@ mod tests {
             declaration: locket::encode(&declaration),
             signature: Vec::new(),
         });
-        assert_eq!(declared(&signed, "york").expect("a declaration"), Some(path(NEW)));
+        assert_eq!(
+            declared(&signed, "york").expect("a declaration"),
+            Some(path(NEW))
+        );
         assert_eq!(declared(&signed, "bath").expect("a declaration"), None);
-        assert!(matches!(declared(b"declaration", "york"), Err(Error::Locket(_))));
+        assert!(matches!(
+            declared(b"declaration", "york"),
+            Err(Error::Locket(_))
+        ));
     }
 
     #[test]
     fn the_links_are_the_running_system_then_the_profile_s() {
         let links: Links = format!("{NEW}\n{OLD}\n").parse().expect("two store paths");
-        assert_eq!(links, Links { current: path(NEW), profile: path(OLD) });
-        for invalid in ["", NEW, "current\nprofile\n", &format!("{NEW}\n{OLD}\n{OLD}\n")] {
-            assert!(matches!(invalid.parse::<Links>(), Err(Error::Invalid { .. })), "{invalid}");
+        assert_eq!(
+            links,
+            Links {
+                current: path(NEW),
+                profile: path(OLD)
+            }
+        );
+        for invalid in [
+            "",
+            NEW,
+            "current\nprofile\n",
+            &format!("{NEW}\n{OLD}\n{OLD}\n"),
+        ] {
+            assert!(
+                matches!(invalid.parse::<Links>(), Err(Error::Invalid { .. })),
+                "{invalid}"
+            );
         }
     }
 

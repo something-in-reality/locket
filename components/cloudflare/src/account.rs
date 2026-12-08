@@ -57,7 +57,9 @@ impl Cloudflare {
         }
         let mut records = self.records.borrow_mut();
         let records = records.entry(zone.id.clone()).or_default();
-        let found = records.iter().position(|held| dns::is(held, record, &self.mark));
+        let found = records
+            .iter()
+            .position(|held| dns::is(held, record, &self.mark));
         Ok(found.map(|found| records.remove(found).id))
     }
 }

@@ -82,8 +82,14 @@ fn listen(cache: Cache) -> Result<Listener> {
 async fn sweep(value: &[u8]) -> Result<()> {
     let signed: Signed = locket::decode(value)?;
     let declaration: Declaration = locket::decode(&signed.declaration)?;
-    let systems = declaration.hosts.values().filter_map(|host| host.system.as_ref());
-    let (narinfos, nars) = (Topic::<Published>::open().await?, Container::open(NAR).await?);
+    let systems = declaration
+        .hosts
+        .values()
+        .filter_map(|host| host.system.as_ref());
+    let (narinfos, nars) = (
+        Topic::<Published>::open().await?,
+        Container::open(NAR).await?,
+    );
     let held: BTreeMap<String, Narinfo> = narinfos
         .values()
         .await?

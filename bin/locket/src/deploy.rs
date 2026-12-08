@@ -148,20 +148,36 @@ impl Command {
     /// Returns a [`Refusal`] before anything outside the locket changes, and the errors of the
     /// kernel, the log and `out`.
     pub async fn deploy(self, options: Options, out: &mut (dyn Write + Send)) -> Result<Exit> {
-        let Command { root, directory, release, machine } = self;
+        let Command {
+            root,
+            directory,
+            release,
+            machine,
+        } = self;
         let opened = open(&root, &directory, &release, &machine)?;
         let mut first = declare(&opened, &opened.stated, &opened.built)?;
         let started = start(&root, &opened, machine, &release).await?;
         let running = running(&started).await?;
         let locket = opened.files.locket(&root);
-        first.serial = running.as_ref().map_or(1, |running| running.declaration.serial + 1);
+        first.serial = running
+            .as_ref()
+            .map_or(1, |running| running.declaration.serial + 1);
         let held = running.as_ref().map(|running| &running.declaration);
         if !held.is_some_and(|held| same(held, &first)) {
-            started.kernel.apply(sign(&locket, &first)).map_err(|error| anyhow!(error))?;
+            started
+                .kernel
+                .apply(sign(&locket, &first))
+                .map_err(|error| anyhow!(error))?;
         }
-        Deploy { root: &root, opened: &opened, started: &started, locket: &locket, out }
-            .run(options, first, running)
-            .await
+        Deploy {
+            root: &root,
+            opened: &opened,
+            started: &started,
+            locket: &locket,
+            out,
+        }
+        .run(options, first, running)
+        .await
     }
 }
 
@@ -187,10 +203,18 @@ impl Deploy<'_> {
     }
 
     /// Runs the deploy from the first declaration, `first`, which the command's kernel runs.
-    async fn run(mut self, options: Options, first: Declaration, running: Option<Running>) -> Result<Exit> {
+    async fn run(
+        mut self,
+        options: Options,
+        first: Declaration,
+        running: Option<Running>,
+    ) -> Result<Exit> {
         let started = self.started;
         let kernel = &started.kernel;
-        let deploy = first.route(native::LOCKET, DEPLOY).ok_or(Refusal::Homeless)?.to_owned();
+        let deploy = first
+            .route(native::LOCKET, DEPLOY)
+            .ok_or(Refusal::Homeless)?
+            .to_owned();
         let evaluated: Evaluated = send::call(kernel, &deploy, DEPLOY, "evaluate", &())
             .await
             .map_err(|error| match error {
@@ -203,10 +227,15 @@ impl Deploy<'_> {
         if running.is_some() {
             runs = self.runs(&derivations(&evaluated)).await?;
         }
-        let built = Built { serial: first.serial, ..existing(self.opened, held_systems(held), &evaluated, &runs) };
+        let built = Built {
+            serial: first.serial,
+            ..existing(self.opened, held_systems(held), &evaluated, &runs)
+        };
         let declared = declare(self.opened, &stated, &built)?;
-        let unbuilt: Vec<(String, Derivation)> =
-            derivations(&evaluated).into_iter().filter(|(_, derivation)| !built_run(&runs, &derivation.path)).collect();
+        let unbuilt: Vec<(String, Derivation)> = derivations(&evaluated)
+            .into_iter()
+            .filter(|(_, derivation)| !built_run(&runs, &derivation.path))
+            .collect();
         let machines = machines(self.root, &self.opened.files, &evaluated, &declared)?;
         let records = records(&evaluated, &declared)?;
         let buckets = buckets(&evaluated, &declared)?;
@@ -218,9 +247,19 @@ impl Deploy<'_> {
         self.show(render::grants(held, &declared))?;
         let mut planned = false;
         let mut failed = false;
-        for (provider, plan) in machines.iter().map(|(p, plan)| (p, plan.as_ref().map(|c| render::plan(p, c))))
-            .chain(records.iter().map(|(p, plan)| (p, plan.as_ref().map(|c| render::plan(p, c)))))
-            .chain(buckets.iter().map(|(p, plan)| (p, plan.as_ref().map(|c| render::plan(p, c)))))
+        for (provider, plan) in machines
+            .iter()
+            .map(|(p, plan)| (p, plan.as_ref().map(|c| render::plan(p, c))))
+            .chain(
+                records
+                    .iter()
+                    .map(|(p, plan)| (p, plan.as_ref().map(|c| render::plan(p, c)))),
+            )
+            .chain(
+                buckets
+                    .iter()
+                    .map(|(p, plan)| (p, plan.as_ref().map(|c| render::plan(p, c)))),
+            )
         {
             match plan {
                 Ok(lines) => {
@@ -235,52 +274,88 @@ impl Deploy<'_> {
         }
         self.show(render::builds(&unbuilt))?;
         if options.diff || failed {
-            return Ok(if failed { Exit::Failed } else { Exit::Converged });
+            return Ok(if failed {
+                Exit::Failed
+            } else {
+                Exit::Converged
+            });
         }
-        if (changed || planned || !unbuilt.is_empty()) && !options.yes && !ask("make these changes?").await? {
+        if (changed || planned || !unbuilt.is_empty())
+            && !options.yes
+            && !ask("make these changes?").await?
+        {
             return Err(Refusal::Cancelled.into());
         }
-        if !(self.apply(MACHINE, &machines).await? & self.apply(DNS, &records).await? & self.apply(BUCKET, &buckets).await?) {
+        if !(self.apply(MACHINE, &machines).await?
+            & self.apply(DNS, &records).await?
+            & self.apply(BUCKET, &buckets).await?)
+        {
             return Ok(Exit::Failed);
         }
         let mut unfinished = false;
         let mut current = match running {
             Some(running) if !changed => {
-                kernel.apply(sign(self.locket, &running.declaration)).map_err(|error| anyhow!(error))?;
+                kernel
+                    .apply(sign(self.locket, &running.declaration))
+                    .map_err(|error| anyhow!(error))?;
                 running
             }
             running => {
                 let signed = sign(self.locket, &declared);
-                kernel.declare(signed.clone()).map_err(|error| anyhow!(error))?;
-                for host in new_hosts(running.as_ref().map(|running| &running.declaration), &declared, self.opened.host.as_str()) {
+                kernel
+                    .declare(signed.clone())
+                    .map_err(|error| anyhow!(error))?;
+                for host in new_hosts(
+                    running.as_ref().map(|running| &running.declaration),
+                    &declared,
+                    self.opened.host.as_str(),
+                ) {
                     if let Err(error) = send::declare(kernel, &host, &signed, QUIET).await {
                         unfinished = true;
-                        self.show([Line::new(Mark::Failed, format!("{host}: not handed the declaration: {error}"))])?;
+                        self.show([Line::new(
+                            Mark::Failed,
+                            format!("{host}: not handed the declaration: {error}"),
+                        )])?;
                     }
                 }
                 let after = running.and_then(|running| running.offset);
                 let offset = publish(&started.log, &signed, after).await?;
-                Running { declaration: declared, offset: Some(offset) }
+                Running {
+                    declaration: declared,
+                    offset: Some(offset),
+                }
             }
         };
         if !unbuilt.is_empty() {
-            let derivations: Vec<&Derivation> = unbuilt.iter().map(|(_, derivation)| derivation).collect();
-            let published: locket::Result<()> = send::call(kernel, &deploy, DEPLOY, "build", &(derivations,)).await;
-            published.map_err(|error| anyhow!(error)).context("`deploy` did not publish the build")?;
+            let derivations: Vec<&Derivation> =
+                unbuilt.iter().map(|(_, derivation)| derivation).collect();
+            let published: locket::Result<()> =
+                send::call(kernel, &deploy, DEPLOY, "build", &(derivations,)).await;
+            published
+                .map_err(|error| anyhow!(error))
+                .context("`deploy` did not publish the build")?;
             match self.build(&unbuilt).await? {
                 Ok(done) => runs.extend(done),
                 Err(exit) => return Ok(exit),
             }
         }
         let systems = built_systems(&evaluated, &runs);
-        let built = Built { serial: current.declaration.serial + 1, ..existing(self.opened, systems, &evaluated, &runs) };
+        let built = Built {
+            serial: current.declaration.serial + 1,
+            ..existing(self.opened, systems, &evaluated, &runs)
+        };
         check(&self.opened.files, &evaluated, &built)?;
         let last = declare(self.opened, &stated, &built)?;
         if !same(&current.declaration, &last) {
             let signed = sign(self.locket, &last);
-            kernel.declare(signed.clone()).map_err(|error| anyhow!(error))?;
+            kernel
+                .declare(signed.clone())
+                .map_err(|error| anyhow!(error))?;
             let offset = publish(&started.log, &signed, current.offset).await?;
-            current = Running { declaration: last, offset: Some(offset) };
+            current = Running {
+                declaration: last,
+                offset: Some(offset),
+            };
         }
         let exit = follow::follow(&started.log, &current.declaration, self.out).await?;
         Ok(match exit {
@@ -293,7 +368,9 @@ impl Deploy<'_> {
     async fn runs(&self, derivations: &[(String, Derivation)]) -> Result<BTreeMap<StorePath, Run>> {
         let mut runs = BTreeMap::new();
         for (_, derivation) in derivations {
-            let newest = newest::<Run>(&self.started.log, &derivation.path.0).await.map_err(Refusal::Unreachable)?;
+            let newest = newest::<Run>(&self.started.log, &derivation.path.0)
+                .await
+                .map_err(Refusal::Unreachable)?;
             if let Some((_, run)) = newest {
                 runs.insert(derivation.path.clone(), run);
             }
@@ -308,7 +385,14 @@ impl Deploy<'_> {
     {
         let mut plans = BTreeMap::new();
         for (provider, resources) in resources {
-            let plan = send::call(&self.started.kernel, &provider, interface, "plan", &(resources,)).await;
+            let plan = send::call(
+                &self.started.kernel,
+                &provider,
+                interface,
+                "plan",
+                &(resources,),
+            )
+            .await;
             plans.insert(provider, plan);
         }
         plans
@@ -326,12 +410,24 @@ impl Deploy<'_> {
             if changes.is_empty() {
                 continue;
             }
-            let outcomes: locket::Result<Vec<Outcome<R>>> =
-                send::call(&self.started.kernel, provider, interface, "apply", &(changes,)).await;
+            let outcomes: locket::Result<Vec<Outcome<R>>> = send::call(
+                &self.started.kernel,
+                provider,
+                interface,
+                "apply",
+                &(changes,),
+            )
+            .await;
             match outcomes {
                 Ok(outcomes) => {
-                    made &= outcomes.iter().all(|outcome| !matches!(outcome, Outcome::Failed(_)));
-                    self.show(outcomes.iter().map(|outcome| render::outcome(provider, outcome)))?;
+                    made &= outcomes
+                        .iter()
+                        .all(|outcome| !matches!(outcome, Outcome::Failed(_)));
+                    self.show(
+                        outcomes
+                            .iter()
+                            .map(|outcome| render::outcome(provider, outcome)),
+                    )?;
                 }
                 Err(error) => {
                     made = false;
@@ -344,7 +440,10 @@ impl Deploy<'_> {
 
     /// Waits for the runs of `unbuilt`, showing each as it changes: each run built, or the exit
     /// of a build that failed or did not move for [`QUIET`].
-    async fn build(&mut self, unbuilt: &[(String, Derivation)]) -> Result<Result<BTreeMap<StorePath, Run>, Exit>> {
+    async fn build(
+        &mut self,
+        unbuilt: &[(String, Derivation)],
+    ) -> Result<Result<BTreeMap<StorePath, Run>, Exit>> {
         let mut shown: BTreeMap<StorePath, Line> = BTreeMap::new();
         let mut moved = tokio::time::Instant::now();
         loop {
@@ -353,15 +452,19 @@ impl Deploy<'_> {
             for (of, derivation) in unbuilt {
                 let line = match runs.get(&derivation.path).map(|run| &run.state) {
                     None => Line::new(Mark::Working, format!("build {of}: waiting for a builder")),
-                    Some(State::Building { host, built, .. }) => {
-                        Line::new(Mark::Working, format!("build {of}: on {host}, {built} built"))
-                    }
+                    Some(State::Building { host, built, .. }) => Line::new(
+                        Mark::Working,
+                        format!("build {of}: on {host}, {built} built"),
+                    ),
                     Some(State::Built { .. }) => {
                         done += 1;
                         Line::new(Mark::Done, format!("build {of}: built"))
                     }
                     Some(State::Failed { host, reason }) => {
-                        self.show([Line::new(Mark::Failed, format!("build {of}: failed on {host}: {reason}"))])?;
+                        self.show([Line::new(
+                            Mark::Failed,
+                            format!("build {of}: failed on {host}: {reason}"),
+                        )])?;
                         return Ok(Err(Exit::Failed));
                     }
                 };
@@ -400,15 +503,29 @@ pub(crate) struct Published {
 /// none, [`Refusal::Unreachable`] where the log does not answer, and the errors of the files and
 /// the kernel.
 pub(crate) async fn published(command: Command) -> Result<Published> {
-    let Command { root, directory, release, machine } = command;
+    let Command {
+        root,
+        directory,
+        release,
+        machine,
+    } = command;
     let opened = open(&root, &directory, &release, &machine)?;
     let started = start(&root, &opened, machine, &release).await?;
     let running = running(&started).await?.ok_or(Refusal::Undeclared)?;
-    Ok(Published { locket: opened.files.locket(&root), started, declaration: running.declaration })
+    Ok(Published {
+        locket: opened.files.locket(&root),
+        started,
+        declaration: running.declaration,
+    })
 }
 
 /// Reads the locket's files and the release, and derives what exists without a build.
-fn open(root: &Seed<Root>, directory: &Path, release: &Release, machine: &host::Machine) -> Result<Opened> {
+fn open(
+    root: &Seed<Root>,
+    directory: &Path,
+    release: &Release,
+    machine: &host::Machine,
+) -> Result<Opened> {
     let files = Files::read(directory)?;
     let mut stated = BTreeMap::new();
     let mut sources = BTreeMap::new();
@@ -425,18 +542,48 @@ fn open(root: &Seed<Root>, directory: &Path, release: &Release, machine: &host::
     let host = home(&files, &stated)?;
     let sealed = files.sealed(root)?;
     let locket = files.locket(root);
-    let issuer = files.manifest.issuer.as_ref().and_then(|issuer| files.manifest.components.get(issuer).map(|c| (issuer, c)));
+    let issuer = files
+        .manifest
+        .issuer
+        .as_ref()
+        .and_then(|issuer| files.manifest.components.get(issuer).map(|c| (issuer, c)));
     let issuer = issuer.map_or_else(Vec::new, |(issuer, component)| {
-        let key = |host: &Name| *locket.child(host).component(issuer).endpoint_key().public().as_bytes();
+        let key = |host: &Name| {
+            *locket
+                .child(host)
+                .component(issuer)
+                .endpoint_key()
+                .public()
+                .as_bytes()
+        };
         component.hosts.iter().map(key).collect()
     });
     let root_directory = &machine.directories.root;
     let settings = BTreeMap::from([
-        (setting::DIRECTORY.to_owned(), granted(root_directory, directory)?),
-        (setting::IMAGES.to_owned(), granted(root_directory, &release.images)?),
+        (
+            setting::DIRECTORY.to_owned(),
+            granted(root_directory, directory)?,
+        ),
+        (
+            setting::IMAGES.to_owned(),
+            granted(root_directory, &release.images)?,
+        ),
     ]);
-    let built = Built { serial: 0, hosts: files::hosts(root, &files), systems: BTreeMap::new(), sources, issuer, settings };
-    Ok(Opened { files, host, stated, sealed, built })
+    let built = Built {
+        serial: 0,
+        hosts: files::hosts(root, &files),
+        systems: BTreeMap::new(),
+        sources,
+        issuer,
+        settings,
+    };
+    Ok(Opened {
+        files,
+        host,
+        stated,
+        sealed,
+        built,
+    })
 }
 
 /// Returns the host the command runs on: the one host of the components of the release that
@@ -456,20 +603,40 @@ fn home(files: &Files, stated: &BTreeMap<String, Stated>) -> Result<Name, Refusa
     match hosts.into_iter().collect::<Vec<_>>()[..] {
         [] => Err(Refusal::Homeless),
         [host] => Ok(host.clone()),
-        ref several => Err(Refusal::Hosts(several.iter().map(|host| host.as_str().to_owned()).collect())),
+        ref several => Err(Refusal::Hosts(
+            several
+                .iter()
+                .map(|host| host.as_str().to_owned())
+                .collect(),
+        )),
     }
 }
 
 /// Returns `path` as a `filesystem` grant names it: absolute, under the kernel's `root`.
 fn granted(root: &Path, path: &Path) -> Result<String, Refusal> {
-    let relative = path.strip_prefix(root).map_err(|_| Refusal::Outside(path.to_owned()))?;
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| Refusal::Outside(path.to_owned()))?;
     Ok(Path::new("/").join(relative).display().to_string())
 }
 
 /// Starts the command's kernel on `opened.host`.
-async fn start(root: &Seed<Root>, opened: &Opened, machine: host::Machine, release: &Release) -> Result<Started> {
-    let names = Names { locket: opened.files.manifest.name.clone(), host: opened.host.clone() };
-    host::start(machine, Credential::new(root, names, None), &release.components).await
+async fn start(
+    root: &Seed<Root>,
+    opened: &Opened,
+    machine: host::Machine,
+    release: &Release,
+) -> Result<Started> {
+    let names = Names {
+        locket: opened.files.manifest.name.clone(),
+        host: opened.host.clone(),
+    };
+    host::start(
+        machine,
+        Credential::new(root, names, None),
+        &release.components,
+    )
+    .await
 }
 
 /// Returns the declaration the hosts run: the log's newest, where the command's kernel keeps a
@@ -478,19 +645,35 @@ async fn running(started: &Started) -> Result<Option<Running>, Refusal> {
     let Some(kept) = started.kernel.declaration() else {
         return Ok(None);
     };
-    let newest = newest::<Signed>(&started.log, "").await.map_err(Refusal::Unreachable)?;
+    let newest = newest::<Signed>(&started.log, "")
+        .await
+        .map_err(Refusal::Unreachable)?;
     Ok(Some(match newest {
         Some((event, signed)) => match locket::decode::<Declaration>(&signed.declaration) {
-            Ok(declaration) => Running { declaration, offset: Some(event.offset) },
-            Err(_) => Running { declaration: (*kept).clone(), offset: Some(event.offset) },
+            Ok(declaration) => Running {
+                declaration,
+                offset: Some(event.offset),
+            },
+            Err(_) => Running {
+                declaration: (*kept).clone(),
+                offset: Some(event.offset),
+            },
         },
-        None => Running { declaration: (*kept).clone(), offset: None },
+        None => Running {
+            declaration: (*kept).clone(),
+            offset: None,
+        },
     }))
 }
 
 /// Returns the declaration the files state with what `built` holds of what exists.
-fn declare(opened: &Opened, stated: &BTreeMap<String, Stated>, built: &Built) -> Result<Declaration, Refusal> {
-    manifest::declare(&opened.files.manifest, stated, &opened.sealed, built).map_err(Refusal::Manifest)
+fn declare(
+    opened: &Opened,
+    stated: &BTreeMap<String, Stated>,
+    built: &Built,
+) -> Result<Declaration, Refusal> {
+    manifest::declare(&opened.files.manifest, stated, &opened.sealed, built)
+        .map_err(Refusal::Manifest)
 }
 
 /// Returns what each component states: the release's of its own, and what `evaluated` holds of
@@ -501,16 +684,29 @@ fn stated(opened: &Opened, evaluated: &Evaluated) -> Result<BTreeMap<String, Sta
         if stated.contains_key(name) {
             continue;
         }
-        let requirements = Requirements::parse(&component.requirements)
-            .map_err(|source| Refusal::Requirements { component: name.clone(), source })?;
-        stated.insert(name.clone(), Stated { world: component.world.clone(), requirements });
+        let requirements = Requirements::parse(&component.requirements).map_err(|source| {
+            Refusal::Requirements {
+                component: name.clone(),
+                source,
+            }
+        })?;
+        stated.insert(
+            name.clone(),
+            Stated {
+                world: component.world.clone(),
+                requirements,
+            },
+        );
     }
     Ok(stated)
 }
 
 /// Returns each derivation `evaluated` holds, by what it is the derivation of.
 fn derivations(evaluated: &Evaluated) -> Vec<(String, Derivation)> {
-    let systems = evaluated.hosts.iter().map(|(host, of)| (format!("system of {host}"), of.system.clone()));
+    let systems = evaluated
+        .hosts
+        .iter()
+        .map(|(host, of)| (format!("system of {host}"), of.system.clone()));
     let components = evaluated
         .components
         .iter()
@@ -520,7 +716,8 @@ fn derivations(evaluated: &Evaluated) -> Vec<(String, Derivation)> {
 
 /// Returns whether `runs` holds `path` built.
 fn built_run(runs: &BTreeMap<StorePath, Run>, path: &StorePath) -> bool {
-    runs.get(path).is_some_and(|run| matches!(run.state, State::Built { .. }))
+    runs.get(path)
+        .is_some_and(|run| matches!(run.state, State::Built { .. }))
 }
 
 /// Returns what exists: what `opened` derives, the system each host runs of `systems`, and each
@@ -531,10 +728,24 @@ fn existing(
     evaluated: &Evaluated,
     runs: &BTreeMap<StorePath, Run>,
 ) -> Built {
-    let mut built = Built { systems, ..opened.built.clone() };
+    let mut built = Built {
+        systems,
+        ..opened.built.clone()
+    };
     for (name, of) in &evaluated.components {
-        let run = of.derivation.as_ref().and_then(|derivation| runs.get(&derivation.path));
-        if let Some(Run { state: State::Built { component: Some(object), .. }, .. }) = run {
+        let run = of
+            .derivation
+            .as_ref()
+            .and_then(|derivation| runs.get(&derivation.path));
+        if let Some(Run {
+            state:
+                State::Built {
+                    component: Some(object),
+                    ..
+                },
+            ..
+        }) = run
+        {
             built.sources.insert(name.clone(), *object);
         }
     }
@@ -544,24 +755,36 @@ fn existing(
 /// Returns the system the declaration `held` names of each host.
 fn held_systems(held: Option<&Declaration>) -> BTreeMap<String, StorePath> {
     let hosts = held.into_iter().flat_map(|held| &held.hosts);
-    hosts.filter_map(|(name, host)| Some((name.clone(), host.system.clone()?))).collect()
+    hosts
+        .filter_map(|(name, host)| Some((name.clone(), host.system.clone()?)))
+        .collect()
 }
 
 /// Returns the system of each host `evaluated` holds that `runs` holds built: its derivation's
 /// first output.
-fn built_systems(evaluated: &Evaluated, runs: &BTreeMap<StorePath, Run>) -> BTreeMap<String, StorePath> {
+fn built_systems(
+    evaluated: &Evaluated,
+    runs: &BTreeMap<StorePath, Run>,
+) -> BTreeMap<String, StorePath> {
     let output = |path: &StorePath| match &runs.get(path)?.state {
         State::Built { outputs, .. } => outputs.first().cloned(),
         _ => None,
     };
-    let systems = evaluated.hosts.iter().filter_map(|(host, of)| Some((host.clone(), output(&of.system.path)?)));
+    let systems = evaluated
+        .hosts
+        .iter()
+        .filter_map(|(host, of)| Some((host.clone(), output(&of.system.path)?)));
     systems.collect()
 }
 
 /// Checks that `built` holds a system for each host with modules and each component of the
 /// files: every system and source is built.
 fn check(files: &Files, evaluated: &Evaluated, built: &Built) -> Result<(), Refusal> {
-    let systems = evaluated.hosts.keys().filter(|host| !built.systems.contains_key(*host)).map(|host| format!("system of {host}"));
+    let systems = evaluated
+        .hosts
+        .keys()
+        .filter(|host| !built.systems.contains_key(*host))
+        .map(|host| format!("system of {host}"));
     let sources = files
         .manifest
         .components
@@ -569,26 +792,43 @@ fn check(files: &Files, evaluated: &Evaluated, built: &Built) -> Result<(), Refu
         .filter(|name| !built.sources.contains_key(name.as_str()))
         .map(|name| format!("component {name}"));
     let unbuilt: Vec<String> = systems.chain(sources).collect();
-    if unbuilt.is_empty() { Ok(()) } else { Err(Refusal::Unbuilt(unbuilt)) }
+    if unbuilt.is_empty() {
+        Ok(())
+    } else {
+        Err(Refusal::Unbuilt(unbuilt))
+    }
 }
 
 /// Returns whether `a` and `b` state the same, whatever their serials.
 fn same(a: &Declaration, b: &Declaration) -> bool {
-    Declaration { serial: b.serial, ..a.clone() } == *b
+    Declaration {
+        serial: b.serial,
+        ..a.clone()
+    } == *b
 }
 
 /// Returns `declaration` signed by the locket's key.
 fn sign(locket: &Seed<Locket>, declaration: &Declaration) -> Signed {
     let declaration = locket::encode(declaration);
     let signature = locket.sign(&declaration).to_bytes().to_vec();
-    Signed { declaration, signature }
+    Signed {
+        declaration,
+        signature,
+    }
 }
 
 /// Returns the hosts of `declaration` that `running` lacks, or lists with another key, but
 /// `home`: those the declaration is handed to.
 fn new_hosts(running: Option<&Declaration>, declaration: &Declaration, home: &str) -> Vec<String> {
-    let known = |name: &String, id: &[u8; 32]| running.and_then(|running| running.hosts.get(name)).is_some_and(|held| held.id == *id);
-    let new = declaration.hosts.iter().filter(|(name, host)| name.as_str() != home && !known(name, &host.id));
+    let known = |name: &String, id: &[u8; 32]| {
+        running
+            .and_then(|running| running.hosts.get(name))
+            .is_some_and(|held| held.id == *id)
+    };
+    let new = declaration
+        .hosts
+        .iter()
+        .filter(|(name, host)| name.as_str() != home && !known(name, &host.id));
     new.map(|(name, _)| name.clone()).collect()
 }
 
@@ -601,10 +841,15 @@ fn machines(
     evaluated: &Evaluated,
     declaration: &Declaration,
 ) -> Result<BTreeMap<String, Vec<Machine>>, Refusal> {
-    let mut machines: BTreeMap<String, Vec<Machine>> =
-        declaration.exporters(MACHINE).into_iter().map(|provider| (provider.to_owned(), Vec::new())).collect();
+    let mut machines: BTreeMap<String, Vec<Machine>> = declaration
+        .exporters(MACHINE)
+        .into_iter()
+        .map(|provider| (provider.to_owned(), Vec::new()))
+        .collect();
     for (name, host) in &files.manifest.hosts {
-        let Some(machine) = &host.machine else { continue };
+        let Some(machine) = &host.machine else {
+            continue;
+        };
         let Some(made) = machines.get_mut(&machine.provider) else {
             return Err(Refusal::Unprovided {
                 resource: format!("the machine of `{name}`"),
@@ -612,8 +857,15 @@ fn machines(
                 interface: MACHINE,
             });
         };
-        let names = Names { locket: files.manifest.name.clone(), host: name.clone() };
-        let ports = evaluated.hosts.get(name.as_str()).map(|of| of.requirements.ports.clone()).unwrap_or_default();
+        let names = Names {
+            locket: files.manifest.name.clone(),
+            host: name.clone(),
+        };
+        let ports = evaluated
+            .hosts
+            .get(name.as_str())
+            .map(|of| of.requirements.ports.clone())
+            .unwrap_or_default();
         made.push(Machine {
             host: name.as_str().to_owned(),
             platform: host.platform,
@@ -629,10 +881,20 @@ fn machines(
 
 /// Returns the records the hosts' modules state, by the one component that exports
 /// `locket:dns/provider` to the command; none where no record is stated and none exports it.
-fn records(evaluated: &Evaluated, declaration: &Declaration) -> Result<BTreeMap<String, Vec<Record>>, Refusal> {
-    let records: BTreeSet<Record> = evaluated.hosts.values().flat_map(|of| of.requirements.records.iter().cloned()).collect();
+fn records(
+    evaluated: &Evaluated,
+    declaration: &Declaration,
+) -> Result<BTreeMap<String, Vec<Record>>, Refusal> {
+    let records: BTreeSet<Record> = evaluated
+        .hosts
+        .values()
+        .flat_map(|of| of.requirements.records.iter().cloned())
+        .collect();
     match declaration.route(native::LOCKET, DNS) {
-        Some(provider) => Ok(BTreeMap::from([(provider.to_owned(), records.into_iter().collect())])),
+        Some(provider) => Ok(BTreeMap::from([(
+            provider.to_owned(),
+            records.into_iter().collect(),
+        )])),
         None if records.is_empty() => Ok(BTreeMap::new()),
         None => Err(Refusal::Unrouted),
     }
@@ -640,9 +902,15 @@ fn records(evaluated: &Evaluated, declaration: &Declaration) -> Result<BTreeMap<
 
 /// Returns the buckets the hosts' modules state, by the provider that makes each, and each
 /// component that exports `locket:bucket/provider` with none.
-fn buckets(evaluated: &Evaluated, declaration: &Declaration) -> Result<BTreeMap<String, Vec<Bucket>>, Refusal> {
-    let mut buckets: BTreeMap<String, Vec<Bucket>> =
-        declaration.exporters(BUCKET).into_iter().map(|provider| (provider.to_owned(), Vec::new())).collect();
+fn buckets(
+    evaluated: &Evaluated,
+    declaration: &Declaration,
+) -> Result<BTreeMap<String, Vec<Bucket>>, Refusal> {
+    let mut buckets: BTreeMap<String, Vec<Bucket>> = declaration
+        .exporters(BUCKET)
+        .into_iter()
+        .map(|provider| (provider.to_owned(), Vec::new()))
+        .collect();
     for of in evaluated.hosts.values() {
         for (provider, stated) in &of.requirements.buckets {
             let Some(made) = buckets.get_mut(provider) else {
@@ -701,8 +969,13 @@ async fn ask(question: &'static str) -> Result<bool> {
         }
         anstream::eprint!("{question} [y/N] ");
         let mut answer = String::new();
-        stdin.read_line(&mut answer).context("failed to read the answer")?;
-        Ok(matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
+        stdin
+            .read_line(&mut answer)
+            .context("failed to read the answer")?;
+        Ok(matches!(
+            answer.trim().to_ascii_lowercase().as_str(),
+            "y" | "yes"
+        ))
     });
     read.await?
 }
@@ -730,18 +1003,29 @@ mod tests {
 
     fn files() -> Files {
         let manifest = manifest::Manifest::parse(LOCKET).expect("the locket's file");
-        Files { directory: PathBuf::from("/locket"), manifest }
+        Files {
+            directory: PathBuf::from("/locket"),
+            manifest,
+        }
     }
 
     fn host(id: u8) -> Host {
-        Host { id: [id; 32], platform: Platform::X86_64Linux, system: None, machine: None }
+        Host {
+            id: [id; 32],
+            platform: Platform::X86_64Linux,
+            system: None,
+            machine: None,
+        }
     }
 
     fn declaration(hosts: &[(&str, u8)]) -> Declaration {
         Declaration {
             locket: "home".into(),
             serial: 1,
-            hosts: hosts.iter().map(|&(name, id)| (name.to_owned(), host(id))).collect(),
+            hosts: hosts
+                .iter()
+                .map(|&(name, id)| (name.to_owned(), host(id)))
+                .collect(),
             stores: vec!["exeter".into()],
             components: BTreeMap::new(),
             topics: BTreeMap::new(),
@@ -754,9 +1038,21 @@ mod tests {
             path: StorePath("/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system.drv".into()),
             platform: Platform::X86_64Linux,
         };
-        let requirements = deploy::Requirements { ports: Ports { tcp: vec![22], udp: Vec::new() }, ..Default::default() };
-        let exeter = deploy::Host { system, requirements };
-        Evaluated { hosts: BTreeMap::from([("exeter".to_owned(), exeter)]), components: BTreeMap::new() }
+        let requirements = deploy::Requirements {
+            ports: Ports {
+                tcp: vec![22],
+                udp: Vec::new(),
+            },
+            ..Default::default()
+        };
+        let exeter = deploy::Host {
+            system,
+            requirements,
+        };
+        Evaluated {
+            hosts: BTreeMap::from([("exeter".to_owned(), exeter)]),
+            components: BTreeMap::new(),
+        }
     }
 
     // The declaration is handed to each host the running one lacks or lists with another key,
@@ -765,8 +1061,14 @@ mod tests {
     fn a_declaration_is_handed_to_each_new_host() {
         let running = declaration(&[("laptop", 1), ("exeter", 2), ("york", 3)]);
         let next = declaration(&[("laptop", 1), ("exeter", 2), ("york", 4), ("wells", 5)]);
-        assert_eq!(new_hosts(Some(&running), &next, "laptop"), ["wells", "york"]);
-        assert_eq!(new_hosts(None, &next, "laptop"), ["exeter", "wells", "york"]);
+        assert_eq!(
+            new_hosts(Some(&running), &next, "laptop"),
+            ["wells", "york"]
+        );
+        assert_eq!(
+            new_hosts(None, &next, "laptop"),
+            ["exeter", "wells", "york"]
+        );
     }
 
     // A machine is made from the image of its platform, with its host's credential and the
@@ -777,15 +1079,33 @@ mod tests {
         let root = Seed::<Root>::generate();
         let mut declared = declaration(&[]);
         let refused = machines(&root, &files(), &evaluated(), &declared);
-        assert!(matches!(refused, Err(Refusal::Unprovided { interface: MACHINE, .. })), "{refused:?}");
+        assert!(
+            matches!(
+                refused,
+                Err(Refusal::Unprovided {
+                    interface: MACHINE,
+                    ..
+                })
+            ),
+            "{refused:?}"
+        );
         let mut hypervisor = manifest_component();
         hypervisor.world.exports.push(MACHINE.into());
         declared.components.insert("hypervisor".into(), hypervisor);
         let machines = machines(&root, &files(), &evaluated(), &declared).expect("the machines");
         let dev = &machines["hypervisor"][0];
-        assert_eq!((dev.host.as_str(), dev.image.as_str()), ("dev", "aarch64-linux.raw.zst"));
-        let names = Names { locket: "home".parse().expect("a name"), host: "dev".parse().expect("a name") };
-        assert_eq!(dev.credential, Credential::new(&root, names, None).to_bytes().to_vec());
+        assert_eq!(
+            (dev.host.as_str(), dev.image.as_str()),
+            ("dev", "aarch64-linux.raw.zst")
+        );
+        let names = Names {
+            locket: "home".parse().expect("a name"),
+            host: "dev".parse().expect("a name"),
+        };
+        assert_eq!(
+            dev.credential,
+            Credential::new(&root, names, None).to_bytes().to_vec()
+        );
     }
 
     fn manifest_component() -> locket::declaration::Component {
@@ -813,9 +1133,15 @@ mod tests {
             settings: BTreeMap::new(),
         };
         let refused = check(&files(), &evaluated(), &built);
-        assert!(matches!(&refused, Err(Refusal::Unbuilt(unbuilt)) if unbuilt == &["system of exeter"]), "{refused:?}");
+        assert!(
+            matches!(&refused, Err(Refusal::Unbuilt(unbuilt)) if unbuilt == &["system of exeter"]),
+            "{refused:?}"
+        );
         let system = StorePath("/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system".into());
-        let built = Built { systems: BTreeMap::from([("exeter".to_owned(), system)]), ..built };
+        let built = Built {
+            systems: BTreeMap::from([("exeter".to_owned(), system)]),
+            ..built
+        };
         assert!(check(&files(), &evaluated(), &built).is_ok());
     }
 
@@ -823,7 +1149,10 @@ mod tests {
     #[test]
     fn serials_do_not_make_declarations_differ() {
         let first = declaration(&[("exeter", 2)]);
-        let next = Declaration { serial: 7, ..first.clone() };
+        let next = Declaration {
+            serial: 7,
+            ..first.clone()
+        };
         assert!(same(&first, &next));
         assert!(!same(&first, &declaration(&[("exeter", 3)])));
     }
@@ -831,8 +1160,17 @@ mod tests {
     // A path the command grants is absolute under its kernel's root.
     #[test]
     fn a_granted_path_is_under_the_kernel_s_root() {
-        assert_eq!(granted(Path::new("/"), Path::new("/home/dyl/locket")).expect("under"), "/home/dyl/locket");
-        assert_eq!(granted(Path::new("/tmp/root"), Path::new("/tmp/root/locket")).expect("under"), "/locket");
-        assert!(matches!(granted(Path::new("/tmp/root"), Path::new("/locket")), Err(Refusal::Outside(_))));
+        assert_eq!(
+            granted(Path::new("/"), Path::new("/home/dyl/locket")).expect("under"),
+            "/home/dyl/locket"
+        );
+        assert_eq!(
+            granted(Path::new("/tmp/root"), Path::new("/tmp/root/locket")).expect("under"),
+            "/locket"
+        );
+        assert!(matches!(
+            granted(Path::new("/tmp/root"), Path::new("/locket")),
+            Err(Refusal::Outside(_))
+        ));
     }
 }

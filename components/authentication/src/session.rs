@@ -146,7 +146,10 @@ mod tests {
             Some("https://sign-in.example.org"),
             "sign-in.example.org"
         ));
-        assert!(!same_origin(Some("https://evil.org"), "sign-in.example.org"));
+        assert!(!same_origin(
+            Some("https://evil.org"),
+            "sign-in.example.org"
+        ));
         assert!(!same_origin(Some("null"), "sign-in.example.org"));
     }
 }

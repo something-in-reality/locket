@@ -60,7 +60,10 @@ impl Request {
     pub fn of(method: &Method, path: &str) -> Request {
         let path = path.strip_prefix('/').unwrap_or(path);
         let named = |name: &&str| !name.is_empty() && !name.contains('/');
-        let narinfo = path.strip_suffix(".narinfo").filter(named).map(str::to_owned);
+        let narinfo = path
+            .strip_suffix(".narinfo")
+            .filter(named)
+            .map(str::to_owned);
         let nar = path.strip_prefix("nar/").filter(named).map(str::to_owned);
         match (method, path, narinfo, nar) {
             (&Method::GET, "nix-cache-info", _, _) => Request::Info,
@@ -151,7 +154,8 @@ impl Contents {
     ///
     /// Returns hyper's error where the connection fails.
     pub async fn serve(&self, tcp: Tcp) -> hyper::Result<()> {
-        let service = service_fn(|request| async move { Ok::<_, Infallible>(self.answer(request).await) });
+        let service =
+            service_fn(|request| async move { Ok::<_, Infallible>(self.answer(request).await) });
         http1::Builder::new()
             .serve_connection(TokioIo::new(tcp), service)
             .await
@@ -165,7 +169,11 @@ impl Contents {
             Request::GetNarinfo(hash) => self.get_narinfo(&hash).await,
             Request::PutNarinfo(hash) => self.put_narinfo(&hash, request.into_body()).await,
             Request::HeadNar(file) => self.nars.contains(&file).await.map(|held| {
-                let status = if held { StatusCode::OK } else { StatusCode::NOT_FOUND };
+                let status = if held {
+                    StatusCode::OK
+                } else {
+                    StatusCode::NOT_FOUND
+                };
                 whole(status, None, "")
             }),
             Request::GetNar(file) => self.get_nar(&file).await,
@@ -192,7 +200,10 @@ impl Contents {
 
     /// Publishes the narinfo `body` at `hash`, where its NAR is an object.
     async fn put_narinfo(&self, hash: &str, body: Incoming) -> Result<Response<Body>> {
-        let body = body.collect().await.map_err(|error| Error::Retry(error.to_string()))?;
+        let body = body
+            .collect()
+            .await
+            .map_err(|error| Error::Retry(error.to_string()))?;
         let refused = |refusal: Refusal| {
             eprintln!("narinfo refused: {refusal}");
             Ok(whole(StatusCode::BAD_REQUEST, None, refusal.to_string()))
@@ -243,7 +254,11 @@ impl Contents {
 }
 
 /// Returns a response of `status` whose body is `body`, of the media type `media` where named.
-fn whole(status: StatusCode, media: Option<&'static str>, body: impl Into<Bytes>) -> Response<Body> {
+fn whole(
+    status: StatusCode,
+    media: Option<&'static str>,
+    body: impl Into<Bytes>,
+) -> Response<Body> {
     let mut response = Response::new(Either::Left(Full::new(body.into())));
     *response.status_mut() = status;
     if let Some(media) = media {
@@ -275,11 +290,26 @@ Deriver: f29gzw946973303qhxmblni5lrc8s3pr-b.drv
     fn a_request_names_the_cache_info_a_narinfo_by_hash_or_a_nar_by_file_name() {
         let of = |method: Method, path: &str| Request::of(&method, path);
         assert_eq!(of(Method::GET, "/nix-cache-info"), Request::Info);
-        assert_eq!(of(Method::GET, "/abc.narinfo"), Request::GetNarinfo("abc".into()));
-        assert_eq!(of(Method::PUT, "/abc.narinfo"), Request::PutNarinfo("abc".into()));
-        assert_eq!(of(Method::HEAD, "/nar/abc.nar"), Request::HeadNar("abc.nar".into()));
-        assert_eq!(of(Method::GET, "/nar/abc.nar"), Request::GetNar("abc.nar".into()));
-        assert_eq!(of(Method::PUT, "/nar/abc.nar"), Request::PutNar("abc.nar".into()));
+        assert_eq!(
+            of(Method::GET, "/abc.narinfo"),
+            Request::GetNarinfo("abc".into())
+        );
+        assert_eq!(
+            of(Method::PUT, "/abc.narinfo"),
+            Request::PutNarinfo("abc".into())
+        );
+        assert_eq!(
+            of(Method::HEAD, "/nar/abc.nar"),
+            Request::HeadNar("abc.nar".into())
+        );
+        assert_eq!(
+            of(Method::GET, "/nar/abc.nar"),
+            Request::GetNar("abc.nar".into())
+        );
+        assert_eq!(
+            of(Method::PUT, "/nar/abc.nar"),
+            Request::PutNar("abc.nar".into())
+        );
     }
 
     #[test]
@@ -297,7 +327,11 @@ Deriver: f29gzw946973303qhxmblni5lrc8s3pr-b.drv
             (Method::GET, "/abc.ls"),
             (Method::POST, "/nar/abc.nar"),
         ] {
-            assert_eq!(Request::of(&method, path), Request::Other, "{method} {path}");
+            assert_eq!(
+                Request::of(&method, path),
+                Request::Other,
+                "{method} {path}"
+            );
         }
     }
 
@@ -305,15 +339,30 @@ Deriver: f29gzw946973303qhxmblni5lrc8s3pr-b.drv
     fn a_narinfo_is_published_as_nix_sent_it_at_its_path_s_hash_part() {
         let hash = "jwq8navmnqrj8mpiy15cyrswz6h0v854";
         let (published, narinfo) = narinfo(hash, WRITTEN.as_bytes()).expect("published");
-        assert_eq!(published, Published { hash: hash.into(), text: WRITTEN.into() });
-        assert_eq!(narinfo.nar, "1fjdxxh8c0x81v01v7cagy5npk68fr5hl2iifmd35wsig41xrhiw.nar");
+        assert_eq!(
+            published,
+            Published {
+                hash: hash.into(),
+                text: WRITTEN.into()
+            }
+        );
+        assert_eq!(
+            narinfo.nar,
+            "1fjdxxh8c0x81v01v7cagy5npk68fr5hl2iifmd35wsig41xrhiw.nar"
+        );
     }
 
     #[test]
     fn a_narinfo_that_is_no_narinfo_or_is_put_at_another_path_s_hash_part_is_refused() {
         let hash = "jwq8navmnqrj8mpiy15cyrswz6h0v854";
-        assert!(matches!(narinfo(hash, &[0xff, 0xfe]), Err(Refusal::Text(_))));
-        assert!(matches!(narinfo(hash, b"StorePath: x\n"), Err(Refusal::Invalid(_))));
+        assert!(matches!(
+            narinfo(hash, &[0xff, 0xfe]),
+            Err(Refusal::Text(_))
+        ));
+        assert!(matches!(
+            narinfo(hash, b"StorePath: x\n"),
+            Err(Refusal::Invalid(_))
+        ));
         let elsewhere = narinfo("rgvx8qcw68vk0jy581zc2ij45vd3ihbd", WRITTEN.as_bytes());
         assert!(matches!(elsewhere, Err(Refusal::Elsewhere { .. })));
     }

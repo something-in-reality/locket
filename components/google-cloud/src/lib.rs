@@ -37,7 +37,11 @@ mod project;
 mod wire;
 
 /// The hosts of Google's APIs: the ones `wasi:http/client` is granted.
-pub const HOSTS: [&str; 3] = ["oauth2.googleapis.com", "compute.googleapis.com", "storage.googleapis.com"];
+pub const HOSTS: [&str; 3] = [
+    "oauth2.googleapis.com",
+    "compute.googleapis.com",
+    "storage.googleapis.com",
+];
 
 /// The setting that holds the project's id.
 pub const PROJECT: &str = "project";
@@ -49,13 +53,17 @@ pub const SERVICE_ACCOUNT: &str = "service-account";
 struct Component;
 
 impl machines::Guest for Component {
-    async fn plan(stated: Vec<machines::Machine>) -> std::result::Result<Vec<machines::Change>, types::Error> {
+    async fn plan(
+        stated: Vec<machines::Machine>,
+    ) -> std::result::Result<Vec<machines::Change>, types::Error> {
         let stated: Vec<Machine> = stated.into_iter().map(Machine::from).collect();
         let changes = Account::<Machine>::plan(&project()?, stated).await?;
         Ok(changes.into_iter().map(machines::Change::from).collect())
     }
 
-    async fn apply(changes: Vec<machines::Change>) -> std::result::Result<Vec<machines::Outcome>, types::Error> {
+    async fn apply(
+        changes: Vec<machines::Change>,
+    ) -> std::result::Result<Vec<machines::Outcome>, types::Error> {
         let changes: Vec<Change<Machine>> = changes.into_iter().map(Change::from).collect();
         let outcomes = provider::apply(&project()?, changes).await?;
         Ok(outcomes.into_iter().map(machines::Outcome::from).collect())
@@ -63,13 +71,17 @@ impl machines::Guest for Component {
 }
 
 impl buckets::Guest for Component {
-    async fn plan(stated: Vec<buckets::Bucket>) -> std::result::Result<Vec<buckets::Change>, types::Error> {
+    async fn plan(
+        stated: Vec<buckets::Bucket>,
+    ) -> std::result::Result<Vec<buckets::Change>, types::Error> {
         let stated: Vec<Bucket> = stated.into_iter().map(Bucket::from).collect();
         let changes = Account::<Bucket>::plan(&project()?, stated).await?;
         Ok(changes.into_iter().map(buckets::Change::from).collect())
     }
 
-    async fn apply(changes: Vec<buckets::Change>) -> std::result::Result<Vec<buckets::Outcome>, types::Error> {
+    async fn apply(
+        changes: Vec<buckets::Change>,
+    ) -> std::result::Result<Vec<buckets::Outcome>, types::Error> {
         let changes: Vec<Change<Bucket>> = changes.into_iter().map(Change::from).collect();
         let outcomes = provider::apply(&project()?, changes).await?;
         Ok(outcomes.into_iter().map(buckets::Outcome::from).collect())
@@ -80,7 +92,12 @@ impl buckets::Guest for Component {
 fn project() -> Result<Project> {
     let key = auth::key(&setting(SERVICE_ACCOUNT)?)?;
     let locket = setting(locket::setting::LOCKET)?;
-    Ok(Project::new(setting(PROJECT)?, key, locket, setting(IMAGES)?))
+    Ok(Project::new(
+        setting(PROJECT)?,
+        key,
+        locket,
+        setting(IMAGES)?,
+    ))
 }
 
 /// Returns the setting `name`.
@@ -104,7 +121,10 @@ impl From<machines::Machine> for Machine {
             image: machine.image,
             credential: machine.credential,
             addresses: machine.addresses,
-            ports: Ports { tcp: machine.ports.tcp, udp: machine.ports.udp },
+            ports: Ports {
+                tcp: machine.ports.tcp,
+                udp: machine.ports.udp,
+            },
         }
     }
 }
@@ -122,7 +142,10 @@ impl From<Machine> for machines::Machine {
             image: machine.image,
             credential: machine.credential,
             addresses: machine.addresses,
-            ports: machines::Ports { tcp: machine.ports.tcp, udp: machine.ports.udp },
+            ports: machines::Ports {
+                tcp: machine.ports.tcp,
+                udp: machine.ports.udp,
+            },
         }
     }
 }
@@ -131,9 +154,10 @@ impl From<machines::Change> for Change<Machine> {
     fn from(change: machines::Change) -> Change<Machine> {
         match change {
             machines::Change::Create(machine) => Change::Create(machine.into()),
-            machines::Change::Update(machines::Update { from, to }) => {
-                Change::Update { from: from.into(), to: to.into() }
-            }
+            machines::Change::Update(machines::Update { from, to }) => Change::Update {
+                from: from.into(),
+                to: to.into(),
+            },
             machines::Change::Delete(machine) => Change::Delete(machine.into()),
         }
     }
@@ -143,9 +167,10 @@ impl From<Change<Machine>> for machines::Change {
     fn from(change: Change<Machine>) -> machines::Change {
         match change {
             Change::Create(machine) => machines::Change::Create(machine.into()),
-            Change::Update { from, to } => {
-                machines::Change::Update(machines::Update { from: from.into(), to: to.into() })
-            }
+            Change::Update { from, to } => machines::Change::Update(machines::Update {
+                from: from.into(),
+                to: to.into(),
+            }),
             Change::Delete(machine) => machines::Change::Delete(machine.into()),
         }
     }
@@ -163,13 +188,19 @@ impl From<Outcome<Machine>> for machines::Outcome {
 
 impl From<buckets::Bucket> for Bucket {
     fn from(bucket: buckets::Bucket) -> Bucket {
-        Bucket { name: bucket.name, settings: bucket.settings.into_iter().collect() }
+        Bucket {
+            name: bucket.name,
+            settings: bucket.settings.into_iter().collect(),
+        }
     }
 }
 
 impl From<Bucket> for buckets::Bucket {
     fn from(bucket: Bucket) -> buckets::Bucket {
-        buckets::Bucket { name: bucket.name, settings: bucket.settings.into_iter().collect() }
+        buckets::Bucket {
+            name: bucket.name,
+            settings: bucket.settings.into_iter().collect(),
+        }
     }
 }
 
@@ -177,9 +208,10 @@ impl From<buckets::Change> for Change<Bucket> {
     fn from(change: buckets::Change) -> Change<Bucket> {
         match change {
             buckets::Change::Create(bucket) => Change::Create(bucket.into()),
-            buckets::Change::Update(buckets::Update { from, to }) => {
-                Change::Update { from: from.into(), to: to.into() }
-            }
+            buckets::Change::Update(buckets::Update { from, to }) => Change::Update {
+                from: from.into(),
+                to: to.into(),
+            },
             buckets::Change::Delete(bucket) => Change::Delete(bucket.into()),
         }
     }
@@ -189,9 +221,10 @@ impl From<Change<Bucket>> for buckets::Change {
     fn from(change: Change<Bucket>) -> buckets::Change {
         match change {
             Change::Create(bucket) => buckets::Change::Create(bucket.into()),
-            Change::Update { from, to } => {
-                buckets::Change::Update(buckets::Update { from: from.into(), to: to.into() })
-            }
+            Change::Update { from, to } => buckets::Change::Update(buckets::Update {
+                from: from.into(),
+                to: to.into(),
+            }),
             Change::Delete(bucket) => buckets::Change::Delete(bucket.into()),
         }
     }

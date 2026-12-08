@@ -22,7 +22,9 @@ pub struct Narinfo {
 
 /// Returns the value of each line of `text` that holds one, in order, as `(key, value)`.
 fn fields(text: &str) -> impl Iterator<Item = (&str, &str)> {
-    text.lines().filter_map(|line| line.split_once(':')).map(|(key, value)| (key, value.trim()))
+    text.lines()
+        .filter_map(|line| line.split_once(':'))
+        .map(|(key, value)| (key, value.trim()))
 }
 
 impl FromStr for Narinfo {
@@ -94,7 +96,9 @@ Deriver: f29gzw946973303qhxmblni5lrc8s3pr-b.drv
                 path: StorePath("/nix/store/jwq8navmnqrj8mpiy15cyrswz6h0v854-b".into()),
                 nar: "1fjdxxh8c0x81v01v7cagy5npk68fr5hl2iifmd35wsig41xrhiw.nar".into(),
                 size: 160,
-                references: vec![StorePath("/nix/store/rgvx8qcw68vk0jy581zc2ij45vd3ihbd-a".into())],
+                references: vec![StorePath(
+                    "/nix/store/rgvx8qcw68vk0jy581zc2ij45vd3ihbd-a".into()
+                )],
             }
         );
     }
@@ -102,9 +106,16 @@ Deriver: f29gzw946973303qhxmblni5lrc8s3pr-b.drv
     #[test]
     fn a_narinfo_with_no_references_refers_to_nothing() {
         for references in ["References: \n", "References:\n", ""] {
-            let text = WRITTEN.replace("References: rgvx8qcw68vk0jy581zc2ij45vd3ihbd-a\n", references);
+            let text = WRITTEN.replace(
+                "References: rgvx8qcw68vk0jy581zc2ij45vd3ihbd-a\n",
+                references,
+            );
             let narinfo = text.parse::<Narinfo>().expect("a narinfo");
-            assert_eq!(narinfo.references, Vec::<StorePath>::new(), "{references:?}");
+            assert_eq!(
+                narinfo.references,
+                Vec::<StorePath>::new(),
+                "{references:?}"
+            );
         }
     }
 
@@ -114,9 +125,15 @@ Deriver: f29gzw946973303qhxmblni5lrc8s3pr-b.drv
             let lines = WRITTEN.lines().filter(|line| !line.starts_with(key));
             lines.collect::<Vec<_>>().join("\n").parse::<Narinfo>()
         };
-        assert!(matches!(without("StorePath"), Err(Error::Missing("StorePath"))));
+        assert!(matches!(
+            without("StorePath"),
+            Err(Error::Missing("StorePath"))
+        ));
         assert!(matches!(without("URL"), Err(Error::Missing("URL"))));
-        assert!(matches!(without("FileSize"), Err(Error::Missing("FileSize"))));
+        assert!(matches!(
+            without("FileSize"),
+            Err(Error::Missing("FileSize"))
+        ));
         let replaced = |from: &str, to: &str| WRITTEN.replace(from, to).parse::<Narinfo>();
         for (from, to) in [
             ("/nix/store/jwq8", "/gnu/store/jwq8"),
@@ -124,7 +141,10 @@ Deriver: f29gzw946973303qhxmblni5lrc8s3pr-b.drv
             ("FileSize: 160", "FileSize: many"),
             ("References: rgvx8", "References: a/b rgvx8"),
         ] {
-            assert!(matches!(replaced(from, to), Err(Error::Invalid { .. })), "{to}");
+            assert!(
+                matches!(replaced(from, to), Err(Error::Invalid { .. })),
+                "{to}"
+            );
         }
     }
 }

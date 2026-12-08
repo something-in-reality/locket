@@ -54,7 +54,10 @@ impl FromStr for Key {
         if host.is_empty() || name.is_empty() || name.contains(' ') {
             return Err(invalid());
         }
-        Ok(Key { host: host.into(), name: name.into() })
+        Ok(Key {
+            host: host.into(),
+            name: name.into(),
+        })
     }
 }
 
@@ -63,7 +66,10 @@ impl Event for Certificate {
     type Key = Key;
 
     fn key(&self) -> Key {
-        Key { host: self.host.clone(), name: self.name.clone() }
+        Key {
+            host: self.host.clone(),
+            name: self.name.clone(),
+        }
     }
 }
 
@@ -75,7 +81,10 @@ mod tests {
 
     #[test]
     fn a_key_is_written_and_parsed() {
-        let key = Key { host: "edge".into(), name: "app.example.org".into() };
+        let key = Key {
+            host: "edge".into(),
+            name: "app.example.org".into(),
+        };
         assert_eq!(key.to_string(), "edge app.example.org");
         assert_eq!(key.to_string().parse::<Key>(), Ok(key));
         for invalid in ["edge", " app.example.org", "edge ", "edge a b"] {
@@ -87,6 +96,7 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Certificate 0bbd39375e33d72e
-        "#]].assert_eq(&schemas!(Certificate));
+        "#]]
+        .assert_eq(&schemas!(Certificate));
     }
 }

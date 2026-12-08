@@ -3,8 +3,8 @@
 use http::Method;
 use locket::provider::{Bucket, Change, Machine, Outcome};
 use locket::{Error, Result};
-use provider::image::{self, File, Image};
 use provider::Account;
+use provider::image::{self, File, Image};
 use serde::de::IgnoredAny;
 use serde_json::json;
 use wasip3::filesystem::types::Descriptor;
@@ -68,7 +68,11 @@ impl Project {
     /// Returns the project `project`, reached as the service account of `key`, for the locket
     /// `locket`, its images in the directory granted at `images`.
     pub(crate) fn new(project: String, key: Key, locket: String, images: String) -> Project {
-        Project { client: Client::new(project, key), locket, images }
+        Project {
+            client: Client::new(project, key),
+            locket,
+            images,
+        }
     }
 
     /// Returns the directory of images.
@@ -85,7 +89,10 @@ impl Project {
     /// `bucket`.
     async fn stage(&self, bucket: &str, object: &str, size: u64) -> Result<Staged> {
         let archive = Archive::new(size).map_err(archiving)?;
-        let upload = self.client.upload(bucket, object, crate::archive::MEDIA_TYPE).await?;
+        let upload = self
+            .client
+            .upload(bucket, object, crate::archive::MEDIA_TYPE)
+            .await?;
         Ok(Staged { upload, archive })
     }
 
@@ -108,7 +115,13 @@ impl Project {
             image["architecture"] = json!(architecture);
             image["guestOsFeatures"] = json!([{ "type": "UEFI_COMPATIBLE" }, { "type": "GVNIC" }]);
         }
-        self.client.operate(Method::POST, &self.client.compute("global/images"), Some(&image)).await
+        self.client
+            .operate(
+                Method::POST,
+                &self.client.compute("global/images"),
+                Some(&image),
+            )
+            .await
     }
 
     /// Returns the name of the image `machine` boots, imported through the bucket `staging`
@@ -121,7 +134,11 @@ impl Project {
         let held = self.client.images().await?;
         match held.iter().find(|image| image.name == name) {
             Some(image) if image.status.as_deref() == Some(READY) => return Ok(name),
-            Some(_) => self.client.delete(&self.client.compute(&format!("global/images/{name}"))).await?,
+            Some(_) => {
+                self.client
+                    .delete(&self.client.compute(&format!("global/images/{name}")))
+                    .await?
+            }
             None => {}
         }
         let mut disk: Image<File> = image::open(&images, &machine.image).await?;
@@ -130,7 +147,14 @@ impl Project {
             staged.write(bytes).await?;
         }
         staged.finish().await?;
-        self.import(&name, staging, BOOT, json!({ LOCKET: self.locket }), Some(architecture)).await?;
+        self.import(
+            &name,
+            staging,
+            BOOT,
+            json!({ LOCKET: self.locket }),
+            Some(architecture),
+        )
+        .await?;
         let replaced = held.iter().filter(|image| {
             image.labels.get(LOCKET) == Some(&self.locket)
                 && !image.labels.contains_key(HOST)
@@ -138,7 +162,13 @@ impl Project {
                 && image.architecture.as_deref() == Some(architecture)
         });
         for image in replaced {
-            self.client.delete(&self.client.compute(&format!("global/images/{}", image.name))).await?;
+            self.client
+                .delete(
+                    &self
+                        .client
+                        .compute(&format!("global/images/{}", image.name)),
+                )
+                .await?;
         }
         Ok(name)
     }
@@ -158,7 +188,10 @@ impl Project {
             "softDeletePolicy": { "retentionDurationSeconds": "0" },
         });
         let buckets = format!("{STORAGE}b?project={}", self.client.project());
-        let _: IgnoredAny = self.client.call(Method::POST, &buckets, Some(&bucket)).await?;
+        let _: IgnoredAny = self
+            .client
+            .call(Method::POST, &buckets, Some(&bucket))
+            .await?;
         let boot = self.boot(machine, staging).await?;
         let volume = machine::volume(&self.locket, &machine.host);
         let disk = provider::disk::volume(&machine.credential).map_err(archiving)?;
@@ -167,16 +200,24 @@ impl Project {
         staged.finish().await?;
         let labels = json!({ LOCKET: self.locket, HOST: machine.host });
         self.import(&volume, staging, VOLUME, labels, None).await?;
-        let instance = machine::insert(machine, &self.locket, self.client.project(), &boot, &volume);
+        let instance =
+            machine::insert(machine, &self.locket, self.client.project(), &boot, &volume);
         let instances = self.client.compute(&format!("zones/{zone}/instances"));
-        self.client.operate(Method::POST, &instances, Some(&instance)).await?;
+        self.client
+            .operate(Method::POST, &instances, Some(&instance))
+            .await?;
         self.open(machine).await?;
-        self.client.instance(zone, &machine::instance(&self.locket, &machine.host)).await
+        self.client
+            .instance(zone, &machine::instance(&self.locket, &machine.host))
+            .await
     }
 
     /// Returns the URL of the firewall rule of `host`.
     fn firewall(&self, host: &str) -> String {
-        self.client.compute(&format!("global/firewalls/{}", machine::instance(&self.locket, host)))
+        self.client.compute(&format!(
+            "global/firewalls/{}",
+            machine::instance(&self.locket, host)
+        ))
     }
 
     /// Returns the firewall rule of `host`, where the locket made it.
@@ -187,9 +228,10 @@ impl Project {
     async fn rule(&self, host: &str) -> Result<Option<wire::Firewall>> {
         let rule: Option<wire::Firewall> = self.client.find(&self.firewall(host)).await?;
         match rule {
-            Some(rule) if !machine::marked(&rule, &self.locket) => {
-                Err(Error::Reject(format!("firewall rule `{}` was not made by this locket", rule.name)))
-            }
+            Some(rule) if !machine::marked(&rule, &self.locket) => Err(Error::Reject(format!(
+                "firewall rule `{}` was not made by this locket",
+                rule.name
+            ))),
             rule => Ok(rule),
         }
     }
@@ -197,10 +239,19 @@ impl Project {
     /// Makes the firewall rule of `machine` admit its ports: makes, changes or deletes it.
     async fn open(&self, machine: &Machine) -> Result<()> {
         let url = self.firewall(&machine.host);
-        match (self.rule(&machine.host).await?, machine::firewall(machine, &self.locket)) {
+        match (
+            self.rule(&machine.host).await?,
+            machine::firewall(machine, &self.locket),
+        ) {
             (None, None) => Ok(()),
             (None, Some(rule)) => {
-                self.client.operate(Method::POST, &self.client.compute("global/firewalls"), Some(&rule)).await
+                self.client
+                    .operate(
+                        Method::POST,
+                        &self.client.compute("global/firewalls"),
+                        Some(&rule),
+                    )
+                    .await
             }
             (Some(_), Some(rule)) => self.client.operate(Method::PATCH, &url, Some(&rule)).await,
             (Some(_), None) => self.client.delete(&url).await,
@@ -211,10 +262,14 @@ impl Project {
     /// bucket with what it holds.
     async fn unstage(&self, host: &str) -> Result<()> {
         let volume = machine::volume(&self.locket, host);
-        self.client.delete(&self.client.compute(&format!("global/images/{volume}"))).await?;
+        self.client
+            .delete(&self.client.compute(&format!("global/images/{volume}")))
+            .await?;
         let staging = self.staging(host);
         for object in [BOOT, VOLUME] {
-            self.client.remove(&format!("{STORAGE}b/{staging}/o/{object}")).await?;
+            self.client
+                .remove(&format!("{STORAGE}b/{staging}/o/{object}"))
+                .await?;
         }
         self.client.remove(&format!("{STORAGE}b/{staging}")).await
     }
@@ -237,7 +292,12 @@ impl Project {
         let host = &to.host;
         let zone = &to.settings[ZONE];
         let name = machine::instance(&self.locket, host);
-        let size = |machine: &Machine| machine.settings.get(DISK).and_then(|disk| disk.parse::<u64>().ok());
+        let size = |machine: &Machine| {
+            machine
+                .settings
+                .get(DISK)
+                .and_then(|disk| disk.parse::<u64>().ok())
+        };
         let grown = match (size(&from), size(&to)) {
             (Some(held), Some(stated)) if stated < held => {
                 return Err(Error::Reject(format!(
@@ -247,18 +307,34 @@ impl Project {
             (held, Some(stated)) if held != Some(stated) => Some(stated),
             _ => None,
         };
-        let instance = self.client.compute(&format!("zones/{zone}/instances/{name}"));
+        let instance = self
+            .client
+            .compute(&format!("zones/{zone}/instances/{name}"));
         let machine_type = &to.settings[MACHINE_TYPE];
         if from.settings.get(MACHINE_TYPE) != Some(machine_type) {
             let set = json!({ "machineType": format!("zones/{zone}/machineTypes/{machine_type}") });
-            self.client.operate(Method::POST, &format!("{instance}/stop"), None).await?;
-            self.client.operate(Method::POST, &format!("{instance}/setMachineType"), Some(&set)).await?;
-            self.client.operate(Method::POST, &format!("{instance}/start"), None).await?;
+            self.client
+                .operate(Method::POST, &format!("{instance}/stop"), None)
+                .await?;
+            self.client
+                .operate(
+                    Method::POST,
+                    &format!("{instance}/setMachineType"),
+                    Some(&set),
+                )
+                .await?;
+            self.client
+                .operate(Method::POST, &format!("{instance}/start"), None)
+                .await?;
         }
         if let Some(size) = grown {
-            let resize = self.client.compute(&format!("zones/{zone}/disks/{name}/resize"));
+            let resize = self
+                .client
+                .compute(&format!("zones/{zone}/disks/{name}/resize"));
             let size = json!({ "sizeGb": size.to_string() });
-            self.client.operate(Method::POST, &resize, Some(&size)).await?;
+            self.client
+                .operate(Method::POST, &resize, Some(&size))
+                .await?;
         }
         self.open(&to).await?;
         self.held(&self.client.instance(zone, &name).await?).await
@@ -268,8 +344,12 @@ impl Project {
     async fn held(&self, instance: &wire::Instance) -> Result<Machine> {
         let host = instance.labels.get(HOST).map_or("", String::as_str);
         let rule = self.rule(host).await?;
-        machine::held(instance, &self.locket, rule.as_slice())
-            .ok_or_else(|| Error::Reject(format!("instance `{}` was not made by this locket", instance.name)))
+        machine::held(instance, &self.locket, rule.as_slice()).ok_or_else(|| {
+            Error::Reject(format!(
+                "instance `{}` was not made by this locket",
+                instance.name
+            ))
+        })
     }
 }
 
@@ -289,7 +369,9 @@ impl Account<Machine> for Project {
                     Error::Reject(format!("machine `{}` states no `{ZONE}`", machine.host))
                 })?;
                 let name = machine::instance(&self.locket, &machine.host);
-                let url = self.client.compute(&format!("zones/{zone}/instances/{name}"));
+                let url = self
+                    .client
+                    .compute(&format!("zones/{zone}/instances/{name}"));
                 if let Some(instance) = self.client.find::<wire::Instance>(&url).await? {
                     self.held(&instance).await?;
                     self.client.delete(&url).await?;
@@ -305,31 +387,45 @@ impl Account<Machine> for Project {
 
 impl Account<Bucket> for Project {
     async fn plan(&self, stated: Vec<Bucket>) -> Result<Vec<Change<Bucket>>> {
-        let stated = stated.iter().map(bucket::stated).collect::<Result<Vec<_>>>()?;
+        let stated = stated
+            .iter()
+            .map(bucket::stated)
+            .collect::<Result<Vec<_>>>()?;
         bucket::plan(stated, &self.client.buckets().await?, &self.locket)
     }
 
     async fn apply(&self, change: Change<Bucket>) -> Result<Outcome<Bucket>> {
-        let unheld = |name: &str| Error::Reject(format!("bucket `{name}` was not made by this locket"));
+        let unheld =
+            |name: &str| Error::Reject(format!("bucket `{name}` was not made by this locket"));
         match change {
             Change::Create(stated) => {
                 let stated = bucket::stated(&stated)?;
                 let url = format!("{STORAGE}b?project={}", self.client.project());
                 let body = bucket::insert(&stated, &self.locket);
                 let made: wire::Bucket = self.client.call(Method::POST, &url, Some(&body)).await?;
-                bucket::held(&made, &self.locket).map(Outcome::Made).ok_or_else(|| unheld(&made.name))
+                bucket::held(&made, &self.locket)
+                    .map(Outcome::Made)
+                    .ok_or_else(|| unheld(&made.name))
             }
             Change::Update { from, to } => {
                 let to = bucket::stated(&to)?;
                 if from.settings.get(bucket::LOCATION) != to.settings.get(bucket::LOCATION) {
-                    return Err(Error::Reject(format!("bucket `{}` keeps the location it was made in", to.name)));
+                    return Err(Error::Reject(format!(
+                        "bucket `{}` keeps the location it was made in",
+                        to.name
+                    )));
                 }
                 let url = format!("{STORAGE}b/{}", to.name);
                 let found = self.client.find::<wire::Bucket>(&url).await?;
-                found.and_then(|found| bucket::held(&found, &self.locket)).ok_or_else(|| unheld(&to.name))?;
+                found
+                    .and_then(|found| bucket::held(&found, &self.locket))
+                    .ok_or_else(|| unheld(&to.name))?;
                 let class = json!({ "storageClass": to.settings[bucket::STORAGE_CLASS] });
-                let made: wire::Bucket = self.client.call(Method::PATCH, &url, Some(&class)).await?;
-                bucket::held(&made, &self.locket).map(Outcome::Made).ok_or_else(|| unheld(&made.name))
+                let made: wire::Bucket =
+                    self.client.call(Method::PATCH, &url, Some(&class)).await?;
+                bucket::held(&made, &self.locket)
+                    .map(Outcome::Made)
+                    .ok_or_else(|| unheld(&made.name))
             }
             Change::Delete(held) => {
                 let url = format!("{STORAGE}b/{}", held.name);

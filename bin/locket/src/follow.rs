@@ -34,7 +34,9 @@ pub struct Observed {
 /// runs the declaration's serial, each of its components and its system;
 /// [`Mark::Failed`] where its switch reverted; and else what it waits for.
 pub fn progress(declaration: &Declaration, observed: &Observed) -> Vec<(String, Line)> {
-    let host = |(name, host): (&String, &Host)| (name.clone(), self::host(declaration, observed, name, host));
+    let host = |(name, host): (&String, &Host)| {
+        (name.clone(), self::host(declaration, observed, name, host))
+    };
     declaration.hosts.iter().map(host).collect()
 }
 
@@ -42,7 +44,11 @@ pub fn progress(declaration: &Declaration, observed: &Observed) -> Vec<(String, 
 fn host(declaration: &Declaration, observed: &Observed, name: &str, host: &Host) -> Line {
     let line = |mark, text: String| Line::new(mark, format!("{name}: {text}"));
     if let Some(system) = &host.system {
-        match observed.switches.get(name).filter(|switch| switch.system == *system) {
+        match observed
+            .switches
+            .get(name)
+            .filter(|switch| switch.system == *system)
+        {
             None => return line(Mark::Working, format!("waiting to switch to {system}")),
             Some(switch) => match render::switch(switch) {
                 (Mark::Done, _) => {}
@@ -55,9 +61,15 @@ fn host(declaration: &Declaration, observed: &Observed, name: &str, host: &Host)
         return line(Mark::Working, "waiting for its kernel".into());
     };
     if status.serial != Some(serial) {
-        return line(Mark::Working, format!("waiting for it to apply serial {serial}"));
+        return line(
+            Mark::Working,
+            format!("waiting for it to apply serial {serial}"),
+        );
     }
-    let placed = declaration.components.iter().filter(|(_, component)| component.hosts.iter().any(|on| on == name));
+    let placed = declaration
+        .components
+        .iter()
+        .filter(|(_, component)| component.hosts.iter().any(|on| on == name));
     for (component, _) in placed {
         let waiting = match status.components.get(component) {
             Some(State::Running) => continue,
@@ -80,7 +92,11 @@ pub fn verdict(progress: &[(String, Line)]) -> Option<Exit> {
     if marks().any(|mark| mark == Mark::Working) {
         return None;
     }
-    Some(if marks().any(|mark| mark == Mark::Failed) { Exit::Failed } else { Exit::Converged })
+    Some(if marks().any(|mark| mark == Mark::Failed) {
+        Exit::Failed
+    } else {
+        Exit::Converged
+    })
 }
 
 /// Returns what the log holds of each host of `declaration`.
@@ -88,7 +104,10 @@ pub fn verdict(progress: &[(String, Line)]) -> Option<Exit> {
 /// # Errors
 ///
 /// Returns the log's error.
-pub(crate) async fn observe(log: &log::Log, declaration: &Declaration) -> Result<Observed, log::Error> {
+pub(crate) async fn observe(
+    log: &log::Log,
+    declaration: &Declaration,
+) -> Result<Observed, log::Error> {
     let mut observed = Observed::default();
     for host in declaration.hosts.keys() {
         if let Some((_, status)) = newest::<Status>(log, host).await? {
@@ -107,7 +126,11 @@ pub(crate) async fn observe(log: &log::Log, declaration: &Declaration) -> Result
 /// # Errors
 ///
 /// Returns the error of `out`.
-pub(crate) async fn follow(log: &log::Log, declaration: &Declaration, out: &mut (dyn Write + Send)) -> Result<Exit> {
+pub(crate) async fn follow(
+    log: &log::Log,
+    declaration: &Declaration,
+    out: &mut (dyn Write + Send),
+) -> Result<Exit> {
     let mut shown: BTreeMap<String, Line> = BTreeMap::new();
     let mut moved = tokio::time::Instant::now();
     loop {
@@ -148,7 +171,10 @@ mod tests {
     /// Serial 2 of the host `exeter`, with a system, running `site`.
     fn declaration() -> Declaration {
         let site = Component {
-            source: Source::Blob(Object { hash: Hash([1; 32]), size: 1 }),
+            source: Source::Blob(Object {
+                hash: Hash([1; 32]),
+                size: 1,
+            }),
             world: World::default(),
             hosts: vec!["exeter".into()],
             names: Vec::new(),
@@ -157,7 +183,12 @@ mod tests {
             grants: Grants::default(),
             memory: 1 << 20,
         };
-        let exeter = Host { id: [1; 32], platform: Platform::X86_64Linux, system: Some(system()), machine: None };
+        let exeter = Host {
+            id: [1; 32],
+            platform: Platform::X86_64Linux,
+            system: Some(system()),
+            machine: None,
+        };
         Declaration {
             locket: "home".into(),
             serial: 2,
@@ -170,7 +201,11 @@ mod tests {
     }
 
     fn switch(stage: Stage) -> Switch {
-        Switch { host: "exeter".into(), system: system(), stage }
+        Switch {
+            host: "exeter".into(),
+            system: system(),
+            stage,
+        }
     }
 
     fn status(serial: u64, site: State) -> Status {
@@ -193,21 +228,38 @@ mod tests {
         let mut verdicts = Vec::new();
         let mut look = |observed: &Observed| {
             let progress = progress(&declaration, observed);
-            seen.push_str(&format!("{}\n", anstream::adapter::strip_str(&progress[0].1.to_string())));
+            seen.push_str(&format!(
+                "{}\n",
+                anstream::adapter::strip_str(&progress[0].1.to_string())
+            ));
             verdicts.push(verdict(&progress));
         };
         look(&observed);
-        observed.switches.insert("exeter".into(), switch(Stage::Switching));
+        observed
+            .switches
+            .insert("exeter".into(), switch(Stage::Switching));
         look(&observed);
-        observed.switches.insert("exeter".into(), switch(Stage::Done(Ok(()))));
+        observed
+            .switches
+            .insert("exeter".into(), switch(Stage::Done(Ok(()))));
         look(&observed);
-        observed.statuses.insert("exeter".into(), status(1, State::Running));
+        observed
+            .statuses
+            .insert("exeter".into(), status(1, State::Running));
         look(&observed);
-        observed.statuses.insert("exeter".into(), status(2, State::Waiting("its blob".into())));
+        observed.statuses.insert(
+            "exeter".into(),
+            status(2, State::Waiting("its blob".into())),
+        );
         look(&observed);
-        observed.statuses.insert("exeter".into(), status(2, State::Running));
+        observed
+            .statuses
+            .insert("exeter".into(), status(2, State::Running));
         look(&observed);
-        observed.switches.insert("exeter".into(), switch(Stage::Done(Err("unit failed".into()))));
+        observed.switches.insert(
+            "exeter".into(),
+            switch(Stage::Done(Err("unit failed".into()))),
+        );
         look(&observed);
         expect![[r#"
             … exeter: waiting to switch to /nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system
@@ -219,6 +271,17 @@ mod tests {
             ✗ exeter: its switch to /nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system reverted: unit failed
         "#]]
         .assert_eq(&seen);
-        assert_eq!(verdicts, [None, None, None, None, None, Some(Exit::Converged), Some(Exit::Failed)]);
+        assert_eq!(
+            verdicts,
+            [
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(Exit::Converged),
+                Some(Exit::Failed)
+            ]
+        );
     }
 }

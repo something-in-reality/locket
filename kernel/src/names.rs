@@ -11,7 +11,9 @@ pub(crate) fn is(name: &str, interface: &str) -> bool {
 /// component with no grant, at any version: `wasi:cli`, `wasi:clocks`, `wasi:random`. A
 /// component's language runtime imports them beside its world, and they reach nothing outside it.
 pub(crate) fn ungranted(name: &str) -> bool {
-    ["wasi:cli/", "wasi:clocks/", "wasi:random/"].iter().any(|package| name.starts_with(package))
+    ["wasi:cli/", "wasi:clocks/", "wasi:random/"]
+        .iter()
+        .any(|package| name.starts_with(package))
 }
 
 #[cfg(test)]

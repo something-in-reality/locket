@@ -49,9 +49,12 @@ impl Release {
         let path = directory.join(Requirements::FILE);
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("failed to read `{}`", path.display()))?;
-        let requirements = Requirements::parse(&text)
-            .with_context(|| format!("invalid `{}`", path.display()))?;
-        Ok(Some(Stated { world, requirements }))
+        let requirements =
+            Requirements::parse(&text).with_context(|| format!("invalid `{}`", path.display()))?;
+        Ok(Some(Stated {
+            world,
+            requirements,
+        }))
     }
 
     /// Returns the blob of the release's component `name`: the hash and size of its WebAssembly.
@@ -63,7 +66,10 @@ impl Release {
         let path = self.directory(name).join(WASM);
         let bytes =
             std::fs::read(&path).with_context(|| format!("failed to read `{}`", path.display()))?;
-        Ok(Object { hash: Hash::of(&bytes), size: bytes.len() as u64 })
+        Ok(Object {
+            hash: Hash::of(&bytes),
+            size: bytes.len() as u64,
+        })
     }
 
     /// Returns the file name of the image of `platform` in the directory of images.
@@ -119,12 +125,33 @@ mod tests {
             "package test:greeter;\nworld greeter {\n    export test:greet/greet@1.0.0;\n}\n",
         )
         .expect("its world");
-        let release = Release { components: directory.path().into(), images: directory.path().into() };
-        let stated = release.stated("greeter").expect("it reads").expect("it is of the release");
-        assert_eq!(stated.world, World { imports: Vec::new(), exports: vec!["test:greet/greet@1.0.0".into()] });
+        let release = Release {
+            components: directory.path().into(),
+            images: directory.path().into(),
+        };
+        let stated = release
+            .stated("greeter")
+            .expect("it reads")
+            .expect("it is of the release");
+        assert_eq!(
+            stated.world,
+            World {
+                imports: Vec::new(),
+                exports: vec!["test:greet/greet@1.0.0".into()]
+            }
+        );
         assert_eq!(stated.requirements.memory, 1 << 20);
-        assert_eq!(release.object("greeter").expect("it reads"), Object { hash: Hash::of(b"\0asm"), size: 4 });
+        assert_eq!(
+            release.object("greeter").expect("it reads"),
+            Object {
+                hash: Hash::of(b"\0asm"),
+                size: 4
+            }
+        );
         assert_eq!(release.stated("other").expect("it reads"), None);
-        assert_eq!(Release::image(Platform::Aarch64Linux), "aarch64-linux.raw.zst");
+        assert_eq!(
+            Release::image(Platform::Aarch64Linux),
+            "aarch64-linux.raw.zst"
+        );
     }
 }

@@ -102,14 +102,20 @@ impl Stamp {
     pub fn finish(self) -> io::Result<()> {
         match self.esp {
             Some(esp) if self.taken >= esp.end => Ok(()),
-            _ => Err(io::Error::new(io::ErrorKind::InvalidData, "the disk ends before its ESP does")),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the disk ends before its ESP does",
+            )),
         }
     }
 
     /// Returns the runs of `bytes`, at `start`, that pass: those outside the ESP, and the ESP
     /// stamped once these complete it.
     fn pass(&mut self, start: u64, bytes: &[u8]) -> io::Result<Vec<Run>> {
-        let esp = self.esp.clone().expect("the ESP is named before bytes pass");
+        let esp = self
+            .esp
+            .clone()
+            .expect("the ESP is named before bytes pass");
         let end = start + bytes.len() as u64;
         let slice = |from: u64, to: u64| &bytes[(from - start) as usize..(to - start) as usize];
         let mut runs = Vec::new();
@@ -141,7 +147,9 @@ fn esp(head: &[u8]) -> io::Result<Option<Range<u64>>> {
     if (head.len() as u64) < 2 * sector {
         return Ok(None);
     }
-    let invalid = |error: &dyn std::fmt::Display| io::Error::new(io::ErrorKind::InvalidData, error.to_string());
+    let invalid = |error: &dyn std::fmt::Display| {
+        io::Error::new(io::ErrorKind::InvalidData, error.to_string())
+    };
     let mut table = Cursor::new(head);
     let header = gpt::header::read_header_from_arbitrary_device(&mut table, SECTOR)
         .map_err(|error| invalid(&error))?;
@@ -186,7 +194,10 @@ struct Blocks {
 impl Blocks {
     /// Returns a volume of `len` bytes of zeros.
     fn new(len: u64) -> Blocks {
-        Blocks { len, ..Blocks::default() }
+        Blocks {
+            len,
+            ..Blocks::default()
+        }
     }
 
     /// Writes `bytes` at `offset`.
@@ -198,7 +209,10 @@ impl Blocks {
             let (written, rest) = bytes.split_at(length);
             let zeros = written.iter().all(|&byte| byte == 0);
             if !zeros || self.blocks.contains_key(&index) {
-                let block = self.blocks.entry(index).or_insert_with(|| vec![0; BLOCK as usize]);
+                let block = self
+                    .blocks
+                    .entry(index)
+                    .or_insert_with(|| vec![0; BLOCK as usize]);
                 block[within..within + length].copy_from_slice(written);
             }
             at += length as u64;
@@ -237,7 +251,10 @@ impl Write for Blocks {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let length = (buf.len() as u64).min(self.len.saturating_sub(self.position)) as usize;
         if length == 0 && !buf.is_empty() {
-            return Err(io::Error::new(io::ErrorKind::WriteZero, "a write past the volume's end"));
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "a write past the volume's end",
+            ));
         }
         self.put(self.position, &buf[..length]);
         self.position += length as u64;
@@ -256,8 +273,12 @@ impl Seek for Blocks {
             SeekFrom::End(offset) => self.len.checked_add_signed(offset),
             SeekFrom::Current(offset) => self.position.checked_add_signed(offset),
         };
-        self.position = position
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a seek before the volume's start"))?;
+        self.position = position.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a seek before the volume's start",
+            )
+        })?;
         Ok(self.position)
     }
 }
@@ -274,7 +295,10 @@ mod tests {
     fn read<V: Read + Write + Seek>(volume: V) -> (String, Vec<String>, Option<Vec<u8>>) {
         let fat = fatfs::FileSystem::new(volume, fatfs::FsOptions::new()).expect("a FAT volume");
         let root = fat.root_dir();
-        let names = root.iter().map(|entry| entry.expect("an entry").file_name()).collect();
+        let names = root
+            .iter()
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
         let held = root.open_file(CREDENTIAL).ok().map(|mut file| {
             let mut held = Vec::new();
             file.read_to_end(&mut held).expect("its bytes");
@@ -373,9 +397,15 @@ mod tests {
         blocks.seek(SeekFrom::Start(0)).expect("a seek");
         blocks.read_to_end(&mut read).expect("read");
         assert_eq!(read.len() as u64, 3 * BLOCK + 5);
-        assert_eq!(read[(BLOCK - 2) as usize..(BLOCK + 2) as usize], [1, 2, 3, 4]);
+        assert_eq!(
+            read[(BLOCK - 2) as usize..(BLOCK + 2) as usize],
+            [1, 2, 3, 4]
+        );
         assert!(read[(BLOCK + 2) as usize..].iter().all(|&byte| byte == 0));
         let runs = blocks.runs(100);
-        assert_eq!(runs.iter().map(|(at, _)| *at).collect::<Vec<_>>(), [100, 100 + BLOCK]);
+        assert_eq!(
+            runs.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
+            [100, 100 + BLOCK]
+        );
     }
 }

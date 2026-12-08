@@ -24,8 +24,13 @@ pub(crate) struct Token {
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum Refusal {
-    Api { error: ApiError },
-    OAuth { error: String, error_description: Option<String> },
+    Api {
+        error: ApiError,
+    },
+    OAuth {
+        error: String,
+        error_description: Option<String>,
+    },
 }
 
 /// The error of an API's error answer.
@@ -56,12 +61,24 @@ const TRANSIENT_REASONS: [&str; 2] = ["rateLimitExceeded", "userRateLimitExceede
 pub(crate) fn reason(body: &[u8]) -> Option<Reason> {
     Some(match serde_json::from_slice(body).ok()? {
         Refusal::Api { error } => {
-            let status = error.status.as_deref().is_some_and(|status| TRANSIENT_STATUSES.contains(&status));
-            let mut reasons = error.errors.iter().filter_map(|reason| reason.reason.as_deref());
+            let status = error
+                .status
+                .as_deref()
+                .is_some_and(|status| TRANSIENT_STATUSES.contains(&status));
+            let mut reasons = error
+                .errors
+                .iter()
+                .filter_map(|reason| reason.reason.as_deref());
             let transient = status || reasons.any(|reason| TRANSIENT_REASONS.contains(&reason));
-            Reason { message: error.message, transient }
+            Reason {
+                message: error.message,
+                transient,
+            }
         }
-        Refusal::OAuth { error, error_description } => Reason {
+        Refusal::OAuth {
+            error,
+            error_description,
+        } => Reason {
             message: match error_description {
                 Some(description) => format!("{error}: {description}"),
                 None => error,
@@ -101,7 +118,10 @@ impl Operation {
     /// `<code>: <message>`.
     pub(crate) fn failure(&self) -> Option<String> {
         let errors = &self.error.as_ref()?.errors;
-        let errors: Vec<String> = errors.iter().map(|error| format!("{}: {}", error.code, error.message)).collect();
+        let errors: Vec<String> = errors
+            .iter()
+            .map(|error| format!("{}: {}", error.code, error.message))
+            .collect();
         (!errors.is_empty()).then(|| errors.join("; "))
     }
 }
@@ -288,8 +308,16 @@ mod tests {
         assert_eq!(instance.labels["locket-host"], "forge");
         assert_eq!(instance.metadata.items[0].key, "locket-image");
         assert_eq!(instance.disks[0].disk_size_gb.as_deref(), Some("100"));
-        assert_eq!(instance.network_interfaces[0].network_ip.as_deref(), Some("10.128.0.2"));
-        assert_eq!(instance.network_interfaces[0].access_configs[0].nat_ip.as_deref(), Some("203.0.113.7"));
+        assert_eq!(
+            instance.network_interfaces[0].network_ip.as_deref(),
+            Some("10.128.0.2")
+        );
+        assert_eq!(
+            instance.network_interfaces[0].access_configs[0]
+                .nat_ip
+                .as_deref(),
+            Some("203.0.113.7")
+        );
         assert!(page.items["zones/europe-west1-b"].instances.is_empty());
     }
 
@@ -324,15 +352,28 @@ mod tests {
     // send it again later.
     #[test]
     fn an_error_reads_as_its_message_and_whether_it_is_transient() {
-        let api = br#"{"error": {"code": 403, "message": "Required 'compute.instances.list' permission",
+        let api =
+            br#"{"error": {"code": 403, "message": "Required 'compute.instances.list' permission",
             "status": "PERMISSION_DENIED", "errors": [{"reason": "forbidden"}]}}"#;
         let message = "Required 'compute.instances.list' permission";
-        assert_eq!(reason(api), Some(Reason { message: message.into(), transient: false }));
+        assert_eq!(
+            reason(api),
+            Some(Reason {
+                message: message.into(),
+                transient: false
+            })
+        );
         let limited = br#"{"error": {"code": 403, "message": "Rate Limit Exceeded",
             "errors": [{"message": "Rate Limit Exceeded", "domain": "usageLimits", "reason": "rateLimitExceeded"}]}}"#;
         assert!(reason(limited).is_some_and(|reason| reason.transient));
         let oauth = br#"{"error": "invalid_grant", "error_description": "Invalid JWT Signature."}"#;
         let message = "invalid_grant: Invalid JWT Signature.";
-        assert_eq!(reason(oauth), Some(Reason { message: message.into(), transient: false }));
+        assert_eq!(
+            reason(oauth),
+            Some(Reason {
+                message: message.into(),
+                transient: false
+            })
+        );
     }
 }

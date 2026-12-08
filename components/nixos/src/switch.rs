@@ -143,7 +143,10 @@ pub fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> S
 
 /// Returns the step of a switch whose system is being substituted.
 fn substituting(observed: &Observed) -> Step {
-    let units = [(ACTIVATION, &observed.activation), (REVERT, &observed.revert)];
+    let units = [
+        (ACTIVATION, &observed.activation),
+        (REVERT, &observed.revert),
+    ];
     let failed: Vec<&'static str> = units
         .into_iter()
         .filter(|(_, unit)| matches!(unit, Unit::Failed(_)))
@@ -342,13 +345,19 @@ mod tests {
             revert: Unit::Failed("signal".into()),
             ..old()
         };
-        assert_eq!(step(substituting(), left), Step::Reset(vec![ACTIVATION, REVERT]));
+        assert_eq!(
+            step(substituting(), left),
+            Step::Reset(vec![ACTIVATION, REVERT])
+        );
         assert_eq!(step(substituting(), old()), Step::Try);
         let started = Observed {
             timer: Unit::Active,
             ..old()
         };
-        assert_eq!(step(substituting(), started), Step::Publish(Stage::Switching));
+        assert_eq!(
+            step(substituting(), started),
+            Step::Publish(Stage::Switching)
+        );
     }
 
     fn rebooting() -> Option<Stage> {
@@ -367,7 +376,12 @@ mod tests {
             boot_id: "1".into(),
         });
         assert_eq!(step(Some(Stage::Substituting), reboots.clone()), publish);
-        assert_eq!(step(rebooting(), reboots), Step::Boot { previous: path(OLD) });
+        assert_eq!(
+            step(rebooting(), reboots),
+            Step::Boot {
+                previous: path(OLD)
+            }
+        );
     }
 
     #[test]
@@ -377,7 +391,12 @@ mod tests {
             reboots: true,
             ..old()
         };
-        assert_eq!(step(rebooting(), set), Step::Boot { previous: path(NEW) });
+        assert_eq!(
+            step(rebooting(), set),
+            Step::Boot {
+                previous: path(NEW)
+            }
+        );
     }
 
     #[test]
@@ -395,7 +414,10 @@ mod tests {
             reboots: true,
             ..old()
         };
-        assert_eq!(step(rebooting(), fell_back), failure(&format!("boot fell back to `{OLD}`")));
+        assert_eq!(
+            step(rebooting(), fell_back),
+            failure(&format!("boot fell back to `{OLD}`"))
+        );
     }
 
     #[test]
@@ -411,7 +433,10 @@ mod tests {
             ..started
         };
         assert_eq!(step(switching(), activating), Step::Poll);
-        assert_eq!(step(switching(), on_trial()), Step::Publish(Stage::Confirming));
+        assert_eq!(
+            step(switching(), on_trial()),
+            Step::Publish(Stage::Confirming)
+        );
     }
 
     #[test]
@@ -449,7 +474,11 @@ mod tests {
     #[test]
     fn a_trial_that_ends_unconfirmed_publishes_that_it_reverted() {
         for stage in [Stage::Switching, Stage::Confirming] {
-            assert_eq!(step(Some(stage.clone()), old()), failure(UNCONFIRMED), "{stage:?}");
+            assert_eq!(
+                step(Some(stage.clone()), old()),
+                failure(UNCONFIRMED),
+                "{stage:?}"
+            );
             let unreverted = Observed {
                 revert: Unit::Failed("exit-code".into()),
                 ..old()
@@ -478,7 +507,12 @@ mod tests {
             timer: Unit::Inactive,
             ..on_trial()
         };
-        assert_eq!(step(confirming(), stopped), Step::Commit { previous: path(OLD) });
+        assert_eq!(
+            step(confirming(), stopped),
+            Step::Commit {
+                previous: path(OLD)
+            }
+        );
         let elsewhere = Observed {
             current: path(OLD),
             ..on_trial()

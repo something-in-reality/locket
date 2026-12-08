@@ -34,12 +34,18 @@ pub const TOKEN: &str = "token";
 struct Component;
 
 impl wit::Guest for Component {
-    async fn plan(records: Vec<wit::Record>) -> std::result::Result<Vec<wit::Change>, types::Error> {
-        let changes = account()?.plan(records.into_iter().map(Record::from).collect()).await?;
+    async fn plan(
+        records: Vec<wit::Record>,
+    ) -> std::result::Result<Vec<wit::Change>, types::Error> {
+        let changes = account()?
+            .plan(records.into_iter().map(Record::from).collect())
+            .await?;
         Ok(changes.into_iter().map(wit::Change::from).collect())
     }
 
-    async fn apply(changes: Vec<wit::Change>) -> std::result::Result<Vec<wit::Outcome>, types::Error> {
+    async fn apply(
+        changes: Vec<wit::Change>,
+    ) -> std::result::Result<Vec<wit::Outcome>, types::Error> {
         let changes = changes.into_iter().map(Change::from).collect();
         let outcomes = provider::apply(&account()?, changes).await?;
         Ok(outcomes.into_iter().map(wit::Outcome::from).collect())
@@ -48,7 +54,10 @@ impl wit::Guest for Component {
 
 /// Returns the account the settings name.
 fn account() -> Result<Cloudflare> {
-    Ok(Cloudflare::new(setting(TOKEN)?, &setting(locket::setting::LOCKET)?))
+    Ok(Cloudflare::new(
+        setting(TOKEN)?,
+        &setting(locket::setting::LOCKET)?,
+    ))
 }
 
 /// Returns the setting `name`.
@@ -93,13 +102,21 @@ impl From<Kind> for wit::Kind {
 
 impl From<wit::Record> for Record {
     fn from(record: wit::Record) -> Record {
-        Record { name: record.name, kind: record.kind.into(), value: record.value }
+        Record {
+            name: record.name,
+            kind: record.kind.into(),
+            value: record.value,
+        }
     }
 }
 
 impl From<Record> for wit::Record {
     fn from(record: Record) -> wit::Record {
-        wit::Record { name: record.name, kind: record.kind.into(), value: record.value }
+        wit::Record {
+            name: record.name,
+            kind: record.kind.into(),
+            value: record.value,
+        }
     }
 }
 
@@ -107,9 +124,10 @@ impl From<wit::Change> for Change<Record> {
     fn from(change: wit::Change) -> Change<Record> {
         match change {
             wit::Change::Create(record) => Change::Create(record.into()),
-            wit::Change::Update(wit::Update { from, to }) => {
-                Change::Update { from: from.into(), to: to.into() }
-            }
+            wit::Change::Update(wit::Update { from, to }) => Change::Update {
+                from: from.into(),
+                to: to.into(),
+            },
             wit::Change::Delete(record) => Change::Delete(record.into()),
         }
     }
@@ -119,9 +137,10 @@ impl From<Change<Record>> for wit::Change {
     fn from(change: Change<Record>) -> wit::Change {
         match change {
             Change::Create(record) => wit::Change::Create(record.into()),
-            Change::Update { from, to } => {
-                wit::Change::Update(wit::Update { from: from.into(), to: to.into() })
-            }
+            Change::Update { from, to } => wit::Change::Update(wit::Update {
+                from: from.into(),
+                to: to.into(),
+            }),
             Change::Delete(record) => wit::Change::Delete(record.into()),
         }
     }

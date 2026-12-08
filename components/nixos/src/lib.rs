@@ -105,7 +105,9 @@ async fn told(value: &[u8]) -> Result<()> {
             if error.is_transient() {
                 return Err(error);
             }
-            switches.publish(&target, Stage::Done(Err(error.reason()))).await?;
+            switches
+                .publish(&target, Stage::Done(Err(error.reason())))
+                .await?;
         }
     }
 }
@@ -207,7 +209,9 @@ async fn reboots(target: &StorePath) -> Result<bool> {
     let files = String::from_utf8_lossy(&files);
     let mut layouts = Vec::new();
     for path in files.lines() {
-        let relative = path.strip_prefix(STORE).and_then(|path| path.strip_prefix('/'));
+        let relative = path
+            .strip_prefix(STORE)
+            .and_then(|path| path.strip_prefix('/'));
         let relative = relative.ok_or_else(|| Error::Invalid {
             what: "store path",
             value: path.to_owned(),
@@ -235,10 +239,11 @@ async fn reboots(target: &StorePath) -> Result<bool> {
 async fn boot_id() -> Result<String> {
     let read = file::read(RANDOM, BOOT_ID).await?;
     let read = read.map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned());
-    read.filter(|boot_id| !boot_id.is_empty()).ok_or_else(|| Error::Invalid {
-        what: "boot id",
-        value: format!("{RANDOM}/{BOOT_ID}"),
-    })
+    read.filter(|boot_id| !boot_id.is_empty())
+        .ok_or_else(|| Error::Invalid {
+            what: "boot id",
+            value: format!("{RANDOM}/{BOOT_ID}"),
+        })
 }
 
 /// Returns the value of the setting `name`.

@@ -58,7 +58,9 @@ impl FromStr for Hash {
 }
 
 /// The blob an object's name is bound to: the value of a container's event.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema,
+)]
 pub struct Object {
     /// The BLAKE3 hash of the content.
     pub hash: Hash,
@@ -84,6 +86,7 @@ mod tests {
         expect![[r#"
             Hash dd4363a16c5b5741
             Object 9475fc3b96060951
-        "#]].assert_eq(&schemas!(Hash, Object));
+        "#]]
+        .assert_eq(&schemas!(Hash, Object));
     }
 }

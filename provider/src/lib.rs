@@ -27,7 +27,10 @@ pub mod http;
 pub mod image;
 
 /// A vendor's account as a provider reaches it, holding resources `R`.
-#[allow(async_fn_in_trait, reason = "a component's futures stay on its one thread")]
+#[allow(
+    async_fn_in_trait,
+    reason = "a component's futures stay on its one thread"
+)]
 pub trait Account<R> {
     /// Reads what the account holds and returns the changes that make it hold `stated`.
     ///
@@ -56,7 +59,10 @@ pub trait Account<R> {
 ///
 /// [`Error::Retry`] where the account cannot answer a change now: the changes before it are
 /// made, and a new plan holds the rest.
-pub async fn apply<R>(account: &impl Account<R>, changes: Vec<Change<R>>) -> Result<Vec<Outcome<R>>> {
+pub async fn apply<R>(
+    account: &impl Account<R>,
+    changes: Vec<Change<R>>,
+) -> Result<Vec<Outcome<R>>> {
     let mut outcomes = Vec::with_capacity(changes.len());
     for change in changes {
         outcomes.push(match account.apply(change).await {
@@ -85,7 +91,8 @@ pub fn diff<R, K: PartialEq>(
     let mut unpaired = Vec::new();
     for stated in stated {
         let agreeing = held.iter_mut().find(|held| {
-            held.as_ref().is_some_and(|held| key(held) == key(&stated) && agrees(held, &stated))
+            held.as_ref()
+                .is_some_and(|held| key(held) == key(&stated) && agrees(held, &stated))
         });
         match agreeing {
             Some(held) => *held = None,
@@ -127,7 +134,9 @@ pub fn unmarked<R>(stated: &[R], held: impl Fn(&R) -> Option<String>) -> Result<
 
 /// Returns whether `held` holds each of `stated`'s settings at its stated value.
 pub fn holds(held: &BTreeMap<String, String>, stated: &BTreeMap<String, String>) -> bool {
-    stated.iter().all(|(name, value)| held.get(name) == Some(value))
+    stated
+        .iter()
+        .all(|(name, value)| held.get(name) == Some(value))
 }
 
 /// Checks that each of `settings`, the settings of `what`, is one of `names`.
@@ -180,7 +189,12 @@ mod tests {
     struct Value(&'static str, u32);
 
     fn plan(stated: &[Value], held: &[Value]) -> Vec<Change<Value>> {
-        diff(stated.to_vec(), held.to_vec(), |value| value.0, |held, stated| held == stated)
+        diff(
+            stated.to_vec(),
+            held.to_vec(),
+            |value| value.0,
+            |held, stated| held == stated,
+        )
     }
 
     /// An account whose changes of a value of 0 are refused, of 1 not answered, and of any
@@ -196,7 +210,9 @@ mod tests {
             match change {
                 Change::Create(Value(_, 0)) => Err(Error::Reject("refused".into())),
                 Change::Create(Value(_, 1)) => Err(Error::Retry("busy".into())),
-                Change::Create(value) | Change::Update { to: value, .. } => Ok(Outcome::Made(value)),
+                Change::Create(value) | Change::Update { to: value, .. } => {
+                    Ok(Outcome::Made(value))
+                }
                 Change::Delete(_) => Ok(Outcome::Deleted),
             }
         }
@@ -213,7 +229,10 @@ mod tests {
         assert_eq!(
             changes,
             [
-                Change::Update { from: Value("b", 1), to: Value("b", 2) },
+                Change::Update {
+                    from: Value("b", 1),
+                    to: Value("b", 2)
+                },
                 Change::Create(Value("c", 3)),
                 Change::Delete(Value("d", 4)),
             ]
@@ -225,8 +244,17 @@ mod tests {
     // so only the one that differs is updated.
     #[test]
     fn a_plan_pairs_agreeing_values_first() {
-        let changes = plan(&[Value("a", 2), Value("a", 1)], &[Value("a", 1), Value("a", 3)]);
-        assert_eq!(changes, [Change::Update { from: Value("a", 3), to: Value("a", 2) }]);
+        let changes = plan(
+            &[Value("a", 2), Value("a", 1)],
+            &[Value("a", 1), Value("a", 3)],
+        );
+        assert_eq!(
+            changes,
+            [Change::Update {
+                from: Value("a", 3),
+                to: Value("a", 2)
+            }]
+        );
         let changes = plan(&[Value("a", 1), Value("a", 2)], &[Value("a", 1)]);
         assert_eq!(changes, [Change::Create(Value("a", 2))]);
     }
@@ -243,11 +271,19 @@ mod tests {
     // with a retry.
     #[test]
     fn an_apply_fails_a_refused_change_and_retries_an_unanswered_one() {
-        let changes = vec![Change::Create(Value("a", 0)), Change::Create(Value("b", 2)), Change::Delete(Value("c", 3))];
+        let changes = vec![
+            Change::Create(Value("a", 0)),
+            Change::Create(Value("b", 2)),
+            Change::Delete(Value("c", 3)),
+        ];
         let outcomes = ready(apply(&Values, changes));
         assert_eq!(
             outcomes,
-            Ok(vec![Outcome::Failed("refused".into()), Outcome::Made(Value("b", 2)), Outcome::Deleted])
+            Ok(vec![
+                Outcome::Failed("refused".into()),
+                Outcome::Made(Value("b", 2)),
+                Outcome::Deleted
+            ])
         );
         let unanswered = vec![Change::Create(Value("a", 1)), Change::Create(Value("b", 2))];
         let outcomes = ready(apply(&Values, unanswered));
@@ -270,7 +306,10 @@ mod tests {
         assert!(!holds(&held, &BTreeMap::from([("a".into(), "2".into())])));
         assert!(!holds(&held, &BTreeMap::from([("c".into(), "1".into())])));
         assert_eq!(known(&held, &["a", "b"], "bucket `x`"), Ok(()));
-        assert!(matches!(known(&held, &["a"], "bucket `x`"), Err(Error::Reject(_))));
+        assert!(matches!(
+            known(&held, &["a"], "bucket `x`"),
+            Err(Error::Reject(_))
+        ));
     }
 
     #[test]

@@ -107,8 +107,10 @@ mod tests {
     #[test]
     fn another_kernel_initrd_or_command_line_reboots() {
         let boot = |kernel: &str, params: &str| {
-            layout(json!({ "boot": { "kernel": kernel, "initrd": "/nix/store/b-initrd/initrd",
-                                     "params": params } }))
+            layout(
+                json!({ "boot": { "kernel": kernel, "initrd": "/nix/store/b-initrd/initrd",
+                                     "params": params } }),
+            )
         };
         let before = boot("/nix/store/a-linux-6.18/Image", "console=ttyS0");
         assert!(!before.reboots(&before));
@@ -122,6 +124,9 @@ mod tests {
     fn a_layout_ignores_what_else_the_file_states_and_refuses_what_is_not_one() {
         let stated = layout(json!({ "persistence": { "root": "/pool", "kept": [] }, "units": {} }));
         assert_eq!(stated, Layout::default());
-        assert!(matches!(Layout::parse(b"\"layout\""), Err(Error::Invalid { .. })));
+        assert!(matches!(
+            Layout::parse(b"\"layout\""),
+            Err(Error::Invalid { .. })
+        ));
     }
 }

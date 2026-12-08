@@ -84,7 +84,9 @@ pub struct Host {
 }
 
 /// The platform of a host, in nix's names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema,
+)]
 pub enum Platform {
     /// `aarch64-linux`.
     Aarch64Linux,
@@ -215,7 +217,10 @@ impl Grants {
     /// Returns whether the grants let the component use `topic` so. A container is a topic: one
     /// it reads it may read, and one it writes it may read and produce.
     fn uses(&self, topic: &str, how: Use) -> bool {
-        let stated = self.topics.get(topic).is_some_and(|uses| uses.contains(&how));
+        let stated = self
+            .topics
+            .get(topic)
+            .is_some_and(|uses| uses.contains(&how));
         let contained = matches!(
             (self.containers.get(topic), how),
             (Some(_), Use::Read) | (Some(Mode::Write), Use::Produce)
@@ -412,7 +417,10 @@ impl Declaration {
         let Principal::Component(placement) = principal else {
             return false;
         };
-        self.places(placement) && self.routes(&placement.component, interface).contains(&target)
+        self.places(placement)
+            && self
+                .routes(&placement.component, interface)
+                .contains(&target)
     }
 
     /// Returns whether the component placed at `placement` is granted to use `topic` so.
@@ -476,7 +484,10 @@ impl Declaration {
     /// Returns whether some component's access lists the person at `address`, by the address
     /// or its domain. [`Access::Public`] lists no one.
     pub fn lists(&self, address: &str) -> bool {
-        let mut access = self.components.values().flat_map(|component| &component.access);
+        let mut access = self
+            .components
+            .values()
+            .flat_map(|component| &component.access);
         access.any(|access| access.lists(address))
     }
 
@@ -524,8 +535,15 @@ impl Declaration {
                     });
                 }
             }
-            for host in component.hosts.iter().filter(|host| !self.hosts.contains_key(*host)) {
-                problems.push(Problem::UnknownHost { component: name.clone(), host: host.clone() });
+            for host in component
+                .hosts
+                .iter()
+                .filter(|host| !self.hosts.contains_key(*host))
+            {
+                problems.push(Problem::UnknownHost {
+                    component: name.clone(),
+                    host: host.clone(),
+                });
             }
             for served in &component.names {
                 if self.named(served) != Some(name) {
@@ -535,11 +553,17 @@ impl Declaration {
             let grants = &component.grants;
             let granted = grants.topics.keys().chain(grants.containers.keys());
             for topic in granted.filter(|topic| !self.topics.contains_key(*topic)) {
-                problems.push(Problem::UnknownTopic { component: name.clone(), topic: topic.clone() });
+                problems.push(Problem::UnknownTopic {
+                    component: name.clone(),
+                    topic: topic.clone(),
+                });
             }
             for (topic, uses) in &grants.topics {
                 for &how in uses {
-                    if how.handler().is_some_and(|handler| !lists(&component.world.exports, handler)) {
+                    if how
+                        .handler()
+                        .is_some_and(|handler| !lists(&component.world.exports, handler))
+                    {
                         problems.push(Problem::Unhandled {
                             component: name.clone(),
                             topic: topic.clone(),
@@ -576,8 +600,14 @@ mod tests {
     fn component(hosts: &[&str], imports: &[&str], exports: &[&str]) -> Component {
         let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
         Component {
-            source: Source::Blob(Object { hash: Hash([0; 32]), size: 0 }),
-            world: World { imports: names(imports), exports: names(exports) },
+            source: Source::Blob(Object {
+                hash: Hash([0; 32]),
+                size: 0,
+            }),
+            world: World {
+                imports: names(imports),
+                exports: names(exports),
+            },
             hosts: names(hosts),
             names: Vec::new(),
             access: Vec::new(),
@@ -588,15 +618,26 @@ mod tests {
     }
 
     fn host() -> Host {
-        Host { id: [0; 32], platform: Platform::Aarch64Linux, system: None, machine: None }
+        Host {
+            id: [0; 32],
+            platform: Platform::Aarch64Linux,
+            system: None,
+            machine: None,
+        }
     }
 
     fn grant(component: &mut Component, topic: &str, uses: &[Use]) {
-        component.grants.topics.insert(topic.into(), uses.iter().copied().collect());
+        component
+            .grants
+            .topics
+            .insert(topic.into(), uses.iter().copied().collect());
     }
 
     fn native(hosts: &[&str], imports: &[&str], exports: &[&str]) -> Component {
-        Component { source: Source::Native, ..component(hosts, imports, exports) }
+        Component {
+            source: Source::Native,
+            ..component(hosts, imports, exports)
+        }
     }
 
     /// Three hosts, two of them store hosts, with a log on each; a component that publishes and
@@ -609,7 +650,11 @@ mod tests {
         );
         let mut notes = component(
             &["exeter"],
-            &[KEYVALUE_STORE, MESSAGING_PRODUCER, "wasi:clocks/monotonic-clock@0.3.2"],
+            &[
+                KEYVALUE_STORE,
+                MESSAGING_PRODUCER,
+                "wasi:clocks/monotonic-clock@0.3.2",
+            ],
             &[MESSAGING_INCOMING_HANDLER],
         );
         grant(&mut notes, NOTES, &[Use::Produce, Use::Consume]);
@@ -626,16 +671,24 @@ mod tests {
         Declaration {
             locket: "home".into(),
             serial: 1,
-            hosts: ["exeter", "york", "wells"].map(|name| (name.to_owned(), host())).into(),
+            hosts: ["exeter", "york", "wells"]
+                .map(|name| (name.to_owned(), host()))
+                .into(),
             stores: vec!["exeter".into(), "york".into()],
-            components: components.into_iter().map(|(name, c)| (name.into(), c)).collect(),
+            components: components
+                .into_iter()
+                .map(|(name, c)| (name.into(), c))
+                .collect(),
             topics: [(NOTES.into(), Keep::Every)].into(),
             issuer: None,
         }
     }
 
     fn at(component: &str, host: &str) -> Placement {
-        Placement { component: component.into(), host: host.into() }
+        Placement {
+            component: component.into(),
+            host: host.into(),
+        }
     }
 
     #[test]
@@ -648,9 +701,20 @@ mod tests {
     fn a_route_binds_an_import_to_the_one_component_that_exports_it() {
         let declaration = declaration();
         assert_eq!(declaration.route("notes", KEYVALUE_STORE), Some("log"));
-        assert_eq!(declaration.route("log", MESSAGING_INCOMING_HANDLER), Some("notes"));
-        assert_eq!(declaration.route("locket", DNS), None, "two components export it");
-        assert_eq!(declaration.route("board", MESSAGING_PRODUCER), None, "not imported");
+        assert_eq!(
+            declaration.route("log", MESSAGING_INCOMING_HANDLER),
+            Some("notes")
+        );
+        assert_eq!(
+            declaration.route("locket", DNS),
+            None,
+            "two components export it"
+        );
+        assert_eq!(
+            declaration.route("board", MESSAGING_PRODUCER),
+            None,
+            "not imported"
+        );
     }
 
     #[test]
@@ -686,8 +750,17 @@ mod tests {
     #[test]
     fn an_import_of_a_webassembly_component_no_one_component_exports_is_a_problem() {
         let mut declaration = declaration();
-        let imports = &mut declaration.components.get_mut("board").expect("board").world.imports;
-        imports.extend([MACHINE.into(), DNS.into(), "wasi:sockets/types@0.3.2".into()]);
+        let imports = &mut declaration
+            .components
+            .get_mut("board")
+            .expect("board")
+            .world
+            .imports;
+        imports.extend([
+            MACHINE.into(),
+            DNS.into(),
+            "wasi:sockets/types@0.3.2".into(),
+        ]);
         let unrouted = |interface: &str| Problem::Unrouted {
             component: "board".into(),
             interface: interface.into(),
@@ -720,10 +793,18 @@ mod tests {
     #[test]
     fn a_host_the_declaration_does_not_state_is_a_problem() {
         let mut declaration = declaration();
-        declaration.components.get_mut("board").expect("board").hosts.push("bath".into());
+        declaration
+            .components
+            .get_mut("board")
+            .expect("board")
+            .hosts
+            .push("bath".into());
         assert_eq!(
             declaration.problems(),
-            [Problem::UnknownHost { component: "board".into(), host: "bath".into() }]
+            [Problem::UnknownHost {
+                component: "board".into(),
+                host: "bath".into()
+            }]
         );
     }
 
@@ -731,27 +812,42 @@ mod tests {
     fn a_store_host_the_declaration_does_not_state_is_a_problem() {
         let mut declaration = declaration();
         declaration.stores.push("bath".into());
-        assert_eq!(declaration.problems(), [Problem::UnknownStore("bath".into())]);
+        assert_eq!(
+            declaration.problems(),
+            [Problem::UnknownStore("bath".into())]
+        );
     }
 
     #[test]
     fn a_name_two_components_serve_is_a_problem() {
         let mut declaration = declaration();
         for component in ["notes", "board"] {
-            let component = declaration.components.get_mut(component).expect("component");
+            let component = declaration
+                .components
+                .get_mut(component)
+                .expect("component");
             component.names.push("example.org".into());
         }
-        assert_eq!(declaration.problems(), [Problem::NamedTwice("example.org".into())]);
+        assert_eq!(
+            declaration.problems(),
+            [Problem::NamedTwice("example.org".into())]
+        );
     }
 
     #[test]
     fn a_grant_on_a_topic_the_declaration_does_not_state_is_a_problem() {
         let mut declaration = declaration();
         let board = declaration.components.get_mut("board").expect("board");
-        board.grants.containers.insert("app:files@1".into(), Mode::Read);
+        board
+            .grants
+            .containers
+            .insert("app:files@1".into(), Mode::Read);
         assert_eq!(
             declaration.problems(),
-            [Problem::UnknownTopic { component: "board".into(), topic: "app:files@1".into() }]
+            [Problem::UnknownTopic {
+                component: "board".into(),
+                topic: "app:files@1".into()
+            }]
         );
     }
 
@@ -771,7 +867,10 @@ mod tests {
         };
         assert_eq!(
             declaration.problems(),
-            [unhandled("board", OTHER, Use::Consume), unhandled("notes", NOTES, Use::Watch)]
+            [
+                unhandled("board", OTHER, Use::Consume),
+                unhandled("notes", NOTES, Use::Watch)
+            ]
         );
     }
 
@@ -781,7 +880,10 @@ mod tests {
         let board = declaration.components.get_mut("board").expect("board");
         board.world.exports.push(MESSAGING_INCOMING_HANDLER.into());
         grant(board, NOTES, &[Use::Read, Use::Watch, Use::Consume]);
-        assert_eq!(declaration.problems(), [Problem::ConsumedTwice(NOTES.into())]);
+        assert_eq!(
+            declaration.problems(),
+            [Problem::ConsumedTwice(NOTES.into())]
+        );
     }
 
     #[test]
@@ -822,9 +924,24 @@ mod tests {
             Sockets d705485cb5b87d66
             Use 256b50f9fb9645b3
             Keep a0948be72b67b819
-        "#]].assert_eq(&schemas!(
-            Signed, Declaration, Issuer, Host, Platform, Machine, Component, Source, World, Access,
-            Setting, Grants, Mode, Sockets, Use, Keep,
+        "#]]
+        .assert_eq(&schemas!(
+            Signed,
+            Declaration,
+            Issuer,
+            Host,
+            Platform,
+            Machine,
+            Component,
+            Source,
+            World,
+            Access,
+            Setting,
+            Grants,
+            Mode,
+            Sockets,
+            Use,
+            Keep,
         ));
     }
 }

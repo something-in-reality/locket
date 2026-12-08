@@ -57,8 +57,15 @@ const CURRENT: &str = "/run/current-system";
 const JOB: &str = "system/org.nixos.locket-activate";
 
 /// The programs the stand-in machine answers.
-const PROGRAMS: [&str; 7] =
-    ["nix", "nix-env", "readlink", "systemctl", "systemd-run", "journalctl", "launchctl"];
+const PROGRAMS: [&str; 7] = [
+    "nix",
+    "nix-env",
+    "readlink",
+    "systemctl",
+    "systemd-run",
+    "journalctl",
+    "launchctl",
+];
 
 /// What a failing activation writes last.
 const LINES: &str = "error: the unit `sshd.service` failed to start\nwarning: the host is degraded";
@@ -138,13 +145,16 @@ impl Machine {
     fn run(&self, command: Command) -> Output {
         let mut state = self.state();
         let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
-        let ran = [command.program.clone()].into_iter().chain(command.arguments.clone());
+        let ran = [command.program.clone()]
+            .into_iter()
+            .chain(command.arguments.clone());
         state.commands.push(ran.collect());
         match (command.program.as_str(), words.as_slice()) {
             ("readlink", ["-f", ..]) => ok(format!("{}\n{}\n", state.current, state.profile)),
-            ("readlink", ["-m", running, to]) => {
-                ok(format!("{}\n{to}\n", running.replace(CURRENT, &state.current)))
-            }
+            ("readlink", ["-m", running, to]) => ok(format!(
+                "{}\n{to}\n",
+                running.replace(CURRENT, &state.current)
+            )),
             ("systemctl", ["show", ..]) => ok(state.shown()),
             ("systemctl", ["reset-failed", ..]) => {
                 state.activation = Activation::Inactive;
@@ -166,7 +176,8 @@ impl Machine {
                 ok(String::new())
             }
             ("systemd-run", [unit, .., switch_to_configuration, _]) => {
-                let system = switch_to_configuration.trim_end_matches("/bin/switch-to-configuration");
+                let system =
+                    switch_to_configuration.trim_end_matches("/bin/switch-to-configuration");
                 let system = system.replace("/nix/var/nix/profiles/system", &state.profile);
                 if words.iter().any(|word| word.starts_with("--on-active=")) {
                     state.timer = true;
@@ -198,8 +209,12 @@ impl Machine {
                 ok(String::new())
             }
             ("launchctl", ["print", JOB]) => {
-                let code = state.exited.map_or("(never exited)".to_owned(), |code| code.to_string());
-                ok(format!("{JOB} = {{\n\tstate = not running\n\tlast exit code = {code}\n}}\n"))
+                let code = state
+                    .exited
+                    .map_or("(never exited)".to_owned(), |code| code.to_string());
+                ok(format!(
+                    "{JOB} = {{\n\tstate = not running\n\tlast exit code = {code}\n}}\n"
+                ))
             }
             _ => failed("no such program", 127),
         }
@@ -257,7 +272,8 @@ impl Machine {
     /// Returns how many commands ran with each of `words` among their program and arguments.
     fn count(&self, words: &[&str]) -> usize {
         let state = self.state();
-        let all = |command: &&Vec<String>| words.iter().all(|word| command.iter().any(|w| w == word));
+        let all =
+            |command: &&Vec<String>| words.iter().all(|word| command.iter().any(|w| w == word));
         state.commands.iter().filter(all).count()
     }
 
@@ -274,7 +290,11 @@ impl State {
             return;
         }
         self.current = self.activating.clone();
-        self.activation = if self.fails { Activation::Failed } else { Activation::Inactive };
+        self.activation = if self.fails {
+            Activation::Failed
+        } else {
+            Activation::Inactive
+        };
     }
 
     /// Returns what `systemctl show` prints of the trial's units.
@@ -351,7 +371,9 @@ fn requirements(name: &str) -> Requirements {
 /// Returns the milliseconds since the Unix epoch.
 fn now() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+    since.map_or(0, |since| {
+        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+    })
 }
 
 /// Returns `name` as a topic.
@@ -373,7 +395,10 @@ async fn until<T, E: Debug, F: Future<Output = Result<T, E>>>(mut attempt: impl 
         match attempt().await {
             Ok(value) => return value,
             Err(error) => {
-                assert!(tokio::time::Instant::now() < deadline, "still failing: {error:?}");
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "still failing: {error:?}"
+                );
             }
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -391,7 +416,10 @@ async fn once<T: Debug, F: Future<Output = T>>(
         if holds(&read) {
             return read;
         }
-        assert!(tokio::time::Instant::now() < deadline, "never held: {read:?}");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never held: {read:?}"
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -423,7 +451,9 @@ async fn built(name: &str, machine: &Machine) -> Test {
     }
     for program in PROGRAMS {
         let machine = machine.clone();
-        builder = builder.program(program, move |command, _| std::future::ready(machine.run(command)));
+        builder = builder.program(program, move |command, _| {
+            std::future::ready(machine.run(command))
+        });
     }
     let (made, held) = (logs.clone(), logs.clone());
     let requirements = requirements(name);
@@ -491,7 +521,11 @@ impl Test {
 
     /// Writes `boot_id` as the boot [`OTHER`] runs.
     fn boot_id(&self, boot_id: &str) {
-        let random = self.locket.directories(OTHER).root.join("proc/sys/kernel/random");
+        let random = self
+            .locket
+            .directories(OTHER)
+            .root
+            .join("proc/sys/kernel/random");
         std::fs::create_dir_all(&random).expect("the directory of the boot id");
         std::fs::write(random.join("boot_id"), format!("{boot_id}\n")).expect("the boot id");
     }
@@ -500,7 +534,10 @@ impl Test {
     /// changed.
     fn restart(&mut self, component: &str) {
         self.declare(|declaration| {
-            let component = declaration.components.get_mut(component).expect("the component");
+            let component = declaration
+                .components
+                .get_mut(component)
+                .expect("the component");
             component.memory += 1 << 20;
         });
     }
@@ -509,7 +546,9 @@ impl Test {
     async fn switches(&self) -> Vec<Switch> {
         let (log, topic) = (self.log(), named(Switch::TOPIC));
         let events = until(|| log.range(TEST, &topic, Offset::from(0), 4096)).await;
-        let of = events.into_iter().filter(|event| event.key.as_deref() == Some(OTHER));
+        let of = events
+            .into_iter()
+            .filter(|event| event.key.as_deref() == Some(OTHER));
         let decode = |value: Vec<u8>| locket::decode(&value).expect("a switch");
         of.filter_map(|event| event.value).map(decode).collect()
     }
@@ -517,10 +556,18 @@ impl Test {
     /// Returns each stage of [`OTHER`]'s switches to `system`, once the newest has ended.
     async fn ended(&self, system: &str) -> Vec<Stage> {
         let ended = |switches: &Vec<Switch>| {
-            matches!(switches.last(), Some(Switch { stage: Stage::Done(_), .. }))
+            matches!(
+                switches.last(),
+                Some(Switch {
+                    stage: Stage::Done(_),
+                    ..
+                })
+            )
         };
         let switches = once(|| self.switches(), ended).await;
-        let to = switches.into_iter().filter(|switch| switch.system.0 == system);
+        let to = switches
+            .into_iter()
+            .filter(|switch| switch.system.0 == system);
         to.map(|switch| switch.stage).collect()
     }
 
@@ -550,16 +597,33 @@ async fn a_host_told_a_new_system_substitutes_switches_confirms_and_publishes_ea
     let stages = test.ended(NEW).await;
     assert_eq!(
         stages,
-        [Stage::Substituting, Stage::Switching, Stage::Confirming, Stage::Done(Ok(()))]
+        [
+            Stage::Substituting,
+            Stage::Switching,
+            Stage::Confirming,
+            Stage::Done(Ok(()))
+        ]
     );
     assert_eq!(machine.systems(), (NEW.to_owned(), NEW.to_owned()));
-    let substituted = ["nix", "build", "--substituters", "http://127.0.0.1:5000?trusted=1", NEW];
+    let substituted = [
+        "nix",
+        "build",
+        "--substituters",
+        "http://127.0.0.1:5000?trusted=1",
+        NEW,
+    ];
     assert_eq!(machine.count(&substituted), 1);
-    assert_eq!(machine.count(&["--unit=locket-trial", "--on-active=600"]), 1);
+    assert_eq!(
+        machine.count(&["--unit=locket-trial", "--on-active=600"]),
+        1
+    );
     assert_eq!(machine.count(&["--unit=locket-switch", "test"]), 1);
     assert_eq!(machine.count(&["stop", "locket-trial.timer"]), 1);
     let installed = format!("{NEW}/bin/switch-to-configuration");
-    assert_eq!(machine.count(&["--unit=locket-boot", &installed, "boot"]), 1);
+    assert_eq!(
+        machine.count(&["--unit=locket-boot", &installed, "boot"]),
+        1
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -578,7 +642,11 @@ async fn a_host_that_already_runs_the_declared_system_publishes_nothing_and_runs
     assert!(switches.is_empty(), "{switches:?}");
     let observing = |command: &Vec<String>| {
         matches!(
-            command.iter().map(String::as_str).collect::<Vec<_>>().as_slice(),
+            command
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice(),
             ["readlink", "-f" | "-m", ..] | ["systemctl", "show", ..]
         )
     };
@@ -662,12 +730,18 @@ async fn a_system_that_changes_the_kernel_or_a_filesystem_is_booted_into_not_swi
     test.restart(NIXOS);
     let stages = test.ended(NEW).await;
     let rebooting = rebooted_from_the_first_boot();
-    assert_eq!(stages, [Stage::Substituting, rebooting, Stage::Done(Ok(()))]);
+    assert_eq!(
+        stages,
+        [Stage::Substituting, rebooting, Stage::Done(Ok(()))]
+    );
     assert_eq!(machine.systems(), (NEW.to_owned(), NEW.to_owned()));
     assert_eq!(machine.count(&["--unit=locket-switch"]), 0);
     assert_eq!(machine.count(&["--on-active=600"]), 0);
     let installed = format!("{NEW}/bin/switch-to-configuration");
-    assert_eq!(machine.count(&["--unit=locket-boot", &installed, "boot"]), 1);
+    assert_eq!(
+        machine.count(&["--unit=locket-boot", &installed, "boot"]),
+        1
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -680,7 +754,14 @@ async fn a_host_that_comes_back_on_the_old_system_publishes_the_failure_once_and
     test.restart(NIXOS);
     let stages = test.ended(NEW).await;
     let fell_back = Stage::Done(Err(format!("boot fell back to `{OLD}`")));
-    assert_eq!(stages, [Stage::Substituting, rebooted_from_the_first_boot(), fell_back]);
+    assert_eq!(
+        stages,
+        [
+            Stage::Substituting,
+            rebooted_from_the_first_boot(),
+            fell_back
+        ]
+    );
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(test.switches().await.len(), 3);
     assert_eq!(machine.count(&["systemctl", "reboot"]), 1);
@@ -688,7 +769,8 @@ async fn a_host_that_comes_back_on_the_old_system_publishes_the_failure_once_and
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_component_restarted_while_the_trial_runs_resumes_and_confirms_and_does_not_switch_twice() {
+async fn a_component_restarted_while_the_trial_runs_resumes_and_confirms_and_does_not_switch_twice()
+{
     let machine = Machine::new(OLD);
     machine.hold();
     let mut test = built(NIXOS, &machine).await;
@@ -700,7 +782,12 @@ async fn a_component_restarted_while_the_trial_runs_resumes_and_confirms_and_doe
     let stages = test.ended(NEW).await;
     assert_eq!(
         stages,
-        [Stage::Substituting, Stage::Switching, Stage::Confirming, Stage::Done(Ok(()))]
+        [
+            Stage::Substituting,
+            Stage::Switching,
+            Stage::Confirming,
+            Stage::Done(Ok(()))
+        ]
     );
     assert_eq!(machine.systems(), (NEW.to_owned(), NEW.to_owned()));
     assert_eq!(machine.count(&["--on-active=600"]), 1);
@@ -713,11 +800,18 @@ async fn nix_darwin_substitutes_sets_the_profile_activates_and_publishes_the_out
     let mut test = built(NIX_DARWIN, &machine).await;
     test.switch_to(NEW).await;
     let stages = test.ended(NEW).await;
-    assert_eq!(stages, [Stage::Substituting, Stage::Switching, Stage::Done(Ok(()))]);
+    assert_eq!(
+        stages,
+        [Stage::Substituting, Stage::Switching, Stage::Done(Ok(()))]
+    );
     assert_eq!(machine.systems(), (NEW.to_owned(), NEW.to_owned()));
     let observing = |command: &Vec<String>| {
         matches!(
-            command.iter().map(String::as_str).collect::<Vec<_>>().as_slice(),
+            command
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice(),
             ["readlink", ..] | ["launchctl", "print", ..]
         )
     };
@@ -727,7 +821,14 @@ async fn nix_darwin_substitutes_sets_the_profile_activates_and_publishes_the_out
         .filter(|command| !observing(command))
         .map(|command| command[..2].join(" "))
         .collect();
-    assert_eq!(switched, ["nix --extra-experimental-features", "nix-env --profile", "launchctl kickstart"]);
+    assert_eq!(
+        switched,
+        [
+            "nix --extra-experimental-features",
+            "nix-env --profile",
+            "launchctl kickstart"
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -763,8 +864,18 @@ fn stated(name: &str) -> (BTreeSet<String>, BTreeSet<String>) {
         matches!(item, WorldItem::Interface { .. }).then(|| resolve.name_world_key(key))
     };
     let unserved = |interface: &String| !served(interface);
-    let imports = world.imports.iter().filter_map(interface).filter(unserved).collect();
-    let exports = world.exports.iter().filter_map(interface).filter(unserved).collect();
+    let imports = world
+        .imports
+        .iter()
+        .filter_map(interface)
+        .filter(unserved)
+        .collect();
+    let exports = world
+        .exports
+        .iter()
+        .filter_map(interface)
+        .filter(unserved)
+        .collect();
     (imports, exports)
 }
 
@@ -777,11 +888,19 @@ async fn each_built_component_imports_and_exports_exactly_what_its_world_wit_sta
     }
     let locket = builder.build().await;
     let unserved = |interfaces: &[String]| -> BTreeSet<String> {
-        interfaces.iter().filter(|interface| !served(interface)).cloned().collect()
+        interfaces
+            .iter()
+            .filter(|interface| !served(interface))
+            .cloned()
+            .collect()
     };
     for name in names {
         let built = &locket.declaration().components[name].world;
         let built = (unserved(&built.imports), unserved(&built.exports));
-        assert_eq!(built, stated(name), "`{name}`: the built component, then its world.wit");
+        assert_eq!(
+            built,
+            stated(name),
+            "`{name}`: the built component, then its world.wit"
+        );
     }
 }

@@ -59,7 +59,10 @@ mod tests {
     use super::*;
 
     fn path(name: &str) -> StorePath {
-        StorePath(format!("/nix/store/{}-{name}", name.repeat(32 / name.len())))
+        StorePath(format!(
+            "/nix/store/{}-{name}",
+            name.repeat(32 / name.len())
+        ))
     }
 
     /// Returns the narinfo of `name`, whose NAR is `<nar>.nar`, referring to `references`.
@@ -95,7 +98,10 @@ mod tests {
     fn a_system_keeps_its_closure_and_its_nars_and_everything_else_is_removed() {
         let (narinfos, nars) = held();
         let removal = removal([&path("c")], &narinfos, &nars);
-        assert_eq!(names(&removal.narinfos), [path("d").hash_part(), path("e").hash_part()]);
+        assert_eq!(
+            names(&removal.narinfos),
+            [path("d").hash_part(), path("e").hash_part()]
+        );
         assert_eq!(names(&removal.nars), ["nd.nar", "orphan.nar"]);
     }
 
@@ -103,7 +109,10 @@ mod tests {
     fn a_nar_another_reached_narinfo_names_is_kept() {
         let (narinfos, nars) = held();
         let removal = removal([&path("b"), &path("d")], &narinfos, &nars);
-        assert_eq!(names(&removal.narinfos), [path("c").hash_part(), path("e").hash_part()]);
+        assert_eq!(
+            names(&removal.narinfos),
+            [path("c").hash_part(), path("e").hash_part()]
+        );
         assert_eq!(names(&removal.nars), ["nc.nar", "orphan.nar"]);
     }
 

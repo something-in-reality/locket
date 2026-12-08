@@ -86,10 +86,23 @@ fn platform<S: Serializer>(platform: &Platform, serializer: S) -> Result<S::Ok, 
 /// the flake in `directory` to `arguments`, and print what it returns as JSON.
 pub fn command(directory: &str, function: &str, arguments: &impl Serialize) -> Vec<String> {
     let json = serde_json::to_string(arguments).expect("arguments encode as JSON");
-    let apply = format!("{OUTPUT}: {OUTPUT}.{function} (builtins.fromJSON {})", string(&json));
+    let apply = format!(
+        "{OUTPUT}: {OUTPUT}.{function} (builtins.fromJSON {})",
+        string(&json)
+    );
     let flake = format!("{directory}#{OUTPUT}");
-    let arguments = ["--extra-experimental-features", "flakes", "eval", "--json", flake.as_str()];
-    arguments.into_iter().chain(["--apply", apply.as_str()]).map(str::to_owned).collect()
+    let arguments = [
+        "--extra-experimental-features",
+        "flakes",
+        "eval",
+        "--json",
+        flake.as_str(),
+    ];
+    arguments
+        .into_iter()
+        .chain(["--apply", apply.as_str()])
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Returns `text` as a nix string literal.
@@ -114,7 +127,16 @@ fn string(text: &str) -> String {
 /// input that provides it.
 pub fn sources(manifest: &Manifest) -> BTreeMap<&str, Source<'_>> {
     let sourced = manifest.components.iter();
-    sourced.map(|(name, component)| (name.as_str(), Source { source: component.source.as_deref() })).collect()
+    sourced
+        .map(|(name, component)| {
+            (
+                name.as_str(),
+                Source {
+                    source: component.source.as_deref(),
+                },
+            )
+        })
+        .collect()
 }
 
 /// Returns what [`COMPONENTS`] printed: each component's directory, by the component, as a path
@@ -140,9 +162,16 @@ pub fn directories(json: &[u8]) -> Result<BTreeMap<String, String>, Error> {
 /// Returns [`Error::Outside`] for a path that is not under the store.
 pub fn relative(path: &str) -> Result<&str, Error> {
     let outside = || Error::Outside(path.to_owned());
-    let relative = path.strip_prefix(STORE).and_then(|path| path.strip_prefix('/')).ok_or_else(outside)?;
+    let relative = path
+        .strip_prefix(STORE)
+        .and_then(|path| path.strip_prefix('/'))
+        .ok_or_else(outside)?;
     let named = |name: &str| !matches!(name, "" | "." | "..");
-    if relative.split('/').all(named) { Ok(relative) } else { Err(outside()) }
+    if relative.split('/').all(named) {
+        Ok(relative)
+    } else {
+        Err(outside())
+    }
 }
 
 /// Returns the arguments of [`DERIVATIONS`]: each host with modules, with its platform, its
@@ -169,9 +198,15 @@ pub fn derivations<'a>(
     let mut listen: BTreeMap<&str, BTreeSet<u16>> = BTreeMap::new();
     for (name, component) in &manifest.components {
         let grants = &of(name.as_str())?.requirements.grants;
-        let watched = grants.topics.get(Derivation::TOPIC).is_some_and(|uses| uses.contains(&Use::Watch));
+        let watched = grants
+            .topics
+            .get(Derivation::TOPIC)
+            .is_some_and(|uses| uses.contains(&Use::Watch));
         for host in &component.hosts {
-            listen.entry(host.as_str()).or_default().extend(&grants.sockets.listen);
+            listen
+                .entry(host.as_str())
+                .or_default()
+                .extend(&grants.sockets.listen);
             if watched && let Some(host) = manifest.hosts.get(host) {
                 builders.insert(host.platform);
             }
@@ -185,8 +220,14 @@ pub fn derivations<'a>(
         if !builders.contains(&host.platform) {
             return Err(Error::NoBuilder(name.as_str().to_owned()));
         }
-        let ports = listen.get(name.as_str()).map(|ports| ports.iter().copied().collect());
-        let arguments = HostArguments { platform: host.platform, modules, listen: ports.unwrap_or_default() };
+        let ports = listen
+            .get(name.as_str())
+            .map(|ports| ports.iter().copied().collect());
+        let arguments = HostArguments {
+            platform: host.platform,
+            modules,
+            listen: ports.unwrap_or_default(),
+        };
         hosts.insert(name.as_str(), arguments);
     }
     let mut components = BTreeMap::new();
@@ -194,7 +235,9 @@ pub fn derivations<'a>(
         let Some(source) = component.source.as_deref() else {
             continue;
         };
-        let platform = *builders.first().ok_or_else(|| Error::NoBuilder(name.as_str().to_owned()))?;
+        let platform = *builders
+            .first()
+            .ok_or_else(|| Error::NoBuilder(name.as_str().to_owned()))?;
         components.insert(name.as_str(), ComponentArguments { source, platform });
     }
     Ok(Arguments { hosts, components })
@@ -260,16 +303,31 @@ impl Required {
                     what: "record type",
                     value: record.kind.clone(),
                 })?;
-                Ok(Record { name: record.name, kind, value: record.value })
+                Ok(Record {
+                    name: record.name,
+                    kind,
+                    value: record.value,
+                })
             })
             .collect::<Result<_, Error>>()?;
         let mut buckets: BTreeMap<String, Vec<Bucket>> = BTreeMap::new();
         for (name, bucket) in self.buckets {
-            let stated = Bucket { name, settings: bucket.settings };
+            let stated = Bucket {
+                name,
+                settings: bucket.settings,
+            };
             buckets.entry(bucket.provider).or_default().push(stated);
         }
-        let ports = Ports { tcp: self.tcp, udp: self.udp };
-        Ok(Requirements { names: self.names, records, buckets, ports })
+        let ports = Ports {
+            tcp: self.tcp,
+            udp: self.udp,
+        };
+        Ok(Requirements {
+            names: self.names,
+            records,
+            buckets,
+            ports,
+        })
     }
 }
 
@@ -293,26 +351,42 @@ pub fn evaluated(
         value: format!("no derivation of `{name}`"),
     };
     let derivation = |path: String, platform: Platform| -> Result<Derivation, Error> {
-        let path: StorePath =
-            path.parse().map_err(|_| Error::Invalid { what: "derivation", value: path })?;
+        let path: StorePath = path.parse().map_err(|_| Error::Invalid {
+            what: "derivation",
+            value: path,
+        })?;
         Ok(Derivation { path, platform })
     };
     let mut evaluated = Evaluated::default();
     for (&name, host) in &arguments.hosts {
-        let PrintedHost { system, requirements } = printed.hosts.remove(name).ok_or_else(|| lacks(name))?;
+        let PrintedHost {
+            system,
+            requirements,
+        } = printed.hosts.remove(name).ok_or_else(|| lacks(name))?;
         let system = derivation(system, host.platform)?;
-        let host = Host { system, requirements: requirements.requirements()? };
+        let host = Host {
+            system,
+            requirements: requirements.requirements()?,
+        };
         evaluated.hosts.insert(name.to_owned(), host);
     }
     for (&name, component) in &arguments.components {
         let path = printed.components.remove(name).ok_or_else(|| lacks(name))?;
         let Stated { world, text, .. } = stated.remove(name).ok_or_else(|| lacks(name))?;
         let derivation = Some(derivation(path, component.platform)?);
-        let component = Component { derivation, world, requirements: text };
+        let component = Component {
+            derivation,
+            world,
+            requirements: text,
+        };
         evaluated.components.insert(name.to_owned(), component);
     }
     for (name, Stated { world, text, .. }) in stated {
-        let component = Component { derivation: None, world, requirements: text };
+        let component = Component {
+            derivation: None,
+            world,
+            requirements: text,
+        };
         evaluated.components.insert(name, component);
     }
     Ok(evaluated)
@@ -320,8 +394,10 @@ pub fn evaluated(
 
 /// Returns the value `json` holds, which is `what`.
 fn parse<T: DeserializeOwned>(what: &'static str, json: &[u8]) -> Result<T, Error> {
-    serde_json::from_slice(json)
-        .map_err(|_| Error::Invalid { what, value: String::from_utf8_lossy(json).into_owned() })
+    serde_json::from_slice(json).map_err(|_| Error::Invalid {
+        what,
+        value: String::from_utf8_lossy(json).into_owned(),
+    })
 }
 
 #[cfg(test)]
@@ -357,24 +433,36 @@ mod tests {
 
     fn stated(text: &str) -> Stated {
         let requirements = manifest::Requirements::parse(text).expect("a component's file");
-        Stated { world: World::default(), requirements, text: text.to_owned() }
+        Stated {
+            world: World::default(),
+            requirements,
+            text: text.to_owned(),
+        }
     }
 
     /// What `nix` and `site` state.
     fn components() -> BTreeMap<String, Stated> {
-        let nix = "memory = \"64 MiB\"\n[grants]\ntopics = { \"locket:derivation@1\" = [\"watch\"] }";
+        let nix =
+            "memory = \"64 MiB\"\n[grants]\ntopics = { \"locket:derivation@1\" = [\"watch\"] }";
         let site = "memory = \"64 MiB\"\n[grants]\nsockets = { listen = [443, 80] }";
-        BTreeMap::from([("nix".to_owned(), stated(nix)), ("site".to_owned(), stated(site))])
+        BTreeMap::from([
+            ("nix".to_owned(), stated(nix)),
+            ("site".to_owned(), stated(site)),
+        ])
     }
 
     #[test]
     fn the_components_are_named_by_the_input_that_provides_each() {
         let json = serde_json::to_value(sources(&manifest())).expect("JSON");
-        assert_eq!(json, serde_json::json!({ "nix": { "source": null }, "site": { "source": "site" } }));
+        assert_eq!(
+            json,
+            serde_json::json!({ "nix": { "source": null }, "site": { "source": "site" } })
+        );
     }
 
     #[test]
-    fn a_host_s_system_admits_its_components_ports_and_each_component_builds_where_a_builder_runs() {
+    fn a_host_s_system_admits_its_components_ports_and_each_component_builds_where_a_builder_runs()
+    {
         let manifest = manifest();
         let arguments = derivations(&manifest, &components()).expect("the arguments");
         let json = serde_json::to_value(&arguments).expect("JSON");
@@ -397,19 +485,29 @@ mod tests {
                 host.modules = Some(vec!["base".into()]);
             }
         }
-        assert!(matches!(derivations(&mac, &components()), Err(Error::NoBuilder(host)) if host == "laptop"));
+        assert!(
+            matches!(derivations(&mac, &components()), Err(Error::NoBuilder(host)) if host == "laptop")
+        );
         let mut unbuilt = components();
         unbuilt.insert("nix".into(), stated("memory = \"64 MiB\""));
         let mut files = manifest();
-        files.hosts.values_mut().for_each(|host| host.modules = None);
-        assert!(matches!(derivations(&files, &unbuilt), Err(Error::NoBuilder(component)) if component == "site"));
+        files
+            .hosts
+            .values_mut()
+            .for_each(|host| host.modules = None);
+        assert!(
+            matches!(derivations(&files, &unbuilt), Err(Error::NoBuilder(component)) if component == "site")
+        );
     }
 
     #[test]
     fn a_component_with_no_directory_is_refused() {
         let mut lacking = components();
         lacking.remove("site");
-        assert!(matches!(derivations(&manifest(), &lacking), Err(Error::Invalid { .. })));
+        assert!(matches!(
+            derivations(&manifest(), &lacking),
+            Err(Error::Invalid { .. })
+        ));
     }
 
     #[test]
@@ -431,11 +529,25 @@ mod tests {
 
     #[test]
     fn a_directory_is_read_relative_to_the_store_and_one_outside_it_is_refused() {
-        let json = br#"{ "nix": "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-source/components/nix" }"#;
+        let json =
+            br#"{ "nix": "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-source/components/nix" }"#;
         let directories = directories(json).expect("the directories");
-        assert_eq!(directories["nix"], "0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-source/components/nix");
-        for outside in ["/etc", "/nix/store", "/nix/storage/a", "/nix/store/a/../../../etc", "/nix/store//etc", "nix/store/a"] {
-            assert!(matches!(relative(outside), Err(Error::Outside(_))), "{outside}");
+        assert_eq!(
+            directories["nix"],
+            "0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-source/components/nix"
+        );
+        for outside in [
+            "/etc",
+            "/nix/store",
+            "/nix/storage/a",
+            "/nix/store/a/../../../etc",
+            "/nix/store//etc",
+            "nix/store/a",
+        ] {
+            assert!(
+                matches!(relative(outside), Err(Error::Outside(_))),
+                "{outside}"
+            );
         }
     }
 
@@ -462,23 +574,51 @@ mod tests {
         let evaluation = evaluated(&arguments, &json, components()).expect("the evaluation");
         let exeter = &evaluation.hosts["exeter"];
         let system = "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-nixos-system-exeter.drv";
-        assert_eq!(exeter.system, Derivation { path: StorePath(system.into()), platform: Platform::X86_64Linux });
+        assert_eq!(
+            exeter.system,
+            Derivation {
+                path: StorePath(system.into()),
+                platform: Platform::X86_64Linux
+            }
+        );
         let requirements = Requirements {
             names: vec!["mail.example.org".into()],
-            records: vec![Record { name: "example.org".into(), kind: Kind::Mx, value: "10 mail.example.org".into() }],
+            records: vec![Record {
+                name: "example.org".into(),
+                kind: Kind::Mx,
+                value: "10 mail.example.org".into(),
+            }],
             buckets: BTreeMap::from([(
                 "google-cloud".to_owned(),
-                vec![Bucket { name: "backup".into(), settings: BTreeMap::from([("class".into(), "cold".into())]) }],
+                vec![Bucket {
+                    name: "backup".into(),
+                    settings: BTreeMap::from([("class".into(), "cold".into())]),
+                }],
             )]),
-            ports: Ports { tcp: vec![25, 80, 443], udp: Vec::new() },
+            ports: Ports {
+                tcp: vec![25, 80, 443],
+                udp: Vec::new(),
+            },
         };
         assert_eq!(exeter.requirements, requirements);
         assert_eq!(evaluation.hosts.keys().collect::<Vec<_>>(), ["exeter"]);
         let site = &evaluation.components["site"];
-        assert_eq!(site.derivation.as_ref().map(|derivation| derivation.platform), Some(Platform::X86_64Linux));
+        assert_eq!(
+            site.derivation
+                .as_ref()
+                .map(|derivation| derivation.platform),
+            Some(Platform::X86_64Linux)
+        );
         assert_eq!(site.requirements, components()["site"].text);
-        assert_eq!(evaluation.components["nix"].derivation, None, "a component of the release is not built");
-        let lacking = serde_json::to_vec(&serde_json::json!({ "hosts": {}, "components": {} })).expect("JSON");
-        assert!(matches!(evaluated(&arguments, &lacking, components()), Err(Error::Invalid { .. })));
+        assert_eq!(
+            evaluation.components["nix"].derivation, None,
+            "a component of the release is not built"
+        );
+        let lacking = serde_json::to_vec(&serde_json::json!({ "hosts": {}, "components": {} }))
+            .expect("JSON");
+        assert!(matches!(
+            evaluated(&arguments, &lacking, components()),
+            Err(Error::Invalid { .. })
+        ));
     }
 }

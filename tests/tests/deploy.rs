@@ -113,7 +113,9 @@ impl Native for Probe {
 
 /// Returns the directory of the component `name`.
 fn source(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../components").join(name)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../components")
+        .join(name)
 }
 
 /// Returns the file of the built component `name`.
@@ -126,12 +128,14 @@ fn wasm(name: &str) -> PathBuf {
 /// Returns the text of the `component.toml` of the component `name`.
 fn component_toml(name: &str) -> String {
     let path = source(name).join(manifest::Requirements::FILE);
-    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()))
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()))
 }
 
 /// Returns what the `component.toml` of the component `name` states.
 fn requirements(name: &str) -> manifest::Requirements {
-    manifest::Requirements::parse(&component_toml(name)).unwrap_or_else(|error| panic!("`{name}`: {error}"))
+    manifest::Requirements::parse(&component_toml(name))
+        .unwrap_or_else(|error| panic!("`{name}`: {error}"))
 }
 
 /// Returns a port of loopback no socket holds now.
@@ -143,7 +147,9 @@ fn free() -> u16 {
 /// Returns the milliseconds since the Unix epoch.
 fn now() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+    since.map_or(0, |since| {
+        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+    })
 }
 
 /// Returns `name` as a topic.
@@ -153,7 +159,9 @@ fn named(name: &str) -> Topic {
 
 /// Awaits `future`, failing past `seconds`.
 async fn within<T>(seconds: u64, future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(seconds), future).await.expect("in time")
+    tokio::time::timeout(Duration::from_secs(seconds), future)
+        .await
+        .expect("in time")
 }
 
 /// Returns what `attempt` returns once it is `Ok`, trying again for a minute.
@@ -162,7 +170,10 @@ async fn until<T, E: Debug, F: Future<Output = Result<T, E>>>(mut attempt: impl 
     loop {
         match attempt().await {
             Ok(value) => return value,
-            Err(error) => assert!(tokio::time::Instant::now() < deadline, "still failing: {error:?}"),
+            Err(error) => assert!(
+                tokio::time::Instant::now() < deadline,
+                "still failing: {error:?}"
+            ),
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -211,10 +222,13 @@ impl Nix {
     /// Returns a nix with an empty store, and a `nix.conf` that names no substituter.
     fn new() -> Nix {
         let directory = tempfile::tempdir().expect("a directory");
-        for name in ["conf", "home", "cache", "config", "data", "state", "tmp", "store"] {
+        for name in [
+            "conf", "home", "cache", "config", "data", "state", "tmp", "store",
+        ] {
             std::fs::create_dir(directory.path().join(name)).expect("a directory");
         }
-        std::fs::write(directory.path().join("conf/nix.conf"), "substituters =\n").expect("nix.conf");
+        std::fs::write(directory.path().join("conf/nix.conf"), "substituters =\n")
+            .expect("nix.conf");
         std::fs::write(directory.path().join("closure.nix"), CLOSURE).expect("closure.nix");
         Nix { directory }
     }
@@ -260,10 +274,20 @@ impl Nix {
     /// Instantiates `attribute` of `closure.nix` in its store, and returns its derivation's path.
     async fn instantiate(&self, attribute: &str) -> StorePath {
         let (file, installable) = (self.path("closure.nix"), format!("{attribute}.drvPath"));
-        let arguments = ["eval", "--impure", "--raw", "--file", file.as_str(), installable.as_str()];
+        let arguments = [
+            "eval",
+            "--impure",
+            "--raw",
+            "--file",
+            file.as_str(),
+            installable.as_str(),
+        ];
         let ran = self.run(nix(arguments.map(str::to_owned)).arguments).await;
         assert!(ran.success, "`{attribute}` instantiates");
-        String::from_utf8_lossy(&ran.stdout).trim().parse().expect("a store path")
+        String::from_utf8_lossy(&ran.stdout)
+            .trim()
+            .parse()
+            .expect("a store path")
     }
 }
 
@@ -296,16 +320,35 @@ impl StandIn {
         let commands = Arc::clone(&self.commands);
         move |command: Command, _| {
             let arguments = command.arguments;
-            commands.lock().expect("the commands").push(arguments.clone());
-            let applies = |function: &str| arguments.iter().any(|argument| argument.starts_with(&format!("locket: locket.{function} ")));
-            let printed = |json: serde_json::Value| Output { stdout: json.to_string().into(), ..Output::default() };
+            commands
+                .lock()
+                .expect("the commands")
+                .push(arguments.clone());
+            let applies = |function: &str| {
+                arguments
+                    .iter()
+                    .any(|argument| argument.starts_with(&format!("locket: locket.{function} ")))
+            };
+            let printed = |json: serde_json::Value| Output {
+                stdout: json.to_string().into(),
+                ..Output::default()
+            };
             let output = if applies("components") {
                 match &components {
-                    Components::Placed => printed(PLACED.iter().map(|&name| (name, directory(name))).collect()),
-                    Components::At(path) => printed(PLACED.iter().map(|&name| (name, path.clone())).collect()),
+                    Components::Placed => {
+                        printed(PLACED.iter().map(|&name| (name, directory(name))).collect())
+                    }
+                    Components::At(path) => {
+                        printed(PLACED.iter().map(|&name| (name, path.clone())).collect())
+                    }
                     Components::Fails(message) => {
-                        let error = serde_json::json!({ "action": "msg", "level": 0, "msg": message });
-                        Output { stderr: format!("@nix {error}").into(), status: 1, ..Output::default() }
+                        let error =
+                            serde_json::json!({ "action": "msg", "level": 0, "msg": message });
+                        Output {
+                            stderr: format!("@nix {error}").into(),
+                            status: 1,
+                            ..Output::default()
+                        }
                     }
                 }
             } else if applies("derivations") {
@@ -319,12 +362,18 @@ impl StandIn {
             } else {
                 Output::default()
             };
-            let copier = copier.clone().filter(|_| arguments.iter().any(|argument| argument == "copy"));
+            let copier = copier
+                .clone()
+                .filter(|_| arguments.iter().any(|argument| argument == "copy"));
             Box::pin(async move {
                 match copier {
                     Some(copier) => {
                         let ran = copier.run(arguments).await;
-                        Output { stdout: ran.stdout, stderr: ran.stderr, status: ran.status }
+                        Output {
+                            stdout: ran.stdout,
+                            stderr: ran.stderr,
+                            status: ran.status,
+                        }
                     }
                     None => output,
                 }
@@ -337,7 +386,9 @@ impl StandIn {
     fn count(&self, function: &str) -> usize {
         let commands = self.commands.lock().expect("the commands");
         let named = |arguments: &&Vec<String>| {
-            arguments.iter().any(|argument| argument == function || argument.starts_with(&format!("locket: locket.{function} ")))
+            arguments.iter().any(|argument| {
+                argument == function || argument.starts_with(&format!("locket: locket.{function} "))
+            })
         };
         commands.iter().filter(named).count()
     }
@@ -346,7 +397,11 @@ impl StandIn {
     fn applied(&self, function: &str) -> Option<String> {
         let commands = self.commands.lock().expect("the commands");
         let prefix = format!("locket: locket.{function} ");
-        commands.iter().flatten().find(|argument| argument.starts_with(&prefix)).cloned()
+        commands
+            .iter()
+            .flatten()
+            .find(|argument| argument.starts_with(&prefix))
+            .cloned()
     }
 }
 
@@ -367,7 +422,10 @@ where
     let temporary = tempfile::tempdir().expect("a temporary directory");
     let log = log::native::Component::new(HOST, temporary.path().join(HOST), now);
     let (made, held) = (log.clone(), log.clone());
-    let world = World { imports: vec![DEPLOY.into()], exports: Vec::new() };
+    let world = World {
+        imports: vec![DEPLOY.into()],
+        exports: Vec::new(),
+    };
     let granted: BTreeMap<String, BTreeSet<Use>> = [Derivation::TOPIC, Narinfo::TOPIC]
         .into_iter()
         .map(|topic| (topic.to_owned(), BTreeSet::from([Use::Read])))
@@ -378,7 +436,9 @@ where
         .host(HOST)
         .stores(&[HOST])
         .native(&[HOST], native::log(), move |_: &str| made.clone())
-        .native(&[HOST], native::blob(), move |host: &str| blob::Component::new(host, held.log()))
+        .native(&[HOST], native::blob(), move |host: &str| {
+            blob::Component::new(host, held.log())
+        })
         .native(&[HOST], world, |_: &str| Probe)
         .edit(TEST, |test| test.grants.topics = granted)
         .program("nix", program);
@@ -395,21 +455,29 @@ where
         if name == DEPLOY_COMPONENT {
             values.insert(DIRECTORY.to_owned(), LOCKET.to_owned());
         }
-        let grants = requirements.grants(name, &values).unwrap_or_else(|error| panic!("`{name}`: {error}"));
-        builder = builder.component(name, wasm(name), &[HOST]).edit(name, move |component| {
-            component.memory = requirements.memory;
-            component.grants = grants;
-            if !component.grants.sockets.listen.is_empty() {
-                component.grants.sockets.listen = vec![port];
-            }
-            component.settings = values.into_iter().map(|(name, value)| (name, Setting::Value(value))).collect();
-        });
+        let grants = requirements
+            .grants(name, &values)
+            .unwrap_or_else(|error| panic!("`{name}`: {error}"));
+        builder = builder
+            .component(name, wasm(name), &[HOST])
+            .edit(name, move |component| {
+                component.memory = requirements.memory;
+                component.grants = grants;
+                if !component.grants.sockets.listen.is_empty() {
+                    component.grants.sockets.listen = vec![port];
+                }
+                component.settings = values
+                    .into_iter()
+                    .map(|(name, value)| (name, Setting::Value(value)))
+                    .collect();
+            });
     }
     let locket = builder.build().await;
     let root = locket.directories(HOST).root;
     let files = root.join(LOCKET.trim_start_matches('/'));
     std::fs::create_dir_all(&files).expect("the locket's directory is created");
-    std::fs::write(files.join(manifest::Manifest::FILE), LOCKET_TOML).expect("locket.toml is written");
+    std::fs::write(files.join(manifest::Manifest::FILE), LOCKET_TOML)
+        .expect("locket.toml is written");
     for name in PLACED {
         let placed = root.join(directory(name).trim_start_matches('/'));
         std::fs::create_dir_all(&placed).expect("the component's directory is created");
@@ -419,13 +487,24 @@ where
         copy(&source(name).join("deps"), &placed.join("deps"));
     }
     within(120, locket.running()).await;
-    Test { locket, log, _directory: temporary }
+    Test {
+        locket,
+        log,
+        _directory: temporary,
+    }
 }
 
 impl Test {
     /// Sends `deploy` the request `function` with `params`, and returns its answer.
-    async fn ask<P: Serialize, R: DeserializeOwned>(&self, function: &str, params: &P) -> Result<R, Error> {
-        let target = self.locket.host(HOST).export(TEST, DEPLOY_COMPONENT, DEPLOY, None);
+    async fn ask<P: Serialize, R: DeserializeOwned>(
+        &self,
+        function: &str,
+        params: &P,
+    ) -> Result<R, Error> {
+        let target = self
+            .locket
+            .host(HOST)
+            .export(TEST, DEPLOY_COMPONENT, DEPLOY, None);
         let target = target.expect("the declaration states `deploy`");
         let response = within(600, target.call(function, Message::of(params))).await;
         let response = response.unwrap_or_else(|error| panic!("`deploy` does not answer: {error}"));
@@ -461,7 +540,9 @@ impl Test {
 fn world(name: &str) -> World {
     let mut resolve = Resolve::default();
     let (package, _) = resolve.push_dir(source(name)).expect("the world resolves");
-    let world = resolve.select_world(&[package], None).expect("the package states one world");
+    let world = resolve
+        .select_world(&[package], None)
+        .expect("the package states one world");
     let world = &resolve.worlds[world];
     let interface = |(key, item): (&WorldKey, &WorldItem)| {
         matches!(item, WorldItem::Interface { .. }).then(|| resolve.name_world_key(key))
@@ -482,13 +563,26 @@ fn sorted(mut evaluated: Evaluated) -> Evaluated {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_locket_s_files_evaluate_to_each_host_s_system_and_requirements_and_each_component_s_world_and_requirements_and_a_component_of_the_release_has_no_derivation() {
+async fn a_locket_s_files_evaluate_to_each_host_s_system_and_requirements_and_each_component_s_world_and_requirements_and_a_component_of_the_release_has_no_derivation()
+ {
     let stand_in = StandIn::default();
     let test = built(stand_in.program(Components::Placed, None), false).await;
     let evaluated = test.evaluate().await.expect("the files evaluate");
-    let linux = |path: &str| Derivation { path: StorePath(path.into()), platform: Platform::X86_64Linux };
-    let required = Requirements { ports: Ports { tcp: vec![22, 5000], udp: Vec::new() }, ..Requirements::default() };
-    let exeter = Host { system: linux(SYSTEM), requirements: required };
+    let linux = |path: &str| Derivation {
+        path: StorePath(path.into()),
+        platform: Platform::X86_64Linux,
+    };
+    let required = Requirements {
+        ports: Ports {
+            tcp: vec![22, 5000],
+            udp: Vec::new(),
+        },
+        ..Requirements::default()
+    };
+    let exeter = Host {
+        system: linux(SYSTEM),
+        requirements: required,
+    };
     let component = |name: &str| Component {
         derivation: None,
         world: world(name),
@@ -496,23 +590,41 @@ async fn a_locket_s_files_evaluate_to_each_host_s_system_and_requirements_and_ea
     };
     let expected = Evaluated {
         hosts: BTreeMap::from([(HOST.to_owned(), exeter)]),
-        components: PLACED.iter().map(|&name| (name.to_owned(), component(name))).collect(),
+        components: PLACED
+            .iter()
+            .map(|&name| (name.to_owned(), component(name)))
+            .collect(),
     };
     assert_eq!(sorted(evaluated), sorted(expected));
-    let applied = stand_in.applied("derivations").expect("the derivations are evaluated");
+    let applied = stand_in
+        .applied("derivations")
+        .expect("the derivations are evaluated");
     let listen = requirements(CACHE).grants.sockets.listen;
-    let stated = format!(r#"\"listen\":{}"#, serde_json::to_string(&listen).expect("JSON"));
+    let stated = format!(
+        r#"\"listen\":{}"#,
+        serde_json::to_string(&listen).expect("JSON")
+    );
     assert!(applied.contains(&stated), "{applied}");
-    assert_eq!((stand_in.count("components"), stand_in.count("derivations")), (1, 1));
+    assert_eq!(
+        (stand_in.count("components"), stand_in.count("derivations")),
+        (1, 1)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_nix_refuses_to_evaluate_is_rejected_with_nix_s_last_lines() {
     let stand_in = StandIn::default();
     let message = "error: undefined variable 'nixosSystem'";
-    let test = built(stand_in.program(Components::Fails(message.into()), None), false).await;
+    let test = built(
+        stand_in.program(Components::Fails(message.into()), None),
+        false,
+    )
+    .await;
     assert_eq!(test.evaluate().await, Err(Error::Reject(message.into())));
-    assert_eq!((stand_in.count("components"), stand_in.count("derivations")), (1, 0));
+    assert_eq!(
+        (stand_in.count("components"), stand_in.count("derivations")),
+        (1, 0)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -521,7 +633,11 @@ async fn a_directory_outside_the_store_is_never_read() {
     let test = built(stand_in.program(Components::At(LOCKET.into()), None), false).await;
     assert!(matches!(test.evaluate().await, Err(Error::Reject(_))));
     let escaping = StandIn::default();
-    let test = built(escaping.program(Components::At(format!("{SOURCE}/../../..{LOCKET}")), None), false).await;
+    let test = built(
+        escaping.program(Components::At(format!("{SOURCE}/../../..{LOCKET}")), None),
+        false,
+    )
+    .await;
     assert!(matches!(test.evaluate().await, Err(Error::Reject(_))));
     for stand_in in [stand_in, escaping] {
         assert_eq!(stand_in.count("derivations"), 0);
@@ -531,10 +647,21 @@ async fn a_directory_outside_the_store_is_never_read() {
 #[tokio::test(flavor = "multi_thread")]
 async fn build_copies_each_derivation_s_closure_to_the_cache_and_publishes_each_once() {
     let source = Arc::new(Nix::new());
-    let (a, b, c) = (source.instantiate("a").await, source.instantiate("b").await, source.instantiate("c").await);
+    let (a, b, c) = (
+        source.instantiate("a").await,
+        source.instantiate("b").await,
+        source.instantiate("c").await,
+    );
     let stand_in = StandIn::default();
-    let test = built(stand_in.program(Components::Placed, Some(Arc::clone(&source))), true).await;
-    let linux = |path: &StorePath| Derivation { path: path.clone(), platform: Platform::X86_64Linux };
+    let test = built(
+        stand_in.program(Components::Placed, Some(Arc::clone(&source))),
+        true,
+    )
+    .await;
+    let linux = |path: &StorePath| Derivation {
+        path: path.clone(),
+        platform: Platform::X86_64Linux,
+    };
     let derivations = [linux(&c), linux(&b)];
     until(|| test.build(&derivations)).await;
     for path in [&a, &b, &c] {
@@ -543,7 +670,10 @@ async fn build_copies_each_derivation_s_closure_to_the_cache_and_publishes_each_
     let published = test.events(Derivation::TOPIC).await;
     let keys: Vec<Option<String>> = published.iter().map(|event| event.key.clone()).collect();
     assert_eq!(keys.len(), 2, "{keys:?}");
-    assert_eq!(BTreeSet::from_iter(keys), BTreeSet::from([Some(b.to_string()), Some(c.to_string())]));
+    assert_eq!(
+        BTreeSet::from_iter(keys),
+        BTreeSet::from([Some(b.to_string()), Some(c.to_string())])
+    );
     for event in &published {
         let value = event.value.as_deref().expect("a derivation");
         let derivation: Derivation = locket::decode(value).expect("a derivation event");
@@ -558,14 +688,24 @@ async fn build_copies_each_derivation_s_closure_to_the_cache_and_publishes_each_
 /// Returns whether `interface` is of `wasi:cli`, `wasi:clocks` or `wasi:random`, at any version:
 /// the kernel serves them to every component with no grant, and Rust's std imports them.
 fn served(interface: &str) -> bool {
-    ["wasi:cli/", "wasi:clocks/", "wasi:random/"].iter().any(|package| interface.starts_with(package))
+    ["wasi:cli/", "wasi:clocks/", "wasi:random/"]
+        .iter()
+        .any(|package| interface.starts_with(package))
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_built_component_imports_and_exports_exactly_what_its_world_wit_states() {
-    let locket = Locket::builder().host(HOST).component(DEPLOY_COMPONENT, wasm(DEPLOY_COMPONENT), &[]).build().await;
+    let locket = Locket::builder()
+        .host(HOST)
+        .component(DEPLOY_COMPONENT, wasm(DEPLOY_COMPONENT), &[])
+        .build()
+        .await;
     let unserved = |interfaces: &[String]| -> BTreeSet<String> {
-        interfaces.iter().filter(|interface| !served(interface)).cloned().collect()
+        interfaces
+            .iter()
+            .filter(|interface| !served(interface))
+            .cloned()
+            .collect()
     };
     let built = &locket.declaration().components[DEPLOY_COMPONENT].world;
     let stated = world(DEPLOY_COMPONENT);

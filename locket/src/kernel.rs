@@ -88,6 +88,7 @@ mod tests {
             Status 19631431df8dbee9
             State 3c56316c0d52db97
             Diagnostic 468167a47749db33
-        "#]].assert_eq(&schemas!(Declare, Status, State, Diagnostic));
+        "#]]
+        .assert_eq(&schemas!(Declare, Status, State, Diagnostic));
     }
 }

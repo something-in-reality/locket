@@ -55,7 +55,8 @@ impl Cache {
         let to = format!("{}?compression=none", self.url());
         let head = ["copy", "--to", &to].into_iter().chain(UNREMEMBERED);
         let head = head.map(str::to_owned);
-        head.chain(paths.into_iter().map(ToString::to_string)).collect()
+        head.chain(paths.into_iter().map(ToString::to_string))
+            .collect()
     }
 
     /// Returns the options under which a command of `nix` substitutes from the cache, and from no
@@ -92,7 +93,10 @@ mod tests {
         assert_eq!(cache.address().to_string(), "127.0.0.1:5000");
         assert_eq!(cache.url(), "http://127.0.0.1:5000");
         for invalid in ["", "port", "70000"] {
-            assert!(matches!(invalid.parse::<Cache>(), Err(Error::Invalid { .. })), "{invalid}");
+            assert!(
+                matches!(invalid.parse::<Cache>(), Err(Error::Invalid { .. })),
+                "{invalid}"
+            );
         }
     }
 

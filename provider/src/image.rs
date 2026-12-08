@@ -15,7 +15,10 @@ const CHUNK: usize = 1 << 20;
 const HEADER: usize = 18;
 
 /// Where an image's compressed bytes come from, in order.
-#[allow(async_fn_in_trait, reason = "a component's futures stay on its one thread")]
+#[allow(
+    async_fn_in_trait,
+    reason = "a component's futures stay on its one thread"
+)]
 pub trait Source {
     /// Returns the next compressed bytes, or `None` at their end.
     ///
@@ -40,7 +43,10 @@ pub struct Image<S> {
 
 impl<S> std::fmt::Debug for Image<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Image").field("name", &self.name).field("written", &self.written).finish()
+        f.debug_struct("Image")
+            .field("name", &self.name)
+            .field("written", &self.written)
+            .finish()
     }
 }
 
@@ -69,7 +75,9 @@ impl<S: Source> Image<S> {
         let used = image.input.len() - header.len();
         image.input.drain(..used);
         if image.size() == 0 {
-            return Err(Error::Reject(format!("image `{name}` states no size of its disk")));
+            return Err(Error::Reject(format!(
+                "image `{name}` states no size of its disk"
+            )));
         }
         Ok(image)
     }
@@ -110,7 +118,10 @@ impl<S: Source> Image<S> {
                 return Ok(None);
             }
             if !self.fill().await? {
-                return Err(Error::Reject(format!("image `{}` ends inside its frame", self.name)));
+                return Err(Error::Reject(format!(
+                    "image `{}` ends inside its frame",
+                    self.name
+                )));
             }
         }
     }
@@ -134,7 +145,9 @@ impl<S: Source> Image<S> {
     /// Returns the error of an image that holds other than the bytes its frame states.
     fn sized(&self) -> Error {
         let (name, size) = (&self.name, self.size());
-        Error::Reject(format!("image `{name}` holds other than the {size} bytes its frame states"))
+        Error::Reject(format!(
+            "image `{name}` holds other than the {size} bytes its frame states"
+        ))
     }
 }
 
@@ -150,7 +163,9 @@ pub struct File {
 
 impl std::fmt::Debug for File {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("File").field("name", &self.name).finish_non_exhaustive()
+        f.debug_struct("File")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
     }
 }
 
@@ -163,10 +178,17 @@ impl File {
     /// directory holds no such file; [`Error::Retry`] where it cannot be opened now.
     pub async fn open(directory: &Descriptor, name: &str) -> Result<File> {
         if name.is_empty() || name.starts_with('.') || name.contains(['/', '\0']) {
-            return Err(Error::Reject(format!("`{name}` names no file of the images")));
+            return Err(Error::Reject(format!(
+                "`{name}` names no file of the images"
+            )));
         }
         let opened = directory
-            .open_at(PathFlags::empty(), name.to_owned(), OpenFlags::empty(), DescriptorFlags::READ)
+            .open_at(
+                PathFlags::empty(),
+                name.to_owned(),
+                OpenFlags::empty(),
+                DescriptorFlags::READ,
+            )
             .await;
         let descriptor = match opened {
             Ok(descriptor) => descriptor,
@@ -174,7 +196,12 @@ impl File {
             Err(code) => return Err(crate::failed(&format!("open image `{name}`"), code)),
         };
         let (stream, end) = descriptor.read_via_stream(0);
-        Ok(File { name: name.to_owned(), stream, end: Some(end), _descriptor: descriptor })
+        Ok(File {
+            name: name.to_owned(),
+            stream,
+            end: Some(end),
+            _descriptor: descriptor,
+        })
     }
 }
 
@@ -282,7 +309,13 @@ mod tests {
     #[test]
     fn an_image_cut_short_or_of_no_frame_is_refused() {
         let image = frame(&[7; 1000]);
-        assert!(matches!(decompress(image[..500].to_vec(), 64), Err(Error::Reject(_))));
-        assert!(matches!(decompress(b"not an image at all".to_vec(), 64), Err(Error::Reject(_))));
+        assert!(matches!(
+            decompress(image[..500].to_vec(), 64),
+            Err(Error::Reject(_))
+        ));
+        assert!(matches!(
+            decompress(b"not an image at all".to_vec(), 64),
+            Err(Error::Reject(_))
+        ));
     }
 }

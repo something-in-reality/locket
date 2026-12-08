@@ -191,7 +191,9 @@ impl<R: fmt::Display> fmt::Display for Outcome<R> {
 
 /// Writes each of `settings` as ` <name>=<value>`.
 fn settings(f: &mut fmt::Formatter<'_>, settings: &BTreeMap<String, String>) -> fmt::Result {
-    settings.iter().try_for_each(|(name, value)| write!(f, " {name}={value}"))
+    settings
+        .iter()
+        .try_for_each(|(name, value)| write!(f, " {name}={value}"))
 }
 
 /// Writes ` <protocol> <port>,<port>` where `ports` is not empty.
@@ -254,7 +256,11 @@ mod tests {
     use super::*;
 
     fn record(name: &str, kind: Kind, value: &str) -> Record {
-        Record { name: name.into(), kind, value: value.into() }
+        Record {
+            name: name.into(),
+            kind,
+            value: value.into(),
+        }
     }
 
     #[test]
@@ -274,7 +280,10 @@ mod tests {
             image: "aarch64-linux.raw.zst".into(),
             credential: b"credential".to_vec(),
             addresses: vec!["203.0.113.7".into()],
-            ports: Ports { tcp: vec![22, 443], udp: vec![41641] },
+            ports: Ports {
+                tcp: vec![22, 443],
+                udp: vec![41641],
+            },
         };
         let bucket = Bucket {
             name: "backups".into(),
@@ -306,7 +315,10 @@ mod tests {
     fn a_change_is_laid_out_as_its_wit_variant() {
         let from = record("a.example.org", Kind::A, "192.0.2.1");
         let to = record("a.example.org", Kind::A, "192.0.2.2");
-        let update = Change::Update { from: from.clone(), to: to.clone() };
+        let update = Change::Update {
+            from: from.clone(),
+            to: to.clone(),
+        };
         let mut expected = vec![1];
         expected.extend(crate::encode(&from));
         expected.extend(crate::encode(&to));

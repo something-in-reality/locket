@@ -101,7 +101,9 @@ pub struct Log {
 impl Log {
     /// Reads `line`, and returns what it reports of a build.
     pub fn read(&mut self, line: &str) -> Option<Building> {
-        let event = line.strip_prefix(PREFIX).and_then(|json| serde_json::from_str(json).ok());
+        let event = line
+            .strip_prefix(PREFIX)
+            .and_then(|json| serde_json::from_str(json).ok());
         let Some(event) = event else {
             if !line.is_empty() {
                 self.report(line.to_owned());

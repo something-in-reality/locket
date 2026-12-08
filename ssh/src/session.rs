@@ -60,9 +60,10 @@ pub async fn open(
     let ssh = kernel.export(native::LOCKET, native::SSH, interface, Some(host));
     let ssh = ssh.map_err(refused)?;
     let (input, writer) = tokio::io::simplex(BUFFER);
-    let input: Pipe = Box::pin(ReaderStream::new(input).map_err(|error| {
-        locket::Error::Retry(format!("session input failed to read: {error}"))
-    }));
+    let input: Pipe =
+        Box::pin(ReaderStream::new(input).map_err(|error| {
+            locket::Error::Retry(format!("session input failed to read: {error}"))
+        }));
     let request = Message {
         bytes: locket::encode(&locket::ssh::Session),
         streams: vec![input],
@@ -70,7 +71,8 @@ pub async fn open(
     let response = ssh.call("", request).await.map_err(refused)?;
     locket::decode::<()>(&response.bytes).map_err(refused)?;
     let output = response.streams.into_iter().next();
-    let output = output.ok_or_else(|| refused(locket::Error::Reject("no session stream".into())))?;
+    let output =
+        output.ok_or_else(|| refused(locket::Error::Reject("no session stream".into())))?;
     let reader = StreamReader::new(output.map_err(io::Error::other));
     Ok(tokio::io::join(reader, writer))
 }

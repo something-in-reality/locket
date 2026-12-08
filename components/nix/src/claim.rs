@@ -93,22 +93,45 @@ mod tests {
         let declaration = declaration();
         assert!(claims(&declaration, "exeter", &derivation(LINUX), None));
         assert!(!claims(&declaration, "mac", &derivation(LINUX), None));
-        assert!(claims(&declaration, "mac", &derivation(Platform::Aarch64Darwin), None));
-        assert!(!claims(&declaration, "bath", &derivation(LINUX), None), "not declared");
+        assert!(claims(
+            &declaration,
+            "mac",
+            &derivation(Platform::Aarch64Darwin),
+            None
+        ));
+        assert!(
+            !claims(&declaration, "bath", &derivation(LINUX), None),
+            "not declared"
+        );
     }
 
     #[test]
     fn a_builder_takes_over_its_own_claim_and_leaves_another_declared_builder_s() {
         let declaration = declaration();
         let linux = derivation(LINUX);
-        assert!(claims(&declaration, "exeter", &linux, Some(&building("exeter"))));
-        assert!(!claims(&declaration, "exeter", &linux, Some(&building("york"))));
+        assert!(claims(
+            &declaration,
+            "exeter",
+            &linux,
+            Some(&building("exeter"))
+        ));
+        assert!(!claims(
+            &declaration,
+            "exeter",
+            &linux,
+            Some(&building("york"))
+        ));
     }
 
     #[test]
     fn a_claim_of_a_builder_no_longer_declared_is_taken_over() {
         let declaration = declaration();
-        assert!(claims(&declaration, "exeter", &derivation(LINUX), Some(&building("gone"))));
+        assert!(claims(
+            &declaration,
+            "exeter",
+            &derivation(LINUX),
+            Some(&building("gone"))
+        ));
     }
 
     #[test]
@@ -123,7 +146,12 @@ mod tests {
             reason: "exit status 1".into(),
         });
         for run in [built, failed] {
-            assert!(!claims(&declaration, "exeter", &derivation(LINUX), Some(&run)));
+            assert!(!claims(
+                &declaration,
+                "exeter",
+                &derivation(LINUX),
+                Some(&run)
+            ));
         }
     }
 }
