@@ -16,3 +16,5 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 locket.workspace = true
 nix-store.workspace = true
+wit-bindgen.workspace = true
+wasip3.workspace = true

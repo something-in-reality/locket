@@ -1,415 +1,515 @@
-//! What a NixOS host does next toward its declared system: a pure function of the declaration,
-//! the system's run, the host's newest switch, and what the host runs.
+//! What a NixOS host does next toward a system: a pure function of the stage of the host's switch
+//! to it and of what is observed of the host.
 //!
-//! A switch is a trial, in systemd's own units:
+//! A switch is tried under systemd's own units, and reverts itself unless it is confirmed:
 //!
-//! 1. The closure is installed, and [`Switch`] published with no result: the switch is under
-//!    way, and is not tried again.
-//! 2. The transient timer [`TRIAL`] is started: after [`CONFIRM`] its service activates the
-//!    system the profile names, which the trial leaves as it was, so a switch not confirmed
-//!    reverts, as a reboot during the trial does.
-//! 3. The system is activated with `switch-to-configuration test` in the transient unit
-//!    [`ACTIVATION`], which a restart of the kernel leaves running.
-//! 4. A round that reads the log while the host runs the system confirms it: it sets the profile,
-//!    installs the boot entry, stops the timer, and publishes the switch's success.
+//! 1. `Substituting`: the system and its closure are substituted from the cache. A system that
+//!    changes the kernel or a filesystem ([`reboots`](Observed::reboots)) is booted into:
+//!    `Rebooting` is published with the boot id the host reboots from, the profile set, the boot
+//!    entry installed, and the host rebooted. Back under the same boot id, the reboot has not
+//!    happened and is done again; under another, the host either runs the system, or its boot
+//!    fell back, which is the switch's failure and is not booted again. Any other system is
+//!    tried: the transient timer [`TIMER`] is started, whose service [`REVERT`] activates the
+//!    system the profile names after [`PERIOD`], and `Switching` is published.
+//! 2. `Switching`: the system is activated with `switch-to-configuration test` in the transient
+//!    unit [`ACTIVATION`], which a restart of the kernel leaves running. An activation that fails
+//!    is reverted at once. Once the host runs the system, `Confirming` is published; the log's
+//!    acknowledgement of it shows that the host, running the system, reaches the store hosts.
+//! 3. `Confirming`: the trial's timer is stopped, the profile set, the boot entry installed, and
+//!    the switch's success published.
 //!
-//! An activation that fails reverts at once. A round that finds the switch under way and the
-//! host running another system, with no trial pending, publishes why it reverted.
+//! The profile is set only once a switch is confirmed or booted into, so a trial that ends
+//! unconfirmed, by its timer or by a reboot, leaves the host running the system the profile names,
+//! and the switch's failure is published. Each step is taken from what is observed, so a component
+//! restarted at any step resumes there.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use locket::Blob;
-use locket::declaration::Declaration;
-use locket::nix::{Run, State, Switch};
+use locket::nix::{Stage, StorePath};
 
 /// The transient unit of a trial: its timer, and the service the timer starts, which reverts.
-pub(crate) const TRIAL: &str = "locket-trial";
+pub const TRIAL: &str = "locket-trial";
 
-/// The transient unit that activates a system on trial.
-pub(crate) const ACTIVATION: &str = "locket-switch";
+/// The transient unit that activates the system on trial.
+pub const SWITCH: &str = "locket-switch";
+
+/// The trial's timer.
+pub const TIMER: &str = "locket-trial.timer";
+
+/// The trial's service, which activates the system the profile names.
+pub const REVERT: &str = "locket-trial.service";
+
+/// The service that activates the system on trial.
+pub const ACTIVATION: &str = "locket-switch.service";
 
 /// How long a trial waits for its confirmation before it reverts.
-pub(crate) const CONFIRM: Duration = Duration::from_mins(10);
-
-/// The output of a system's derivation that is the system.
-const OUT: &str = "out";
+pub const PERIOD: Duration = Duration::from_mins(10);
 
 /// The state of a systemd unit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Unit {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Unit {
     /// Not running: inactive, or not loaded.
+    #[default]
     Inactive,
     /// Running, starting or stopping; a timer waiting to elapse.
     Active,
-    /// Failed, with systemd's result: `exit-code`, `signal`, `timeout`.
+    /// Failed, with why: the last lines it wrote, or systemd's result.
     Failed(String),
 }
 
-/// What the host runs, as a round reads it.
+/// A unit as `systemctl show` describes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Shown {
+    /// Its state, with systemd's result where it failed: `exit-code`, `signal`, `timeout`.
+    pub unit: Unit,
+    /// The id of its newest invocation, which its lines in the journal carry.
+    pub invocation: Option<String>,
+}
+
+/// What a round observes of the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Observed {
-    /// The store path of the system the host runs.
-    pub(crate) current: String,
-    /// The store path of the system the profile names, which the host boots.
-    pub(crate) profile: String,
+pub struct Observed {
+    /// The system the host runs.
+    pub current: StorePath,
+    /// The system the profile names, which the host boots.
+    pub profile: StorePath,
+    /// The boot the host runs: Linux's `/proc/sys/kernel/random/boot_id`.
+    pub boot_id: String,
+    /// Whether the store holds the system switched to and its closure, as substituted this round.
+    pub substituted: bool,
+    /// Whether the system switched to boots another kernel, initrd or command line than the one
+    /// the host runs, or drops or changes a mount of it.
+    pub reboots: bool,
     /// The trial's timer.
-    pub(crate) timer: Unit,
+    pub timer: Unit,
     /// The trial's service, which reverts.
-    pub(crate) revert: Unit,
-    /// The unit that activates the system on trial.
-    pub(crate) activation: Unit,
+    pub revert: Unit,
+    /// The service that activates the system on trial.
+    pub activation: Unit,
 }
 
 /// What a round does next.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Step {
-    /// Nothing, until the log changes.
+pub enum Step {
+    /// Nothing, until the next declaration.
     Wait,
-    /// Nothing yet: a unit is changing the host, which a later round reads again.
+    /// Nothing yet: a unit is changing the host, which the round observes again after a pause.
     Poll,
-    /// Installs `closure` and tries `system`.
-    Try {
-        /// The system.
-        system: String,
-        /// Its closure, as [`locket::nix::CLOSURE`].
-        closure: Blob,
-    },
-    /// Confirms `system`, which the host runs on trial.
-    Confirm {
-        /// The system.
-        system: String,
-    },
-    /// Reverts now, to the system the profile names.
+    /// Publishes the switch at this stage.
+    Publish(Stage),
+    /// Substitutes the system and its closure from the cache.
+    Substitute,
+    /// Resets these units, which an earlier switch left failed.
+    Reset(Vec<&'static str>),
+    /// Starts the trial's timer.
+    Try,
+    /// Activates the system in [`ACTIVATION`].
+    Activate,
+    /// Reverts now: starts the trial's service and stops its timer.
     Revert,
-    /// Publishes the switch.
-    Publish(Switch),
+    /// Stops the trial's timer, so the trial no longer reverts.
+    Stop,
+    /// Sets the profile to the system and installs its boot entry, then publishes the switch's
+    /// success; where either fails, sets the profile back to `previous` and activates it.
+    Commit {
+        /// The system the profile names.
+        previous: StorePath,
+    },
+    /// Sets the profile to the system, installs its boot entry and reboots; where any fails,
+    /// sets the profile back to `previous`.
+    Boot {
+        /// The system the profile names.
+        previous: StorePath,
+    },
 }
 
-/// Returns what the NixOS host `host` does next, given the newest run of its system's derivation
-/// `run`, its newest switch `switch`, and what it runs.
-pub(crate) fn next(
-    declaration: &Declaration,
-    host: &str,
-    run: Option<&Run>,
-    switch: Option<&Switch>,
-    observed: &Observed,
-) -> Step {
-    let Some(derivation) = declaration
-        .hosts
-        .get(host)
-        .and_then(|host| host.system.as_ref())
-    else {
-        return Step::Wait;
-    };
-    let Some(Run {
-        derivation: built,
-        state: State::Built {
-            outputs, closure, ..
-        },
-    }) = run
-    else {
-        return Step::Wait;
-    };
-    let Some(system) = outputs.get(OUT).filter(|_| *built == derivation.path) else {
-        return Step::Wait;
-    };
-    if observed.activation == Unit::Active || observed.revert == Unit::Active {
-        return Step::Poll;
+/// Returns what the host does next toward `target`, given the stage of its switch to it, `None`
+/// where none has begun, and what is observed of the host.
+pub fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step {
+    let changing = [&observed.activation, &observed.revert].contains(&&Unit::Active);
+    let running = observed.current == *target;
+    match stage {
+        Some(Stage::Done(_)) => Step::Wait,
+        _ if changing => Step::Poll,
+        None if running => Step::Wait,
+        None => Step::Publish(Stage::Substituting),
+        Some(Stage::Substituting) => substituting(observed),
+        Some(Stage::Switching) => switching(observed, running),
+        Some(Stage::Rebooting { boot_id }) => rebooting(target, observed, running, boot_id),
+        Some(Stage::Confirming) => confirming(observed, running),
     }
-    let publish = |result| {
-        Step::Publish(Switch {
-            host: host.to_owned(),
-            system: system.clone(),
-            result: Some(result),
+}
+
+/// Returns the step of a switch whose system is being substituted.
+fn substituting(observed: &Observed) -> Step {
+    let units = [(ACTIVATION, &observed.activation), (REVERT, &observed.revert)];
+    let failed: Vec<&'static str> = units
+        .into_iter()
+        .filter(|(_, unit)| matches!(unit, Unit::Failed(_)))
+        .map(|(name, _)| name)
+        .collect();
+    if !observed.substituted {
+        Step::Substitute
+    } else if !failed.is_empty() {
+        Step::Reset(failed)
+    } else if observed.reboots {
+        Step::Publish(Stage::Rebooting {
+            boot_id: observed.boot_id.clone(),
         })
-    };
-    let running = observed.current == *system;
-    let pending = observed.timer == Unit::Active;
-    match switch
-        .filter(|switch| switch.system == *system)
-        .map(|switch| &switch.result)
-    {
-        Some(Some(_)) => Step::Wait,
-        None if running => publish(Ok(())),
-        None if pending => Step::Poll,
-        None => Step::Try {
-            system: system.clone(),
-            closure: closure.clone(),
-        },
-        Some(None) => match (&observed.activation, pending) {
-            (Unit::Failed(_), true) => Step::Revert,
-            (Unit::Failed(result), false) => publish(Err(format!("activation failed: {result}"))),
-            (_, true) if running => Step::Confirm {
-                system: system.clone(),
-            },
-            (_, true) => Step::Poll,
-            (_, false) if running && observed.profile == *system => publish(Ok(())),
-            (_, false) if running => publish(Err("trial ended unconfirmed".into())),
-            (_, false) => publish(Err(format!(
-                "not confirmed within {}s; reverted",
-                CONFIRM.as_secs()
-            ))),
-        },
+    } else if observed.timer == Unit::Active {
+        Step::Publish(Stage::Switching)
+    } else {
+        Step::Try
     }
 }
 
-/// Returns the state of each unit `systemctl show --property=Id,ActiveState,Result` describes in
+/// Returns the step of a switch whose system the host reboots into from the boot `boot_id`.
+fn rebooting(target: &StorePath, observed: &Observed, running: bool, boot_id: &str) -> Step {
+    if running && observed.profile == *target {
+        done(Ok(()))
+    } else if observed.boot_id == boot_id {
+        Step::Boot {
+            previous: observed.profile.clone(),
+        }
+    } else {
+        done(Err(format!("boot fell back to `{}`", observed.current)))
+    }
+}
+
+/// Returns the step of a switch whose system is being activated on trial.
+fn switching(observed: &Observed, running: bool) -> Step {
+    let trial = observed.timer == Unit::Active;
+    if let Unit::Failed(why) = &observed.activation {
+        return if trial {
+            Step::Revert
+        } else {
+            failed(format!("activation failed: {why}"), &observed.revert)
+        };
+    }
+    if let Unit::Failed(why) = &observed.revert {
+        return done(Err(format!("revert failed: {why}")));
+    }
+    match (trial, running) {
+        (true, true) => Step::Publish(Stage::Confirming),
+        (true, false) => Step::Activate,
+        (false, _) => done(Err(unconfirmed(running))),
+    }
+}
+
+/// Returns the step of a switch the log has acknowledged the host running.
+fn confirming(observed: &Observed, running: bool) -> Step {
+    if let Unit::Failed(why) = &observed.revert {
+        return done(Err(format!("revert failed: {why}")));
+    }
+    match (observed.timer == Unit::Active, running) {
+        (true, true) => Step::Stop,
+        (true, false) => Step::Revert,
+        (false, true) => Step::Commit {
+            previous: observed.profile.clone(),
+        },
+        (false, false) => done(Err(unconfirmed(running))),
+    }
+}
+
+/// Returns the step that publishes the switch's outcome.
+fn done(outcome: Result<(), String>) -> Step {
+    Step::Publish(Stage::Done(outcome))
+}
+
+/// Returns the step that publishes the switch's failure `reason`, and the revert's where it
+/// failed too.
+fn failed(reason: String, revert: &Unit) -> Step {
+    match revert {
+        Unit::Failed(why) => done(Err(format!("{reason}\nrevert failed: {why}"))),
+        Unit::Inactive | Unit::Active => done(Err(reason)),
+    }
+}
+
+/// Returns why a trial that ended unconfirmed failed, the host `running` the system tried or not.
+fn unconfirmed(running: bool) -> String {
+    if running {
+        "trial ended unconfirmed".to_owned()
+    } else {
+        format!("not confirmed within {}s; reverted", PERIOD.as_secs())
+    }
+}
+
+/// Returns each unit `systemctl show --property=Id,ActiveState,Result,InvocationID` describes in
 /// `shown`, by its name.
-pub(crate) fn units(shown: &str) -> BTreeMap<String, Unit> {
-    let mut units = BTreeMap::new();
-    for block in shown.split("\n\n") {
+pub fn units(shown: &str) -> BTreeMap<String, Shown> {
+    let shown = shown.split("\n\n").filter_map(|block| {
         let property = |name: &str| {
             block
                 .lines()
                 .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
         };
-        let Some(id) = property("Id") else {
-            continue;
-        };
+        let id = property("Id")?;
         let unit = match property("ActiveState").unwrap_or_default() {
             "active" | "activating" | "deactivating" | "reloading" | "refreshing" => Unit::Active,
             "failed" => Unit::Failed(property("Result").unwrap_or_default().to_owned()),
             _ => Unit::Inactive,
         };
-        units.insert(id.to_owned(), unit);
-    }
-    units
+        let invocation = property("InvocationID").filter(|id| !id.is_empty());
+        let invocation = invocation.map(str::to_owned);
+        Some((id.to_owned(), Shown { unit, invocation }))
+    });
+    shown.collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use locket::declaration::{Host, Platform};
-    use locket::nix::Derivation;
-    use locket::{Blob, Hash};
-
     use super::*;
 
-    const DRV: &str = "/nix/store/00000000000000000000000000000000-nixos-system-york.drv";
     const NEW: &str = "/nix/store/11111111111111111111111111111111-nixos-system-york";
     const OLD: &str = "/nix/store/22222222222222222222222222222222-nixos-system-york";
 
-    fn blob() -> Blob {
-        Blob {
-            hash: Hash([1; 32]),
-            size: 1,
-            media_type: locket::nix::CLOSURE.to_owned(),
-        }
+    fn path(path: &str) -> StorePath {
+        StorePath(path.into())
     }
 
-    fn declaration() -> Declaration {
-        let system = Derivation {
-            path: DRV.into(),
-            platform: Platform::X86_64Linux,
-            closure: blob(),
-        };
-        let host = Host {
-            id: [0; 32],
-            platform: Platform::X86_64Linux,
-            system: Some(system),
-            machine: None,
-        };
-        Declaration {
-            locket: "test".into(),
-            hosts: BTreeMap::from([("york".into(), host)]),
-            components: BTreeMap::new(),
-            issuers: Vec::new(),
-        }
-    }
-
-    fn built() -> Run {
-        let state = State::Built {
-            outputs: BTreeMap::from([("out".into(), NEW.into())]),
-            closure: blob(),
-            nars: Vec::new(),
-            component: None,
-        };
-        Run {
-            derivation: DRV.into(),
-            state,
-        }
-    }
-
-    fn switch(result: Option<Result<(), String>>) -> Switch {
-        Switch {
-            host: "york".into(),
-            system: NEW.into(),
-            result,
-        }
-    }
-
-    /// Returns a host that runs and boots `OLD`, every unit inactive.
+    /// Returns a host that runs and boots `OLD`, has substituted `NEW`, which it reaches in
+    /// place, and has every unit inactive.
     fn old() -> Observed {
         Observed {
-            current: OLD.into(),
-            profile: OLD.into(),
+            current: path(OLD),
+            profile: path(OLD),
+            boot_id: "1".into(),
+            substituted: true,
+            reboots: false,
             timer: Unit::Inactive,
             revert: Unit::Inactive,
             activation: Unit::Inactive,
         }
     }
 
-    fn step(switch: Option<Switch>, observed: Observed) -> Step {
-        next(
-            &declaration(),
-            "york",
-            Some(&built()),
-            switch.as_ref(),
-            &observed,
-        )
-    }
-
-    // A system not yet built, or built for another derivation, waits; a built one is tried.
-    #[test]
-    fn built_system_is_tried() {
-        assert_eq!(next(&declaration(), "york", None, None, &old()), Step::Wait);
-        let other = Run {
-            derivation: "/nix/store/other.drv".into(),
-            ..built()
-        };
-        assert_eq!(
-            next(&declaration(), "york", Some(&other), None, &old()),
-            Step::Wait
-        );
-        assert_eq!(
-            next(&declaration(), "leeds", Some(&built()), None, &old()),
-            Step::Wait
-        );
-        assert_eq!(
-            step(None, old()),
-            Step::Try {
-                system: NEW.into(),
-                closure: blob()
-            }
-        );
-        let earlier = Switch {
-            system: OLD.into(),
-            ..switch(Some(Ok(())))
-        };
-        assert_eq!(
-            step(Some(earlier), old()),
-            Step::Try {
-                system: NEW.into(),
-                closure: blob()
-            }
-        );
-    }
-
-    // A trial pending while the host runs the system is confirmed; while it runs another, the
-    // round polls.
-    #[test]
-    fn running_system_on_trial_is_confirmed() {
-        let on_trial = Observed {
-            current: NEW.into(),
+    /// Returns `old` running `NEW` on trial.
+    fn on_trial() -> Observed {
+        Observed {
+            current: path(NEW),
             timer: Unit::Active,
             ..old()
-        };
-        assert_eq!(
-            step(Some(switch(None)), on_trial),
-            Step::Confirm { system: NEW.into() }
-        );
-        let activating = Observed {
-            timer: Unit::Active,
-            ..old()
-        };
-        assert_eq!(step(Some(switch(None)), activating.clone()), Step::Poll);
+        }
+    }
+
+    fn step(stage: Option<Stage>, observed: Observed) -> Step {
+        next(&path(NEW), stage.as_ref(), &observed)
+    }
+
+    fn failure(reason: &str) -> Step {
+        done(Err(reason.into()))
+    }
+
+    const UNCONFIRMED: &str = "not confirmed within 600s; reverted";
+
+    #[test]
+    fn a_host_begins_a_switch_to_a_system_it_does_not_run_and_waits_where_it_runs_it() {
+        assert_eq!(step(None, old()), Step::Publish(Stage::Substituting));
         let running = Observed {
-            activation: Unit::Active,
-            ..activating
-        };
-        assert_eq!(step(Some(switch(None)), running), Step::Poll);
-    }
-
-    // A failed activation reverts at once, then publishes why.
-    #[test]
-    fn failed_activation_reverts() {
-        let failed = Observed {
-            current: NEW.into(),
-            timer: Unit::Active,
-            activation: Unit::Failed("exit-code".into()),
+            current: path(NEW),
             ..old()
         };
-        assert_eq!(step(Some(switch(None)), failed.clone()), Step::Revert);
+        assert_eq!(step(None, running), Step::Wait);
+        let reverting = Observed {
+            revert: Unit::Active,
+            ..old()
+        };
+        assert_eq!(step(None, reverting), Step::Poll);
+    }
+
+    #[test]
+    fn a_switch_that_ended_is_not_begun_again() {
+        for outcome in [Ok(()), Err("reverted".to_owned())] {
+            assert_eq!(step(Some(Stage::Done(outcome.clone())), old()), Step::Wait);
+            let changing = Observed {
+                activation: Unit::Active,
+                ..old()
+            };
+            assert_eq!(step(Some(Stage::Done(outcome)), changing), Step::Wait);
+        }
+    }
+
+    #[test]
+    fn a_substituted_system_is_tried_once_earlier_failures_are_reset() {
+        let substituting = || Some(Stage::Substituting);
+        let unsubstituted = Observed {
+            substituted: false,
+            ..old()
+        };
+        assert_eq!(step(substituting(), unsubstituted), Step::Substitute);
+        let left = Observed {
+            activation: Unit::Failed("exit-code".into()),
+            revert: Unit::Failed("signal".into()),
+            ..old()
+        };
+        assert_eq!(step(substituting(), left), Step::Reset(vec![ACTIVATION, REVERT]));
+        assert_eq!(step(substituting(), old()), Step::Try);
+        let started = Observed {
+            timer: Unit::Active,
+            ..old()
+        };
+        assert_eq!(step(substituting(), started), Step::Publish(Stage::Switching));
+    }
+
+    fn rebooting() -> Option<Stage> {
+        Some(Stage::Rebooting {
+            boot_id: "1".into(),
+        })
+    }
+
+    #[test]
+    fn a_system_that_reboots_is_booted_into_from_the_boot_the_host_runs() {
+        let reboots = Observed {
+            reboots: true,
+            ..old()
+        };
+        let publish = Step::Publish(Stage::Rebooting {
+            boot_id: "1".into(),
+        });
+        assert_eq!(step(Some(Stage::Substituting), reboots.clone()), publish);
+        assert_eq!(step(rebooting(), reboots), Step::Boot { previous: path(OLD) });
+    }
+
+    #[test]
+    fn under_the_same_boot_id_the_reboot_has_not_happened_and_is_done_again() {
+        let set = Observed {
+            profile: path(NEW),
+            reboots: true,
+            ..old()
+        };
+        assert_eq!(step(rebooting(), set), Step::Boot { previous: path(NEW) });
+    }
+
+    #[test]
+    fn under_another_boot_id_the_host_runs_the_system_or_its_boot_fell_back() {
+        let booted = Observed {
+            current: path(NEW),
+            profile: path(NEW),
+            boot_id: "2".into(),
+            ..old()
+        };
+        assert_eq!(step(rebooting(), booted), done(Ok(())));
+        let fell_back = Observed {
+            profile: path(NEW),
+            boot_id: "2".into(),
+            reboots: true,
+            ..old()
+        };
+        assert_eq!(step(rebooting(), fell_back), failure(&format!("boot fell back to `{OLD}`")));
+    }
+
+    #[test]
+    fn a_system_on_trial_is_activated_then_its_confirmation_published() {
+        let switching = || Some(Stage::Switching);
+        let started = Observed {
+            timer: Unit::Active,
+            ..old()
+        };
+        assert_eq!(step(switching(), started.clone()), Step::Activate);
+        let activating = Observed {
+            activation: Unit::Active,
+            ..started
+        };
+        assert_eq!(step(switching(), activating), Step::Poll);
+        assert_eq!(step(switching(), on_trial()), Step::Publish(Stage::Confirming));
+    }
+
+    #[test]
+    fn a_failed_activation_reverts_at_once_then_publishes_why() {
+        let switching = || Some(Stage::Switching);
+        let failed = Observed {
+            activation: Unit::Failed("error: unit failed".into()),
+            ..on_trial()
+        };
+        assert_eq!(step(switching(), failed.clone()), Step::Revert);
         let reverting = Observed {
             revert: Unit::Active,
             ..failed.clone()
         };
-        assert_eq!(step(Some(switch(None)), reverting), Step::Poll);
+        assert_eq!(step(switching(), reverting), Step::Poll);
         let reverted = Observed {
-            current: OLD.into(),
+            current: path(OLD),
             timer: Unit::Inactive,
-            ..failed
+            ..failed.clone()
         };
         assert_eq!(
-            step(Some(switch(None)), reverted),
-            Step::Publish(switch(Some(Err("activation failed: exit-code".into()))))
+            step(switching(), reverted.clone()),
+            failure("activation failed: error: unit failed")
+        );
+        let unreverted = Observed {
+            revert: Unit::Failed("exit-code".into()),
+            ..reverted
+        };
+        assert_eq!(
+            step(switching(), unreverted),
+            failure("activation failed: error: unit failed\nrevert failed: exit-code")
         );
     }
 
-    // A switch under way whose trial ended: committed, it succeeded; reverted, or not, it failed.
     #[test]
-    fn ended_trial_publishes_its_outcome() {
-        let committed = Observed {
-            current: NEW.into(),
-            profile: NEW.into(),
+    fn a_trial_that_ends_unconfirmed_publishes_that_it_reverted() {
+        for stage in [Stage::Switching, Stage::Confirming] {
+            assert_eq!(step(Some(stage.clone()), old()), failure(UNCONFIRMED), "{stage:?}");
+            let unreverted = Observed {
+                revert: Unit::Failed("exit-code".into()),
+                ..old()
+            };
+            assert_eq!(
+                step(Some(stage.clone()), unreverted),
+                failure("revert failed: exit-code"),
+                "{stage:?}"
+            );
+        }
+        let stopped = Observed {
+            current: path(NEW),
             ..old()
         };
         assert_eq!(
-            step(Some(switch(None)), committed),
-            Step::Publish(switch(Some(Ok(()))))
-        );
-        assert_eq!(
-            step(Some(switch(None)), old()),
-            Step::Publish(switch(Some(Err(
-                "not confirmed within 600s; reverted".into()
-            ))))
-        );
-        let stuck = Observed {
-            current: NEW.into(),
-            ..old()
-        };
-        assert_eq!(
-            step(Some(switch(None)), stuck),
-            Step::Publish(switch(Some(Err("trial ended unconfirmed".into()))))
+            step(Some(Stage::Switching), stopped),
+            failure("trial ended unconfirmed")
         );
     }
 
-    // A switch with an outcome is not tried again; a host that runs the system with no switch
-    // of it publishes that it does.
     #[test]
-    fn decided_switch_is_not_tried_again() {
-        assert_eq!(
-            step(Some(switch(Some(Err("reverted".into())))), old()),
-            Step::Wait
-        );
-        assert_eq!(step(Some(switch(Some(Ok(())))), old()), Step::Wait);
-        let running = Observed {
-            current: NEW.into(),
-            ..old()
+    fn a_confirmed_trial_is_stopped_then_committed() {
+        let confirming = || Some(Stage::Confirming);
+        assert_eq!(step(confirming(), on_trial()), Step::Stop);
+        let stopped = Observed {
+            timer: Unit::Inactive,
+            ..on_trial()
         };
-        assert_eq!(step(None, running), Step::Publish(switch(Some(Ok(())))));
-        let pending = Observed {
-            timer: Unit::Active,
-            ..old()
+        assert_eq!(step(confirming(), stopped), Step::Commit { previous: path(OLD) });
+        let elsewhere = Observed {
+            current: path(OLD),
+            ..on_trial()
         };
-        assert_eq!(step(None, pending), Step::Poll);
+        assert_eq!(step(confirming(), elsewhere), Step::Revert);
     }
 
-    // Each unit `systemctl show` describes reads by its name.
     #[test]
-    fn units_read_from_systemctl_show() {
-        let shown = "Id=locket-trial.timer\nActiveState=active\nResult=success\n\n\
-                     Id=locket-trial.service\nActiveState=inactive\nResult=success\n\n\
-                     Id=locket-switch.service\nActiveState=failed\nResult=exit-code\n";
+    fn units_read_from_systemctl_show_by_name() {
+        let shown = "Id=locket-trial.timer\nActiveState=active\nResult=success\nInvocationID=\n\n\
+                     Id=locket-trial.service\nActiveState=inactive\nResult=success\nInvocationID=\n\n\
+                     Id=locket-switch.service\nActiveState=failed\nResult=exit-code\n\
+                     InvocationID=0b5e0a1d6e1b4bb3a6a7f4e1c2d3e4f5\n";
         assert_eq!(
             units(shown),
             BTreeMap::from([
                 (
-                    "locket-switch.service".into(),
-                    Unit::Failed("exit-code".into())
+                    ACTIVATION.to_owned(),
+                    Shown {
+                        unit: Unit::Failed("exit-code".into()),
+                        invocation: Some("0b5e0a1d6e1b4bb3a6a7f4e1c2d3e4f5".into()),
+                    }
                 ),
-                ("locket-trial.service".into(), Unit::Inactive),
-                ("locket-trial.timer".into(), Unit::Active),
+                (REVERT.to_owned(), Shown::default()),
+                (
+                    TIMER.to_owned(),
+                    Shown {
+                        unit: Unit::Active,
+                        invocation: None,
+                    }
+                ),
             ])
         );
     }

@@ -1,5 +1,5 @@
-//! TCP through `wasi:sockets`: a [`Listener`], and a connection ([`Tcp`]) as tokio's `AsyncRead`
-//! and `AsyncWrite`.
+//! TCP through `wasi:sockets`: a [`Listener`] on an address of either family, and a connection
+//! ([`Tcp`]) as tokio's `AsyncRead` and `AsyncWrite`, whose bytes read may be put back.
 //!
 //! The component's grant `sockets` names the ports it listens on and the addresses it connects
 //! to; the kernel refuses any other.
@@ -142,6 +142,18 @@ impl Tcp {
         let socket = TcpSocket::create(family(&address)).map_err(SocketError)?;
         socket.connect(address).await.map_err(SocketError)?;
         Ok(Tcp::new(socket))
+    }
+
+    /// Puts `bytes` back before what is yet to be read: the next reads return them first.
+    ///
+    /// A server that reads a protocol's first message to decide how to serve the connection, as
+    /// a ClientHello's name, puts the message back for whatever serves it.
+    pub fn unread(&mut self, bytes: &[u8]) {
+        let mut buffer = Vec::with_capacity(bytes.len() + self.buffer.len() - self.position);
+        buffer.extend_from_slice(bytes);
+        buffer.extend_from_slice(&self.buffer[self.position..]);
+        self.buffer = buffer;
+        self.position = 0;
     }
 
     /// Returns the connection of `socket`, connected or accepted.

@@ -1,188 +1,189 @@
-//! What a Mac does next toward its declared system: a pure function of the declaration, the
-//! system's run, the host's newest switch, and the system the Mac runs.
+//! What a Mac does next toward a system: a pure function of the stage of its switch to it and of
+//! what is observed of the Mac.
 //!
-//! A switch installs the closure, publishes [`Switch`] with no result, so it is not tried again,
-//! then does what `darwin-rebuild switch` does: sets the system profile and runs the system's
-//! `activate`. It publishes the outcome once the activation ends. A round that finds the switch
-//! under way, as a restart of the kernel during the activation leaves it, publishes its outcome
-//! from the system the Mac runs.
+//! A switch does what `darwin-rebuild switch` does, with no trial: `Substituting`, the system and
+//! its closure are substituted from the cache; `Switching`, the profile is set to it and the
+//! launchd job [`LABEL`] started, which runs the profile's `activate` apart from the kernel; once
+//! the job has exited, the outcome is published: the Mac runs the system, or why it does not. A
+//! switch whose round did not start the job, as after a restart of the component, starts it
+//! again.
 
-use locket::Blob;
-use locket::declaration::Declaration;
-use locket::nix::{Run, State, Switch};
+use locket::nix::{Stage, StorePath};
 
-/// The output of a system's derivation that is the system.
-const OUT: &str = "out";
+/// The label of the launchd job that runs the activation of the system the profile names.
+pub const LABEL: &str = "org.nixos.locket-activate";
+
+/// The state of the activation's launchd job, as `launchctl print` describes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Job {
+    /// Not running, its last run exited 0, or it has not run.
+    #[default]
+    Ended,
+    /// Running.
+    Running,
+    /// Not running, its last run exited with another status, with why: the last lines it wrote,
+    /// or its status.
+    Failed(String),
+}
+
+/// What a round observes of the Mac.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Observed {
+    /// The system the Mac runs.
+    pub current: StorePath,
+    /// Whether the store holds the system switched to and its closure, as substituted this round.
+    pub substituted: bool,
+    /// Whether this round started the activation of the system switched to.
+    pub activated: bool,
+    /// The activation's job.
+    pub job: Job,
+}
 
 /// What a round does next.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Step {
-    /// Nothing, until the log changes.
+pub enum Step {
+    /// Nothing, until the next declaration.
     Wait,
-    /// Installs `closure` and switches to `system`.
-    Switch {
-        /// The system.
-        system: String,
-        /// Its closure, as [`locket::nix::CLOSURE`].
-        closure: Blob,
-    },
-    /// Publishes the switch.
-    Publish(Switch),
+    /// Nothing yet: the activation runs, which the round observes again after a pause.
+    Poll,
+    /// Publishes the switch at this stage.
+    Publish(Stage),
+    /// Substitutes the system and its closure from the cache.
+    Substitute,
+    /// Sets the profile to the system and starts the activation's job.
+    Activate,
 }
 
-/// Returns what the Mac `host` does next, given the newest run of its system's derivation `run`,
-/// its newest switch `switch`, and `current`, the store path of the system it runs.
-pub(crate) fn next(
-    declaration: &Declaration,
-    host: &str,
-    run: Option<&Run>,
-    switch: Option<&Switch>,
-    current: &str,
-) -> Step {
-    let Some(derivation) = declaration
-        .hosts
-        .get(host)
-        .and_then(|host| host.system.as_ref())
-    else {
-        return Step::Wait;
-    };
-    let Some(Run {
-        derivation: built,
-        state: State::Built {
-            outputs, closure, ..
+/// Returns what the Mac does next toward `target`, given the stage of its switch to it, `None`
+/// where none has begun, and what is observed of the Mac.
+pub fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step {
+    let running = observed.current == *target;
+    match stage {
+        None if running => Step::Wait,
+        None => Step::Publish(Stage::Substituting),
+        Some(Stage::Substituting) if observed.substituted => Step::Publish(Stage::Switching),
+        Some(Stage::Substituting) => Step::Substitute,
+        Some(Stage::Done(_)) => Step::Wait,
+        Some(_) => match (&observed.job, running, observed.activated) {
+            (Job::Running, _, _) => Step::Poll,
+            (_, true, _) => Step::Publish(Stage::Done(Ok(()))),
+            (Job::Failed(why), false, true) => {
+                Step::Publish(Stage::Done(Err(format!("activation failed: {why}"))))
+            }
+            (Job::Ended, false, true) => {
+                let runs = format!("activated, and the host runs `{}`", observed.current);
+                Step::Publish(Stage::Done(Err(runs)))
+            }
+            (_, false, false) => Step::Activate,
         },
-    }) = run
-    else {
-        return Step::Wait;
+    }
+}
+
+/// Returns the state of the job `launchctl print` describes in `printed`.
+pub fn job(printed: &str) -> Job {
+    let property = |name: &str| {
+        printed
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(name)?.strip_prefix(" = "))
     };
-    let Some(system) = outputs.get(OUT).filter(|_| *built == derivation.path) else {
-        return Step::Wait;
-    };
-    let publish = |result| {
-        Step::Publish(Switch {
-            host: host.to_owned(),
-            system: system.clone(),
-            result: Some(result),
-        })
-    };
-    match switch
-        .filter(|switch| switch.system == *system)
-        .map(|switch| &switch.result)
-    {
-        Some(Some(_)) => Step::Wait,
-        _ if current == system => publish(Ok(())),
-        None => Step::Switch {
-            system: system.clone(),
-            closure: closure.clone(),
-        },
-        Some(None) => publish(Err("activation did not complete".into())),
+    if property("state") == Some("running") {
+        return Job::Running;
+    }
+    let exited = property("last exit code");
+    let status = exited.and_then(|code| code.split(':').next()?.trim().parse::<i32>().ok());
+    match (exited, status) {
+        (Some(code), Some(status)) if status != 0 => Job::Failed(format!("exit code {code}")),
+        _ => Job::Ended,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
-    use locket::Hash;
-    use locket::declaration::{Host, Platform};
-    use locket::nix::Derivation;
-
     use super::*;
 
-    const DRV: &str = "/nix/store/00000000000000000000000000000000-darwin-system-mac.drv";
     const NEW: &str = "/nix/store/11111111111111111111111111111111-darwin-system-mac";
     const OLD: &str = "/nix/store/22222222222222222222222222222222-darwin-system-mac";
 
-    fn blob() -> Blob {
-        Blob {
-            hash: Hash([1; 32]),
-            size: 1,
-            media_type: locket::nix::CLOSURE.to_owned(),
+    fn observed(current: &str, substituted: bool, activated: bool, job: Job) -> Observed {
+        Observed {
+            current: StorePath(current.into()),
+            substituted,
+            activated,
+            job,
         }
     }
 
-    fn declaration() -> Declaration {
-        let platform = Platform::Aarch64Darwin;
-        let system = Derivation {
-            path: DRV.into(),
-            platform,
-            closure: blob(),
-        };
-        let host = Host {
-            id: [0; 32],
-            platform,
-            system: Some(system),
-            machine: None,
-        };
-        Declaration {
-            locket: "test".into(),
-            hosts: BTreeMap::from([("mac".into(), host)]),
-            components: BTreeMap::new(),
-            issuers: Vec::new(),
-        }
+    fn step(stage: Option<Stage>, observed: Observed) -> Step {
+        next(&StorePath(NEW.into()), stage.as_ref(), &observed)
     }
 
-    fn built() -> Run {
-        let state = State::Built {
-            outputs: BTreeMap::from([("out".into(), NEW.into())]),
-            closure: blob(),
-            nars: Vec::new(),
-            component: None,
-        };
-        Run {
-            derivation: DRV.into(),
-            state,
-        }
-    }
-
-    fn switch(result: Option<Result<(), String>>) -> Switch {
-        Switch {
-            host: "mac".into(),
-            system: NEW.into(),
-            result,
-        }
-    }
-
-    fn step(switch: Option<Switch>, current: &str) -> Step {
-        next(
-            &declaration(),
-            "mac",
-            Some(&built()),
-            switch.as_ref(),
-            current,
-        )
-    }
-
-    // A built system the Mac does not run is switched to; one it runs is published as running.
     #[test]
-    fn built_system_is_switched_to() {
-        assert_eq!(next(&declaration(), "mac", None, None, OLD), Step::Wait);
-        assert_eq!(
-            step(None, OLD),
-            Step::Switch {
-                system: NEW.into(),
-                closure: blob()
-            }
-        );
-        assert_eq!(step(None, NEW), Step::Publish(switch(Some(Ok(())))));
+    fn a_mac_begins_a_switch_to_a_system_it_does_not_run_and_waits_where_it_runs_it() {
+        let old = observed(OLD, false, false, Job::Ended);
+        assert_eq!(step(None, old), Step::Publish(Stage::Substituting));
+        assert_eq!(step(None, observed(NEW, false, false, Job::Ended)), Step::Wait);
     }
 
-    // A switch under way, which a restart left, is published from the system the Mac runs; a
-    // switch with an outcome is not tried again.
     #[test]
-    fn switch_under_way_is_settled_once() {
+    fn a_substituted_system_s_job_is_started_observed_and_its_outcome_published() {
+        let substituting = || Some(Stage::Substituting);
+        let old = |substituted, activated, job| observed(OLD, substituted, activated, job);
+        assert_eq!(step(substituting(), old(false, false, Job::Ended)), Step::Substitute);
         assert_eq!(
-            step(Some(switch(None)), NEW),
-            Step::Publish(switch(Some(Ok(()))))
+            step(substituting(), old(true, false, Job::Ended)),
+            Step::Publish(Stage::Switching)
+        );
+        let switching = || Some(Stage::Switching);
+        assert_eq!(step(switching(), old(false, false, Job::Ended)), Step::Activate);
+        assert_eq!(step(switching(), old(false, true, Job::Running)), Step::Poll);
+        assert_eq!(
+            step(switching(), observed(NEW, false, true, Job::Ended)),
+            Step::Publish(Stage::Done(Ok(())))
         );
         assert_eq!(
-            step(Some(switch(None)), OLD),
-            Step::Publish(switch(Some(Err("activation did not complete".into()))))
+            step(switching(), old(false, true, Job::Failed("error: no disk".into()))),
+            Step::Publish(Stage::Done(Err("activation failed: error: no disk".into())))
         );
         assert_eq!(
-            step(Some(switch(Some(Err("exit 1".into())))), OLD),
-            Step::Wait
+            step(switching(), old(false, true, Job::Ended)),
+            Step::Publish(Stage::Done(Err(format!("activated, and the host runs `{OLD}`"))))
         );
-        assert_eq!(step(Some(switch(Some(Ok(())))), OLD), Step::Wait);
+    }
+
+    #[test]
+    fn a_job_this_round_did_not_start_is_waited_for_then_started_again() {
+        let switching = || Some(Stage::Switching);
+        assert_eq!(step(switching(), observed(OLD, false, false, Job::Running)), Step::Poll);
+        let failed = observed(OLD, false, false, Job::Failed("exit code 1".into()));
+        assert_eq!(step(switching(), failed), Step::Activate);
+        assert_eq!(
+            step(switching(), observed(NEW, false, false, Job::Ended)),
+            Step::Publish(Stage::Done(Ok(())))
+        );
+    }
+
+    #[test]
+    fn a_switch_that_ended_is_not_begun_again() {
+        for outcome in [Ok(()), Err("exit status 1".to_owned())] {
+            let ended = observed(OLD, true, true, Job::Ended);
+            assert_eq!(step(Some(Stage::Done(outcome)), ended), Step::Wait);
+        }
+    }
+
+    #[test]
+    fn the_job_is_read_from_launchctl_print() {
+        let printed = |state: &str, code: &str| {
+            format!(
+                "system/{LABEL} = {{\n\tactive count = 0\n\tstate = {state}\n\n\
+                 \tlast exit code = {code}\n}}\n"
+            )
+        };
+        assert_eq!(job(&printed("running", "(never exited)")), Job::Running);
+        assert_eq!(job(&printed("not running", "(never exited)")), Job::Ended);
+        assert_eq!(job(&printed("not running", "0")), Job::Ended);
+        assert_eq!(
+            job(&printed("not running", "78: EX_CONFIG")),
+            Job::Failed("exit code 78: EX_CONFIG".into())
+        );
     }
 }

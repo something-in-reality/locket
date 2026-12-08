@@ -164,6 +164,11 @@ pub enum Stage {
     Substituting,
     /// The host activates the system.
     Switching,
+    /// The host reboots into the system, which changes its kernel or a filesystem.
+    Rebooting {
+        /// The boot the host reboots from: Linux's `/proc/sys/kernel/random/boot_id`.
+        boot_id: String,
+    },
     /// The host waits for the switch to be confirmed, and reverts it where it is not.
     Confirming,
     /// The switch ended: `Ok` where the host runs the system, or why it runs the one before.
@@ -200,8 +205,8 @@ mod tests {
             Run eedec146de8e2252
             State 73a19891813bcf3f
             Narinfo b17366327f980d9a
-            Switch f46592dd59dbae14
-            Stage a32c72b94a686b1d
+            Switch efec93ee1ab3bbe1
+            Stage 18e31af99d729afd
         "#]].assert_eq(&schemas!(StorePath, Derivation, Run, State, Narinfo, Switch, Stage));
     }
 }

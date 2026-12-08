@@ -37,6 +37,15 @@ impl Error {
     pub fn is_transient(&self) -> bool {
         matches!(self, Error::Locket(locket::Error::Retry(_)))
     }
+
+    /// Returns what the failure reports to a person: the lines a program wrote last, where it
+    /// wrote any, or else the error followed by each of its sources.
+    pub fn reason(&self) -> String {
+        match self {
+            Error::Exited { cause, .. } if !cause.is_empty() => cause.clone(),
+            error => crate::reconcile::report(error),
+        }
+    }
 }
 
 /// The result of running a program, or reading what nix wrote.

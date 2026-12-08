@@ -51,7 +51,7 @@ pub fn report(error: &dyn std::error::Error) -> String {
 }
 
 /// Waits `duration` on `wasi:clocks`.
-async fn sleep(duration: Duration) {
+pub async fn sleep(duration: Duration) {
     let nanoseconds = u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
     wasip3::clocks::monotonic_clock::wait_for(nanoseconds).await;
 }

@@ -2,12 +2,14 @@
 //!
 //! - [`proc`]: a program of the host run through `locket:proc`, its standard error read as it
 //!   runs, and nix's command line.
+//! - [`file`]: a file of a directory the component's grant names.
 //! - [`log`]: nix's standard error under `--log-format internal-json`: what a build reports, and
 //!   what a failure reports.
 //! - [`cache`]: the cache `nix-cache` serves on a host, and the arguments under which nix
 //!   publishes to it and substitutes from it.
 //! - [`narinfo`]: a narinfo as nix writes it.
 //! - [`reconcile`]: a round of a component's work run again, with a backoff, until it is done.
+//! - [`system`]: a host's system, and what switching a host to the declared one shares.
 //!
 //! # Examples
 //!
@@ -26,10 +28,12 @@
 
 pub mod cache;
 mod error;
+pub mod file;
 pub mod log;
 pub mod narinfo;
 pub mod proc;
 pub mod reconcile;
+pub mod system;
 
 pub use cache::Cache;
 pub use error::{Error, Result};

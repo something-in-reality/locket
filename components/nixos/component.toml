@@ -1,0 +1,6 @@
+memory = "64 MiB"
+
+[grants]
+filesystem = { "/nix/store" = "read", "/proc/sys/kernel/random" = "read" }
+proc = ["nix", "nix-env", "readlink", "systemctl", "systemd-run", "journalctl"]
+topics = { "locket:declaration@1" = ["watch"], "locket:switch@1" = ["read", "produce"] }

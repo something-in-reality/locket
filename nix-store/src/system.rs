@@ -1,0 +1,291 @@
+//! A host's system, and what `nixos` and `nix-darwin` share in switching a host to the one the
+//! declaration states: the system a switch is to and the stage it has reached, the commands that
+//! substitute a system, set the system profile and read what the host runs, and the host's
+//! switches on `locket:switch@1`.
+//!
+//! A host switches to one system at a time: while its newest switch has not ended, a switch is
+//! to that switch's system; once it has, to the system the newest declaration states
+//! ([`target`]). A switch that has ended is not begun again for the same system.
+
+use std::str::FromStr;
+
+use locket::declaration::{Declaration, Signed};
+use locket::guest::proc::proc::Command;
+use locket::guest::{Cas, Topic};
+use locket::nix::{Stage, StorePath, Switch};
+
+use crate::proc::{self, command};
+use crate::{Cache, Error, Result};
+
+/// The system profile: the system the host boots.
+pub const PROFILE: &str = "/nix/var/nix/profiles/system";
+
+/// The link to the system the host runs, which activation writes.
+pub const CURRENT: &str = "/run/current-system";
+
+/// The program that resolves links.
+pub const READLINK: &str = "readlink";
+
+/// The program that sets a profile.
+pub const NIX_ENV: &str = "nix-env";
+
+/// Returns the system the declaration whose signed event is `value` states for `host`; `None`
+/// where it states none.
+///
+/// # Errors
+///
+/// Returns [`Error::Locket`] where `value` is not a signed declaration.
+pub fn declared(value: &[u8], host: &str) -> Result<Option<StorePath>> {
+    let signed: Signed = locket::decode(value)?;
+    let declaration: Declaration = locket::decode(&signed.declaration)?;
+    Ok(declaration.hosts.get(host).and_then(|host| host.system.clone()))
+}
+
+/// Returns the system a switch is to, given the system `declared` and the host's newest switch
+/// `last`: the newest switch's system while it has not ended, or else `declared`.
+pub fn target<'a>(declared: Option<&'a StorePath>, last: Option<&'a Switch>) -> Option<&'a StorePath> {
+    match last {
+        Some(switch) if !matches!(switch.stage, Stage::Done(_)) => Some(&switch.system),
+        _ => declared,
+    }
+}
+
+/// Returns the stage of the host's switch to `target`, where its newest switch `last` is to it;
+/// `None` where no switch to it has begun since the newest to another.
+pub fn stage<'a>(target: &StorePath, last: Option<&'a Switch>) -> Option<&'a Stage> {
+    last.filter(|switch| switch.system == *target).map(|switch| &switch.stage)
+}
+
+/// Returns the command that substitutes `system` and its closure from `cache`, and from no other.
+pub fn substitute(cache: Cache, system: &StorePath) -> Command {
+    let head = ["build", "--no-link"].map(str::to_owned);
+    proc::nix(head.into_iter().chain(cache.substitute()).chain([system.to_string()]))
+}
+
+/// Returns the command that sets the system profile to `system`, which the store holds.
+pub fn set_profile(system: &StorePath) -> Command {
+    command(NIX_ENV, ["--profile", PROFILE, "--set", &system.0].map(str::to_owned))
+}
+
+/// Returns the command that prints the system the host runs and the one its profile names, each
+/// link resolved whole, one per line.
+pub fn links() -> Command {
+    command(READLINK, ["-f", CURRENT, PROFILE].map(str::to_owned))
+}
+
+/// The systems a host's links name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Links {
+    /// The system the host runs: [`CURRENT`].
+    pub current: StorePath,
+    /// The system the profile names, which the host boots: [`PROFILE`].
+    pub profile: StorePath,
+}
+
+impl FromStr for Links {
+    type Err = Error;
+
+    /// Parses what [`links`] prints.
+    fn from_str(s: &str) -> Result<Links> {
+        let invalid = || Error::Invalid {
+            what: "links",
+            value: s.to_owned(),
+        };
+        let mut lines = s.lines().map(StorePath::from_str);
+        match (lines.next(), lines.next(), lines.next()) {
+            (Some(Ok(current)), Some(Ok(profile)), None) => Ok(Links { current, profile }),
+            _ => Err(invalid()),
+        }
+    }
+}
+
+impl Links {
+    /// Reads the host's links.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of running [`links`], and [`Error::Invalid`] where it prints other than
+    /// two store paths.
+    pub async fn read() -> Result<Links> {
+        String::from_utf8_lossy(&proc::output(links()).await?).parse()
+    }
+}
+
+/// The host's newest switch as read, which the next switch published is conditional on.
+#[derive(Debug)]
+pub struct Switches {
+    topic: Topic<Switch>,
+    host: String,
+    cas: Cas<Switch>,
+}
+
+impl Switches {
+    /// Reads the newest switch of `host`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Locket`] where the log cannot answer, or the component is not granted to
+    /// read `locket:switch@1`.
+    pub async fn read(host: &str) -> Result<Switches> {
+        let topic = Topic::<Switch>::open().await?;
+        let cas = topic.cas(&host.to_owned()).await?;
+        Ok(Switches {
+            topic,
+            host: host.to_owned(),
+            cas,
+        })
+    }
+
+    /// Returns the host's newest switch; `None` where it has none.
+    pub fn last(&self) -> Option<&Switch> {
+        self.cas.current()
+    }
+
+    /// Publishes the switch to `system` at `stage`, where the host's newest switch is still the
+    /// one read, and returns whether it was.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Locket`] where the log cannot take it: a store host is unreachable, or
+    /// the component is not granted to produce `locket:switch@1`.
+    pub async fn publish(self, system: &StorePath, stage: Stage) -> Result<bool> {
+        let switch = Switch {
+            host: self.host,
+            system: system.clone(),
+            stage,
+        };
+        Ok(self.topic.swap(self.cas, &switch).await?.is_ok())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use expect_test::expect;
+    use locket::declaration::{Host, Platform};
+
+    use super::*;
+
+    const OLD: &str = "/nix/store/22222222222222222222222222222222-nixos-system-york";
+    const NEW: &str = "/nix/store/11111111111111111111111111111111-nixos-system-york";
+
+    fn path(path: &str) -> StorePath {
+        StorePath(path.into())
+    }
+
+    fn switch(system: &str, stage: Stage) -> Switch {
+        Switch {
+            host: "york".into(),
+            system: path(system),
+            stage,
+        }
+    }
+
+    #[test]
+    fn a_switch_is_to_the_unended_switch_s_system_or_else_the_declared_one() {
+        let new = path(NEW);
+        let declared = Some(&new);
+        assert_eq!(target(declared, None), Some(&new));
+        assert_eq!(target(None, None), None);
+        let switching = switch(OLD, Stage::Switching);
+        assert_eq!(target(declared, Some(&switching)), Some(&path(OLD)));
+        let ended = switch(OLD, Stage::Done(Ok(())));
+        assert_eq!(target(declared, Some(&ended)), Some(&new));
+        assert_eq!(target(None, Some(&ended)), None);
+    }
+
+    #[test]
+    fn the_stage_is_the_newest_switch_s_where_it_is_to_the_target() {
+        let confirming = switch(NEW, Stage::Confirming);
+        assert_eq!(stage(&path(NEW), Some(&confirming)), Some(&Stage::Confirming));
+        assert_eq!(stage(&path(OLD), Some(&confirming)), None);
+        assert_eq!(stage(&path(NEW), None), None);
+    }
+
+    #[test]
+    fn the_declared_system_is_the_host_s_in_the_signed_declaration() {
+        let host = Host {
+            id: [0; 32],
+            platform: Platform::X86_64Linux,
+            system: Some(path(NEW)),
+            machine: None,
+        };
+        let declaration = Declaration {
+            locket: "test".into(),
+            serial: 1,
+            hosts: BTreeMap::from([("york".into(), host)]),
+            stores: Vec::new(),
+            components: BTreeMap::new(),
+            topics: BTreeMap::new(),
+            issuer: None,
+        };
+        let signed = locket::encode(&Signed {
+            declaration: locket::encode(&declaration),
+            signature: Vec::new(),
+        });
+        assert_eq!(declared(&signed, "york").expect("a declaration"), Some(path(NEW)));
+        assert_eq!(declared(&signed, "bath").expect("a declaration"), None);
+        assert!(matches!(declared(b"declaration", "york"), Err(Error::Locket(_))));
+    }
+
+    #[test]
+    fn the_links_are_the_running_system_then_the_profile_s() {
+        let links: Links = format!("{NEW}\n{OLD}\n").parse().expect("two store paths");
+        assert_eq!(links, Links { current: path(NEW), profile: path(OLD) });
+        for invalid in ["", NEW, "current\nprofile\n", &format!("{NEW}\n{OLD}\n{OLD}\n")] {
+            assert!(matches!(invalid.parse::<Links>(), Err(Error::Invalid { .. })), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn a_system_is_substituted_from_the_cache_alone() {
+        let command = substitute(Cache::new(5000), &path(NEW));
+        assert_eq!(command.program, proc::NIX);
+        expect![[r#"
+            [
+                "--extra-experimental-features",
+                "nix-command",
+                "--log-format",
+                "internal-json",
+                "build",
+                "--no-link",
+                "--substituters",
+                "http://127.0.0.1:5000?trusted=1",
+                "--option",
+                "narinfo-cache-positive-ttl",
+                "0",
+                "--option",
+                "narinfo-cache-negative-ttl",
+                "0",
+                "/nix/store/11111111111111111111111111111111-nixos-system-york",
+            ]
+        "#]]
+        .assert_debug_eq(&command.arguments);
+    }
+
+    #[test]
+    fn the_profile_is_set_by_nix_env_and_the_links_read_by_readlink() {
+        let set = set_profile(&path(NEW));
+        assert_eq!(set.program, NIX_ENV);
+        expect![[r#"
+            [
+                "--profile",
+                "/nix/var/nix/profiles/system",
+                "--set",
+                "/nix/store/11111111111111111111111111111111-nixos-system-york",
+            ]
+        "#]]
+        .assert_debug_eq(&set.arguments);
+        let links = links();
+        assert_eq!(links.program, READLINK);
+        expect![[r#"
+            [
+                "-f",
+                "/run/current-system",
+                "/nix/var/nix/profiles/system",
+            ]
+        "#]]
+        .assert_debug_eq(&links.arguments);
+    }
+}
