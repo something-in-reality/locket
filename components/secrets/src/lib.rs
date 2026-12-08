@@ -37,7 +37,7 @@ pub fn plan(
 ) -> Result<Plan> {
     let writes: BTreeMap<String, String> = settings
         .into_iter()
-        .filter(|(name, _)| !kernel(name))
+        .filter(|(name, _)| !locket::setting::is_kernels(name))
         .map(|(name, value)| file(&name).map(|()| (name, value)))
         .collect::<Result<_>>()?;
     let removals = present
@@ -45,13 +45,6 @@ pub fn plan(
         .filter(|name| !writes.contains_key(name))
         .collect();
     Ok(Plan { writes, removals })
-}
-
-/// Returns whether `name` is one of the settings the kernel gives every component beside its own
-/// ([`locket::setting`]), which name no file.
-fn kernel(name: &str) -> bool {
-    use locket::setting::{HOST, KEY, LOCKET};
-    matches!(name, HOST | KEY | LOCKET)
 }
 
 /// Checks that `name` names a file of the directory itself, and none a write passes through.

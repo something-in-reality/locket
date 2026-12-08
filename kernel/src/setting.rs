@@ -2,7 +2,9 @@
 //!
 //! A [`Setting::Sealed`] holds, for each host the component runs on, the value sealed to that
 //! host's seed ([`seal`]), bound to the component's name and the setting's. Beside its own, a
-//! component reads [`locket::setting::LOCKET`], [`locket::setting::HOST`] and, where it is granted `key`, [`locket::setting::KEY`]: the seed its host derives for it.
+//! component reads [`locket::setting::LOCKET`], [`locket::setting::LOCKET_ID`],
+//! [`locket::setting::HOST`] and, where it is granted `key`, [`locket::setting::KEY`]: the seed
+//! its host derives for it.
 
 use identity::{Credential, Format as _, Host, Level, Name, Sealed, Seed};
 use locket::declaration::{Component, Declaration, Setting};
@@ -66,6 +68,7 @@ pub(crate) fn variables(
         variables.insert(setting.as_str(), value);
     }
     variables.insert(locket::setting::LOCKET, declaration.locket.as_str());
+    variables.insert(locket::setting::LOCKET_ID, credential.locket().to_string());
     variables.insert(locket::setting::HOST, host);
     if component.grants.key {
         let label: Name = name

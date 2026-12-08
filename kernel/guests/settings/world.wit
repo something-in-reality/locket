@@ -1,0 +1,8 @@
+package local:settings;
+
+/// Writes the setting `locket-id` to `/data/locket-id` when run.
+world settings {
+    import wasi:config/store@0.2.0-rc.1;
+
+    export wasi:cli/run@0.3.2;
+}

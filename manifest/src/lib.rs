@@ -503,9 +503,8 @@ impl Component {
                 });
             }
         }
-        let reserved = [setting::LOCKET, setting::HOST, setting::KEY];
-        if let Some(&setting) = reserved.iter().find(|&&setting| settings.contains_key(setting)) {
-            return Err(Error::Reserved { component: name.to_owned(), setting: setting.to_owned() });
+        if let Some(setting) = settings.keys().find(|setting| setting::is_kernels(setting)) {
+            return Err(Error::Reserved { component: name.to_owned(), setting: setting.clone() });
         }
         let source = *built.sources.get(name).ok_or_else(|| Error::NoSource(name.to_owned()))?;
         Ok(declaration::Component {

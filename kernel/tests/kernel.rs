@@ -932,3 +932,30 @@ async fn a_run_that_fails_is_restarted_and_one_that_returns_ok_is_not_until_it_c
         within(30, grown(&runs, before + 3)).await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_component_reads_the_locket_s_id_as_a_setting() {
+    let locket = Locket::builder()
+        .host("one")
+        .component("settings", guest("settings"), &["one"])
+        .edit("settings", |settings| {
+            settings
+                .grants
+                .filesystem
+                .insert("/data".into(), Mode::Write);
+        })
+        .build()
+        .await;
+    let written = locket
+        .directories("one")
+        .root
+        .join("data")
+        .join("locket-id");
+    within(30, grown(&written, 1)).await;
+    let read = std::fs::read_to_string(&written).expect("the setting is written");
+    let id: identity::Id<identity::Locket> = read.parse().expect("the setting is an id");
+    let name = kernel::test::NAME
+        .parse()
+        .expect("the locket's name is a name");
+    assert_eq!(id, locket.root().child(&name).id());
+}

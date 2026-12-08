@@ -147,9 +147,17 @@ pub mod setting {
     pub const HOST: &str = "host";
     /// The locket's name.
     pub const LOCKET: &str = "locket";
+    /// The locket's id, as its 64 hexadecimal digits: the public key its declarations are
+    /// signed with.
+    pub const LOCKET_ID: &str = "locket-id";
     /// The key the component's host derives for it, as 64 hexadecimal digits: set where the
     /// component is granted `key`.
     pub const KEY: &str = "key";
+
+    /// Returns whether `name` is a setting the kernel gives, which no file states.
+    pub fn is_kernels(name: &str) -> bool {
+        matches!(name, HOST | LOCKET | LOCKET_ID | KEY)
+    }
 }
 
 /// A component on one of its hosts.

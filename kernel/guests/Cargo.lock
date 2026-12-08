@@ -117,6 +117,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "guest-settings"
+version = "0.0.0"
+dependencies = [
+ "wit-bindgen",
+]
+
+[[package]]
 name = "guest-site"
 version = "0.0.0"
 dependencies = [
