@@ -1,87 +1,71 @@
 //! [`Inner`]: a kernel's state, and the one operation it performs: delivering a request from a
-//! principal to a component's export, where the declaration allows it.
+//! principal to a component's export, where the declaration admits it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+use std::io;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use identity::paseto::{self, Claims};
-use identity::{Credential, EndpointId, Format, Host, Locket, Seed};
-use locket::declaration::{Declaration, Hosts, Source};
-use locket::kernel::{self, Status};
-use locket::{Client, Error, Hash, Interface, Placement, Principal, Request as _, Result, log};
-use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use identity::paseto;
+use identity::{Credential, EndpointId, Host, Signature};
+use locket::declaration::{Declaration, Signed, Source};
+use locket::kernel::{self, Diagnostic, State, Status};
+use locket::{Client, Error, Import, Interface, Placement, Principal, Request as _, Result, log, native};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::instance::{Backoff, Jobs, Slot};
-use crate::wire::{self, HttpResponse, Sender};
+use crate::protocol::{self, Served};
+use crate::store::{self, Protect, Store};
+use crate::wire::{self, HttpResponse, Stream};
 use crate::{Builder, Clock, Directories, Handler, Proc, Wire, handler, web};
 
-/// The key a kernel is constructed with: a host's credential, or an operator's locket seed.
-#[derive(Debug)]
-pub(crate) enum Keys {
-    /// A host's kernel.
-    Host(Credential<Host>),
-    /// An operator's kernel.
-    Operator(Seed<Locket>),
-}
+/// How often the kernel publishes its status while nothing changes.
+const STATUS: Duration = Duration::from_secs(60);
 
-/// How long an operator's token for its endpoint is valid.
-const TOKEN: Duration = Duration::from_secs(10 * 60);
+/// The most lines of standard error published at once.
+const LINES: usize = 64;
+
+/// The bytes a stream between two components of this kernel holds in flight each way.
+const PIPE: usize = 64 << 10;
 
 /// A kernel's state.
 pub(crate) struct Inner {
     me: Weak<Inner>,
-    principal: Principal,
-    /// The host's name, on a host's kernel.
-    host: Option<String>,
-    pub(crate) keys: Keys,
-    /// The locket's id, which signs an operator's token.
-    locket: [u8; 32],
+    pub(crate) credential: Credential<Host>,
+    /// The host's name.
+    pub(crate) host: String,
     wire: Arc<dyn Wire>,
+    pub(crate) store: Store,
     pub(crate) proc: Arc<dyn Proc>,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) seed: Option<u64>,
     pub(crate) directories: Directories,
-    applied: watch::Sender<Option<Arc<Applied>>>,
+    /// The declaration applied.
+    applied: watch::Sender<Option<Arc<Declaration>>>,
+    /// Held while a declaration is compared with the one applied, kept and applied.
+    declaring: Mutex<()>,
     slots: Mutex<BTreeMap<String, Slot>>,
     /// The handlers in the kernel's own code, by component and package.
     natives: Mutex<BTreeMap<(String, String), Arc<dyn Handler>>>,
-    /// The operator's endpoint that last sent a request.
-    operator: Mutex<Option<EndpointId>>,
-    watcher: Mutex<Option<JoinHandle<()>>>,
+    /// The protocols of native components, by ALPN.
+    protocols: BTreeMap<Vec<u8>, Served>,
+    /// Notified at each change of what the kernel runs.
+    pub(crate) changed: Arc<Notify>,
+    /// The lines its components write to standard error.
+    pub(crate) diagnostics: mpsc::UnboundedSender<Diagnostic>,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl fmt::Debug for Inner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Inner")
-            .field("principal", &self.principal)
+            .field("host", &self.host)
             .field("directories", &self.directories)
             .finish_non_exhaustive()
     }
-}
-
-/// The declaration a kernel applies.
-#[derive(Debug)]
-pub(crate) struct Applied {
-    pub(crate) declaration: Arc<Declaration>,
-    /// Its offset in the log; `None` where an operator handed it.
-    pub(crate) offset: Option<u64>,
-    /// The operator that handed it, which serves its blobs.
-    pub(crate) operator: Option<EndpointId>,
-}
-
-/// The declaration as the cache directory keeps it.
-#[derive(Serialize, Deserialize)]
-struct Cached {
-    offset: Option<u64>,
-    declaration: Declaration,
-}
-
-impl Format for Cached {
-    const NAME: &'static str = "a cached declaration";
 }
 
 /// Where a request is delivered.
@@ -94,172 +78,190 @@ pub(crate) enum Place {
 }
 
 impl Inner {
-    /// Starts the kernel `builder` states: listens on its wire, applies the declaration its cache
-    /// holds, and on a host reads the newest from the log.
-    pub(crate) fn start(builder: Builder) -> Arc<Inner> {
-        let (principal, host, locket) = match &builder.keys {
-            Keys::Host(credential) => {
-                let host = credential.names().host.to_string();
-                (
-                    Principal::Host(host.clone()),
-                    Some(host),
-                    *credential.locket().as_bytes(),
-                )
-            }
-            Keys::Operator(locket) => (Principal::Operator, None, *locket.id().as_bytes()),
+    /// Starts the kernel `builder` states: opens its store, listens on its wire, applies the
+    /// declaration it keeps, and reads the newest from the log.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a store or a release that does not open.
+    pub(crate) async fn start(builder: Builder) -> io::Result<Arc<Inner>> {
+        let Builder {
+            credential,
+            wire,
+            directories,
+            proc,
+            clock,
+            seed,
+            release,
+            memory,
+            protocols,
+        } = builder;
+        let own = directories.state.join(native::KERNEL);
+        std::fs::create_dir_all(&own)?;
+        let (protect, asked) = mpsc::channel(1);
+        let store = if memory {
+            Store::memory(wire.clone(), clock.clone(), protect)
+        } else {
+            Store::open(&own.join("blobs"), wire.clone(), clock.clone(), protect).await?
         };
+        if let Some(release) = &release {
+            store.release(release).await?;
+        }
+        let (diagnostics, lines) = mpsc::unbounded_channel();
+        let host = credential.names().host.to_string();
         let inner = Arc::new_cyclic(|me| Inner {
             me: me.clone(),
-            principal,
+            credential,
             host,
-            keys: builder.keys,
-            locket,
-            wire: builder.wire,
-            proc: builder.proc,
-            clock: builder.clock,
-            seed: builder.seed,
-            directories: builder.directories,
+            wire,
+            store,
+            proc,
+            clock,
+            seed,
+            directories,
             applied: watch::Sender::new(None),
+            declaring: Mutex::default(),
             slots: Mutex::default(),
             natives: Mutex::default(),
-            operator: Mutex::default(),
-            watcher: Mutex::default(),
+            protocols,
+            changed: Arc::default(),
+            diagnostics,
+            tasks: Mutex::default(),
         });
-        inner.wire.listen(wire::inbound(&inner));
-        let native = handler::Kernel(Arc::downgrade(&inner));
-        inner.register(kernel::NAME, kernel::Request::PACKAGE, Arc::new(native));
-        let cached = std::fs::read(inner.directories.cache.join("declaration")).ok();
-        let cached = cached.and_then(|bytes| Cached::decode(&bytes).ok());
-        let after = cached.as_ref().and_then(|cached| cached.offset);
-        if let Some(cached) = cached {
-            let declaration = Arc::new(cached.declaration);
-            inner.apply(Applied {
-                declaration,
-                offset: cached.offset,
-                operator: None,
-            });
+        let alpns = inner.protocols.keys().cloned();
+        let alpns = alpns.chain([store::ALPN.to_vec()]).collect();
+        inner.wire.listen(wire::inbound(&inner), alpns);
+        let declare = handler::Kernel(Arc::downgrade(&inner));
+        inner.register(native::KERNEL, kernel::Declare::PACKAGE, Arc::new(declare));
+        if let Ok(bytes) = std::fs::read(inner.kept())
+            && let Ok(signed) = locket::decode::<Signed>(&bytes)
+            && let Err(error) = inner.declare(signed)
+        {
+            tracing::warn!("the declaration kept does not apply: {error}");
         }
-        if inner.host.is_some() {
-            let watcher = tokio::spawn(read_declarations(Arc::downgrade(&inner), after));
-            *lock(&inner.watcher) = Some(watcher);
-        }
-        inner
+        let me = Arc::downgrade(&inner);
+        *lock(&inner.tasks) = vec![
+            tokio::spawn(read_declarations(me.clone())),
+            tokio::spawn(publish_status(me.clone())),
+            tokio::spawn(publish_diagnostics(me.clone(), lines)),
+            tokio::spawn(protect(me, asked)),
+        ];
+        Ok(inner)
     }
 
-    /// Stops every instance and the reading of the log.
+    /// Stops every instance and every task of the kernel, and closes its store.
     pub(crate) fn stop(&self) {
-        if let Some(watcher) = lock(&self.watcher).take() {
-            watcher.abort();
+        for task in std::mem::take(&mut *lock(&self.tasks)) {
+            task.abort();
         }
-        let slots = std::mem::take(&mut *lock(&self.slots));
-        drop(slots);
+        drop(std::mem::take(&mut *lock(&self.slots)));
         lock(&self.natives).clear();
-    }
-
-    pub(crate) fn principal(&self) -> &Principal {
-        &self.principal
+        let store = self.store.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { store.shutdown().await });
+        }
     }
 
     pub(crate) fn id(&self) -> EndpointId {
         self.wire.id()
     }
 
-    /// Returns the declaration applied.
-    pub(crate) fn declaration(&self) -> Option<Arc<Declaration>> {
-        self.applied
-            .borrow()
-            .as_ref()
-            .map(|applied| applied.declaration.clone())
+    /// Returns the file the kernel keeps its declaration in.
+    fn kept(&self) -> PathBuf {
+        self.directories
+            .state
+            .join(native::KERNEL)
+            .join("declaration")
     }
 
-    /// Returns the declaration applied, with its offset and operator.
-    pub(crate) fn applied(&self) -> Option<Arc<Applied>> {
+    /// Returns the declaration applied.
+    pub(crate) fn declaration(&self) -> Option<Arc<Declaration>> {
         self.applied.borrow().clone()
     }
 
-    /// Returns the operator's endpoint that last sent a request.
-    pub(crate) fn operator(&self) -> Option<EndpointId> {
-        *lock(&self.operator)
-    }
-
-    /// Applies `declaration`, which `operator` handed, until the log holds a newer one.
-    pub(crate) fn declare(&self, declaration: Declaration, operator: Option<EndpointId>) {
-        let declaration = Arc::new(declaration);
-        self.apply(Applied {
-            declaration,
-            offset: None,
-            operator,
+    /// Applies `signed` where the locket's key signed it and its serial is above the one
+    /// applied, and keeps it on disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] where the signature is not the locket key's, the bytes are no
+    /// declaration, or its serial is below the one applied.
+    pub(crate) fn declare(&self, signed: Signed) -> Result<()> {
+        let signature = <[u8; 64]>::try_from(signed.signature.as_slice())
+            .map_err(|_| Error::Reject("a signature is 64 bytes".into()))?;
+        let signature = Signature::from_bytes(&signature);
+        self.credential
+            .locket()
+            .verify(&signed.declaration, &signature)
+            .map_err(|_| Error::Reject("the locket's key did not sign the declaration".into()))?;
+        let declaration: Declaration = locket::decode(&signed.declaration)?;
+        let _declaring = lock(&self.declaring);
+        if let Some(held) = self.declaration() {
+            if declaration.serial == held.serial {
+                return Ok(());
+            }
+            if declaration.serial < held.serial {
+                return Err(Error::Reject(format!(
+                    "declaration {} is older than {}",
+                    declaration.serial, held.serial
+                )));
+            }
+        }
+        let bytes = locket::encode(&signed);
+        let written = identity::file::write(self.kept(), 0o600, |file| {
+            io::Write::write_all(file, &bytes)
         });
+        if let Err(error) = written {
+            tracing::warn!("keeping the declaration failed: {error}");
+        }
+        self.applied.send_replace(Some(Arc::new(declaration)));
+        self.run();
+        Ok(())
     }
 
     /// Returns what the kernel runs.
     pub(crate) fn status(&self) -> Status {
-        let applied = self.applied();
-        let natives = lock(&self.natives);
+        let declaration = self.declaration();
         let slots = lock(&self.slots);
-        let mut components = Vec::new();
-        for (name, component) in applied
+        let placed = declaration
             .iter()
-            .flat_map(|applied| &applied.declaration.components)
-        {
-            if !self.runs(&component.hosts) {
-                continue;
-            }
-            let native = natives.keys().any(|(native, _)| native == name);
-            components.push(match slots.get(name) {
-                Some(slot) if !native => slot.status(name),
-                _ => kernel::Component {
-                    name: name.clone(),
-                    hash: None,
-                    state: kernel::State::Running,
-                },
-            });
-        }
+            .flat_map(|declaration| &declaration.components)
+            .filter(|(_, component)| component.hosts.contains(&self.host));
+        let components = placed
+            .map(|(name, component)| {
+                let state = match (&component.source, slots.get(name)) {
+                    (Source::Native, _) => State::Running,
+                    (Source::Blob(_), Some(slot)) => slot.state(),
+                    (Source::Blob(_), None) => State::Waiting("not started".into()),
+                };
+                (name.clone(), state)
+            })
+            .collect();
         Status {
-            host: self
-                .host
-                .clone()
-                .unwrap_or_else(|| self.principal.to_string()),
+            host: self.host.clone(),
             version: identity::VERSION.to_owned(),
-            declaration: applied.and_then(|applied| applied.offset),
+            serial: declaration.map(|declaration| declaration.serial),
             components,
         }
     }
 
-    /// Handles `package` for `component` with `handler`, in place of the component's export.
+    /// Handles `package` for the native component `component` with `handler`.
     pub(crate) fn register(&self, component: &str, package: &str, handler: Arc<dyn Handler>) {
         let key = (component.to_owned(), package.to_owned());
         lock(&self.natives).insert(key, handler);
-        lock(&self.slots).remove(component);
     }
 
-    /// Returns whether a component placed on `hosts` runs on this kernel.
-    fn runs(&self, hosts: &Hosts) -> bool {
-        match (hosts, &self.host) {
-            (Hosts::Named(hosts), Some(host)) => hosts.contains(host),
-            (Hosts::Operator, None) => true,
-            (Hosts::Named(_) | Hosts::Operator, _) => false,
-        }
-    }
-
-    /// Applies `applied`: starts each component it places here that is not running as it
-    /// states, stops each it no longer places, and writes it to the cache directory.
-    fn apply(&self, applied: Applied) {
-        let Some(me) = self.me.upgrade() else {
+    /// Runs what the declaration applied places on this host: starts each component of
+    /// WebAssembly that is not running as it states, and stops each it no longer places.
+    fn run(&self) {
+        let (Some(me), Some(declaration)) = (self.me.upgrade(), self.declaration()) else {
             return;
         };
-        let declaration = applied.declaration.clone();
-        let cached = Cached {
-            offset: applied.offset,
-            declaration: (*declaration).clone(),
-        };
-        self.applied.send_replace(Some(Arc::new(applied)));
-        let natives = lock(&self.natives);
-        let native = |name: &str| natives.keys().any(|(component, _)| component == name);
         let placed: BTreeMap<_, _> = declaration
             .components
             .iter()
-            .filter(|(name, component)| self.runs(&component.hosts) && !native(name))
+            .filter(|(_, component)| component.hosts.contains(&self.host))
+            .filter(|(_, component)| matches!(component.source, Source::Blob(_)))
             .collect();
         let mut slots = lock(&self.slots);
         slots.retain(|name, slot| {
@@ -267,138 +269,126 @@ impl Inner {
                 .get(name)
                 .is_some_and(|component| **component == slot.component)
         });
-        for (name, component) in &placed {
-            if !slots.contains_key(name.as_str()) {
-                let slot = Slot::start(&me, declaration.clone(), name, (*component).clone());
-                slots.insert(name.to_string(), slot);
+        for (name, component) in placed {
+            if !slots.contains_key(name) {
+                let slot = Slot::start(&me, declaration.clone(), name, component.clone());
+                slots.insert(name.clone(), slot);
             }
         }
-        let blobs = placed
-            .values()
-            .filter_map(|component| match &component.source {
-                Source::Blob(blob) => Some(blob.hash),
-                Source::Derivation(_) => None,
-            });
-        let hashes: Vec<Hash> = blobs.chain(slots.values().filter_map(Slot::hash)).collect();
-        let cache = self.directories.cache.clone();
-        tokio::task::spawn_blocking(move || {
-            let written = identity::file::write(cache.join("declaration"), 0o600, |file| {
-                std::io::Write::write_all(file, &cached.encode())
-            });
-            if let Err(error) = written {
-                tracing::warn!("caching the declaration failed: {error}");
-            }
-            prune(&cache.join("components"), &hashes);
-        });
+        self.changed.notify_one();
+    }
+
+    /// Returns the name of the host whose kernel `peer` is, where the declaration lists it.
+    fn host_of(&self, declaration: &Declaration, peer: EndpointId) -> Option<String> {
+        declaration
+            .hosts
+            .iter()
+            .find(|(_, host)| host.id == *peer.as_bytes())
+            .map(|(name, _)| name.clone())
+    }
+
+    /// Returns the principal of `component` on the kernel `peer`: the component on the host the
+    /// declaration lists with `peer`'s key, or anonymous.
+    fn principal_of(&self, peer: EndpointId, component: &str) -> Principal {
+        let host = self
+            .declaration()
+            .and_then(|declaration| self.host_of(&declaration, peer));
+        match host {
+            Some(host) => Principal::Component(Placement {
+                component: component.to_owned(),
+                host,
+            }),
+            None => Principal::Anonymous,
+        }
     }
 
     /// Answers `request` from `peer`.
-    pub(crate) async fn inbound(
-        &self,
-        peer: EndpointId,
-        request: wire::Request,
-    ) -> Result<Vec<u8>> {
+    pub(crate) async fn inbound(&self, peer: EndpointId, request: wire::Request) -> Result<Vec<u8>> {
         let principal = self.principal_of(peer, &request.sender);
-        let wire::Request {
-            target,
-            package,
-            interface,
-            bytes,
-            ..
-        } = request;
-        self.deliver(principal, &target, &package, interface, bytes)
+        self.deliver(principal, &request.target, request.import, request.bytes)
             .await
     }
 
-    /// Answers the `wasi:http` request `request` from `peer`, a host or an operator.
+    /// Answers the `wasi:http` request `request` from `peer`, a host of the locket's edge.
     pub(crate) async fn inbound_http(&self, peer: EndpointId, request: wire::Http) -> HttpResponse {
-        match self.principal_of(peer, &request.sender) {
-            Principal::Host(_) | Principal::Component(_) | Principal::Operator => {
-                self.serve_http(&request.target, request.request).await
-            }
-            Principal::Person(_) | Principal::Anonymous => web::status(http::StatusCode::FORBIDDEN),
-        }
-    }
-
-    /// Returns the principal of a request from `peer` that `sender` states.
-    ///
-    /// A host of the declaration is the host, or its component the sender names; an endpoint
-    /// whose token the locket's key signed is the operator; any other is anonymous.
-    fn principal_of(&self, peer: EndpointId, sender: &Sender) -> Principal {
-        if let Some(declaration) = self.declaration() {
-            let host = declaration
-                .hosts
-                .iter()
-                .find(|(_, host)| host.id == *peer.as_bytes());
-            if let Some((host, _)) = host {
-                return match &sender.component {
-                    Some(component) => Principal::Component(Placement {
-                        component: component.clone(),
-                        host: host.clone(),
-                    }),
-                    None => Principal::Host(host.clone()),
-                };
-            }
-        }
-        let now = self.clock.now().as_secs();
-        let operator = sender.token.as_deref().is_some_and(|token| {
-            paseto::verify(token, &self.locket, now)
-                .is_ok_and(|claims| claims.subject == hex::encode(peer.as_bytes()))
+        let edge = self.declaration().is_some_and(|declaration| {
+            self.host_of(&declaration, peer)
+                .is_some_and(|host| declaration.edge().contains(&host.as_str()))
         });
-        if operator {
-            *lock(&self.operator) = Some(peer);
-            return Principal::Operator;
+        if !edge {
+            return web::status(http::StatusCode::FORBIDDEN);
         }
-        Principal::Anonymous
+        self.serve_http(&request.target, request.request).await
     }
 
-    /// Returns the operator's token for its endpoint; `None` on a host.
-    fn token(&self) -> Option<String> {
-        let Keys::Operator(locket) = &self.keys else {
-            return None;
+    /// Serves `stream`, which `peer` opened on the protocol `alpn`: the blob store's to the
+    /// declaration's hosts, and a native protocol's where the declaration admits its opening.
+    pub(crate) async fn inbound_stream(&self, peer: EndpointId, alpn: &[u8], mut stream: Stream) {
+        let Some(declaration) = self.declaration() else {
+            return;
         };
-        let issued = self.clock.now().as_secs();
-        let claims = Claims {
-            subject: hex::encode(self.id().as_bytes()),
-            issued,
-            expires: issued + TOKEN.as_secs(),
+        if alpn == store::ALPN {
+            if self.host_of(&declaration, peer).is_some() {
+                self.store.serve(stream).await;
+            }
+            return;
+        }
+        let Some(served) = self.protocols.get(alpn).cloned() else {
+            return;
         };
-        Some(paseto::sign(&locket.endpoint_key(), &claims))
+        let component = match protocol::opening(&mut stream).await {
+            Ok(component) => component,
+            Err(error) => {
+                tracing::debug!("an opening failed: {error}");
+                return;
+            }
+        };
+        let principal = self.principal_of(peer, &component);
+        let import = Import {
+            package: served.package.clone(),
+            interface: Interface::Client,
+        };
+        let verdict = if declaration.admits(&principal, &served.component, &import) {
+            Ok(())
+        } else {
+            Err(refused(&principal, &served.component, &import))
+        };
+        let admitted = verdict.is_ok();
+        if protocol::answer(&mut stream, &verdict).await.is_ok() && admitted {
+            served.protocol.serve(principal, stream).await;
+        }
     }
 
-    /// Delivers `bytes` from `principal` on the interface `interface` of `package` to `target`,
-    /// where the declaration admits it: to the handler registered for it, or to the export of
-    /// its instance.
+    /// Delivers `bytes` from `principal` on `import` to `target`, where the declaration admits
+    /// it: to the handler registered for it, or to the export of its instance.
+    ///
+    /// A declaration for the kernel is delivered from any principal: its signature is its
+    /// authority.
     pub(crate) async fn deliver(
         &self,
         principal: Principal,
         target: &str,
-        package: &str,
-        interface: Interface,
+        import: Import,
         bytes: Vec<u8>,
     ) -> Result<Vec<u8>> {
-        let admitted = match self.declaration() {
-            Some(declaration) => declaration.admits(&principal, target, package, interface),
-            None => principal == Principal::Operator,
-        };
+        let declaring = target == native::KERNEL
+            && import.package == kernel::Declare::PACKAGE
+            && import.interface == Interface::Client;
+        let admitted = declaring
+            || self
+                .declaration()
+                .is_some_and(|declaration| declaration.admits(&principal, target, &import));
         if !admitted {
-            return Err(Error::Reject(format!(
-                "{principal} may not send `{package}/{interface}` to `{target}`"
-            )));
+            return Err(refused(&principal, target, &import));
         }
-        let served = match interface {
-            Interface::Client => package,
-            _ => log::Request::PACKAGE,
-        };
+        let export = export(&import).to_owned();
         let native = lock(&self.natives)
-            .get(&(target.to_owned(), served.to_owned()))
+            .get(&(target.to_owned(), export.clone()))
             .cloned();
         if let Some(native) = native {
-            return native.handle(principal, bytes).await;
+            return native.handle(principal, import, bytes).await;
         }
-        self.jobs(target)?
-            .request(principal, served.to_owned(), bytes)
-            .await
+        self.jobs(target)?.request(principal, import, bytes).await
     }
 
     /// Returns the jobs of `target`'s instance on this kernel.
@@ -410,48 +400,23 @@ impl Inner {
     }
 
     /// Returns where a request for `component` is delivered: on `host`, or where the declaration
-    /// routes it from this kernel.
+    /// runs it, this host first.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Reject`] where the declaration names no such host or component, and
     /// [`Error::Retry`] where this kernel holds no declaration.
     pub(crate) fn place(&self, component: &str, host: Option<&str>) -> Result<Place> {
-        let declaration = self.declaration();
+        let declaration = self.declaration().ok_or_else(undeclared)?;
         let host = match host {
             Some(host) => host,
-            None if lock(&self.natives)
-                .keys()
-                .any(|(native, _)| native == component) =>
-            {
-                return Ok(Place::Local);
-            }
-            None => {
-                let declaration = declaration.as_deref().ok_or_else(undeclared)?;
-                let hosts = declaration
-                    .components
-                    .get(component)
-                    .map(|component| &component.hosts);
-                match hosts {
-                    None => return Err(Error::Reject(format!("no component `{component}`"))),
-                    Some(Hosts::Operator) if self.host.is_none() => return Ok(Place::Local),
-                    Some(Hosts::Operator) => {
-                        return Err(Error::Retry(format!("`{component}` runs on an operator")));
-                    }
-                    Some(Hosts::Named(_)) => {
-                        let from = self.host.as_deref().unwrap_or_default();
-                        let host = declaration.host(component, from);
-                        let host = host
-                            .ok_or_else(|| Error::Reject(format!("no host runs `{component}`")))?;
-                        return self.place(component, Some(host));
-                    }
-                }
-            }
+            None => declaration
+                .host(component, &self.host)
+                .ok_or_else(|| Error::Reject(format!("no host runs `{component}`")))?,
         };
-        if self.host.as_deref() == Some(host) {
+        if host == self.host {
             return Ok(Place::Local);
         }
-        let declaration = declaration.ok_or_else(undeclared)?;
         let id = declaration.hosts.get(host).map(|host| host.id);
         let id = id.ok_or_else(|| Error::Reject(format!("no host `{host}`")))?;
         EndpointId::from_bytes(&id)
@@ -459,38 +424,29 @@ impl Inner {
             .map_err(|error| Error::Reject(format!("invalid id of `{host}`: {error}")))
     }
 
-    /// Sends `bytes` from `sender`, a component of this kernel's or the kernel itself, on the
-    /// interface `interface` of `package` to `target`, at `place`.
+    /// Sends `bytes` from `sender`, a component of this host, on `import` to `target`, at
+    /// `place`.
     pub(crate) async fn send(
         &self,
         place: Place,
-        sender: Option<&str>,
+        sender: &str,
         target: &str,
-        package: &str,
-        interface: Interface,
+        import: Import,
         bytes: Vec<u8>,
     ) -> Result<Vec<u8>> {
         match place {
             Place::Local => {
-                let principal = match (sender, &self.host) {
-                    (Some(component), Some(host)) => Principal::Component(Placement {
-                        component: component.to_owned(),
-                        host: host.clone(),
-                    }),
-                    _ => self.principal.clone(),
-                };
-                self.deliver(principal, target, package, interface, bytes)
-                    .await
+                let principal = Principal::Component(Placement {
+                    component: sender.to_owned(),
+                    host: self.host.clone(),
+                });
+                self.deliver(principal, target, import, bytes).await
             }
             Place::Peer(peer) => {
                 let request = wire::Request {
-                    sender: Sender {
-                        component: sender.map(str::to_owned),
-                        token: self.token(),
-                    },
+                    sender: sender.to_owned(),
                     target: target.to_owned(),
-                    package: package.to_owned(),
-                    interface,
+                    import,
                     bytes,
                 };
                 self.wire.send(peer, request).await
@@ -498,8 +454,8 @@ impl Inner {
         }
     }
 
-    /// Sends `bytes` from the component `component` on the import `interface` of `package`,
-    /// where the declaration routes it.
+    /// Sends `bytes` from the component `component` of this host on the import `interface` of
+    /// `package`, where the declaration routes it.
     pub(crate) async fn send_from(
         &self,
         component: &str,
@@ -508,51 +464,43 @@ impl Inner {
         bytes: Vec<u8>,
     ) -> Result<Vec<u8>> {
         let declaration = self.declaration().ok_or_else(undeclared)?;
-        let target = declaration
-            .route(component, package, interface)
-            .ok_or_else(|| {
-                Error::Reject(format!(
-                    "no route for `{package}/{interface}` from `{component}`"
-                ))
-            })?;
+        let import = Import {
+            package: package.to_owned(),
+            interface,
+        };
+        let target = declaration.route(component, &import).ok_or_else(|| {
+            Error::Reject(format!(
+                "no route for `{package}/{interface}` from `{component}`"
+            ))
+        })?;
         let place = self.place(target, None)?;
-        self.send(place, Some(component), target, package, interface, bytes)
-            .await
+        self.send(place, component, target, import, bytes).await
     }
 
-    /// Sends `bytes` from the kernel itself on the interface `interface` of `package`, to the
-    /// package's handler for `client` and to `log` for a topic's.
-    pub(crate) async fn send_own(
-        &self,
-        package: &str,
-        interface: Interface,
-        bytes: Vec<u8>,
-    ) -> Result<Vec<u8>> {
-        let declaration = self.declaration().ok_or_else(undeclared)?;
-        let target = handler_of(&declaration, package, interface)?;
-        let place = self.place(target, None)?;
-        self.send(place, None, target, package, interface, bytes)
-            .await
+    /// Opens a stream from the component `component` of this host on the protocol `alpn` of
+    /// the native component that serves it on `host`, and returns it once admitted.
+    pub(crate) async fn open(&self, component: &str, host: &str, alpn: &[u8]) -> Result<Stream> {
+        let mut stream = match self.place(native::KERNEL, Some(host))? {
+            Place::Local => {
+                let (stream, served) = Stream::pair(PIPE);
+                let (me, alpn) = (self.me.clone(), alpn.to_vec());
+                let id = self.id();
+                tokio::spawn(async move {
+                    if let Some(me) = me.upgrade() {
+                        me.inbound_stream(id, &alpn, served).await;
+                    }
+                });
+                stream
+            }
+            Place::Peer(peer) => self.wire.open(peer, alpn).await?,
+        };
+        protocol::open(&mut stream, component).await?;
+        Ok(stream)
     }
 
-    /// Sends `bytes` from the kernel itself to the operator `peer`, on the interface `interface`
-    /// of `package`, for its handler.
-    async fn send_operator(
-        &self,
-        peer: EndpointId,
-        package: &str,
-        interface: Interface,
-        bytes: Vec<u8>,
-    ) -> Result<Vec<u8>> {
-        let declaration = self.declaration().ok_or_else(undeclared)?;
-        let target = handler_of(&declaration, package, interface)?;
-        self.send(Place::Peer(peer), None, target, package, interface, bytes)
-            .await
-    }
-
-    /// Answers the `wasi:http` request `request` from a component of this kernel's, routed by
-    /// its authority to the component that serves the name: from the person its bearer token
-    /// names, or from anyone.
+    /// Answers the `wasi:http` request `request` from the component `component` of this host,
+    /// routed by its authority to the component that serves the name: from the person its
+    /// bearer token names, or from anyone.
     pub(crate) async fn route_http(
         &self,
         component: &str,
@@ -573,10 +521,10 @@ impl Inner {
             None => Principal::Anonymous,
             Some(token) => {
                 let now = self.clock.now().as_secs();
-                let person = declaration
-                    .issuers
-                    .iter()
-                    .find_map(|issuer| paseto::verify(token, issuer, now).ok());
+                let keys = declaration.issuer.iter().flat_map(|issuer| &issuer.keys);
+                let person = keys
+                    .into_iter()
+                    .find_map(|key| paseto::verify(token, key, now).ok());
                 match person {
                     Some(claims) => Principal::Person(claims.subject),
                     None => return Ok(web::status(http::StatusCode::UNAUTHORIZED)),
@@ -594,12 +542,8 @@ impl Inner {
         Ok(match place {
             Place::Local => self.serve_http(target, request).await,
             Place::Peer(peer) => {
-                let sender = Sender {
-                    component: Some(component.to_owned()),
-                    token: self.token(),
-                };
                 let http = wire::Http {
-                    sender,
+                    sender: component.to_owned(),
                     target: target.to_owned(),
                     request,
                 };
@@ -609,28 +553,54 @@ impl Inner {
     }
 
     /// Answers `request` in `target`'s instance on this kernel.
-    async fn serve_http(&self, target: &str, request: wire::HttpRequest) -> HttpResponse {
+    pub(crate) async fn serve_http(&self, target: &str, request: wire::HttpRequest) -> HttpResponse {
         match self.jobs(target) {
             Ok(jobs) => jobs.http(request).await,
             Err(_) => web::status(http::StatusCode::SERVICE_UNAVAILABLE),
         }
     }
+
+    /// Returns the ids of the store hosts but this one's, the first leading.
+    pub(crate) fn stores(&self) -> Vec<EndpointId> {
+        let Some(declaration) = self.declaration() else {
+            return Vec::new();
+        };
+        declaration
+            .stores()
+            .into_iter()
+            .filter_map(|host| declaration.hosts.get(host))
+            .filter_map(|host| EndpointId::from_bytes(&host.id).ok())
+            .collect()
+    }
+
+    /// Returns the id of the host `host`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] where the declaration lists no such host.
+    pub(crate) fn id_of(&self, host: &str) -> Result<EndpointId> {
+        match self.place(native::KERNEL, Some(host))? {
+            Place::Local => Ok(self.id()),
+            Place::Peer(peer) => Ok(peer),
+        }
+    }
 }
 
-/// Returns the component that handles the interface `interface` of `package`: the package's
-/// handler for `client`, and `log` for a topic's.
-fn handler_of<'a>(
-    declaration: &'a Declaration,
-    package: &str,
-    interface: Interface,
-) -> Result<&'a str> {
-    let served = match interface {
-        Interface::Client => package,
-        _ => log::Request::PACKAGE,
-    };
-    declaration
-        .handler(served)
-        .ok_or_else(|| Error::Reject(format!("no one component handles `{served}`")))
+/// Returns the package whose export handles a request on `import`: the package's own for a
+/// `client`, and `locket:log@1`'s, which `log` exports, for a topic's three.
+pub(crate) fn export(import: &Import) -> &str {
+    match import.interface {
+        Interface::Client | Interface::Handler => &import.package,
+        Interface::Producer | Interface::Reader | Interface::Consumer => log::Named::PACKAGE,
+    }
+}
+
+/// Returns the refusal of a request on `import` from `principal` to `target`.
+fn refused(principal: &Principal, target: &str, import: &Import) -> Error {
+    Error::Reject(format!(
+        "{principal} may not send `{}/{}` to `{target}`",
+        import.package, import.interface
+    ))
 }
 
 /// Returns the error of a request a kernel cannot route before it holds a declaration.
@@ -643,80 +613,48 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Removes each component file of `directory`, `<hash>.wasm`, but those of `hashes`.
-fn prune(directory: &std::path::Path, hashes: &[Hash]) {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(hash) = name.to_str().and_then(|name| name.strip_suffix(".wasm")) else {
-            continue;
-        };
-        if !hashes.iter().any(|kept| kept.to_string() == hash) {
-            drop(std::fs::remove_file(entry.path()));
-        }
-    }
-}
+/// A native component of a kernel, as a [`Client`] of its imports.
+pub(crate) struct As<'a>(pub(crate) &'a Inner, pub(crate) &'a str);
 
-/// The kernel as a [`Client`] of the components that serve it.
-pub(crate) struct Own<'a>(pub(crate) &'a Inner);
-
-impl Client for Own<'_> {
+impl Client for As<'_> {
     async fn send_bytes(
         &self,
         package: &str,
         interface: Interface,
         request: Vec<u8>,
     ) -> Result<Vec<u8>> {
-        self.0.send_own(package, interface, request).await
+        self.0.send_from(self.1, package, interface, request).await
     }
 }
 
-/// The kernel as a [`Client`] of an operator's handlers.
-pub(crate) struct Operator<'a>(pub(crate) &'a Inner, pub(crate) EndpointId);
-
-impl Client for Operator<'_> {
-    async fn send_bytes(
-        &self,
-        package: &str,
-        interface: Interface,
-        request: Vec<u8>,
-    ) -> Result<Vec<u8>> {
-        self.0
-            .send_operator(self.1, package, interface, request)
-            .await
-    }
-}
-
-/// Applies the newest declaration of the log, as it is published, after the offset `after`.
-async fn read_declarations(inner: Weak<Inner>, mut after: Option<u64>) {
+/// Applies the newest declaration of the log, as it is published, read as the component
+/// `kernel`.
+async fn read_declarations(inner: Weak<Inner>) {
     let mut backoff = Backoff::new();
+    let mut after = None;
     loop {
         let Some(kernel) = inner.upgrade() else {
             return;
         };
         let mut changed = kernel.applied.subscribe();
+        let reader = As(&kernel, native::KERNEL);
         let read = match after {
-            None => match Own(&kernel).get::<Declaration>(&()).await {
+            None => match reader.get::<Signed>(&()).await {
                 Ok(Some(record)) => Ok(vec![record]),
-                Ok(None) => Own(&kernel).watch::<Declaration>(None, 16).await,
+                Ok(None) => reader.watch::<Signed>(None, 16).await,
                 Err(error) => Err(error),
             },
-            Some(_) => Own(&kernel).watch::<Declaration>(after, 16).await,
+            Some(_) => reader.watch::<Signed>(after, 16).await,
         };
         match read {
-            Ok(mut records) => {
+            Ok(records) => {
                 backoff.reset();
-                if let Some(record) = records.pop() {
+                if let Some(record) = records.into_iter().next_back() {
                     after = Some(record.offset);
-                    if let Some(declaration) = record.value {
-                        let declaration = Arc::new(declaration);
-                        kernel.apply(Applied {
-                            declaration,
-                            offset: after,
-                            operator: None,
-                        });
+                    if let Some(signed) = record.value
+                        && let Err(error) = kernel.declare(signed)
+                    {
+                        tracing::warn!("the declaration published does not apply: {error}");
                     }
                 }
             }
@@ -730,4 +668,82 @@ async fn read_declarations(inner: Weak<Inner>, mut after: Option<u64>) {
             }
         }
     }
+}
+
+/// Publishes the kernel's status as the component `kernel`: at each change of what it runs,
+/// and every [`STATUS`].
+async fn publish_status(inner: Weak<Inner>) {
+    let Some(changed) = inner.upgrade().map(|kernel| kernel.changed.clone()) else {
+        return;
+    };
+    let mut published = None;
+    loop {
+        let Some(kernel) = inner.upgrade() else {
+            return;
+        };
+        let status = kernel.status();
+        if published.as_ref() != Some(&status) || status.serial.is_none() {
+            match As(&kernel, native::KERNEL).publish(&status).await {
+                Ok(_) => published = Some(status),
+                Err(error) => tracing::debug!("publishing the status failed: {error}"),
+            }
+        }
+        drop(kernel);
+        tokio::select! {
+            () = changed.notified() => {}
+            () = tokio::time::sleep(STATUS) => published = None,
+        }
+    }
+}
+
+/// Publishes each line `lines` carries as the component `kernel`, a batch at a time.
+async fn publish_diagnostics(inner: Weak<Inner>, mut lines: mpsc::UnboundedReceiver<Diagnostic>) {
+    let mut batch = Vec::with_capacity(LINES);
+    while lines.recv_many(&mut batch, LINES).await > 0 {
+        let Some(kernel) = inner.upgrade() else {
+            return;
+        };
+        for diagnostic in batch.drain(..) {
+            if let Err(error) = As(&kernel, native::KERNEL).publish(&diagnostic).await {
+                tracing::debug!("publishing a diagnostic failed: {error}");
+            }
+        }
+    }
+}
+
+/// Answers each question the store's collector asks before a sweep: first removes the tags
+/// whose time has passed; then, on a store host, protects the hashes `log` names, asked as the
+/// component `blob`, and skips the sweep where `log` does not answer.
+async fn protect(inner: Weak<Inner>, mut asked: mpsc::Receiver<Protect>) {
+    while let Some(answer) = asked.recv().await {
+        let Some(kernel) = inner.upgrade() else {
+            return;
+        };
+        let protected = protected(&kernel).await;
+        if let Err(error) = &protected {
+            tracing::debug!("the collector skips its sweep: {error}");
+        }
+        drop(answer.send(protected.ok()));
+    }
+}
+
+/// Returns the hashes the collector protects beside the tags.
+async fn protected(kernel: &Inner) -> Result<HashSet<iroh_blobs::Hash>> {
+    kernel.store.expire().await?;
+    let store_host = kernel
+        .declaration()
+        .is_some_and(|declaration| declaration.stores().contains(&kernel.host.as_str()));
+    if !store_host {
+        return Ok(HashSet::new());
+    }
+    let hashes = kernel.store.hashes().await?;
+    let named = As(kernel, native::BLOB)
+        .send(log::Named(hashes.clone()))
+        .await?;
+    Ok(hashes
+        .into_iter()
+        .zip(named)
+        .filter(|(_, named)| *named)
+        .map(|(hash, _)| iroh_blobs::Hash::from_bytes(hash.0))
+        .collect())
 }

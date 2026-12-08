@@ -6,16 +6,20 @@ interface types {
     variant principal {
         /// A component, on the host named.
         component(placement),
-        /// A host's kernel.
-        host(string),
-        /// A `locket` process the locket's key admits.
-        operator,
         /// A person, by the address a token proves.
         person(string),
+        /// Nobody known.
         anonymous,
     }
 
+    /// A component on one of its hosts.
     record placement { component: string, host: string }
+
+    /// The four interfaces of a package a world imports.
+    enum %interface { client, producer, reader, consumer }
+
+    /// The import a request was sent on.
+    record %import { %package: string, %interface: %interface }
 
     /// Why a request has no response: it may be sent again later, or it is refused for good.
     variant error { retry(string), reject(string) }
@@ -29,8 +33,8 @@ interface client {
 
 /// The exporting side of a request.
 interface handler {
-    use types.{principal, error};
-    handle: async func(principal: principal, request: list<u8>) -> result<list<u8>, error>;
+    use types.{principal, %import, error};
+    handle: async func(principal: principal, %import: %import, request: list<u8>) -> result<list<u8>, error>;
 }
 
 world plug {

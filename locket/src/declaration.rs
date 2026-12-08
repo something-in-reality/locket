@@ -1,11 +1,13 @@
-//! `locket:declaration@1`: the whole system as stated.
+//! `locket:declaration@1`: the whole system as stated, signed by the locket's key.
 //!
-//! A [`Declaration`] is `locket.toml` and the worlds, evaluated: every host, every component,
-//! and what each may reach. `deploy` publishes it; every kernel applies the newest.
+//! A [`Declaration`] is `locket.toml` and the worlds, evaluated and built: every host, every
+//! component, and what each may reach. `deploy` publishes it as [`Signed`]; every kernel applies
+//! the newest whose signature the locket's key made and whose serial is above the one it holds.
+//! Signing and verifying are `identity`'s.
 //!
 //! The routes are a pure function of it. A component's world lists its lines; [`route`] binds an
 //! import to the component whose export serves it, and [`admits`] says whether a principal may
-//! send to a component. Every kernel and `log` decide by these two functions and nothing else.
+//! send to a component. Every kernel decides by these and nothing else.
 //!
 //! [`route`]: Declaration::route
 //! [`admits`]: Declaration::admits
@@ -14,49 +16,68 @@ use std::collections::BTreeMap;
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
+pub use world::{Line, Wasi, World};
 
-use crate::{Blob, Event, Interface, Placement, Principal, Request as _, blob, log, nix};
+use crate::{Blob, Event, Import, Interface, Placement, Principal, Request as _, decode, log, nix};
+
+/// The declaration as published: its encoding, and the locket's key's signature of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Signed {
+    /// The encoding of the [`Declaration`].
+    pub declaration: Vec<u8>,
+    /// The locket's key's signature of `declaration`.
+    pub signature: Vec<u8>,
+}
+
+impl Event for Signed {
+    const TOPIC: &'static str = "locket:declaration@1";
+    type Key = ();
+
+    fn key(&self) {}
+
+    /// Returns the blobs of the components the declaration names; none where it does not
+    /// decode.
+    fn blobs(&self) -> Vec<Blob> {
+        decode::<Declaration>(&self.declaration)
+            .map(|declaration| declaration.blobs())
+            .unwrap_or_default()
+    }
+}
 
 /// The whole system as stated: hosts, components, and through their worlds the routes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Declaration {
     /// The locket's name.
     pub locket: String,
+    /// One more than the declaration it replaces.
+    pub serial: u64,
     /// Each host, by name.
     pub hosts: BTreeMap<String, Host>,
     /// Each component, by name.
     pub components: BTreeMap<String, Component>,
-    /// The public keys whose tokens name a person: the key of `authentication` on each host it
-    /// runs on.
-    pub issuers: Vec<[u8; 32]>,
+    /// The component whose tokens name people, and the keys it signs with.
+    pub issuer: Option<Issuer>,
 }
 
-impl Event for Declaration {
-    const TOPIC: &'static str = "locket:declaration@1";
-    type Key = ();
-
-    fn key(&self) {}
-
-    fn blobs(&self) -> Vec<Blob> {
-        let systems = self.hosts.values().filter_map(|host| host.system.as_ref());
-        let components = self.components.values().map(|component| match &component.source {
-            Source::Blob(blob) => blob,
-            Source::Derivation(derivation) => &derivation.closure,
-        });
-        systems.map(|system| &system.closure).chain(components).cloned().collect()
-    }
+/// The component whose tokens name people, and the keys it signs with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Issuer {
+    /// The component.
+    pub component: String,
+    /// The public keys of its tokens: one for each host it runs on.
+    pub keys: Vec<[u8; 32]>,
 }
 
 /// A machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Host {
-    /// The public half of its kernel's key, which its seed derives: who it is on the wire.
+    /// The public half of its endpoint's key, which the key derives: who it is on the wire.
     pub id: [u8; 32],
     /// What it runs on.
     pub platform: Platform,
-    /// The system its modules evaluate to, which `nix` realises and `nixos` or `nix-darwin`
+    /// The system its modules evaluate to, which the cache holds and `nixos` or `nix-darwin`
     /// switches it to. `None` for a host locket does not switch.
-    pub system: Option<nix::Derivation>,
+    pub system: Option<nix::StorePath>,
     /// What makes the machine. `None` for a machine that exists.
     pub machine: Option<Machine>,
 }
@@ -96,12 +117,12 @@ pub struct Machine {
 /// A component: what a kernel runs, where, and what it may reach.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Component {
-    /// Where its WebAssembly comes from.
+    /// What it runs as.
     pub source: Source,
-    /// The lines of its world outside WASI.
-    pub world: Vec<Line>,
-    /// Where it runs.
-    pub hosts: Hosts,
+    /// Every line of its world: its packages', WASI's, and the native interfaces'.
+    pub world: World,
+    /// The hosts it runs on, one replica each.
+    pub hosts: Vec<String>,
     /// The DNS names it serves through `reverse-proxy`.
     pub names: Vec<String>,
     /// Who may open those names.
@@ -114,25 +135,14 @@ pub struct Component {
     pub memory: u64,
 }
 
-/// Where a component's WebAssembly comes from.
+/// What a component runs as.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Source {
-    /// A blob: one of locket's own components, which ship built.
+    /// WebAssembly, as a blob.
     Blob(Blob),
-    /// A derivation, which `nix` realises; [`nix::Run::Built`] names the blob.
-    Derivation(nix::Derivation),
+    /// Native code linked into the kernel, named in [`native`](crate::native).
+    Native,
 }
-
-/// Where a component runs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub enum Hosts {
-    /// On each of these hosts, as one replica each.
-    Named(Vec<String>),
-    /// In the `locket` process of an operator, while it runs.
-    Operator,
-}
-
-pub use world::Line;
 
 /// Who may open a component's names.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
@@ -152,8 +162,7 @@ pub enum Setting {
     Value(String),
     /// A secret, sealed to each host the component runs on, by the host's name: the encoding of
     /// `identity::Sealed`, under the host's seed, with the component's name and the setting's as
-    /// its two parts of associated data. A component of an operator's holds one, by `operator`,
-    /// sealed as to a host of that name.
+    /// its two parts of associated data.
     Sealed(BTreeMap<String, Vec<u8>>),
 }
 
@@ -192,16 +201,21 @@ pub struct Sockets {
     pub connect: Vec<String>,
 }
 
-/// The topics a host's kernel reads.
-const HOST_TOPICS: [&str; 2] = [Declaration::TOPIC, nix::Run::TOPIC];
-
 impl Declaration {
+    /// Returns the blobs of its components' WebAssembly.
+    pub fn blobs(&self) -> Vec<Blob> {
+        let blob = |component: &Component| match &component.source {
+            Source::Blob(blob) => Some(blob.clone()),
+            Source::Native => None,
+        };
+        self.components.values().filter_map(blob).collect()
+    }
+
     /// Returns the components that export `package`'s `handler`.
     pub fn handlers(&self, package: &str) -> Vec<&str> {
-        let line = |line: &Line| line.interface == Interface::Handler && line.package == package;
         self.components
             .iter()
-            .filter(|(_, component)| component.world.iter().any(line))
+            .filter(|(_, component)| component.world.states(package, Interface::Handler))
             .map(|(name, _)| name.as_str())
             .collect()
     }
@@ -215,20 +229,20 @@ impl Declaration {
         }
     }
 
-    /// Returns the component the import `interface` of `package` in `component`'s world is
-    /// routed to: for `client`, the package's one handler; for a topic's three, `log`.
+    /// Returns the component `import` in `component`'s world is routed to: for a `client`, the
+    /// package's one handler; for a topic's three, `log`'s.
     ///
-    /// Returns `None` where the world has no such line, or no one component serves it.
-    pub fn route(&self, component: &str, package: &str, interface: Interface) -> Option<&str> {
+    /// Returns `None` where the world has no such import, or no one component serves it.
+    pub fn route(&self, component: &str, import: &Import) -> Option<&str> {
         let world = &self.components.get(component)?.world;
-        if !world.iter().any(|line| line.interface == interface && line.package == package) {
+        if !world.states(&import.package, import.interface) {
             return None;
         }
-        match interface {
+        match import.interface {
             Interface::Handler => None,
-            Interface::Client => self.handler(package),
+            Interface::Client => self.handler(&import.package),
             Interface::Producer | Interface::Reader | Interface::Consumer => {
-                self.handler(log::Request::PACKAGE)
+                self.handler(log::Named::PACKAGE)
             }
         }
     }
@@ -238,71 +252,42 @@ impl Declaration {
     ///
     /// Returns `None` for a component no host runs.
     pub fn host<'a>(&'a self, component: &str, from: &'a str) -> Option<&'a str> {
-        match &self.components.get(component)?.hosts {
-            Hosts::Named(hosts) if hosts.iter().any(|host| host == from) => Some(from),
-            Hosts::Named(hosts) => hosts.first().map(String::as_str),
-            Hosts::Operator => None,
+        let hosts = &self.components.get(component)?.hosts;
+        if hosts.iter().any(|host| host == from) {
+            return Some(from);
         }
+        hosts.first().map(String::as_str)
     }
 
     /// Returns whether the declaration places `placement`'s component on its host.
     pub fn places(&self, placement: &Placement) -> bool {
-        match self.components.get(&placement.component).map(|component| &component.hosts) {
-            Some(Hosts::Named(hosts)) => hosts.contains(&placement.host),
-            Some(Hosts::Operator) | None => false,
-        }
+        self.components
+            .get(&placement.component)
+            .is_some_and(|component| component.hosts.contains(&placement.host))
     }
 
-    /// Returns whether `principal` may send on the interface `interface` of `package` to the
-    /// component `target`.
+    /// Returns whether `principal` may send a request on `import` to the component `target`.
     ///
-    /// | Principal | May |
-    /// |---|---|
-    /// | Operator | Anything |
-    /// | Component | What [`route`](Declaration::route) binds to `target` |
-    /// | Host | Read blobs, and the topics of the declaration and of builds |
-    /// | Person, anonymous | Nothing: they reach a component only through its names |
-    pub fn admits(
-        &self,
-        principal: &Principal,
-        target: &str,
-        package: &str,
-        interface: Interface,
-    ) -> bool {
-        match principal {
-            Principal::Operator => true,
-            Principal::Component(placement) => {
-                self.places(placement)
-                    && self.route(&placement.component, package, interface) == Some(target)
-            }
-            Principal::Host(host) => {
-                let blob = interface == Interface::Client && package == blob::Request::PACKAGE;
-                let topic = interface == Interface::Reader && HOST_TOPICS.contains(&package);
-                let served = if blob { package } else { log::Request::PACKAGE };
-                self.hosts.contains_key(host)
-                    && (blob || topic)
-                    && self.handler(served) == Some(target)
-            }
-            Principal::Person(_) | Principal::Anonymous => false,
+    /// A component may, where the declaration places it and [`route`](Declaration::route) binds
+    /// that import to `target`. A request of a package several components handle is admitted to
+    /// any of them, from a component whose world imports the package's `client`. Nobody else
+    /// may: a person reaches a component only through its names.
+    pub fn admits(&self, principal: &Principal, target: &str, import: &Import) -> bool {
+        let Principal::Component(placement) = principal else {
+            return false;
+        };
+        if !self.places(placement) {
+            return false;
         }
-    }
-
-    /// Returns whether `principal` may use the interface `interface` of `topic`: what `log`
-    /// authorizes each request by.
-    pub fn authorizes(&self, principal: &Principal, topic: &str, interface: Interface) -> bool {
-        match principal {
-            Principal::Operator => true,
-            Principal::Component(placement) => {
-                self.places(placement)
-                    && self.route(&placement.component, topic, interface).is_some()
-            }
-            Principal::Host(host) => {
-                self.hosts.contains_key(host)
-                    && interface == Interface::Reader
-                    && HOST_TOPICS.contains(&topic)
-            }
-            Principal::Person(_) | Principal::Anonymous => false,
+        if self.route(&placement.component, import) == Some(target) {
+            return true;
         }
+        let imports = |component: &Component| component.world.states(&import.package, import.interface);
+        let handlers = self.handlers(&import.package);
+        import.interface == Interface::Client
+            && handlers.len() > 1
+            && handlers.contains(&target)
+            && self.components.get(&placement.component).is_some_and(imports)
     }
 
     /// Returns the component that serves the DNS name `name`.
@@ -326,29 +311,56 @@ impl Declaration {
             }
             _ => false,
         };
-        matches!(principal, Principal::Operator) || component.access.iter().any(lists)
+        component.access.iter().any(lists)
     }
 
-    /// Returns what keeps the declaration from being applied: an import no one component serves,
-    /// a host a component names that the declaration does not state, a name two components
-    /// serve.
+    /// Returns the hosts of the components whose world imports `wasi:http/handler`: the hosts
+    /// the locket's names point at.
+    pub fn edge(&self) -> Vec<&str> {
+        let mut hosts: Vec<&str> = self
+            .components
+            .values()
+            .filter(|component| component.world.wasi.contains(&Wasi::HttpHandlerImport))
+            .flat_map(|component| component.hosts.iter().map(String::as_str))
+            .collect();
+        hosts.sort_unstable();
+        hosts.dedup();
+        hosts
+    }
+
+    /// Returns the store hosts: the hosts of `log`'s handler, the first leading.
+    pub fn stores(&self) -> Vec<&str> {
+        self.handler(log::Named::PACKAGE)
+            .and_then(|log| self.components.get(log))
+            .map(|log| log.hosts.iter().map(String::as_str).collect())
+            .unwrap_or_default()
+    }
+
+    /// Returns what keeps the declaration from being applied: an import no component serves, a
+    /// host a component names that the declaration does not state, a name two components serve.
+    ///
+    /// An import of a package's `client` that several components handle is served where the
+    /// importing component is native, which sends to each by name.
     pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
         for (name, component) in &self.components {
-            for line in &component.world {
-                if line.interface != Interface::Handler
-                    && self.route(name, &line.package, line.interface).is_none()
-                {
+            for line in &component.world.lines {
+                if line.interface == Interface::Handler {
+                    continue;
+                }
+                let import = Import { package: line.package.clone(), interface: line.interface };
+                let by_name = line.interface == Interface::Client
+                    && component.source == Source::Native
+                    && self.handlers(&line.package).len() > 1;
+                if self.route(name, &import).is_none() && !by_name {
                     problems.push(format!(
                         "no one component serves `{}/{}`, which `{name}` imports",
                         line.package, line.interface
                     ));
                 }
             }
-            if let Hosts::Named(hosts) = &component.hosts {
-                for host in hosts.iter().filter(|host| !self.hosts.contains_key(*host)) {
-                    problems.push(format!("`{name}` runs on `{host}`, which is no host"));
-                }
+            for host in component.hosts.iter().filter(|host| !self.hosts.contains_key(*host)) {
+                problems.push(format!("`{name}` runs on `{host}`, which is no host"));
             }
             for served in &component.names {
                 if self.named(served) != Some(name) {
@@ -359,5 +371,98 @@ impl Declaration {
         problems.sort();
         problems.dedup();
         problems
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use expect_test::expect;
+
+    use super::*;
+    use crate::Hash;
+
+    fn component(source: Source, hosts: &[&str], lines: &[(&str, Interface)]) -> Component {
+        let lines = lines
+            .iter()
+            .map(|&(package, interface)| Line { package: package.into(), interface })
+            .collect();
+        Component {
+            source,
+            world: World { lines, ..World::default() },
+            hosts: hosts.iter().map(|&host| host.into()).collect(),
+            names: Vec::new(),
+            access: Vec::new(),
+            settings: BTreeMap::new(),
+            grants: Grants::default(),
+            memory: 1 << 20,
+        }
+    }
+
+    fn wasm() -> Source {
+        Source::Blob(Blob { hash: Hash([0; 32]), size: 0, media_type: "application/wasm".into() })
+    }
+
+    fn host() -> Host {
+        Host { id: [0; 32], platform: Platform::Aarch64Linux, system: None, machine: None }
+    }
+
+    fn declaration() -> Declaration {
+        let components = [
+            ("log", component(wasm(), &["exeter", "york"], &[("locket:log@1", Interface::Handler)])),
+            (
+                "nix",
+                component(
+                    wasm(),
+                    &["exeter"],
+                    &[("locket:run@1", Interface::Producer), ("locket:mail@1", Interface::Client)],
+                ),
+            ),
+            ("resend", component(wasm(), &["york"], &[("locket:mail@1", Interface::Handler)])),
+            ("cloudflare", component(wasm(), &["exeter"], &[("locket:dns@1", Interface::Handler)])),
+            ("porkbun", component(wasm(), &["exeter"], &[("locket:dns@1", Interface::Handler)])),
+            ("locket", component(Source::Native, &["exeter"], &[("locket:dns@1", Interface::Client)])),
+        ];
+        Declaration {
+            locket: "home".into(),
+            serial: 1,
+            hosts: [("exeter".into(), host()), ("york".into(), host())].into(),
+            components: components.into_iter().map(|(name, c)| (name.into(), c)).collect(),
+            issuer: None,
+        }
+    }
+
+    fn at(component: &str, host: &str) -> Principal {
+        Principal::Component(Placement { component: component.into(), host: host.into() })
+    }
+
+    fn import(package: &str, interface: Interface) -> Import {
+        Import { package: package.into(), interface }
+    }
+
+    #[test]
+    fn a_component_is_admitted_where_its_import_is_routed() {
+        let declaration = declaration();
+        let run = import("locket:run@1", Interface::Producer);
+        let mail = import("locket:mail@1", Interface::Client);
+        assert_eq!(declaration.route("nix", &run), Some("log"));
+        assert!(declaration.admits(&at("nix", "exeter"), "log", &run));
+        assert!(declaration.admits(&at("nix", "exeter"), "resend", &mail));
+        assert!(!declaration.admits(&at("nix", "york"), "log", &run));
+        assert!(!declaration.admits(&at("nix", "exeter"), "resend", &run));
+        assert!(!declaration.admits(&Principal::Anonymous, "log", &run));
+        let dns = import("locket:dns@1", Interface::Client);
+        assert_eq!(declaration.route("locket", &dns), None);
+        assert!(declaration.admits(&at("locket", "exeter"), "porkbun", &dns));
+        assert!(!declaration.admits(&at("nix", "exeter"), "porkbun", &dns));
+        assert_eq!(declaration.stores(), ["exeter", "york"]);
+        assert_eq!(declaration.problems(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn schemas() {
+        expect![[r#""#]].assert_eq(&schemas!(
+            Signed, Declaration, Issuer, Host, Platform, Machine, Component, Source, Access,
+            Setting, Grants, Mode, Sockets,
+        ));
     }
 }

@@ -1,12 +1,14 @@
-//! [`Wire`]: what carries requests between kernels, and [`Iroh`], irpc over iroh.
+//! [`Wire`]: what joins a kernel to the others, and [`Iroh`], its iroh endpoint.
 //!
-//! The wire carries two things: a [`Request`], bytes in and bytes or an [`Error`] out, and an
-//! [`Http`] request, its head and then its body's frames each way. It names the peer each
-//! arrives from; the receiving kernel names the principal from the peer and the [`Sender`] it
-//! states.
+//! The wire carries three things: a [`Request`], bytes in and bytes or an [`Error`] out; an
+//! [`Http`] request, its head and then its body's frames each way; and a [`Stream`] of bytes
+//! each way on a protocol named by its ALPN, which the blob store and the native components'
+//! protocols run on. It names the peer each arrives from; the receiving kernel names the
+//! principal from the peer and the component the sender states.
 
 use std::collections::HashMap;
 use std::fmt;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use bytes::Bytes;
@@ -18,8 +20,9 @@ use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use irpc::WithChannels;
 use irpc::channel::mpsc;
-use locket::{Error, Interface, Result};
+use locket::{Error, Import, Result};
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::inner::Inner;
 
@@ -31,13 +34,13 @@ pub type HttpRequest = http::Request<Body>;
 /// A `wasi:http` response as the kernel hands it back.
 pub type HttpResponse = http::Response<Body>;
 
-/// Carries requests between kernels.
+/// Joins a kernel to the others.
 pub trait Wire: Send + Sync + 'static {
     /// Returns this kernel's endpoint id.
     fn id(&self) -> EndpointId;
 
-    /// Hands each request that arrives to `inbound`.
-    fn listen(&self, inbound: Inbound);
+    /// Hands each request that arrives to `inbound`, and each stream on a protocol of `alpns`.
+    fn listen(&self, inbound: Inbound, alpns: Vec<Vec<u8>>);
 
     /// Sends `request` to the kernel `peer`, and returns its response.
     ///
@@ -52,19 +55,24 @@ pub trait Wire: Send + Sync + 'static {
     ///
     /// Returns [`Error::Retry`] where the peer is unreachable.
     fn http(&self, peer: EndpointId, request: Http) -> BoxFuture<'static, Result<HttpResponse>>;
+
+    /// Opens a stream to the kernel `peer` on the protocol `alpn`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where the peer is unreachable.
+    fn open(&self, peer: EndpointId, alpn: &[u8]) -> BoxFuture<'static, Result<Stream>>;
 }
 
 /// A request between kernels.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
-    /// Who sends it, as the sending kernel states it.
-    pub sender: Sender,
+    /// The component that sends it, on the sending kernel's host.
+    pub sender: String,
     /// The component it is for.
     pub target: String,
-    /// The package, by name and major version.
-    pub package: String,
-    /// The import it was sent on.
-    pub interface: Interface,
+    /// The import it is sent on.
+    pub import: Import,
     /// The request's bytes.
     pub bytes: Vec<u8>,
 }
@@ -72,25 +80,52 @@ pub struct Request {
 /// A `wasi:http` request between kernels.
 #[derive(Debug)]
 pub struct Http {
-    /// Who sends it, as the sending kernel states it.
-    pub sender: Sender,
+    /// The component that sends it, on the sending kernel's host.
+    pub sender: String,
     /// The component whose `wasi:http/handler` it is for.
     pub target: String,
     /// The request, its principal in [`locket::PRINCIPAL`].
     pub request: HttpRequest,
 }
 
-/// Who sends a request, as the sending kernel states it. The receiving kernel names the
-/// principal from it and from the peer.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct Sender {
-    /// The component that sends it; `None` for the kernel itself.
-    pub component: Option<String>,
-    /// An operator's token for its endpoint, signed by the locket's key.
-    pub token: Option<String>,
+/// A stream of bytes each way between two kernels.
+pub struct Stream {
+    /// What this side writes. Dropping it ends what the peer reads.
+    pub send: Pin<Box<dyn AsyncWrite + Send>>,
+    /// What the peer writes.
+    pub recv: Pin<Box<dyn AsyncRead + Send>>,
 }
 
-/// Where a wire hands the requests that arrive: the kernel that listens.
+impl fmt::Debug for Stream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Stream").finish_non_exhaustive()
+    }
+}
+
+impl Stream {
+    /// Returns two streams joined in memory: what one writes the other reads, `capacity` bytes
+    /// at most in flight each way.
+    pub fn pair(capacity: usize) -> (Stream, Stream) {
+        let (one_send, two_recv) = tokio::io::duplex(capacity);
+        let (two_send, one_recv) = tokio::io::duplex(capacity);
+        let one = Stream {
+            send: Box::pin(one_send),
+            recv: Box::pin(one_recv),
+        };
+        let two = Stream {
+            send: Box::pin(two_send),
+            recv: Box::pin(two_recv),
+        };
+        (one, two)
+    }
+
+    /// Returns the stream as one value that reads and writes.
+    pub fn joined(self) -> impl AsyncRead + AsyncWrite + Send + Unpin {
+        tokio::io::join(self.recv, self.send)
+    }
+}
+
+/// Where a wire hands what arrives: the kernel that listens.
 #[derive(Clone)]
 pub struct Inbound(pub(crate) Weak<Inner>);
 
@@ -105,8 +140,8 @@ impl Inbound {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] where the kernel does not admit the principal, and the
-    /// handler's error otherwise.
+    /// Returns [`Error::Reject`] where the kernel does not admit it, and the handler's error
+    /// otherwise.
     pub async fn request(&self, peer: EndpointId, request: Request) -> Result<Vec<u8>> {
         match self.0.upgrade() {
             Some(inner) => inner.inbound(peer, request).await,
@@ -122,16 +157,26 @@ impl Inbound {
             None => crate::web::status(http::StatusCode::SERVICE_UNAVAILABLE),
         }
     }
+
+    /// Serves `stream`, which `peer` opened on the protocol `alpn`, where the kernel admits it;
+    /// drops it otherwise.
+    pub async fn stream(&self, peer: EndpointId, alpn: &[u8], stream: Stream) {
+        if let Some(inner) = self.0.upgrade() {
+            inner.inbound_stream(peer, alpn, stream).await;
+        }
+    }
 }
 
 /// The ALPN of the wire between kernels.
 pub const ALPN: &[u8] = b"locket/kernel/1";
 
-/// The wire as irpc over an iroh endpoint, on [`ALPN`].
+/// The wire on an iroh endpoint: irpc on [`ALPN`], and a stream of each other protocol on one
+/// QUIC stream of a connection on its ALPN.
 pub struct Iroh {
     endpoint: iroh::Endpoint,
     router: Mutex<Option<iroh::protocol::Router>>,
     clients: Mutex<HashMap<EndpointId, irpc::Client<protocol::Protocol>>>,
+    connections: Arc<Mutex<HashMap<(EndpointId, Vec<u8>), Connection>>>,
 }
 
 impl fmt::Debug for Iroh {
@@ -160,7 +205,13 @@ impl Iroh {
             endpoint,
             router: Mutex::default(),
             clients: Mutex::default(),
+            connections: Arc::default(),
         }
+    }
+
+    /// Returns the wire's endpoint.
+    pub fn endpoint(&self) -> &iroh::Endpoint {
+        &self.endpoint
     }
 
     /// Returns the client of `peer`'s kernel, connected on its first request.
@@ -178,11 +229,17 @@ impl Wire for Iroh {
         self.endpoint.id()
     }
 
-    fn listen(&self, inbound: Inbound) {
-        let router = iroh::protocol::Router::builder(self.endpoint.clone())
-            .accept(ALPN, Accept(inbound))
-            .spawn();
-        *self.router.lock().unwrap_or_else(PoisonError::into_inner) = Some(router);
+    fn listen(&self, inbound: Inbound, alpns: Vec<Vec<u8>>) {
+        let mut router = iroh::protocol::Router::builder(self.endpoint.clone())
+            .accept(ALPN, Accept(inbound.clone()));
+        for alpn in alpns {
+            let streams = Streams {
+                inbound: inbound.clone(),
+                alpn: alpn.clone(),
+            };
+            router = router.accept(alpn, streams);
+        }
+        *self.router.lock().unwrap_or_else(PoisonError::into_inner) = Some(router.spawn());
     }
 
     fn send(&self, peer: EndpointId, request: Request) -> BoxFuture<'static, Result<Vec<u8>>> {
@@ -227,6 +284,41 @@ impl Wire for Iroh {
             Ok(response)
         })
     }
+
+    fn open(&self, peer: EndpointId, alpn: &[u8]) -> BoxFuture<'static, Result<Stream>> {
+        let (endpoint, connections, alpn) =
+            (self.endpoint.clone(), self.connections.clone(), alpn.to_vec());
+        Box::pin(async move {
+            let key = (peer, alpn);
+            let held = lock(&connections).get(&key).cloned();
+            if let Some(connection) = held
+                && let Ok((send, recv)) = connection.open_bi().await
+            {
+                return Ok(stream(send, recv));
+            }
+            let connection = endpoint.connect(peer, &key.1).await;
+            let connection = connection.map_err(|error| unreachable(peer, &error))?;
+            let (send, recv) = connection
+                .open_bi()
+                .await
+                .map_err(|error| unreachable(peer, &error))?;
+            lock(&connections).insert(key, connection);
+            Ok(stream(send, recv))
+        })
+    }
+}
+
+/// Returns the guard of `mutex`, whose state every holder leaves whole.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Returns the stream of one QUIC stream's halves.
+fn stream(send: iroh::endpoint::SendStream, recv: iroh::endpoint::RecvStream) -> Stream {
+    Stream {
+        send: Box::pin(send),
+        recv: Box::pin(recv),
+    }
 }
 
 /// Returns the error of a request `peer` did not answer.
@@ -261,6 +353,24 @@ impl ProtocolHandler for Accept {
                 }
             });
         }
+    }
+}
+
+/// The handler of another protocol: each QUIC stream of a connection handed to the kernel.
+#[derive(Debug, Clone)]
+struct Streams {
+    inbound: Inbound,
+    alpn: Vec<u8>,
+}
+
+impl ProtocolHandler for Streams {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let peer = connection.remote_id();
+        while let Ok((send, recv)) = connection.accept_bi().await {
+            let (inbound, alpn) = (self.inbound.clone(), self.alpn.clone());
+            tokio::spawn(async move { inbound.stream(peer, &alpn, stream(send, recv)).await });
+        }
+        Ok(())
     }
 }
 
@@ -372,7 +482,7 @@ mod protocol {
     use irpc::rpc_requests;
     use serde::{Deserialize, Serialize};
 
-    use super::{Request, Sender};
+    use super::Request;
 
     /// The requests a kernel answers another.
     #[rpc_requests(message = Message)]
@@ -397,7 +507,7 @@ mod protocol {
     /// The head of a `wasi:http` request.
     #[derive(Debug, Serialize, Deserialize)]
     pub(super) struct Head {
-        pub(super) sender: Sender,
+        pub(super) sender: String,
         pub(super) target: String,
         pub(super) method: String,
         pub(super) uri: String,

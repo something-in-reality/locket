@@ -1,14 +1,23 @@
-//! [`Id`], a seed's endpoint id typed by level.
+//! [`Id`], a seed's endpoint id typed by level, and the message a declaration's signature signs.
 
 use std::fmt;
 use std::marker::PhantomData;
 use std::str::FromStr;
 
-use iroh_base::EndpointId;
+use iroh_base::{EndpointId, Signature};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::level::{Component, Host, Level};
+use crate::level::{Component, Host, Level, Locket};
+
+/// The prefix of every message the locket key signs, so its signature over a declaration signs
+/// nothing else.
+const DECLARATION: &[u8] = b"locket 2026-12-08 declaration";
+
+/// Returns the message the locket key signs for `declaration`: [`DECLARATION`], then its bytes.
+pub(crate) fn declaration(declaration: &[u8]) -> Vec<u8> {
+    [DECLARATION, declaration].concat()
+}
 
 /// The public half of a [`Seed<L>`](crate::Seed): its endpoint id, typed by level.
 ///
@@ -51,13 +60,19 @@ impl<L: Level> Id<L> {
     pub fn as_bytes(&self) -> &[u8; 32] {
         self.endpoint_id.as_bytes()
     }
+}
 
-    /// Returns the id in z-base-32, the form iroh and pkarr name a key in a domain name: 52
-    /// lower-case letters and digits, short enough for a cloud label's value where the hex form
-    /// is not.
-    #[must_use]
-    pub fn to_z32(&self) -> String {
-        self.endpoint_id.to_z32()
+impl Id<Locket> {
+    /// Verifies that `signature` is this locket's [`Seed::sign`](crate::Seed::sign) over
+    /// `declaration`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Signature`] if it is not.
+    pub fn verify(&self, declaration: &[u8], signature: &Signature) -> Result<()> {
+        self.endpoint_id
+            .verify(&self::declaration(declaration), signature)
+            .map_err(|_| Error::Signature)
     }
 }
 
@@ -112,7 +127,6 @@ mod tests {
 
     use super::*;
     use crate::fixture;
-    use crate::level::Locket;
 
     #[test]
     fn text_other_than_an_endpoint_id_is_refused() {

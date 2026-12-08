@@ -1,4 +1,4 @@
-//! [`Name`], the DNS label a seed derives a child under, and [`UserName`].
+//! [`Name`], the DNS label a seed derives a child under.
 //!
 //! A locket's name is its file's; a host's name is its `networking.hostName`.
 
@@ -13,19 +13,9 @@ use crate::error::{Error, Result};
 /// The longest label: RFC 1035's limit.
 pub(crate) const MAX_LEN: usize = 63;
 
-/// The longest user name, the limit of Linux's shadow utilities.
-pub(crate) const USER_NAME_MAX: usize = 32;
-
 /// What a [`Name`] is, as its refusal states.
 const NAME: &str = "a name, a DNS label of lowercase letters, digits and `-`, beginning and ending \
                     with a letter or digit, at most 63 characters";
-
-/// What a [`UserName`] is, as its refusal states.
-const USER_NAME: &str = "a user name, a lowercase letter or `_`, then lowercase letters, digits, \
-                         `_` and `-`, at most 32 characters, other than `root`";
-
-/// The superuser, the name [`UserName`] refuses.
-const ROOT: &str = "root";
 
 /// A DNS label: lowercase letters, digits and dashes, beginning and ending on a letter or a digit,
 /// at most 63 characters.
@@ -138,85 +128,6 @@ impl Borrow<str> for Name {
     }
 }
 
-/// A user a host declares, from `users/`.
-///
-/// The grammar is POSIX's portable user name, `[a-z_][a-z0-9_-]*`, at most 32 characters, except
-/// `root`, whose files are managed by absolute path.
-///
-/// # Examples
-///
-/// ```
-/// use identity::UserName;
-///
-/// let user: UserName = "dyl".parse()?;
-/// assert_eq!(user.as_str(), "dyl");
-/// assert!("root".parse::<UserName>().is_err());
-/// # Ok::<(), identity::Error>(())
-/// ```
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
-)]
-pub struct UserName(String);
-
-impl UserName {
-    /// Returns the name.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl FromStr for UserName {
-    type Err = Error;
-
-    /// Parses a user name.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Value`] if the text is not a user name.
-    fn from_str(text: &str) -> Result<Self> {
-        UserName::try_from(text.to_owned())
-    }
-}
-
-impl TryFrom<String> for UserName {
-    type Error = Error;
-
-    /// Parses a user name, keeping the text it parsed.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Value`] if the text is not a user name.
-    fn try_from(text: String) -> Result<Self> {
-        let portable = text.len() <= USER_NAME_MAX
-            && text.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-            && text
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
-        if portable && text != ROOT {
-            Ok(UserName(text))
-        } else {
-            Err(Error::Value {
-                expected: USER_NAME,
-                found: text,
-                source: None,
-            })
-        }
-    }
-}
-
-impl From<UserName> for String {
-    fn from(user: UserName) -> Self {
-        user.0
-    }
-}
-
-impl fmt::Display for UserName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(&self.0)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -256,25 +167,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn user_name_is_portable_and_other_than_root() {
-        for name in ["dyl", "_build", "a-b_c9"] {
-            assert!(name.parse::<UserName>().is_ok(), "{name}");
-        }
-        for name in [
-            "",
-            "root",
-            "9dyl",
-            "-dyl",
-            "Dyl",
-            "dyl.bak",
-            &"a".repeat(33),
-        ] {
-            let refusal = name.parse::<UserName>().expect_err(name);
-            assert!(matches!(refusal, Error::Value { .. }), "{name}: {refusal}");
-        }
-    }
-
     proptest! {
         #[test]
         fn label_parses_and_displays_as_written(text in LABEL) {
@@ -303,10 +195,6 @@ mod tests {
             prop_assert_eq!(
                 text.parse::<Name>().ok(),
                 Name::try_from(text.clone()).ok()
-            );
-            prop_assert_eq!(
-                text.parse::<UserName>().ok(),
-                UserName::try_from(text.clone()).ok()
             );
         }
 

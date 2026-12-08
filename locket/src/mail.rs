@@ -18,7 +18,23 @@ pub struct Message {
     pub html: Option<String>,
 }
 
+impl crate::Package for Message {
+    const NAME: &'static str = "locket:mail@1";
+}
+
 impl crate::Request for Message {
-    const PACKAGE: &'static str = "locket:mail@1";
     type Response = ();
+    type Package = Self;
+}
+
+#[cfg(test)]
+mod tests {
+    use expect_test::expect;
+
+    use super::*;
+
+    #[test]
+    fn schemas() {
+        expect![[r#""#]].assert_eq(&schemas!(Message));
+    }
 }

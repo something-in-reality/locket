@@ -11,14 +11,14 @@ publish.workspace = true
 workspace = true
 
 [features]
-# The test locket: kernels in one process on a paused clock, a seeded wire and a fake `proc`.
-test-utils = ["dep:tempfile"]
+# The test locket: kernels in one process on a paused clock, a seeded wire, a fake `proc` and
+# stores in memory; compilations kept in wasmtime's cache on disk.
+test-utils = ["dep:tempfile", "wasmtime/cache"]
 
 [dependencies]
 identity.workspace = true
 locket.workspace = true
 serde.workspace = true
-thiserror.workspace = true
 bytes.workspace = true
 futures.workspace = true
 hex.workspace = true
@@ -34,11 +34,17 @@ wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 wasmtime-wasi-config.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
+# A reader as a stream of chunks.
+tokio-util.workspace = true
 iroh.workspace = true
 irpc.workspace = true
+# The host's store of blobs, and its protocol.
+iroh-blobs.workspace = true
+# The free space of the store's disk.
+rustix.workspace = true
 # The directories of the test locket.
 tempfile = { workspace = true, optional = true }
 
 [dev-dependencies]
 kernel = { path = ".", features = ["test-utils"] }
-tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }

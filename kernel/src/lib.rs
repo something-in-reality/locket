@@ -1,9 +1,11 @@
 //! The kernel: the one native program on a host.
 //!
-//! A kernel does one thing: it delivers a request from a principal to a named export, where a
-//! route of the newest [`Declaration`] allows it. It knows nothing of topics, blobs or nix: it
-//! reads the declaration as any reader does, and fetches a component's WebAssembly as any client
-//! of `blob` does.
+//! A kernel does one thing: it delivers a request from a principal to a named export, where the
+//! newest [`Declaration`] admits it ([`Declaration::admits`]). It is itself the native component
+//! [`native::KERNEL`](locket::native::KERNEL): it reads the declaration, and publishes its
+//! [`Status`] and each line a component writes to standard error as a
+//! [`Diagnostic`](locket::kernel::Diagnostic), as any component does, through the routes of its
+//! world.
 //!
 //! # The floor
 //!
@@ -12,33 +14,50 @@
 //!
 //! | Trait | Reaches | Real | Test |
 //! |---|---|---|---|
-//! | [`Wire`] | The other kernels | [`wire::Iroh`]: irpc over iroh | `test::Network` |
+//! | [`Wire`] | The other kernels | [`wire::Iroh`]: irpc and streams over iroh | `test::Network` |
 //! | [`Proc`] | The host's programs | [`proc::System`]: `tokio::process` | `test::Programs` |
 //! | [`Clock`] | The time | [`clock::System`] | `test::Paused`: tokio's paused clock |
 //!
-//! Its files are under the [`Directories`] it is built with.
+//! Its files are under the [`Directories`] it is built with: its own under the state directory
+//! of the component `kernel`.
 //!
 //! # Applying a declaration
 //!
-//! A host's kernel reads the newest declaration as [`Principal::Host`], through `log`; before
-//! `log` answers, it applies the one its cache holds, or one an operator hands it
-//! ([`kernel::Request::Declare`](locket::kernel::Request::Declare)). An operator's kernel applies
-//! what [`Kernel::declare`] hands it. For each component the declaration places on its host (an
-//! operator: each of [`Hosts::Operator`](locket::declaration::Hosts::Operator)), the kernel
-//! obtains its WebAssembly by hash, from the cache, from `blob`, or from the operator that handed
-//! the declaration; links it; and runs it. It stops a component the declaration drops, and
-//! replaces one whose statement changes.
+//! A kernel applies a [`Signed`] declaration that the locket's key signed, whose serial is above
+//! the one it applies. It reads the newest from `locket:declaration` as a reader, takes one from
+//! any peer that sends [`Declare`](locket::kernel::Declare), and keeps the newest on disk, so a
+//! host starts without the log. Before it holds one it admits nothing but a declaration.
+//!
+//! For each component of WebAssembly the declaration places on its host, the kernel reads the
+//! component's blob from the host's store, pulled from a store host where the store lacks it;
+//! links it; and runs it. It stops a component the declaration drops, and replaces one whose
+//! statement changes.
+//!
+//! # The store
+//!
+//! Every kernel holds a store of blobs, iroh-blobs' own, which it serves to its components as
+//! `locket:blob/store` and to the declaration's hosts as iroh-blobs' protocol, pull only. On a
+//! store host ([`Declaration::stores`]) it keeps each blob `log` names; elsewhere it keeps what
+//! it added or read for a day, and the components of its release.
 //!
 //! # Linking a component
 //!
 //! An import `<ns>:<pkg>/<client|producer|reader|consumer>@<version>` is linked to `send`, which
 //! resolves [`Declaration::route`] and [`Declaration::host`] and delivers on this host or over
-//! the wire. The receiving kernel names the principal and checks [`Declaration::admits`], and
-//! nothing else. WASI reaches what the component's [`Grants`](locket::declaration::Grants) name;
-//! `wasi:config/store` carries its settings and [`locket::setting`]'s; `locket:proc/proc` runs
-//! the programs its grant names through [`Proc`]. An imported `wasi:http/handler` is routed by
-//! name ([`Declaration::named`]), after the kernel verifies the person's token and checks
+//! the wire, with the import. The receiving kernel names the principal and checks
+//! [`Declaration::admits`], and nothing else. WASI reaches what the component's
+//! [`Grants`](locket::declaration::Grants) name; `wasi:config/store` carries its settings and
+//! [`locket::setting`]'s; `locket:proc/proc` runs the programs its grant names through [`Proc`].
+//! An imported `wasi:http/handler` is routed by name ([`Declaration::named`]), after the kernel
+//! verifies the person's token against the declaration's issuer and checks
 //! [`Declaration::opens`].
+//!
+//! # Native components
+//!
+//! A native component is code linked into the kernel. It handles a package with a [`Handler`]
+//! ([`Kernel::register`]), sends as itself with a [`Native`] ([`Kernel::native`]), and serves a
+//! protocol of its own on the kernel's endpoint ([`Builder::serve`]), whose each stream the kernel
+//! admits as a request on the protocol's package.
 //!
 //! # Instances
 //!
@@ -50,10 +69,10 @@
 //!
 //! # Principals
 //!
-//! A kernel built with a host's credential ([`Kernel::host`]) is [`Principal::Host`]; one built
-//! with the locket's key ([`Kernel::operator`]) is [`Principal::Operator`], proven to each host
-//! by a token ([`identity::paseto`]) for its endpoint, signed by the locket's key. The wire names
-//! the peer; the declaration's [`Host::id`](locket::declaration::Host::id) names its host.
+//! The wire names the peer; the declaration's [`Host::id`](locket::declaration::Host::id) names
+//! its host, and the sender names its component: [`Principal::Component`]. A peer the
+//! declaration does not list is [`Principal::Anonymous`]. A person is named by a token of the
+//! declaration's issuer.
 //!
 //! # Examples
 //!
@@ -68,21 +87,23 @@
 //! let directories = Directories {
 //!     root: "/".into(),
 //!     state: "/var/lib/locket".into(),
-//!     cache: "/var/cache/locket".into(),
 //! };
-//! let kernel = Kernel::host(credential, wire, directories).start();
+//! let kernel = Kernel::host(credential, wire, directories).start().await?;
 //! # Ok(())
 //! # }
 //! ```
 
+use std::collections::BTreeMap;
+use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
-use identity::{Credential, EndpointId, Host, Locket, Seed};
-use locket::declaration::Declaration;
+use identity::{Credential, EndpointId, Host};
+use locket::declaration::{Declaration, Signed};
 use locket::kernel::Status;
-use locket::{Client, Interface, Principal, Request, Result};
+use locket::{Client as _, Error, Import, Interface, Result};
 
+mod blob;
 mod bindings;
 pub mod clock;
 mod handler;
@@ -90,9 +111,11 @@ mod inner;
 mod instance;
 mod names;
 pub mod proc;
+mod protocol;
 mod runtime;
 pub mod setting;
 mod state;
+mod store;
 mod streams;
 #[cfg(feature = "test-utils")]
 pub mod test;
@@ -102,12 +125,13 @@ pub mod wire;
 pub use clock::Clock;
 pub use handler::Handler;
 pub use proc::Proc;
-pub use wire::Wire;
+pub use protocol::Protocol;
+pub use wire::{Stream, Wire};
 
-use inner::{Inner, Keys};
+use inner::{As, Inner};
 
-/// A kernel: of a host, or of an operator. Clones share the kernel, which stops each component
-/// it runs once the last is dropped.
+/// A host's kernel. Clones share the kernel, which stops each component it runs once the last
+/// is dropped.
 #[derive(Debug, Clone)]
 pub struct Kernel(Arc<Running>);
 
@@ -126,43 +150,40 @@ impl Drop for Running {
 pub struct Directories {
     /// The directory the paths of a `filesystem` grant are under: `/` on a host.
     pub root: PathBuf,
-    /// The directory of each component's `/state`, by the component's name.
+    /// The directory of each component's `/state`, by the component's name; the kernel's own
+    /// files, its declaration and its store, are under `kernel`'s.
     pub state: PathBuf,
-    /// The newest declaration, and the WebAssembly of each component loaded.
-    pub cache: PathBuf,
 }
 
 /// The builder of a [`Kernel`].
 #[must_use]
 pub struct Builder {
-    keys: Keys,
+    credential: Credential<Host>,
     wire: Arc<dyn Wire>,
     directories: Directories,
     proc: Arc<dyn Proc>,
     clock: Arc<dyn Clock>,
     seed: Option<u64>,
+    release: Option<PathBuf>,
+    memory: bool,
+    protocols: BTreeMap<Vec<u8>, protocol::Served>,
 }
 
 impl Kernel {
     /// Returns the builder of the kernel of the host `credential` is of, which reaches the other
     /// kernels through `wire` and keeps its files in `directories`.
-    pub fn host(
-        credential: Credential<Host>,
-        wire: impl Wire,
-        directories: Directories,
-    ) -> Builder {
-        Builder::new(Keys::Host(credential), Arc::new(wire), directories)
-    }
-
-    /// Returns the builder of an operator's kernel: one that holds the locket's key `locket`, and
-    /// reaches the hosts through `wire`.
-    pub fn operator(locket: Seed<Locket>, wire: impl Wire, directories: Directories) -> Builder {
-        Builder::new(Keys::Operator(locket), Arc::new(wire), directories)
-    }
-
-    /// Returns the principal the kernel is: [`Principal::Host`] or [`Principal::Operator`].
-    pub fn principal(&self) -> &Principal {
-        self.0.0.principal()
+    pub fn host(credential: Credential<Host>, wire: impl Wire, directories: Directories) -> Builder {
+        Builder {
+            credential,
+            wire: Arc::new(wire),
+            directories,
+            proc: Arc::new(proc::System),
+            clock: Arc::new(clock::System::new()),
+            seed: None,
+            release: None,
+            memory: false,
+            protocols: BTreeMap::new(),
+        }
     }
 
     /// Returns the kernel's endpoint id on the wire.
@@ -175,10 +196,15 @@ impl Kernel {
         self.0.0.declaration()
     }
 
-    /// Applies `declaration`, as one an operator hands the kernel: until a host's kernel reads a
-    /// newer one from `log`.
-    pub fn declare(&self, declaration: Declaration) {
-        self.0.0.declare(declaration, None);
+    /// Applies `signed` where the locket's key signed it and its serial is above the one the
+    /// kernel applies.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] where the signature is not the locket key's, or the serial is
+    /// below the one applied.
+    pub fn declare(&self, signed: Signed) -> Result<()> {
+        self.0.0.declare(signed)
     }
 
     /// Returns what the kernel runs.
@@ -186,65 +212,90 @@ impl Kernel {
         self.0.0.status()
     }
 
-    /// Makes `handler` the handler of `package`, by name and major version, for the component
-    /// `component` on this kernel: native code in place of WebAssembly, which the kernel does
-    /// not load while a handler is registered for the component.
+    /// Makes `handler` the handler of `package`, by name and major version, for the native
+    /// component `component` on this kernel.
     pub fn register(&self, component: &str, package: &str, handler: impl Handler) {
         self.0.0.register(component, package, Arc::new(handler));
     }
 
-    /// Sends `request` to the component `component` on the kernel of `host`, or, where `host` is
-    /// `None`, where the declaration runs it: on this kernel for a component that runs in an
-    /// operator, and else on [`Declaration::host`]'s.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Reject`](locket::Error::Reject) where the declaration states no such
-    /// host, or the receiving kernel does not admit this one, and
-    /// [`Error::Retry`](locket::Error::Retry) where the host is unreachable.
-    pub async fn send_to<R: Request>(
-        &self,
-        component: &str,
-        host: Option<&str>,
-        request: &R,
-    ) -> Result<R::Response> {
-        let bytes = locket::encode(request);
-        let place = self.0.0.place(component, host)?;
-        let response = self
-            .0
-            .0
-            .send(place, None, component, R::PACKAGE, Interface::Client, bytes)
-            .await?;
-        locket::decode(&response)
+    /// Returns the client of the native component `component` of this host: what it sends is
+    /// from `component@<host>`.
+    pub fn native(&self, component: &str) -> Native {
+        Native {
+            inner: Arc::downgrade(&self.0.0),
+            component: component.to_owned(),
+        }
     }
 }
 
-/// The kernel's own requests, as the principal it is: where the declaration routes a host's
-/// reads, or an operator's requests.
-impl Client for Kernel {
+/// A native component of a kernel's host, as a client: its imports, the components it sends to
+/// by name, and the protocols it dials.
+#[derive(Debug, Clone)]
+pub struct Native {
+    inner: Weak<Inner>,
+    component: String,
+}
+
+impl Native {
+    /// Returns the component it sends as.
+    pub fn component(&self) -> &str {
+        &self.component
+    }
+
+    /// Opens a stream on the protocol `alpn` to the native component that serves it on `host`,
+    /// and returns it once that host's kernel admits it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] where the declaration names no such host or the kernel does not
+    /// admit the stream, and [`Error::Retry`] where the host is unreachable.
+    pub async fn open(&self, host: &str, alpn: &[u8]) -> Result<Stream> {
+        self.kernel()?.open(&self.component, host, alpn).await
+    }
+
+    /// Returns the kernel, while it runs.
+    fn kernel(&self) -> Result<Arc<Inner>> {
+        self.inner
+            .upgrade()
+            .ok_or_else(|| Error::Retry("kernel stopped".into()))
+    }
+}
+
+impl locket::Client for Native {
     async fn send_bytes(
         &self,
         package: &str,
         interface: Interface,
         request: Vec<u8>,
     ) -> Result<Vec<u8>> {
-        self.0.0.send_own(package, interface, request).await
+        let kernel = self.kernel()?;
+        As(&kernel, &self.component)
+            .send_bytes(package, interface, request)
+            .await
+    }
+}
+
+impl locket::native::Client for Native {
+    async fn send_bytes_to(
+        &self,
+        component: &str,
+        host: Option<&str>,
+        package: &str,
+        request: Vec<u8>,
+    ) -> Result<Vec<u8>> {
+        let kernel = self.kernel()?;
+        let place = kernel.place(component, host)?;
+        let import = Import {
+            package: package.to_owned(),
+            interface: Interface::Client,
+        };
+        kernel
+            .send(place, &self.component, component, import, request)
+            .await
     }
 }
 
 impl Builder {
-    /// Returns the builder of a kernel of `keys`, with the real `proc` and clock.
-    fn new(keys: Keys, wire: Arc<dyn Wire>, directories: Directories) -> Builder {
-        Builder {
-            keys,
-            wire,
-            directories,
-            proc: Arc::new(proc::System),
-            clock: Arc::new(clock::System::new()),
-            seed: None,
-        }
-    }
-
     /// Runs the host's programs through `proc`.
     pub fn proc(self, proc: impl Proc) -> Builder {
         Builder {
@@ -270,21 +321,61 @@ impl Builder {
         }
     }
 
-    /// Starts the kernel: answers its wire, applies the declaration its cache holds, and on a
-    /// host reads the newest from `log`.
+    /// Adds the components of the release in `dir`, each `<name>/component.wasm`, to the store
+    /// as the kernel starts, and keeps them in place of an earlier release's.
+    pub fn release(self, dir: impl Into<PathBuf>) -> Builder {
+        Builder {
+            release: Some(dir.into()),
+            ..self
+        }
+    }
+
+    /// Keeps the store in memory in place of the state directory.
+    #[cfg(feature = "test-utils")]
+    pub fn memory(self) -> Builder {
+        Builder {
+            memory: true,
+            ..self
+        }
+    }
+
+    /// Serves `protocol`, of the native component `component`, on the ALPN `alpn`: each stream
+    /// is admitted as a request on the `client` of `package` from the component that opens it.
+    pub fn serve(
+        mut self,
+        component: &str,
+        package: &str,
+        alpn: &[u8],
+        protocol: impl Protocol,
+    ) -> Builder {
+        let served = protocol::Served {
+            component: component.to_owned(),
+            package: package.to_owned(),
+            protocol: Arc::new(protocol),
+        };
+        self.protocols.insert(alpn.to_vec(), served);
+        self
+    }
+
+    /// Starts the kernel: opens its store, answers its wire, applies the declaration it keeps,
+    /// and reads the newest from `log`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a store, a state directory or a release that does not open.
     ///
     /// # Panics
     ///
     /// Panics outside a tokio runtime.
-    pub fn start(self) -> Kernel {
-        Kernel(Arc::new(Running(Inner::start(self))))
+    pub async fn start(self) -> io::Result<Kernel> {
+        Ok(Kernel(Arc::new(Running(Inner::start(self).await?))))
     }
 }
 
 impl std::fmt::Debug for Builder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Builder")
-            .field("keys", &self.keys)
+            .field("host", &self.credential.names().host)
             .field("directories", &self.directories)
             .field("seed", &self.seed)
             .finish_non_exhaustive()

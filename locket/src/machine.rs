@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-use crate::Blob;
 use crate::declaration::Platform;
 use crate::provider::Resource;
 
@@ -21,10 +20,11 @@ pub struct Machine {
     pub platform: Platform,
     /// The provider's settings for it, as `locket.toml` states them.
     pub settings: BTreeMap<String, String>,
-    /// The image its disk is made from: NixOS and the kernel.
-    pub image: Blob,
-    /// The host's credential, sealed to nothing: it leaves the operator's process only inside
-    /// the machine.
+    /// The file name of the image its disk is made from, in the provider's `images` directory:
+    /// NixOS, the kernel and the components of its release.
+    pub image: String,
+    /// The host's credential, sealed to nothing: it leaves the process of the host that makes
+    /// the machine only inside the machine.
     pub credential: Vec<u8>,
     /// The addresses the account assigned it. Empty in what is stated.
     pub addresses: Vec<String>,
@@ -44,4 +44,16 @@ pub struct Ports {
 
 impl Resource for Machine {
     const PACKAGE: &'static str = "locket:machine@1";
+}
+
+#[cfg(test)]
+mod tests {
+    use expect_test::expect;
+
+    use super::*;
+
+    #[test]
+    fn schemas() {
+        expect![[r#""#]].assert_eq(&schemas!(Machine, Ports));
+    }
 }

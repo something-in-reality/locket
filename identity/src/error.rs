@@ -34,6 +34,9 @@ pub enum Error {
     /// The words are not a root key.
     #[error("invalid words for a key")]
     Words(#[from] Words),
+    /// The signature is not the locket key's over the declaration.
+    #[error("invalid signature")]
+    Signature,
     /// The sealed bytes fail authentication under this seed and associated data.
     #[error("failed to open sealed bytes")]
     Open,

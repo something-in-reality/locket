@@ -15,7 +15,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use wasmtime::component::{Accessor, FutureReader, StreamReader};
 
 use crate::bindings::{self, HostWithStore, ProcHost};
-use crate::state::{HasProc, State};
+use crate::state::{HasState, State};
 use crate::streams::{ReadProducer, WriteConsumer};
 
 /// Runs the host's programs.
@@ -110,7 +110,7 @@ type Ran = Result<(StreamReader<u8>, StreamReader<u8>, FutureReader<i32>), bindi
 
 impl ProcHost for &mut State {}
 
-impl HostWithStore<State> for HasProc {
+impl HostWithStore<State> for HasState {
     async fn run(
         accessor: &Accessor<State, Self>,
         command: bindings::Command,

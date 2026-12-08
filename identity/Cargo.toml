@@ -18,18 +18,18 @@ bip39.workspace = true
 # `zeroize`: `Zeroize` for the hasher and output reader, which hold copies of
 # the key material they derive from.
 blake3 = { workspace = true, features = ["zeroize"] }
-ed25519-dalek.workspace = true
-p256.workspace = true
 fs-err.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 iroh-base.workspace = true
 # The times of a token's claims, in RFC 3339.
 jiff.workspace = true
+# A token's signature and encoding: PASETO v4.public.
+pasetors.workspace = true
 postcard.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# `Name` and `UserName` through their `Display` and `FromStr`.
+# `Name` through its `Display` and `FromStr`.
 serde_with.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
@@ -41,8 +41,6 @@ cmac.workspace = true
 
 # The atomic writes of `file`, on Unix.
 [target.'cfg(unix)'.dependencies]
-# A file written whole as a copy of another: a clone where the filesystem clones files.
-reflink-copy.workspace = true
 # The temporary file a file is written in before it is renamed to its path.
 tempfile.workspace = true
 

@@ -2,20 +2,26 @@
 //! linker of its imports.
 
 use std::net::{SocketAddr, ToSocketAddrs as _};
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Weak};
+use std::task::{Context, Poll};
 
 use locket::declaration::{Component, Declaration, Grants, Mode};
+use locket::kernel::Diagnostic;
 use locket::{Error, Interface};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use tokio::io::AsyncWrite;
+use tokio::sync::mpsc;
 use wasmtime::ResourceLimiter;
 use wasmtime::component::{HasData, Linker, ResourceTable};
+use wasmtime_wasi::cli::{IsTerminal, StdoutStream};
 use wasmtime_wasi::sockets::SocketAddrUse;
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use wasmtime_wasi_config::{WasiConfig, WasiConfigVariables};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
-use crate::bindings::{self, Imports, TypesHost};
+use crate::bindings::{self, TypesHost};
 use crate::clock::{Monotonic, Wall};
 use crate::inner::Inner;
 use crate::{Proc, names, web};
@@ -33,13 +39,15 @@ pub(crate) struct State {
     /// The programs its grant `proc` names.
     pub(crate) programs: Vec<String>,
     pub(crate) proc: Arc<dyn Proc>,
+    /// The kernel, which serves `locket:blob/store` from its store.
+    pub(crate) kernel: Weak<Inner>,
     pub(crate) memory: Memory,
 }
 
 /// The kernel's own imports, as the bindings' [`HasData`].
-pub(crate) struct HasProc;
+pub(crate) struct HasState;
 
-impl HasData for HasProc {
+impl HasData for HasState {
     type Data<'a> = &'a mut State;
 }
 
@@ -61,11 +69,16 @@ impl State {
     ) -> Result<State, String> {
         let grants = &component.grants;
         let mut wasi = WasiCtx::builder();
-        wasi.inherit_stdout().inherit_stderr();
+        wasi.inherit_stdout();
+        wasi.stderr(Diagnostics {
+            sender: inner.diagnostics.clone(),
+            host: inner.host.clone(),
+            component: name.to_owned(),
+        });
         wasi.wall_clock(Wall(inner.clock.clone()));
         wasi.monotonic_clock(Monotonic(inner.clock.clone()));
         if let Some(seed) = inner.seed {
-            let seed = random(seed, inner.principal(), name, generation);
+            let seed = random(seed, &inner.host, name, generation);
             wasi.secure_random(StdRng::from_seed(seed));
             wasi.insecure_random(StdRng::from_seed(blake3::hash(&seed).into()));
             wasi.insecure_random_seed(u128::from_le_bytes(
@@ -100,9 +113,10 @@ impl State {
                 inner: Arc::downgrade(inner),
                 component: name.to_owned(),
             },
-            config: crate::setting::variables(&inner.keys, declaration, name, component)?,
+            config: crate::setting::variables(&inner.credential, declaration, name, component)?,
             programs: grants.proc.clone(),
             proc: inner.proc.clone(),
+            kernel: Arc::downgrade(inner),
             memory: Memory {
                 limit: usize::try_from(component.memory).unwrap_or(usize::MAX),
                 used: 0,
@@ -188,12 +202,12 @@ fn connects(connect: Vec<String>, address: SocketAddr) -> Check {
     Box::pin(async move { resolved.await.unwrap_or(false) })
 }
 
-/// Returns the seed of the randomness of the `generation`th instance of `name` on `principal`'s
-/// kernel, from the kernel's `seed`.
-fn random(seed: u64, principal: &locket::Principal, name: &str, generation: u64) -> [u8; 32] {
+/// Returns the seed of the randomness of the `generation`th instance of `name` on `host`, from
+/// the kernel's `seed`.
+fn random(seed: u64, host: &str, name: &str, generation: u64) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new_derive_key("locket 2026-12-08 component randomness");
     hasher.update(&seed.to_le_bytes());
-    hasher.update(principal.to_string().as_bytes());
+    hasher.update(host.as_bytes());
     hasher.update(&[0]);
     hasher.update(name.as_bytes());
     hasher.update(&generation.to_le_bytes());
@@ -226,7 +240,8 @@ impl ResourceLimiter for Memory {
     }
 }
 
-/// Returns the linker of the imports of `component`, the component `name` on `inner`'s host.
+/// Returns the linker of the imports of `component`, the component `name` on `inner`'s host,
+/// whose world is `world`: `locket:blob/store` only where the world imports it.
 ///
 /// # Errors
 ///
@@ -234,6 +249,7 @@ impl ResourceLimiter for Memory {
 pub(crate) fn linker(
     inner: &Arc<Inner>,
     name: &str,
+    world: &locket::declaration::World,
     component: &wasmtime::component::Component,
 ) -> wasmtime::Result<Linker<State>> {
     let engine = crate::runtime::engine();
@@ -241,14 +257,18 @@ pub(crate) fn linker(
     wasmtime_wasi::p3::add_to_linker(&mut linker)?;
     wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
     wasmtime_wasi_config::add_to_linker(&mut linker, State::config)?;
-    Imports::add_to_linker::<State, HasProc>(&mut linker, |state| state)?;
+    bindings::types::add_to_linker::<State, HasState>(&mut linker, |state| state)?;
+    bindings::proc::add_to_linker::<State, HasState>(&mut linker, |state| state)?;
+    if world.blob {
+        bindings::store::add_to_linker::<State, HasState>(&mut linker, |state| state)?;
+    }
     for (import, _) in component.component_type().imports(engine) {
         if names::is(import, "wasi:http/handler") {
             web::add_handler_to_linker(&mut linker, import)?;
-        } else if let Some((package, interface)) = names::line(import)
-            && interface != Interface::Handler
+        } else if let Ok(line) = locket::declaration::Line::from_name(import)
+            && line.interface != Interface::Handler
         {
-            send(inner, &mut linker, import, name, package, interface)?;
+            send(inner, &mut linker, import, name, line.package, line.interface)?;
         }
     }
     Ok(linker)
@@ -277,4 +297,85 @@ fn send(
                 Ok((response.map_err(bindings::Error::from),))
             })
         })
+}
+
+/// A component's standard error, each line of which the kernel publishes as a [`Diagnostic`].
+struct Diagnostics {
+    sender: mpsc::UnboundedSender<Diagnostic>,
+    host: String,
+    component: String,
+}
+
+impl IsTerminal for Diagnostics {
+    fn is_terminal(&self) -> bool {
+        false
+    }
+}
+
+impl StdoutStream for Diagnostics {
+    fn async_stream(&self) -> Box<dyn AsyncWrite + Send + Sync> {
+        Box::new(Lines {
+            sender: self.sender.clone(),
+            host: self.host.clone(),
+            component: self.component.clone(),
+            line: Vec::new(),
+        })
+    }
+}
+
+/// The longest line of standard error, in bytes; a longer one is published in parts.
+const LONGEST_LINE: usize = 4096;
+
+/// A writer of a component's standard error, which sends each whole line it is written.
+struct Lines {
+    sender: mpsc::UnboundedSender<Diagnostic>,
+    host: String,
+    component: String,
+    /// The line written so far.
+    line: Vec<u8>,
+}
+
+impl Lines {
+    /// Sends the line written so far, and begins the next.
+    fn send(&mut self) {
+        let line = std::mem::take(&mut self.line);
+        let line = String::from_utf8_lossy(&line);
+        let diagnostic = Diagnostic {
+            host: self.host.clone(),
+            component: self.component.clone(),
+            line: line.trim_end_matches('\r').to_owned(),
+        };
+        drop(self.sender.send(diagnostic));
+    }
+}
+
+impl AsyncWrite for Lines {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        for &byte in bytes {
+            if byte == b'\n' {
+                self.send();
+            } else {
+                self.line.push(byte);
+                if self.line.len() == LONGEST_LINE {
+                    self.send();
+                }
+            }
+        }
+        Poll::Ready(Ok(bytes.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        if !self.line.is_empty() {
+            self.send();
+        }
+        Poll::Ready(Ok(()))
+    }
 }

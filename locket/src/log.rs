@@ -1,97 +1,173 @@
 //! `locket:log@1`: the ordered record of events.
 //!
-//! One totally ordered store of events, each on a topic at an offset, stamped with its author and
-//! the time. A topic is read as its history, in the order of the offsets, or as the newest event
-//! of each key.
+//! One totally ordered store of events, each on a topic at an offset, with a key, stamped with
+//! its author and the log's time. A key's newest event is its value, and a removal is an event.
 //!
-//! The three imports of a topic carry this one [`Request`]. `log` authorizes each by the
-//! principal and the declaration's routes, as a broker's access control list does: a component
-//! appends to a topic its world produces, reads one it reads, and polls one it consumes.
+//! A topic's three imports are routed to `log`, which reads the topic and the interface from the
+//! [`Import`](crate::Import) a request was sent on. No request names a topic. Each interface has
+//! a wire type of its own: [`Producer`], [`Reader`] and [`Consumer`]. The package itself has one
+//! operation, [`Named`].
 //!
-//! # Consumer groups
+//! # Consumers
 //!
-//! The replicas of a component that consumes a topic are one consumer group, named for the
-//! component. The group shares the topic by key: every event of one key goes to one replica, in
-//! the order of the offsets. `log` holds each group's position. A replica [`Poll`](Request::Poll)s
-//! the next events and [`Commit`](Request::Commit)s each with the result of handling it: handled,
-//! [`Error::Retry`], after which the event is taken again with backoff, or [`Error::Reject`],
-//! which records it on [`DeadLetter`]'s topic and moves on. Delivery is at least once.
+//! A component that imports a topic's `consumer` is a consumer of it, named for the component.
+//! `log` holds each consumer's position. A replica [`Poll`]s the next events and [`Commit`]s each
+//! with the result of handling it: handled; [`Error::Retry`](crate::Error::Retry), after which
+//! the event is taken again with backoff; or [`Error::Reject`](crate::Error::Reject), which
+//! records it on [`DeadLetter`]'s topic and moves on. Delivery is at least once.
+//!
+//! One replica of a consumer is active at a time: a poll takes or renews a lease on the
+//! consumer's position, and another replica's poll returns nothing while it is held.
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Blob, Error, Event, Principal, Result, decode};
+use crate::{Blob, Event, Hash, Package, Principal, Request, Result, decode};
 
-/// A request of `log`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub enum Request {
-    /// Appends an event to `topic`. Sent on the topic's `producer`. Gets
-    /// [`Response::Appended`], or [`Response::Conflict`] where `expected` does not hold.
-    Append {
-        /// The topic, as [`Event::TOPIC`] names it.
-        topic: String,
-        /// The encoding of the event's key.
-        key: Vec<u8>,
-        /// The encoding of the event; `None` removes the key.
-        value: Option<Vec<u8>>,
-        /// The blobs the event names, which `log` pins while the event is its key's newest.
-        blobs: Vec<Blob>,
-        /// What the key's newest event must be for the append to happen.
-        expected: Expected,
-    },
-    /// Returns the newest event of `key`. Sent on the topic's `reader`. Gets
-    /// [`Response::Record`].
-    Get {
-        /// The topic.
-        topic: String,
-        /// The encoding of the key.
-        key: Vec<u8>,
-    },
-    /// Returns the newest event of each key that holds one, in the order of the keys' encodings.
-    /// Sent on the topic's `reader`. Gets [`Response::Records`].
-    List {
-        /// The topic.
-        topic: String,
-        /// The key the first event returned is after.
-        after: Option<Vec<u8>>,
-        /// The most events to return.
-        limit: u32,
-    },
-    /// Returns the topic's events in the order of their offsets. Sent on the topic's `reader`.
-    /// Gets [`Response::Records`].
-    Range {
-        /// The topic.
-        topic: String,
-        /// The offset the first event returned is after.
-        after: Option<u64>,
-        /// The most events to return.
-        limit: u32,
-        /// Whether to wait for an event where the topic holds none after `after`.
-        wait: bool,
-    },
-    /// Takes the next events of `topic` for the sender's consumer group, waiting for one. Sent
-    /// on the topic's `consumer`. Gets [`Response::Records`].
-    Poll {
-        /// The topic.
-        topic: String,
-        /// The most events to return.
-        limit: u32,
-    },
-    /// Commits the event at `offset` for the sender's consumer group. Sent on the topic's
-    /// `consumer`. Gets [`Response::Committed`].
-    Commit {
-        /// The topic.
-        topic: String,
-        /// The offset of an event a [`Poll`](Request::Poll) returned.
-        offset: u64,
-        /// The result of handling the event.
-        result: Result<()>,
-    },
+/// The package `locket:log@1`, by name and major version.
+const PACKAGE: &str = "locket:log@1";
+
+/// The operations sent on a topic's `producer`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, derive_more::From)]
+pub enum Producer {
+    /// Appends an event.
+    Append(Append),
 }
 
-impl crate::Request for Request {
-    const PACKAGE: &'static str = "locket:log@1";
-    type Response = Response;
+impl Package for Producer {
+    const NAME: &'static str = PACKAGE;
+}
+
+/// The operations sent on a topic's `reader`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, derive_more::From)]
+pub enum Reader {
+    /// Returns a key's newest event.
+    Get(Get),
+    /// Returns the newest event of each key.
+    List(List),
+    /// Returns the topic's events in order.
+    Range(Range),
+}
+
+impl Package for Reader {
+    const NAME: &'static str = PACKAGE;
+}
+
+/// The operations sent on a topic's `consumer`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, derive_more::From)]
+pub enum Consumer {
+    /// Takes the next events.
+    Poll(Poll),
+    /// Commits an event taken.
+    Commit(Commit),
+}
+
+impl Package for Consumer {
+    const NAME: &'static str = PACKAGE;
+}
+
+/// Appends an event to the topic, where the key's newest event is as `expected`.
+///
+/// Gets the event's offset, or the [`Conflict`] where `expected` does not hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Append {
+    /// The encoding of the event's key.
+    pub key: Vec<u8>,
+    /// The encoding of the event; `None` removes the key.
+    pub value: Option<Vec<u8>>,
+    /// The blobs the event names.
+    pub blobs: Vec<Blob>,
+    /// What the key's newest event must be for the append to happen.
+    pub expected: Expected,
+}
+
+impl Request for Append {
+    type Response = Result<u64, Conflict>;
+    type Package = Producer;
+}
+
+/// Returns the newest event of `key`: its removal, with no value, where the key was removed;
+/// `None` where the key was never written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Get {
+    /// The encoding of the key.
+    pub key: Vec<u8>,
+}
+
+impl Request for Get {
+    type Response = Option<Record>;
+    type Package = Reader;
+}
+
+/// Returns the newest event of each key that holds one, in the order of the keys' encodings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct List {
+    /// The encoding of the key the first event returned is after.
+    pub after: Option<Vec<u8>>,
+    /// The most events to return.
+    pub limit: u32,
+}
+
+impl Request for List {
+    type Response = Vec<Record>;
+    type Package = Reader;
+}
+
+/// Returns the topic's events in the order of their offsets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Range {
+    /// The offset the first event returned is after.
+    pub after: Option<u64>,
+    /// The most events to return.
+    pub limit: u32,
+    /// Whether to wait for an event where the topic holds none after `after`.
+    pub wait: bool,
+}
+
+impl Request for Range {
+    type Response = Vec<Record>;
+    type Package = Reader;
+}
+
+/// Takes the next events of the topic after the sender's consumer's position, and takes or
+/// renews its lease on that position. Returns none while another replica holds the lease.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Poll {
+    /// The most events to return.
+    pub limit: u32,
+}
+
+impl Request for Poll {
+    type Response = Vec<Record>;
+    type Package = Consumer;
+}
+
+/// Commits the event at `offset` for the sender's consumer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Commit {
+    /// The offset of an event a [`Poll`] returned.
+    pub offset: u64,
+    /// The result of handling the event.
+    pub result: Result<()>,
+}
+
+impl Request for Commit {
+    type Response = ();
+    type Package = Consumer;
+}
+
+/// Returns which of the hashes the newest event of any key names, in order: what a store host
+/// keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Named(pub Vec<Hash>);
+
+impl Package for Named {
+    const NAME: &'static str = PACKAGE;
+}
+
+impl Request for Named {
+    type Response = Vec<bool>;
+    type Package = Self;
 }
 
 /// What a key's newest event must be for an append to happen.
@@ -103,22 +179,6 @@ pub enum Expected {
     Absent,
     /// The key's newest event is at this offset.
     At(u64),
-}
-
-/// A response of `log`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub enum Response {
-    /// The event was appended at this offset.
-    Appended(u64),
-    /// The event was not appended.
-    Conflict(Conflict),
-    /// The key's newest event: its removal, with no value, where the key was removed; `None`
-    /// where the key was never written.
-    Record(Option<Record>),
-    /// Events, in the order asked for.
-    Records(Vec<Record>),
-    /// The commit is stored.
-    Committed,
 }
 
 /// Why a conditional append did not happen: the offset of the key's newest event, or `None`
@@ -148,7 +208,8 @@ impl Record {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] where its key or value is not the encoding of `E`'s.
+    /// Returns [`Error::Reject`](crate::Error::Reject) where its key or value is not the encoding
+    /// of `E`'s.
     pub fn decode<E: Event>(self) -> Result<crate::Record<E>> {
         Ok(crate::Record {
             offset: self.offset,
@@ -160,16 +221,16 @@ impl Record {
     }
 }
 
-/// An event a consumer group rejected. `log` publishes it.
+/// An event a consumer rejected. `log` publishes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct DeadLetter {
-    /// The consumer group: the component's name.
-    pub group: String,
+    /// The consumer: the component's name.
+    pub consumer: String,
     /// The topic of the rejected event.
     pub topic: String,
     /// The offset of the rejected event.
     pub offset: u64,
-    /// Why the group's handler rejected it.
+    /// Why the consumer rejected it.
     pub reason: String,
 }
 
@@ -178,28 +239,21 @@ impl Event for DeadLetter {
     type Key = (String, String, u64);
 
     fn key(&self) -> Self::Key {
-        (self.group.clone(), self.topic.clone(), self.offset)
+        (self.consumer.clone(), self.topic.clone(), self.offset)
     }
 }
 
-/// Returns the outcome of an append from its response.
-pub(crate) fn appended(response: Response) -> Result<Result<u64, Conflict>> {
-    match response {
-        Response::Appended(offset) => Ok(Ok(offset)),
-        Response::Conflict(conflict) => Ok(Err(conflict)),
-        other => Err(unexpected(&other)),
-    }
-}
+#[cfg(test)]
+mod tests {
+    use expect_test::expect;
 
-/// Returns the events of a response, decoded as `E`'s.
-pub(crate) fn records<E: Event>(response: Response) -> Result<Vec<crate::Record<E>>> {
-    match response {
-        Response::Records(records) => records.into_iter().map(Record::decode).collect(),
-        other => Err(unexpected(&other)),
-    }
-}
+    use super::*;
 
-/// Returns the error for a response that does not answer the request sent.
-pub(crate) fn unexpected(response: &Response) -> Error {
-    Error::Reject(format!("unexpected response of `log`: {response:?}"))
+    #[test]
+    fn schemas() {
+        expect![[r#""#]].assert_eq(&schemas!(
+            Producer, Reader, Consumer, Append, Get, List, Range, Poll, Commit, Named, Expected,
+            Conflict, Record, DeadLetter,
+        ));
+    }
 }

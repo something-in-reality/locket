@@ -1,9 +1,11 @@
 //! `log`: the ordered record of events.
 //!
-//! One totally ordered store of events on one host, in redb in the directory `/state`. Each
-//! request is answered by the module `store` in one transaction; this one waits where a request
-//! waits, wakes the requests waiting on a topic when it is appended to, stamps the time, and
-//! sends `blob` the pins the store holds pending.
+//! One totally ordered store of events, in redb in the directory `/state`. A topic's three
+//! imports are routed here: the topic is the package of the import a request was sent on, and
+//! the interface decides the request's wire type. The module `store` answers each operation in
+//! one transaction; this one decodes the request, waits where an operation waits, wakes the
+//! requests waiting on a topic when it is appended to, has the blobs of an append held, and
+//! stamps the log's time.
 //!
 //! The instance serves its requests concurrently on one thread. A transaction is opened,
 //! written and committed with no `.await` between, so the requests interleave only between
@@ -14,17 +16,18 @@ mod store;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::pin::pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use futures::future;
-use locket::log::{Request, Response};
-use locket::{Client as _, Principal, Result, pin as pins};
+use locket::log::{
+    Append, Commit, Consumer, DeadLetter, Get, List, Named, Poll, Producer, Range, Reader,
+};
+use locket::{Event as _, Import, Interface, Principal, Result, blob, decode, respond};
 use wasip3::clocks::{monotonic_clock, system_clock};
 
-use crate::store::{Outcome, Store, backoff};
+use crate::store::{Outcome, Store};
 
 locket::component! {
     "locket:log/handler" => handle,
@@ -33,36 +36,60 @@ locket::component! {
 /// The database, in the directory the grant `state` preopens.
 const PATH: &str = "/state/log.redb";
 
-/// Answers `request` from `principal`, waiting where it waits.
-async fn handle(principal: Principal, request: Request) -> Result<Response> {
+/// Answers `request`, sent by `principal` on `import`.
+async fn handle(principal: Principal, import: Import, request: Vec<u8>) -> Result<Vec<u8>> {
     let store = store()?;
-    loop {
-        match store.handle(&principal, &request, now())? {
-            Outcome::Done { response, appended } => {
-                if let Some(topic) = appended {
-                    notify(&topic);
-                    send_pins(store);
+    let topic = import.package.as_str();
+    Ok(match import.interface {
+        Interface::Producer => match decode(&request)? {
+            Producer::Append(append) => {
+                let hold = async |hash, host: &str| blob::hold(&hash, host).await;
+                let appended = store.append(&principal, topic, &append, hold, now).await?;
+                if appended.is_ok() {
+                    notify(topic);
                 }
-                return Ok(response);
+                respond::<Append>(&appended)
             }
-            Outcome::Wait { topics, until } => wait(&topics, until).await,
+        },
+        Interface::Reader => match decode(&request)? {
+            Reader::Get(get) => respond::<Get>(&store.get(topic, &get)?),
+            Reader::List(list) => respond::<List>(&store.list(topic, &list)?),
+            Reader::Range(range) => {
+                respond::<Range>(&waited(|| store.range(topic, &range)).await?)
+            }
+        },
+        Interface::Consumer => match decode(&request)? {
+            Consumer::Poll(poll) => {
+                let polled = waited(|| store.poll(&principal, topic, &poll, now())).await?;
+                respond::<Poll>(&polled)
+            }
+            Consumer::Commit(commit) => {
+                store.commit(&principal, topic, &commit, now())?;
+                if let Err(locket::Error::Reject(_)) = commit.result {
+                    notify(DeadLetter::TOPIC);
+                }
+                respond::<Commit>(&())
+            }
+        },
+        Interface::Client => respond::<Named>(&store.named(&decode(&request)?)?),
+        Interface::Handler => {
+            let reason = format!("`{}/handler` is not an import", import.package);
+            return Err(locket::Error::Reject(reason));
         }
-    }
+    })
 }
 
-/// Returns the store, opened at the first request, which also sends the pins left pending.
+/// Returns the store, opened at the first request.
 fn store() -> Result<&'static Store> {
     static STORE: OnceLock<Store> = OnceLock::new();
     if let Some(store) = STORE.get() {
         return Ok(store);
     }
     let store = Store::open(Path::new(PATH))?;
-    let store = STORE.get_or_init(|| store);
-    send_pins(store);
-    Ok(store)
+    Ok(STORE.get_or_init(|| store))
 }
 
-/// Returns the time, in nanoseconds since the Unix epoch.
+/// Returns the log's time: nanoseconds since the Unix epoch, by the host's clock.
 fn now() -> u64 {
     let system_clock::Instant { seconds, nanoseconds } = system_clock::now();
     u64::try_from(seconds).map_or(0, |seconds| {
@@ -70,12 +97,21 @@ fn now() -> u64 {
     })
 }
 
+/// Returns what `answer` answers, answering it again after each wait it asks for.
+async fn waited<T>(answer: impl Fn() -> Result<Outcome<T>, store::Error>) -> Result<T> {
+    loop {
+        match answer()? {
+            Outcome::Done(response) => return Ok(response),
+            Outcome::Wait { topics, until } => wait(&topics, until).await,
+        }
+    }
+}
+
 /// The requests waiting on each topic.
 static WAITING: Mutex<BTreeMap<String, Vec<mpsc::UnboundedSender<()>>>> =
     Mutex::new(BTreeMap::new());
 
-/// Returns once one of `topics` is appended to, or at `until`, in nanoseconds since the Unix
-/// epoch.
+/// Returns once one of `topics` is appended to, or at `until`, in the log's time.
 async fn wait(topics: &[String], until: Option<u64>) {
     let (sender, mut appended) = mpsc::unbounded();
     {
@@ -105,53 +141,4 @@ fn notify(topic: &str) {
         // A request that stopped waiting has nothing to wake.
         let _ = sender.unbounded_send(());
     }
-}
-
-/// Whether a task is sending the pending pins.
-static SENDING: AtomicBool = AtomicBool::new(false);
-
-/// Clears [`SENDING`] when the task sending pins ends, finished or cancelled.
-struct Sending;
-
-impl Drop for Sending {
-    fn drop(&mut self) {
-        SENDING.store(false, Ordering::Relaxed);
-    }
-}
-
-/// Starts a task that sends `blob` the pending pins, unless one is running.
-fn send_pins(store: &'static Store) {
-    if SENDING.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    drop(wit_bindgen::spawn_local(async move {
-        let _sending = Sending;
-        let mut failures: u32 = 0;
-        loop {
-            match send_round(store).await {
-                Ok(false) => return,
-                Ok(true) => failures = 0,
-                Err(_) => {
-                    failures = failures.saturating_add(1);
-                    monotonic_clock::wait_for(backoff(failures)).await;
-                }
-            }
-        }
-    }));
-}
-
-/// Sends `blob` the pins pending now and records them as sent; returns whether any were.
-async fn send_round(store: &Store) -> Result<bool> {
-    let pending = store.pins()?;
-    if pending.is_empty() {
-        return Ok(false);
-    }
-    if !pending.pin.is_empty() {
-        WORLD.send(&pins::Request::Pin(pending.pin.clone())).await?;
-    }
-    if !pending.unpin.is_empty() {
-        WORLD.send(&pins::Request::Unpin(pending.unpin.clone())).await?;
-    }
-    store.settle(&pending)?;
-    Ok(true)
 }

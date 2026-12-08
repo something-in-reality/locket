@@ -17,11 +17,10 @@ use crate::seed::Seed;
 /// A principal's identity on its host: a host's, `Credential<Host>`, or a component's,
 /// `Credential<Component>`.
 ///
-/// A credential holds what a principal needs before it can read the log: its seed, the names of
-/// its locket and host, the locket's id, the ids of the store hosts, which serve the log, when it
-/// was placed, and the relay. Only the root seed mints a host's, and only a host's derives a
-/// component's ([`Credential::component`]). A principal whose credential's store hosts have all
-/// left the log's store hosts finds no log until it is placed again.
+/// A credential holds what a principal needs before it holds a declaration: its seed, the names
+/// of its locket and host, the locket's id, which verifies a declaration's signature, and the
+/// relay. Only the root seed mints a host's, and only a host's derives a component's
+/// ([`Credential::component`]).
 ///
 /// A credential is trusted as read, as an SSH host key is: whoever can write a host's ESP holds
 /// that host.
@@ -34,18 +33,17 @@ use crate::seed::Seed;
 /// let root = Seed::<Root>::generate();
 /// let locket = root.child(&"dev".parse()?);
 /// let names = Names { locket: "dev".parse()?, host: "dev-3".parse()? };
-/// let credential = Credential::new(&root, names, &["dev-3".parse()?], None);
+/// let credential = Credential::new(&root, names, None);
 ///
 /// let read = Credential::<Host>::try_from(credential.to_bytes().as_slice())?;
 /// assert_eq!(read.seed().id(), locket.child(&"dev-3".parse()?).id());
 /// assert_eq!(read.locket(), locket.id());
-/// assert_eq!(read.stores(), [locket.child(&"dev-3".parse()?).id()]);
 ///
 /// let runner = credential.component(&"runner".parse()?);
 /// let read = Credential::<Component>::try_from(runner.to_bytes().as_slice())?;
 /// let expected = locket.child(&"dev-3".parse()?).component(&"runner".parse()?);
 /// assert_eq!(read.seed().id(), expected.id());
-/// assert_eq!(read.stores(), credential.stores());
+/// assert_eq!(read.locket(), credential.locket());
 /// # Ok::<(), identity::Error>(())
 /// ```
 #[derive(Debug)]
@@ -59,7 +57,6 @@ pub struct Credential<L: Level> {
 struct Contents {
     names: Names,
     locket: Id<Locket>,
-    stores: Vec<Id<Host>>,
     relay: Option<RelayUrl>,
 }
 
@@ -140,13 +137,6 @@ impl<L: Level> Credential<L> {
         self.contents.locket
     }
 
-    /// Returns the ids of the store hosts when the credential was placed, the first leading the
-    /// log then.
-    #[must_use]
-    pub fn stores(&self) -> &[Id<Host>] {
-        &self.contents.stores
-    }
-
     /// Returns the relay the locket declares, or `None` for a locket on n0's relays alone.
     #[must_use]
     pub fn relay(&self) -> Option<&RelayUrl> {
@@ -163,10 +153,10 @@ impl<L: Level> Credential<L> {
     ///
     /// let root = Seed::<Root>::generate();
     /// let names = Names { locket: "dev".parse()?, host: "dev-3".parse()? };
-    /// let credential = Credential::new(&root, names.clone(), &[], None);
+    /// let credential = Credential::new(&root, names.clone(), None);
     /// let relay = "https://relay.example.org".parse()?;
     /// let moved = credential.with_relay(Some(relay));
-    /// let minted = Credential::new(&root, names, &[], moved.relay().cloned());
+    /// let minted = Credential::new(&root, names, moved.relay().cloned());
     /// assert_eq!(moved.to_bytes(), minted.to_bytes());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -175,33 +165,6 @@ impl<L: Level> Credential<L> {
         Credential {
             contents: Contents {
                 relay,
-                ..self.contents
-            },
-            ..self
-        }
-    }
-
-    /// Returns the credential of the same principal and locket with `stores`, the store hosts'
-    /// ids as its host now knows them.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Credential, Names, Root, Seed};
-    ///
-    /// let root = Seed::<Root>::generate();
-    /// let names = Names { locket: "dev".parse()?, host: "dev-3".parse()? };
-    /// let credential = Credential::new(&root, names, &[], None);
-    /// let stores = [root.child(&"dev".parse()?).child(&"dev-4".parse()?).id()];
-    /// let runner = credential.component(&"runner".parse()?).with_stores(stores.to_vec());
-    /// assert_eq!(runner.stores(), stores);
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    #[must_use]
-    pub fn with_stores(self, stores: Vec<Id<Host>>) -> Self {
-        Credential {
-            contents: Contents {
-                stores,
                 ..self.contents
             },
             ..self
@@ -221,8 +184,7 @@ impl Credential<Host> {
     /// Mints the credential of host `names.host` in locket `names.locket` under `root`.
     ///
     /// The locket seed is `root`'s child `names.locket`, the host seed its child `names.host`.
-    /// `stores` names the locket's store hosts, in order, and `relay` is the relay the locket
-    /// declares.
+    /// `relay` is the relay the locket declares.
     ///
     /// # Examples
     ///
@@ -233,7 +195,7 @@ impl Credential<Host> {
     /// let locket = root.child(&"dev".parse()?);
     /// let names = Names { locket: "dev".parse()?, host: "dev-3".parse()? };
     /// let relay = "https://relay.example.org".parse()?;
-    /// let credential = Credential::new(&root, names, &[], Some(relay));
+    /// let credential = Credential::new(&root, names, Some(relay));
     /// assert_eq!(credential.locket(), locket.id());
     /// let relay = credential.relay().map(|relay| relay.as_str());
     /// assert_eq!(relay, Some("https://relay.example.org/"));
@@ -247,11 +209,11 @@ impl Credential<Host> {
     ///
     /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
     /// let names = Names { locket: "dev".parse()?, host: "dev-3".parse()? };
-    /// let credential = Credential::new(&locket, names, &[], None);
+    /// let credential = Credential::new(&locket, names, None);
     /// # Ok::<(), identity::Error>(())
     /// ```
     #[must_use]
-    pub fn new(root: &Seed<Root>, names: Names, stores: &[Name], relay: Option<RelayUrl>) -> Self {
+    pub fn new(root: &Seed<Root>, names: Names, relay: Option<RelayUrl>) -> Self {
         let locket = root.child(&names.locket);
         let seed = locket.child(&names.host);
         Credential {
@@ -259,17 +221,13 @@ impl Credential<Host> {
             contents: Contents {
                 locket: locket.id(),
                 names,
-                stores: stores
-                    .iter()
-                    .map(|store| locket.child(store).id())
-                    .collect(),
                 relay,
             },
         }
     }
 
     /// Derives the credential of this host's component `name`: the component's seed
-    /// ([`Seed::component`]), with this credential's names, ids and relay.
+    /// ([`Seed::component`]), with this credential's names, locket id and relay.
     ///
     /// # Examples
     ///
@@ -278,10 +236,10 @@ impl Credential<Host> {
     ///
     /// let root = Seed::<Root>::generate();
     /// let names = Names { locket: "dev".parse()?, host: "dev-3".parse()? };
-    /// let host = Credential::new(&root, names, &[], None);
+    /// let host = Credential::new(&root, names, None);
     /// let runner = host.component(&"runner".parse()?);
     /// assert_eq!(runner.seed().id(), host.seed().component(&"runner".parse()?).id());
-    /// assert_eq!((runner.locket(), runner.stores()), (host.locket(), host.stores()));
+    /// assert_eq!(runner.locket(), host.locket());
     /// # Ok::<(), identity::Error>(())
     /// ```
     #[must_use]
@@ -334,29 +292,24 @@ mod tests {
     }
 
     // Credentials framed by hand from seeds and ids computed by independent BLAKE3 and Ed25519
-    // implementations: version, level, seed, names, locket id, the store hosts' ids, relay. The
-    // host `dev-3` of `dev`, a store host, then its component `runner`, each with a relay and
-    // without.
+    // implementations: version, level, seed, names, locket id, relay. The host `dev-3` of `dev`,
+    // then its component `runner`, each with a relay and without.
     const KNOWN: [&str; 4] = [
         "0004486f73748f822e972d5a922dba6b380b09421a67a7e2be286bdb2a5c6b77de446568cd54\
          03646576056465762d33\
          aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
-         016f0d4018220de03bbe8c000c77140421d03098d1b7aab9039b92fccbbf136ac1\
          011a68747470733a2f2f72656c61792e6578616d706c652e6f72672f",
         "0004486f73748f822e972d5a922dba6b380b09421a67a7e2be286bdb2a5c6b77de446568cd54\
          03646576056465762d33\
          aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
-         016f0d4018220de03bbe8c000c77140421d03098d1b7aab9039b92fccbbf136ac1\
          00",
         "0009436f6d706f6e656e7430210c3ce9c53ae5d8c73b2e5b8911c48251734cc690aa9fb55a5e204ddb5cd2\
          03646576056465762d33\
          aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
-         016f0d4018220de03bbe8c000c77140421d03098d1b7aab9039b92fccbbf136ac1\
          011a68747470733a2f2f72656c61792e6578616d706c652e6f72672f",
         "0009436f6d706f6e656e7430210c3ce9c53ae5d8c73b2e5b8911c48251734cc690aa9fb55a5e204ddb5cd2\
          03646576056465762d33\
          aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
-         016f0d4018220de03bbe8c000c77140421d03098d1b7aab9039b92fccbbf136ac1\
          00",
     ];
 
@@ -373,7 +326,7 @@ mod tests {
             host: name("dev-3"),
         };
         let relay = relay.map(|relay| relay.parse().expect("a relay's URL"));
-        let credential = Credential::new(&root, names, &[name("dev-3")], relay);
+        let credential = Credential::new(&root, names, relay);
         (root, credential)
     }
 
@@ -390,7 +343,6 @@ mod tests {
             assert_eq!(read.seed().id(), locket.child(&name("dev-3")).id());
             assert_eq!(read.contents.names, credential.contents.names);
             assert_eq!(read.locket(), locket.id());
-            assert_eq!(read.stores(), credential.stores());
             assert_eq!(read.relay(), credential.relay());
             assert_eq!(
                 read.relay().map(|relay| relay.as_str()),
@@ -416,10 +368,7 @@ mod tests {
                 .child(&name("dev-3"))
                 .component(&name("runner"));
             assert_eq!(read.seed().id(), expected.id());
-            assert_eq!(
-                (read.locket(), read.stores()),
-                (host.locket(), host.stores())
-            );
+            assert_eq!(read.locket(), host.locket());
             let refused = Credential::<Host>::try_from(bytes.as_slice());
             assert!(matches!(refused, Err(Error::Level { .. })), "{refused:?}");
             let refused = Credential::<Component>::try_from(host.to_bytes().as_slice());
@@ -437,7 +386,7 @@ mod tests {
                 locket: name("dev"),
                 host: name(host),
             };
-            let minted = Credential::new(&root, names, &[], None);
+            let minted = Credential::new(&root, names, None);
             Credential::<Host>::try_from(minted.to_bytes().as_slice())
                 .expect("the credential decodes")
         };
@@ -483,7 +432,7 @@ mod tests {
         assert!(refused(&off_curve));
         // A relay that is no URL: its scheme's colon becomes a space.
         let mut relay = bytes.to_vec();
-        relay[LOCKET_ID + 32 + 1 + 32 + 2 + "https".len()] = b' ';
+        relay[LOCKET_ID + 32 + 2 + "https".len()] = b' ';
         assert!(refused(&relay));
         // A credential cut short: its relay lacks its last byte.
         assert!(refused(&bytes[..bytes.len() - 1]));
@@ -513,13 +462,12 @@ mod tests {
             let root = fixture::seed::<Root>(root);
             let names = Names { locket: locket_name, host };
             let relay = relay.map(|relay| relay.parse().expect("a relay's URL"));
-            let minted = Credential::new(&root, names, &[], relay);
+            let minted = Credential::new(&root, names, relay);
             let bytes = minted.to_bytes();
             let read = Credential::<Host>::try_from(bytes.as_slice()).expect("the credential decodes");
             prop_assert_eq!(read.seed().id(), minted.seed().id());
             prop_assert_eq!(&read.contents.names, &minted.contents.names);
             prop_assert_eq!(read.locket(), minted.locket());
-            prop_assert_eq!(read.stores(), minted.stores());
             prop_assert_eq!(read.relay(), minted.relay());
             prop_assert_eq!(&*read.to_bytes(), &*bytes);
         }

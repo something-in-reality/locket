@@ -63,6 +63,8 @@ serde_path_to_error = "0.1.20"
 # A component's `memory`, as `64 MiB`.
 bytesize = "2.7"
 thiserror = "2"
+# `From` on a package's wire enum, from each of its operations.
+derive_more = { version = "2", features = ["from"] }
 anyhow = "1"
 fs-err = "3"
 hex = "0.4"
@@ -84,14 +86,13 @@ expect-test = "1"
 trybuild = "1"
 tracing = "0.1"
 
-# The root key, sealing and derived keys.
+# The root key, sealing, and the tokens a person holds: PASETO v4.public.
 aes-siv = { version = "0.8", default-features = false, features = ["alloc", "zeroize"] }
 aes = { version = "0.9", features = ["zeroize"] }
 cmac = { version = "0.8", features = ["zeroize"] }
 bip39 = { version = "3", features = ["zeroize"] }
-ed25519-dalek = { version = "3.0.0", default-features = false, features = ["pem", "zeroize"] }
+pasetors = { version = "0.8.1", default-features = false, features = ["v4"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem", "std"] }
-reflink-copy = "0.1.33"
 
 # A component's side of the component model: its bindings, and WASI 0.3.
 wit-bindgen = { version = "0.64", default-features = false, features = ["async", "async-spawn", "macros", "realloc", "std"] }
@@ -130,6 +131,15 @@ tokio-util = { version = "0.7", features = ["io", "io-util"] }
 iroh = "1.4.1"
 iroh-base = { version = "1.4.1", features = ["key"] }
 irpc = "1.0"
+# A host's blob store: blobs verified as they stream, on disk (`fs-store`) or in memory, and
+# iroh-blobs' own protocol between stores.
+iroh-blobs = { version = "0.105.0", default-features = false, features = ["fs-store"] }
+# The free space of the disk a blob store fetches onto.
+rustix = { version = "1", features = ["fs"] }
+# The SSH keys in OpenSSH's encoding: a private key file and an `authorized_keys` line.
+ssh-key = { version = "0.7.0-rc.12", default-features = false, features = ["alloc", "ed25519"] }
+# The SSH client over any stream; aws-lc-rs provides its ciphers.
+russh = { version = "0.65.4", default-features = false, features = ["aws-lc-rs"] }
 
 # The web, in `reverse-proxy` and the providers.
 http = "1"

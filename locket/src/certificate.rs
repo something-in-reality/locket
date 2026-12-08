@@ -31,3 +31,15 @@ impl Event for Certificate {
         self.name.clone()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use expect_test::expect;
+
+    use super::*;
+
+    #[test]
+    fn schemas() {
+        expect![[r#""#]].assert_eq(&schemas!(Certificate));
+    }
+}

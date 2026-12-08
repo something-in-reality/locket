@@ -1,7 +1,8 @@
 //! [`Slot`]: a component placed on this kernel, and the task that runs its one instance at a
 //! time.
 //!
-//! The task obtains the component's WebAssembly, compiles and links it, and runs an instance in
+//! The task reads the component's WebAssembly from the host's store, pulled from a store host
+//! where the store lacks it, compiles and links it, and runs an instance in
 //! one `run_concurrent` loop that answers each request concurrently with the others. A trap ends
 //! the instance; the requests in flight are answered [`Error::Retry`], and a new instance starts
 //! after [`Backoff`].
@@ -14,8 +15,8 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use futures::stream::FuturesUnordered;
-use locket::declaration::{Component, Declaration, Source};
-use locket::{Blob, Client as _, Error, Hash, Principal, Result, kernel, nix};
+use locket::declaration::{Component, Declaration, Line, Source};
+use locket::{Error, Import, Interface, Principal, Result, kernel};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use wasmtime::component::{Accessor, InstancePre, TypedFunc};
@@ -25,7 +26,7 @@ use wasmtime_wasi_http::handler::{Prepared, Proxy};
 use wasmtime_wasi_http::p3::bindings::Service;
 
 use crate::bindings;
-use crate::inner::{Inner, Operator, Own, lock};
+use crate::inner::{self, Inner, lock};
 use crate::state::State;
 use crate::wire::{HttpRequest, HttpResponse};
 use crate::{names, runtime, state, web};
@@ -62,10 +63,10 @@ impl Backoff {
 
 /// A request handed to an instance.
 enum Job {
-    /// A request on the export `handler` of `package`.
+    /// A request on `import`, to the export `handler` that serves it.
     Request {
         principal: Principal,
-        package: String,
+        import: Import,
         bytes: Vec<u8>,
         reply: oneshot::Sender<Result<Vec<u8>>>,
     },
@@ -84,17 +85,18 @@ pub(crate) struct Jobs {
 }
 
 impl Jobs {
-    /// Delivers `bytes` from `principal` to the export `handler` of `package`.
+    /// Delivers `bytes` from `principal`, sent on `import`, to the export `handler` that serves
+    /// it.
     pub(crate) async fn request(
         &self,
         principal: Principal,
-        package: String,
+        import: Import,
         bytes: Vec<u8>,
     ) -> Result<Vec<u8>> {
         let (reply, response) = oneshot::channel();
         let job = Job::Request {
             principal,
-            package,
+            import,
             bytes,
             reply,
         };
@@ -117,28 +119,21 @@ impl Jobs {
     }
 }
 
-/// What a component shows of itself.
+/// The state a component shows, shared with its task, which notifies `changed` of each change.
 #[derive(Debug, Clone)]
-struct Shown {
-    hash: Option<Hash>,
-    state: kernel::State,
+struct Shared {
+    state: Arc<Mutex<kernel::State>>,
+    changed: Arc<tokio::sync::Notify>,
 }
-
-/// The state a component shows, shared with its task.
-#[derive(Debug, Clone)]
-struct Shared(Arc<Mutex<Shown>>);
 
 impl Shared {
     fn set(&self, state: kernel::State) {
-        lock(&self.0).state = state;
-    }
-
-    fn hash(&self, hash: Hash) {
-        lock(&self.0).hash = Some(hash);
+        *lock(&self.state) = state;
+        self.changed.notify_one();
     }
 
     fn reason(&self) -> String {
-        match &lock(&self.0).state {
+        match &*lock(&self.state) {
             kernel::State::Running => "running".to_owned(),
             kernel::State::Waiting(reason) | kernel::State::Restarting(reason) => reason.clone(),
         }
@@ -169,7 +164,10 @@ impl Slot {
     ) -> Slot {
         let (jobs, received) = mpsc::unbounded_channel();
         let state = kernel::State::Waiting("loading".into());
-        let shown = Shared(Arc::new(Mutex::new(Shown { hash: None, state })));
+        let shown = Shared {
+            state: Arc::new(Mutex::new(state)),
+            changed: inner.changed.clone(),
+        };
         let task = Task {
             inner: Arc::downgrade(inner),
             declaration,
@@ -194,19 +192,9 @@ impl Slot {
         self.jobs.clone()
     }
 
-    /// Returns the hash of its WebAssembly, once known.
-    pub(crate) fn hash(&self) -> Option<Hash> {
-        lock(&self.shown.0).hash
-    }
-
-    /// Returns its status, as the component `name`.
-    pub(crate) fn status(&self, name: &str) -> kernel::Component {
-        let shown = lock(&self.shown.0).clone();
-        kernel::Component {
-            name: name.to_owned(),
-            hash: shown.hash,
-            state: shown.state,
-        }
+    /// Returns whether it runs.
+    pub(crate) fn state(&self) -> kernel::State {
+        lock(&self.shown.state).clone()
     }
 }
 
@@ -230,8 +218,10 @@ impl Exports {
                 exports.http = true;
             } else if names::is(name, "wasi:cli/run") {
                 exports.run = Some(name.to_owned());
-            } else if let Some((package, locket::Interface::Handler)) = names::line(name) {
-                exports.handlers.insert(package, name.to_owned());
+            } else if let Ok(line) = Line::from_name(name)
+                && line.interface == Interface::Handler
+            {
+                exports.handlers.insert(line.package, name.to_owned());
             }
         }
         exports
@@ -239,8 +229,10 @@ impl Exports {
 }
 
 /// The export `handle` of a package's `handler`.
-type Handle =
-    TypedFunc<(bindings::Principal, Vec<u8>), (std::result::Result<Vec<u8>, bindings::Error>,)>;
+type Handle = TypedFunc<
+    (bindings::Principal, bindings::Import, Vec<u8>),
+    (std::result::Result<Vec<u8>, bindings::Error>,),
+>;
 
 /// The export `run` of `wasi:cli/run`.
 type Run = TypedFunc<(), (std::result::Result<(), ()>,)>;
@@ -323,23 +315,25 @@ impl Task {
         }
     }
 
-    /// Obtains, compiles and links the component.
+    /// Reads, compiles and links the component.
     fn load(&self) -> impl Future<Output = std::result::Result<Loaded, String>> + use<> {
         let (inner, source, shown) = (
             self.inner.clone(),
             self.component.source.clone(),
             self.shown.clone(),
         );
-        let name = self.name.clone();
+        let (name, world) = (self.name.clone(), self.component.world.clone());
         async move {
-            let wasm = obtain(&inner, &source, &shown).await;
-            let (hash, wasm) = wasm.ok_or_else(|| "kernel stopped".to_owned())?;
-            shown.hash(hash);
-            let component = runtime::compile(hash, wasm)
+            let Source::Blob(blob) = source else {
+                return Err("a native component is not loaded".to_owned());
+            };
+            let wasm = read(&inner, blob.hash, &shown).await;
+            let wasm = wasm.ok_or_else(|| "kernel stopped".to_owned())?;
+            let component = runtime::compile(blob.hash, wasm)
                 .await
                 .map_err(|error| format!("compiling failed: {error:#}"))?;
             let inner = inner.upgrade().ok_or_else(|| "kernel stopped".to_owned())?;
-            let linker = state::linker(&inner, &name, &component)
+            let linker = state::linker(&inner, &name, &world, &component)
                 .map_err(|error| format!("linking failed: {error:#}"))?;
             let pre = linker
                 .instantiate_pre(&component)
@@ -452,15 +446,18 @@ async fn serve(
         tokio::select! {
             job = jobs.recv() => match job {
                 None => return Ok(()),
-                Some(Job::Request { principal, package, bytes, reply }) => {
-                    let Some(handle) = funcs.handlers.get(&package).copied() else {
+                Some(Job::Request { principal, import, bytes, reply }) => {
+                    let package = inner::export(&import);
+                    let Some(handle) = funcs.handlers.get(package).copied() else {
                         let refused = format!("`{name}` does not handle `{package}`");
                         drop(reply.send(Err(Error::Reject(refused))));
                         continue;
                     };
                     calls.push(Box::pin(async move {
                         let principal = bindings::Principal::from(principal);
-                        let (answered,) = handle.call_concurrent(accessor, (principal, bytes)).await?;
+                        let import = bindings::Import::from(import);
+                        let arguments = (principal, import, bytes);
+                        let (answered,) = handle.call_concurrent(accessor, arguments).await?;
                         drop(reply.send(answered.map_err(Error::from)));
                         Ok(())
                     }));
@@ -503,124 +500,21 @@ async fn answer(
     Ok(())
 }
 
-/// Returns the WebAssembly of `source`, and its hash: from the cache directory, else from the
-/// operator that handed the declaration or the blob's host. Waits for a derivation's build.
+/// Returns the WebAssembly of the blob `hash` from the host's store, pulled from a store host
+/// where the store lacks it; waits while no store host serves it.
 ///
 /// Returns `None` once the kernel stops.
-async fn obtain(inner: &Weak<Inner>, source: &Source, shown: &Shared) -> Option<(Hash, Vec<u8>)> {
-    let blob = match source {
-        Source::Blob(blob) => blob.clone(),
-        Source::Derivation(derivation) => built(inner, &derivation.path, shown).await?,
-    };
-    let path = inner
-        .upgrade()?
-        .directories
-        .cache
-        .join("components")
-        .join(format!("{}.wasm", blob.hash));
-    if let Ok(wasm) = tokio::fs::read(&path).await
-        && Hash::of(&wasm) == blob.hash
-    {
-        return Some((blob.hash, wasm));
-    }
+async fn read(inner: &Weak<Inner>, hash: locket::Hash, shown: &Shared) -> Option<bytes::Bytes> {
     let mut backoff = Backoff::new();
     loop {
-        shown.set(kernel::State::Waiting(format!("blob {}", blob.hash)));
         let strong = inner.upgrade()?;
-        match fetch(&strong, &blob).await {
-            Ok(wasm) => {
-                let written = write(path, wasm.clone()).await;
-                if let Err(error) = written {
-                    tracing::warn!("caching blob {} failed: {error}", blob.hash);
-                }
-                return Some((blob.hash, wasm));
-            }
-            Err(error) => {
-                shown.set(kernel::State::Waiting(format!(
-                    "blob {}: {error}",
-                    blob.hash
-                )));
-                tokio::time::sleep(backoff.next()).await;
-            }
-        }
-    }
-}
-
-/// Reads `blob` from the operator that handed the declaration, or else from the blob's host.
-async fn fetch(inner: &Inner, blob: &Blob) -> Result<Vec<u8>> {
-    match inner.applied().and_then(|applied| applied.operator) {
-        Some(operator) => locket::blob::read(&Operator(inner, operator), blob).await,
-        None => locket::blob::read(&Own(inner), blob).await,
-    }
-}
-
-/// Writes `bytes` to the file at `path`, replacing it whole.
-async fn write(path: std::path::PathBuf, bytes: Vec<u8>) -> std::io::Result<()> {
-    let written = tokio::task::spawn_blocking(move || {
-        identity::file::write(path, 0o600, |file| std::io::Write::write_all(file, &bytes))
-    });
-    written.await.map_err(std::io::Error::other)?
-}
-
-/// Waits for the build of the derivation `path`, and returns the component it built.
-///
-/// Returns `None` once the kernel stops.
-async fn built(inner: &Weak<Inner>, path: &str, shown: &Shared) -> Option<Blob> {
-    let mut backoff = Backoff::new();
-    // `None` until the derivation's newest run is read; then the offset the topic is watched
-    // after, `None` for its start.
-    let mut after: Option<Option<u64>> = None;
-    shown.set(kernel::State::Waiting(format!("build of `{path}`")));
-    loop {
-        let strong = inner.upgrade()?;
-        let read = match after {
-            None => Own(&strong)
-                .get::<nix::Run>(&path.to_owned())
-                .await
-                .map(|run| run.into_iter().collect()),
-            Some(after) => Own(&strong).watch::<nix::Run>(after, 64).await,
-        };
+        let read = strong.store.bytes(hash, &strong.stores()).await;
         drop(strong);
-        let records: Vec<_> = match read {
-            Ok(records) => records,
+        match read {
+            Ok(wasm) => return Some(wasm),
             Err(error) => {
-                let reason = format!("build of `{path}`: {error}");
-                shown.set(kernel::State::Waiting(reason));
+                shown.set(kernel::State::Waiting(format!("blob {hash}: {error}")));
                 tokio::time::sleep(backoff.next()).await;
-                continue;
-            }
-        };
-        backoff.reset();
-        after = Some(
-            records
-                .last()
-                .map(|record| record.offset)
-                .or(after.flatten()),
-        );
-        let runs = records.into_iter().filter(|record| record.key == path);
-        let Some(run) = runs.filter_map(|record| record.value).next_back() else {
-            continue;
-        };
-        match run.state {
-            nix::State::Built {
-                component: Some(blob),
-                ..
-            } => return Some(blob),
-            nix::State::Built {
-                component: None, ..
-            } => {
-                shown.set(kernel::State::Waiting(format!(
-                    "`{path}` builds no component"
-                )));
-            }
-            nix::State::Building { host } => {
-                shown.set(kernel::State::Waiting(format!(
-                    "build of `{path}` on `{host}`"
-                )));
-            }
-            nix::State::Failed { host, reason } => {
-                let reason = format!("build of `{path}` failed on `{host}`: {reason}");
-                shown.set(kernel::State::Waiting(reason));
             }
         }
     }

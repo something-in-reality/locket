@@ -1,9 +1,8 @@
 //! PASETO v4.public tokens: [`Claims`] signed by an ed25519 key ([`sign`]) and verified against
-//! its public half ([`verify`]).
+//! its public half ([`verify`]), by `pasetors`.
 //!
-//! A token is `v4.public.` followed by the base64url of the claims' JSON and the Ed25519
-//! signature over their pre-authentication encoding, and optionally `.` and the base64url of a
-//! footer. The claims are `sub`, `iat` and `exp`, the times in RFC 3339.
+//! The claims are `sub`, `iat` and `exp`, the times in RFC 3339. A token has no footer and no
+//! implicit assertion.
 //!
 //! # Examples
 //!
@@ -19,13 +18,13 @@
 //! # Ok::<(), identity::paseto::Error>(())
 //! ```
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use iroh_base::{PublicKey, SecretKey, Signature};
+use iroh_base::SecretKey;
+use pasetors::Public;
+use pasetors::keys::{AsymmetricPublicKey, AsymmetricSecretKey};
+use pasetors::token::UntrustedToken;
+use pasetors::version4::{PublicToken, V4};
 use serde::{Deserialize, Serialize};
-
-/// The header of a v4.public token.
-const HEADER: &str = "v4.public.";
+use zeroize::Zeroizing;
 
 /// What a token states: whom it names, and when it was issued and expires, in seconds since the
 /// Unix epoch.
@@ -72,6 +71,7 @@ struct Json {
 /// # Panics
 ///
 /// Panics where a time of `claims` is past the year 9999.
+#[must_use]
 pub fn sign(key: &SecretKey, claims: &Claims) -> String {
     let time = |seconds: u64| {
         let seconds = i64::try_from(seconds).ok();
@@ -84,7 +84,7 @@ pub fn sign(key: &SecretKey, claims: &Claims) -> String {
         exp: time(claims.expires),
     };
     let message = serde_json::to_vec(&json).expect("claims encode as JSON");
-    signed(key, &message, b"", b"")
+    signed(key, &message, None, None)
 }
 
 /// Returns the claims of `token`, whose signature `public_key` verifies and which has not
@@ -96,8 +96,7 @@ pub fn sign(key: &SecretKey, claims: &Claims) -> String {
 /// no key, [`Error::Signature`] where the signature does not verify, [`Error::Claims`] where the
 /// message is not the claims, and [`Error::Expired`] from the token's `exp` on.
 pub fn verify(token: &str, public_key: &[u8; 32], now: u64) -> Result<Claims, Error> {
-    let key = PublicKey::from_bytes(public_key).map_err(|_| Error::Key)?;
-    let (message, _) = opened(token, &key, b"")?;
+    let message = opened(token, public_key, None)?;
     let json: Json = serde_json::from_slice(&message).map_err(|_| Error::Claims)?;
     let seconds =
         |time: jiff::Timestamp| u64::try_from(time.as_second()).map_err(|_| Error::Claims);
@@ -114,48 +113,23 @@ pub fn verify(token: &str, public_key: &[u8; 32], now: u64) -> Result<Claims, Er
 
 /// Returns the token of `message` and `footer`, signed by `key` with the implicit assertion
 /// `implicit`.
-fn signed(key: &SecretKey, message: &[u8], footer: &[u8], implicit: &[u8]) -> String {
-    let signature = key.sign(&pae(&[HEADER.as_bytes(), message, footer, implicit]));
-    let body = [message, &signature.to_bytes()].concat();
-    let mut token = format!("{HEADER}{}", URL_SAFE_NO_PAD.encode(body));
-    if !footer.is_empty() {
-        token.push('.');
-        token.push_str(&URL_SAFE_NO_PAD.encode(footer));
-    }
-    token
+fn signed(key: &SecretKey, message: &[u8], footer: Option<&[u8]>, implicit: Option<&[u8]>) -> String {
+    let pair = Zeroizing::new([key.to_bytes(), *key.public().as_bytes()].concat());
+    let key = AsymmetricSecretKey::<V4>::from(&pair).expect("an ed25519 seed and its public key");
+    PublicToken::sign(&key, message, footer, implicit).expect("a non-empty message signs")
 }
 
-/// Returns the message and the footer of `token`, whose signature `key` verifies with the
-/// implicit assertion `implicit`.
-fn opened(token: &str, key: &PublicKey, implicit: &[u8]) -> Result<(Vec<u8>, Vec<u8>), Error> {
-    let rest = token.strip_prefix(HEADER).ok_or(Error::Token)?;
-    let decode = |text: &str| URL_SAFE_NO_PAD.decode(text).map_err(|_| Error::Token);
-    let (body, footer) = match rest.split_once('.') {
-        Some((body, footer)) => (decode(body)?, decode(footer)?),
-        None => (decode(rest)?, Vec::new()),
-    };
-    let split = body
-        .len()
-        .checked_sub(Signature::LENGTH)
-        .ok_or(Error::Token)?;
-    let (message, signature) = body.split_at(split);
-    let signature = Signature::from_bytes(signature.try_into().map_err(|_| Error::Token)?);
-    let encoded = pae(&[HEADER.as_bytes(), message, &footer, implicit]);
-    key.verify(&encoded, &signature)
-        .map_err(|_| Error::Signature)?;
-    Ok((message.to_vec(), footer))
-}
-
-/// Returns the pre-authentication encoding of `pieces`: their count, then each one's length and
-/// bytes, each number as 64 bits little-endian with the top bit clear.
-fn pae(pieces: &[&[u8]]) -> Vec<u8> {
-    let number = |n: usize| (n as u64 & (u64::MAX >> 1)).to_le_bytes();
-    let mut encoded = number(pieces.len()).to_vec();
-    for piece in pieces {
-        encoded.extend(number(piece.len()));
-        encoded.extend_from_slice(piece);
-    }
-    encoded
+/// Returns the message of `token`, whose signature `public_key` verifies with the implicit
+/// assertion `implicit`.
+fn opened(token: &str, public_key: &[u8; 32], implicit: Option<&[u8]>) -> Result<Vec<u8>, Error> {
+    let key = AsymmetricPublicKey::<V4>::from(public_key).map_err(|_| Error::Key)?;
+    let token = UntrustedToken::<Public, V4>::try_from(token).map_err(|_| Error::Token)?;
+    let trusted =
+        PublicToken::verify(&key, &token, None, implicit).map_err(|error| match error {
+            pasetors::errors::Error::Key => Error::Key,
+            _ => Error::Signature,
+        })?;
+    Ok(trusted.payload().as_bytes().to_vec())
 }
 
 #[cfg(test)]
@@ -198,50 +172,40 @@ mod tests {
         SecretKey::from_bytes(&seed)
     }
 
+    /// Returns `text` as an optional part of a token: `None` where it is empty.
+    fn part(text: &str) -> Option<&[u8]> {
+        (!text.is_empty()).then_some(text.as_bytes())
+    }
+
     #[test]
     fn signing_matches_the_test_vectors() {
         assert_eq!(hex::encode(key().public().as_bytes()), PUBLIC);
+        let public = *key().public().as_bytes();
         for (footer, implicit, token) in VECTORS {
-            let signed = signed(
-                &key(),
-                MESSAGE.as_bytes(),
-                footer.as_bytes(),
-                implicit.as_bytes(),
-            );
+            let signed = signed(&key(), MESSAGE.as_bytes(), part(footer), part(implicit));
             assert_eq!(signed, token);
-            let opened = opened(token, &key().public(), implicit.as_bytes());
-            assert_eq!(
-                opened,
-                Ok((MESSAGE.as_bytes().to_vec(), footer.as_bytes().to_vec()))
-            );
+            let opened = opened(token, &public, part(implicit));
+            assert_eq!(opened, Ok(MESSAGE.as_bytes().to_vec()));
         }
     }
 
     #[test]
     fn a_token_verifies_under_its_key_and_its_implicit_assertion_alone() {
         let (_, implicit, token) = VECTORS[2];
-        let other = SecretKey::from_bytes(&[7; 32]).public();
-        assert_eq!(
-            opened(token, &other, implicit.as_bytes()),
-            Err(Error::Signature)
-        );
-        assert_eq!(opened(token, &key().public(), b""), Err(Error::Signature));
+        let public = *key().public().as_bytes();
+        let other = *SecretKey::from_bytes(&[7; 32]).public().as_bytes();
+        assert_eq!(opened(token, &other, part(implicit)), Err(Error::Signature));
+        assert_eq!(opened(token, &public, None), Err(Error::Signature));
         let local = token.replacen("v4.public.", "v4.local.", 1);
-        assert_eq!(
-            opened(&local, &key().public(), implicit.as_bytes()),
-            Err(Error::Token)
-        );
-        let short = &token[..HEADER.len() + 40];
-        assert_eq!(
-            opened(short, &key().public(), implicit.as_bytes()),
-            Err(Error::Token)
-        );
+        assert_eq!(opened(&local, &public, part(implicit)), Err(Error::Token));
+        let short = &token[.."v4.public.".len() + 40];
+        assert_eq!(opened(short, &public, part(implicit)), Err(Error::Token));
     }
 
     #[test]
     fn claims_round_trip_until_they_expire() {
         let claims = Claims {
-            subject: "operator".into(),
+            subject: "alice@example.org".into(),
             issued: 1_767_225_600,
             expires: 1_767_226_200,
         };
@@ -275,7 +239,7 @@ mod tests {
             expires: 1_640_995_200,
         };
         let token = sign(&key(), &claims);
-        let (message, _) = opened(&token, &key().public(), b"").expect("the token opens");
+        let message = opened(&token, key().public().as_bytes(), None).expect("the token opens");
         let json = String::from_utf8(message).expect("JSON is UTF-8");
         assert_eq!(
             json,

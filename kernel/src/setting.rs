@@ -2,14 +2,11 @@
 //!
 //! A [`Setting::Sealed`] holds, for each host the component runs on, the value sealed to that
 //! host's seed ([`seal`]), bound to the component's name and the setting's. Beside its own, a
-//! component reads [`locket::setting::LOCKET`], and on a host [`locket::setting::HOST`] and,
-//! where it is granted `key`, [`locket::setting::KEY`]: the seed its host derives for it.
+//! component reads [`locket::setting::LOCKET`], [`locket::setting::HOST`] and, where it is granted `key`, [`locket::setting::KEY`]: the seed its host derives for it.
 
-use identity::{Format as _, Host, Level, Name, Sealed, Seed};
+use identity::{Credential, Format as _, Host, Level, Name, Sealed, Seed};
 use locket::declaration::{Component, Declaration, Setting};
 use wasmtime_wasi_config::WasiConfigVariables;
-
-use crate::inner::Keys;
 
 /// Seals `value`, the setting `setting` of the component `component`, to the host whose seed is
 /// `host`: the bytes [`Setting::Sealed`] holds for the host.
@@ -44,59 +41,40 @@ fn open<L: Level>(
     String::from_utf8(value.to_vec()).map_err(|_| identity::Error::Open)
 }
 
-/// Returns the settings of the component `name`, as `component` states them, on the kernel of
-/// `keys`.
+/// Returns the settings of the component `name`, as `component` states them, on the host of
+/// `credential`.
 ///
 /// # Errors
 ///
 /// Returns why a sealed setting does not open.
 pub(crate) fn variables(
-    keys: &Keys,
+    credential: &Credential<Host>,
     declaration: &Declaration,
     name: &str,
     component: &Component,
 ) -> Result<WasiConfigVariables, String> {
+    let host = credential.names().host.as_str();
     let mut variables = WasiConfigVariables::new();
     for (setting, value) in &component.settings {
         let value = match value {
             Setting::Value(value) => value.clone(),
-            Setting::Sealed(sealed) => opened(keys, name, setting, sealed)
+            Setting::Sealed(sealed) => sealed
+                .get(host)
+                .and_then(|bytes| open(credential.seed(), name, setting, bytes).ok())
                 .ok_or_else(|| format!("setting `{setting}` does not open"))?,
         };
         variables.insert(setting.as_str(), value);
     }
     variables.insert(locket::setting::LOCKET, declaration.locket.as_str());
-    if let Keys::Host(credential) = keys {
-        variables.insert(locket::setting::HOST, credential.names().host.as_str());
-        if component.grants.key {
-            let label: Name = name
-                .parse()
-                .map_err(|error| format!("no key for `{name}`: {error}"))?;
-            let key = credential.seed().component(&label).to_hex();
-            variables.insert(locket::setting::KEY, key.as_str());
-        }
+    variables.insert(locket::setting::HOST, host);
+    if component.grants.key {
+        let label: Name = name
+            .parse()
+            .map_err(|error| format!("no key for `{name}`: {error}"))?;
+        let key = credential.seed().component(&label).to_hex();
+        variables.insert(locket::setting::KEY, key.as_str());
     }
     Ok(variables)
-}
-
-/// Returns the value of a sealed setting: on a host, the one sealed to it; on an operator, which
-/// derives every host's seed, the first that opens.
-fn opened(
-    keys: &Keys,
-    component: &str,
-    setting: &str,
-    sealed: &std::collections::BTreeMap<String, Vec<u8>>,
-) -> Option<String> {
-    match keys {
-        Keys::Host(credential) => {
-            let bytes = sealed.get(credential.names().host.as_str())?;
-            open(credential.seed(), component, setting, bytes).ok()
-        }
-        Keys::Operator(locket) => sealed.iter().find_map(|(host, bytes)| {
-            let host = locket.child(&host.parse().ok()?);
-            open(&host, component, setting, bytes).ok()
-        }),
-    }
 }
 
 #[cfg(test)]

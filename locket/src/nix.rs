@@ -1,16 +1,10 @@
-//! `locket:run@1` and `locket:switch@1`: what was built, and what each host runs.
+//! nix's topics: what to build, what was built, nix's binary cache, and each host's switch.
 //!
-//! The declaration states derivations. `nix`, on a builder, realises each one that
-//! [`Run`]'s topic does not hold built, copies its outputs to `blob`, and publishes the outcome.
-//! `nixos` and `nix-darwin` wait for their host's system there, install it, switch, and publish
-//! a [`Switch`].
-//!
-//! Store paths travel as blobs in two forms. A derivation's closure, which a builder needs to
-//! realise it, is one blob in the format of `nix-store --export` ([`EXPORT`]). The closure of
-//! what was built is a NAR per store path ([`NAR`]) and one blob that lists them ([`CLOSURE`]),
-//! so a host fetches only the paths it lacks.
-
-use std::collections::BTreeMap;
+//! `deploy` publishes each [`Derivation`] the declaration needs. `nix`, on a builder of its
+//! platform, claims it with a conditional [`Run`], realises it, copies the outputs to the cache,
+//! and publishes the outcome. The cache is `nix-cache`'s: a NAR is a blob ([`Nar`]) and a
+//! narinfo an event ([`Narinfo`]). `nixos` and `nix-darwin` switch their host to the system the
+//! declaration names and publish each stage ([`Switch`]).
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
@@ -18,48 +12,33 @@ use serde::{Deserialize, Serialize};
 use crate::declaration::Platform;
 use crate::{Blob, Event};
 
-/// The media type of a derivation's closure: the stream `nix-store --export` writes.
-pub const EXPORT: &str = "application/vnd.locket.nix.export";
+/// A store path: `/nix/store/<digest>-<name>`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
+pub struct StorePath(pub String);
 
-/// The media type of a store path's NAR.
-pub const NAR: &str = "application/vnd.locket.nix.nar";
-
-/// The media type of a built closure: postcard of its [`StorePath`]s, references first.
-pub const CLOSURE: &str = "application/vnd.locket.nix.closure";
-
-/// A derivation the declaration states.
+/// A derivation to realise. `deploy` publishes it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 pub struct Derivation {
     /// Its store path: `/nix/store/<digest>-<name>.drv`.
-    pub path: String,
+    pub path: StorePath,
     /// The platform it builds on, its `system`: a builder of that platform realises it.
     pub platform: Platform,
-    /// The closure of that path, as [`EXPORT`].
-    pub closure: Blob,
 }
 
-/// A store path as nix's database describes it, with its NAR.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct StorePath {
-    /// The path: `/nix/store/<digest>-<name>`.
-    pub path: String,
-    /// Its NAR.
-    pub nar: Blob,
-    /// The SHA-256 of its NAR, which nix names it by.
-    pub nar_hash: [u8; 32],
-    /// The store paths it refers to.
-    pub references: Vec<String>,
-    /// The derivation that built it.
-    pub deriver: Option<String>,
-    /// Its content address, where it has one.
-    pub content_address: Option<String>,
+impl Event for Derivation {
+    const TOPIC: &'static str = "locket:derivation@1";
+    type Key = StorePath;
+
+    fn key(&self) -> StorePath {
+        self.path.clone()
+    }
 }
 
 /// The state of a derivation's build. `nix` publishes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Run {
     /// The derivation's store path.
-    pub derivation: String,
+    pub derivation: StorePath,
     /// How far its build is.
     pub state: State,
 }
@@ -71,15 +50,15 @@ pub enum State {
     Building {
         /// The builder's host.
         host: String,
+        /// How many derivations of its closure the builder has realised.
+        built: u64,
+        /// The newest line of the build's log.
+        line: String,
     },
-    /// It is built, and its closure is in `blob`.
+    /// It is built, and its outputs are in the cache.
     Built {
-        /// Each output's store path, by the output's name.
-        outputs: BTreeMap<String, String>,
-        /// The closure of the outputs, as [`CLOSURE`].
-        closure: Blob,
-        /// The NAR of each store path of the closure.
-        nars: Vec<Blob>,
+        /// Its outputs' store paths.
+        outputs: Vec<StorePath>,
         /// The file `component.wasm` of the output `out`, where it holds one: the WebAssembly
         /// of a component the declaration names by this derivation.
         component: Option<Blob>,
@@ -95,33 +74,69 @@ pub enum State {
 
 impl Event for Run {
     const TOPIC: &'static str = "locket:run@1";
-    type Key = String;
+    type Key = StorePath;
 
-    fn key(&self) -> String {
+    fn key(&self) -> StorePath {
         self.derivation.clone()
     }
 
     fn blobs(&self) -> Vec<Blob> {
         match &self.state {
-            State::Built { closure, nars, component, .. } => {
-                nars.iter().chain([closure]).chain(component).cloned().collect()
-            }
+            State::Built { component, .. } => component.iter().cloned().collect(),
             State::Building { .. } | State::Failed { .. } => Vec::new(),
         }
     }
 }
 
-/// A host's switch to a system. `nixos` and `nix-darwin` publish it before they activate the
-/// system, and again with its outcome.
+/// A NAR of nix's binary cache. `nix-cache` publishes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Nar {
+    /// Its file name in the cache, as a narinfo's `URL` names it.
+    pub name: String,
+    /// Its content.
+    pub blob: Blob,
+}
+
+impl Event for Nar {
+    const TOPIC: &'static str = "locket:nar@1";
+    type Key = String;
+
+    fn key(&self) -> String {
+        self.name.clone()
+    }
+
+    fn blobs(&self) -> Vec<Blob> {
+        vec![self.blob.clone()]
+    }
+}
+
+/// A narinfo of nix's binary cache. `nix-cache` publishes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Narinfo {
+    /// The hash part of its store path: its `<digest>`.
+    pub hash: String,
+    /// The narinfo.
+    pub text: String,
+}
+
+impl Event for Narinfo {
+    const TOPIC: &'static str = "locket:narinfo@1";
+    type Key = String;
+
+    fn key(&self) -> String {
+        self.hash.clone()
+    }
+}
+
+/// A host's switch to a system. `nixos` and `nix-darwin` publish it at each stage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Switch {
     /// The host.
     pub host: String,
-    /// The store path of the system it switches to.
-    pub system: String,
-    /// `None` while the switch is under way; `Some(Ok(()))` where the host runs `system`; why
-    /// it runs the system it ran before otherwise.
-    pub result: Option<Result<(), String>>,
+    /// The system it switches to.
+    pub system: StorePath,
+    /// How far the switch is.
+    pub stage: Stage,
 }
 
 impl Event for Switch {
@@ -130,5 +145,32 @@ impl Event for Switch {
 
     fn key(&self) -> String {
         self.host.clone()
+    }
+}
+
+/// How far a switch is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub enum Stage {
+    /// The host substitutes the system from the cache.
+    Substituting,
+    /// The host activates the system.
+    Switching,
+    /// The host waits for the switch to be confirmed, and reverts it where it is not.
+    Confirming,
+    /// The switch ended: `Ok` where the host runs the system, or why it runs the one before.
+    Done(Result<(), String>),
+}
+
+#[cfg(test)]
+mod tests {
+    use expect_test::expect;
+
+    use super::*;
+
+    #[test]
+    fn schemas() {
+        expect![[r#""#]].assert_eq(&schemas!(
+            StorePath, Derivation, Run, State, Nar, Narinfo, Switch, Stage,
+        ));
     }
 }

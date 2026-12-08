@@ -1,0 +1,17 @@
+package locket:blob@1.0.0;
+
+/// Content by hash, as streams. Native in every kernel, which serves it from the host's store.
+interface store {
+    use locket:plug/types@1.0.0.{error};
+
+    /// Content named by its BLAKE3 hash, with its size in bytes and its media type.
+    record blob { hash: list<u8>, size: u64, media-type: string }
+
+    /// Adds the content to this host's store and returns its blob.
+    add: async func(content: stream<u8>, media-type: string) -> result<blob, error>;
+    /// Returns the content of the blob named by `hash`, fetched from a store host where this
+    /// host does not hold it.
+    read: async func(hash: list<u8>) -> result<stream<u8>, error>;
+    /// Makes this host's store hold the blob, fetching it from the store of the host `host`.
+    hold: async func(hash: list<u8>, host: string) -> result<_, error>;
+}

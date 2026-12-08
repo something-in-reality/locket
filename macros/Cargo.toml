@@ -23,4 +23,5 @@ world = { workspace = true, features = ["parse"] }
 locket.workspace = true
 serde.workspace = true
 postcard-schema.workspace = true
+derive_more.workspace = true
 trybuild.workspace = true

@@ -1,81 +1,27 @@
-//! `locket:blob@1`: content by hash.
+//! `locket:blob/store`: content by hash, as streams.
 //!
-//! Content is added as an upload, in ranges, and named by its BLAKE3 hash once committed. It is
-//! read in ranges, each of which `blob` verifies against the hash before it returns it, so a
-//! transfer that stops resumes where it stopped. A request carries at most [`CHUNK`] bytes of
-//! content.
+//! Every kernel holds a store of blobs and serves this interface to the components whose world
+//! imports `locket:blob/store@1.0.0`. Content is added and read as a stream, verified against its
+//! hash as it moves. A store host keeps each blob the log names; any other host keeps what it
+//! added or read for a day.
 //!
-//! `blob` keeps what is pinned ([`pin`](crate::pin)), and anything else for at least [`GRACE`]
-//! after it was added or unpinned.
+//! Natively, the functions are served by what a test registers with wit-bindgen's import
+//! resolver, and panic where nothing is.
 
-use std::time::Duration;
+use std::fmt;
+use std::str::FromStr;
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
+pub use wit_bindgen::StreamReader;
 
-use crate::{Blob, Client, Error, Hash, Result};
+use crate::runtime::bindings::locket::blob::store;
+use crate::runtime::bindings::wit_stream;
+use crate::{Error, Result};
 
-/// The most bytes of content one request or response carries.
-pub const CHUNK: u32 = 1 << 20;
-
-/// How long `blob` keeps content nothing pins, at the least.
-pub const GRACE: Duration = Duration::from_hours(24);
-
-/// A request of `blob`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub enum Request {
-    /// Begins an upload. Gets [`Response::Upload`].
-    Begin,
-    /// Writes `bytes` at `offset` of an upload the sender began: at its end, or over what it
-    /// holds, which they must equal. Gets [`Response::Size`].
-    Append {
-        /// The upload.
-        upload: u64,
-        /// Where the bytes start; at most the upload's size.
-        offset: u64,
-        /// At most [`CHUNK`] bytes.
-        bytes: Vec<u8>,
-    },
-    /// Ends an upload the sender began: its content is a blob. Gets [`Response::Blob`].
-    Commit {
-        /// The upload.
-        upload: u64,
-        /// The content's media type.
-        media_type: String,
-    },
-    /// Describes the blob of a hash. Gets [`Response::Stat`].
-    Stat(Hash),
-    /// Reads a range of a blob. Gets [`Response::Bytes`]; a blob `blob` does not hold is
-    /// rejected.
-    Read {
-        /// The blob's hash.
-        hash: Hash,
-        /// Where the range starts.
-        offset: u64,
-        /// The range's length: at most [`CHUNK`].
-        len: u32,
-    },
-}
-
-impl crate::Request for Request {
-    const PACKAGE: &'static str = "locket:blob@1";
-    type Response = Response;
-}
-
-/// A response of `blob`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub enum Response {
-    /// The upload begun.
-    Upload(u64),
-    /// The upload's size after the write.
-    Size(u64),
-    /// The blob an upload became.
-    Blob(Blob),
-    /// The blob of the hash, or `None` where `blob` holds none.
-    Stat(Option<Blob>),
-    /// The range's bytes: fewer than asked for where the blob ends first.
-    Bytes(Vec<u8>),
-}
+/// The BLAKE3 hash of a blob's content.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
+pub struct Hash(pub [u8; 32]);
 
 impl Hash {
     /// Returns the hash of `content`.
@@ -84,47 +30,131 @@ impl Hash {
     }
 }
 
-/// Adds `content` to `blob` and returns its blob.
-pub async fn add(client: &impl Client, media_type: &str, content: &[u8]) -> Result<Blob> {
-    let Response::Upload(upload) = client.send(&Request::Begin).await? else {
-        return Err(unexpected());
-    };
-    let mut offset = 0;
-    for bytes in content.chunks(CHUNK as usize) {
-        let request = Request::Append { upload, offset, bytes: bytes.to_vec() };
-        let Response::Size(size) = client.send(&request).await? else {
-            return Err(unexpected());
-        };
-        offset = size;
-    }
-    let request = Request::Commit { upload, media_type: media_type.into() };
-    match client.send(&request).await? {
-        Response::Blob(blob) => Ok(blob),
-        _ => Err(unexpected()),
+impl fmt::Display for Hash {
+    /// Writes the hash as 64 hexadecimal digits.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
     }
 }
 
-/// Reads the whole content of `blob`, and verifies it against the blob's hash.
+impl fmt::Debug for Hash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Hash({self})")
+    }
+}
+
+impl FromStr for Hash {
+    type Err = Error;
+
+    /// Parses 64 hexadecimal digits.
+    fn from_str(s: &str) -> Result<Hash> {
+        let invalid = || Error::Reject(format!("invalid hash `{s}`"));
+        if s.len() != 64 || !s.is_ascii() {
+            return Err(invalid());
+        }
+        let mut hash = [0; 32];
+        for (byte, digits) in hash.iter_mut().zip(s.as_bytes().chunks(2)) {
+            let digits = std::str::from_utf8(digits).map_err(|_| invalid())?;
+            *byte = u8::from_str_radix(digits, 16).map_err(|_| invalid())?;
+        }
+        Ok(Hash(hash))
+    }
+}
+
+/// A blob: content named by its hash, with its size and media type.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
+pub struct Blob {
+    /// The BLAKE3 hash of the content.
+    pub hash: Hash,
+    /// The content's length in bytes.
+    pub size: u64,
+    /// The content's media type (RFC 6838): `application/wasm`.
+    pub media_type: String,
+}
+
+/// Adds the content `content` streams to this host's store, and returns its blob.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] where the content read is not the blob's.
-pub async fn read(client: &impl Client, blob: &Blob) -> Result<Vec<u8>> {
-    let mut content = Vec::with_capacity(blob.size as usize);
-    while (content.len() as u64) < blob.size {
-        let request = Request::Read { hash: blob.hash, offset: content.len() as u64, len: CHUNK };
-        match client.send(&request).await? {
-            Response::Bytes(bytes) if !bytes.is_empty() => content.extend(bytes),
-            _ => return Err(unexpected()),
-        }
-    }
-    if Hash::of(&content) != blob.hash {
-        return Err(Error::Reject(format!("content read is not blob {}", blob.hash)));
+/// Returns [`Error::Retry`] where the store cannot hold it now.
+pub async fn add(media_type: &str, content: StreamReader<u8>) -> Result<Blob> {
+    blob(store::add(content, media_type.into()).await?)
+}
+
+/// Adds `content` to this host's store, and returns its blob.
+///
+/// # Errors
+///
+/// As [`add`].
+pub async fn add_bytes(media_type: &str, content: Vec<u8>) -> Result<Blob> {
+    let (mut writer, reader) = wit_stream::new();
+    let write = async move {
+        writer.write_all(content).await;
+    };
+    let (added, ()) = futures::join!(add(media_type, reader), write);
+    added
+}
+
+/// Returns a stream of the content of the blob named by `hash`, fetched from a store host where
+/// this host does not hold it.
+///
+/// # Errors
+///
+/// Returns [`Error::Reject`] where no store host holds the blob.
+pub async fn read(hash: &Hash) -> Result<StreamReader<u8>> {
+    Ok(store::read(hash.0.to_vec()).await?)
+}
+
+/// Returns the content of the blob named by `hash`, as [`read`] streams it, verified against the
+/// hash.
+///
+/// # Errors
+///
+/// As [`read`], and [`Error::Retry`] where the content streamed is not the blob's.
+pub async fn read_bytes(hash: &Hash) -> Result<Vec<u8>> {
+    let content = read(hash).await?.collect().await;
+    if Hash::of(&content) != *hash {
+        return Err(Error::Retry(format!("content read is not blob {hash}")));
     }
     Ok(content)
 }
 
-/// Returns the error for a response that does not answer the request sent.
-fn unexpected() -> Error {
-    Error::Reject("unexpected response of `blob`".into())
+/// Makes this host's store hold the blob named by `hash`, fetching it from the store of the
+/// host `host`.
+///
+/// # Errors
+///
+/// Returns [`Error::Retry`] where `host` is unreachable, and [`Error::Reject`] where it holds no
+/// such blob.
+pub async fn hold(hash: &Hash, host: &str) -> Result<()> {
+    Ok(store::hold(hash.0.to_vec(), host.into()).await?)
+}
+
+/// Returns the blob the kernel describes.
+fn blob(blob: store::Blob) -> Result<Blob> {
+    let size = blob.hash.len();
+    let hash = blob
+        .hash
+        .try_into()
+        .map_err(|_| Error::Reject(format!("a blob's hash of {size} bytes")))?;
+    Ok(Blob { hash: Hash(hash), size: blob.size, media_type: blob.media_type })
+}
+
+#[cfg(test)]
+mod tests {
+    use expect_test::expect;
+
+    use super::*;
+
+    #[test]
+    fn a_hash_is_written_and_parsed() {
+        let hash = Hash::of(b"locket");
+        assert_eq!(hash.to_string().parse::<Hash>(), Ok(hash));
+        assert!("00".parse::<Hash>().is_err());
+    }
+
+    #[test]
+    fn schemas() {
+        expect![[r#""#]].assert_eq(&schemas!(Hash, Blob));
+    }
 }

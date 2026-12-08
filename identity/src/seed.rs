@@ -6,15 +6,14 @@ use std::io::Write as _;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
-use ed25519_dalek::SigningKey;
-use iroh_base::SecretKey;
+use iroh_base::{SecretKey, Signature};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result, Words};
 #[cfg(unix)]
 use crate::file;
-use crate::id::Id;
-use crate::level::{Component, Host, Level, Parent, Root};
+use crate::id::{self, Id};
+use crate::level::{Component, Host, Level, Locket, Parent, Root};
 use crate::name::Name;
 use crate::sealed::Sealed;
 
@@ -238,20 +237,34 @@ impl<L: Parent> Seed<L> {
 /// component's name.
 const COMPONENT: &str = "locket 2026-12-04 unit seed";
 
-/// The BLAKE3 `derive_key` context of a secret a host derives by name.
-const DERIVED_SECRET: &str = "locket 2026-12-03 derived secret";
-
-/// The BLAKE3 `derive_key` context of an Ed25519 signing key a host derives by name.
-const ED25519_KEY: &str = "locket 2026-12-03 ed25519 key";
-
-/// The BLAKE3 `derive_key` context of a P-256 ECDSA signing key a host derives by name.
-const P256_KEY: &str = "locket 2026-12-04 p256 key";
-
 /// The BLAKE3 `derive_key` context of a host's SSH host key.
 const SSH_HOST_KEY: &str = "locket 2026-12-04 ssh host key";
 
 /// The BLAKE3 `derive_key` context of the SSH user key a host authorizes.
 const SSH_USER_KEY: &str = "locket 2026-12-04 ssh user key";
+
+impl Seed<Locket> {
+    /// Signs `declaration`, the encoding of a declaration of this locket.
+    ///
+    /// The signature is ed25519 by the endpoint key over the declaration context followed by the
+    /// bytes. [`Id::verify`] on the locket's id checks it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Root, Seed};
+    ///
+    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
+    /// let signature = locket.sign(b"a declaration");
+    /// assert!(locket.id().verify(b"a declaration", &signature).is_ok());
+    /// assert!(locket.id().verify(b"another", &signature).is_err());
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    #[must_use]
+    pub fn sign(&self, declaration: &[u8]) -> Signature {
+        self.endpoint_key().sign(&id::declaration(declaration))
+    }
+}
 
 impl Seed<Component> {
     /// Returns the seed's 32 bytes as 64 lowercase hex characters: the setting a host's kernel
@@ -310,59 +323,6 @@ impl Seed<Host> {
     #[must_use]
     pub fn ssh_user_key(&self) -> SecretKey {
         SecretKey::from_bytes(&derive(SSH_USER_KEY, &[self.bytes.as_slice()]))
-    }
-
-    /// Returns the secret the host derives by `name`: 32 bytes of BLAKE3 `derive_key` under its
-    /// own context of the seed's bytes followed by the name, as lowercase hex.
-    ///
-    /// The host derives it from its own seed, `deploy` from the root seed, so one key, host and
-    /// name give one value, whatever machine the host runs on.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let root = Seed::<Root>::generate();
-    /// let host = root.child(&"dev".parse()?).child(&"dev-3".parse()?);
-    /// let password = host.derived_secret("admin-password");
-    /// assert_eq!(password.len(), 64);
-    /// assert_eq!(password, root.child(&"dev".parse()?).child(&"dev-3".parse()?).derived_secret("admin-password"));
-    /// assert_ne!(password, host.derived_secret("api-key"));
-    /// # Ok::<(), identity::Error>(())
-    /// ```
-    #[must_use]
-    pub fn derived_secret(&self, name: &str) -> Zeroizing<String> {
-        Zeroizing::new(hex::encode(self.derived(DERIVED_SECRET, name).as_slice()))
-    }
-
-    /// Returns the Ed25519 signing key the host derives by `name`: its 32-byte secret key is
-    /// BLAKE3 `derive_key` under its own context of the seed's bytes followed by the name.
-    ///
-    /// The host derives it from its own seed, `deploy`, which publishes its public key, from the
-    /// root seed.
-    #[must_use]
-    pub fn ed25519_key(&self, name: &str) -> SigningKey {
-        SigningKey::from_bytes(&self.derived(ED25519_KEY, name))
-    }
-
-    /// Returns the P-256 ECDSA signing key the host derives by `name`: its secret scalar is the
-    /// first of BLAKE3 `derive_key` under its own context of the seed's bytes followed by the name
-    /// and a round byte, from 0, that is a scalar of the curve, nonzero and below its order.
-    ///
-    /// The host derives it from its own seed, `deploy`, which publishes its public key, from the
-    /// root seed.
-    #[must_use]
-    pub fn p256_key(&self, name: &str) -> p256::ecdsa::SigningKey {
-        (0..=u8::MAX)
-            .find_map(|round| {
-                let bytes: Zeroizing<[u8; 32]> = derive(
-                    P256_KEY,
-                    &[self.bytes.as_slice(), name.as_bytes(), &[round]],
-                );
-                p256::ecdsa::SigningKey::from_slice(bytes.as_slice()).ok()
-            })
-            .expect("one of 256 derivations is a scalar of the curve")
     }
 
     /// Returns the 32 bytes the host derives by `name` under `context`, one context per kind of
@@ -613,7 +573,6 @@ mod tests {
 
     use super::*;
     use crate::fixture::{self, ROOT};
-    use crate::level::Locket;
 
     fn name(text: &str) -> Name {
         text.parse().expect("a DNS label")
@@ -636,53 +595,6 @@ mod tests {
         assert_eq!(
             host.component(&name("runner")).id().to_string(),
             "d1d6f88725faddd36bfb746c44a553c6b3efe0de78add93003cde3c0171b365e"
-        );
-    }
-
-    // Computed with b3sum's `--derive-key`: the host `dev-3` of `dev` under the known root.
-    #[test]
-    fn derived_secret_matches_the_known_answer() {
-        let host = fixture::known_root()
-            .child(&name("dev"))
-            .child(&name("dev-3"));
-        assert_eq!(
-            *host.derived_secret("admin-password"),
-            "f32b1a705d59a370a3b9a23971248d8d03d4223ae6927af4b8f4735f1d40fe0f"
-        );
-    }
-
-    // Computed with Python's `blake3` and `cryptography`: the key `dkim` of the host `dev-3` of
-    // `dev` under the known root, and its public key.
-    #[test]
-    fn ed25519_key_matches_the_known_answer() {
-        let host = fixture::known_root()
-            .child(&name("dev"))
-            .child(&name("dev-3"));
-        let key = host.ed25519_key("dkim");
-        assert_eq!(
-            hex::encode(key.to_bytes()),
-            "2245113071d0dc5d5e0019e958e72965f89110f73475b34f41ec4b417d03c6e6"
-        );
-        assert_eq!(
-            hex::encode(key.verifying_key().to_bytes()),
-            "38c04906ae8ba6493f6592cec0f7c748362a41beeaa1e10907327721cc49b777"
-        );
-        assert_ne!(key.to_bytes(), host.ed25519_key("other").to_bytes());
-    }
-
-    // A P-256 key derives alike from one seed and name, and apart by name and from the Ed25519
-    // key of the name.
-    #[test]
-    fn p256_key_derives_by_name() {
-        let host = fixture::known_root()
-            .child(&name("dev"))
-            .child(&name("dev-3"));
-        let key = host.p256_key("backup");
-        assert_eq!(key.to_bytes(), host.p256_key("backup").to_bytes());
-        assert_ne!(key.to_bytes(), host.p256_key("other").to_bytes());
-        assert_ne!(
-            key.to_bytes().as_slice(),
-            host.ed25519_key("backup").to_bytes().as_slice()
         );
     }
 
@@ -833,6 +745,25 @@ mod tests {
                 host.component(&b).endpoint_key().public(),
             ];
             prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
+        }
+
+        // A locket's signature over one declaration verifies under its own id alone, and over
+        // that declaration alone.
+        #[test]
+        fn signature_verifies_for_its_locket_and_declaration(
+            locket in any::<[u8; 32]>(),
+            other in any::<[u8; 32]>(),
+            declaration in any::<Vec<u8>>(),
+            elsewhere in any::<Vec<u8>>(),
+        ) {
+            prop_assume!(locket != other && declaration != elsewhere);
+            let (locket, other) = (fixture::seed::<Locket>(locket), fixture::seed::<Locket>(other));
+            let signature = locket.sign(&declaration);
+            prop_assert!(locket.id().verify(&declaration, &signature).is_ok());
+            prop_assert!(matches!(locket.id().verify(&elsewhere, &signature), Err(Error::Signature)));
+            prop_assert!(matches!(other.id().verify(&declaration, &signature), Err(Error::Signature)));
+            let unprefixed = locket.endpoint_key().sign(&declaration);
+            prop_assert!(matches!(locket.id().verify(&declaration, &unprefixed), Err(Error::Signature)));
         }
 
         // One parent's bytes and one name derive a distinct child at each level: the level's

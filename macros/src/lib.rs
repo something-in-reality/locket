@@ -29,30 +29,37 @@ const PACKAGE_WIT: &str = include_str!("../../locket/wit/package.wit");
 ///
 /// | Route | Function |
 /// |---|---|
-/// | `"<package>/handler"` | `async fn(Principal, R) -> locket::Result<R::Response>`, where `R::PACKAGE` is the package |
+/// | `"<package>/handler"` | `async fn(Principal, P) -> locket::Result<Vec<u8>>`, where `P` is the package's `locket::Package` |
+/// | `"<package>/handler"` | `async fn(Principal, Import, Vec<u8>) -> locket::Result<Vec<u8>>`, over the request's bytes |
 /// | `"<topic>/consumer"` | `async fn(Record<E>) -> locket::Result<()>`, where `E::TOPIC` is the topic |
 /// | `"wasi:http/handler"` | `async fn(Request) -> Result<Response, ErrorCode>`, of `wasip3::http::types` |
 /// | `"wasi:cli/run"` | `async fn() -> Result<(), ()>` |
 ///
+/// A handler of the first form takes the request decoded as the package's wire type: a `match`
+/// over its operations, answering each with `locket::respond::<R>`, which takes only `R`'s
+/// response. The second form takes the import the request was sent on and its bytes, for a
+/// handler whose wire type depends on the import's interface, as `log`'s does.
+///
 /// Every `handler` and `consumer` line of the world is routed, and so are `wasi:http/handler` and
 /// `wasi:cli/run` where the world exports them. A line the routes leave out, a route of a line
-/// the world does not state, and a function that takes another package's request or another
+/// the world does not state, and a function that takes another package's wire type or another
 /// topic's event fail the build.
 ///
-/// A consumer takes the events of its topic for the component's consumer group from the
-/// instance's start. It polls, calls its function with each event in the order of their offsets,
-/// and commits each with the function's result; an event that does not decode is committed
-/// rejected. A failed poll or commit is sent again after a wait that doubles from 100 ms to 10 s.
-/// The consumers run in `wasi:cli/run`, which the macro exports where the world has a consumer,
-/// beside the function routed to it; `run` returns where that function fails.
+/// A consumer takes the events of its topic for the component from the instance's start. It
+/// polls, calls its function with each event in the order of their offsets, and commits each
+/// with the function's result; an event that does not decode is committed rejected. A poll that
+/// returned nothing or failed, and a failed commit, is sent again after a wait that doubles from
+/// 100 ms to 10 s. The consumers run in `wasi:cli/run`, which the macro exports where the world
+/// has a consumer, beside the function routed to it; `run` returns where that function fails.
 ///
 /// `WORLD` implements `locket::Client` over the world's imports. A method that sends on an import
 /// the world does not state fails `cargo build`, though not `cargo check`: `send` of a request
 /// whose package's `client` it does not import, `publish` of an event whose topic's `producer` it
 /// does not import, and so on.
 ///
-/// A world imports `locket:proc/proc@1.0.0` to run the programs the component is granted, with
-/// `locket::proc::run`, and `wasi:config/store@0.2.0-rc.1` to read its settings, with
+/// A world imports `locket:blob/store@1.0.0` to add and read blobs, with `locket::blob`;
+/// `locket:proc/proc@1.0.0` to run the programs the component is granted, with
+/// `locket::proc::run`; and `wasi:config/store@0.2.0-rc.1` to read its settings, with
 /// `locket::config::get`: its own, and those `locket::setting` names. The `wasip3` crate reaches
 /// the rest of WASI.
 ///
@@ -69,26 +76,25 @@ const PACKAGE_WIT: &str = include_str!("../../locket/wit/package.wit");
 /// //     export verify:prover/handler@1.0.0;
 /// //     import verify:jobs/consumer@1.0.0;
 /// //     import verify:proofs/producer@1.0.0;
-/// //     import locket:proc/proc@1.0.0;
-/// //     import wasi:config/store@0.2.0-rc.1;
+/// //     import locket:blob/store@1.0.0;
 /// // }
-/// use locket::proc::{self, Command};
-/// use locket::{Client as _, Principal, Record, config, setting};
+/// use locket::{Client as _, Principal, Record, blob, respond};
 ///
 /// locket::component! {
-///     "verify:prover/handler" => prove,
+///     "verify:prover/handler" => handle,
 ///     "verify:jobs/consumer" => job,
 /// }
 ///
-/// async fn prove(principal: Principal, request: Prove) -> locket::Result<Proved> {
-///     let host = config::get(setting::HOST)?;
-///     let (input, stdin) = proc::stdin();
-///     let child = proc::run(Command { program: "prover".into(), .. }, stdin).await?;
-///     // ...
+/// async fn handle(principal: Principal, request: Prover) -> locket::Result<Vec<u8>> {
+///     match request {
+///         Prover::Prove(prove) => Ok(respond::<Prove>(&self::prove(prove).await?)),
+///         Prover::Verify(verify) => Ok(respond::<Verify>(&self::verify(verify)?)),
+///     }
 /// }
 ///
 /// async fn job(record: Record<Job>) -> locket::Result<()> {
-///     WORLD.publish(&Proof { .. }).await?;
+///     let proof = blob::add_bytes("application/octet-stream", prove_job(record)?).await?;
+///     WORLD.publish(&Proof { proof }).await?;
 ///     Ok(())
 /// }
 /// ```
@@ -255,13 +261,13 @@ fn bindings(world: &World) -> TokenStream {
         return TokenStream::new();
     }
     let packages: BTreeSet<&str> = world.lines.iter().map(|line| line.package.as_str()).collect();
-    let mut wit = format!("package {};\n", world.package);
+    let mut wit = String::from("package locket:component;\n");
     wit.push_str(&nested(PLUG_WIT, "locket:plug@1.0.0"));
     for package in packages {
         let package = world::wit_package(package).expect("`World::parse` names a package `<name>@<major>`");
         wit.push_str(&nested(PACKAGE_WIT, &package));
     }
-    wit.push_str(&format!("world {} {{\n", world.name));
+    wit.push_str("world component {\n");
     for line in &world.lines {
         wit.push_str(&format!("    {line};\n"));
     }
@@ -395,9 +401,10 @@ fn handler(line: &Line, function: &syn::Path) -> TokenStream {
         impl __bindings::exports::#interface::Guest for __World {
             async fn handle(
                 principal: #types::Principal,
+                import: #types::Import,
                 request: ::std::vec::Vec<u8>,
             ) -> ::core::result::Result<::std::vec::Vec<u8>, #types::Error> {
-                ::locket::__private::handle(principal, request, #function).await
+                ::locket::__private::handle(principal, import, request, #function).await
             }
         }
 

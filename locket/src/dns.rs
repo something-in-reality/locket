@@ -35,3 +35,15 @@ pub enum Kind {
 impl Resource for Record {
     const PACKAGE: &'static str = "locket:dns@1";
 }
+
+#[cfg(test)]
+mod tests {
+    use expect_test::expect;
+
+    use super::*;
+
+    #[test]
+    fn schemas() {
+        expect![[r#""#]].assert_eq(&schemas!(Record, Kind));
+    }
+}

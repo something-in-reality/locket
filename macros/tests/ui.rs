@@ -7,6 +7,7 @@
 use std::path::Path;
 
 // The cases' dependencies, which trybuild gives them as this crate's dev-dependencies.
+use derive_more as _;
 use locket as _;
 use postcard_schema as _;
 use serde as _;

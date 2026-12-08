@@ -9,39 +9,21 @@
 //! | `import <c>/client` | Sends requests to the component that exports `<c>/handler` |
 //! | `import <t>/producer` | Publishes the topic `<t>` |
 //! | `import <t>/reader` | Reads and watches the topic |
-//! | `import <t>/consumer` | Takes each event of the topic, once across its replicas |
+//! | `import <t>/consumer` | Takes each event of the topic once |
 //!
 //! Every import has one shape, `send`, and every export the other, `handle`: bytes in and bytes
-//! out, with the [`Principal`] the kernel verified. The bytes are postcard of a Rust type both
-//! ends share. A [`Request`] names the package whose handler takes it, and an [`Event`] its
-//! topic; the three imports of a topic are requests of [`log`].
+//! out, with the [`Principal`] the kernel verified and the [`Import`] the request was sent on.
+//! The bytes are postcard of a Rust type both ends share. Each operation is a [`Request`] with one
+//! response type, and a package's [`Package`] holds its operations. An [`Event`] names its topic;
+//! the three imports of a topic are routed to `log`, whose operations are in [`log`].
+//!
+//! Beside them, a world imports `locket:blob/store` ([`blob`]) and `locket:proc/proc`
+//! ([`proc`]), which the kernel serves natively.
 //!
 //! [`component!`] reads `world.wit` beside the crate's `Cargo.toml`, routes each export and each
-//! consumed topic to a function, and gives the crate a [`Client`] of its imports:
+//! consumed topic to a function, and gives the crate a [`Client`] of its imports, `WORLD`.
 //!
-//! ```ignore
-//! // world.wit
-//! // world prover {
-//! //     export verify:prover/handler@1.0.0;
-//! //     import verify:proofs/producer@1.0.0;
-//! //     import locket:blob/client@1.0.0;
-//! // }
-//! locket::component! {
-//!     "verify:prover/handler" => prove,
-//! }
-//!
-//! async fn prove(principal: Principal, request: Prove) -> locket::Result<Proved> {
-//!     let proof = blob::add(&WORLD, "application/octet-stream", &bytes).await?;
-//!     WORLD.publish(&Proof { workload: request.workload, proof }).await?;
-//!     Ok(Proved { .. })
-//! }
-//! ```
-//!
-//! `WORLD` sends only on the imports the world names: a request of a package, or an event of a
-//! topic, that the world does not import fails the build.
-//!
-//! This crate also defines the requests, responses and events of locket's own packages, one
-//! module each.
+//! This crate also defines the operations and events of locket's own packages, one module each.
 
 use std::fmt;
 use std::future::Future;
@@ -53,7 +35,22 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 pub use world::Interface;
 
+pub use blob::{Blob, Hash};
 pub use runtime::{config, proc};
+
+/// Returns each type's name and [`schema_hash`], one line each, for a test to pin.
+#[cfg(test)]
+macro_rules! schemas {
+    ($($ty:ty),* $(,)?) => {{
+        let mut schemas = String::new();
+        $(
+            let hash: String =
+                $crate::schema_hash::<$ty>().iter().map(|byte| format!("{byte:02x}")).collect();
+            schemas.push_str(&format!("{} {hash}\n", stringify!($ty)));
+        )*
+        schemas
+    }};
+}
 
 mod runtime;
 
@@ -64,7 +61,9 @@ pub mod __private {
     pub use wit_bindgen;
 
     pub use crate::__generate as generate;
-    pub use crate::runtime::{consumed, consumer, handle, handled, run, types, unimported};
+    pub use crate::runtime::{
+        Handler, consumed, consumer, handle, handled, run, types, unimported,
+    };
 }
 
 pub mod blob;
@@ -77,11 +76,12 @@ pub mod kernel;
 pub mod log;
 pub mod machine;
 pub mod mail;
+pub mod native;
 pub mod nix;
-pub mod pin;
 pub mod provider;
+pub mod ssh;
 
-/// The WIT of `locket:plug@1.0.0`: [`Principal`], [`Error`] and the two shapes.
+/// The WIT of `locket:plug@1.0.0`: [`Principal`], [`Import`], [`Error`] and the two shapes.
 pub const PLUG_WIT: &str = include_str!("../wit/plug.wit");
 
 /// The WIT of a named package's five interfaces, with `{package}` for its name and version.
@@ -90,15 +90,14 @@ pub const PACKAGE_WIT: &str = include_str!("../wit/package.wit");
 /// The WIT of `locket:proc@1.0.0`.
 pub const PROC_WIT: &str = include_str!("../wit/proc.wit");
 
+/// The WIT of `locket:blob@1.0.0`.
+pub const BLOB_WIT: &str = include_str!("../wit/blob.wit");
+
 /// Who makes a request, as the kernel that delivers it has verified.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 pub enum Principal {
     /// A component, on the host named.
     Component(Placement),
-    /// A host's kernel.
-    Host(String),
-    /// A `locket` process the locket's key admits.
-    Operator,
     /// A person, by the address a token proves.
     Person(String),
     /// Nobody known.
@@ -107,14 +106,12 @@ pub enum Principal {
 
 impl fmt::Display for Principal {
     /// Writes the principal as the header [`PRINCIPAL`] carries it: `component:log@exeter`,
-    /// `host:exeter`, `operator`, `person:alice@example.org`, `anonymous`.
+    /// `person:alice@example.org`, `anonymous`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Principal::Component(placement) => {
                 write!(f, "component:{}@{}", placement.component, placement.host)
             }
-            Principal::Host(host) => write!(f, "host:{host}"),
-            Principal::Operator => f.write_str("operator"),
             Principal::Person(address) => write!(f, "person:{address}"),
             Principal::Anonymous => f.write_str("anonymous"),
         }
@@ -124,12 +121,11 @@ impl fmt::Display for Principal {
 impl FromStr for Principal {
     type Err = Error;
 
+    /// Parses the principal as [`Display`](fmt::Display) writes it.
     fn from_str(s: &str) -> Result<Principal> {
         let invalid = || Error::Reject(format!("invalid principal `{s}`"));
         Ok(match s.split_once(':') {
-            None if s == "operator" => Principal::Operator,
             None if s == "anonymous" => Principal::Anonymous,
-            Some(("host", host)) => Principal::Host(host.into()),
             Some(("person", address)) => Principal::Person(address.into()),
             Some(("component", placement)) => {
                 let (component, host) = placement.split_once('@').ok_or_else(invalid)?;
@@ -168,6 +164,16 @@ pub struct Placement {
     pub host: String,
 }
 
+/// The import a request was sent on, which the kernel admitted: a package and one of the four
+/// interfaces a world imports. Its interface is never [`Interface::Handler`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
+pub struct Import {
+    /// The package, or the topic, by name and major version: `locket:run@1`.
+    pub package: String,
+    /// The interface.
+    pub interface: Interface,
+}
+
 /// Why a request has no response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
 pub enum Error {
@@ -182,15 +188,70 @@ pub enum Error {
 /// A response, or why there is none.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// A request of a package, and the type of its response.
+/// A package's wire type: what each of its requests is sent as, and what its handler takes.
 ///
-/// A package has one request type. Where it handles several operations the type is an enum, and
-/// so is its response.
+/// A package with one operation is its own wire type. One with several has an enum of them,
+/// which derives `derive_more::From`.
+pub trait Package: Serialize + DeserializeOwned + Schema {
+    /// The package, by name and major version: `locket:deploy@1`.
+    const NAME: &'static str;
+}
+
+/// One operation of a package, and the type of its response.
+///
+/// A client sends it with [`Client::send`] and gets `Response`. Its handler answers it with
+/// [`respond`].
+///
+/// # Examples
+///
+/// ```
+/// use locket::{Package, Request, Schema};
+/// use serde::{Deserialize, Serialize};
+///
+/// #[derive(Serialize, Deserialize, Schema, derive_more::From)]
+/// enum Prover {
+///     Prove(Prove),
+///     Verify(Verify),
+/// }
+///
+/// impl Package for Prover {
+///     const NAME: &'static str = "verify:prover@1";
+/// }
+///
+/// #[derive(Serialize, Deserialize, Schema)]
+/// struct Prove(Vec<u8>);
+///
+/// impl Request for Prove {
+///     type Response = Vec<u8>;
+///     type Package = Prover;
+/// }
+///
+/// #[derive(Serialize, Deserialize, Schema)]
+/// struct Verify(Vec<u8>);
+///
+/// impl Request for Verify {
+///     type Response = bool;
+///     type Package = Prover;
+/// }
+///
+/// assert_eq!(Verify::PACKAGE, "verify:prover@1");
+/// ```
 pub trait Request: Serialize + DeserializeOwned + Schema {
-    /// The package whose handler takes it, by name and major version: `locket:blob@1`.
-    const PACKAGE: &'static str;
-    /// What its handler returns.
+    /// What the handler answers.
     type Response: Serialize + DeserializeOwned + Schema;
+    /// The package's wire type, which holds each of its operations.
+    type Package: Package + From<Self>;
+    /// The package whose handler takes the request, by name and major version.
+    const PACKAGE: &'static str = <Self::Package as Package>::NAME;
+}
+
+/// Returns the encoding of `response`, the response of an operation `R`: what a handler answers
+/// a request of `R` with.
+///
+/// The type of `response` is checked against `R`'s, so a handler answers each operation with
+/// that operation's response.
+pub fn respond<R: Request>(response: &R::Response) -> Vec<u8> {
+    encode(response)
 }
 
 /// An event of a topic, and the type of its key.
@@ -203,8 +264,8 @@ pub trait Event: Serialize + DeserializeOwned + Schema {
     /// Returns the event's key.
     fn key(&self) -> Self::Key;
 
-    /// Returns the blobs the event names, which the log keeps while the event is its key's
-    /// newest.
+    /// Returns the blobs the event names, which the store hosts keep while the event is its
+    /// key's newest.
     fn blobs(&self) -> Vec<Blob> {
         Vec::new()
     }
@@ -225,55 +286,10 @@ pub struct Record<E: Event> {
     pub value: Option<E>,
 }
 
-/// The BLAKE3 hash of a blob's content.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
-pub struct Hash(pub [u8; 32]);
-
-impl fmt::Display for Hash {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
-    }
-}
-
-impl fmt::Debug for Hash {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Hash({self})")
-    }
-}
-
-impl FromStr for Hash {
-    type Err = Error;
-
-    /// Parses 64 hexadecimal digits.
-    fn from_str(s: &str) -> Result<Hash> {
-        let invalid = || Error::Reject(format!("invalid hash `{s}`"));
-        if s.len() != 64 || !s.is_ascii() {
-            return Err(invalid());
-        }
-        let mut hash = [0; 32];
-        for (byte, digits) in hash.iter_mut().zip(s.as_bytes().chunks(2)) {
-            let digits = std::str::from_utf8(digits).map_err(|_| invalid())?;
-            *byte = u8::from_str_radix(digits, 16).map_err(|_| invalid())?;
-        }
-        Ok(Hash(hash))
-    }
-}
-
-/// A blob: content named by its hash, with its size and media type.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
-pub struct Blob {
-    /// The BLAKE3 hash of the content.
-    pub hash: Hash,
-    /// The content's length in bytes.
-    pub size: u64,
-    /// The content's media type (RFC 6838): `application/wasm`.
-    pub media_type: String,
-}
-
 /// The imports of a world, typed.
 ///
 /// A component's `WORLD` implements it over the component's imports, and a kernel implements it
-/// for the principal it is. Only [`send_bytes`](Client::send_bytes) is required.
+/// for each native component. Only [`send_bytes`](Client::send_bytes) is required.
 ///
 /// A provided method sends on one import: [`send`](Client::send) on the `client` of the request's
 /// package; [`publish`](Client::publish), [`publish_if`](Client::publish_if) and
@@ -300,23 +316,20 @@ pub trait Client {
         request: Vec<u8>,
     ) -> impl Future<Output = Result<Vec<u8>>>;
 
-    /// Sends `request` to the component that handles its package.
-    async fn send<R: Request>(&self, request: &R) -> Result<R::Response> {
+    /// Sends `request` to the component that handles its package, and returns its response.
+    async fn send<R: Request>(&self, request: R) -> Result<R::Response> {
         const {
             assert!(
                 imports(Self::IMPORTS, R::PACKAGE, Interface::Client),
                 "the world does not import the `client` of the request's package"
             )
         };
-        decode(&self.send_bytes(R::PACKAGE, Interface::Client, encode(request)).await?)
+        exchange(self, R::PACKAGE, Interface::Client, request).await
     }
 
     /// Publishes `event` on its topic, and returns its offset.
     async fn publish<E: Event>(&self, event: &E) -> Result<u64> {
-        match self.publish_if(event, log::Expected::Any).await? {
-            Ok(offset) => Ok(offset),
-            Err(conflict) => Err(Error::Reject(format!("unconditional publish refused: {conflict:?}"))),
-        }
+        self.publish_if(event, log::Expected::Any).await?.map_err(refused)
     }
 
     /// Publishes `event` if its key's newest event is as `expected`.
@@ -333,14 +346,13 @@ pub trait Client {
                 "the world does not import the `producer` of the event's topic"
             )
         };
-        let request = log::Request::Append {
-            topic: E::TOPIC.into(),
+        let append = log::Append {
             key: encode(&event.key()),
             value: Some(encode(event)),
             blobs: event.blobs(),
             expected,
         };
-        log::appended(self.log(E::TOPIC, Interface::Producer, &request).await?)
+        exchange(self, E::TOPIC, Interface::Producer, append).await
     }
 
     /// Removes `key` from `E`'s topic: publishes an event with no value, and returns its offset.
@@ -351,15 +363,13 @@ pub trait Client {
                 "the world does not import the `producer` of the event's topic"
             )
         };
-        let request = log::Request::Append {
-            topic: E::TOPIC.into(),
+        let append = log::Append {
             key: encode(key),
             value: None,
             blobs: Vec::new(),
             expected: log::Expected::Any,
         };
-        log::appended(self.log(E::TOPIC, Interface::Producer, &request).await?)?
-            .map_err(|conflict| Error::Reject(format!("unconditional publish refused: {conflict:?}")))
+        exchange(self, E::TOPIC, Interface::Producer, append).await?.map_err(refused)
     }
 
     /// Returns the newest event of `key`, or `None` where the key holds none.
@@ -370,11 +380,9 @@ pub trait Client {
                 "the world does not import the `reader` of the event's topic"
             )
         };
-        let request = log::Request::Get { topic: E::TOPIC.into(), key: encode(key) };
-        match self.log(E::TOPIC, Interface::Reader, &request).await? {
-            log::Response::Record(record) => record.map(log::Record::decode).transpose(),
-            other => Err(log::unexpected(&other)),
-        }
+        let get = log::Get { key: encode(key) };
+        let record = exchange(self, E::TOPIC, Interface::Reader, get).await?;
+        record.map(log::Record::decode).transpose()
     }
 
     /// Returns the newest event of each key that holds one, in the order of the keys' encodings:
@@ -386,9 +394,8 @@ pub trait Client {
                 "the world does not import the `reader` of the event's topic"
             )
         };
-        let request =
-            log::Request::List { topic: E::TOPIC.into(), after: after.map(encode), limit };
-        log::records(self.log(E::TOPIC, Interface::Reader, &request).await?)
+        let list = log::List { after: after.map(encode), limit };
+        decoded(exchange(self, E::TOPIC, Interface::Reader, list).await?)
     }
 
     /// Returns the topic's events in the order of their offsets: at most `limit`, after the
@@ -400,9 +407,8 @@ pub trait Client {
                 "the world does not import the `reader` of the event's topic"
             )
         };
-        let request =
-            log::Request::Range { topic: E::TOPIC.into(), after, limit, wait: false };
-        log::records(self.log(E::TOPIC, Interface::Reader, &request).await?)
+        let range = log::Range { after, limit, wait: false };
+        decoded(exchange(self, E::TOPIC, Interface::Reader, range).await?)
     }
 
     /// Returns the topic's events after the offset `after` as [`range`](Client::range) does,
@@ -414,13 +420,13 @@ pub trait Client {
                 "the world does not import the `reader` of the event's topic"
             )
         };
-        let request = log::Request::Range { topic: E::TOPIC.into(), after, limit, wait: true };
-        log::records(self.log(E::TOPIC, Interface::Reader, &request).await?)
+        let range = log::Range { after, limit, wait: true };
+        decoded(exchange(self, E::TOPIC, Interface::Reader, range).await?)
     }
 
-    /// Takes the next events of `E`'s topic for the sender's consumer group, at most `limit`,
-    /// waiting for one.
+    /// Takes the next events of `E`'s topic for the sender's consumer, at most `limit`.
     ///
+    /// Returns none while another replica of the consumer holds its position.
     /// [`component!`] calls it for each topic a world consumes, and hands each event to the
     /// function the topic is routed to.
     async fn poll<E: Event>(&self, limit: u32) -> Result<Vec<Record<E>>> {
@@ -430,12 +436,11 @@ pub trait Client {
                 "the world does not import the `consumer` of the event's topic"
             )
         };
-        let request = log::Request::Poll { topic: E::TOPIC.into(), limit };
-        log::records(self.log(E::TOPIC, Interface::Consumer, &request).await?)
+        let poll = log::Poll { limit };
+        decoded(exchange(self, E::TOPIC, Interface::Consumer, poll).await?)
     }
 
-    /// Commits the event at `offset` for the sender's consumer group with the `result` of
-    /// handling it.
+    /// Commits the event at `offset` for the sender's consumer with the `result` of handling it.
     async fn commit<E: Event>(&self, offset: u64, result: Result<()>) -> Result<()> {
         const {
             assert!(
@@ -443,27 +448,39 @@ pub trait Client {
                 "the world does not import the `consumer` of the event's topic"
             )
         };
-        let request = log::Request::Commit { topic: E::TOPIC.into(), offset, result };
-        match self.log(E::TOPIC, Interface::Consumer, &request).await? {
-            log::Response::Committed => Ok(()),
-            other => Err(log::unexpected(&other)),
-        }
-    }
-
-    /// Sends `request` to `log` on the import `interface` of `topic`.
-    #[doc(hidden)]
-    async fn log(
-        &self,
-        topic: &str,
-        interface: Interface,
-        request: &log::Request,
-    ) -> Result<log::Response> {
-        decode(&self.send_bytes(topic, interface, encode(request)).await?)
+        let commit = log::Commit { offset, result };
+        exchange(self, E::TOPIC, Interface::Consumer, commit).await
     }
 }
 
+/// Sends the operation `request` on the import `interface` of `package` as its package's wire
+/// type, and returns its response.
+pub(crate) async fn exchange<C, R>(
+    client: &C,
+    package: &str,
+    interface: Interface,
+    request: R,
+) -> Result<R::Response>
+where
+    C: Client + ?Sized,
+    R: Request,
+{
+    let request = encode(&R::Package::from(request));
+    decode(&client.send_bytes(package, interface, request).await?)
+}
+
+/// Returns the events of raw records, decoded as `E`'s.
+fn decoded<E: Event>(records: Vec<log::Record>) -> Result<Vec<Record<E>>> {
+    records.into_iter().map(log::Record::decode).collect()
+}
+
+/// Returns the error of an unconditional append that `log` refused.
+fn refused(conflict: log::Conflict) -> Error {
+    Error::Reject(format!("unconditional append refused at {:?}", conflict.0))
+}
+
 /// Returns whether `imports` lists the import `interface` of `package`, or is `None`.
-const fn imports(
+pub(crate) const fn imports(
     imports: Option<&[(&str, Interface)]>,
     package: &str,
     interface: Interface,
@@ -491,9 +508,14 @@ pub fn encode<T: Serialize + ?Sized>(value: &T) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] where they are postcard of another type.
+/// Returns [`Error::Reject`] where they are not postcard of a `T`, or hold bytes after it.
 pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
-    postcard::from_bytes(bytes).map_err(|error| Error::Reject(format!("undecodable: {error}")))
+    let (value, rest) = postcard::take_from_bytes(bytes)
+        .map_err(|error| Error::Reject(format!("undecodable: {error}")))?;
+    if !rest.is_empty() {
+        return Err(Error::Reject(format!("undecodable: {} bytes after the value", rest.len())));
+    }
+    Ok(value)
 }
 
 /// Returns the structural hash of `T`: of its fields' names and types, in order.
@@ -502,4 +524,42 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
 /// test until the package's major version changes with it.
 pub const fn schema_hash<T: Schema + ?Sized>() -> [u8; 8] {
     postcard_schema::key::Key::for_path::<T>("").to_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use expect_test::expect;
+
+    use super::*;
+
+    #[test]
+    fn a_principal_is_written_and_parsed() {
+        let principals = [
+            Principal::Component(Placement { component: "log".into(), host: "exeter".into() }),
+            Principal::Person("alice@example.org".into()),
+            Principal::Anonymous,
+        ];
+        for principal in principals {
+            assert_eq!(principal.to_string().parse::<Principal>(), Ok(principal));
+        }
+        assert_eq!(
+            Principal::Component(Placement { component: "log".into(), host: "exeter".into() })
+                .to_string(),
+            "component:log@exeter"
+        );
+        for invalid in ["operator", "host:exeter", "component:log"] {
+            assert!(invalid.parse::<Principal>().is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn decoding_refuses_bytes_after_the_value() {
+        assert_eq!(decode::<u8>(&encode(&7u8)), Ok(7));
+        assert!(decode::<u8>(&encode(&(7u8, 8u8))).is_err());
+    }
+
+    #[test]
+    fn schemas() {
+        expect![[r#""#]].assert_eq(&schemas!(Principal, Placement, Import, Error));
+    }
 }

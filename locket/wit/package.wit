@@ -11,8 +11,8 @@ interface client {
 }
 
 interface handler {
-    use locket:plug/types@1.0.0.{principal, error};
-    handle: async func(principal: principal, request: list<u8>) -> result<list<u8>, error>;
+    use locket:plug/types@1.0.0.{principal, %import, error};
+    handle: async func(principal: principal, %import: %import, request: list<u8>) -> result<list<u8>, error>;
 }
 
 interface producer {

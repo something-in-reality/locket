@@ -20,6 +20,7 @@ postcard-schema.workspace = true
 wit-bindgen.workspace = true
 thiserror.workspace = true
 blake3.workspace = true
+derive_more.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasip3.workspace = true

@@ -19,3 +19,6 @@ serde.workspace = true
 postcard-schema.workspace = true
 thiserror.workspace = true
 wit-parser = { workspace = true, optional = true }
+
+[dev-dependencies]
+expect-test.workspace = true

@@ -5,7 +5,9 @@
 //! `<major>.0.0`, `verify:prover@1.0.0`. [`package`] and [`wit_package`] map one to the other, and
 //! [`Line::name`] and [`Line::from_name`] a line to the name of its interface.
 //!
-//! With the feature `parse`, [`World::parse`] reads a `world.wit`.
+//! A [`World`] is every line of a `world.wit`: its lines of packages, the interfaces of WASI it
+//! names, and the interfaces the kernel serves natively. With the feature `parse`,
+//! [`World::parse`] reads one.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -26,14 +28,14 @@ pub struct Error(String);
 pub enum Interface {
     /// Sends the package's requests.
     Client,
-    /// Handles the package's requests.
-    Handler,
     /// Publishes the topic.
     Producer,
     /// Reads and watches the topic.
     Reader,
     /// Takes each event of the topic.
     Consumer,
+    /// Handles the package's requests.
+    Handler,
 }
 
 impl Interface {
@@ -41,10 +43,10 @@ impl Interface {
     pub const fn as_str(self) -> &'static str {
         match self {
             Interface::Client => "client",
-            Interface::Handler => "handler",
             Interface::Producer => "producer",
             Interface::Reader => "reader",
             Interface::Consumer => "consumer",
+            Interface::Handler => "handler",
         }
     }
 
@@ -67,10 +69,10 @@ impl FromStr for Interface {
     fn from_str(s: &str) -> Result<Interface, Error> {
         Ok(match s {
             "client" => Interface::Client,
-            "handler" => Interface::Handler,
             "producer" => Interface::Producer,
             "reader" => Interface::Reader,
             "consumer" => Interface::Consumer,
+            "handler" => Interface::Handler,
             _ => {
                 return Err(Error(format!(
                     "`{s}` is not one of a package's five interfaces"
@@ -83,7 +85,7 @@ impl FromStr for Interface {
 /// One line of a world outside WASI: a package and one of its five interfaces.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 pub struct Line {
-    /// The package, by name and major version: `locket:blob@1`.
+    /// The package, by name and major version: `locket:mail@1`.
     pub package: String,
     /// The interface: an export for [`Interface::Handler`], an import for the others.
     pub interface: Interface,
@@ -91,7 +93,7 @@ pub struct Line {
 
 impl Line {
     /// Returns the name of the line's interface, as a component imports or exports it:
-    /// `locket:blob/client@1.0.0` for the client of `locket:blob@1`.
+    /// `locket:mail/client@1.0.0` for the client of `locket:mail@1`.
     pub fn name(&self) -> String {
         match self.package.split_once('@') {
             Some((name, major)) => format!("{name}/{}@{major}.0.0", self.interface),
@@ -111,9 +113,9 @@ impl Line {
     /// ```
     /// use locket_world::{Interface, Line};
     ///
-    /// let line = Line::from_name("locket:blob/client@1.0.0")?;
-    /// assert_eq!(line, Line { package: "locket:blob@1".into(), interface: Interface::Client });
-    /// assert_eq!(line.name(), "locket:blob/client@1.0.0");
+    /// let line = Line::from_name("locket:mail/client@1.0.0")?;
+    /// assert_eq!(line, Line { package: "locket:mail@1".into(), interface: Interface::Client });
+    /// assert_eq!(line.name(), "locket:mail/client@1.0.0");
     /// # Ok::<(), locket_world::Error>(())
     /// ```
     pub fn from_name(name: &str) -> Result<Line, Error> {
@@ -127,7 +129,7 @@ impl Line {
 }
 
 impl fmt::Display for Line {
-    /// Writes the line as a world states it: `import locket:blob/client@1.0.0`.
+    /// Writes the line as a world states it: `import locket:mail/client@1.0.0`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let direction = if self.interface.is_export() {
             "export"
@@ -197,7 +199,9 @@ fn is_major(major: &str) -> bool {
 }
 
 /// An interface of WASI whose use the declaration grants or routes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema,
+)]
 pub enum Wasi {
     /// `wasi:http/handler`, exported: serves the requests of the component's names.
     HttpHandler,
@@ -242,19 +246,24 @@ impl fmt::Display for Wasi {
     }
 }
 
-/// A world as `world.wit` states it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A world as `world.wit` states it: what a component imports and exports.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct World {
-    /// The package `world.wit` states: `component:prover`.
-    pub package: String,
-    /// The world's name.
-    pub name: String,
-    /// Its lines outside WASI, in the order stated.
+    /// Its lines of packages, in the order stated.
     pub lines: Vec<Line>,
     /// The interfaces of WASI it names that the declaration grants or routes.
     pub wasi: BTreeSet<Wasi>,
     /// Whether it imports `locket:proc/proc`, which runs the programs the component is granted.
     pub proc: bool,
+    /// Whether it imports `locket:blob/store`, which adds and reads blobs.
+    pub blob: bool,
+}
+
+impl World {
+    /// Returns whether the world states the interface `interface` of `package`.
+    pub fn states(&self, package: &str, interface: Interface) -> bool {
+        self.lines.iter().any(|line| line.interface == interface && line.package == package)
+    }
 }
 
 #[cfg(feature = "parse")]
@@ -262,8 +271,9 @@ impl World {
     /// Parses `world.wit`: one world, each of whose lines is an interface of another package.
     ///
     /// A world exports a package's `handler`, `wasi:http/handler` and `wasi:cli/run`. It imports
-    /// a package's other four interfaces, `locket:proc/proc`, and the interfaces of WASI the
-    /// `wasip3` crate and `wasi:config/store` provide. A package's version is `<major>.0.0`.
+    /// a package's other four interfaces, `locket:proc/proc`, `locket:blob/store`, and the
+    /// interfaces of WASI the `wasip3` crate and `wasi:config/store` provide. A package's version
+    /// is `<major>.0.0`.
     ///
     /// # Errors
     ///
@@ -291,13 +301,7 @@ impl World {
         if !world.includes.is_empty() {
             return Err(Error("a world's `include` is not read".into()));
         }
-        let mut parsed = World {
-            package: package.name.to_string(),
-            name: world.name.clone(),
-            lines: Vec::new(),
-            wasi: BTreeSet::new(),
-            proc: false,
-        };
+        let mut parsed = World::default();
         for (export, items) in [(false, &world.imports), (true, &world.exports)] {
             for key in items.keys() {
                 let id = match key {
@@ -356,7 +360,11 @@ impl World {
                 self.proc = true;
                 return Ok(());
             }
-            (_, "locket:plug" | "locket:proc", _) => {
+            (false, "locket:blob", "store") => {
+                self.blob = true;
+                return Ok(());
+            }
+            (_, "locket:plug" | "locket:proc" | "locket:blob", _) => {
                 return Err(Error(format!(
                     "`{}` is no interface a component has",
                     line()
@@ -463,8 +471,9 @@ mod tests {
                 "package component:prover;\n\
                  world prover {\n\
                      import verify:proofs/producer@1.0.0;\n\
-                     import locket:blob/client@1.0.0;\n\
+                     import locket:mail/client@1.0.0;\n\
                      import locket:proc/proc@1.0.0;\n\
+                     import locket:blob/store@1.0.0;\n\
                      import wasi:filesystem/preopens@0.3.0;\n\
                      import wasi:clocks/monotonic-clock@0.3.0;\n\
                      import wasi:config/store@0.2.0-rc.1;\n\
@@ -473,14 +482,12 @@ mod tests {
                  }\n",
             )
             .unwrap();
-            assert_eq!(world.package, "component:prover");
-            assert_eq!(world.name, "prover");
             let lines: Vec<String> = world.lines.iter().map(Line::to_string).collect();
             assert_eq!(
                 lines,
                 [
                     "import verify:proofs/producer@1.0.0",
-                    "import locket:blob/client@1.0.0",
+                    "import locket:mail/client@1.0.0",
                     "export verify:prover/handler@1.0.0",
                 ]
             );
@@ -489,6 +496,7 @@ mod tests {
                 BTreeSet::from([Wasi::CliRun, Wasi::Filesystem, Wasi::Config])
             );
             assert!(world.proc);
+            assert!(world.blob);
         }
 
         // A line a component cannot have is refused, naming it.
@@ -511,6 +519,10 @@ mod tests {
                     "import locket:plug/types@1.0.0",
                     "no interface a component has",
                 ),
+                (
+                    "import locket:blob/client@1.0.0",
+                    "no interface a component has",
+                ),
             ] {
                 let source = format!("package component:x;\nworld x {{\n    {line};\n}}\n");
                 let error = World::parse(&source).unwrap_err().to_string();
@@ -520,5 +532,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    // Each type's structural hash: a change of shape shows as a diff here.
+    #[test]
+    fn schemas() {
+        fn hash<T: Schema>() -> String {
+            let key = postcard_schema::key::Key::for_path::<T>("").to_bytes();
+            key.iter().map(|byte| format!("{byte:02x}")).collect()
+        }
+        let hashes = [
+            ("Interface", hash::<Interface>()),
+            ("Line", hash::<Line>()),
+            ("Wasi", hash::<Wasi>()),
+            ("World", hash::<World>()),
+        ];
+        let hashes: String =
+            hashes.iter().map(|(name, hash)| format!("{name} {hash}\n")).collect();
+        expect_test::expect![[r#""#]].assert_eq(&hashes);
     }
 }
