@@ -52,22 +52,14 @@
   };
 
   outputs =
-    inputs@{ flake-parts, self, ... }:
+    inputs@{ flake-parts, ... }:
     flake-parts.lib.mkFlake { inherit inputs; } {
-      # What a locket's flake calls: `lib.outputs`, the `outputs` of the flake `build` writes,
-      # which composes each host with `lib.compose`.
-      flake.lib = import ./core/build/nix { inherit self; };
       systems = [
         "aarch64-linux"
         "x86_64-linux"
         "aarch64-darwin"
       ];
-      # What builds, checks and develops locket, and its base image.
-      imports = [
-        ./nix/package.nix
-        ./nix/checks.nix
-        ./nix/dev.nix
-        ./nix/image.nix
-      ];
+      # What develops locket: the toolchain and the formatter.
+      imports = [ ./nix/dev.nix ];
     };
 }

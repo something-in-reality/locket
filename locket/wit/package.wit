@@ -1,0 +1,31 @@
+// The five interfaces of a named package. `component!` writes this file once for each package a
+// world names outside WASI, with `{package}` its name and version. `handler` has the shape of
+// `locket:plug/handler`; the other four have the shape of `locket:plug/client`, and differ in
+// where the declaration routes them: `client` to the component that exports the package's
+// `handler`, and `producer`, `reader` and `consumer` to `log`.
+package {package};
+
+interface client {
+    use locket:plug/types@1.0.0.{error};
+    send: async func(request: list<u8>) -> result<list<u8>, error>;
+}
+
+interface handler {
+    use locket:plug/types@1.0.0.{principal, error};
+    handle: async func(principal: principal, request: list<u8>) -> result<list<u8>, error>;
+}
+
+interface producer {
+    use locket:plug/types@1.0.0.{error};
+    send: async func(request: list<u8>) -> result<list<u8>, error>;
+}
+
+interface reader {
+    use locket:plug/types@1.0.0.{error};
+    send: async func(request: list<u8>) -> result<list<u8>, error>;
+}
+
+interface consumer {
+    use locket:plug/types@1.0.0.{error};
+    send: async func(request: list<u8>) -> result<list<u8>, error>;
+}

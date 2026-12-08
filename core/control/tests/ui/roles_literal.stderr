@@ -1,7 +1,0 @@
-error[E0451]: field `store` of struct `Roles` is private
- --> tests/ui/roles_literal.rs:6:9
-  |
-5 |     let _ = control::Roles {
-  |             -------------- in this type
-6 |         store: vec![server.clone(), server],
-  |         ^^^^^ private field

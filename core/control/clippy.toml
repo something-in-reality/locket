@@ -1,7 +1,0 @@
-# A decision reads time from records alone, so a recorded log replays to the same decisions.
-disallowed-methods = [
-  { path = "jiff::Timestamp::now", reason = "control reads time from records alone" },
-  { path = "std::time::Instant::now", reason = "control reads time from records alone" },
-  { path = "std::time::SystemTime::now", reason = "control reads time from records alone" },
-  { path = "tokio::time::Instant::now", reason = "control reads time from records alone" },
-]

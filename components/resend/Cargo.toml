@@ -1,0 +1,18 @@
+[package]
+name = "resend"
+description = "Sends mail through a Resend account"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+locket.workspace = true
+serde.workspace = true

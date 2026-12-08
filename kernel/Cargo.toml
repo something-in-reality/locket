@@ -1,0 +1,40 @@
+[package]
+name = "kernel"
+description = "The one native program on a host"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The test locket: kernels in one process on a paused clock, a seeded wire and a fake `proc`.
+test-utils = []
+
+[dependencies]
+identity.workspace = true
+locket.workspace = true
+serde.workspace = true
+postcard.workspace = true
+thiserror.workspace = true
+bytes.workspace = true
+futures.workspace = true
+http.workspace = true
+http-body.workspace = true
+http-body-util.workspace = true
+tracing.workspace = true
+wasmparser.workspace = true
+wasmtime.workspace = true
+wasmtime-wasi.workspace = true
+wasmtime-wasi-http.workspace = true
+wasmtime-wasi-config.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio-util.workspace = true
+iroh.workspace = true
+irpc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

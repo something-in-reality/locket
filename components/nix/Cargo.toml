@@ -1,0 +1,18 @@
+[package]
+name = "nix"
+description = "Realises the derivations the declaration states"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+locket.workspace = true
+serde.workspace = true

@@ -1,0 +1,1 @@
+//! `blob`: content by hash.

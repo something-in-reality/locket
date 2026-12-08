@@ -1,24 +1,18 @@
 [workspace]
 resolver = "3"
-members = [
-  "core/*",
-  "modules/*", # module
-  "bin/launcher",
-  "bin/locket",
-]
+members = ["identity", "locket", "macros", "kernel", "components/*", "bin/locket", "tests"]
+# What `cargo check` and `cargo test` build with no target named: the native crates. A component
+# builds with `--target wasm32-wasip3`.
+default-members = ["identity", "locket", "macros", "kernel", "bin/locket", "tests"]
 
 [workspace.package]
 edition = "2024"
 rust-version = "1.100"
 version = "1.0.0"
 license = "MIT"
-description = "Run your NixOS machines, your Mac and your service accounts from one declared directory"
+description = "A capability-based platform for your own machines"
 repository = "https://github.com/something-in-reality/locket"
 publish = false
-
-# The name crane gives the virtual workspace's builds, the dependency-only build among them.
-[workspace.metadata.crane]
-name = "locket"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -32,173 +26,71 @@ unused_qualifications = "warn"
 broken_intra_doc_links = "warn"
 private_intra_doc_links = "warn"
 
+# A dependency is stated here before the crate that uses it is written.
+[workspace.lints.cargo]
+unused_workspace_dependencies = "allow"
+unused_workspace_package_fields = "allow"
+
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
-identity = { path = "core/identity" }
-net = { path = "core/net" }
-log = { path = "core/log" }
-blob = { path = "core/blob" }
-control = { path = "core/control" }
-client = { path = "core/client" }
-nix = { path = "core/nix" }
-provider = { path = "core/provider" }
-declaration = { path = "core/declaration" }
-build = { path = "core/build" }
-deploy = { path = "core/deploy" }
-daemon = { path = "core/daemon", package = "locket-daemon" }
-# A module's crate: each line marked `# module` is removed with `modules/` by the check `core`.
-accounts = { path = "modules/accounts" } # module
-hypervisor = { path = "modules/hypervisor" } # module
-ssh = { path = "core/ssh" }
-closure = { path = "core/closure" }
-builder = { path = "core/builder", package = "locket-builder" }
-# Object-safe async traits, the form a `Box<dyn Provider>` is called through.
-async-trait = "0.1"
-# A DNS name's A-labels (Punycode).
-idna = "1"
-# The locket's file, a host's configuration, and the recorded log a test reads.
-toml = "1.2.1"
-# A declaration's directory less what its ignore files exclude.
-ignore = "0.4"
-# Inline snapshots of the text a person reads.
-expect-test = "1"
-# An image's ESP and the credential's volume, as FAT.
-fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
-fscommon = "0.1"
-# The published base image, decompressed by the reference libzstd that compressed it.
-zstd = { version = "0.14", default-features = false }
-# An image's partition table, which names its ESP.
-gpt = "4.1"
+identity = { path = "identity" }
+locket = { path = "locket" }
+macros = { path = "macros", package = "locket-macros" }
+kernel = { path = "kernel" }
+
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# The paths of a deserialized value that its type does not read.
 # `SerializeDisplay` and `DeserializeFromStr`: serde through a type's own `Display` and `FromStr`.
 serde_with = "3"
-# A string-valued enum's spellings, stated once on its variants.
-strum = { version = "0.28", features = ["derive"] }
-# Compile-fail tests: programs the types refuse, with the compiler's message recorded.
-trybuild = "1"
-# ANSI styling stripped from text; a binary enables `auto`, which strips it where the stream is no
-# terminal or `NO_COLOR` is set.
-anstream = { version = "1", default-features = false }
-# ANSI styles: colours and effects, written as escape codes.
-anstyle = "1"
-# The width of the terminal standard output is, which output is cut and wrapped to.
-terminal_size = "0.4"
-# A line read from the terminal without echo: a secret typed at `seal`'s prompt.
-rpassword = "7"
-# The live lines `deploy` redraws on a terminal while hosts build and switch.
-indicatif = "0.18"
-# The derive behind every crate's one `Error`: `#[from]`, `#[source]` and the
-# `Display` line, with the chain left to `std::error::Error`.
+# The encoding of every request, response and event.
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+# A type's structural hash, which a test beside the type pins.
+postcard-schema = { version = "0.2.6", features = ["derive", "use-std"] }
+# `locket.toml` and a component's settings.
+toml = "1.2.1"
 thiserror = "2"
-# `std::fs` drops the path from `io::Error`; this folds it back in at the
-# source, which is what a refusal has to name.
+anyhow = "1"
 fs-err = "3"
 hex = "0.4"
-getrandom = "0.4"
-# The root key as words: BIP-39 English, 24 words with the checksum.
-bip39 = { version = "3", features = ["zeroize"] }
 base64 = "0.23"
-# A file's copy-on-write clone, `clonefile` on APFS and `FICLONE` on Linux, or else its copy.
-reflink-copy = "0.1.33"
+getrandom = "0.4"
 blake3 = "1"
-# A signing key a host derives by name, written as PKCS#8 PEM (RFC 8410).
-ed25519-dalek = { version = "3.0.0", default-features = false, features = ["pem", "zeroize"] }
-# A P-256 ECDSA key a host derives by name, written as PKCS#8 PEM, and the ES256 tokens it
-# signs.
-p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem", "std"] }
-# The SHA-256 a NAR's hash is, which nix records of every store path.
-sha2 = "0.11"
-# nix's own base32, alphabet and bit order both: the digest of a store path and
-# the hash a `CA` line renders.
-nix-base32 = "0.2"
-# AES-256-SIV (RFC 5297): deterministic authenticated encryption for sealed
-# secrets. `zeroize` clears the cipher's encryption key on drop; `aes` and
-# `cmac` enable the same feature on the key schedules and MAC state it holds.
+# A blob's outboard, and the verified ranges it is read and added in.
+bao-tree = { version = "0.17", default-features = false }
+bytes = "1"
+futures = { version = "0.3", default-features = false, features = ["async-await", "std"] }
+jiff = { version = "1.0", features = ["serde"] }
+semver = { version = "1", features = ["serde"] }
+zeroize = { version = "1", features = ["serde"] }
+tempfile = "3"
+proptest = "1"
+expect-test = "1"
+trybuild = "1"
+tracing = "0.1"
+
+# The root key, sealing and derived keys.
 aes-siv = { version = "0.8", default-features = false, features = ["alloc", "zeroize"] }
 aes = { version = "0.9", features = ["zeroize"] }
 cmac = { version = "0.8", features = ["zeroize"] }
-# The encoding of every persisted locket format.
-postcard = { version = "1", default-features = false }
-proptest = "1"
-tempfile = "3"
-iroh-base = { version = "1.4.1", features = ["key"] }
-# QUIC endpoints, with iroh's default crypto provider.
-iroh = "1.4.1"
-# The locket's relay, iroh's relay server, which the edge runs.
-iroh-relay = "1.4.1"
-# The blob store: blobs and hash sequences, verified as they stream. `fs-store` is blob's, the
-# store on disk. `rpc`, its store over noq, is off.
-iroh-blobs = { version = "0.105.0", default-features = false }
-# The verified chunks of a blob iroh-blobs streams, as its own get requests yield them.
-bao-tree = "0.17"
-# The log's protocol: typed requests and streams, in process or over an iroh connection.
-irpc = "1.0"
-# The log's store: one keyspace per topic, and a write batch synced once per group of appends.
-fjall = "3.1"
-# A record's time, the log's clock at append.
-jiff = { version = "1.0", features = ["serde"] }
-# The free space of the disk a blob store fetches onto.
-rustix = { version = "1", features = ["fs"] }
-# A word quoted for a POSIX shell.
-shlex = "2"
-# The SSH keys in OpenSSH's encoding: a private key file and an `authorized_keys` line.
-ssh-key = { version = "0.7.0-rc.12", default-features = false, features = ["alloc", "ed25519"] }
-# The SSH client of `locket ssh`, over any stream; aws-lc-rs provides its ciphers.
-russh = { version = "0.65.4", default-features = false, features = ["aws-lc-rs"] }
-# Each crate enables the features it uses.
-tokio = { version = "1", default-features = false }
-# Libraries emit, binaries subscribe: `tracing` everywhere, the subscriber only in binaries.
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-zeroize = { version = "1", features = ["serde"] }
-futures-util = "0.3"
-tokio-util = { version = "0.7", features = ["io", "io-util"] }
-# A binary's failure, with its chain of causes.
-anyhow = "1"
-# A binary's command line.
-clap = { version = "4", features = ["derive", "env"] }
-# A command line's shell completions, computed by the program itself from `COMPLETE=<shell>`.
-clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
-# A service's events, to systemd's journal.
-tracing-journald = "0.3"
-# A service's readiness, to systemd.
-sd-notify = "0.5"
-# The journal, read through libsystemd's sd-journal.
-systemd = { version = "0.11.1", default-features = false, features = ["journal"] }
-# systemd's manager over D-Bus: the proxies of its interfaces, generated from systemd's own.
-zbus_systemd = { version = "0.26201", features = ["systemd1", "zbus-async-tokio"] }
-# The D-Bus connection those proxies use, on tokio.
-zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
-# A unix user's and group's ids, by name.
-uzers = { version = "0.12", default-features = false }
-bytes = "1"
-# The locket a host reports running.
-semver = { version = "1", features = ["serde"] }
-# An HTTP request and response, and their bodies, as hyper passes them.
-http = "1"
-http-body-util = "0.1"
-# HTTP/1.1 and HTTP/2: the gateway's server on ports 80 and 443, and HTTP/1.1 over an iroh stream
-# to the unit that answers a name.
-hyper = { version = "1.12", features = ["client", "server", "http1", "http2"] }
-# hyper's server for both versions by what a connection speaks, on tokio.
-hyper-util = { version = "0.1.21", features = ["tokio", "server-auto", "http1", "http2"] }
-# TLS on aws-lc-rs, the provider rustls recommends and russh builds, installed as the process
-# default; it offers the hybrid post-quantum key exchange X25519MLKEM768 first.
-rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
-# The gateway's certificates: ACME with TLS-ALPN-01 on port 443, kept in a directory as a cache.
-tokio-rustls-acme = "0.11"
-# The PROXY protocol, version 2, in front of a connection the gateway forwards.
-proxy-header = { version = "0.1", features = ["tokio"] }
-# One cached iroh connection per unit the gateway forwards to.
-iroh-util = "0.7"
+bip39 = { version = "3", features = ["zeroize"] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["pem", "zeroize"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem", "std"] }
+reflink-copy = "0.1.33"
 
-# The runtime apps run in: components with the async ABI, compiled by Cranelift. Pinned: WASI 0.3's
-# host side is experimental, and each upgrade is a step.
+# A component's side of the component model: its bindings, and WASI 0.3.
+wit-bindgen = { version = "0.64", default-features = false, features = ["async", "async-spawn", "macros", "realloc", "std"] }
+wasip3 = { version = "0.11", features = ["http-compat"] }
+# What `component!` reads a world with and generates its bindings by.
+wit-parser = "0.264"
+wit-bindgen-core = "0.64"
+wit-bindgen-rust = "0.64"
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }
+
+# The kernel's runtime.
 wasmtime = { version = "=51.0.0", default-features = false, features = [
   "async",
   "component-model",
@@ -208,36 +100,49 @@ wasmtime = { version = "=51.0.0", default-features = false, features = [
   "runtime",
   "std",
 ] }
-# WASI 0.3's cli, clocks, random and sockets, as an app imports them, and 0.2's in-memory streams.
 wasmtime-wasi = { version = "=51.0.0", default-features = false, features = ["p3"] }
-# WASI 0.3's http: the `service` world an app exports, the worker that serves it, and the client.
 wasmtime-wasi-http = { version = "=51.0.0", default-features = false, features = [
   "component-model-async",
+  "default-send-request",
   "p3",
 ] }
-# `wasi:io` 0.2's streams, an app's objects of `wasi:blobstore` are written and read through.
-wasmtime-wasi-io = "=51.0.0"
-# `wasi:config/store`: an app's settings and secrets.
 wasmtime-wasi-config = "=51.0.0"
-# A component written as text, in tests.
-wat = "1.263"
+wasmparser = "0.264"
+tokio = { version = "1", default-features = false }
+tokio-util = { version = "0.7", features = ["io", "io-util"] }
+# The wire between kernels.
+iroh = "1.4.1"
+iroh-base = { version = "1.4.1", features = ["key"] }
+irpc = "1.0"
 
-# The crates that hash a closure's bytes as `deploy` adds it: sha2 checks each NAR the nix daemon
-# sends against its path's hash, and iroh-blobs hashes each blob it stores with blake3 over
-# bao-tree's outboard. Unoptimised, they hash at a few MB/s.
-[profile.dev.package.sha2]
-opt-level = 3
+# The web, in `reverse-proxy` and the providers.
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1.13", default-features = false }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+instant-acme = { version = "0.8.6", default-features = false }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "crypto"] }
 
-[profile.dev.package.blake3]
-opt-level = 3
+# The log's store.
+redb = "4.6"
 
-[profile.dev.package.bao-tree]
-opt-level = 3
+# The command.
+clap = { version = "4", features = ["derive", "env"] }
+clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
+anstream = { version = "1", default-features = false }
+anstyle = "1"
 
-# The compressor of a cloud host's disk, gzip's deflate and its checksum, which takes a disk of
-# GiB; unoptimised, it compresses at a few MB/s.
-[profile.dev.package.miniz_oxide]
-opt-level = 3
+# ring 0.17's getrandom 0.2 reads randomness through `wasi` 0.11, WASI 0.1; the shim answers it
+# with WASI 0.3. Only wasm32 targets build `wasi`.
+[patch.crates-io]
+wasi = { path = "shim/wasi" }
 
-[profile.dev.package.crc32fast]
-opt-level = 3
+# A test compiles and runs components, so the dependencies are optimised in every profile.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+strip = true

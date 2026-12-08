@@ -1,54 +1,32 @@
-# The dev shell, the local test run and the formatter.
+# The dev shell and the formatter.
 { inputs, ... }:
 {
   imports = [ inputs.treefmt-nix.flakeModule ];
 
   perSystem =
-    {
-      config,
-      lib,
-      pkgs,
-      workspace,
-      ...
-    }:
+    { pkgs, ... }:
     let
-      inherit (workspace) craneLib openssh;
-
-      # The local test run, in the dev shell: the formatting, clippy with warnings denied, and the
-      # workspace's tests in the dev profile, with the arguments given to `cargo nextest run`.
-      gate = pkgs.writeShellApplication {
-        name = "locket-gate";
-        text = ''
-          cargo fmt --check
-          cargo clippy --workspace --all-targets --locked -- --deny warnings
-          cargo nextest run --workspace --locked "$@"
-        '';
-      };
+      # The toolchain rust-toolchain.toml names, with the target every component builds for.
+      toolchain =
+        (inputs.rust-overlay.lib.mkRustBin { } pkgs).fromRustupToolchainFile
+          ../rust-toolchain.toml;
+      # The LLVM of rustc: its unwrapped clang compiles ring's C for wasm32-wasip3, whose objects
+      # link with WASI 0.3's cooperative threading, and its llvm-ar archives them.
+      llvm = pkgs.llvmPackages_23;
     in
     {
-      # The toolchain, cargo-nextest, and the inputs of the check that runs the workspace's tests.
-      devShells.default = craneLib.devShell {
-        checks = {
-          inherit (config.checks) tests;
+      devShells.default = pkgs.mkShell {
+        packages = [
+          toolchain
+          pkgs.cargo-nextest
+          pkgs.wasm-tools
+        ];
+        env = {
+          CC_wasm32_wasip3 = "${llvm.clang-unwrapped}/bin/clang";
+          AR_wasm32_wasip3 = "${llvm.llvm}/bin/llvm-ar";
+          # 128-bit SIMD, which wasmtime compiles to the host's vector instructions.
+          CARGO_TARGET_WASM32_WASIP3_RUSTFLAGS = "-C target-feature=+simd128";
         };
-        packages = [ pkgs.cargo-nextest ];
-        env = workspace.appsEnv // {
-          LOCKET_OPENSSH = openssh;
-        };
-      };
-
-      # `nix run .#test`: the local test run on the working tree of the flake the directory is in, in
-      # that flake's dev shell, whose environment the build directory direnv's cargo warmed was
-      # built in.
-      apps.test = {
-        type = "app";
-        program = lib.getExe (
-          pkgs.writeShellApplication {
-            name = "locket-test";
-            text = ''exec nix develop --command ${lib.getExe gate} "$@"'';
-          }
-        );
-        meta.description = "Run the formatting check, clippy and the workspace's tests";
       };
 
       treefmt = {
@@ -56,7 +34,7 @@
         programs.nixfmt.enable = true;
         programs.rustfmt = {
           enable = true;
-          package = craneLib.rustfmt;
+          package = toolchain;
         };
       };
     };

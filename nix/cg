@@ -5,5 +5,5 @@ set -euo pipefail
 top=$(git rev-parse --show-toplevel)
 builds="$HOME/.cargo/build"
 mkdir -p "$builds"
-exec flock "$builds/cargo.lock" nice -n 19 direnv exec "$top" \
+exec flock "$builds/cargo.lock" direnv exec "$top" \
   cargo --config "build.build-dir='$builds/locket-$(basename "$top")'" "$@"

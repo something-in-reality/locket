@@ -1,0 +1,10 @@
+# `wasi` 0.11's `random_get`, the one function getrandom 0.2 (ring's) calls, answered by WASI 0.3's
+# `wasi:random/random`: without it the guest imports WASI 0.2 through the preview1 adapter.
+[package]
+name = "wasi"
+version = "0.11.1+wasi-snapshot-preview1"
+edition = "2024"
+publish = false
+
+[dependencies]
+wasip3 = { version = "0.11", default-features = false, features = ["std"] }

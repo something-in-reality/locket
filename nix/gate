@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# The whole build and every test, run at the end of a batch: the components for wasm32-wasip3 as a
+# release builds them, into target/wasm32-wasip3/release where the tests load them from; then the
+# formatting, clippy with warnings denied, and the workspace's tests, with the arguments given to
+# `cargo nextest run`.
+set -euo pipefail
+top=$(git rev-parse --show-toplevel)
+cd "$top"
+components=()
+for manifest in components/*/Cargo.toml; do
+  [ -e "$manifest" ] && components+=(-p "$(basename "$(dirname "$manifest")")@1.0.0")
+done
+nix/cg build --release --target wasm32-wasip3 --locked "${components[@]}"
+nix/cg fmt --check
+nix/cg clippy --workspace --all-targets --locked -- --deny warnings
+nix/cg nextest run --workspace --locked --no-fail-fast "$@"
