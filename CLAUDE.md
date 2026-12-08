@@ -369,10 +369,13 @@ component that issues tokens.
 
 ## Apps
 
-An app is a component in a repository of its own, written by `locket new app`: a `world.wit` and
-a `src/lib.rs`. Its requirements are its world. A builder builds it, and the locket's files place
-it: its source, hosts, names, access, settings, grants and topics. One written against WASI 0.3 alone
-runs unchanged; the crate `locket` adds typed topics.
+An app is a component in a repository of its own, written by `locket new app`: a `world.wit`, a
+`component.toml` and a `src/lib.rs`. Its requirements are its world and, in `component.toml`, the
+grants its imports need, its memory, and the topics it produces with what each keeps. A builder
+builds it, and the locket's `locket.toml` places it: its source, hosts, names, access and
+settings. Locket's own components state theirs the same way. The plan of a deploy shows every
+grant before a person consents. One written against WASI 0.3 alone runs unchanged; the crate
+`locket` adds typed topics.
 
 ## Machines and identity
 
