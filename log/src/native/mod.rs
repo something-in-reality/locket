@@ -33,7 +33,8 @@ use locket::declaration::{self, Declaration, Use};
 use locket::native::{LOG, Request as _};
 use locket::{Placement, Principal};
 use tokio::sync::watch;
-use wasmtime::component::{HasData, Linker, ResourceTable};
+use wasmtime::StoreContextMut;
+use wasmtime::component::{Linker, Resource};
 
 use crate::server::{DEADLINE, Inner};
 use crate::{Admit, Configuration, Error, Keep, Log, Peers, Put, Server, Topic};
@@ -132,7 +133,6 @@ impl Native for Component {
         importer: &Placement,
         declaration: &Declaration,
     ) -> wasmtime::Result<()> {
-        bindings::Served::add_to_linker::<State, Table>(linker, State::table)?;
         let grants = declaration.components.get(&importer.component);
         let grants = grants.map(|component| component.grants.topics.clone());
         let access = Access {
@@ -140,13 +140,8 @@ impl Native for Component {
             grants: Arc::new(grants.unwrap_or_default()),
             log: self.shared.log.clone(),
         };
-        // `open` and `send` are linked again for this importer: what they make or append is the
-        // importer's.
-        linker.allow_shadowing(true);
-        let linked =
-            keyvalue::open(linker, access.clone()).and_then(|()| messaging::send(linker, access));
-        linker.allow_shadowing(false);
-        linked
+        keyvalue::define(linker, &access)?;
+        messaging::define(linker, &access)
     }
 
     fn handle(
@@ -362,11 +357,13 @@ impl Access {
     }
 }
 
-/// The bindings' view of an instance's store: its table of resources.
-pub(crate) struct Table;
-
-impl HasData for Table {
-    type Data<'a> = &'a mut ResourceTable;
+/// Deletes the resource `held` from the instance's table, as the instance drops its handle.
+fn drop_held<T: 'static>(mut store: StoreContextMut<'_, State>, held: u32) -> wasmtime::Result<()> {
+    store
+        .data_mut()
+        .table()
+        .delete(Resource::<T>::new_own(held))?;
+    Ok(())
 }
 
 /// The topics as the kernel and the other native components of this host use them.

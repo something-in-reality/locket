@@ -24,7 +24,7 @@ use super::bindings::exports::locket::keyvalue::watcher;
 use super::bindings::exports::locket::messaging::incoming_handler;
 use super::keyvalue::Bucket;
 use super::messaging::Message;
-use super::{Access, PAGE, lock};
+use super::{PAGE, lock};
 use crate::{Error, Event, Log, Offset, Put, Topic, When};
 
 /// The times a consumer's handler fails an event before it is passed over.
@@ -296,14 +296,9 @@ async fn watcher(
             Task(tokio::spawn(tail(log, author, topic, feed, true)))
         })
         .collect();
-    let access = Access {
-        author: component.clone(),
-        grants: Arc::new(grants),
-        log,
-    };
     let mut backoff = Backoff::new();
     while let Some(event) = feed.pop().await {
-        match tell(&kernel, &component, &access, event.clone()).await {
+        match tell(&kernel, &component, event.clone()).await {
             Ok(()) => backoff.reset(),
             Err(_) => {
                 feed.restore(event);
@@ -314,16 +309,11 @@ async fn watcher(
 }
 
 /// Tells `component`'s watcher of `event`: a value set, or a removal.
-async fn tell(
-    kernel: &Kernel,
-    component: &str,
-    access: &Access,
-    event: Event,
-) -> locket::Result<()> {
+async fn tell(kernel: &Kernel, component: &str, event: Event) -> locket::Result<()> {
     let Some(key) = event.key else {
         return Ok(());
     };
-    let (bucket, value) = (Bucket::new(access.clone(), event.topic), event.value);
+    let (bucket, value) = (Bucket::new(event.topic), event.value);
     kernel
         .with(component, move |accessor, instance| {
             Box::pin(async move {

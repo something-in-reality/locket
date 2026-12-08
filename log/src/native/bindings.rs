@@ -1,5 +1,5 @@
-//! `locket:keyvalue` and `locket:messaging` as wasmtime's bindgen generates them: the imports
-//! `log` serves, and the exports it calls to deliver events.
+//! `locket:keyvalue` and `locket:messaging` as wasmtime's bindgen generates them: the types of
+//! the imports `log` defines for each importer, and the exports it calls to deliver events.
 
 #![allow(
     unreachable_pub,
@@ -23,7 +23,6 @@ wasmtime::component::bindgen!({
             export locket:messaging/incoming-handler@0.1.0;
         }
     ",
-    imports: { default: trappable },
     with: {
         "locket:keyvalue/store.bucket": crate::native::keyvalue::Bucket,
         "locket:keyvalue/atomics.cas": crate::native::keyvalue::Cas,

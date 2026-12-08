@@ -12,7 +12,9 @@ use std::time::Duration;
 use fjall::Database;
 use openraft::errors::{ClientWriteError, InitializeError, LinearizableReadError, RaftError};
 use openraft::raft::SnapshotResponse;
-use openraft::{ChangeMembers, Config, EmptyNode, RaftMetrics, ReadPolicy, SnapshotPolicy};
+use openraft::{
+    ChangeMembers, Config, EmptyNode, RaftMetrics, ReadPolicy, ServerState, SnapshotPolicy,
+};
 use tokio::sync::watch;
 
 use crate::client::Log;
@@ -234,6 +236,14 @@ fn config() -> Config {
     }
 }
 
+/// Returns the leader `metrics` name: another store, or this one once it takes writes, a quorum
+/// having acknowledged it.
+fn leader(metrics: &RaftMetrics<Types>) -> Option<Member> {
+    let leader = metrics.current_leader.as_ref()?;
+    let leads = metrics.state == ServerState::Leader && metrics.last_quorum_acked.is_some();
+    (*leader != metrics.id || leads).then(|| leader.clone())
+}
+
 /// Brings the log toward its configuration while the server is open: every [`MEMBERSHIP`],
 /// expiring events every [`EXPIRY`].
 async fn converge(inner: Weak<Inner>) {
@@ -425,9 +435,9 @@ impl Inner {
     async fn propose(&self, command: Command) -> Result<Outcome, Failure> {
         match within(self.raft.client_write(command)).await? {
             Ok(response) => Ok(response.data),
-            Err(RaftError::APIError(ClientWriteError::ForwardToLeader(forward))) => Err(
-                Failure::NotLeader(forward.leader_id.map(|leader| leader.host)),
-            ),
+            Err(RaftError::APIError(ClientWriteError::ForwardToLeader(_))) => {
+                Err(self.not_leading())
+            }
             Err(RaftError::APIError(ClientWriteError::LogEntryDiscarded(_))) => Err(
                 Failure::Unavailable(String::from("leader changed before entry was committed")),
             ),
@@ -440,9 +450,9 @@ impl Inner {
     async fn linearize(&self) -> Result<(), Failure> {
         match within(self.raft.ensure_linearizable(ReadPolicy::ReadIndex)).await? {
             Ok(_) => Ok(()),
-            Err(RaftError::APIError(LinearizableReadError::ForwardToLeader(forward))) => Err(
-                Failure::NotLeader(forward.leader_id.map(|leader| leader.host)),
-            ),
+            Err(RaftError::APIError(LinearizableReadError::ForwardToLeader(_))) => {
+                Err(self.not_leading())
+            }
             Err(RaftError::APIError(LinearizableReadError::QuorumNotEnough(error))) => {
                 Err(Failure::Unavailable(error.to_string()))
             }
@@ -462,7 +472,17 @@ impl Inner {
                 let identified = self.store_host(host).map(|()| self.member.store);
                 encode(&identified)
             }
-            Ok(Request::Log { author, operation }) => self.operate(host, &author, operation).await,
+            Ok(Request::Log { author, operation }) => {
+                self.operate(host, &author, operation, true).await
+            }
+            Ok(Request::Forward {
+                host: origin,
+                author,
+                operation,
+            }) => match self.store_host(host) {
+                Ok(()) => self.operate(&origin, &author, operation, false).await,
+                Err(refused) => encode(&Err::<(), _>(refused)),
+            },
         }
     }
 
@@ -545,12 +565,25 @@ impl Inner {
         installed.map_err(|error| Failure::store(&error))
     }
 
-    /// Answers `operation`, which `author` on `host` asked.
+    /// Answers `operation`, which `author` on `host` asked: as the leader, or, where `forward`
+    /// and another store leads, with the leader's answer.
     ///
     /// A store that knows no leader first waits for one, for at most [`DEADLINE`]: a store
     /// configured a moment before has not yet elected one, and one not yet configured may be.
-    async fn operate(&self, host: &str, author: &str, operation: Operation) -> Vec<u8> {
-        self.elected().await;
+    async fn operate(
+        &self,
+        host: &str,
+        author: &str,
+        operation: Operation,
+        forward: bool,
+    ) -> Vec<u8> {
+        let leader = self.leader().await;
+        if forward
+            && let Some(leader) = leader
+            && leader != self.member
+        {
+            return self.forward(&leader.host, host, author, operation).await;
+        }
         match operation {
             Operation::Append(puts) => encode(&self.append(host, author, puts).await),
             Operation::Get { topic, key } => {
@@ -662,15 +695,44 @@ impl Inner {
         }
     }
 
-    /// Returns once this store knows a leader, itself or another, or once [`DEADLINE`] has
-    /// passed without one.
-    async fn elected(&self) {
-        if self.raft.current_leader().await.is_some() {
-            return;
+    /// Sends `operation`, which `author` on `host` asked, to the leader on `leader`, and returns
+    /// its answer.
+    async fn forward(
+        &self,
+        leader: &str,
+        host: &str,
+        author: &str,
+        operation: Operation,
+    ) -> Vec<u8> {
+        let request = Request::Forward {
+            host: host.to_owned(),
+            author: author.to_owned(),
+            operation,
+        };
+        match self.peers.send(leader, encode(&request)).await {
+            Ok(answer) => answer,
+            Err(error) => {
+                let reason = format!("failed to reach the leader on `{leader}`: {error}");
+                encode(&Err::<(), _>(Failure::Unavailable(reason)))
+            }
         }
+    }
+
+    /// Returns the failure of an operation this store was to lead and does not.
+    fn not_leading(&self) -> Failure {
+        Failure::Unavailable(format!("`{}` does not lead", self.member.host))
+    }
+
+    /// Returns the leader this store knows once it knows one, or `None` once [`DEADLINE`] has
+    /// passed without one.
+    ///
+    /// The store is the leader only once it takes writes: the store that initialises the log
+    /// holds a committed vote for itself before any election, and a leader newly elected takes
+    /// none until a quorum acknowledges it.
+    async fn leader(&self) -> Option<Member> {
         let wait = self.raft.wait(Some(DEADLINE));
-        let known = |metrics: &RaftMetrics<Types>| metrics.current_leader.is_some();
-        drop(wait.metrics(known, "a leader").await);
+        let metrics = wait.metrics(|metrics| leader(metrics).is_some(), "a leader");
+        leader(&metrics.await.ok()?)
     }
 
     /// Returns whether `author` on `host` reads `topic`.

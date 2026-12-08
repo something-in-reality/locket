@@ -33,6 +33,16 @@ pub(crate) enum Request {
         /// What they ask.
         operation: Operation,
     },
+    /// An operation a store host that does not lead forwards to the leader, as `author` on
+    /// `host` asked it; answered as [`Request::Log`] is.
+    Forward {
+        /// The host the operation came from.
+        host: String,
+        /// Who asks, as the kernel names them.
+        author: String,
+        /// What they ask.
+        operation: Operation,
+    },
 }
 
 /// A Raft RPC.

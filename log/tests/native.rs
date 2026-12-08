@@ -129,7 +129,8 @@ async fn built(hosts: &[&str], stores: &[&str], apps: &[App<'_>]) -> Test {
     }
 }
 
-/// Asks `function` of `log:app/app` of `component` on `host` with `params`.
+/// Asks `function` of `log:app/app` of `component` on `host` with `params`, and returns its
+/// result, a `result<R, error>`.
 fn ask<P: Serialize, R: DeserializeOwned>(
     test: &Test,
     host: &str,
@@ -144,7 +145,7 @@ fn ask<P: Serialize, R: DeserializeOwned>(
     let (function, request) = (function.to_owned(), Message::of(&params));
     async move {
         let response = app?.call(&function, request).await?;
-        Ok(postcard::from_bytes(&response.bytes).expect("the response decodes"))
+        postcard::from_bytes::<Result<R, Error>>(&response.bytes).expect("the response decodes")
     }
 }
 
@@ -306,18 +307,16 @@ async fn a_topic_outside_the_grant_is_access_denied_for_each_use() {
 async fn a_watcher_is_told_the_topic_as_it_stands_when_it_starts_then_each_change_and_a_removal() {
     let apps: &[App<'_>] = &[
         ("writer", &["a"], &[(NOTES, READ_PRODUCE)]),
-        ("board", &["a"], &[(NOTES, &[Use::Read])]),
+        ("board", &[], &[(NOTES, &[Use::Read, Use::Watch])]),
     ];
     let test = locket(&["a"], &["a"], apps).await;
     for (key, value) in [("x", "1"), ("y", "1"), ("x", "2")] {
         until(|| ask::<_, ()>(&test, "a", "writer", "set", (NOTES, key, bytes(value)))).await;
     }
+    // The board starts once the topic holds events.
     redeclare(&test, |declaration| {
         let board = declaration.components.get_mut("board").expect("the board");
-        board
-            .grants
-            .topics
-            .insert(NOTES.into(), [Use::Read, Use::Watch].into());
+        board.hosts = vec!["a".into()];
     });
     let watched = || ask::<_, Vec<Change>>(&test, "a", "board", "watched", ());
     let told = |key: &str, value: Option<&str>| Change {
@@ -463,8 +462,9 @@ async fn with_the_store_host_cut_off_a_request_is_answered_an_error_and_delivery
     assert!(read.is_err(), "{read:?}");
     test.locket.network().heal(a, b);
     until(|| ask::<_, ()>(&test, "b", "app", "publish", (NOTES, bytes("two")))).await;
-    let handled = once(handled, |handled| handled.len() >= 2).await;
-    assert_eq!(handled[1].data, bytes("two"));
+    // Delivery is at least once: `one` may be handed again, its position not yet appended.
+    let two = |handled: &Vec<Delivery>| handled.iter().any(|handled| handled.data == bytes("two"));
+    once(handled, two).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

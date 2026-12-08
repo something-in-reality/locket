@@ -82,6 +82,9 @@ impl Peers for Link {
     }
 }
 
+/// The pairs of one keyspace, in order.
+type Pairs = Vec<(Vec<u8>, Vec<u8>)>;
+
 /// What a store holds on disk: the generation of its events, which each snapshot it installs
 /// moves, the id of the last entry it applied, and the contents of each keyspace of events and
 /// of keys that holds any.
@@ -89,7 +92,7 @@ impl Peers for Link {
 struct Held {
     generation: u64,
     applied: Option<Vec<u8>>,
-    keyspaces: BTreeMap<String, Vec<(Vec<u8>, Vec<u8>)>>,
+    keyspaces: BTreeMap<String, Pairs>,
 }
 
 impl Held {
@@ -268,6 +271,15 @@ impl Cluster {
             from: String::from("client"),
         };
         Log::new("client", self.hosts.clone(), link)
+    }
+
+    /// Returns the log of a host that runs no store and knows only the store host `store`.
+    fn reaching(&self, store: &str) -> Log {
+        let link = Link {
+            network: self.network.clone(),
+            from: String::from("client"),
+        };
+        Log::new("client", vec![store.to_owned()], link)
     }
 
     /// Runs `future` on the test's runtime.
@@ -451,6 +463,20 @@ fn an_append_sent_to_a_store_host_the_moment_it_is_configured_is_acknowledged() 
     let log = cluster.local("a");
     let events = cluster.events(&log, &notes);
     assert_eq!(offsets(&events), [u64::from(appended.start)]);
+}
+
+#[test]
+fn a_client_that_reaches_only_a_follower_has_its_append_acknowledged() {
+    let cluster = Cluster::new(&HOSTS, &HOSTS, true);
+    let notes = topic("test:notes");
+    // One store leads, so at least two of the three are followers.
+    for host in HOSTS {
+        let log = cluster.reaching(host);
+        let appended = cluster.run(log.append("writer", vec![put(&notes, host, "1", None)]));
+        assert!(appended.is_ok(), "through `{host}`: {appended:?}");
+    }
+    let log = cluster.log();
+    assert_eq!(cluster.events(&log, &notes).len(), HOSTS.len());
 }
 
 #[test]

@@ -18,8 +18,8 @@ use crate::wire::{Operation, Request, Transport};
 
 /// The log as any host uses it. Cheap to clone.
 ///
-/// Each request goes to the store that leads: first the one that last answered, then the store
-/// a store names as leader, then each store in the declaration's order. A read is linearizable.
+/// Each request goes to one store host, which leads it or forwards it to the leader: first the
+/// one that last answered, then each in the declaration's order. A read is linearizable.
 #[derive(Clone)]
 pub struct Log {
     inner: Arc<Client>,
@@ -32,8 +32,9 @@ struct Client {
     peers: Arc<dyn Transport>,
     /// The server on this host, which is reached without `peers`, while it is open.
     local: watch::Receiver<Weak<Inner>>,
-    /// The store that last answered as leader, or the one to ask first.
-    leader: Mutex<Option<String>>,
+    /// The store host to ask first: the one that last answered, or the one after the store host
+    /// that last could not be reached.
+    first: Mutex<Option<String>>,
 }
 
 impl Log {
@@ -75,7 +76,7 @@ impl Log {
                 stores,
                 peers,
                 local,
-                leader: Mutex::new(None),
+                first: Mutex::new(None),
             }),
         }
     }
@@ -177,12 +178,10 @@ impl fmt::Debug for Log {
 }
 
 impl Client {
-    /// Asks the store that leads `operation` on behalf of `author`, and returns its answer, a
-    /// `T`.
+    /// Asks a store host `operation` on behalf of `author`, and returns its answer, a `T`.
     ///
-    /// A store that does not lead names the leader it knows, which is asked next, or else the
-    /// next store not asked. A store that cannot be reached is passed over where `repeatable`;
-    /// otherwise its failure ends the call, as the store may have done what it was asked.
+    /// A store host that cannot be reached is passed over where `repeatable`; otherwise its
+    /// failure ends the call, as the store may have done what it was asked.
     async fn call<T: DeserializeOwned>(
         &self,
         author: &str,
@@ -194,37 +193,25 @@ impl Client {
             operation,
         });
         let stores = self.stores.borrow().members.clone();
-        let untried =
-            |tried: &[String]| stores.iter().find(|store| !tried.contains(store)).cloned();
-        let mut tried = Vec::new();
-        let mut target = self.hint().or_else(|| untried(&tried));
+        let first = self.first().filter(|first| stores.contains(first));
+        let order = first
+            .iter()
+            .chain(stores.iter().filter(|&store| Some(store) != first.as_ref()));
         let mut reason = String::from("no store host is configured");
-        while let Some(host) = target.take() {
-            tried.push(host.clone());
-            let answer = match self.send(&host, request.clone()).await {
-                Ok(answer) => answer,
+        for host in order {
+            match self.send(host, request.clone()).await {
+                Ok(answer) => {
+                    self.set_first(Some(host.clone()));
+                    let answer = postcard::from_bytes::<Result<T, Failure>>(&answer);
+                    return answer.map_err(Error::Wire)?.map_err(Error::from);
+                }
                 Err(error) => {
                     reason = format!("failed to reach `{host}`: {error}");
-                    self.set_hint(following(&stores, &host));
+                    self.set_first(following(&stores, host));
                     if !repeatable {
                         break;
                     }
-                    target = untried(&tried);
-                    continue;
                 }
-            };
-            match postcard::from_bytes::<Result<T, Failure>>(&answer).map_err(Error::Wire)? {
-                Ok(value) => {
-                    self.set_hint(Some(host));
-                    return Ok(value);
-                }
-                Err(Failure::NotLeader(leader)) => {
-                    reason = format!("`{host}` does not lead");
-                    target = leader
-                        .filter(|leader| !tried.contains(leader))
-                        .or_else(|| untried(&tried));
-                }
-                Err(failure) => return Err(failure.into()),
             }
         }
         Err(Error::Unavailable { reason })
@@ -242,17 +229,17 @@ impl Client {
         self.peers.send(host, request).await
     }
 
-    /// Returns the store to ask first.
-    fn hint(&self) -> Option<String> {
-        self.leader
+    /// Returns the store host to ask first.
+    fn first(&self) -> Option<String> {
+        self.first
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    /// Makes `store` the store to ask first.
-    fn set_hint(&self, store: Option<String>) {
-        *self.leader.lock().unwrap_or_else(PoisonError::into_inner) = store;
+    /// Makes `store` the store host to ask first.
+    fn set_first(&self, store: Option<String>) {
+        *self.first.lock().unwrap_or_else(PoisonError::into_inner) = store;
     }
 }
 
