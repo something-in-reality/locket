@@ -20,7 +20,7 @@ use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
 use crate::blob::Object;
-use crate::interface::{HTTP_HANDLER, KEYVALUE_STORE, KEYVALUE_WATCHER, MESSAGING_INCOMING_HANDLER};
+use crate::interface::{HTTP_HANDLER, KEYVALUE_WATCHER, MESSAGING_INCOMING_HANDLER};
 use crate::{Event, Placement, Principal, nix};
 
 /// The declaration as published: its encoding, and the locket's key's signature of it.
@@ -49,6 +49,8 @@ pub struct Declaration {
     pub serial: u64,
     /// Each host, by name.
     pub hosts: BTreeMap<String, Host>,
+    /// The store hosts, which keep the log and the blobs it names, in order: the first leads.
+    pub stores: Vec<String>,
     /// Each component, by name.
     pub components: BTreeMap<String, Component>,
     /// Each topic, by name, and what it keeps. A container is a topic.
@@ -290,6 +292,9 @@ pub enum Problem {
         /// The host.
         host: String,
     },
+    /// A store host is not among the hosts the declaration states.
+    #[error("store host `{0}` is no host")]
+    UnknownStore(String),
     /// Two components serve one name.
     #[error("two components serve `{0}`")]
     NamedTwice(String),
@@ -464,13 +469,9 @@ impl Declaration {
         hosts
     }
 
-    /// Returns the store hosts: the hosts of the component that exports
-    /// `locket:keyvalue/store`, the first leading. Returns none where no one component does.
+    /// Returns the store hosts, the first leading.
     pub fn stores(&self) -> Vec<&str> {
-        match self.exporters(KEYVALUE_STORE)[..] {
-            [log] => self.components[log].hosts.iter().map(String::as_str).collect(),
-            _ => Vec::new(),
-        }
+        self.stores.iter().map(String::as_str).collect()
     }
 
     /// Returns what keeps the declaration from being applied, in order.
@@ -480,7 +481,12 @@ impl Declaration {
     /// `wasi:http/handler` by each request's name. A native component sends to the exporters of
     /// its imports by name, topic or resource, and may have none to send to.
     pub fn problems(&self) -> Vec<Problem> {
-        let mut problems = Vec::new();
+        let mut problems: Vec<Problem> = self
+            .stores
+            .iter()
+            .filter(|store| !self.hosts.contains_key(*store))
+            .map(|store| Problem::UnknownStore(store.clone()))
+            .collect();
         for (name, component) in &self.components {
             let routed = |interface: &&String| {
                 interface.starts_with("wasi:") || self.route(name, interface).is_some()
@@ -538,7 +544,7 @@ mod tests {
 
     use super::*;
     use crate::Hash;
-    use crate::interface::{DNS, MACHINE, MESSAGING_PRODUCER};
+    use crate::interface::{DNS, KEYVALUE_STORE, MACHINE, MESSAGING_PRODUCER};
 
     const NOTES: &str = "app:notes@1";
 
@@ -568,11 +574,11 @@ mod tests {
         Component { source: Source::Native, ..component(hosts, imports, exports) }
     }
 
-    /// A log on two store hosts, a component that publishes and consumes a topic, one that
-    /// watches it, and two providers of DNS beside the command.
+    /// Three hosts, two of them store hosts, with a log on each; a component that publishes and
+    /// consumes a topic, one that watches it, and two providers of DNS beside the command.
     fn declaration() -> Declaration {
         let log = native(
-            &["exeter", "york"],
+            &["exeter", "york", "wells"],
             &[KEYVALUE_WATCHER, MESSAGING_INCOMING_HANDLER],
             &[KEYVALUE_STORE, MESSAGING_PRODUCER],
         );
@@ -595,7 +601,8 @@ mod tests {
         Declaration {
             locket: "home".into(),
             serial: 1,
-            hosts: [("exeter".into(), host()), ("york".into(), host())].into(),
+            hosts: ["exeter", "york", "wells"].map(|name| (name.to_owned(), host())).into(),
+            stores: vec!["exeter".into(), "york".into()],
             components: components.into_iter().map(|(name, c)| (name.into(), c)).collect(),
             topics: [(NOTES.into(), Keep::Every)].into(),
             issuer: None,
@@ -696,6 +703,13 @@ mod tests {
     }
 
     #[test]
+    fn a_store_host_the_declaration_does_not_state_is_a_problem() {
+        let mut declaration = declaration();
+        declaration.stores.push("bath".into());
+        assert_eq!(declaration.problems(), [Problem::UnknownStore("bath".into())]);
+    }
+
+    #[test]
     fn a_name_two_components_serve_is_a_problem() {
         let mut declaration = declaration();
         for component in ["notes", "board"] {
@@ -749,7 +763,7 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Signed f080ca28107b4521
-            Declaration 0911b34032432ce6
+            Declaration 0b97e22846660259
             Issuer 6e2903299fa60fd6
             Host a075cb08dcc2dd09
             Platform 91d79741f9eda383

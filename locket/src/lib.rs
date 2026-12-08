@@ -87,6 +87,8 @@ pub mod interface {
     pub const BUCKET: &str = "locket:bucket/provider@1.0.0";
     /// `locket:deploy/deploy`: evaluates the locket's files.
     pub const DEPLOY: &str = "locket:deploy/deploy@1.0.0";
+    /// `locket:log/log`: `log`'s own requests between hosts.
+    pub const LOG: &str = "locket:log/log@1.0.0";
 }
 
 /// Who makes a request, as the kernel that delivers it has verified.

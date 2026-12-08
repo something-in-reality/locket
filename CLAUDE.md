@@ -340,9 +340,10 @@ command makes the first host and changes the hundredth setting.
 ## The declaration
 
 `locket.toml` and the worlds, evaluated and built: its serial; hosts with their keys, platforms,
-systems (a store path the cache holds) and machines; components with their source (a blob, or
-native), world, hosts, names, access, settings and grants; topics with what each keeps; and the
-component that issues tokens.
+systems (a store path the cache holds) and machines; the store hosts, in order; components with
+their source (a blob, or native), world, hosts, names, access, settings and grants; topics with
+what each keeps; and the component that issues tokens. The native components run on every host
+and are placed by no file.
 
 - Everything the declaration names exists when it is published.
 - A setting is a value, or bytes sealed to each host that runs the component.

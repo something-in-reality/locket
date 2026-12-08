@@ -21,10 +21,11 @@ use crate::ssh::Session;
 /// The kernel, on every host.
 pub const KERNEL: &str = "kernel";
 
-/// The ordered record of events, on the store hosts.
+/// The ordered record of events, on every host: a client everywhere, and the store on the store
+/// hosts.
 pub const LOG: &str = "log";
 
-/// The store of blobs, on every host.
+/// The blobs, on every host: every host holds a store, and a store host keeps what the log names.
 pub const BLOB: &str = "blob";
 
 /// The programs of the host, on every host.
@@ -69,12 +70,21 @@ pub fn kernel() -> World {
     )
 }
 
-/// Returns `log`'s world: it serves the topics as buckets and as messages, and tells each
-/// watcher and consumer their events.
+/// Returns `log`'s world: it serves the topics as buckets and as messages, tells each watcher
+/// and consumer their events, and handles and sends its own requests between hosts
+/// ([`log::Request`](crate::log::Request)).
 pub fn log() -> World {
+    let between = crate::log::Request::INTERFACE;
     world(
-        &[KEYVALUE_WATCHER, MESSAGING_INCOMING_HANDLER],
-        &[KEYVALUE_STORE, KEYVALUE_ATOMICS, KEYVALUE_BATCH, MESSAGING_TYPES, MESSAGING_PRODUCER],
+        &[KEYVALUE_WATCHER, MESSAGING_INCOMING_HANDLER, between],
+        &[
+            KEYVALUE_STORE,
+            KEYVALUE_ATOMICS,
+            KEYVALUE_BATCH,
+            MESSAGING_TYPES,
+            MESSAGING_PRODUCER,
+            between,
+        ],
     )
 }
 
@@ -126,11 +136,11 @@ mod tests {
     use crate::blob::Object;
     use crate::declaration::{Component, Declaration, Grants, Host, Platform, Source};
 
-    fn component(source: Source, world: World) -> Component {
+    fn component(source: Source, world: World, hosts: &[&str]) -> Component {
         Component {
             source,
             world,
-            hosts: vec!["exeter".into()],
+            hosts: hosts.iter().map(|&host| host.to_owned()).collect(),
             names: Vec::new(),
             access: Vec::new(),
             settings: BTreeMap::new(),
@@ -140,10 +150,14 @@ mod tests {
     }
 
     #[test]
-    fn native_imports_are_served_beside_deploy_the_providers_and_a_consumer() {
+    fn native_components_on_every_host_are_served_and_reach_each_other() {
+        let every = ["exeter", "york"];
         let mut components: BTreeMap<String, Component> = components()
             .into_iter()
-            .map(|(name, world)| (name.into(), component(Source::Native, world)))
+            .map(|(name, world)| {
+                let hosts = if name == LOCKET { &every[..1] } else { &every[..] };
+                (name.into(), component(Source::Native, world, hosts))
+            })
             .collect();
         let wasm = Source::Blob(Object { hash: Hash([0; 32]), size: 0 });
         let wasm_components: [(&str, &[&str], &[&str]); 4] = [
@@ -153,18 +167,27 @@ mod tests {
             ("resend", &[], &[MESSAGING_INCOMING_HANDLER]),
         ];
         for (name, imports, exports) in wasm_components {
-            components.insert(name.into(), component(wasm.clone(), world(imports, exports)));
+            let world = world(imports, exports);
+            components.insert(name.into(), component(wasm.clone(), world, &every[..1]));
         }
-        let host = Host { id: [0; 32], platform: Platform::Aarch64Linux, system: None, machine: None };
+        let host = || Host { id: [0; 32], platform: Platform::Aarch64Linux, system: None, machine: None };
         let declaration = Declaration {
             locket: "home".into(),
             serial: 1,
-            hosts: [("exeter".into(), host)].into(),
+            hosts: every.map(|name| (name.to_owned(), host())).into(),
+            stores: vec!["exeter".into()],
             components,
             topics: crate::keep().iter().map(|&(topic, keep)| (topic.into(), keep)).collect(),
             issuer: None,
         };
         assert_eq!(declaration.problems(), Vec::new());
         assert_eq!(declaration.stores(), ["exeter"]);
+        let log = |host: &str| {
+            crate::Principal::Component(crate::Placement { component: LOG.into(), host: host.into() })
+        };
+        let between = crate::log::Request::INTERFACE;
+        assert!(declaration.admits(&log("york"), LOG, between));
+        assert!(declaration.admits(&log("exeter"), LOG, between));
+        assert!(declaration.admits(&log("york"), KERNEL, KEYVALUE_WATCHER));
     }
 }
