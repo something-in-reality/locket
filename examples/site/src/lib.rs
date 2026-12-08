@@ -1,8 +1,8 @@
 //! `site`: the pages of a verification tool.
 //!
 //! `/` lists what has been proved, from `verify:proofs@1`, and the principal the kernel names
-//! for the request; its form posts to `/prove`, which asks `prover` for a proof through
-//! `verify:prover@1` and sends the person back to `/`. A form from another site is refused.
+//! for the request; its form posts to `/prove`, which asks for a proof through `verify:prover@1`
+//! and sends the person back to `/`. A form from another site is refused.
 
 use std::fmt::Write as _;
 
@@ -12,7 +12,7 @@ use http::{Method, StatusCode};
 use http_body_util::{BodyExt as _, Full, Limited};
 use locket::{Client as _, Error, Principal, Record};
 use verify::proofs::Proof;
-use verify::prover;
+use verify::prover::Prove;
 use wasip3::http::types::{ErrorCode, Request, Response};
 use wasip3::http_compat::{IncomingRequestBody, http_from_wasi_request, http_into_wasi_response};
 
@@ -63,7 +63,7 @@ async fn respond(request: http::Request<IncomingRequestBody>) -> Page {
                 let text = "The form names no workload, or no number of steps.";
                 return html(StatusCode::BAD_REQUEST, message("Refused", text));
             };
-            match WORLD.send(&request).await {
+            match WORLD.send(request).await {
                 Ok(_) => see_other("/"),
                 Err(error) => failed(&error),
             }
@@ -97,7 +97,7 @@ async fn read(body: IncomingRequestBody) -> Option<Bytes> {
 fn failed(error: &Error) -> Page {
     match error {
         Error::Retry(_) => {
-            let text = "The prover is busy. Try again in a moment.";
+            let text = "The proof cannot be made now. Try again in a moment.";
             html(StatusCode::SERVICE_UNAVAILABLE, message("Not done", text))
         }
         Error::Reject(reason) => html(StatusCode::BAD_REQUEST, message("Refused", reason)),
@@ -147,7 +147,7 @@ pub fn proofs(principal: &Principal, records: &[Record<Proof>]) -> String {
 /// Returns the request the form `bytes` states: its fields `workload` and `steps`.
 ///
 /// Returns `None` where a field is missing or `steps` is not a number.
-pub fn form(bytes: &[u8]) -> Option<prover::Request> {
+pub fn form(bytes: &[u8]) -> Option<Prove> {
     let (mut workload, mut steps) = (None, None);
     for (name, value) in url::form_urlencoded::parse(bytes) {
         match &*name {
@@ -156,7 +156,7 @@ pub fn form(bytes: &[u8]) -> Option<prover::Request> {
             _ => {}
         }
     }
-    Some(prover::Request {
+    Some(Prove {
         workload: workload?,
         steps: steps?,
     })
@@ -297,7 +297,7 @@ mod tests {
         let request = form(b"workload=sha+chain&steps=12&other=x");
         assert_eq!(
             request,
-            Some(prover::Request {
+            Some(Prove {
                 workload: "sha chain".into(),
                 steps: 12,
             })

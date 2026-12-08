@@ -18,7 +18,9 @@ static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
     config.wasm_component_model_async(true);
     #[cfg(feature = "test-utils")]
     match wasmtime::Cache::new(wasmtime::CacheConfig::new()) {
-        Ok(cache) => drop(config.cache(Some(cache))),
+        Ok(cache) => {
+            config.cache(Some(cache));
+        }
         Err(error) => tracing::warn!("wasmtime's cache does not open: {error:#}"),
     }
     Engine::new(&config).expect("the engine's configuration is valid")

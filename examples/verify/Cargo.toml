@@ -15,3 +15,6 @@ locket.workspace = true
 serde.workspace = true
 postcard-schema.workspace = true
 blake3.workspace = true
+
+[dev-dependencies]
+expect-test.workspace = true

@@ -57,7 +57,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use crate::inner::lock;
 use crate::proc::{Command, Process};
 use crate::wire::{Http, HttpRequest, HttpResponse, Inbound, Request, Stream};
-use crate::{Clock, Directories, Handler, Kernel, Proc, Wire, names, runtime};
+use crate::{Clock, Directories, Handler, Kernel, Proc, Protocol, Wire, names, runtime};
 
 /// The time the test locket's clocks begin at: 2026-01-01T00:00:00Z.
 pub const EPOCH: Duration = Duration::from_secs(1_767_225_600);
@@ -312,6 +312,14 @@ struct Registered {
     handler: Arc<dyn Handler>,
 }
 
+/// A native protocol of a test locket: its component, its package, its ALPN and the protocol.
+struct Served {
+    component: String,
+    package: String,
+    alpn: Vec<u8>,
+    protocol: Arc<dyn Protocol>,
+}
+
 /// An edit of a component's declaration.
 type Edit = Box<dyn FnOnce(&mut Component) + Send>;
 
@@ -323,6 +331,7 @@ pub struct Builder {
     /// Each component, and the file of its WebAssembly; `None` for a native one.
     components: BTreeMap<String, (Component, Option<std::path::PathBuf>)>,
     handlers: Vec<Registered>,
+    protocols: Vec<Served>,
     edits: Vec<(String, Edit)>,
     programs: Programs,
 }
@@ -376,6 +385,39 @@ impl Builder {
         package: &str,
         handler: impl Handler,
     ) -> Builder {
+        self.handles(name, hosts, package);
+        self.handlers.push(Registered {
+            component: name.to_owned(),
+            package: package.to_owned(),
+            handler: Arc::new(handler),
+        });
+        self
+    }
+
+    /// Adds the native component `name` on `hosts`, which serves `protocol` on the ALPN `alpn`
+    /// as the `handler` of `package`, or adds the protocol to the native component `name` where
+    /// it is added.
+    pub fn serve(
+        mut self,
+        name: &str,
+        hosts: &[&str],
+        package: &str,
+        alpn: &[u8],
+        protocol: impl Protocol,
+    ) -> Builder {
+        self.handles(name, hosts, package);
+        self.protocols.push(Served {
+            component: name.to_owned(),
+            package: package.to_owned(),
+            alpn: alpn.to_vec(),
+            protocol: Arc::new(protocol),
+        });
+        self
+    }
+
+    /// Adds the native component `name` on `hosts` where it is not added, and the `handler` of
+    /// `package` to its world.
+    fn handles(&mut self, name: &str, hosts: &[&str], package: &str) {
         let line = Line {
             package: package.to_owned(),
             interface: Interface::Handler,
@@ -385,12 +427,6 @@ impl Builder {
             .entry(name.to_owned())
             .or_insert_with(|| (component(Source::Native, World::default(), hosts), None));
         component.world.lines.push(line);
-        self.handlers.push(Registered {
-            component: name.to_owned(),
-            package: package.to_owned(),
-            handler: Arc::new(handler),
-        });
-        self
     }
 
     /// Adds `line` to the world of the component `name`.
@@ -493,7 +529,15 @@ impl Builder {
         for (name, credential) in credentials {
             let wire = network.wire(EndpointId::from(credential.seed().id()));
             let directories = directories(directory.path(), &name);
-            let kernel = Kernel::host(credential, wire, directories)
+            let mut kernel = Kernel::host(credential, wire, directories);
+            for served in &self.protocols {
+                if declaration.components[&served.component].hosts.contains(&name) {
+                    let protocol = served.protocol.clone();
+                    let protocol = move |principal, stream| protocol.serve(principal, stream);
+                    kernel = kernel.serve(&served.component, &served.package, &served.alpn, protocol);
+                }
+            }
+            let kernel = kernel
                 .memory()
                 .release(&release)
                 .proc(self.programs.clone())
@@ -623,6 +667,7 @@ impl Locket {
             hosts: Vec::new(),
             components: BTreeMap::new(),
             handlers: Vec::new(),
+            protocols: Vec::new(),
             edits: Vec::new(),
             programs: Programs::default(),
         }

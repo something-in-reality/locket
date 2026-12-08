@@ -91,9 +91,9 @@ pub struct Http {
 /// A stream of bytes each way between two kernels.
 pub struct Stream {
     /// What this side writes. Dropping it ends what the peer reads.
-    pub send: Pin<Box<dyn AsyncWrite + Send>>,
+    pub send: Pin<Box<dyn AsyncWrite + Send + Sync>>,
     /// What the peer writes.
-    pub recv: Pin<Box<dyn AsyncRead + Send>>,
+    pub recv: Pin<Box<dyn AsyncRead + Send + Sync>>,
 }
 
 impl fmt::Debug for Stream {

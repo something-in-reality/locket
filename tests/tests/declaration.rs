@@ -1,131 +1,97 @@
-//! The declaration applied: a newer one replaces a component whose statement changed and stops
-//! one it drops; a component named by a derivation starts once its build is published.
+//! The declaration: one of a higher serial, published on the log, replaces a component whose
+//! statement changed and stops one it drops; each kernel publishes its status, which goes stale
+//! for a host partitioned from the log.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
+use echo::{Echo, Setting};
 use kernel::test::Locket;
-use locket::declaration::{Platform, Setting, Source};
-use locket::kernel::State;
-use locket::nix::{self, Derivation, Run};
-use locket::{Blob, Client as _, Error, Hash, Principal};
-use tests::{eventually, locket, on, publish, read, retried, runs, start, state, wasm};
+use locket::declaration::{Setting as Value, Signed};
+use locket::kernel::{State, Status};
+use locket::native::Client as _;
+use locket::{Client as _, Error, Event as _, Interface, Package as _};
+use tests::{applied, client, locket, retried, start, state, until, wasm};
 
-/// The setting `greeter` is given.
+/// The setting `greeter` answers.
 const GREETING: &str = "greeting";
 
-/// Returns the setting `greeter` on `one` answers with.
-async fn greeting(locket: &Locket) -> Option<String> {
-    let request = echo::Request::Setting(GREETING.into());
-    let sent = || locket.operator().send_to("greeter", Some("one"), &request);
-    match retried("the greeting", sent).await {
-        echo::Response::Setting(value) => value,
-        other => panic!("a setting: {other:?}"),
+/// Returns the setting of `value` named [`GREETING`].
+fn greeting(value: &str) -> BTreeMap<String, Value> {
+    BTreeMap::from([(GREETING.to_owned(), Value::Value(value.to_owned()))])
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_higher_serial_replaces_a_changed_component_and_stops_a_dropped_one() {
+    let imports = [(Echo::NAME, Interface::Client), (Signed::TOPIC, Interface::Producer)];
+    let builder = locket(21, &["one", "two"])
+        .component("greeter", wasm("echo"), &["two"])
+        .edit("greeter", |greeter| greeter.settings = greeting("hello"))
+        .component("spare", wasm("echo"), &["two"]);
+    let locket = start(client(builder, "deploy", &["one"], &imports)).await;
+    let deploy = &locket.host("one").native("deploy");
+    let ask = move |component: &'static str| deploy.send_to(component, None, Setting(GREETING.into()));
+    assert_eq!(ask("greeter").await, Ok(Some("hello".into())));
+    assert_eq!(ask("spare").await, Ok(None));
+
+    let mut next = locket.declaration().clone();
+    next.serial = 2;
+    next.components.remove("spare");
+    let greeter = next.components.get_mut("greeter").expect("`greeter` is declared");
+    greeter.settings = greeting("goodbye");
+    deploy.publish(&locket.sign(&next)).await.expect("the declaration is published");
+    applied(&locket, &["one", "two"], 2).await;
+
+    let two = locket.host("two");
+    let replaced = retried("`greeter`'s setting", move || deploy.send(Setting(GREETING.into()))).await;
+    assert_eq!(replaced, Some("goodbye".into()));
+    assert_eq!(state(two, "greeter"), Some(State::Running));
+    assert_eq!(state(two, "spare"), None);
+    let stopped = ask("spare").await;
+    assert!(matches!(stopped, Err(Error::Reject(_))), "{stopped:?}");
+}
+
+/// Returns the newest status of each host on `locket:status`, read by `watcher` on `one`.
+async fn statuses(locket: &Locket) -> BTreeMap<String, (u64, Status)> {
+    let watcher = locket.host("one").native("watcher");
+    let records = watcher.list::<Status>(None, 16).await.expect("the statuses read");
+    let status = |record: locket::Record<Status>| Some((record.key, (record.time, record.value?)));
+    records.into_iter().filter_map(status).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_host_publishes_its_status_and_a_partitioned_hosts_goes_stale() {
+    let hosts = ["one", "two", "three"];
+    let builder = locket(22, &hosts).component("echo", wasm("echo"), &["three"]);
+    let locket = start(client(builder, "watcher", &["one"], &[(Status::TOPIC, Interface::Reader)])).await;
+
+    let locket = &locket;
+    let published = until("each host's status, running all it is declared", move || async move {
+        let published = statuses(locket).await;
+        let current = |host: &str| {
+            published.get(host).is_some_and(|(_, status)| {
+                let running = status.components.values().all(|state| *state == State::Running);
+                status.serial == Some(1) && running
+            })
+        };
+        hosts.iter().all(|host| current(host)).then_some(published)
+    })
+    .await;
+    for host in hosts {
+        let (_, status) = &published[host];
+        assert_eq!(status.host, host);
+        assert_eq!(status.serial, Some(1));
+        assert_eq!(status.components, locket.host(host).status().components);
     }
-}
+    assert_eq!(published["three"].1.components.get("echo"), Some(&State::Running));
 
-#[tokio::test(start_paused = true)]
-async fn a_newer_declaration_replaces_a_changed_component_and_stops_a_dropped_one() {
-    let builder = locket(6, &["one"])
-        .component("greeter", wasm("echo"), on(&["one"]))
-        .edit("greeter", |greeter| {
-            let hello = Setting::Value("hello".into());
-            greeter.settings.insert(GREETING.into(), hello);
-        })
-        .component("spare", wasm("echo"), on(&["one"]));
-    let locket = start(builder).await;
-    locket.running().await;
-    assert_eq!(greeting(&locket).await.as_deref(), Some("hello"));
-
-    let mut declaration = locket.declaration().clone();
-    let greeter = declaration
-        .components
-        .get_mut("greeter")
-        .expect("`greeter` is declared");
-    greeter
-        .settings
-        .insert(GREETING.into(), Setting::Value("goodbye".into()));
-    declaration.components.remove("spare");
-    publish(&locket, &declaration).await;
-
-    assert_eq!(greeting(&locket).await.as_deref(), Some("goodbye"));
-    let one = locket.host("one");
-    assert_eq!(state(one, "spare"), None);
-    let request = echo::Request::Echo("hello".into());
-    let sent = locket
-        .operator()
-        .send_to("spare", Some("one"), &request)
-        .await;
-    assert!(matches!(sent, Err(Error::Retry(_))), "{sent:?}");
-    let status = one.status();
-    let greeter = status
-        .components
-        .iter()
-        .find(|component| component.name == "greeter");
-    let hash = greeter.and_then(|greeter| greeter.hash);
-    assert_eq!(hash, Some(Hash::of(&read("echo"))));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_component_named_by_a_derivation_starts_once_its_build_is_published() {
-    let path = "/nix/store/6p0hh2a1x9n4zj5c7q8r2m3b4v5w6y7k-echo.drv";
-    let closure = b"the closure of the derivation";
-    let derivation = Derivation {
-        path: path.into(),
-        platform: Platform::X86_64Linux,
-        closure: Blob {
-            hash: Hash::of(closure),
-            size: closure.len() as u64,
-            media_type: nix::EXPORT.into(),
-        },
-    };
-    let builder = locket(6, &["one"])
-        .component("echo", wasm("echo"), on(&["one"]))
-        .edit("echo", move |component| {
-            component.source = Source::Derivation(derivation)
-        });
-    let locket = start(builder).await;
-    let one = locket.host("one");
-    let waiting = || match state(one, "echo") {
-        Some(State::Waiting(reason)) if reason.contains(path) => Some(()),
-        _ => None,
-    };
-    eventually("`echo` waits for its build", waiting).await;
-
-    let operator = locket.operator();
-    let wasm = read("echo");
-    let component = retried("the component's upload", || {
-        locket::blob::add(operator, "application/wasm", &wasm)
-    })
-    .await;
-    let built = Run {
-        derivation: path.into(),
-        state: nix::State::Built {
-            outputs: BTreeMap::from([(
-                "out".into(),
-                "/nix/store/1b9fzn4s2c0d7m3k8p5q6r2v4w6x8y0h-echo".into(),
-            )]),
-            closure: component.clone(),
-            nars: Vec::new(),
-            component: Some(component.clone()),
-        },
-    };
-    operator.publish(&built).await.expect("published");
-
-    runs(one, "echo").await;
-    let status = one.status();
-    let listed = status
-        .components
-        .iter()
-        .find(|listed| listed.name == "echo");
-    assert_eq!(listed.and_then(|listed| listed.hash), Some(component.hash));
-    let request = echo::Request::Echo("built".into());
-    let answered = retried("an echo", || {
-        operator.send_to("echo", Some("one"), &request)
-    })
-    .await;
-    let expected = echo::Response::Echo {
-        text: "built".into(),
-        principal: Principal::Operator,
-    };
-    assert_eq!(answered, expected);
+    let (one, three) = (locket.host("one").id(), locket.host("three").id());
+    locket.network().partition(one, three);
+    let partitioned = statuses(locket).await;
+    tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+    let later = statuses(locket).await;
+    for host in ["one", "two"] {
+        assert!(later[host].0 > partitioned[host].0, "`{host}`'s status is not published again");
+    }
+    assert_eq!(later["three"].0, partitioned["three"].0, "a partitioned host's status is published");
 }

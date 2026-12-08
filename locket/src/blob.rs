@@ -13,7 +13,7 @@ use std::str::FromStr;
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
-pub use wit_bindgen::StreamReader;
+pub use wit_bindgen::{StreamReader, StreamResult, StreamWriter};
 
 use crate::runtime::bindings::locket::blob::store;
 use crate::runtime::bindings::wit_stream;
@@ -72,6 +72,11 @@ pub struct Blob {
     pub media_type: String,
 }
 
+/// Returns a stream and the writer that feeds it: content for [`add`], written as it is made.
+pub fn stream() -> (StreamWriter<u8>, StreamReader<u8>) {
+    wit_stream::new()
+}
+
 /// Adds the content `content` streams to this host's store, and returns its blob.
 ///
 /// # Errors
@@ -87,7 +92,7 @@ pub async fn add(media_type: &str, content: StreamReader<u8>) -> Result<Blob> {
 ///
 /// As [`add`].
 pub async fn add_bytes(media_type: &str, content: Vec<u8>) -> Result<Blob> {
-    let (mut writer, reader) = wit_stream::new();
+    let (mut writer, reader) = stream();
     let write = async move {
         writer.write_all(content).await;
     };

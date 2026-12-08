@@ -1,0 +1,45 @@
+[package]
+name = "ssh"
+description = "The remote shell: a session to a host's sshd, and the protocol that serves it"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fs-err.workspace = true
+# The SSH keys a host's seed derives.
+identity.workspace = true
+# The protocol a host's kernel serves, the stream a session dials, and `sshd` run through `proc`.
+kernel.workspace = true
+# The package and ALPN of the remote shell.
+locket.workspace = true
+# The SSH client: a session over a stream to a host's sshd.
+russh.workspace = true
+# The process's effective user, which decides whom sshd logs in; the terminal a session attaches.
+rustix = { workspace = true, features = ["process", "stdio", "termios"] }
+# A command's words quoted for the host's shell.
+shlex.workspace = true
+# The SSH keys in OpenSSH's encoding: a private key file and an `authorized_keys` line.
+ssh-key.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = [
+  "io-std",
+  "io-util",
+  "macros",
+  "net",
+  "rt",
+  "signal",
+  "sync",
+] }
+tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+kernel = { workspace = true, features = ["test-utils"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "io-std", "test-util"] }

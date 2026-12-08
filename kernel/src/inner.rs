@@ -98,11 +98,11 @@ impl Inner {
         } = builder;
         let own = directories.state.join(native::KERNEL);
         std::fs::create_dir_all(&own)?;
-        let (protect, asked) = mpsc::channel(1);
+        let (questions, asked) = mpsc::channel(1);
         let store = if memory {
-            Store::memory(wire.clone(), clock.clone(), protect)
+            Store::memory(wire.clone(), clock.clone(), questions)
         } else {
-            Store::open(&own.join("blobs"), wire.clone(), clock.clone(), protect).await?
+            Store::open(&own.join("blobs"), wire.clone(), clock.clone(), questions).await?
         };
         if let Some(release) = &release {
             store.release(release).await?;
@@ -682,7 +682,7 @@ async fn publish_status(inner: Weak<Inner>) {
             return;
         };
         let status = kernel.status();
-        if published.as_ref() != Some(&status) || status.serial.is_none() {
+        if published.as_ref() != Some(&status) {
             match As(&kernel, native::KERNEL).publish(&status).await {
                 Ok(_) => published = Some(status),
                 Err(error) => tracing::debug!("publishing the status failed: {error}"),

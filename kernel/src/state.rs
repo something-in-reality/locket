@@ -185,7 +185,7 @@ fn sockets(wasi: &mut WasiCtxBuilder, grants: &Grants) {
 }
 
 /// What a socket check answers: whether the use of an address is granted.
-type Check = std::pin::Pin<Box<dyn Future<Output = bool> + Send + Sync>>;
+type Check = Pin<Box<dyn Future<Output = bool> + Send + Sync>>;
 
 /// Returns whether `address` is one of the addresses `connect` names, each `host:port`.
 fn connects(connect: Vec<String>, address: SocketAddr) -> Check {

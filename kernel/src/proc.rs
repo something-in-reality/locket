@@ -7,6 +7,7 @@
 
 use std::fmt;
 use std::io;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio;
 
@@ -67,7 +68,8 @@ pub struct System;
 
 impl Proc for System {
     fn spawn(&self, command: Command) -> io::Result<Process> {
-        let mut process = tokio::process::Command::new(&command.program);
+        let program = found(&command.program).unwrap_or_else(|| PathBuf::from(&command.program));
+        let mut process = tokio::process::Command::new(program);
         process
             .args(&command.arguments)
             .env_clear()
@@ -93,6 +95,18 @@ impl Proc for System {
             status: Box::pin(async move { child.wait().await.map(exit_code) }),
         })
     }
+}
+
+/// Returns the file the program `name` is on the kernel's `PATH`, by its path there, which the
+/// program is run as.
+fn found(name: &str) -> Option<PathBuf> {
+    if name.contains('/') {
+        return None;
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|directory| directory.join(name))
+        .find(|file| file.is_file())
 }
 
 /// Returns the exit status of `status` as a shell reports it: its code, or 128 and the signal

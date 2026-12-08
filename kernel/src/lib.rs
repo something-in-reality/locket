@@ -101,7 +101,7 @@ use std::sync::{Arc, Weak};
 use identity::{Credential, EndpointId, Host};
 use locket::declaration::{Declaration, Signed};
 use locket::kernel::Status;
-use locket::{Client as _, Error, Import, Interface, Result};
+use locket::{Error, Import, Interface, Result};
 
 mod blob;
 mod bindings;

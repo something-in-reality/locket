@@ -1,0 +1,95 @@
+//! The remote shell: SSH into a host through its kernel, the client `locket ssh` runs and the
+//! server every host's kernel serves.
+//!
+//! [`open`] dials a host's sshd on [`locket::ssh::ALPN`] as a native component, and [`Session`]
+//! speaks SSH over that stream as one of the host's users: russh's client, built into the binary,
+//! so nothing runs OpenSSH's `ssh` and no `~/.ssh` file, agent or client configuration is read or
+//! written. [`Server`] is the host's side, the protocol of the native component
+//! [`locket::ssh::NAME`]: each stream is the standard input and output of one `sshd -i`, run
+//! through the kernel's [`Proc`](kernel::Proc), so sshd listens on no port. The kernel admits a
+//! stream as a request on [`locket::ssh::PACKAGE`]; sshd reads its configuration from the
+//! server's directory alone, nothing under `/etc/ssh`.
+//!
+//! # Authentication
+//!
+//! Both keys derive from the host's seed ([`Keys`]). The client accepts the host key the seed
+//! derives and no other, before a user authenticates, so no `known_hosts` exists; it
+//! authenticates with the user key the seed derives, which the host's sshd accepts for each of
+//! the host's users.
+//!
+//! # Shells and commands
+//!
+//! With no command and a terminal on standard input, the session is a PTY: the local terminal is
+//! raw until the session ends, on every path, its size is followed, and SIGINT, SIGTERM, SIGHUP
+//! and SIGQUIT are sent to the remote process. A command's words reach the host's shell quoted,
+//! and its standard streams carry bytes as they are. [`Exit::code`] is the remote exit status, or
+//! 128 plus the number of the signal that ended the command.
+
+mod error;
+mod keys;
+mod server;
+mod session;
+
+use std::path::Path;
+
+pub use error::{Error, Result};
+pub use keys::Keys;
+pub use server::Server;
+pub use session::{Exit, Session, open};
+
+/// Writes `contents` to `path` with `mode` atomically, unless the file already holds them with
+/// that mode.
+fn write(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
+    use std::io::Write as _;
+
+    // A file that fails to read is written.
+    if !holds(path, contents, mode).unwrap_or(false) {
+        identity::file::write(path, mode, |file| file.write_all(contents))?;
+    }
+    Ok(())
+}
+
+/// Returns whether the file at `path` holds `contents` with `mode`.
+fn holds(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<bool> {
+    use std::io::Read as _;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let file = fs_err::File::open(path)?;
+    let length = contents.len() as u64;
+    let metadata = file.metadata()?;
+    if metadata.permissions().mode() & 0o7777 != mode || metadata.len() != length {
+        return Ok(false);
+    }
+    // The file may hold a private key: read at most `contents.len()` bytes, zeroized on drop.
+    let mut held = zeroize::Zeroizing::new(Vec::with_capacity(contents.len()));
+    file.take(length).read_to_end(&mut held)?;
+    Ok(*held == contents)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+    use super::*;
+
+    // A file is replaced only if its contents or mode differ.
+    #[test]
+    fn write_replaces_a_file_only_when_it_differs() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let path = directory.path().join("key");
+        let file = || std::fs::metadata(&path).expect("the file");
+        write(&path, b"a key", 0o600).expect("a write");
+        let first = file().ino();
+        write(&path, b"a key", 0o600).expect("the same again");
+        assert_eq!(file().ino(), first);
+
+        write(&path, b"b key", 0o600).expect("other contents");
+        let second = file().ino();
+        assert_ne!(second, first);
+        assert_eq!(std::fs::read(&path).expect("the contents"), b"b key");
+
+        write(&path, b"b key", 0o644).expect("another mode");
+        assert_ne!(file().ino(), second);
+        assert_eq!(file().permissions().mode() & 0o777, 0o644);
+    }
+}

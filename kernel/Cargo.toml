@@ -47,4 +47,5 @@ tempfile = { workspace = true, optional = true }
 
 [dev-dependencies]
 kernel = { path = ".", features = ["test-utils"] }
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }

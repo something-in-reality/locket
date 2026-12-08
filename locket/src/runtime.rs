@@ -325,8 +325,10 @@ const BACKOFF_CAP: u64 = 10_000_000_000;
 
 /// Takes the events of `E`'s topic for the component's consumer, hands each to `f` in the order
 /// of their offsets, and commits each with `f`'s result; an event that does not decode as `E` is
-/// committed rejected. A poll that returned nothing or failed, and a failed commit, is sent again
-/// after a backoff: a replica that does not hold the consumer's position polls at the longest.
+/// committed rejected. An event retried ends the poll's events, so the next poll takes it again
+/// before any after it. A poll that returned nothing or failed, and a failed commit, is sent
+/// again after a backoff: a replica that does not hold the consumer's position polls at the
+/// longest.
 async fn consume<E, C, F, Fut>(client: &C, f: F) -> Infallible
 where
     E: Event,
@@ -358,10 +360,14 @@ where
                 Ok(record) => f(record).await,
                 Err(error) => Err(error),
             };
+            let retried = matches!(result, Err(Error::Retry(_)));
             let mut failed = 0;
             while client.commit::<E>(offset, result.clone()).await.is_err() {
                 failed += 1;
                 sleep(backoff(failed)).await;
+            }
+            if retried {
+                break;
             }
         }
     }
@@ -476,6 +482,24 @@ mod tests {
         assert_eq!(commits[0], (3, Err(Error::Reject("refused".into()))));
         assert_eq!(commits[1].0, 5);
         assert!(matches!(&commits[1].1, Err(Error::Reject(reason)) if reason.starts_with("undecodable")));
+    }
+
+    // An event retried ends its poll's events: the next poll takes it again before the rest.
+    #[test]
+    fn a_retried_event_is_taken_again_before_the_next() {
+        let log = Log::default();
+        let batch = || vec![record(3, encode(&Note("a".into()))), record(4, encode(&Note("b".into())))];
+        log.polls.borrow_mut().extend([Ok(batch()), Ok(batch())]);
+        let handled = RefCell::new(Vec::new());
+        let consume = consume(&log, |record: Record<Note>| {
+            handled.borrow_mut().push(record.offset);
+            let first = handled.borrow().len() == 1;
+            async move { if first { Err(Error::Retry("busy".into())) } else { Ok(()) } }
+        });
+        assert!(consume.now_or_never().is_none());
+        assert_eq!(*handled.borrow(), [3, 3, 4]);
+        let committed: Vec<u64> = log.commits.borrow().iter().map(|(offset, _)| *offset).collect();
+        assert_eq!(committed, [3, 3, 4]);
     }
 
     // A handler takes the request as its package's wire type, or the import and the bytes.

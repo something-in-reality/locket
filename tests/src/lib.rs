@@ -1,9 +1,10 @@
 //! A whole locket in one process: what its tests share.
 //!
-//! A test builds a [`Locket`] on tokio's paused clock from a seed, with `log` and `blob` on its
-//! first host ([`locket`]), starts it and publishes its declaration ([`start`]), and drives it as
-//! its operator. The components are read from `target/wasm32-wasip3/release` ([`wasm`]), where a
-//! release build for `wasm32-wasip3` writes them.
+//! A test builds a [`Locket`] on tokio's paused clock from a seed, with `log` on its first host,
+//! the store host ([`locket`]), and drives it through native components that send on the imports
+//! their worlds state ([`client`]). The components of WebAssembly are read from
+//! `target/wasm32-wasip3/release` ([`wasm`]), where a release build for `wasm32-wasip3` writes
+//! them.
 
 use std::fmt;
 use std::future::Future;
@@ -12,13 +13,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use kernel::test::{Builder, Locket};
-use kernel::{Handler, Kernel};
-use locket::declaration::{Declaration, Hosts, Setting};
+use kernel::{Handler, Kernel, Native};
+use locket::declaration::{Line, Setting};
 use locket::kernel::State;
 use locket::mail::Message;
-use locket::{Blob, Client as _, Error, Hash, Principal, Result};
+use locket::{Blob, Client as _, Error, Event, Hash, Import, Interface, Placement, Principal};
+use locket::{Result, Schema};
+use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use verify::proofs::{Proof, TRANSCRIPT};
+use verify::prover::{Prove, Proved};
 
 /// The longest a test waits for what it expects, in tokio's time.
 const PATIENCE: Duration = Duration::from_secs(60 * 60);
@@ -43,24 +47,8 @@ pub fn wasm(name: &str) -> PathBuf {
         .join(format!("{}.wasm", name.replace('-', "_")))
 }
 
-/// Returns the WebAssembly of the crate `name`.
-///
-/// # Panics
-///
-/// Panics where the file does not read.
-pub fn read(name: &str) -> Vec<u8> {
-    let path = wasm(name);
-    std::fs::read(&path)
-        .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()))
-}
-
-/// Returns the hosts named, as a component's [`Hosts`].
-pub fn on(hosts: &[&str]) -> Hosts {
-    Hosts::Named(hosts.iter().map(|&host| host.to_owned()).collect())
-}
-
-/// Returns the builder of a locket seeded `seed`, of `hosts`, with `log` and `blob` on the first,
-/// each with its state.
+/// Returns the builder of a locket seeded `seed`, of `hosts`, with `log` and its state on the
+/// first: the store host.
 ///
 /// # Panics
 ///
@@ -70,24 +58,36 @@ pub fn locket(seed: u64, hosts: &[&str]) -> Builder {
     for host in hosts {
         builder = builder.host(host);
     }
-    let first = on(&hosts[..1]);
     builder
-        .component("log", wasm("log"), first.clone())
+        .component("log", wasm("log"), &hosts[..1])
         .edit("log", |log| log.grants.state = true)
-        .component("blob", wasm("blob"), first)
-        .edit("blob", |blob| blob.grants.state = true)
+}
+
+/// Adds to `builder` the native component `name` on `hosts`, which sends on `imports`, each a
+/// package and an interface, and refuses whatever is sent to it.
+pub fn client(builder: Builder, name: &str, hosts: &[&str], imports: &[(&str, Interface)]) -> Builder {
+    let refuse = |_: Principal, _: Import, _: Vec<u8>| async {
+        Result::<Vec<u8>>::Err(Error::Reject("a test's client handles nothing".into()))
+    };
+    let mut builder = builder.native(name, hosts, &format!("test:{name}@1"), refuse);
+    for &(package, interface) in imports {
+        let line = Line {
+            package: package.to_owned(),
+            interface,
+        };
+        builder = builder.imports(name, line);
+    }
+    builder
 }
 
 /// Adds `notifier` on `hosts` to `builder`, sending from [`FROM`] to [`TO`].
 pub fn with_notifier(builder: Builder, hosts: &[&str]) -> Builder {
     builder
-        .component("notifier", wasm("notifier"), on(hosts))
+        .component("notifier", wasm("notifier"), hosts)
         .edit("notifier", |component| {
-            let settings = [(notifier::FROM, FROM), (notifier::TO, TO)];
-            for (name, value) in settings {
-                component
-                    .settings
-                    .insert(name.to_owned(), Setting::Value(value.to_owned()));
+            for (name, value) in [(notifier::FROM, FROM), (notifier::TO, TO)] {
+                let setting = Setting::Value(value.to_owned());
+                component.settings.insert(name.to_owned(), setting);
             }
         })
 }
@@ -100,43 +100,74 @@ pub fn mail_settings() -> notifier::Settings {
     }
 }
 
-/// Builds the locket, and publishes its declaration as [`publish`] does.
+/// Builds the locket, and waits until every component of every host runs.
 pub async fn start(builder: Builder) -> Locket {
     let locket = builder.build().await;
-    let declaration = locket.declaration().clone();
-    publish(&locket, &declaration).await;
+    locket.running().await;
     locket
 }
 
-/// Publishes `declaration` as the operator, once `log` takes it, and waits until each of its
-/// hosts applies it; returns its offset.
-pub async fn publish(locket: &Locket, declaration: &Declaration) -> u64 {
-    let offset = retried("the declaration's publish", || {
-        locket.operator().publish(declaration)
+/// Returns the principal of the component `component` on the host `host`.
+pub fn at(component: &str, host: &str) -> Principal {
+    Principal::Component(Placement {
+        component: component.to_owned(),
+        host: host.to_owned(),
     })
-    .await;
-    for host in declaration.hosts.keys() {
-        let kernel = locket.host(host);
-        let applied = || (kernel.status().declaration == Some(offset)).then_some(());
-        eventually(&format!("`{host}` applies the declaration"), applied).await;
+}
+
+/// Returns the host a component's principal names.
+///
+/// # Panics
+///
+/// Panics where `principal` is not a component's.
+pub fn host_of(principal: &Principal) -> &str {
+    match principal {
+        Principal::Component(placement) => &placement.host,
+        other => panic!("`{other}` is no component"),
     }
-    offset
 }
 
-/// Returns the state of the component `name` on `kernel`, where the kernel places it.
+/// Returns the proof `prover` publishes of `workload` in `steps` steps, asked for by `requester`.
+pub fn proof(workload: &str, steps: u32, requester: Principal) -> Proof {
+    let transcript = verify::transcript(workload, steps);
+    Proof {
+        workload: workload.to_owned(),
+        steps,
+        transcript: Blob {
+            hash: Hash::of(&transcript),
+            size: transcript.len() as u64,
+            media_type: TRANSCRIPT.to_owned(),
+        },
+        requester,
+    }
+}
+
+/// Asks for `workload` to be proved in `steps` steps, as `client`, which imports the `client` of
+/// `verify:prover@1`, until the prover answers.
+pub async fn prove(client: &Native, workload: &str, steps: u32) -> Proved {
+    let request = Prove {
+        workload: workload.to_owned(),
+        steps,
+    };
+    retried(&format!("the proof of `{workload}`"), move || client.send(request.clone())).await
+}
+
+/// Returns the state of the component `name` on `kernel`, where the kernel's declaration places
+/// it there.
 pub fn state(kernel: &Kernel, name: &str) -> Option<State> {
-    let status = kernel.status();
-    let component = status
-        .components
-        .into_iter()
-        .find(|component| component.name == name)?;
-    Some(component.state)
+    kernel.status().components.get(name).cloned()
 }
 
-/// Waits until the component `name` runs on `kernel`.
-pub async fn runs(kernel: &Kernel, name: &str) {
-    let running = || (state(kernel, name) == Some(State::Running)).then_some(());
-    eventually(&format!("`{name}` runs"), running).await;
+/// Waits until each of `hosts` applies the declaration of serial `serial`.
+pub async fn applied(locket: &Locket, hosts: &[&str], serial: u64) {
+    for &host in hosts {
+        let kernel = locket.host(host);
+        let applies = || {
+            let declaration = kernel.declaration()?;
+            (declaration.serial == serial).then_some(())
+        };
+        eventually(&format!("`{host}` applies serial {serial}"), applies).await;
+    }
 }
 
 /// Returns what `check` returns once it returns `Some`, calling it again every 10 ms of tokio's
@@ -149,6 +180,27 @@ pub async fn eventually<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> 
     let deadline = Instant::now() + PATIENCE;
     loop {
         if let Some(found) = check() {
+            return found;
+        }
+        assert!(Instant::now() < deadline, "{what}: not after an hour");
+        tokio::time::sleep(AGAIN).await;
+    }
+}
+
+/// Returns what the future `check` returns resolves to once it is `Some`, calling it again every
+/// 10 ms of tokio's time.
+///
+/// # Panics
+///
+/// Panics where it resolves to `None` for an hour of tokio's time, naming `what` it waited for.
+pub async fn until<T, F, Fut>(what: &str, mut check: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Option<T>>,
+{
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        if let Some(found) = check().await {
             return found;
         }
         assert!(Instant::now() < deadline, "{what}: not after an hour");
@@ -174,41 +226,38 @@ where
             Ok(response) => return response,
             Err(Error::Reject(reason)) => panic!("{what}: rejected: {reason}"),
             Err(Error::Retry(reason)) => {
-                assert!(
-                    Instant::now() < deadline,
-                    "{what}: still retried after an hour: {reason}"
-                );
+                assert!(Instant::now() < deadline, "{what}: still retried after an hour: {reason}");
                 tokio::time::sleep(RETRY).await;
             }
         }
     }
 }
 
-/// Returns a proof of `workload` in `steps` steps, asked for by the operator, as the operator
-/// publishes it: its transcript is the workload's, which `blob` need not hold.
-pub fn proof(workload: &str, steps: u32) -> Proof {
-    let transcript = verify::transcript(workload, steps);
-    Proof {
-        workload: workload.to_owned(),
-        steps,
-        transcript: Blob {
-            hash: Hash::of(&transcript),
-            size: transcript.len() as u64,
-            media_type: TRANSCRIPT.to_owned(),
-        },
-        requester: Principal::Operator,
+/// An event of `test:notes@1`, the topic the tests of `log` write: a text under a name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Note {
+    /// The name, which is the event's key.
+    pub name: String,
+    /// The text.
+    pub text: String,
+}
+
+impl Note {
+    /// Returns the note of `text` under `name`.
+    pub fn new(name: &str, text: &str) -> Note {
+        Note {
+            name: name.to_owned(),
+            text: text.to_owned(),
+        }
     }
 }
 
-/// Returns the host a component's principal names.
-///
-/// # Panics
-///
-/// Panics where `principal` is not a component's.
-pub fn host_of(principal: &Principal) -> &str {
-    match principal {
-        Principal::Component(placement) => &placement.host,
-        other => panic!("`{other}` is not a component"),
+impl Event for Note {
+    const TOPIC: &'static str = "test:notes@1";
+    type Key = String;
+
+    fn key(&self) -> String {
+        self.name.clone()
     }
 }
 
@@ -261,24 +310,19 @@ impl Mailbox {
 
     /// Returns each message sent, in the order they arrived.
     pub fn sent(&self) -> Vec<Sent> {
-        self.sent
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.sent.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Returns each message accepted, in the order they arrived.
     pub fn accepted(&self) -> Vec<Message> {
         let sent = self.sent().into_iter();
-        sent.filter(|sent| sent.result.is_ok())
-            .map(|sent| sent.message)
-            .collect()
+        sent.filter(|sent| sent.result.is_ok()).map(|sent| sent.message).collect()
     }
 
     /// Returns the mailbox as the handler of `locket:mail@1`.
     pub fn handler(&self) -> impl Handler {
         let mailbox = self.clone();
-        move |principal: Principal, request: Vec<u8>| {
+        move |principal: Principal, _: Import, request: Vec<u8>| {
             let result = mailbox.receive(principal, &request);
             async move { result.map(|()| locket::encode(&())) }
         }

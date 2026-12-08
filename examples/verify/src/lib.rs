@@ -1,6 +1,6 @@
 //! The packages of a verification tool, and the proofs they carry.
 //!
-//! `verify:prover@1` asks for a workload to be proved ([`prover::Request`]). `verify:proofs@1` is
+//! `verify:prover@1` asks for a workload to be proved ([`prover::Prove`]). `verify:proofs@1` is
 //! the topic of the proofs that exist ([`proofs::Proof`]), one for each workload.
 //!
 //! A workload is proved by its hash chain: BLAKE3 applied `steps` times, from the hash of the
@@ -13,27 +13,31 @@ use locket::Hash;
 pub mod prover {
     //! `verify:prover@1`: proves a workload.
 
-    use locket::{Blob, Schema};
+    use locket::{Blob, Package, Request, Schema};
     use serde::{Deserialize, Serialize};
 
-    /// Asks for `workload` to be proved in `steps` steps. Gets [`Response`].
+    /// Asks for `workload` to be proved in `steps` steps. Gets [`Proved`].
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-    pub struct Request {
+    pub struct Prove {
         /// The workload's name.
         pub workload: String,
         /// The steps of its hash chain.
         pub steps: u32,
     }
 
-    impl locket::Request for Request {
-        const PACKAGE: &'static str = "verify:prover@1";
-        type Response = Response;
+    impl Package for Prove {
+        const NAME: &'static str = "verify:prover@1";
+    }
+
+    impl Request for Prove {
+        type Response = Proved;
+        type Package = Self;
     }
 
     /// A workload proved.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-    pub struct Response {
-        /// The transcript, in `blob`.
+    pub struct Proved {
+        /// The transcript, as a blob.
         pub transcript: Blob,
         /// The offset the proof was published at.
         pub offset: u64,
@@ -136,6 +140,9 @@ fn chain(mut state: Hash, steps: u32) -> Hash {
 
 #[cfg(test)]
 mod tests {
+    use expect_test::expect;
+    use locket::{Blob, Event as _, Principal};
+
     use super::*;
 
     #[test]
@@ -162,8 +169,6 @@ mod tests {
 
     #[test]
     fn a_proof_is_keyed_by_its_workload_and_names_its_transcript() {
-        use locket::{Blob, Event as _, Principal};
-
         let transcript = Blob {
             hash: Hash::of(b"t"),
             size: 1,
@@ -173,9 +178,22 @@ mod tests {
             workload: "w".into(),
             steps: 1,
             transcript: transcript.clone(),
-            requester: Principal::Operator,
+            requester: Principal::Anonymous,
         };
         assert_eq!(proof.key(), "w");
         assert_eq!(proof.blobs(), [transcript]);
+    }
+
+    #[test]
+    fn schemas() {
+        let hex = |hash: [u8; 8]| -> String { hash.iter().map(|byte| format!("{byte:02x}")).collect() };
+        let schemas = [
+            ("Prove", hex(locket::schema_hash::<prover::Prove>())),
+            ("Proved", hex(locket::schema_hash::<prover::Proved>())),
+            ("Proof", hex(locket::schema_hash::<proofs::Proof>())),
+        ]
+        .map(|(name, hash)| format!("{name} {hash}\n"))
+        .concat();
+        expect![[r#""#]].assert_eq(&schemas);
     }
 }

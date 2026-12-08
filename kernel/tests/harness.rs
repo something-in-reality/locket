@@ -1,5 +1,5 @@
-//! The test locket's own behaviour: the wire between its kernels, `locket:kernel`, routing to
-//! native handlers, the paused clock and the fake programs.
+//! The test locket's own behaviour: the wire between its kernels, the signed declaration, routing
+//! to native handlers and protocols, the paused clock and the fake programs.
 
 use std::time::Duration;
 
@@ -7,51 +7,74 @@ use kernel::Clock as _;
 use kernel::Proc as _;
 use kernel::proc::Command;
 use kernel::test::{EPOCH, Locket, Output, Paused, Programs};
-use locket::declaration::Hosts;
-use locket::kernel::{NAME, Request, Response, State};
-use locket::{Client as _, Error, Interface, Principal};
+use locket::declaration::Line;
+use locket::kernel::{Declare, State};
+use locket::native::Client as _;
+use locket::{Client as _, Error, Import, Interface, Principal, native};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 /// The package of the test's native handler.
 const ECHO: &str = "acme:echo@1";
 
-/// Returns a locket of hosts `one` and `two`, with a native handler of [`ECHO`] on `two` that
-/// answers the principal and the request.
+/// The package of the test's native protocol.
+const PIPE: &str = "acme:pipe@1";
+
+/// The ALPN of the test's native protocol.
+const PIPE_ALPN: &[u8] = b"acme/pipe/1";
+
+/// Returns a locket of hosts `one` and `two`, with `echo` on `two`, which answers the principal,
+/// the import and the request, and serves [`PIPE`], which writes back what it reads after the
+/// principal; and `caller` on `one`, which imports both, and `stranger` on `one`, which imports
+/// neither.
 async fn locket() -> Locket {
-    let echo = |principal: Principal, request: Vec<u8>| async move {
-        let mut response = principal.to_string().into_bytes();
-        response.push(b' ');
-        response.extend(request);
-        locket::Result::Ok(response)
+    let echo = |principal: Principal, import: Import, request: Vec<u8>| async move {
+        let mut response = format!("{principal} {}/{} ", import.package, import.interface);
+        response.push_str(&String::from_utf8_lossy(&request));
+        locket::Result::Ok(response.into_bytes())
+    };
+    let pipe = |principal: Principal, stream: kernel::Stream| async move {
+        let kernel::Stream { mut send, mut recv } = stream;
+        let written = send.write_all(principal.to_string().as_bytes()).await;
+        if written.is_ok() {
+            drop(tokio::io::copy(&mut recv, &mut send).await);
+        }
+    };
+    let refuse = |_: Principal, _: Import, _: Vec<u8>| async { locket::Result::Ok(Vec::new()) };
+    let client = |package: &str| Line {
+        package: package.into(),
+        interface: Interface::Client,
     };
     Locket::builder()
         .seed(1)
         .host("one")
         .host("two")
-        .native("echo", Hosts::Named(vec!["two".into()]), ECHO, echo)
+        .native("echo", &["two"], ECHO, echo)
+        .serve("echo", &["two"], PIPE, PIPE_ALPN, pipe)
+        .native("caller", &["one"], "acme:caller@1", refuse)
+        .imports("caller", client(ECHO))
+        .imports("caller", client(PIPE))
+        .native("stranger", &["one"], "acme:stranger@1", refuse)
         .build()
         .await
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_operator_reads_a_hosts_status_over_the_wire() {
+async fn each_host_runs_what_the_declaration_places_on_it() {
     let locket = locket().await;
     locket.running().await;
-    let response = locket
-        .operator()
-        .send_to(NAME, Some("two"), &Request::Status)
-        .await;
-    let Ok(Response::Status(status)) = response else {
-        panic!("a status: {response:?}");
-    };
+    let status = locket.host("two").status();
     assert_eq!(status.host, "two");
-    assert_eq!(status.declaration, None);
-    let components: Vec<_> = status
-        .components
-        .iter()
-        .map(|c| (c.name.as_str(), &c.state))
-        .collect();
-    assert_eq!(components, [("echo", &State::Running)]);
+    assert_eq!(status.serial, Some(1));
+    let components: Vec<_> = status.components.iter().collect();
+    let running = State::Running;
+    assert_eq!(
+        components,
+        [
+            (&"blob".to_owned(), &running),
+            (&"echo".to_owned(), &running),
+            (&"kernel".to_owned(), &running),
+        ]
+    );
     assert_eq!(
         locket.host("one").declaration().as_deref(),
         Some(locket.declaration())
@@ -59,41 +82,77 @@ async fn the_operator_reads_a_hosts_status_over_the_wire() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_operator_reaches_a_handler_by_its_package() {
+async fn a_component_reaches_a_handler_by_its_package_with_its_import() {
     let locket = locket().await;
-    let response = locket
-        .operator()
+    let caller = locket.host("one").native("caller");
+    let response = caller
         .send_bytes(ECHO, Interface::Client, b"hi".to_vec())
         .await;
-    assert_eq!(response.as_deref(), Ok(&b"operator hi"[..]));
+    let response = response.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    assert_eq!(
+        response.as_deref(),
+        Ok("component:caller@one acme:echo@1/client hi")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_component_is_refused_a_package_its_world_does_not_import() {
+    let locket = locket().await;
+    let stranger = locket.host("one").native("stranger");
+    let response = stranger
+        .send_bytes_to("echo", Some("two"), ECHO, Vec::new())
+        .await;
+    assert!(matches!(response, Err(Error::Reject(_))), "{response:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_native_protocol_is_admitted_by_its_package() {
+    let locket = locket().await;
+    let caller = locket.host("one").native("caller");
+    let stream = caller.open("two", PIPE_ALPN).await;
+    let kernel::Stream { mut send, mut recv } = stream.expect("the stream is admitted");
+    send.write_all(b" piped").await.expect("the stream is written");
+    drop(send);
+    let mut read = String::new();
+    recv.read_to_string(&mut read)
+        .await
+        .expect("the stream is read");
+    assert_eq!(read, "component:caller@one piped");
+    let stranger = locket.host("one").native("stranger");
+    let refused = stranger.open("two", PIPE_ALPN).await;
+    assert!(matches!(refused, Err(Error::Reject(_))), "{refused:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_declaration_applies_only_signed_and_newer() {
+    let locket = locket().await;
+    let two = locket.host("two");
+    let mut newer = locket.declaration().clone();
+    newer.serial = 2;
+    let mut forged = locket.sign(&newer);
+    forged.signature[0] ^= 1;
+    assert!(matches!(two.declare(forged), Err(Error::Reject(_))));
+    let kernel = locket.host("one").native(native::KERNEL);
+    let declared = kernel
+        .send_to(native::KERNEL, Some("two"), Declare(locket.sign(&newer)))
+        .await;
+    assert_eq!(declared, Ok(()));
+    assert_eq!(two.status().serial, Some(2));
+    let older = locket.sign(locket.declaration());
+    assert!(matches!(two.declare(older), Err(Error::Reject(_))));
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_partition_makes_a_peer_retry_until_it_heals() {
     let locket = locket().await;
-    let (operator, two) = (locket.operator().id(), locket.host("two").id());
-    locket.network().partition(operator, two);
-    let response = locket
-        .operator()
-        .send_bytes(ECHO, Interface::Client, Vec::new())
-        .await;
+    let (one, two) = (locket.host("one").id(), locket.host("two").id());
+    let caller = locket.host("one").native("caller");
+    locket.network().partition(one, two);
+    let response = caller.send_bytes(ECHO, Interface::Client, Vec::new()).await;
     assert!(matches!(response, Err(Error::Retry(_))), "{response:?}");
-    locket.network().heal(operator, two);
-    let response = locket
-        .operator()
-        .send_bytes(ECHO, Interface::Client, Vec::new())
-        .await;
-    assert_eq!(response.as_deref(), Ok(&b"operator "[..]));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_host_is_refused_a_package_the_declaration_does_not_grant_it() {
-    let locket = locket().await;
-    let response = locket
-        .host("one")
-        .send_bytes(ECHO, Interface::Client, Vec::new())
-        .await;
-    assert!(matches!(response, Err(Error::Reject(_))), "{response:?}");
+    locket.network().heal(one, two);
+    let response = caller.send_bytes(ECHO, Interface::Client, Vec::new()).await;
+    assert!(response.is_ok(), "{response:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -102,11 +161,9 @@ async fn a_delayed_wire_takes_tokios_time() {
     locket
         .network()
         .delay(Duration::from_secs(5)..Duration::from_secs(6));
+    let caller = locket.host("one").native("caller");
     let start = tokio::time::Instant::now();
-    let response = locket
-        .operator()
-        .send_bytes(ECHO, Interface::Client, Vec::new())
-        .await;
+    let response = caller.send_bytes(ECHO, Interface::Client, Vec::new()).await;
     assert!(response.is_ok(), "{response:?}");
     assert!(start.elapsed() >= Duration::from_secs(5));
 }

@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["identity", "locket", "macros", "world", "manifest", "kernel", "nix-store", "provider", "components/*", "bin/locket", "tests", "examples/*"]
+members = ["identity", "locket", "macros", "world", "manifest", "kernel", "ssh", "nix-store", "provider", "components/*", "bin/locket", "tests", "examples/*"]
 # What `cargo check` and `cargo test` build with no target named: the native crates. A component
 # builds with `--target wasm32-wasip3`.
-default-members = ["identity", "locket", "macros", "world", "manifest", "kernel", "nix-store", "provider", "bin/locket", "tests"]
+default-members = ["identity", "locket", "macros", "world", "manifest", "kernel", "ssh", "nix-store", "provider", "bin/locket", "tests"]
 
 [workspace.package]
 edition = "2024"
@@ -41,6 +41,7 @@ macros = { path = "macros", package = "locket-macros" }
 world = { path = "world", package = "locket-world" }
 manifest = { path = "manifest", package = "locket-manifest" }
 kernel = { path = "kernel" }
+ssh = { path = "ssh" }
 nix-store = { path = "nix-store" }
 provider = { path = "provider", package = "locket-provider" }
 # The example components, whose types and messages the tests share.
@@ -140,6 +141,8 @@ rustix = { version = "1", features = ["fs"] }
 ssh-key = { version = "0.7.0-rc.12", default-features = false, features = ["alloc", "ed25519"] }
 # The SSH client over any stream; aws-lc-rs provides its ciphers.
 russh = { version = "0.65.4", default-features = false, features = ["aws-lc-rs"] }
+# A command's words quoted for a host's shell.
+shlex = "2"
 
 # The web, in `reverse-proxy` and the providers.
 http = "1"

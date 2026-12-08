@@ -14,11 +14,14 @@ workspace = true
 locket.workspace = true
 kernel = { workspace = true, features = ["test-utils"] }
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
+serde.workspace = true
+postcard-schema.workspace = true
 verify.workspace = true
 notifier.workspace = true
 
 [dev-dependencies]
 identity.workspace = true
 http.workspace = true
+http-body-util.workspace = true
 bytes.workspace = true
 echo.workspace = true

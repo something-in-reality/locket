@@ -42,10 +42,10 @@ use crate::wire::Stream;
 use crate::{Clock, Wire};
 
 /// iroh-blobs' own protocol, on which a store is served.
-pub const ALPN: &[u8] = iroh_blobs::ALPN;
+pub(crate) const ALPN: &[u8] = iroh_blobs::ALPN;
 
 /// How long a blob added or read is held: a day.
-pub const HELD: Duration = Duration::from_hours(24);
+pub(crate) const HELD: Duration = Duration::from_hours(24);
 
 /// How often the collector sweeps.
 const COLLECT: Duration = Duration::from_hours(1);
@@ -397,7 +397,7 @@ fn collector(protect: mpsc::Sender<Protect>) -> GcConfig {
 }
 
 /// The reading half of a stream, as iroh-blobs reads one.
-struct Reader(Pin<Box<dyn AsyncRead + Send>>);
+struct Reader(Pin<Box<dyn AsyncRead + Send + Sync>>);
 
 impl AsyncReadRecvStreamExtra for Reader {
     fn inner(&mut self) -> &mut (impl AsyncRead + Unpin + Send) {
@@ -414,7 +414,7 @@ impl AsyncReadRecvStreamExtra for Reader {
 }
 
 /// The writing half of a stream, as iroh-blobs writes one. Dropping it ends the peer's reading.
-struct Writer(Pin<Box<dyn AsyncWrite + Send>>);
+struct Writer(Pin<Box<dyn AsyncWrite + Send + Sync>>);
 
 impl AsyncWriteSendStreamExtra for Writer {
     fn inner(&mut self) -> &mut (impl AsyncWrite + Unpin + Send) {

@@ -1,10 +1,10 @@
 //! `notifier`: mails each new proof.
 //!
-//! It consumes `verify:proofs@1`, its replicas one consumer group, and sends each proof as a
-//! message through `locket:mail@1`; a removal sends nothing. The message is a function of the
-//! event and the settings alone, so an event taken again sends the same message: the handler is
-//! idempotent. A failed send is the event's result: retried where the mail's handler may take it
-//! later, and recorded on the dead-letter topic where it refuses it.
+//! It consumes `verify:proofs@1`, one replica active at a time, and sends each proof as a message
+//! through `locket:mail@1`; a removal sends nothing. The message is a function of the event and
+//! the settings alone, so an event taken again sends the same message. A failed send is the
+//! event's result: taken again where the mail's handler may take it later, and recorded on
+//! `locket:dead-letter` where it refuses it.
 //!
 //! Its settings are [`FROM`], the sender's address, and [`TO`], the recipients' addresses
 //! separated by commas.
@@ -61,7 +61,7 @@ async fn notify(record: Record<Proof>) -> Result<()> {
         return Ok(());
     };
     let settings = Settings::parse(config::get(FROM)?, config::get(TO)?)?;
-    WORLD.send(&message(&settings, &proof)).await
+    WORLD.send(message(&settings, &proof)).await
 }
 
 /// Returns the message that tells the recipients of `settings` of `proof`.

@@ -1,16 +1,18 @@
-//! The web: `site` reached by its name through the kernel's routing of `wasi:http`, open to the
-//! person its `access` lists, whose token an issuer of the declaration signed; the principal the
-//! kernel names is the one the component sees.
+//! The web: `site` reached by its name through a host of the locket's edge, open to the person
+//! its `access` lists, whose token the declaration's issuer signed; the principal the kernel names
+//! is the one the component sees.
 
 use bytes::Bytes;
 use http::header::{AUTHORIZATION, CONTENT_TYPE, HOST, LOCATION};
-use http::{Request, Response, StatusCode};
+use http::{Method, Request, StatusCode};
+use http_body_util::{BodyExt as _, Full};
 use identity::SecretKey;
 use identity::paseto::{self, Claims};
 use kernel::test::{EPOCH, Locket};
-use locket::declaration::Access;
-use locket::{Client as _, Placement, Principal};
-use tests::{locket, on, publish, start, wasm};
+use kernel::wire::HttpRequest;
+use locket::declaration::{Access, Issuer, Wasi};
+use locket::{Client as _, Event as _, Hash, Interface};
+use tests::{applied, at, client, locket, start, wasm};
 use verify::proofs::Proof;
 
 /// The name `site` serves.
@@ -19,25 +21,33 @@ const NAME: &str = "proofs.example.org";
 /// The person `site`'s `access` lists.
 const ALICE: &str = "alice@example.org";
 
-/// The key of the declaration's issuer.
+/// The key the declaration's issuer signs tokens with.
 const ISSUER: [u8; 32] = [9; 32];
 
-/// Returns a started locket of `one`, which runs `site` open to [`ALICE`], and `two`, which runs
-/// `prover`; its declaration lists [`ISSUER`].
+/// Returns a started locket of `one`, the store host, which runs `site` open to [`ALICE`] and
+/// `reader`, a reader of the proofs; `two`, which runs `prover` and `edge`, whose world imports
+/// `wasi:http/handler`; and `three`. Its declaration names [`ISSUER`]'s key.
 async fn web() -> Locket {
-    let builder = locket(9, &["one", "two"])
-        .component("site", wasm("site"), on(&["one"]))
+    let builder = locket(9, &["one", "two", "three"])
+        .component("site", wasm("site"), &["one"])
         .edit("site", |site| {
             site.names = vec![NAME.into()];
             site.access = vec![Access::Address(ALICE.into())];
         })
-        .component("prover", wasm("prover"), on(&["two"]));
-    let locket = start(builder).await;
+        .component("prover", wasm("prover"), &["two"]);
+    let builder = client(builder, "edge", &["two"], &[])
+        .edit("edge", |edge| {
+            edge.world.wasi.insert(Wasi::HttpHandlerImport);
+        });
+    let locket = start(client(builder, "reader", &["one"], &[(Proof::TOPIC, Interface::Reader)])).await;
     let mut declaration = locket.declaration().clone();
-    let issuer = SecretKey::from_bytes(&ISSUER).public();
-    declaration.issuers.push(*issuer.as_bytes());
-    publish(&locket, &declaration).await;
-    locket.running().await;
+    declaration.serial = 2;
+    declaration.issuer = Some(Issuer {
+        component: "authentication".into(),
+        keys: vec![*SecretKey::from_bytes(&ISSUER).public().as_bytes()],
+    });
+    locket.declare(&declaration);
+    applied(&locket, &["one", "two", "three"], 2).await;
     locket
 }
 
@@ -54,117 +64,87 @@ fn token(key: [u8; 32], subject: &str) -> String {
 
 /// Returns a request of `path` on [`NAME`], with `token` as its bearer token where there is one,
 /// and a principal of its own, which the kernel replaces.
-fn request(
-    method: http::Method,
-    path: &str,
-    token: Option<&str>,
-    body: &'static str,
-) -> Request<Bytes> {
+fn request(method: Method, path: &str, token: Option<&str>, body: &'static str) -> HttpRequest {
     let mut request = Request::builder()
         .method(method)
         .uri(format!("http://{NAME}{path}"))
         .header(HOST, NAME)
-        .header(locket::PRINCIPAL, "operator")
+        .header(locket::PRINCIPAL, "component:prover@two")
         .header(CONTENT_TYPE, "application/x-www-form-urlencoded");
     if let Some(token) = token {
         request = request.header(AUTHORIZATION, format!("Bearer {token}"));
     }
-    request
-        .body(Bytes::from_static(body.as_bytes()))
-        .expect("a request")
+    let body = Full::new(Bytes::from_static(body.as_bytes()))
+        .map_err(|never| match never {})
+        .boxed_unsync();
+    request.body(body).expect("a request")
 }
 
-/// Returns the page `/` as `token`'s person sees it, from a component on `two`.
-async fn index(locket: &Locket, token: Option<&str>) -> Response<Bytes> {
-    locket
-        .http("two", request(http::Method::GET, "/", token, ""))
-        .await
+/// Returns the status, the `Location` and the text of the response to `request`, sent through
+/// the host `host`.
+async fn send(locket: &Locket, host: &str, request: HttpRequest) -> (StatusCode, Option<String>, String) {
+    let response = locket.http(host, request).await;
+    let status = response.status();
+    let location = response.headers().get(LOCATION).and_then(|value| value.to_str().ok()).map(str::to_owned);
+    let body = response.into_body().collect().await.expect("the body reads").to_bytes();
+    let text = String::from_utf8(body.to_vec()).expect("a page is text");
+    (status, location, text)
 }
 
-/// Returns the text of `response`'s body.
-fn text(response: &Response<Bytes>) -> &str {
-    std::str::from_utf8(response.body()).expect("a page is text")
+/// Returns the status and the text of the page `/` as `token`'s person sees it through `two`.
+async fn index(locket: &Locket, token: Option<&str>) -> (StatusCode, String) {
+    let (status, _, text) = send(locket, "two", request(Method::GET, "/", token, "")).await;
+    (status, text)
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_name_open_to_an_address_answers_401_to_a_request_with_no_token_of_an_issuer() {
+async fn a_name_open_to_an_address_refuses_a_request_with_no_token_of_the_issuer() {
     let locket = web().await;
-    assert_eq!(
-        index(&locket, None).await.status(),
-        StatusCode::UNAUTHORIZED
-    );
+    assert_eq!(index(&locket, None).await.0, StatusCode::UNAUTHORIZED);
     let forged = token([3; 32], ALICE);
-    assert_eq!(
-        index(&locket, Some(&forged)).await.status(),
-        StatusCode::UNAUTHORIZED
-    );
+    assert_eq!(index(&locket, Some(&forged)).await.0, StatusCode::UNAUTHORIZED);
     let bob = token(ISSUER, "bob@example.org");
-    assert_eq!(
-        index(&locket, Some(&bob)).await.status(),
-        StatusCode::FORBIDDEN
-    );
+    assert_eq!(index(&locket, Some(&bob)).await.0, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_token_signed_by_an_issuer_opens_the_name_and_the_component_sees_its_person() {
+async fn a_token_of_the_issuer_opens_the_name_and_the_component_sees_its_person() {
     let locket = web().await;
     let alice = token(ISSUER, ALICE);
-    let page = index(&locket, Some(&alice)).await;
-    assert_eq!(page.status(), StatusCode::OK);
-    let text = text(&page);
-    assert!(
-        text.contains("<code>person:alice@example.org</code>"),
-        "{text}"
-    );
-    assert!(!text.contains("<code>operator</code>"), "{text}");
+    let (status, text) = index(&locket, Some(&alice)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("<code>person:alice@example.org</code>"), "{text}");
+    assert!(!text.contains("component:prover@two"), "{text}");
     assert!(text.contains("Nothing has been proved yet."), "{text}");
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_form_asks_the_prover_and_the_page_lists_the_proof() {
+async fn a_request_through_a_host_off_the_edge_is_refused() {
     let locket = web().await;
     let alice = token(ISSUER, ALICE);
-    let form = request(
-        http::Method::POST,
-        "/prove",
-        Some(&alice),
-        "workload=sha-chain&steps=200",
-    );
-    let answered = locket.http("two", form).await;
-    assert_eq!(
-        answered.status(),
-        StatusCode::SEE_OTHER,
-        "{}",
-        text(&answered)
-    );
-    assert_eq!(
-        answered
-            .headers()
-            .get(LOCATION)
-            .map(|value| value.as_bytes()),
-        Some(&b"/"[..])
-    );
+    let (status, _, text) = send(&locket, "three", request(Method::GET, "/", Some(&alice), "")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+}
 
-    let site = Principal::Component(Placement {
-        component: "site".into(),
-        host: "one".into(),
-    });
-    let page = index(&locket, Some(&alice)).await;
-    let text = text(&page);
+#[tokio::test(start_paused = true)]
+async fn the_form_asks_for_a_proof_and_the_page_lists_it() {
+    let locket = web().await;
+    let alice = token(ISSUER, ALICE);
+    let form = request(Method::POST, "/prove", Some(&alice), "workload=sha-chain&steps=200");
+    let (status, location, text) = send(&locket, "two", form).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{text}");
+    assert_eq!(location.as_deref(), Some("/"));
+
+    let site = at("site", "one");
+    let (_, text) = index(&locket, Some(&alice)).await;
     assert!(text.contains("<td>sha-chain</td><td>200</td>"), "{text}");
     assert!(text.contains(&format!("<code>{site}</code>")), "{text}");
 
-    let operator = locket.operator();
-    let record = operator
-        .get::<Proof>(&"sha-chain".into())
-        .await
-        .expect("the proofs read");
-    let proof = record
-        .and_then(|record| record.value)
-        .expect("a proof of `sha-chain`");
+    let reader = locket.host("one").native("reader");
+    let record = reader.get::<Proof>(&"sha-chain".into()).await.expect("the proofs read");
+    let record = record.expect("a proof of `sha-chain`");
+    assert_eq!(record.author, at("prover", "two"));
+    let proof = record.value.expect("a proof, not a removal");
     assert_eq!(proof.requester, site);
-    let transcript = locket::blob::read(operator, &proof.transcript)
-        .await
-        .expect("the transcript reads");
-    assert!(verify::verify("sha-chain", 200, &transcript));
+    assert_eq!(proof.transcript.hash, Hash::of(&verify::transcript("sha-chain", 200)));
 }

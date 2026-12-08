@@ -2,6 +2,7 @@ package acme:echo-component;
 
 world echo {
     export acme:echo/handler@1.0.0;
+    import locket:blob/store@1.0.0;
     import wasi:config/store@0.2.0-rc.1;
     import wasi:clocks/monotonic-clock@0.3.2;
 }
