@@ -9,3 +9,5 @@ components = [
   "rust-analyzer",
   "rust-src",
 ]
+# The target every component builds for.
+targets = ["wasm32-wasip3"]
