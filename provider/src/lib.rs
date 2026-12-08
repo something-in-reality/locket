@@ -10,20 +10,16 @@
 //! stated and what the account holds that the provider marked, refused by [`unmarked`] where the
 //! account holds, unmarked, a thing of a stated resource's name.
 //!
-//! [`http`] sends a vendor's API its requests through `wasi:http`, a refusal the vendor may clear
-//! answered [`Error::Retry`] and any other [`Error::Reject`]. [`image`] reads a machine's image,
-//! decompressed, from the directory the setting [`image::IMAGES`] names, and [`disk`] writes a
-//! host's credential where its machine reads it.
+//! A provider sends a vendor's API its requests through `locket::guest::http`. [`image`] reads a
+//! machine's image, decompressed, from the directory the setting [`image::IMAGES`] names, and
+//! [`disk`] writes a host's credential where its machine reads it.
 
 use std::collections::BTreeMap;
 
 use locket::provider::{Change, Outcome};
 use locket::{Error, Result};
-use wasip3::filesystem::preopens;
-use wasip3::filesystem::types::{Descriptor, ErrorCode};
 
 pub mod disk;
-pub mod http;
 pub mod image;
 
 /// A vendor's account as a provider reaches it, holding resources `R`.
@@ -154,30 +150,6 @@ pub fn known(settings: &BTreeMap<String, String>, names: &[&str], what: &str) ->
 /// Returns the mark of what a provider makes for the locket `locket`: `locket <name>`.
 pub fn mark(locket: &str) -> String {
     format!("locket {locket}")
-}
-
-/// Returns the directory at `path` the component is granted.
-///
-/// # Errors
-///
-/// [`Error::Reject`] where no directory is granted at `path`.
-pub fn directory(path: &str) -> Result<Descriptor> {
-    preopens::get_directories()
-        .into_iter()
-        .find(|(_, granted)| granted == path)
-        .map(|(directory, _)| directory)
-        .ok_or_else(|| Error::Reject(format!("no directory is granted at `{path}`")))
-}
-
-/// Returns the error of a filesystem operation, `action`, that failed with `code`: refused
-/// where the grant does not allow it, and to be tried again otherwise.
-pub fn failed(action: &str, code: ErrorCode) -> Error {
-    match code {
-        ErrorCode::Access | ErrorCode::NotPermitted | ErrorCode::ReadOnly => {
-            Error::Reject(format!("{action}: {code:?}"))
-        }
-        code => Error::Retry(format!("{action}: {code:?}")),
-    }
 }
 
 #[cfg(test)]

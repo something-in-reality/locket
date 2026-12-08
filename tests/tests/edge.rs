@@ -16,34 +16,31 @@
 
 mod common;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Debug;
-use std::future::Future;
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
-use common::Natives;
+use common::{
+    Natives, Probe, TEST, example, free, granted, once, place, requirements, source, until, wasm,
+    within, worlds,
+};
 use http::header::{COOKIE, HOST, LOCATION};
 use http::{HeaderMap, Method, StatusCode};
 use http_body_util::{BodyExt as _, Full};
 use hyper_util::rt::TokioIo;
 use identity::SecretKey;
 use identity::paseto::{self, Claims};
-use kernel::Native;
 use kernel::test::{Builder, EPOCH, Locket};
-use locket::Topic;
 use locket::blob::Object;
 use locket::certificate::{self, Certificate};
-use locket::declaration::{Access, Declaration, Issuer, Setting, Signed, Sockets, Use, World};
+use locket::declaration::{Access, Issuer, Setting, Signed, Sockets, Use, World};
 use locket::{Event as _, Principal};
-use log::Put;
-use manifest::Requirements;
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, CertifiedIssuer, DnType,
     IsCa, KeyPair, KeyUsagePurpose,
@@ -60,7 +57,6 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use verify::{Proof, TRANSCRIPTS};
-use wit_parser::{Resolve, WorldItem, WorldKey};
 
 /// The host at the edge.
 const EDGE: &str = "edge";
@@ -73,9 +69,6 @@ const STORE: &str = "store";
 
 /// The hosts.
 const HOSTS: [&str; 3] = [EDGE, WEST, STORE];
-
-/// The test's own component, on every host.
-const TEST: &str = "test";
 
 /// The component under test, on [`EDGE`].
 const PROXY: &str = "reverse-proxy";
@@ -110,104 +103,6 @@ const ACME_IDENTIFIER: &str = "1.3.6.1.5.5.7.1.31";
 
 /// A response: its status, its headers and its body.
 type Answer = (StatusCode, HeaderMap, Bytes);
-
-/// The test's own component: it reads the certificates and publishes the declaration, a proof
-/// and a transcript.
-struct Probe;
-
-impl Native for Probe {
-    const NAME: &'static str = TEST;
-}
-
-/// Returns the topics the test's own component uses, and how.
-fn granted() -> BTreeMap<Topic, BTreeSet<Use>> {
-    [
-        (Signed::TOPIC, Use::Produce),
-        (Certificate::TOPIC, Use::Read),
-        (Proof::TOPIC, Use::Produce),
-        (TRANSCRIPTS, Use::Produce),
-    ]
-    .into_iter()
-    .map(|(topic, how)| (topic.to_owned(), BTreeSet::from([how])))
-    .collect()
-}
-
-/// Returns the file of the built component `name`.
-fn wasm(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../target/wasm32-wasip3/release")
-        .join(format!("{}.wasm", name.replace('-', "_")))
-}
-
-/// Returns the directory `directory` of the tree.
-fn source(directory: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join(directory)
-}
-
-/// Returns what the `component.toml` in `directory`, of the tree, states.
-fn requirements(directory: &str) -> Requirements {
-    let path = source(directory).join(Requirements::FILE);
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()));
-    text.parse::<Requirements>()
-        .unwrap_or_else(|error| panic!("`{directory}`: {error}"))
-}
-
-/// Returns a port of loopback no socket holds now.
-fn free() -> u16 {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a free port");
-    listener.local_addr().expect("a bound address").port()
-}
-
-/// Returns `name` as a topic.
-fn named(name: &str) -> Topic {
-    name.parse().expect("the contract's topics are topics")
-}
-
-/// Awaits `future`, failing past `seconds`.
-async fn within<T>(seconds: u64, future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(seconds), future)
-        .await
-        .expect("in time")
-}
-
-/// Returns what `attempt` returns once it is `Ok`, trying again for a minute.
-async fn until<T, E: Debug, F: Future<Output = Result<T, E>>>(mut attempt: impl FnMut() -> F) -> T {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        match attempt().await {
-            Ok(value) => return value,
-            Err(error) => {
-                assert!(
-                    tokio::time::Instant::now() < deadline,
-                    "still failing: {error:?}"
-                );
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-/// Returns what `read` returns once `holds` is true of it, reading again for a minute.
-async fn once<T: Debug, F: Future<Output = T>>(
-    mut read: impl FnMut() -> F,
-    holds: impl Fn(&T) -> bool,
-) -> T {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        let read = read().await;
-        if holds(&read) {
-            return read;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "never held: {read:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
 
 /// Returns a token of `address`, signed by [`ISSUER`], valid for a year of the test's time.
 fn token(address: &str) -> String {
@@ -764,7 +659,7 @@ impl Ports {
     fn settings(self, upstream: u16) -> BTreeMap<String, Setting> {
         let value = |value: String| Setting::Value(value);
         BTreeMap::from([
-            (reverse_proxy::DIRECTORY.to_owned(), value(url("directory"))),
+            (reverse_proxy::ACME.to_owned(), value(url("directory"))),
             (
                 reverse_proxy::HTTPS.to_owned(),
                 value(self.https.to_string()),
@@ -778,20 +673,17 @@ impl Ports {
     }
 }
 
-/// A test locket running the edge, `site` and each host's `log`, and the stand-in.
-struct Test {
-    locket: Locket,
-    logs: BTreeMap<String, log::native::Component>,
-    blobs: BTreeMap<String, blob::Component>,
-    /// The declaration the hosts were last handed.
-    declaration: Declaration,
+/// The stand-ins of what the edges reach, and where the tests reach the edges: the ACME
+/// directory, the listener [`PASSED`] is passed through to, and the ports each edge listens on.
+struct StandIn {
     acme: Arc<Directory>,
+    upstream: TcpListener,
     edge: Ports,
     west: Ports,
-    /// The listener [`PASSED`] is passed through to.
-    upstream: TcpListener,
-    _directory: tempfile::TempDir,
 }
+
+/// A test locket running the edge and `site`, and the stand-ins.
+type Test = common::Test<StandIn>;
 
 /// Returns the running locket, the first certificate the stand-in issues `first`, and `build`
 /// applied to its builder.
@@ -812,29 +704,26 @@ async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
     let mut builder = natives
         .add(builder, &HOSTS, directory.path())
         .native(&HOSTS, World::default(), |_, _| Probe)
-        .edit(TEST, |test| test.grants.topics = granted())
+        .edit(TEST, |test| {
+            test.grants.topics = granted(&[
+                (Signed::TOPIC, &[Use::Produce]),
+                (Certificate::TOPIC, &[Use::Read]),
+                (Proof::TOPIC, &[Use::Produce]),
+                (TRANSCRIPTS, &[Use::Produce]),
+            ]);
+        })
         .vendor(ACME, move |request| {
             std::future::ready(Arc::clone(&answering).answer(&request))
         });
-    for (component, directory) in [("site", "examples/site"), ("prover", "examples/prover")] {
-        let requirements = requirements(directory);
-        for (topic, &keep) in &requirements.topics {
-            builder = builder.topic(topic, keep);
-        }
-        builder = builder.component(component, wasm(component), &[EDGE]).edit(
-            component,
-            move |component| {
-                component.memory = requirements.memory;
-                component.grants = requirements.grants;
-            },
-        );
+    for component in ["site", "prover"] {
+        builder = place(builder, component, &example(component), &[EDGE]);
     }
     builder = builder.edit("site", |site| {
         site.names = vec![APP.into()];
         site.access = vec![Access::Public];
     });
     for (name, hosts, ports) in [(PROXY, &[EDGE][..], edge), (SECOND, &[][..], west)] {
-        let requirements = requirements("components/reverse-proxy");
+        let requirements = requirements(&source(PROXY));
         builder = builder
             .component(name, wasm(PROXY), hosts)
             .edit(name, move |proxy| {
@@ -850,62 +739,33 @@ async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
             });
     }
     let locket = build(builder).build().await;
-    let mut test = Test {
-        declaration: locket.declaration().clone(),
-        locket,
-        logs: natives.logs(),
-        blobs: natives.blobs(),
+    let stand_in = StandIn {
         acme,
+        upstream,
         edge,
         west,
-        upstream,
-        _directory: directory,
     };
+    let mut test = Test::new(locket, &natives, directory, stand_in);
     let keys = vec![*SecretKey::from_bytes(&ISSUER).public().as_bytes()];
     test.declare(|declaration| {
         declaration.issuer = Some(Issuer {
             component: locket::Name::from_static(TEST),
             keys,
         });
-    })
-    .await;
+    });
+    test.publish(&test.signed()).await;
     within(60, test.locket.running()).await;
     test
 }
 
 impl Test {
-    /// Appends `value` at `key` of `topic`, as the test's own component.
-    async fn put(&self, topic: &str, key: &str, value: Vec<u8>) {
-        let log = self.logs[EDGE].log();
-        let put = || Put {
-            topic: named(topic),
-            key: key.to_owned(),
-            value: Some(value.clone()),
-            when: None,
-        };
-        until(|| log.append(TEST, vec![put()])).await;
-    }
-
-    /// Hands every host the declaration `edit` makes of the last one, its serial one above, and
-    /// publishes it on `locket:declaration@1`.
-    async fn declare(&mut self, edit: impl FnOnce(&mut Declaration)) {
-        edit(&mut self.declaration);
-        self.declaration.serial += 1;
-        self.locket.declare(&self.declaration);
-        let signed = locket::encode(&self.locket.sign(&self.declaration));
-        self.put(&Signed::TOPIC, "", signed).await;
-    }
-
     /// Returns the newest event of the edge on `host`'s certificate of `name`.
     async fn certificate(&self, host: &str, name: &str) -> Option<Certificate> {
-        let (log, topic) = (self.logs[EDGE].log(), Certificate::TOPIC);
         let key = certificate::Key {
-            host: host.into(),
+            host: host.parse().expect("a name"),
             name: name.into(),
-        }
-        .to_string();
-        let event = until(|| log.get(TEST, &topic, &key)).await;
-        let value = event.and_then(|event| event.value)?;
+        };
+        let value = self.newest(&Certificate::TOPIC, &key.to_string()).await?;
         Some(locket::decode(&value).expect("a certificate"))
     }
 
@@ -945,8 +805,8 @@ impl Test {
                 .get_mut(component)
                 .expect("a declared component");
             placed.hosts = hosts;
-        })
-        .await;
+        });
+        self.publish(&self.signed()).await;
     }
 
     /// Sends `request` over TLS to the HTTPS port of `port`, for the name its `Host` states,
@@ -958,7 +818,7 @@ impl Test {
     ) -> io::Result<(Answer, CertificateDer<'static>)> {
         let request = request.body(Full::new(Bytes::new())).expect("a request");
         let name = request.headers()[HOST].to_str().expect("a name").to_owned();
-        let trusted = Arc::new(Trusted::new(&self.acme.ca()));
+        let trusted = Arc::new(Trusted::new(&self.stand_in.acme.ca()));
         let tls = tls(port, &name, b"http/1.1", trusted).await?;
         let presented = presented(&tls);
         Ok((exchange(tls, request).await?, presented))
@@ -970,7 +830,7 @@ impl Test {
         &self,
         request: impl Fn() -> http::request::Builder,
     ) -> (Answer, CertificateDer<'static>) {
-        self.served_at(self.edge.https, request).await
+        self.served_at(self.stand_in.edge.https, request).await
     }
 
     /// Sends what `request` builds to the HTTPS port `port`, again until a connection is
@@ -1004,11 +864,13 @@ async fn each_of_two_edges_obtains_and_serves_its_own_certificate_for_one_name_a
     })
     .await;
     let (_, at_edge) = test.served(|| get(APP, "/")).await;
-    let (_, at_west) = test.served_at(test.west.https, || get(APP, "/")).await;
+    let (_, at_west) = test
+        .served_at(test.stand_in.west.https, || get(APP, "/"))
+        .await;
     let (edge, west) = (test.issued(EDGE, APP).await, test.issued(WEST, APP).await);
     assert_eq!((at_edge, at_west), (leaf(&edge), leaf(&west)));
     assert_ne!(edge, west, "each edge's certificate is its own");
-    assert_eq!(test.acme.issued().len(), 2);
+    assert_eq!(test.stand_in.acme.issued().len(), 2);
     test.place(PROXY, &[]).await;
     test.runs(PROXY, EDGE, false).await;
     test.place(PROXY, &[EDGE]).await;
@@ -1017,7 +879,7 @@ async fn each_of_two_edges_obtains_and_serves_its_own_certificate_for_one_name_a
     assert_eq!(restarted, leaf(&edge));
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(
-        test.acme.issued().len(),
+        test.stand_in.acme.issued().len(),
         2,
         "the restarted edge orders nothing"
     );
@@ -1034,7 +896,9 @@ async fn an_edge_answers_the_challenge_of_another_edge_s_order() {
     })
     .await;
     test.issued(WEST, APP).await;
-    test.acme.validate_at(vec![test.west.https]);
+    test.stand_in
+        .acme
+        .validate_at(vec![test.stand_in.west.https]);
     test.place(PROXY, &[EDGE]).await;
     let chain = test.issued(EDGE, APP).await;
     let (_, presented) = test.served(|| get(APP, "/")).await;
@@ -1074,13 +938,19 @@ async fn a_person_s_token_in_a_cookie_reaches_the_handler_as_locket_principal_a_
 #[tokio::test(flavor = "multi_thread")]
 async fn a_name_ordinary_software_serves_is_passed_through_to_its_port_bytes_untouched() {
     let test = built(First::Lasting, |builder| builder).await;
-    test.upstream
+    test.stand_in
+        .upstream
         .set_nonblocking(true)
         .expect("a non-blocking listener");
-    let upstream = test.upstream.try_clone().expect("the listener is shared");
+    let upstream = test
+        .stand_in
+        .upstream
+        .try_clone()
+        .expect("the listener is shared");
     let upstream = tokio::net::TcpListener::from_std(upstream).expect("a listener of tokio");
     let sent = [client_hello(PASSED), b"and the bytes after it".to_vec()].concat();
-    let mut client = until(|| TcpStream::connect((Ipv4Addr::LOCALHOST, test.edge.https))).await;
+    let mut client =
+        until(|| TcpStream::connect((Ipv4Addr::LOCALHOST, test.stand_in.edge.https))).await;
     client.write_all(&sent).await.expect("the client writes");
     let (mut software, _) = within(60, upstream.accept())
         .await
@@ -1106,8 +976,8 @@ async fn a_name_ordinary_software_serves_is_passed_through_to_its_port_bytes_unt
 async fn a_name_the_declaration_does_not_state_is_refused_in_the_handshake() {
     let test = built(First::Lasting, |builder| builder).await;
     test.served(|| get(APP, "/")).await;
-    let trusted = Arc::new(Trusted::new(&test.acme.ca()));
-    let refused = tls(test.edge.https, UNKNOWN, b"http/1.1", trusted).await;
+    let trusted = Arc::new(Trusted::new(&test.stand_in.acme.ca()));
+    let refused = tls(test.stand_in.edge.https, UNKNOWN, b"http/1.1", trusted).await;
     let error = refused.expect_err("the handshake is refused");
     let tls = error
         .get_ref()
@@ -1122,7 +992,7 @@ async fn a_name_the_declaration_does_not_state_is_refused_in_the_handshake() {
 async fn port_80_redirects_to_https() {
     let test = built(First::Lasting, |builder| builder).await;
     let plain = || async {
-        let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, test.edge.http)).await?;
+        let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, test.stand_in.edge.http)).await?;
         let request = get(APP, "/a?b=c")
             .body(Full::new(Bytes::new()))
             .expect("a request");
@@ -1146,7 +1016,7 @@ async fn a_response_s_stream_of_50_mib_passes_through_the_proxy_bounded_to_its_m
         hash: added.expect("the store adds"),
         size: LARGE as u64,
     };
-    test.put(&TRANSCRIPTS, "large.bin", locket::encode(&object))
+    test.put(&TRANSCRIPTS, "large.bin", Some(locket::encode(&object)))
         .await;
     let proof = Proof {
         workload: "large".into(),
@@ -1154,7 +1024,7 @@ async fn a_response_s_stream_of_50_mib_passes_through_the_proxy_bounded_to_its_m
         transcript: "large.bin".into(),
         requester: Principal::Anonymous.to_string(),
     };
-    test.put(&Proof::TOPIC, "large", locket::encode(&proof))
+    test.put(&Proof::TOPIC, "large", Some(locket::encode(&proof)))
         .await;
     let ((status, _, body), _) = test.served(|| get(APP, "/transcript/large")).await;
     assert_eq!(status, StatusCode::OK);
@@ -1170,7 +1040,7 @@ async fn a_certificate_close_to_its_end_is_replaced_and_connections_are_served_t
     assert_eq!(status, StatusCode::OK);
     let mut seen = vec![presented.clone()];
     let replaced = |issued: &Vec<String>| issued.len() == 2;
-    let issued = once(|| std::future::ready(test.acme.issued()), replaced).await;
+    let issued = once(|| std::future::ready(test.stand_in.acme.issued()), replaced).await;
     let (ending, lasting) = (leaf(&issued[0]), leaf(&issued[1]));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     while presented != lasting {
@@ -1179,7 +1049,7 @@ async fn a_certificate_close_to_its_end_is_replaced_and_connections_are_served_t
             "never served: {seen:?}"
         );
         let ((status, ..), next) = test
-            .send(test.edge.https, get(APP, "/"))
+            .send(test.stand_in.edge.https, get(APP, "/"))
             .await
             .expect("served");
         assert_eq!(status, StatusCode::OK);
@@ -1194,63 +1064,7 @@ async fn a_certificate_close_to_its_end_is_replaced_and_connections_are_served_t
     assert_eq!(test.issued(EDGE, APP).await, issued[1]);
 }
 
-/// Returns whether `interface` is of `wasi:cli`, `wasi:clocks` or `wasi:random`, at any version:
-/// the kernel serves them to every component with no grant, and Rust's std imports them.
-fn served(interface: &str) -> bool {
-    ["wasi:cli/", "wasi:clocks/", "wasi:random/"]
-        .iter()
-        .any(|package| interface.starts_with(package))
-}
-
-/// Returns the interfaces `world.wit` in `directory` imports and exports, but those [`served`]
-/// names.
-fn stated(directory: &str) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut resolve = Resolve::default();
-    let (package, _) = resolve
-        .push_dir(source(directory))
-        .expect("the world resolves");
-    let world = resolve
-        .select_world(&[package], None)
-        .expect("the package states one world");
-    let world = &resolve.worlds[world];
-    let interface = |(key, item): (&WorldKey, &WorldItem)| {
-        matches!(item, WorldItem::Interface { .. }).then(|| resolve.name_world_key(key))
-    };
-    let unserved = |interface: &String| !served(interface);
-    let imports = world
-        .imports
-        .iter()
-        .filter_map(interface)
-        .filter(unserved)
-        .collect();
-    let exports = world
-        .exports
-        .iter()
-        .filter_map(interface)
-        .filter(unserved)
-        .collect();
-    (imports, exports)
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn the_built_component_imports_and_exports_exactly_what_its_world_wit_states() {
-    let locket = Locket::builder()
-        .host(STORE)
-        .component(PROXY, wasm(PROXY), &[])
-        .build()
-        .await;
-    let unserved = |interfaces: &[String]| -> BTreeSet<String> {
-        interfaces
-            .iter()
-            .filter(|interface| !served(interface))
-            .cloned()
-            .collect()
-    };
-    let built = &locket.declaration().components[PROXY].world;
-    let built = (unserved(&built.imports), unserved(&built.exports));
-    assert_eq!(
-        built,
-        stated("components/reverse-proxy"),
-        "the built component, then its world.wit"
-    );
+    worlds(&[(PROXY, source(PROXY))]).await;
 }

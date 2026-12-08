@@ -12,14 +12,14 @@ pub mod build;
 pub mod claim;
 
 use bindings::exports::locket::keyvalue::watcher;
-use bindings::wasi::config::store;
 use build::Held;
-use locket::declaration::{Declaration, Signed};
-use locket::guest::Topic;
+use locket::declaration::Declaration;
 use locket::guest::keyvalue::store::Bucket;
+use locket::guest::{Topic, setting};
 use locket::nix::{Derivation, Run, State};
+use locket::{Name, Report};
 use nix_store::cache::PORT;
-use nix_store::reconcile::{report, retry};
+use nix_store::reconcile::retry;
 use nix_store::{Cache, Result};
 
 /// The component: it exports `locket:keyvalue/watcher`.
@@ -28,7 +28,7 @@ struct Nix;
 impl watcher::Guest for Nix {
     async fn on_set(_: Bucket, _: String, value: Vec<u8>) {
         if let Err(error) = retry("realising a derivation", async || told(&value).await).await {
-            eprintln!("derivation not realised: {}", report(&error));
+            eprintln!("derivation not realised: {}", Report::new(&error));
         }
     }
 
@@ -38,8 +38,8 @@ impl watcher::Guest for Nix {
 /// Claims and realises the derivation `value` encodes, where this builder claims it.
 async fn told(value: &[u8]) -> Result<()> {
     let derivation: Derivation = locket::decode(value)?;
-    let host = setting(locket::setting::HOST)?;
-    let cache: Cache = setting(PORT)?.parse()?;
+    let host: Name = setting(locket::setting::HOST)?;
+    let cache: Cache = setting(PORT)?;
     let declaration = declaration().await?;
     let runs = Topic::<Run>::open().await?;
     let cas = runs.cas(&derivation.path).await?;
@@ -74,20 +74,8 @@ async fn told(value: &[u8]) -> Result<()> {
 ///
 /// Returns [`locket::Error::Retry`] where none is published yet.
 async fn declaration() -> Result<Declaration> {
-    let signed = Topic::<Signed>::open().await?.newest().await?;
-    let signed =
-        signed.ok_or_else(|| locket::Error::Retry("no declaration is published".into()))?;
-    Ok(locket::decode(&signed.declaration)?)
-}
-
-/// Returns the value of the setting `name`.
-fn setting(name: &str) -> Result<String> {
-    let value = store::get(name).map_err(|error| match error {
-        store::Error::Upstream(message) | store::Error::Io(message) => {
-            locket::Error::Retry(message)
-        }
-    })?;
-    Ok(value.ok_or_else(|| locket::Error::Reject(format!("no setting `{name}`")))?)
+    let declaration = locket::guest::declaration().await?;
+    Ok(declaration.ok_or_else(|| locket::Error::Retry("no declaration is published".into()))?)
 }
 
 /// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Nix`].
@@ -111,7 +99,7 @@ mod bindings {
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
-            "wasi:config/store@0.2.0-rc.1": generate,
+            "wasi:config/store@0.2.0-rc.1": ::locket::guest::config::store,
         },
     });
 

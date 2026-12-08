@@ -36,23 +36,13 @@ const LONGEST: Duration = Duration::from_secs(10);
 /// A task, aborted when this is dropped.
 type Task = AbortOnDropHandle<()>;
 
-/// A wait that doubles with each consecutive failure, from [`FIRST`] up to [`LONGEST`].
-struct Backoff(Duration);
-
-impl Backoff {
-    fn new() -> Backoff {
-        Backoff(FIRST)
-    }
-
-    /// Waits, and doubles the next wait.
-    async fn wait(&mut self) {
-        tokio::time::sleep(self.0).await;
-        self.0 = (self.0 * 2).min(LONGEST);
-    }
-
-    fn reset(&mut self) {
-        self.0 = FIRST;
-    }
+/// Counts one more failure in a row of those `failed` counts, and waits the [`backoff`] after
+/// it: from [`FIRST`] up to [`LONGEST`].
+///
+/// [`backoff`]: locket::backoff
+async fn wait(failed: &mut u32) {
+    *failed += 1;
+    tokio::time::sleep(locket::backoff(FIRST, LONGEST, *failed)).await;
 }
 
 /// The events read and not yet told: the newest of each key of each topic, by offset.
@@ -124,17 +114,17 @@ impl Feed {
 /// log refuses the reading.
 async fn tail(log: Log, author: String, topic: Topic, feed: Arc<Feed>) {
     let mut from = Offset::default();
-    let mut backoff = Backoff::new();
+    let mut failed = 0;
     loop {
         match read(&log, &author, &topic, from).await {
             Ok(events) => {
-                backoff.reset();
+                failed = 0;
                 for event in events {
                     from = event.offset.next();
                     feed.push(event);
                 }
             }
-            Err(error) if error.is_transient() => backoff.wait().await,
+            Err(error) if error.is_transient() => wait(&mut failed).await,
             Err(_) => return,
         }
     }
@@ -265,13 +255,13 @@ async fn watcher(
             Task::new(tokio::spawn(tail(log, author, topic, feed)))
         })
         .collect();
-    let mut backoff = Backoff::new();
+    let mut failed = 0;
     while let Some(event) = feed.pop().await {
         match tell(&kernel, &component, event.clone()).await {
-            Ok(()) => backoff.reset(),
+            Ok(()) => failed = 0,
             Err(_) => {
                 feed.restore(event);
-                backoff.wait().await;
+                wait(&mut failed).await;
             }
         }
     }
@@ -287,24 +277,25 @@ async fn tell(kernel: &Kernel, component: &Name, event: Event) -> locket::Result
 /// Hands the consumer `component` each event of `topic` that holds a value, in order, from its
 /// position; reads its position again after a failure of the log.
 async fn consumer(kernel: Kernel, log: Log, component: Name, topic: Topic) {
-    let mut backoff = Backoff::new();
+    let mut failed = 0;
     loop {
-        if let Err(error) = consume(&kernel, &log, &component, &topic, &mut backoff).await {
+        if let Err(error) = consume(&kernel, &log, &component, &topic, &mut failed).await {
             tracing::debug!(%component, %topic, %error, "consuming paused");
         }
-        backoff.wait().await;
+        wait(&mut failed).await;
     }
 }
 
 /// Hands each event from the consumer's position until the log fails; an event whose handler
 /// fails [`ATTEMPTS`] times is recorded on `locket:dead-letter` and passed over. Each event
-/// handled appends the position, conditional on the one read.
+/// handled appends the position, conditional on the one read. `failed` counts the failures in a
+/// row, from those before.
 async fn consume(
     kernel: &Kernel,
     log: &Log,
     component: &Name,
     topic: &Topic,
-    backoff: &mut Backoff,
+    failed: &mut u32,
 ) -> crate::Result<()> {
     let key = PositionKey {
         consumer: component.clone(),
@@ -341,9 +332,9 @@ async fn consume(
                 }
                 Err(_) => {}
             }
-            backoff.wait().await;
+            wait(failed).await;
         };
-        backoff.reset();
+        *failed = 0;
         let mut puts = Vec::new();
         if let Some(reason) = passed {
             let dead = DeadLetter {

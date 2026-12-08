@@ -8,11 +8,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bindings::exports::wasi::cli::run::Guest;
-use bindings::wasi::config::store;
+use locket::guest::config::store;
+use locket::guest::filesystem::failed;
 use locket::{Error, Result};
 use wasip3::filesystem::preopens;
 use wasip3::filesystem::types::{
-    Descriptor, DescriptorFlags, DescriptorType, ErrorCode, OpenFlags, PathFlags,
+    Descriptor, DescriptorFlags, DescriptorType, OpenFlags, PathFlags,
 };
 
 /// What a run does to the directory.
@@ -76,15 +77,13 @@ impl Guest for Secrets {
 /// Places the settings in the directory.
 async fn place() -> Result<()> {
     let directory = directory()?;
-    let settings = store::get_all().map_err(|error| match error {
-        store::Error::Upstream(message) | store::Error::Io(message) => Error::Retry(message),
-    })?;
-    let plan = plan(settings, files(&directory).await?)?;
+    let plan = plan(store::get_all()?, files(&directory).await?)?;
     for (name, value) in &plan.writes {
         write(&directory, name, value.as_bytes()).await?;
     }
     for name in plan.removals {
-        directory.unlink_file_at(name).await.map_err(failed)?;
+        let removed = directory.unlink_file_at(name.clone()).await;
+        removed.map_err(|code| failed(&format!("remove `{name}`"), code))?;
     }
     Ok(())
 }
@@ -102,7 +101,8 @@ fn directory() -> Result<Descriptor> {
 async fn files(directory: &Descriptor) -> Result<Vec<String>> {
     let (entries, end) = directory.read_directory();
     let entries = entries.collect().await;
-    end.await.map_err(failed)?;
+    end.await
+        .map_err(|code| failed("list the directory", code))?;
     Ok(entries
         .into_iter()
         .filter(|entry| matches!(entry.type_, DescriptorType::RegularFile))
@@ -113,6 +113,7 @@ async fn files(directory: &Descriptor) -> Result<Vec<String>> {
 /// Writes `content` as the file `name` of `directory`: under [`written`]'s name first, then
 /// renamed.
 async fn write(directory: &Descriptor, name: &str, content: &[u8]) -> Result<()> {
+    let failed = |code| failed(&format!("write `{name}`"), code);
     let flags = OpenFlags::CREATE | OpenFlags::TRUNCATE;
     let file = directory
         .open_at(
@@ -143,11 +144,6 @@ async fn write(directory: &Descriptor, name: &str, content: &[u8]) -> Result<()>
         .map_err(failed)
 }
 
-/// Returns the error of a filesystem operation that failed with `code`.
-fn failed(code: ErrorCode) -> Error {
-    Error::Retry(format!("filesystem: {code:?}"))
-}
-
 /// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Secrets`].
 mod bindings {
     #![allow(unsafe_code)]
@@ -162,7 +158,7 @@ mod bindings {
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
-            "wasi:config/store@0.2.0-rc.1": generate,
+            "wasi:config/store@0.2.0-rc.1": ::locket::guest::config::store,
             "wasi:cli/run@0.3.2": generate,
         },
     });

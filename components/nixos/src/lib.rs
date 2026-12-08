@@ -17,13 +17,14 @@ pub mod switch;
 use std::time::Duration;
 
 use bindings::exports::locket::keyvalue::watcher;
-use bindings::wasi::config::store;
 use locket::guest::keyvalue::store::Bucket;
+use locket::guest::{open, setting};
 use locket::nix::{Stage, StorePath};
+use locket::{Name, Report};
 use nix_store::cache::PORT;
 use nix_store::file;
 use nix_store::proc::output;
-use nix_store::reconcile::{report, retry, sleep};
+use nix_store::reconcile::{retry, sleep};
 use nix_store::system::{self, Links, PROFILE, Switches};
 use nix_store::{Cache, Error, Result};
 
@@ -48,19 +49,20 @@ struct Nixos;
 impl watcher::Guest for Nixos {
     async fn on_set(_: Bucket, _: String, value: Vec<u8>) {
         if let Err(error) = retry("switching the host", async || told(&value).await).await {
-            eprintln!("host not switched: {}", report(&error));
+            eprintln!("host not switched: {}", Report::new(&error));
         }
     }
 
     async fn on_delete(_: Bucket, _: String) {}
 }
 
-/// Switches the host toward the system the declaration `value` encodes states, until it has no
-/// step to take.
+/// Switches the host toward the system the declaration `value` encodes states, where the
+/// locket's key signed it, until it has no step to take.
 async fn told(value: &[u8]) -> Result<()> {
-    let host = setting(locket::setting::HOST)?;
-    let cache: Cache = setting(PORT)?.parse()?;
-    let declared = system::declared(value, &host)?;
+    let host: Name = setting(locket::setting::HOST)?;
+    let cache: Cache = setting(PORT)?;
+    let declaration = open(&locket::decode(value)?)?;
+    let declared = system::declared(&declaration, &host);
     let mut substituted = None;
     loop {
         let switches = Switches::read(&host).await?;
@@ -246,16 +248,6 @@ async fn boot_id() -> Result<String> {
         })
 }
 
-/// Returns the value of the setting `name`.
-fn setting(name: &str) -> Result<String> {
-    let value = store::get(name).map_err(|error| match error {
-        store::Error::Upstream(message) | store::Error::Io(message) => {
-            locket::Error::Retry(message)
-        }
-    })?;
-    Ok(value.ok_or_else(|| locket::Error::Reject(format!("no setting `{name}`")))?)
-}
-
 /// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Nixos`].
 mod bindings {
     #![allow(unsafe_code)]
@@ -274,7 +266,7 @@ mod bindings {
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
-            "wasi:config/store@0.2.0-rc.1": generate,
+            "wasi:config/store@0.2.0-rc.1": ::locket::guest::config::store,
         },
     });
 

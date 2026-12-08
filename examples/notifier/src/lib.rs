@@ -9,9 +9,8 @@
 //! separated by commas.
 
 use bindings::exports::locket::messaging::incoming_handler::Guest;
-use bindings::wasi::config::store;
-use locket::guest::Topic;
 use locket::guest::messaging::types;
+use locket::guest::{Topic, setting};
 use locket::mail::Message;
 use locket::{Error, Result};
 use verify::{Proof, TRANSCRIPTS};
@@ -36,12 +35,9 @@ impl Settings {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] where a setting is missing, or [`TO`] names no address.
-    pub fn parse(from: Option<String>, to: Option<String>) -> Result<Settings> {
-        let missing = |name: &str| Error::Reject(format!("no setting `{name}`"));
-        let from = from.ok_or_else(|| missing(FROM))?;
+    /// Returns [`Error::Reject`] where [`TO`] names no address.
+    pub fn parse(from: String, to: &str) -> Result<Settings> {
         let to: Vec<String> = to
-            .ok_or_else(|| missing(TO))?
             .split(',')
             .map(str::trim)
             .filter(|address| !address.is_empty())
@@ -80,16 +76,9 @@ struct Notifier;
 impl Guest for Notifier {
     async fn handle(event: types::Message) -> std::result::Result<(), types::Error> {
         let proof: Proof = locket::decode(&event.data())?;
-        let settings = Settings::parse(setting(FROM)?, setting(TO)?)?;
+        let settings = Settings::parse(setting(FROM)?, &setting::<String>(TO)?)?;
         Ok(Topic::<Message>::publish(&message(&settings, &proof)).await?)
     }
-}
-
-/// Returns the value of the setting `name`; `None` where it has none.
-fn setting(name: &str) -> Result<Option<String>> {
-    store::get(name).map_err(|error| match error {
-        store::Error::Upstream(message) | store::Error::Io(message) => Error::Retry(message),
-    })
 }
 
 /// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Notifier`].
@@ -104,7 +93,7 @@ mod bindings {
         with: {
             "locket:messaging/types@0.1.0": ::locket::guest::messaging::types,
             "locket:messaging/producer@0.1.0": ::locket::guest::messaging::producer,
-            "wasi:config/store@0.2.0-rc.1": generate,
+            "wasi:config/store@0.2.0-rc.1": ::locket::guest::config::store,
         },
     });
 
@@ -123,21 +112,13 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_name_a_sender_and_at_least_one_recipient() {
+    fn the_settings_name_at_least_one_recipient() {
         let parsed = Settings::parse(
-            Some("proofs@example.org".into()),
-            Some(" alice@example.org, bob@example.org ,".into()),
+            "proofs@example.org".into(),
+            " alice@example.org, bob@example.org ,",
         );
         assert_eq!(parsed, Ok(settings()));
-        assert!(matches!(
-            Settings::parse(None, Some("a@b".into())),
-            Err(Error::Reject(_))
-        ));
-        assert!(matches!(
-            Settings::parse(Some("a@b".into()), None),
-            Err(Error::Reject(_))
-        ));
-        let none = Settings::parse(Some("a@b".into()), Some(" , ".into()));
+        let none = Settings::parse("a@b".into(), " , ");
         assert!(matches!(none, Err(Error::Reject(_))));
     }
 

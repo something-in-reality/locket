@@ -11,7 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-locket.workspace = true
+locket = { workspace = true, features = ["filesystem"] }
 # The streams of a program `locket:proc` runs, and the task that collects its standard output.
 wit-bindgen.workspace = true
 # `reconcile`'s wait, on `wasi:clocks`.

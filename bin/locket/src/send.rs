@@ -16,8 +16,11 @@ use serde::de::DeserializeOwned;
 /// How long a request answered `retry` is sent again for.
 pub(crate) const ASK: Duration = Duration::from_secs(120);
 
+/// The wait before a request first answered `retry` is sent again.
+const FIRST: Duration = Duration::from_millis(50);
+
 /// The most a request answered `retry` waits before it is sent again.
-const BACKOFF: Duration = Duration::from_secs(2);
+const LONGEST: Duration = Duration::from_secs(2);
 
 /// Returns what `attempt` answers once it is not [`Error::Retry`], trying again with backoff
 /// until `within` has passed.
@@ -26,13 +29,13 @@ where
     F: Future<Output = Result<T>>,
 {
     let deadline = tokio::time::Instant::now() + within;
-    let mut wait = Duration::from_millis(50);
+    let mut failures = 0;
     loop {
         match attempt().await {
             Err(Error::Retry(reason)) if tokio::time::Instant::now() < deadline => {
                 tracing::debug!("sending again: {reason}");
-                tokio::time::sleep(wait).await;
-                wait = (wait * 2).min(BACKOFF);
+                failures += 1;
+                tokio::time::sleep(locket::backoff(FIRST, LONGEST, failures)).await;
             }
             answered => return answered,
         }

@@ -14,7 +14,7 @@ workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-locket.workspace = true
+locket = { workspace = true, features = ["http"] }
 identity.workspace = true
 serde.workspace = true
 postcard-schema.workspace = true

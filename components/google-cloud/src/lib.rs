@@ -18,11 +18,11 @@
 //! what a plan holds, and a stated name the project holds without it is refused.
 
 use bindings::exports::locket::{bucket::provider as buckets, machine::provider as machines};
-use bindings::wasi::config::store;
+use locket::Result;
 use locket::declaration::Platform;
 use locket::guest::component::types;
+use locket::guest::setting;
 use locket::provider::{Bucket, Change, Machine, Outcome, Ports};
-use locket::{Error, Result};
 use provider::Account;
 use provider::image::IMAGES;
 
@@ -95,7 +95,7 @@ impl buckets::Guest for Component {
 
 /// Returns the project the settings name.
 fn project() -> Result<Project> {
-    let key = auth::key(&setting(SERVICE_ACCOUNT)?)?;
+    let key = auth::key(&setting::<String>(SERVICE_ACCOUNT)?)?;
     let locket = setting(locket::setting::LOCKET)?;
     Ok(Project::new(
         setting(PROJECT)?,
@@ -103,14 +103,6 @@ fn project() -> Result<Project> {
         locket,
         setting(IMAGES)?,
     ))
-}
-
-/// Returns the setting `name`.
-fn setting(name: &str) -> Result<String> {
-    let value = store::get(name).map_err(|error| match error {
-        store::Error::Upstream(message) | store::Error::Io(message) => Error::Retry(message),
-    })?;
-    value.ok_or_else(|| Error::Reject(format!("no setting `{name}`")))
 }
 
 impl From<machines::Machine> for Machine {
@@ -262,7 +254,7 @@ mod bindings {
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
             "wasi:http/types@0.3.2": ::wasip3::http::types,
             "wasi:http/client@0.3.2": ::wasip3::http::client,
-            "wasi:config/store@0.2.0-rc.1": generate,
+            "wasi:config/store@0.2.0-rc.1": ::locket::guest::config::store,
         },
     });
 

@@ -17,7 +17,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::time::Duration;
 
+use locket::Name;
 use locket::certificate::Certificate;
 use locket::declaration::Declaration;
 use rustls::pki_types::CertificateDer;
@@ -32,9 +34,8 @@ pub(crate) const BACKOFF: u64 = 60;
 /// Returns the wait after the `failures`th failure in a row, in seconds: [`BACKOFF`], doubled
 /// after each, up to [`LEASE`].
 pub(crate) fn backoff(failures: u32) -> u64 {
-    BACKOFF
-        .saturating_mul(1 << failures.saturating_sub(1).min(16))
-        .min(LEASE)
+    let (first, longest) = (Duration::from_secs(BACKOFF), Duration::from_secs(LEASE));
+    locket::backoff(first, longest, failures).as_secs()
 }
 
 /// Returns when the certificate `chain` begins with is renewed: when a third of its validity is
@@ -86,12 +87,12 @@ struct Read {
 #[derive(Debug)]
 pub(crate) struct State {
     /// The host the edge runs on.
-    host: String,
+    host: Name,
     /// The names to hold a certificate for; `None` until a declaration is read.
     declared: Option<BTreeSet<String>>,
     held: BTreeMap<String, Certificate>,
     /// The other hosts' events, by name and host.
-    others: BTreeMap<(String, String), Read>,
+    others: BTreeMap<(String, Name), Read>,
     failed: BTreeMap<String, Failed>,
     ordering: BTreeSet<String>,
 }
@@ -110,9 +111,9 @@ pub(crate) struct Plan {
 
 impl State {
     /// Returns what the edge on `host` knows before it reads anything.
-    pub(crate) fn new(host: &str) -> State {
+    pub(crate) fn new(host: &Name) -> State {
         State {
-            host: host.to_owned(),
+            host: host.clone(),
             declared: None,
             held: BTreeMap::new(),
             others: BTreeMap::new(),
@@ -274,7 +275,7 @@ mod tests {
 
     fn certificate(name: &str, chain: Option<String>, challenge: Option<[u8; 32]>) -> Certificate {
         Certificate {
-            host: "edge".into(),
+            host: Name::from_static("edge"),
             name: name.into(),
             chain,
             challenge,
@@ -284,13 +285,13 @@ mod tests {
     /// Returns the event of `host` of `example.org`, with `challenge` and no chain.
     fn of(host: &str, challenge: Option<[u8; 32]>) -> Certificate {
         Certificate {
-            host: host.into(),
+            host: host.parse().expect("a name"),
             ..certificate("example.org", None, challenge)
         }
     }
 
     fn state(declared: &[&str], certificates: Vec<Certificate>) -> State {
-        let mut state = State::new("edge");
+        let mut state = State::new(&Name::from_static("edge"));
         state.declare(Some(declared.iter().map(|&name| name.to_owned()).collect()));
         state.hold(certificates, Vec::new(), FROM);
         state
@@ -299,7 +300,7 @@ mod tests {
     /// Returns the state of the edge on `host`, `example.org` declared, having read `others` at
     /// `read`.
     fn reading(host: &str, others: Vec<Certificate>, read: u64) -> State {
-        let mut state = State::new(host);
+        let mut state = State::new(&host.parse().expect("a name"));
         state.declare(Some(BTreeSet::from(["example.org".to_owned()])));
         state.hold(Vec::new(), others, read);
         state
@@ -389,7 +390,7 @@ mod tests {
 
     #[test]
     fn nothing_is_ordered_before_a_declaration() {
-        let mut state = State::new("edge");
+        let mut state = State::new(&Name::from_static("edge"));
         state.hold(
             vec![certificate("example.org", None, None)],
             Vec::new(),
@@ -493,17 +494,14 @@ mod tests {
             memory: 0,
         };
         let declaration = Declaration {
-            locket: locket::Name::from_static("test"),
+            locket: Name::from_static("test"),
             serial: 1,
             hosts: BTreeMap::new(),
             stores: Vec::new(),
             components: BTreeMap::from([
+                (Name::from_static("one"), component(&["One.example.org"])),
                 (
-                    locket::Name::from_static("one"),
-                    component(&["One.example.org"]),
-                ),
-                (
-                    locket::Name::from_static("two"),
+                    Name::from_static("two"),
                     component(&["two.example.org", "git.example.org"]),
                 ),
             ]),

@@ -37,7 +37,7 @@ use tokio_util::task::AbortOnDropHandle;
 use wasmtime::component::{HasData, ResourceTable};
 
 use crate::server::{DEADLINE, Inner};
-use crate::{Admit, Configuration, Error, Log, Peers, Put, Server};
+use crate::{Admit, Configuration, Log, Peers, Put, Server};
 
 /// The most keys `list-keys` answers, and the most events one read of a topic takes.
 const PAGE: usize = 256;
@@ -399,7 +399,7 @@ impl kernel::Events for Events {
             log.append(&author, vec![put])
                 .await
                 .map(drop)
-                .map_err(failure)
+                .map_err(locket::Error::from)
         })
     }
 
@@ -413,21 +413,12 @@ impl kernel::Events for Events {
         let (author, key) = (author.to_owned(), key.to_owned());
         Box::pin(async move {
             let newest = log.get(&author, &topic, &key).await;
-            Ok(newest.map_err(failure)?.and_then(|event| event.value))
+            Ok(newest?.and_then(|event| event.value))
         })
     }
 
     fn watch(&self, author: &str, topic: &Topic) -> BoxStream<'static, (String, Option<Vec<u8>>)> {
         delivery::stream(self.log.clone(), author, topic.clone())
-    }
-}
-
-/// Returns `error` as the contract's: transient ones may be retried.
-fn failure(error: Error) -> locket::Error {
-    if error.is_transient() {
-        locket::Error::Retry(error.to_string())
-    } else {
-        locket::Error::Reject(error.to_string())
     }
 }
 

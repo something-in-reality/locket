@@ -9,25 +9,20 @@
 
 mod common;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Debug;
-use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::Natives;
-use kernel::Native;
+use common::{Natives, Probe, TEST, granted, once, place, source, within, worlds};
+use identity::{Root, Seed};
 use kernel::proc::Command;
 use kernel::test::{Locket, Output};
 use locket::Event as _;
-use locket::Topic;
-use locket::declaration::{Declaration, Setting, Signed, Use, World};
+use locket::declaration::{Setting, Signed, Use, World};
 use locket::nix::{Stage, StorePath, Switch};
-use log::{Offset, Put};
-use manifest::Requirements;
 use nix_store::cache::PORT;
-use wit_parser::{Resolve, WorldItem, WorldKey};
 
 /// The store host.
 const STORE: &str = "store";
@@ -37,9 +32,6 @@ const OTHER: &str = "other";
 
 /// The hosts.
 const HOSTS: [&str; 2] = [STORE, OTHER];
-
-/// The test's own component, on every host.
-const TEST: &str = "test";
 
 /// The component that switches a NixOS host.
 const NIXOS: &str = "nixos";
@@ -319,99 +311,9 @@ impl State {
     }
 }
 
-/// The test's own component: it reads and publishes the topics the tests assert on.
-struct Probe;
-
-impl Native for Probe {
-    const NAME: &'static str = TEST;
-}
-
-/// Returns the topics the test's own component uses, and how.
-fn granted() -> BTreeMap<Topic, BTreeSet<Use>> {
-    [
-        (Signed::TOPIC, &[Use::Read, Use::Produce][..]),
-        (Switch::TOPIC, &[Use::Read]),
-    ]
-    .into_iter()
-    .map(|(topic, uses)| (topic.to_owned(), uses.iter().copied().collect()))
-    .collect()
-}
-
-/// Returns the directory of the component `name`.
-fn source(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../components")
-        .join(name)
-}
-
-/// Returns the file of the built component `name`.
-fn wasm(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../target/wasm32-wasip3/release")
-        .join(format!("{}.wasm", name.replace('-', "_")))
-}
-
-/// Returns what the `component.toml` of the component `name` states.
-fn requirements(name: &str) -> Requirements {
-    let path = source(name).join(Requirements::FILE);
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()));
-    text.parse::<Requirements>()
-        .unwrap_or_else(|error| panic!("`{name}`: {error}"))
-}
-
-/// Awaits `future`, failing past `seconds`.
-async fn within<T>(seconds: u64, future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(seconds), future)
-        .await
-        .expect("in time")
-}
-
-/// Returns what `attempt` returns once it is `Ok`, trying again for a minute.
-async fn until<T, E: Debug, F: Future<Output = Result<T, E>>>(mut attempt: impl FnMut() -> F) -> T {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        match attempt().await {
-            Ok(value) => return value,
-            Err(error) => {
-                assert!(
-                    tokio::time::Instant::now() < deadline,
-                    "still failing: {error:?}"
-                );
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-/// Returns what `read` returns once `holds` is true of it, reading again for two minutes.
-async fn once<T: Debug, F: Future<Output = T>>(
-    mut read: impl FnMut() -> F,
-    holds: impl Fn(&T) -> bool,
-) -> T {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
-    loop {
-        let read = read().await;
-        if holds(&read) {
-            return read;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "never held: {read:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
 /// A test locket running one switching component on [`OTHER`], whose programs are a
 /// [`Machine`]'s.
-struct Test {
-    locket: Locket,
-    logs: BTreeMap<String, log::native::Component>,
-    /// The declaration the hosts hold.
-    declaration: Declaration,
-    _directory: tempfile::TempDir,
-}
+type Test = common::Test;
 
 /// Returns the running test locket with the component `name` on [`OTHER`], as its
 /// `component.toml` states it, whose programs are `machine`'s.
@@ -428,15 +330,17 @@ async fn built(name: &str, machine: &Machine) -> Test {
             std::future::ready(machine.run(command))
         });
     }
-    let requirements = requirements(name);
-    let locket = natives
+    let builder = natives
         .add(builder.stores(&[STORE]), &HOSTS, directory.path())
         .native(&HOSTS, World::default(), |_, _| Probe)
-        .edit(TEST, |test| test.grants.topics = granted())
-        .component(name, wasm(name), &[OTHER])
+        .edit(TEST, |test| {
+            test.grants.topics = granted(&[
+                (Signed::TOPIC, &[Use::Read, Use::Produce]),
+                (Switch::TOPIC, &[Use::Read]),
+            ]);
+        });
+    let locket = place(builder, name, &source(name), &[OTHER])
         .edit(name, move |component| {
-            component.memory = requirements.memory;
-            component.grants = requirements.grants;
             let port = Setting::Value("5000".into());
             component.settings = BTreeMap::from([(PORT.to_owned(), port)]);
         })
@@ -445,30 +349,12 @@ async fn built(name: &str, machine: &Machine) -> Test {
     within(60, locket.running()).await;
     let root = locket.directories(OTHER).root;
     machine.state().output = root.join("var/log/locket/activate.log");
-    let declaration = locket.declaration().clone();
-    let test = Test {
-        locket,
-        logs: natives.logs(),
-        declaration,
-        _directory: directory,
-    };
+    let test = Test::new(locket, &natives, directory, ());
     test.boot_id("1");
     test
 }
 
 impl Test {
-    /// Returns the log of the store host.
-    fn log(&self) -> log::Log {
-        self.logs[STORE].log()
-    }
-
-    /// Hands every host the declaration, its serial one more, as `edit` changes it.
-    fn declare(&mut self, edit: impl FnOnce(&mut Declaration)) {
-        self.declaration.serial += 1;
-        edit(&mut self.declaration);
-        self.locket.declare(&self.declaration);
-    }
-
     /// States `system` as [`OTHER`]'s, and publishes the declaration signed on
     /// `locket:declaration@1`.
     async fn switch_to(&mut self, system: &str) {
@@ -476,15 +362,7 @@ impl Test {
             let host = declaration.hosts.get_mut(OTHER).expect("the host switched");
             host.system = Some(StorePath(system.into()));
         });
-        let signed = locket::encode(&self.locket.sign(&self.declaration));
-        let log = self.log();
-        let put = || Put {
-            topic: Signed::TOPIC,
-            key: String::new(),
-            value: Some(signed.clone()),
-            when: None,
-        };
-        until(|| log.append(TEST, vec![put()])).await;
+        self.publish(&self.signed()).await;
     }
 
     /// Writes `boot_id` as the boot [`OTHER`] runs.
@@ -512,8 +390,7 @@ impl Test {
 
     /// Returns each switch of [`OTHER`], in order.
     async fn switches(&self) -> Vec<Switch> {
-        let (log, topic) = (self.log(), Switch::TOPIC);
-        let events = until(|| log.range(TEST, &topic, Offset::from(0), 4096)).await;
+        let events = self.events(&Switch::TOPIC).await;
         let of = events.into_iter().filter(|event| event.key == OTHER);
         let decode = |value: Vec<u8>| locket::decode(&value).expect("a switch");
         of.filter_map(|event| event.value).map(decode).collect()
@@ -618,6 +495,25 @@ async fn a_host_that_already_runs_the_declared_system_publishes_nothing_and_runs
     };
     let commands = machine.commands();
     assert!(commands.iter().all(observing), "{commands:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declaration_the_locket_s_key_did_not_sign_switches_no_host() {
+    let machine = Machine::new(OLD);
+    let mut test = built(NIXOS, &machine).await;
+    let mut forged = test.declaration.clone();
+    forged.serial += 1;
+    let host = forged.hosts.get_mut(OTHER).expect("the host switched");
+    host.system = Some(StorePath(NEW.into()));
+    let other = Seed::<Root>::from_hex(&"0b".repeat(32)).expect("a seed");
+    let other = other.child(&locket::Name::from_static("test"));
+    test.publish(&other.sign(&forged)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let commands = machine.commands();
+    assert!(commands.is_empty(), "{commands:?}");
+    assert!(test.switches().await.is_empty());
+    test.switch_to(NEW).await;
+    assert_eq!(test.ended(NEW).await.last(), Some(&Stage::Done(Ok(()))));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -809,64 +705,7 @@ async fn a_failed_activation_of_nix_darwin_is_published_with_its_last_lines() {
     assert_eq!(machine.count(&["launchctl", "kickstart"]), 1);
 }
 
-/// Returns whether `interface` is of `wasi:cli`, `wasi:clocks` or `wasi:random`, at any version:
-/// the kernel serves them to every component with no grant, and Rust's std imports them.
-fn served(interface: &str) -> bool {
-    ["wasi:cli/", "wasi:clocks/", "wasi:random/"]
-        .iter()
-        .any(|package| interface.starts_with(package))
-}
-
-/// Returns the interfaces `world.wit` of the component `name` imports and exports, but those
-/// [`served`] names.
-fn stated(name: &str) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut resolve = Resolve::default();
-    let (package, _) = resolve.push_dir(source(name)).expect("the world resolves");
-    let world = resolve
-        .select_world(&[package], None)
-        .expect("the package states one world");
-    let world = &resolve.worlds[world];
-    let interface = |(key, item): (&WorldKey, &WorldItem)| {
-        matches!(item, WorldItem::Interface { .. }).then(|| resolve.name_world_key(key))
-    };
-    let unserved = |interface: &String| !served(interface);
-    let imports = world
-        .imports
-        .iter()
-        .filter_map(interface)
-        .filter(unserved)
-        .collect();
-    let exports = world
-        .exports
-        .iter()
-        .filter_map(interface)
-        .filter(unserved)
-        .collect();
-    (imports, exports)
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn each_built_component_imports_and_exports_exactly_what_its_world_wit_states() {
-    let names = [NIXOS, NIX_DARWIN];
-    let mut builder = Locket::builder().host(STORE);
-    for name in names {
-        builder = builder.component(name, wasm(name), &[]);
-    }
-    let locket = builder.build().await;
-    let unserved = |interfaces: &[String]| -> BTreeSet<String> {
-        interfaces
-            .iter()
-            .filter(|interface| !served(interface))
-            .cloned()
-            .collect()
-    };
-    for name in names {
-        let built = &locket.declaration().components[name].world;
-        let built = (unserved(&built.imports), unserved(&built.exports));
-        assert_eq!(
-            built,
-            stated(name),
-            "`{name}`: the built component, then its world.wit"
-        );
-    }
+    worlds(&[NIXOS, NIX_DARWIN].map(|name| (name, source(name)))).await;
 }

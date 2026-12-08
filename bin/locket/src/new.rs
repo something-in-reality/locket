@@ -2,13 +2,14 @@
 //! its name.
 //!
 //! The app is a `world.wit` that exports `wasi:http/handler`, a `component.toml`, a crate whose
-//! `src/lib.rs` answers each request with a greeting, the WIT of WASI's packages in `deps/`, taken
-//! from the release, and a flake. The flake's output `components.<name>` is the directory of its
-//! world, `deps/` and `component.toml`; `packages.<platform>.<name>` holds its `component.wasm`. A
-//! locket's `locket.toml` places it with the flake as a component's `source`.
+//! `src/lib.rs` answers each request with a greeting and whose `Cargo.lock` is the one its
+//! `Cargo.toml` resolves to, the WIT of WASI's and locket's packages in `deps/`, taken from the
+//! release, and a flake. The flake's output `components.<name>` is the directory of its world,
+//! `deps/` and `component.toml`; `packages.<platform>.<name>` holds its `component.wasm`, built
+//! `--locked`. A locket's `locket.toml` places it with the flake as a component's `source`.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, ensure};
 use locket::Name;
@@ -31,6 +32,9 @@ http-body-util = "0.1"
 wasip3 = { version = "0.11", features = ["http-compat"] }
 wit-bindgen = { version = "0.64", default-features = false, features = ["async", "async-spawn", "macros", "realloc", "std"] }
 "#;
+
+/// The `Cargo.lock` of an app, with `{name}` for its name: the versions [`CARGO`] resolves to.
+const LOCK: &str = include_str!("app.lock");
 
 /// The `world.wit` of an app, with `{name}` for its name.
 const WORLD: &str = r#"package app:{name};
@@ -180,8 +184,8 @@ const FLAKE: &str = r#"{
 }
 "#;
 
-/// Writes the app `name` in the new directory `name` of `directory`, with the WIT of WASI's
-/// packages from `release`.
+/// Writes the app `name` in the new directory `name` of `directory`, with the WIT of WASI's and
+/// locket's packages from `release`.
 ///
 /// # Errors
 ///
@@ -191,7 +195,7 @@ pub fn app(directory: &Path, name: &Name, release: &Release) -> Result<()> {
     let app = directory.join(name.as_str());
     let mut files = files(name)?;
     files.extend(
-        wasi(release)?
+        packages(release)?
             .into_iter()
             .map(|(file, text)| (format!("deps/{file}"), text)),
     );
@@ -222,6 +226,7 @@ fn files(name: &Name) -> Result<Vec<(String, String)>> {
     };
     Ok(vec![
         ("Cargo.toml".into(), fill(CARGO)),
+        ("Cargo.lock".into(), fill(LOCK)),
         ("world.wit".into(), fill(WORLD)),
         (manifest::Requirements::FILE.into(), COMPONENT.into()),
         ("src/lib.rs".into(), fill(LIB)),
@@ -229,32 +234,68 @@ fn files(name: &Name) -> Result<Vec<(String, String)>> {
     ])
 }
 
-/// Returns each file of WASI's packages the release's components resolve against, by its name:
-/// each `deps/*.wit` whose package is of `wasi:`.
-fn wasi(release: &Release) -> Result<BTreeMap<String, String>> {
-    let mut wasi = BTreeMap::new();
+/// Returns each file of WASI's and locket's packages the release's components resolve against,
+/// by its path under `deps/`: each `deps/*.wit`, and each `*.wit` of a directory of `deps/`, whose
+/// package is of `wasi:` or `locket:`.
+fn packages(release: &Release) -> Result<BTreeMap<String, String>> {
+    let mut packages = BTreeMap::new();
     let components = std::fs::read_dir(&release.components)
         .with_context(|| format!("failed to read `{}`", release.components.display()))?;
     for component in components {
         let Ok(deps) = std::fs::read_dir(component?.path().join("deps")) else {
             continue;
         };
-        for file in deps {
-            let path = file?.path();
-            let name = path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned());
-            let Some(name) = name.filter(|name| name.ends_with(".wit")) else {
-                continue;
-            };
-            let text = std::fs::read_to_string(&path)
-                .with_context(|| format!("failed to read `{}`", path.display()))?;
-            if text.lines().any(|line| line.starts_with("package wasi:")) {
-                wasi.entry(name).or_insert(text);
+        for entry in deps {
+            let package = package(&entry?.path())?;
+            let ours = package.iter().any(|(_, text)| {
+                text.lines().any(|line| {
+                    line.starts_with("package wasi:") || line.starts_with("package locket:")
+                })
+            });
+            if ours {
+                for (name, text) in package {
+                    packages.entry(name).or_insert(text);
+                }
             }
         }
     }
-    Ok(wasi)
+    Ok(packages)
+}
+
+/// Returns each WIT file of the package at `path` of `deps/`, by its path under `deps/`: the
+/// file itself, or each `*.wit` of the directory.
+fn package(path: &Path) -> Result<Vec<(String, String)>> {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let files: Vec<(String, PathBuf)> = if path.is_dir() {
+        let entries = std::fs::read_dir(path)
+            .with_context(|| format!("failed to read `{}`", path.display()))?;
+        let mut files = Vec::new();
+        for entry in entries {
+            let file = entry?.path();
+            let named = file
+                .file_name()
+                .map(|file| file.to_string_lossy().into_owned());
+            if let Some(named) = named.filter(|named| named.ends_with(".wit")) {
+                files.push((format!("{name}/{named}"), file));
+            }
+        }
+        files
+    } else if name.ends_with(".wit") {
+        vec![(name, path.to_owned())]
+    } else {
+        Vec::new()
+    };
+    files
+        .into_iter()
+        .map(|(name, file)| {
+            let text = std::fs::read_to_string(&file)
+                .with_context(|| format!("failed to read `{}`", file.display()))?;
+            Ok((name, text))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -271,6 +312,7 @@ mod tests {
         let files = files(&name).expect("the files");
         let file = |path: &str| &files.iter().find(|(at, _)| at == path).expect("the file").1;
         assert!(file("Cargo.toml").contains("name = \"hello-world\""));
+        assert!(file("Cargo.lock").contains("name = \"hello-world\""));
         expect![[r#"
             package app:hello-world;
 
@@ -283,6 +325,29 @@ mod tests {
         assert!(file("src/lib.rs").contains("world: \"app:hello-world/hello-world\""));
         assert!(file("flake.nix").contains("release/hello_world.wasm $out/component.wasm"));
         assert!(file("flake.nix").contains("components.hello-world = "));
+    }
+
+    // The lock is the one cargo resolves for the app's `Cargo.toml`, so the flake's `--locked`
+    // build takes it as it is.
+    #[test]
+    fn the_lock_is_the_one_cargo_resolves_for_the_app() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let name: Name = "hello-world".parse().expect("a name");
+        for (path, contents) in files(&name).expect("the files") {
+            let path = directory.path().join(path);
+            std::fs::create_dir_all(path.parent().expect("a directory")).expect("the directory");
+            std::fs::write(path, contents).expect("the file");
+        }
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let manifest = directory.path().join("Cargo.toml");
+        let metadata = std::process::Command::new(cargo)
+            .args(["metadata", "--locked", "--offline", "--format-version", "1"])
+            .arg("--manifest-path")
+            .arg(&manifest)
+            .output()
+            .expect("cargo runs");
+        let stderr = String::from_utf8_lossy(&metadata.stderr);
+        assert!(metadata.status.success(), "{stderr}");
     }
 
     // A name with a word that starts with a digit is no WIT identifier.

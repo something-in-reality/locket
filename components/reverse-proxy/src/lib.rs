@@ -11,11 +11,11 @@
 //! Told each change of `locket:declaration@1` and `locket:certificate@1`, and at least every
 //! fifteen minutes, it reads both again. A certificate is its host's alone: the edge serves the
 //! certificates the topic holds for its own host, and orders by ACME, from the directory of its
-//! setting [`DIRECTORY`], each name of the declaration it has no certificate of, or one with a
+//! setting [`ACME`], each name of the declaration it has no certificate of, or one with a
 //! third of its validity left, publishing the order's TLS-ALPN-01 challenge and then the
 //! certificate. It answers the challenge of every edge's order of a name it serves, its own
 //! first, since the CA may connect to any host the name points at. Every private key derives
-//! from its setting [`KEY`](locket::setting::KEY) and a name.
+//! from its seed, the setting [`KEY`](locket::setting::KEY), and a name ([`key`]).
 
 mod acme;
 mod edge;
@@ -31,30 +31,28 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
-use std::str::FromStr;
 use std::sync::{Arc, OnceLock};
 
 use bindings::exports::locket::keyvalue::watcher;
 use bindings::exports::wasi::cli::run;
-use bindings::wasi::config::store;
 use futures::StreamExt as _;
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use futures::future::Either;
+use identity::{Component, Seed};
 use locket::certificate::{self, Certificate};
-use locket::declaration::{Declaration, Signed};
-use locket::guest::Topic;
 use locket::guest::keyvalue::store::Bucket;
 use locket::guest::tcp::SocketError;
+use locket::guest::{Topic, declaration, optional_setting, setting};
+use locket::{Name, Report};
 use wasip3::clocks::{monotonic_clock, system_clock};
 
 use acme::{Acme, Pending};
 use edge::{Edge, Ports};
-use key::Key;
 use plan::{LEASE, State};
 use tls::Certificates;
 
 /// The setting that holds the URL of the ACME directory certificates are ordered from.
-pub const DIRECTORY: &str = "directory";
+pub const ACME: &str = "acme";
 
 /// The setting that holds the port HTTPS is served on: `443`.
 pub const HTTPS: &str = "https";
@@ -70,9 +68,6 @@ pub const PASS_THROUGH: &str = "pass-through";
 /// Why `reverse-proxy` stopped, a connection ended, or an order failed.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// A setting is not set.
-    #[error("no setting `{0}`")]
-    Unset(&'static str),
     /// A setting holds what its grammar refuses.
     #[error("invalid setting `{setting}`")]
     Setting {
@@ -82,9 +77,9 @@ pub enum Error {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// The log refused or failed a request.
+    /// A request of locket failed: a setting, the log, or the declaration.
     #[error(transparent)]
-    Log(#[from] locket::Error),
+    Locket(#[from] locket::Error),
     /// A port cannot be listened on.
     #[error("port {port} unavailable")]
     Listen {
@@ -153,25 +148,13 @@ pub enum Error {
     Request(#[source] rcgen::Error),
 }
 
-/// Returns `error` and each of its causes, joined by `: `.
-fn report(error: &dyn std::error::Error) -> String {
-    let mut report = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        report.push_str(": ");
-        report.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    report
-}
-
 /// The component's settings.
 #[derive(Debug)]
 struct Settings {
     /// The host the edge runs on.
-    host: String,
-    key: Key,
-    directory: String,
+    host: Name,
+    key: Seed<Component>,
+    acme: String,
     ports: Ports,
     passed: BTreeMap<String, SocketAddr>,
 }
@@ -179,57 +162,23 @@ struct Settings {
 impl Settings {
     /// Reads the settings.
     fn read() -> Result<Settings, Error> {
-        let passed = match store::get(PASS_THROUGH).map_err(unavailable)? {
-            Some(value) => {
-                passed::passed(&value).map_err(|source| invalid(PASS_THROUGH, source))?
-            }
+        let passed = match optional_setting::<String>(PASS_THROUGH)? {
+            Some(value) => passed::passed(&value).map_err(|source| Error::Setting {
+                setting: PASS_THROUGH,
+                source: Box::new(source),
+            })?,
             None => BTreeMap::new(),
         };
         Ok(Settings {
             host: setting(locket::setting::HOST)?,
-            key: parsed(locket::setting::KEY)?,
-            directory: setting(DIRECTORY)?,
+            key: setting(locket::setting::KEY)?,
+            acme: setting(ACME)?,
             ports: Ports {
-                https: parsed(HTTPS)?,
-                http: parsed(HTTP)?,
+                https: setting(HTTPS)?,
+                http: setting(HTTP)?,
             },
             passed,
         })
-    }
-}
-
-/// Returns the setting `name`.
-fn setting(name: &'static str) -> Result<String, Error> {
-    store::get(name)
-        .map_err(unavailable)?
-        .ok_or(Error::Unset(name))
-}
-
-/// Returns the setting `name`, parsed.
-fn parsed<T>(name: &'static str) -> Result<T, Error>
-where
-    T: FromStr,
-    T::Err: std::error::Error + Send + Sync + 'static,
-{
-    setting(name)?
-        .parse()
-        .map_err(|source| invalid(name, source))
-}
-
-/// Returns the refusal of the setting `name`, for `source`.
-fn invalid(name: &'static str, source: impl std::error::Error + Send + Sync + 'static) -> Error {
-    Error::Setting {
-        setting: name,
-        source: Box::new(source),
-    }
-}
-
-/// Returns the error of `wasi:config` as a request that may be sent again.
-fn unavailable(error: store::Error) -> Error {
-    match error {
-        store::Error::Upstream(message) | store::Error::Io(message) => {
-            locket::Error::Retry(message).into()
-        }
     }
 }
 
@@ -258,7 +207,7 @@ impl run::Guest for ReverseProxy {
             Ok(never) => match never {},
             Err(error) => error,
         };
-        eprintln!("reverse-proxy stopped: {}", report(&error));
+        eprintln!("reverse-proxy stopped: {}", Report::new(&error));
         Err(())
     }
 }
@@ -284,7 +233,7 @@ async fn serve() -> Result<Infallible, Error> {
     let controller = Rc::new(Controller {
         host: settings.host.clone(),
         key: settings.key,
-        directory: settings.directory,
+        acme: settings.acme,
         passed: settings.passed,
         certificates,
         edge: Rc::clone(&edge),
@@ -305,9 +254,10 @@ async fn serve() -> Result<Infallible, Error> {
 #[derive(Debug)]
 struct Controller {
     /// The host the edge runs on, whose certificates it serves and orders.
-    host: String,
-    key: Key,
-    directory: String,
+    host: Name,
+    key: Seed<Component>,
+    /// The URL of the ACME directory.
+    acme: String,
     passed: BTreeMap<String, SocketAddr>,
     certificates: Arc<Certificates>,
     edge: Rc<Edge>,
@@ -328,7 +278,7 @@ impl Controller {
                     wake
                 }
                 Err(error) => {
-                    eprintln!("certificates not reconciled: {}", report(&error));
+                    eprintln!("certificates not reconciled: {}", Report::new(&error));
                     failures = failures.saturating_add(1);
                     Some(now() + plan::backoff(failures))
                 }
@@ -375,7 +325,7 @@ impl Controller {
             (plan, state.answering(now))
         };
         for (name, error) in self.certificates.hold(&own, &answering, &self.key) {
-            eprintln!("certificate of {name} not served: {}", report(&error));
+            eprintln!("certificate of {name} not served: {}", Report::new(&error));
         }
         for (name, chain) in plan.order {
             wit_bindgen::spawn_local(Rc::clone(self).obtain(name, chain));
@@ -399,7 +349,7 @@ impl Controller {
     async fn obtain(self: Rc<Self>, name: String, chain: Option<String>) {
         let ordered = self.order(&name, chain).await;
         if let Err(error) = &ordered {
-            eprintln!("certificate of {name} not obtained: {}", report(error));
+            eprintln!("certificate of {name} not obtained: {}", Report::new(error));
         }
         self.state.borrow_mut().end(&name, ordered.is_ok(), now());
         wake();
@@ -443,27 +393,20 @@ impl Controller {
         if !self.state.borrow().proceeds(name, now()) {
             return Ok(None);
         }
-        let key = self.key.certificate(name);
+        let key = key::certificate(&self.key, name);
         Ok(Some(pending.finish(name, &key).await?))
     }
 
-    /// Returns the account at the directory, made the first time.
+    /// Returns the account at the ACME directory, made the first time.
     async fn account(&self) -> Result<Rc<Acme>, Error> {
         if let Some(account) = self.account.borrow().clone() {
             return Ok(account);
         }
-        let account = Rc::new(Acme::new(&self.directory, self.key.account(&self.directory)).await?);
+        let key = key::account(&self.key, &self.acme);
+        let account = Rc::new(Acme::new(&self.acme, key).await?);
         *self.account.borrow_mut() = Some(Rc::clone(&account));
         Ok(account)
     }
-}
-
-/// Returns the newest declaration on `locket:declaration@1`; `None` where it holds none.
-async fn declaration() -> Result<Option<Declaration>, Error> {
-    let Some(signed) = Topic::<Signed>::open().await?.newest().await? else {
-        return Ok(None);
-    };
-    Ok(Some(locket::decode(&signed.declaration)?))
 }
 
 /// wit-bindgen's bindings of the world in `world.wit`, and the export of [`ReverseProxy`].
@@ -482,7 +425,7 @@ mod bindings {
             "wasi:http/types@0.3.2": ::wasip3::http::types,
             "wasi:http/client@0.3.2": ::wasip3::http::client,
             "wasi:http/handler@0.3.2": generate,
-            "wasi:config/store@0.2.0-rc.1": generate,
+            "wasi:config/store@0.2.0-rc.1": ::locket::guest::config::store,
         },
     });
 

@@ -3286,14 +3286,18 @@ name = "locket"
 version = "1.0.0"
 dependencies = [
  "blake3",
+ "bytes",
  "expect-test",
  "hex",
+ "http",
+ "http-body-util",
  "iroh-base",
  "jiff 1.1.0",
  "postcard",
  "postcard-schema",
  "proptest",
  "serde",
+ "serde_json",
  "serde_with",
  "thiserror 2.0.21",
  "tokio",
@@ -3352,15 +3356,10 @@ name = "locket-provider"
 version = "1.0.0"
 dependencies = [
  "blake3",
- "bytes",
  "fatfs",
  "gpt",
- "http",
- "http-body-util",
  "locket",
  "ruzstd",
- "serde",
- "serde_json",
  "wasip3",
 ]
 
@@ -4984,8 +4983,6 @@ version = "1.0.0"
 dependencies = [
  "bytes",
  "http",
- "http-body",
- "http-body-util",
  "locket",
  "serde",
  "serde_json",
@@ -4997,14 +4994,13 @@ dependencies = [
 name = "reverse-proxy"
 version = "1.0.0"
 dependencies = [
- "blake3",
  "bytes",
  "futures",
- "hex",
  "http",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "identity",
  "instant-acme",
  "locket",
  "p256",

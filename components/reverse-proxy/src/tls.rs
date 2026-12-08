@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use identity::{Component, Seed};
 use locket::certificate::Certificate;
 use rustls::ServerConfig;
 use rustls::crypto::CryptoProvider;
@@ -14,7 +15,6 @@ use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 
 use crate::Error;
-use crate::key::Key;
 
 /// The ALPN protocol of TLS-ALPN-01.
 pub(crate) const ACME_TLS: &[u8] = b"acme-tls/1";
@@ -43,14 +43,14 @@ impl Certificates {
         &self,
         own: &[Certificate],
         answering: &BTreeMap<String, [u8; 32]>,
-        key: &Key,
+        key: &Seed<Component>,
     ) -> Vec<(String, Error)> {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut named, mut challenges, mut refused) = (Served::new(), Served::new(), Vec::new());
         for Certificate { name, chain, .. } in own {
             let Some(chain) = chain else { continue };
             match made(&held.named, name, chain, || {
-                certified(chain, key.certificate(name))
+                certified(chain, crate::key::certificate(key, name))
             }) {
                 Ok(served) => {
                     named.insert(name.clone(), served);
@@ -64,7 +64,7 @@ impl Certificates {
             }
         }
         for (name, digest) in answering {
-            let answer = || challenge(name, digest, key.certificate(name));
+            let answer = || challenge(name, digest, crate::key::certificate(key, name));
             match made(&held.challenges, name, digest, answer) {
                 Ok(served) => {
                     challenges.insert(name.clone(), served);
@@ -180,20 +180,21 @@ fn challenge(
 mod tests {
     use super::*;
 
-    fn key() -> Key {
+    fn key() -> Seed<Component> {
         "07".repeat(32).parse().expect("a key")
     }
 
     /// Returns a chain of `name` self-signed with the key `key` derives for it.
-    fn chain(key: &Key, name: &str) -> String {
-        let pair = rcgen::KeyPair::try_from(&key.certificate(name)).expect("a key pair");
+    fn chain(key: &Seed<Component>, name: &str) -> String {
+        let pair =
+            rcgen::KeyPair::try_from(&crate::key::certificate(key, name)).expect("a key pair");
         let params = rcgen::CertificateParams::new(vec![name.to_owned()]).expect("a name");
         params.self_signed(&pair).expect("a certificate").pem()
     }
 
     fn certificate(name: &str, chain: Option<String>, challenge: Option<[u8; 32]>) -> Certificate {
         Certificate {
-            host: "edge".into(),
+            host: locket::Name::from_static("edge"),
             name: name.into(),
             chain,
             challenge,
@@ -210,14 +211,21 @@ mod tests {
     fn a_chain_is_served_with_the_key_derived_for_its_name_alone() {
         let key = key();
         let chain = chain(&key, "example.org");
-        assert!(certified(&chain, key.certificate("example.org")).is_ok());
-        let other = certified(&chain, key.certificate("other.example.org"));
+        assert!(certified(&chain, crate::key::certificate(&key, "example.org")).is_ok());
+        let other = certified(&chain, crate::key::certificate(&key, "other.example.org"));
         assert!(matches!(other, Err(Error::Unsigned(_))));
     }
 
     #[test]
     fn a_challenge_certificate_is_made_for_a_dns_name() {
-        assert!(challenge("example.org", &[1; 32], key().certificate("example.org")).is_ok());
+        assert!(
+            challenge(
+                "example.org",
+                &[1; 32],
+                crate::key::certificate(&key(), "example.org")
+            )
+            .is_ok()
+        );
     }
 
     #[test]

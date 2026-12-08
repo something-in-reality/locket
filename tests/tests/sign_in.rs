@@ -12,30 +12,24 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Debug;
-use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use bytes::Bytes;
 use http::header::{AUTHORIZATION, CONTENT_TYPE, SET_COOKIE};
 use http::{HeaderMap, StatusCode};
 use http_body_util::{BodyExt as _, Full};
 use identity::{Locket as Level, Seed};
-use kernel::Native;
 use kernel::test::Locket;
 use locket::Event as _;
 use locket::Name;
-use locket::Topic;
 use locket::declaration::{Access, Declaration, Issuer, Setting, Signed, Use, World};
 use locket::interface::HTTP_HANDLER;
 use locket::log::DeadLetter;
 use locket::mail::Message;
-use log::{Offset, Put};
-use manifest::Requirements;
 
-use common::Natives;
+use common::{Natives, Probe, TEST, example, name, once, place, requirements, source, within};
+use serde::de::DeserializeOwned;
 
 /// A host at the edge.
 const EDGE: &str = "edge";
@@ -48,9 +42,6 @@ const STORE: &str = "store";
 
 /// The hosts.
 const HOSTS: [&str; 3] = [EDGE, WEST, STORE];
-
-/// The test's own component, on [`EDGE`] and [`WEST`].
-const TEST: &str = "test";
 
 /// The component that signs people in.
 const AUTHENTICATION: &str = "authentication";
@@ -80,52 +71,8 @@ type Answer = (StatusCode, HeaderMap, Bytes);
 /// refused.
 type Sent = (String, Vec<String>, bool);
 
-/// A test locket running sign-in, each host's `log`, and what the vendor was sent.
-struct Test {
-    locket: Locket,
-    logs: BTreeMap<String, log::native::Component>,
-    /// The declaration the hosts were last handed.
-    declaration: Declaration,
-    sent: Arc<Mutex<Vec<Sent>>>,
-    _directory: tempfile::TempDir,
-}
-
-/// The test's own component: it imports `wasi:http/handler`, as `reverse-proxy` does, reads
-/// `locket:mail@1` and `locket:dead-letter@1`, and publishes the declaration.
-struct Edge;
-
-impl Native for Edge {
-    const NAME: &'static str = TEST;
-}
-
-/// Returns the file of the built component `name`.
-fn wasm(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../target/wasm32-wasip3/release")
-        .join(format!("{name}.wasm"))
-}
-
-/// Returns what the `component.toml` in `directory`, of the tree, states.
-fn requirements(directory: &str) -> Requirements {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join(directory)
-        .join(Requirements::FILE);
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()));
-    text.parse::<Requirements>()
-        .unwrap_or_else(|error| panic!("`{directory}`: {error}"))
-}
-
-/// Returns `text` as a name of the key's derivations.
-fn name(text: &str) -> Name {
-    text.parse().expect("a name")
-}
-
-/// Returns `name` as a topic.
-fn topic(name: &str) -> Topic {
-    name.parse().expect("the contract's topics are topics")
-}
+/// A test locket running sign-in, and the stand-in of the vendor's record of what it was sent.
+type Test = common::Test<Arc<Mutex<Vec<Sent>>>>;
 
 /// Answers the vendor's request `request`, recording it in `sent`: an email to [`BOB`] is refused
 /// as Resend refuses an invalid one, and any other sent.
@@ -182,31 +129,21 @@ async fn built() -> Test {
         .stores(&[STORE]);
     let mut builder = natives
         .add(builder, &HOSTS, directory.path())
-        .native(&[EDGE, WEST], edge, |_, _| Edge)
+        .native(&[EDGE, WEST], edge, |_, _| Probe)
         .edit(TEST, move |test| test.grants.topics = topics)
         .vendor(resend::HOST, move |request| {
             let answer = vendor(&recorded, &request);
             async move { answer }
         });
-    let placed: [(&str, &str, &[&str]); 5] = [
-        (AUTHENTICATION, "components/authentication", &[EDGE, WEST]),
-        ("resend", "components/resend", &[EDGE]),
-        ("secrets", "components/secrets", &[EDGE]),
-        ("site", "examples/site", &[EDGE]),
-        ("prover", "examples/prover", &[EDGE]),
+    let placed: [(&str, PathBuf, &[&str]); 5] = [
+        (AUTHENTICATION, source(AUTHENTICATION), &[EDGE, WEST]),
+        ("resend", source("resend"), &[EDGE]),
+        ("secrets", source("secrets"), &[EDGE]),
+        ("site", example("site"), &[EDGE]),
+        ("prover", example("prover"), &[EDGE]),
     ];
     for (component, directory, hosts) in placed {
-        let requirements = requirements(directory);
-        for (topic, &keep) in &requirements.topics {
-            builder = builder.topic(topic, keep);
-        }
-        builder = builder.component(component, wasm(component), hosts).edit(
-            component,
-            move |component| {
-                component.memory = requirements.memory;
-                component.grants = requirements.grants;
-            },
-        );
+        builder = place(builder, component, &directory, hosts);
     }
     let value = |value: &str| Setting::Value(value.into());
     let settings = BTreeMap::from([
@@ -230,67 +167,17 @@ async fn built() -> Test {
             site.access = vec![Access::Address(ALICE.into())];
         });
     let locket = builder.build().await;
-    let logs = natives.logs();
-    let mut test = Test {
-        declaration: locket.declaration().clone(),
-        locket,
-        logs,
-        sent,
-        _directory: directory,
-    };
+    let mut test = Test::new(locket, &natives, directory, sent);
     let keys = vec![test.issuer(EDGE), test.issuer(WEST)];
     test.declare(|declaration| {
         declaration.issuer = Some(Issuer {
             component: Name::from_static(AUTHENTICATION),
             keys,
         });
-    })
-    .await;
+    });
+    test.publish(&test.signed()).await;
     within(60, test.locket.running()).await;
     test
-}
-
-/// Awaits `future`, failing past `seconds`.
-async fn within<T>(seconds: u64, future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(seconds), future)
-        .await
-        .expect("in time")
-}
-
-/// Returns what `attempt` returns once it is `Ok`, trying again for a minute.
-async fn until<T, E: Debug, F: Future<Output = Result<T, E>>>(mut attempt: impl FnMut() -> F) -> T {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        match attempt().await {
-            Ok(value) => return value,
-            Err(error) => {
-                assert!(
-                    tokio::time::Instant::now() < deadline,
-                    "still failing: {error:?}"
-                );
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-/// Returns what `read` returns once `holds` is true of it, reading again for a minute.
-async fn once<T: Debug, F: Future<Output = T>>(
-    mut read: impl FnMut() -> F,
-    holds: impl Fn(&T) -> bool,
-) -> T {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        let read = read().await;
-        if holds(&read) {
-            return read;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "never held: {read:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
 }
 
 /// Returns the token the `Set-Cookie` of `headers` carries in [`locket::SESSION`].
@@ -318,7 +205,7 @@ impl Test {
 
     /// Returns the directory of [`EDGE`] that `secrets` is granted.
     fn secrets(&self) -> PathBuf {
-        let granted = requirements("components/secrets").grants.filesystem;
+        let granted = requirements(&source("secrets")).grants.filesystem;
         let (path, _) = granted
             .first_key_value()
             .expect("`secrets` is granted a directory");
@@ -326,28 +213,6 @@ impl Test {
             .directories(EDGE)
             .root
             .join(path.trim_start_matches('/'))
-    }
-
-    /// Hands every host the declaration `edit` makes of the last one, its serial one above, and
-    /// publishes it on `locket:declaration@1`.
-    async fn declare(&mut self, edit: impl FnOnce(&mut Declaration)) {
-        edit(&mut self.declaration);
-        self.declaration.serial += 1;
-        self.locket.declare(&self.declaration);
-        self.publish(&self.locket.sign(&self.declaration)).await;
-    }
-
-    /// Publishes `signed` on `locket:declaration@1`, as the command does.
-    async fn publish(&self, signed: &Signed) {
-        let signed = locket::encode(signed);
-        let log = self.logs[EDGE].log();
-        let put = || Put {
-            topic: Signed::TOPIC,
-            key: String::new(),
-            value: Some(signed.clone()),
-            when: None,
-        };
-        until(|| log.append(TEST, vec![put()])).await;
     }
 
     /// Sends `request` with `body` from the edge of `host`, from the holder of `token` where one
@@ -403,30 +268,30 @@ impl Test {
         self.send(EDGE, request, Bytes::new(), token).await
     }
 
-    /// Returns the value of every event of `name`, in order.
-    async fn events(&self, name: &str) -> Vec<Vec<u8>> {
-        let (log, topic) = (self.logs[EDGE].log(), topic(name));
-        let events = until(|| log.range(TEST, &topic, Offset::from(0), 256)).await;
-        events.into_iter().filter_map(|event| event.value).collect()
+    /// Returns the value of every event of `topic`, decoded, in order.
+    async fn decoded<T: DeserializeOwned>(&self, topic: &str) -> Vec<T> {
+        let events = self.events(topic).await;
+        let decode = |value: Vec<u8>| locket::decode(&value).expect("an event of the topic");
+        events
+            .into_iter()
+            .filter_map(|event| event.value)
+            .map(decode)
+            .collect()
     }
 
     /// Returns every message on `locket:mail@1`, in order.
     async fn mail(&self) -> Vec<Message> {
-        let events = self.events(&Message::TOPIC).await;
-        let decode = |value: Vec<u8>| locket::decode(&value).expect("a message");
-        events.into_iter().map(decode).collect()
+        self.decoded(&Message::TOPIC).await
     }
 
     /// Returns every event of `locket:dead-letter@1`, in order.
     async fn dead(&self) -> Vec<DeadLetter> {
-        let events = self.events(&DeadLetter::TOPIC).await;
-        let decode = |value: Vec<u8>| locket::decode(&value).expect("a dead letter");
-        events.into_iter().map(decode).collect()
+        self.decoded(&DeadLetter::TOPIC).await
     }
 
     /// Returns what the vendor was sent, in order.
     fn sent(&self) -> Vec<Sent> {
-        self.sent.lock().expect("the record is whole").clone()
+        self.stand_in.lock().expect("the record is whole").clone()
     }
 
     /// Returns the token of the link mailed to `address`, once one is.
@@ -543,7 +408,8 @@ async fn a_declaration_on_the_topic_the_locket_s_key_did_not_sign_is_not_believe
     assert_eq!(page, authentication::page::sent(CAROL).into_bytes());
     let mail = test.mail().await;
     assert!(mail.iter().all(|message| message.to != [CAROL]), "{mail:?}");
-    test.declare(list_carol).await;
+    test.declare(list_carol);
+    test.publish(&test.signed()).await;
     assert_eq!(test.ask(CAROL).await.0, StatusCode::OK);
     test.link(CAROL).await;
 }
@@ -621,8 +487,8 @@ async fn secrets_writes_each_setting_as_a_file_a_sealed_one_opened_and_removes_t
                 Setting::Sealed(BTreeMap::from([(Name::from_static(EDGE), sealed)])),
             ),
         ]);
-    })
-    .await;
+    });
+    test.publish(&test.signed()).await;
     let expected = BTreeMap::from([
         ("greeting".to_owned(), "hello".to_owned()),
         ("token".to_owned(), "re_123".to_owned()),
@@ -634,8 +500,8 @@ async fn secrets_writes_each_setting_as_a_file_a_sealed_one_opened_and_removes_t
             .get_mut("secrets")
             .expect("`secrets` is placed");
         secrets.settings.remove("greeting");
-    })
-    .await;
+    });
+    test.publish(&test.signed()).await;
     let expected = BTreeMap::from([("token".to_owned(), "re_123".to_owned())]);
     once(|| test.placed(), |placed| *placed == expected).await;
 }

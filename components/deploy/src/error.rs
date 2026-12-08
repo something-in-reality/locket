@@ -66,7 +66,7 @@ impl From<Error> for locket::Error {
         match error {
             Error::Locket(error) => error,
             Error::Nix(error) => locket::Error::Reject(error.reason()),
-            error => locket::Error::Reject(nix_store::reconcile::report(&error)),
+            error => locket::Error::Reject(locket::Report::new(&error).to_string()),
         }
     }
 }

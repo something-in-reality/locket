@@ -7,16 +7,15 @@
 
 use std::collections::BTreeMap;
 
-use locket::Hash;
 use locket::blob::{COMPONENT, Object};
+use locket::guest::filesystem::{directory, failed};
 use locket::guest::{Container, Topic};
 use locket::nix::{Run, State, StorePath};
+use locket::{Hash, Name};
 use nix_store::log::Building;
 use nix_store::proc::{self, Child};
-use nix_store::reconcile::report;
 use nix_store::{Cache, Error, Result};
 use serde::Deserialize;
-use wasip3::filesystem::preopens;
 use wasip3::filesystem::types::{DescriptorFlags, ErrorCode, OpenFlags, PathFlags};
 use wit_bindgen::StreamResult;
 
@@ -100,9 +99,9 @@ impl Progress {
     }
 
     /// Returns the run's state while the builder on `host` builds.
-    pub fn state(&self, host: &str) -> State {
+    pub fn state(&self, host: &Name) -> State {
         State::Building {
-            host: host.to_owned(),
+            host: host.clone(),
             built: self.built,
             line: self.line.clone(),
         }
@@ -160,17 +159,14 @@ impl Held {
 /// Returns a failure that may pass ([`Error::is_transient`]).
 pub async fn realise(
     cache: Cache,
-    host: &str,
+    host: &Name,
     derivation: &StorePath,
     held: &mut Held,
 ) -> Result<State> {
     match built(cache, host, derivation, held).await {
         Err(error) if !error.is_transient() => Ok(State::Failed {
-            host: host.to_owned(),
-            reason: match error {
-                Error::Exited { cause, .. } if !cause.is_empty() => cause,
-                error => report(&error),
-            },
+            host: host.clone(),
+            reason: error.reason(),
         }),
         built => built,
     }
@@ -178,7 +174,12 @@ pub async fn realise(
 
 /// Builds `derivation`, copies its outputs to `cache`, and writes the component its output
 /// [`OUT`] holds.
-async fn built(cache: Cache, host: &str, derivation: &StorePath, held: &mut Held) -> Result<State> {
+async fn built(
+    cache: Cache,
+    host: &Name,
+    derivation: &StorePath,
+    held: &mut Held,
+) -> Result<State> {
     let mut child = Child::spawn(proc::nix(arguments(cache, derivation))).await?;
     let mut progress = Progress::default();
     while let Some(building) = child.next().await {
@@ -203,15 +204,8 @@ async fn built(cache: Cache, host: &str, derivation: &StorePath, held: &mut Held
 /// Writes the file [`FILE`] of `out` as the object [`object`] of the container
 /// [`COMPONENT`], and returns it; `None` where `out` holds no such file.
 async fn component(out: &StorePath) -> Result<Option<Object>> {
-    let unread = |file: &str, code: ErrorCode| {
-        Error::from(locket::Error::Reject(format!(
-            "`{file}` does not read: {code:?}"
-        )))
-    };
-    let store = preopens::get_directories()
-        .into_iter()
-        .find_map(|(directory, path)| (path == STORE).then_some(directory))
-        .ok_or_else(|| locket::Error::Reject(format!("`{STORE}` is not granted")))?;
+    let unread = |file: &str, code| failed(&format!("read `{file}`"), code);
+    let store = directory(STORE)?;
     let file = format!("{}/{FILE}", object(out).trim_end_matches(".wasm"));
     let opened = store
         .open_at(
@@ -224,7 +218,7 @@ async fn component(out: &StorePath) -> Result<Option<Object>> {
     let opened = match opened {
         Ok(opened) => opened,
         Err(ErrorCode::NoEntry) => return Ok(None),
-        Err(code) => return Err(unread(&file, code)),
+        Err(code) => return Err(unread(&file, code).into()),
     };
     let (mut content, end) = opened.read_via_stream(0);
     let container = Container::open(&COMPONENT).await?;
@@ -324,9 +318,9 @@ mod tests {
         assert!(!progress.read(Building::Line("compiling".into())));
         assert!(progress.read(builds(1)));
         assert_eq!(
-            progress.state("exeter"),
+            progress.state(&Name::from_static("exeter")),
             State::Building {
-                host: "exeter".into(),
+                host: Name::from_static("exeter"),
                 built: 1,
                 line: "compiling".into()
             }

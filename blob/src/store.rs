@@ -248,7 +248,7 @@ impl Store {
             }
             match self.pull(hash, provider).await {
                 Ok(()) => break,
-                Err(error) => reasons.push(format!("{provider}: {}", error.chain())),
+                Err(error) => reasons.push(format!("{provider}: {}", locket::Report::new(&error))),
             }
         }
         if !self.complete(hash).await? {

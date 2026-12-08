@@ -77,7 +77,7 @@ impl Project {
 
     /// Returns the directory of images.
     fn images(&self) -> Result<Descriptor> {
-        provider::directory(&self.images)
+        locket::guest::filesystem::directory(&self.images)
     }
 
     /// Returns the staging bucket of `host`.

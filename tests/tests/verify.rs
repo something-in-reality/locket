@@ -8,28 +8,22 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Debug;
-use std::future::Future;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use bytes::Bytes;
-use common::Natives;
+use common::{Natives, Probe, TEST, example, once, place, until, within, worlds};
 use http::header::{AUTHORIZATION, CONTENT_TYPE, LOCATION};
 use http::{HeaderMap, StatusCode};
 use http_body_util::{BodyExt as _, Full};
 use identity::SecretKey;
 use identity::paseto::{self, Claims};
-use kernel::Native;
 use kernel::test::{EPOCH, Locket};
 use locket::declaration::{Access, Issuer, Setting, Use, World};
 use locket::interface::HTTP_HANDLER;
 use locket::mail::Message;
 use locket::{Event as _, Hash, Principal};
-use log::{Offset, Put};
-use manifest::Requirements;
+use log::Put;
 use verify::Proof;
-use wit_parser::{Resolve, WorldItem, WorldKey};
 
 /// The host at the edge, which runs `site`.
 const EDGE: &str = "edge";
@@ -43,9 +37,6 @@ const STORE: &str = "store";
 /// The hosts.
 const HOSTS: [&str; 3] = [EDGE, WORKER, STORE];
 
-/// The test's own component, on [`EDGE`].
-const TEST: &str = "test";
-
 /// The name `site` serves.
 const NAME: &str = "proofs.test";
 
@@ -55,56 +46,12 @@ const ALICE: &str = "alice@example.org";
 /// A response: its status, its headers and its body.
 type Answer = (StatusCode, HeaderMap, Bytes);
 
-/// A test locket running the verification tool, and each host's `log`.
-struct Test {
-    locket: Locket,
-    logs: BTreeMap<String, log::native::Component>,
-    blobs: BTreeMap<String, blob::Component>,
-    _directory: tempfile::TempDir,
-}
-
-/// The test's own component: it imports `wasi:http/handler`, as `reverse-proxy` does, and reads
-/// the topics the tests assert on.
-struct Edge;
-
-impl Native for Edge {
-    const NAME: &'static str = TEST;
-}
-
-/// Returns the directory of the example `name`.
-fn example(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../examples")
-        .join(name)
-}
-
-/// Returns the file of the built example `name`.
-fn wasm(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../target/wasm32-wasip3/release")
-        .join(format!("{name}.wasm"))
-}
-
-/// Returns what the `component.toml` of the example `name` states.
-fn requirements(name: &str) -> Requirements {
-    let path = example(name).join(Requirements::FILE);
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()));
-    text.parse::<Requirements>()
-        .unwrap_or_else(|error| panic!("`{name}`: {error}"))
-}
+/// A test locket running the verification tool.
+type Test = common::Test;
 
 /// Returns the key that signs the tokens the tests send.
 fn issuer() -> SecretKey {
     SecretKey::from_bytes(&[10; 32])
-}
-
-/// Returns whether `interface` is of `wasi:cli`, `wasi:clocks` or `wasi:random`, at any version:
-/// the kernel serves them to every component with no grant, and Rust's std imports them.
-fn served(interface: &str) -> bool {
-    ["wasi:cli/", "wasi:clocks/", "wasi:random/"]
-        .iter()
-        .any(|package| interface.starts_with(package))
 }
 
 /// Returns `notifier`'s settings.
@@ -145,19 +92,10 @@ async fn built(collect: Option<Duration>) -> Test {
     ]);
     builder = natives
         .add(builder.stores(&[STORE]), &HOSTS, directory.path())
-        .native(&[EDGE], edge, |_, _| Edge)
+        .native(&[EDGE], edge, |_, _| Probe)
         .edit(TEST, move |test| test.grants.topics = reads);
     for (name, host) in [("site", EDGE), ("prover", WORKER), ("notifier", WORKER)] {
-        let requirements = requirements(name);
-        for (topic, &keep) in &requirements.topics {
-            builder = builder.topic(topic, keep);
-        }
-        builder = builder
-            .component(name, wasm(name), &[host])
-            .edit(name, move |component| {
-                component.memory = requirements.memory;
-                component.grants = requirements.grants;
-            });
+        builder = place(builder, name, &example(name), &[host]);
     }
     let notified = settings();
     builder = builder
@@ -176,55 +114,7 @@ async fn built(collect: Option<Duration>) -> Test {
         });
     let locket = builder.build().await;
     within(60, locket.running()).await;
-    Test {
-        locket,
-        logs: natives.logs(),
-        blobs: natives.blobs(),
-        _directory: directory,
-    }
-}
-
-/// Awaits `future`, failing past `seconds`.
-async fn within<T>(seconds: u64, future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(seconds), future)
-        .await
-        .expect("in time")
-}
-
-/// Returns what `attempt` returns once it is `Ok`, trying again for a minute.
-async fn until<T, E: Debug, F: Future<Output = Result<T, E>>>(mut attempt: impl FnMut() -> F) -> T {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        match attempt().await {
-            Ok(value) => return value,
-            Err(error) => {
-                assert!(
-                    tokio::time::Instant::now() < deadline,
-                    "still failing: {error:?}"
-                );
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-/// Returns what `read` returns once `holds` is true of it, reading again for a minute.
-async fn once<T: Debug, F: Future<Output = T>>(
-    mut read: impl FnMut() -> F,
-    holds: impl Fn(&T) -> bool,
-) -> T {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        let read = read().await;
-        if holds(&read) {
-            return read;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "never held: {read:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    Test::new(locket, &natives, directory, ())
 }
 
 impl Test {
@@ -297,16 +187,13 @@ impl Test {
 
     /// Returns the newest proof of `workload` on `verify:proofs@1`.
     async fn proof(&self, workload: &str) -> Option<Proof> {
-        let (log, topic) = (self.logs[EDGE].log(), Proof::TOPIC);
-        let event = until(|| log.get(TEST, &topic, workload)).await;
-        let value = event.and_then(|event| event.value)?;
+        let value = self.newest(&Proof::TOPIC, workload).await?;
         Some(locket::decode(&value).expect("a proof is postcard of a `Proof`"))
     }
 
     /// Returns every message on `locket:mail@1`, in order.
     async fn mail(&self) -> Vec<Message> {
-        let (log, topic) = (self.logs[EDGE].log(), Message::TOPIC);
-        let events = until(|| log.range(TEST, &topic, Offset::from(0), 256)).await;
+        let events = self.events(&Message::TOPIC).await;
         let value = |event: log::Event| event.value;
         let decode = |value: Vec<u8>| locket::decode(&value).expect("a message");
         events.into_iter().filter_map(value).map(decode).collect()
@@ -343,34 +230,6 @@ impl Test {
         within(60, self.blobs[host].swept()).await;
         within(60, self.blobs[host].swept()).await;
     }
-}
-
-/// Returns the interfaces `world.wit` of the example `name` imports and exports, but those
-/// [`served`] names.
-fn stated(name: &str) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut resolve = Resolve::default();
-    let (package, _) = resolve.push_dir(example(name)).expect("the world resolves");
-    let world = resolve
-        .select_world(&[package], None)
-        .expect("the package states one world");
-    let world = &resolve.worlds[world];
-    let interface = |(key, item): (&WorldKey, &WorldItem)| {
-        matches!(item, WorldItem::Interface { .. }).then(|| resolve.name_world_key(key))
-    };
-    let unserved = |interface: &String| !served(interface);
-    let imports = world
-        .imports
-        .iter()
-        .filter_map(interface)
-        .filter(unserved)
-        .collect();
-    let exports = world
-        .exports
-        .iter()
-        .filter_map(interface)
-        .filter(unserved)
-        .collect();
-    (imports, exports)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -431,6 +290,26 @@ async fn the_site_names_the_person_the_kernel_proved_and_an_anonymous_request_ha
         test.proof("theirs").await,
         Some(proved("theirs", 10, &Principal::Anonymous))
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_container_the_site_is_not_granted_is_refused_not_retried() {
+    let test = built(None).await;
+    assert_eq!(
+        test.prove("sha-chain", 10, None).await.0,
+        StatusCode::SEE_OTHER
+    );
+    let mut declaration = test.locket.declaration().clone();
+    declaration.serial += 1;
+    let site = declaration.components.get_mut("site").expect("the site");
+    site.grants.containers.remove(&verify::TRANSCRIPTS);
+    test.locket.declare(&declaration);
+    let refused = once(
+        || test.get("/transcript/sha-chain", None),
+        |answer| answer.0 == StatusCode::BAD_REQUEST,
+    );
+    let (_, headers, _) = refused.await;
+    assert_eq!(headers[CONTENT_TYPE], "text/html; charset=utf-8");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -510,25 +389,5 @@ async fn a_proof_proved_again_replaces_the_first_and_a_sweep_once_its_hold_lapse
 async fn each_built_component_imports_and_exports_exactly_what_its_world_wit_states_beside_what_every_component_is_served()
  {
     let names = ["site", "prover", "notifier"];
-    let mut builder = Locket::builder().host(EDGE);
-    for name in names {
-        builder = builder.component(name, wasm(name), &[]);
-    }
-    let locket = builder.build().await;
-    let unserved = |interfaces: &[String]| -> BTreeSet<String> {
-        interfaces
-            .iter()
-            .filter(|interface| !served(interface))
-            .cloned()
-            .collect()
-    };
-    for name in names {
-        let built = &locket.declaration().components[name].world;
-        let built = (unserved(&built.imports), unserved(&built.exports));
-        assert_eq!(
-            built,
-            stated(name),
-            "`{name}`: the built component, then its world.wit"
-        );
-    }
+    worlds(&names.map(|name| (name, example(name)))).await;
 }

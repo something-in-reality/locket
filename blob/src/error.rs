@@ -82,27 +82,15 @@ impl Error {
             | Error::Decode(_) => false,
         }
     }
-
-    /// Returns the error and its causes, each after a colon: the text `locket:blobstore`'s
-    /// `error` carries.
-    pub(crate) fn chain(&self) -> String {
-        let mut text = self.to_string();
-        let mut source = std::error::Error::source(self);
-        while let Some(cause) = source {
-            text.push_str(": ");
-            text.push_str(&cause.to_string());
-            source = cause.source();
-        }
-        text
-    }
 }
 
 impl From<Error> for locket::Error {
     fn from(error: Error) -> locket::Error {
+        let text = locket::Report::new(&error).to_string();
         if error.is_transient() {
-            locket::Error::Retry(error.chain())
+            locket::Error::Retry(text)
         } else {
-            locket::Error::Reject(error.chain())
+            locket::Error::Reject(text)
         }
     }
 }

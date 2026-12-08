@@ -43,7 +43,7 @@ impl Error {
     pub fn reason(&self) -> String {
         match self {
             Error::Exited { cause, .. } if !cause.is_empty() => cause.clone(),
-            error => crate::reconcile::report(error),
+            error => locket::Report::new(error).to_string(),
         }
     }
 }

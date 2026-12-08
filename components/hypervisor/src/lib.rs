@@ -12,11 +12,11 @@
 //! directory. A guest has no address.
 
 use bindings::exports::locket::machine::provider as wit;
-use bindings::wasi::config::store;
+use locket::Result;
 use locket::declaration::Platform;
 use locket::guest::component::types;
+use locket::guest::setting;
 use locket::provider::{Change, Machine, Outcome, Ports};
-use locket::{Error, Result};
 use provider::Account as _;
 use provider::image::IMAGES;
 
@@ -58,18 +58,10 @@ impl wit::Guest for Component {
 /// Returns the guests the settings name.
 fn guests() -> Result<Guests> {
     Guests::new(
-        &setting(GUESTS)?,
-        &setting(IMAGES)?,
-        &setting(locket::setting::LOCKET)?,
+        &setting::<String>(GUESTS)?,
+        &setting::<String>(IMAGES)?,
+        &setting::<String>(locket::setting::LOCKET)?,
     )
-}
-
-/// Returns the setting `name`.
-fn setting(name: &str) -> Result<String> {
-    let value = store::get(name).map_err(|error| match error {
-        store::Error::Upstream(message) | store::Error::Io(message) => Error::Retry(message),
-    })?;
-    value.ok_or_else(|| Error::Reject(format!("no setting `{name}`")))
 }
 
 impl From<wit::Machine> for Machine {
@@ -165,7 +157,7 @@ mod bindings {
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
-            "wasi:config/store@0.2.0-rc.1": generate,
+            "wasi:config/store@0.2.0-rc.1": ::locket::guest::config::store,
         },
     });
 

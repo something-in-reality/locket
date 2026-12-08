@@ -14,10 +14,10 @@ workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-locket = { workspace = true, features = ["sockets"] }
+locket = { workspace = true, features = ["http", "sockets"] }
+# The seed its keys derive from: the setting `key`.
+identity.workspace = true
 thiserror.workspace = true
-blake3.workspace = true
-hex.workspace = true
 futures.workspace = true
 url.workspace = true
 wasip3.workspace = true

@@ -1,5 +1,5 @@
-//! ACME (RFC 8555) by instant-acme, its requests sent through `wasi:http/client`, its
-//! authorizations answered by TLS-ALPN-01 (RFC 8737).
+//! ACME (RFC 8555) by instant-acme, its requests sent through `wasi:http/client`
+//! (`locket::guest::http`), its authorizations answered by TLS-ALPN-01 (RFC 8737).
 //!
 //! An order is begun ([`Acme::order`]), its challenge's digest published for every edge to
 //! answer, and then finished ([`Pending::finish`]).
@@ -15,10 +15,9 @@ use instant_acme::{
     Account, AuthorizationStatus, BodyWrapper, BytesResponse, ChallengeType, HttpClient,
     Identifier, NewOrder, Order, OrderStatus,
 };
+use locket::guest::http as client;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use wasip3::clocks::monotonic_clock;
-use wasip3::http::client;
-use wasip3::http_compat::{http_from_wasi_response, http_into_wasi_request};
 
 use crate::Error;
 use crate::plan::LEASE;
@@ -53,19 +52,16 @@ impl HttpClient for Transport {
 async fn send(
     request: http::Request<BodyWrapper<Bytes>>,
 ) -> Result<BytesResponse, instant_acme::Error> {
-    let failed = |code: wasip3::http::types::ErrorCode| {
-        instant_acme::Error::Other(format!("request failed: {code:?}").into())
-    };
-    let request = http_into_wasi_request(request).map_err(failed)?;
-    let response = client::send(request).await.map_err(failed)?;
-    let (parts, body) = http_from_wasi_response(response)
-        .map_err(failed)?
-        .into_parts();
-    let body = body.collect().await.map_err(failed)?.to_bytes();
-    Ok(BytesResponse::from(http::Response::from_parts(
-        parts,
-        Full::new(body),
-    )))
+    let (parts, body) = request.into_parts();
+    let Ok(body) = body.collect().await;
+    let request = http::Request::from_parts(parts, body.to_bytes());
+    let answer = client::send(request)
+        .await
+        .map_err(|error| instant_acme::Error::Other(Box::new(error)))?;
+    let mut response = http::Response::new(Full::new(answer.body));
+    *response.status_mut() = answer.status;
+    *response.headers_mut() = answer.headers;
+    Ok(BytesResponse::from(response))
 }
 
 /// An account at an ACME directory.

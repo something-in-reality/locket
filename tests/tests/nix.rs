@@ -12,29 +12,22 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
-use std::future::Future;
-use std::net::{Ipv4Addr, TcpListener};
-use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::Natives;
-use kernel::Native;
+use common::{Natives, Probe, TEST, free, granted, once, place, source, until, within, worlds};
 use kernel::proc::Command;
 use kernel::test::{Builder, Locket, Output};
-use locket::Topic;
 use locket::blob::{COMPONENT, Object};
-use locket::declaration::{Declaration, Platform, Setting, Signed, Use, World};
+use locket::declaration::{Platform, Setting, Signed, Use, World};
 use locket::nix::{Derivation, NAR, Narinfo as Published, Run, State, StorePath};
 use locket::{Event as _, Hash};
-use log::{Offset, Put};
-use manifest::Requirements;
+use log::Offset;
 use nix_store::Cache;
 use nix_store::cache::PORT;
 use nix_store::proc::nix;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use wit_parser::{Resolve, WorldItem, WorldKey};
 
 /// The store host.
 const STORE: &str = "store";
@@ -44,9 +37,6 @@ const OTHER: &str = "other";
 
 /// The hosts.
 const HOSTS: [&str; 2] = [STORE, OTHER];
-
-/// The test's own component, on every host.
-const TEST: &str = "test";
 
 /// The cache's component.
 const CACHE: &str = "nix-cache";
@@ -83,111 +73,12 @@ in rec {
 }
 "#;
 
-/// The test's own component: it reads and publishes the topics the tests assert on.
-struct Probe;
-
-impl Native for Probe {
-    const NAME: &'static str = TEST;
-}
-
-/// Returns the topics the test's own component uses, and how.
-fn granted() -> BTreeMap<Topic, BTreeSet<Use>> {
-    [
-        (Signed::TOPIC, &[Use::Read, Use::Produce][..]),
-        (Published::TOPIC, &[Use::Read]),
-        (NAR, &[Use::Read, Use::Produce]),
-        (Run::TOPIC, &[Use::Read, Use::Produce]),
-        (Derivation::TOPIC, &[Use::Produce]),
-        (COMPONENT, &[Use::Read]),
-    ]
-    .into_iter()
-    .map(|(topic, uses)| (topic.to_owned(), uses.iter().copied().collect()))
-    .collect()
-}
-
-/// Returns the directory of the component `name`.
-fn source(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../components")
-        .join(name)
-}
-
-/// Returns the file of the built component `name`.
-fn wasm(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../target/wasm32-wasip3/release")
-        .join(format!("{}.wasm", name.replace('-', "_")))
-}
-
-/// Returns what the `component.toml` of the component `name` states.
-fn requirements(name: &str) -> Requirements {
-    let path = source(name).join(Requirements::FILE);
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()));
-    text.parse::<Requirements>()
-        .unwrap_or_else(|error| panic!("`{name}`: {error}"))
-}
-
-/// Returns a port of loopback no socket holds now.
-fn free() -> u16 {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a free port");
-    listener.local_addr().expect("a bound address").port()
-}
-
-/// Returns `name` as a topic.
-fn named(name: &str) -> Topic {
-    name.parse().expect("the contract's topics are topics")
-}
-
 /// Returns `arguments` as owned strings.
 fn strings(arguments: &[&str]) -> Vec<String> {
     arguments
         .iter()
         .map(|&argument| argument.to_owned())
         .collect()
-}
-
-/// Awaits `future`, failing past `seconds`.
-async fn within<T>(seconds: u64, future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(seconds), future)
-        .await
-        .expect("in time")
-}
-
-/// Returns what `attempt` returns once it is `Ok`, trying again for a minute.
-async fn until<T, E: Debug, F: Future<Output = Result<T, E>>>(mut attempt: impl FnMut() -> F) -> T {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        match attempt().await {
-            Ok(value) => return value,
-            Err(error) => {
-                assert!(
-                    tokio::time::Instant::now() < deadline,
-                    "still failing: {error:?}"
-                );
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-/// Returns what `read` returns once `holds` is true of it, reading again for a minute.
-async fn once<T: Debug, F: Future<Output = T>>(
-    mut read: impl FnMut() -> F,
-    holds: impl Fn(&T) -> bool,
-) -> T {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        let read = read().await;
-        if holds(&read) {
-            return read;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "never held: {read:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
 }
 
 /// Returns the status `cache` answers `GET path` with.
@@ -208,16 +99,8 @@ async fn asked(cache: Cache, path: &str) -> std::io::Result<u16> {
     status.ok_or_else(|| std::io::Error::other(format!("no status line: {response}")))
 }
 
-/// A test locket running `nix-cache`, `nix` or both, and each host's `log`.
-struct Test {
-    locket: Locket,
-    logs: BTreeMap<String, log::native::Component>,
-    blobs: BTreeMap<String, blob::Component>,
-    /// The declaration the hosts hold.
-    declaration: Declaration,
-    cache: Cache,
-    _directory: tempfile::TempDir,
-}
+/// A test locket running `nix-cache`, `nix` or both.
+type Test = common::Test;
 
 /// Returns the running test locket with `nix-cache` on `caches` and `nix` on `builders`, each as
 /// its `component.toml` states with its setting [`PORT`] a free port, and `build` applied to its
@@ -232,27 +115,28 @@ async fn built(caches: &[&str], builders: &[&str], build: impl FnOnce(Builder) -
     builder = natives
         .add(builder.stores(&[STORE]), &HOSTS, directory.path())
         .native(&HOSTS, World::default(), |_, _| Probe)
-        .edit(TEST, |test| test.grants.topics = granted());
+        .edit(TEST, |test| {
+            test.grants.topics = granted(&[
+                (Signed::TOPIC, &[Use::Read, Use::Produce]),
+                (Published::TOPIC, &[Use::Read]),
+                (NAR, &[Use::Read, Use::Produce]),
+                (Run::TOPIC, &[Use::Read, Use::Produce]),
+                (Derivation::TOPIC, &[Use::Produce]),
+                (COMPONENT, &[Use::Read]),
+            ]);
+        });
     let port = free();
     for (name, hosts) in [(CACHE, caches), (NIX, builders)] {
         if hosts.is_empty() {
             continue;
         }
-        let requirements = requirements(name);
-        for (topic, &keep) in &requirements.topics {
-            builder = builder.topic(topic, keep);
-        }
-        builder = builder
-            .component(name, wasm(name), hosts)
-            .edit(name, move |component| {
-                component.memory = requirements.memory;
-                component.grants = requirements.grants;
-                if !component.grants.sockets.loopback.is_empty() {
-                    component.grants.sockets.loopback = vec![port];
-                }
-                let port = Setting::Value(port.to_string());
-                component.settings = BTreeMap::from([(PORT.to_owned(), port)]);
-            });
+        builder = place(builder, name, &source(name), hosts).edit(name, move |component| {
+            if !component.grants.sockets.loopback.is_empty() {
+                component.grants.sockets.loopback = vec![port];
+            }
+            let port = Setting::Value(port.to_string());
+            component.settings = BTreeMap::from([(PORT.to_owned(), port)]);
+        });
     }
     let locket = build(builder).build().await;
     for host in HOSTS {
@@ -260,59 +144,18 @@ async fn built(caches: &[&str], builders: &[&str], build: impl FnOnce(Builder) -
         std::fs::create_dir_all(store).expect("the store directory is created");
     }
     within(60, locket.running()).await;
-    let declaration = locket.declaration().clone();
-    Test {
-        locket,
-        logs: natives.logs(),
-        blobs: natives.blobs(),
-        declaration,
-        cache: Cache::new(port),
-        _directory: directory,
-    }
+    Test::new(locket, &natives, directory, ())
 }
 
 impl Test {
-    /// Returns the log of the store host.
-    fn log(&self) -> log::Log {
-        self.logs[STORE].log()
-    }
-
-    /// Returns the value of the newest event of `key` on `topic`; `None` where it holds none.
-    async fn newest(&self, topic: &str, key: &str) -> Option<Vec<u8>> {
-        let (log, topic) = (self.log(), named(topic));
-        let event = until(|| log.get(TEST, &topic, key)).await;
-        event.and_then(|event| event.value)
-    }
-
-    /// Returns every event of `topic`, in order.
-    async fn events(&self, topic: &str) -> Vec<log::Event> {
-        let (log, topic) = (self.log(), named(topic));
-        until(|| log.range(TEST, &topic, Offset::from(0), 4096)).await
-    }
-
-    /// Appends `value` at `key` of `topic`, as the test's own component.
-    async fn put(&self, topic: &str, key: &str, value: Option<Vec<u8>>) {
-        let log = self.log();
-        let put = || Put {
-            topic: named(topic),
-            key: key.to_owned(),
-            value: value.clone(),
-            when: None,
-        };
-        until(|| log.append(TEST, vec![put()])).await;
-    }
-
-    /// Hands every host the declaration, its serial one more, as `edit` changes it.
-    fn declare(&mut self, edit: impl FnOnce(&mut Declaration)) {
-        self.declaration.serial += 1;
-        edit(&mut self.declaration);
-        self.locket.declare(&self.declaration);
-    }
-
-    /// Publishes the declaration the hosts hold, signed, on `locket:declaration@1`.
-    async fn publish(&self) {
-        let signed = locket::encode(&self.locket.sign(&self.declaration));
-        self.put(&Signed::TOPIC, "", Some(signed)).await;
+    /// Returns the cache the components reach: on the port of their setting [`PORT`].
+    fn cache(&self) -> Cache {
+        let mut ported = self.declaration.components.values();
+        let port = ported.find_map(|component| match component.settings.get(PORT)? {
+            Setting::Value(port) => port.parse().ok(),
+            Setting::Sealed(_) => None,
+        });
+        Cache::new(port.expect("a component on the cache's port"))
     }
 
     /// Returns the narinfo of `path` on `locket:narinfo@1`.
@@ -330,7 +173,7 @@ impl Test {
 
     /// Waits until the cache answers.
     async fn served(&self) {
-        let status = until(|| asked(self.cache, "/nix-cache-info")).await;
+        let status = until(|| asked(self.cache(), "/nix-cache-info")).await;
         assert_eq!(status, 200);
     }
 
@@ -494,7 +337,7 @@ async fn nix_copy_publishes_each_path_as_a_narinfo_event_and_its_nar_as_an_objec
     test.served().await;
     let source = Nix::new();
     let (a, b) = (source.build("a").await, source.build("b").await);
-    assert!(source.publish(test.cache, &[&b]).await.success);
+    assert!(source.publish(test.cache(), &[&b]).await.success);
     for path in [&a, &b] {
         let narinfo = test.narinfo(path).await.expect("a narinfo event");
         assert_eq!(&narinfo.path, path);
@@ -511,9 +354,9 @@ async fn an_empty_store_substitutes_a_published_path_from_the_cache() {
     test.served().await;
     let source = Nix::new();
     let b = source.build("b").await;
-    assert!(source.publish(test.cache, &[&b]).await.success);
+    assert!(source.publish(test.cache(), &[&b]).await.success);
     let empty = Nix::new();
-    assert!(empty.substitute(test.cache, &b).await.success);
+    assert!(empty.substitute(test.cache(), &b).await.success);
     assert_eq!(empty.read(&b), source.read(&b));
 }
 
@@ -523,7 +366,7 @@ async fn a_path_the_cache_lacks_is_not_found_and_nix_builds_it_itself() {
     test.served().await;
     let a = Nix::new().build("a").await;
     let narinfo = format!("/{}.narinfo", a.hash_part());
-    assert_eq!(asked(test.cache, &narinfo).await.expect("an answer"), 404);
+    assert_eq!(asked(test.cache(), &narinfo).await.expect("an answer"), 404);
     let other = Nix::new();
     let file = other.path("closure.nix");
     let mut arguments = strings(&[
@@ -535,7 +378,7 @@ async fn a_path_the_cache_lacks_is_not_found_and_nix_builds_it_itself() {
         &file,
         "a",
     ]);
-    arguments.extend(test.cache.substitute());
+    arguments.extend(test.cache().substitute());
     let ran = other.run(nix(arguments).arguments).await;
     assert!(ran.success);
     assert_eq!(ran.stdout.trim(), a.to_string());
@@ -547,11 +390,11 @@ async fn a_narinfo_whose_nar_is_missing_fails_the_substitution_with_nix_s_error(
     test.served().await;
     let source = Nix::new();
     let b = source.build("b").await;
-    assert!(source.publish(test.cache, &[&b]).await.success);
+    assert!(source.publish(test.cache(), &[&b]).await.success);
     let narinfo = test.narinfo(&b).await.expect("a narinfo event");
     test.put(&NAR, &narinfo.nar, None).await;
     let empty = Nix::new();
-    let ran = empty.substitute(test.cache, &b).await;
+    let ran = empty.substitute(test.cache(), &b).await;
     assert!(!ran.success);
     assert_eq!(empty.read(&b), None);
     assert!(ran.stderr.contains(&narinfo.nar), "{}", ran.stderr);
@@ -563,7 +406,7 @@ async fn publishing_a_path_twice_puts_nothing_the_second_time() {
     test.served().await;
     let source = Nix::new();
     let b = source.build("b").await;
-    assert!(source.publish(test.cache, &[&b]).await.success);
+    assert!(source.publish(test.cache(), &[&b]).await.success);
     let counted = async || {
         let (narinfos, nars) = (
             test.events(&Published::TOPIC).await,
@@ -573,7 +416,7 @@ async fn publishing_a_path_twice_puts_nothing_the_second_time() {
     };
     let first = counted().await;
     assert_eq!(first, (2, 2));
-    assert!(source.publish(test.cache, &[&b]).await.success);
+    assert!(source.publish(test.cache(), &[&b]).await.success);
     assert_eq!(counted().await, first);
 }
 
@@ -584,7 +427,7 @@ async fn a_closure_s_narinfos_are_published_after_their_references() {
     let source = Nix::new();
     let c = source.build("c").await;
     let (a, b) = (source.build("a").await, source.build("b").await);
-    assert!(source.publish(test.cache, &[&c]).await.success);
+    assert!(source.publish(test.cache(), &[&c]).await.success);
     let events = test.events(&Published::TOPIC).await;
     let at = |path: &StorePath| -> Vec<Offset> {
         let of = events.iter().filter(|event| event.key == path.hash_part());
@@ -601,7 +444,7 @@ async fn a_path_published_through_the_cache_on_one_host_is_substituted_from_the_
     test.served().await;
     let source = Nix::new();
     let b = source.build("b").await;
-    assert!(source.publish(test.cache, &[&b]).await.success);
+    assert!(source.publish(test.cache(), &[&b]).await.success);
     test.declare(|declaration| {
         let cache = declaration
             .components
@@ -612,7 +455,7 @@ async fn a_path_published_through_the_cache_on_one_host_is_substituted_from_the_
     test.moved(CACHE, STORE, OTHER).await;
     test.served().await;
     let empty = Nix::new();
-    assert!(empty.substitute(test.cache, &b).await.success);
+    assert!(empty.substitute(test.cache(), &b).await.success);
     assert_eq!(empty.read(&b), source.read(&b));
 }
 
@@ -626,11 +469,11 @@ async fn a_nar_larger_than_nix_cache_s_memory_passes_through_it_both_ways() {
     test.served().await;
     let source = Nix::new();
     let large = source.build("large").await;
-    assert!(source.publish(test.cache, &[&large]).await.success);
+    assert!(source.publish(test.cache(), &[&large]).await.success);
     let narinfo = test.narinfo(&large).await.expect("a narinfo event");
     assert!(narinfo.size > MEMORY, "{}", narinfo.size);
     let empty = Nix::new();
-    assert!(empty.substitute(test.cache, &large).await.success);
+    assert!(empty.substitute(test.cache(), &large).await.success);
     let read = empty.read(&large).expect("the path is substituted");
     assert_eq!(read.len(), 50 << 20);
     assert_eq!(Some(read), source.read(&large));
@@ -644,13 +487,13 @@ async fn after_a_declaration_that_no_longer_reaches_a_path_its_narinfo_and_nar_a
     let source = Nix::new();
     let c = source.build("c").await;
     let (a, b) = (source.build("a").await, source.build("b").await);
-    assert!(source.publish(test.cache, &[&c]).await.success);
+    assert!(source.publish(test.cache(), &[&c]).await.success);
     let nar = test.narinfo(&c).await.expect("the narinfo of `c`").nar;
     test.declare(|declaration| {
         let host = declaration.hosts.get_mut(OTHER).expect("a host");
         host.system = Some(b.clone());
     });
-    test.publish().await;
+    test.publish(&test.signed()).await;
     once(|| test.narinfo(&c), Option::is_none).await;
     let nars = NAR;
     once(|| test.object(&nars, &nar), Option::is_none).await;
@@ -659,7 +502,7 @@ async fn after_a_declaration_that_no_longer_reaches_a_path_its_narinfo_and_nar_a
         assert!(test.object(&NAR, &narinfo.nar).await.is_some(), "{path}");
     }
     let status = async |path: &StorePath| {
-        asked(test.cache, &format!("/{}.narinfo", path.hash_part()))
+        asked(test.cache(), &format!("/{}.narinfo", path.hash_part()))
             .await
             .expect("an answer")
     };
@@ -740,7 +583,7 @@ async fn two_builders_told_one_derivation_realise_it_once_and_publish_its_outcom
         builder.program(NIX, stand_in.program(false))
     })
     .await;
-    test.publish().await;
+    test.publish(&test.signed()).await;
     test.derive().await;
     let run = once(|| test.run(), ended).await;
     assert!(
@@ -777,11 +620,11 @@ async fn a_derivation_whose_claim_s_builder_is_no_longer_declared_is_taken_over(
         builder.program(NIX, stand_in.program(false))
     })
     .await;
-    test.publish().await;
+    test.publish(&test.signed()).await;
     let gone = Run {
         derivation: StorePath(DRV.into()),
         state: State::Building {
-            host: "gone".into(),
+            host: locket::Name::from_static("gone"),
             built: 0,
             line: String::new(),
         },
@@ -817,7 +660,7 @@ async fn a_build_that_fails_publishes_failed_with_nix_s_last_lines_and_changes_n
         builder.program(NIX, stand_in.program(true))
     })
     .await;
-    test.publish().await;
+    test.publish(&test.signed()).await;
     test.derive().await;
     let run = once(|| test.run(), ended).await;
     let Some(Run {
@@ -854,7 +697,7 @@ async fn a_built_component_is_an_object_of_locket_component_whose_bytes_are_the_
         .join(name);
     std::fs::create_dir_all(&directory).expect("the output's directory is created");
     std::fs::write(directory.join("component.wasm"), &bytes).expect("the file is written");
-    test.publish().await;
+    test.publish(&test.signed()).await;
     test.derive().await;
     let run = once(|| test.run(), ended).await;
     let Some(Run {
@@ -878,64 +721,7 @@ async fn a_built_component_is_an_object_of_locket_component_whose_bytes_are_the_
     );
 }
 
-/// Returns whether `interface` is of `wasi:cli`, `wasi:clocks` or `wasi:random`, at any version:
-/// the kernel serves them to every component with no grant, and Rust's std imports them.
-fn served(interface: &str) -> bool {
-    ["wasi:cli/", "wasi:clocks/", "wasi:random/"]
-        .iter()
-        .any(|package| interface.starts_with(package))
-}
-
-/// Returns the interfaces `world.wit` of the component `name` imports and exports, but those
-/// [`served`] names.
-fn stated(name: &str) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut resolve = Resolve::default();
-    let (package, _) = resolve.push_dir(source(name)).expect("the world resolves");
-    let world = resolve
-        .select_world(&[package], None)
-        .expect("the package states one world");
-    let world = &resolve.worlds[world];
-    let interface = |(key, item): (&WorldKey, &WorldItem)| {
-        matches!(item, WorldItem::Interface { .. }).then(|| resolve.name_world_key(key))
-    };
-    let unserved = |interface: &String| !served(interface);
-    let imports = world
-        .imports
-        .iter()
-        .filter_map(interface)
-        .filter(unserved)
-        .collect();
-    let exports = world
-        .exports
-        .iter()
-        .filter_map(interface)
-        .filter(unserved)
-        .collect();
-    (imports, exports)
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn each_built_component_imports_and_exports_exactly_what_its_world_wit_states() {
-    let names = [CACHE, NIX];
-    let mut builder = Locket::builder().host(STORE);
-    for name in names {
-        builder = builder.component(name, wasm(name), &[]);
-    }
-    let locket = builder.build().await;
-    let unserved = |interfaces: &[String]| -> BTreeSet<String> {
-        interfaces
-            .iter()
-            .filter(|interface| !served(interface))
-            .cloned()
-            .collect()
-    };
-    for name in names {
-        let built = &locket.declaration().components[name].world;
-        let built = (unserved(&built.imports), unserved(&built.exports));
-        assert_eq!(
-            built,
-            stated(name),
-            "`{name}`: the built component, then its world.wit"
-        );
-    }
+    worlds(&[CACHE, NIX].map(|name| (name, source(name)))).await;
 }

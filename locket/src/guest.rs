@@ -1,10 +1,15 @@
-//! A component's side: the bindings of the interfaces of state and of `locket:proc`, and typed
-//! topics over them.
+//! A component's side: the bindings of the interfaces of state, of `locket:proc` and of
+//! `wasi:config`, typed topics over them, and the settings and declaration a component reads.
 //!
-//! [`keyvalue`], [`messaging`], [`blobstore`], [`proc`] and [`component`] are wit-bindgen's
-//! bindings of `locket:keyvalue`, `locket:messaging`, `locket:blobstore`, `locket:proc` and
-//! `locket:component`. A component's own bindings name them with wit-bindgen's `with`, so its
-//! exports `locket:keyvalue/watcher` and `locket:messaging/incoming-handler` take their types.
+//! [`keyvalue`], [`messaging`], [`blobstore`], [`proc`], [`component`] and [`config`] are
+//! wit-bindgen's bindings of `locket:keyvalue`, `locket:messaging`, `locket:blobstore`,
+//! `locket:proc`, `locket:component` and `wasi:config`. A component's own bindings name them with
+//! wit-bindgen's `with`, so its exports `locket:keyvalue/watcher` and
+//! `locket:messaging/incoming-handler` take their types.
+//!
+//! [`setting`] reads a setting of `wasi:config`, parsed. [`declaration`] reads the newest
+//! declaration and [`open`] one handed to the component, each believed only where the locket's
+//! key, the setting [`LOCKET_ID`](crate::setting::LOCKET_ID), signed it.
 //!
 //! A [`Topic`] is a topic of one [`Event`] type, read and written as a bucket of
 //! `locket:keyvalue` by its events' keys, and published to through `locket:messaging` where its
@@ -16,7 +21,10 @@
 //! A [`Process`] is a program of the host started through `locket:proc`.
 //!
 //! With the feature `sockets`, [`tcp`] is TCP through `wasi:sockets`: a listener, and a
-//! connection as tokio's `AsyncRead` and `AsyncWrite`.
+//! connection as tokio's `AsyncRead` and `AsyncWrite`. With the feature `http`, [`http`] sends
+//! requests through `wasi:http/client`, and [`principal`] reads who made a request the component
+//! handles. With the feature `filesystem`, [`filesystem`] reaches the directories the component
+//! is granted.
 //!
 //! The bindings compile on every target and reach a host only on WebAssembly, so a component's
 //! logic and glue are checked and unit-tested natively.
@@ -31,6 +39,7 @@ use wit_bindgen::{
     FutureReader, FutureWriter, JoinHandle, StreamReader, StreamResult, StreamWriter,
 };
 
+use crate::declaration::{Declaration, Signed};
 use crate::{Error, Event, Result, decode, encode};
 
 #[allow(
@@ -50,6 +59,7 @@ mod bindings {
                 import locket:messaging/producer@0.1.0;
                 import locket:blobstore/blobstore@0.1.0;
                 import locket:proc/proc@1.0.0;
+                import wasi:config/store@0.2.0-rc.1;
             }
         "#,
         path: [
@@ -58,13 +68,19 @@ mod bindings {
             "wit/keyvalue",
             "wit/messaging",
             "wit/blobstore",
+            "wit/deps/config",
         ],
         generate_all,
     });
 }
 
 pub use bindings::locket::{blobstore, component, keyvalue, messaging, proc};
+pub use bindings::wasi::config;
 
+#[cfg(feature = "filesystem")]
+pub mod filesystem;
+#[cfg(feature = "http")]
+pub mod http;
 #[cfg(feature = "sockets")]
 pub mod tcp;
 
@@ -74,6 +90,74 @@ use keyvalue::atomics;
 use keyvalue::store::{self, Bucket};
 use messaging::producer;
 use messaging::types::{Client, Message};
+
+/// Returns the setting `name`, parsed.
+///
+/// # Errors
+///
+/// Returns [`Error::Reject`] where the component has no such setting or it does not parse as a
+/// `T`, and [`Error::Retry`] where `wasi:config` cannot answer now.
+pub fn setting<T>(name: &str) -> Result<T>
+where
+    T: FromStr,
+    T::Err: fmt::Display,
+{
+    optional_setting(name)?.ok_or_else(|| Error::Reject(format!("no setting `{name}`")))
+}
+
+/// Returns the setting `name`, parsed; `None` where the component has no such setting.
+///
+/// # Errors
+///
+/// Returns [`Error::Reject`] where the setting does not parse as a `T`, and [`Error::Retry`]
+/// where `wasi:config` cannot answer now.
+pub fn optional_setting<T>(name: &str) -> Result<Option<T>>
+where
+    T: FromStr,
+    T::Err: fmt::Display,
+{
+    let value = config::store::get(name)?;
+    let parse = |value: String| {
+        value
+            .parse()
+            .map_err(|error| Error::Reject(format!("invalid setting `{name}`: {error}")))
+    };
+    value.map(parse).transpose()
+}
+
+/// Returns the newest declaration on `locket:declaration@1`, where the locket's key signed it:
+/// the key whose id is the setting [`LOCKET_ID`](crate::setting::LOCKET_ID). `None` where none
+/// is published, or the locket's key did not sign the newest.
+///
+/// # Errors
+///
+/// As [`setting`], and as [`Topic::newest`].
+pub async fn declaration() -> Result<Option<Declaration>> {
+    let locket = setting(crate::setting::LOCKET_ID)?;
+    let signed = Topic::<Signed>::open().await?.newest().await?;
+    Ok(signed.and_then(|signed| signed.open(&locket).ok()))
+}
+
+/// Returns the declaration `signed` holds, where the locket's key signed it: the key whose id is
+/// the setting [`LOCKET_ID`](crate::setting::LOCKET_ID).
+///
+/// # Errors
+///
+/// Returns [`Error::Reject`] where the locket's key did not sign it, as
+/// [`Signed::open`](crate::declaration::Signed::open), and as [`setting`].
+pub fn open(signed: &Signed) -> Result<Declaration> {
+    signed.open(&setting(crate::setting::LOCKET_ID)?)
+}
+
+/// Returns the principal the kernel names for a request in its `headers`, as the header
+/// [`PRINCIPAL`](crate::PRINCIPAL); anonymous where they name none.
+#[cfg(feature = "http")]
+pub fn principal(headers: &::http::HeaderMap) -> crate::Principal {
+    headers
+        .get(crate::PRINCIPAL)
+        .and_then(|value| value.to_str().ok()?.parse().ok())
+        .unwrap_or(crate::Principal::Anonymous)
+}
 
 /// A topic of the log whose events are `E`'s, opened as a bucket of `locket:keyvalue`.
 ///
@@ -310,8 +394,8 @@ type End = std::result::Result<(), String>;
 /// A container of `locket:blobstore`: its objects, by name.
 ///
 /// The component's grant names the container and whether it writes; the kernel refuses what it
-/// does not grant. A blobstore error is the draft's string, and each is answered
-/// [`Error::Retry`].
+/// does not grant. A blobstore error is the draft's string: a container the grant does not name
+/// is answered [`Error::Reject`] as it is opened, and any error after [`Error::Retry`].
 pub struct Container {
     name: crate::Topic,
     container: Rc<blobstore::container::Container>,
@@ -335,9 +419,12 @@ impl Container {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] where the component is granted no use of the container.
+    /// Returns [`Error::Reject`] where the component is granted no use of the container: the
+    /// one error `get-container` answers.
     pub async fn open(name: &crate::Topic) -> Result<Container> {
-        let container = get_container(name.to_string()).await.map_err(retry)?;
+        let container = get_container(name.to_string())
+            .await
+            .map_err(Error::Reject)?;
         Ok(Container {
             name: name.clone(),
             container: Rc::new(container),
@@ -535,6 +622,17 @@ impl Reader {
     }
 }
 
+impl From<config::store::Error> for Error {
+    /// Returns a failure of `wasi:config` as a request that may be sent again.
+    fn from(error: config::store::Error) -> Error {
+        match error {
+            config::store::Error::Upstream(message) | config::store::Error::Io(message) => {
+                Error::Retry(message)
+            }
+        }
+    }
+}
+
 impl From<store::Error> for Error {
     fn from(error: store::Error) -> Error {
         match error {
@@ -583,5 +681,35 @@ impl From<Error> for component::types::Error {
             Error::Retry(message) => component::types::Error::Retry(message),
             Error::Reject(message) => component::types::Error::Reject(message),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn the_principal_is_the_header_the_kernel_sets_and_anonymous_without_it() {
+        use ::http::{HeaderMap, HeaderValue};
+
+        use crate::Principal;
+
+        let mut headers = HeaderMap::new();
+        assert_eq!(principal(&headers), Principal::Anonymous);
+        let person = HeaderValue::from_static("person:alice@example.org");
+        headers.insert(crate::PRINCIPAL, person);
+        assert_eq!(
+            principal(&headers),
+            Principal::Person("alice@example.org".into())
+        );
+        headers.insert(crate::PRINCIPAL, HeaderValue::from_static("operator"));
+        assert_eq!(principal(&headers), Principal::Anonymous);
+    }
+
+    #[test]
+    fn a_failure_of_wasi_config_may_pass() {
+        let failed = config::store::Error::Io("unreadable".into());
+        assert_eq!(Error::from(failed), Error::Retry("unreadable".into()));
     }
 }

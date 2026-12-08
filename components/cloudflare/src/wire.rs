@@ -1,6 +1,6 @@
 //! Cloudflare's API v4, as far as zones and DNS records.
 
-use provider::http::Reason;
+use locket::guest::http::Reason;
 use serde::{Deserialize, Serialize};
 
 /// An answer: its result, and a list's paging.

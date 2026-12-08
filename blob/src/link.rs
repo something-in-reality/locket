@@ -45,9 +45,10 @@ pub struct Container {
 /// What a function of `locket:blobstore` answers: a value, or the package's `error`.
 type Answer<T> = wasmtime::Result<Result<T, types::Error>>;
 
-/// Returns `answer` as a function of `locket:blobstore` answers it: its error as text.
+/// Returns `answer` as a function of `locket:blobstore` answers it: its error and its causes as
+/// text.
 fn answer<T>(answer: Result<T, Error>) -> Answer<T> {
-    Ok(answer.map_err(|error| error.chain()))
+    Ok(answer.map_err(|error| locket::Report::new(error).to_string()))
 }
 
 /// Puts `objects` in the importer's slot, and defines `locket:blobstore`'s three interfaces in

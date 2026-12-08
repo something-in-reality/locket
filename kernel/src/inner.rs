@@ -23,7 +23,7 @@ use locket::{Error, Event as _, Hash, Name, Placement, Principal, Result};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinSet;
 
-use crate::instance::{Backoff, Jobs, Slot};
+use crate::instance::{Jobs, Slot, backoff};
 use crate::link::Target;
 use crate::native::{Handling, Linked};
 use crate::web::Vendor;
@@ -234,7 +234,7 @@ impl Inner {
 
     /// Returns the declaration `signed` holds, where the locket's key signed it.
     fn open(&self, signed: &Signed) -> Result<Declaration> {
-        let declaration = self.credential.locket().open(signed);
+        let declaration = signed.open(&self.credential.locket().into());
         declaration.map_err(|error| Error::Reject(format!("no declaration of the locket: {error}")))
     }
 
@@ -629,7 +629,7 @@ impl Handler for Own {
 /// Applies each newer declaration published on `locket:declaration`, read as the component
 /// `kernel` through the log's [`Events`] once the declaration routes to it.
 async fn read_declarations(inner: Weak<Inner>) {
-    let mut backoff = Backoff::new();
+    let mut failures = 0;
     loop {
         let Some(kernel) = inner.upgrade() else {
             return;
@@ -645,7 +645,7 @@ async fn read_declarations(inner: Weak<Inner>) {
         };
         let mut published = events.watch(native::KERNEL, &Signed::TOPIC);
         while let Some((_, value)) = published.next().await {
-            backoff.reset();
+            failures = 0;
             let Some(kernel) = inner.upgrade() else {
                 return;
             };
@@ -654,7 +654,8 @@ async fn read_declarations(inner: Weak<Inner>) {
                 tracing::debug!("the declaration published does not apply: {error}");
             }
         }
-        tokio::time::sleep(backoff.next()).await;
+        failures += 1;
+        tokio::time::sleep(backoff(failures)).await;
     }
 }
 
@@ -662,7 +663,7 @@ async fn read_declarations(inner: Weak<Inner>) {
 /// what it runs, again with backoff while publishing fails, and every [`STATUS`].
 async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>) {
     let mut published = None;
-    let mut backoff = Backoff::new();
+    let mut failures = 0;
     loop {
         let Some(kernel) = inner.upgrade() else {
             return;
@@ -679,11 +680,12 @@ async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>) {
             match set.await {
                 Ok(()) => {
                     published = Some(status);
-                    backoff.reset();
+                    failures = 0;
                 }
                 Err(error) => {
                     tracing::debug!("publishing the status failed: {error}");
-                    wait = backoff.next();
+                    failures += 1;
+                    wait = backoff(failures);
                 }
             }
         } else {

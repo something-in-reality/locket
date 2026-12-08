@@ -6,8 +6,8 @@ use std::fmt;
 
 use bytes::Bytes;
 use http::{Method, StatusCode, header};
+use locket::guest::http::Answer;
 use locket::{Error, Result};
-use provider::http::Answer;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -77,7 +77,7 @@ impl Client {
             .map_err(|_| {
                 Error::Reject(format!("invalid token endpoint `{}`", self.key.token_uri))
             })?;
-        let token: Token = provider::http::send(request)
+        let token: Token = locket::guest::http::send(request)
             .await?
             .success(wire::reason)?
             .json()?;
@@ -87,9 +87,9 @@ impl Client {
 
     /// Sends `method` to `url` with `body` as JSON, and returns the answer, whatever its status.
     async fn send(&self, method: Method, url: &str, body: Option<&Value>) -> Result<Answer> {
-        let body = body.map_or_else(Bytes::new, provider::http::json);
-        let request = provider::http::request(method, url, &self.token().await?, body)?;
-        provider::http::send(request).await
+        let body = body.map_or_else(Bytes::new, locket::guest::http::json);
+        let request = locket::guest::http::request(method, url, &self.token().await?, body)?;
+        locket::guest::http::send(request).await
     }
 
     /// Sends `method` to `url` with `body` as JSON, and returns the answer.
@@ -259,7 +259,7 @@ impl Client {
         url.query_pairs_mut()
             .append_pair("uploadType", "resumable")
             .append_pair("name", object);
-        let mut request = provider::http::request(
+        let mut request = locket::guest::http::request(
             Method::POST,
             url.as_str(),
             &self.token().await?,
@@ -271,7 +271,9 @@ impl Client {
         request
             .headers_mut()
             .insert("x-upload-content-type", media_type);
-        let answer = provider::http::send(request).await?.success(wire::reason)?;
+        let answer = locket::guest::http::send(request)
+            .await?
+            .success(wire::reason)?;
         let session = answer
             .headers
             .get(header::LOCATION)
@@ -316,7 +318,7 @@ impl Upload {
             .header(header::CONTENT_RANGE, range)
             .body(Bytes::from(bytes))
             .map_err(|_| Error::Reject("invalid upload session".into()))?;
-        let answer = provider::http::send(request).await?;
+        let answer = locket::guest::http::send(request).await?;
         let accepted = |answer: &Answer| {
             let range = answer
                 .headers

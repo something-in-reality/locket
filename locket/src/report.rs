@@ -9,11 +9,10 @@ use std::fmt;
 /// # Examples
 ///
 /// ```
-/// use identity::Report;
+/// use locket::Report;
 ///
-/// let error = identity::Credential::<identity::Host>::try_from(&[0xff][..]).unwrap_err();
-/// let line = Report::new(&error).to_string();
-/// assert!(line.starts_with("failed to decode a credential: "));
+/// let error = locket::decode::<u8>(&[]).unwrap_err();
+/// assert!(Report::new(&error).to_string().starts_with("undecodable: "));
 /// ```
 pub struct Report<E>(E);
 
@@ -97,15 +96,10 @@ mod tests {
             Report::new(&error).to_string()
         );
         assert_eq!(Report::new(failed(&["alone"])).to_string(), "alone");
-    }
-
-    // A crate's error reports its source: postcard's refusal follows the decoding's message.
-    #[test]
-    fn report_of_a_decoding_names_postcards_refusal() {
-        let error = crate::Credential::<crate::Host>::try_from(&[][..])
-            .expect_err("no credential is empty");
-        let report = Report::new(&error).to_string();
-        let source = error.source().expect("a decoding has a source").to_string();
-        assert_eq!(report, format!("{error}: {source}"));
+        let error: &dyn Error = &error;
+        assert_eq!(
+            Report::new(error).to_string(),
+            "failed to read `a`: invalid credential: end of buffer"
+        );
     }
 }

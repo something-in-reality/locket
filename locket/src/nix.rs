@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::blob::Object;
 use crate::declaration::Platform;
-use crate::{Error, Event, Result, Topic};
+use crate::{Error, Event, Name, Result, Topic};
 
 /// The container of nix's binary cache's NARs, by file name, as a narinfo's `URL` names each.
 /// `nix-cache` writes it.
@@ -86,7 +86,7 @@ pub enum State {
     /// A builder is realising it.
     Building {
         /// The builder's host.
-        host: String,
+        host: Name,
         /// How many derivations of its closure the builder has realised.
         built: u64,
         /// The newest line of the build's log.
@@ -104,7 +104,7 @@ pub enum State {
     /// Its build failed.
     Failed {
         /// The builder's host.
-        host: String,
+        host: Name,
         /// The last lines of the build's log.
         reason: String,
     },
@@ -141,7 +141,7 @@ impl Event for Narinfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Switch {
     /// The host.
-    pub host: String,
+    pub host: Name,
     /// The system it switches to.
     pub system: StorePath,
     /// How far the switch is.
@@ -150,9 +150,9 @@ pub struct Switch {
 
 impl Event for Switch {
     const TOPIC: Topic = Topic::from_static("locket:switch@1");
-    type Key = String;
+    type Key = Name;
 
-    fn key(&self) -> String {
+    fn key(&self) -> Name {
         self.host.clone()
     }
 }

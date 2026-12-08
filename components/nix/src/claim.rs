@@ -87,7 +87,7 @@ mod tests {
 
     fn building(host: &str) -> Run {
         run(State::Building {
-            host: host.into(),
+            host: host.parse().expect("a name"),
             built: 0,
             line: String::new(),
         })
@@ -147,7 +147,7 @@ mod tests {
             component: None,
         });
         let failed = run(State::Failed {
-            host: "exeter".into(),
+            host: locket::Name::from_static("exeter"),
             reason: "exit status 1".into(),
         });
         for run in [built, failed] {

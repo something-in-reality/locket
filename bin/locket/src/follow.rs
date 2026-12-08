@@ -203,7 +203,7 @@ mod tests {
 
     fn switch(stage: Stage) -> Switch {
         Switch {
-            host: "exeter".into(),
+            host: Name::from_static("exeter"),
             system: system(),
             stage,
         }

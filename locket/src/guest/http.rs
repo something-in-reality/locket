@@ -1,20 +1,21 @@
-//! Requests of a vendor's API through `wasi:http/client`, to the hosts the component is granted.
+//! Requests through `wasi:http/client`, to the hosts the component is granted.
 //!
 //! A request `wasi:http` does not send is refused where its host is not granted, and is to be
-//! sent again otherwise. An answer of an error is a refusal the vendor may clear, a rate limit
-//! (429), a server's error (5xx) or one the vendor's body says is transient, answered
-//! [`Error::Retry`]; any other is [`Error::Reject`], with the vendor's reason.
+//! sent again otherwise ([`unsent`]). An answer of an error is a refusal the host may clear, a
+//! rate limit (429), a server's error (5xx) or one the host's body says is transient, answered
+//! [`Error::Retry`]; any other is [`Error::Reject`], with the host's reason ([`Answer::success`]).
 
+use ::http::{HeaderMap, Request, StatusCode};
 use bytes::Bytes;
-use http::{HeaderMap, Request, StatusCode};
 use http_body_util::{BodyExt as _, Full};
-use locket::{Error, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use wasip3::http::types::ErrorCode;
 use wasip3::http_compat::{http_from_wasi_response, http_into_wasi_request};
 
-/// The `User-Agent` of every request, which some vendors require.
+use crate::{Error, Result};
+
+/// The `User-Agent` of every request, which some hosts require.
 pub const USER_AGENT: &str = concat!("locket/", env!("CARGO_PKG_VERSION"));
 
 /// Returns the request of `method` to `uri` with `body`, carrying the bearer token `token`.
@@ -23,22 +24,22 @@ pub const USER_AGENT: &str = concat!("locket/", env!("CARGO_PKG_VERSION"));
 ///
 /// [`Error::Reject`] where `uri` is no URI or `token` no header's value.
 pub fn request(
-    method: http::Method,
+    method: ::http::Method,
     uri: &str,
     token: &str,
     body: Bytes,
 ) -> Result<Request<Bytes>> {
     let mut request = Request::builder().method(method).uri(uri);
     if !body.is_empty() {
-        request = request.header(http::header::CONTENT_TYPE, "application/json");
+        request = request.header(::http::header::CONTENT_TYPE, "application/json");
     }
     request
-        .header(http::header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(::http::header::AUTHORIZATION, format!("Bearer {token}"))
         .body(body)
         .map_err(|_| Error::Reject(format!("invalid request of `{uri}`")))
 }
 
-/// An answer of a vendor's API: its status, headers and body, and the host that sent it.
+/// An answer of a host: its status, headers and body, and the host that sent it.
 #[derive(Debug, Clone)]
 pub struct Answer {
     /// The host the request was sent to.
@@ -51,12 +52,12 @@ pub struct Answer {
     pub body: Bytes,
 }
 
-/// What a vendor's answer of an error says: its reason, and whether it is transient.
+/// What a host's answer of an error says: its reason, and whether it is transient.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reason {
-    /// The vendor's message.
+    /// The host's message.
     pub message: String,
-    /// Whether the vendor says to send the request again later.
+    /// Whether the host says to send the request again later.
     pub transient: bool,
 }
 
@@ -68,10 +69,10 @@ pub struct Reason {
 /// [`Error::Retry`] where the host does not answer.
 pub async fn send(mut request: Request<Bytes>) -> Result<Answer> {
     let host = request.uri().host().unwrap_or_default().to_owned();
-    let agent = http::HeaderValue::from_static(USER_AGENT);
+    let agent = ::http::HeaderValue::from_static(USER_AGENT);
     request
         .headers_mut()
-        .insert(http::header::USER_AGENT, agent);
+        .insert(::http::header::USER_AGENT, agent);
     let failed = |code: ErrorCode| unsent(&host, &code);
     let request = http_into_wasi_request(request.map(Full::new))
         .map_err(|code| Error::Reject(format!("invalid request of {host}: {code:?}")))?;
@@ -99,7 +100,7 @@ pub fn unsent(host: &str, code: &ErrorCode) -> Error {
 /// Returns `value` as a JSON body.
 pub fn json<T: Serialize + ?Sized>(value: &T) -> Bytes {
     serde_json::to_vec(value)
-        .expect("a vendor's request serializes to JSON")
+        .expect("a request's body serializes to JSON")
         .into()
 }
 

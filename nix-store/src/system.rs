@@ -9,7 +9,8 @@
 
 use std::str::FromStr;
 
-use locket::declaration::{Declaration, Signed};
+use locket::Name;
+use locket::declaration::Declaration;
 use locket::guest::proc::proc::Command;
 use locket::guest::{Cas, Topic};
 use locket::nix::{Stage, StorePath, Switch};
@@ -29,19 +30,12 @@ pub const READLINK: &str = "readlink";
 /// The program that sets a profile.
 pub const NIX_ENV: &str = "nix-env";
 
-/// Returns the system the declaration whose signed event is `value` states for `host`; `None`
-/// where it states none.
-///
-/// # Errors
-///
-/// Returns [`Error::Locket`] where `value` is not a signed declaration.
-pub fn declared(value: &[u8], host: &str) -> Result<Option<StorePath>> {
-    let signed: Signed = locket::decode(value)?;
-    let declaration: Declaration = locket::decode(&signed.declaration)?;
-    Ok(declaration
+/// Returns the system `declaration` states for `host`; `None` where it states none.
+pub fn declared(declaration: &Declaration, host: &str) -> Option<StorePath> {
+    declaration
         .hosts
         .get(host)
-        .and_then(|host| host.system.clone()))
+        .and_then(|host| host.system.clone())
 }
 
 /// Returns the system a switch is to, given the system `declared` and the host's newest switch
@@ -129,7 +123,7 @@ impl Links {
 #[derive(Debug)]
 pub struct Switches {
     topic: Topic<Switch>,
-    host: String,
+    host: Name,
     cas: Cas<Switch>,
 }
 
@@ -140,12 +134,12 @@ impl Switches {
     ///
     /// Returns [`Error::Locket`] where the log cannot answer, or the component is not granted to
     /// read `locket:switch@1`.
-    pub async fn read(host: &str) -> Result<Switches> {
+    pub async fn read(host: &Name) -> Result<Switches> {
         let topic = Topic::<Switch>::open().await?;
-        let cas = topic.cas(&host.to_owned()).await?;
+        let cas = topic.cas(host).await?;
         Ok(Switches {
             topic,
-            host: host.to_owned(),
+            host: host.clone(),
             cas,
         })
     }
@@ -190,7 +184,7 @@ mod tests {
 
     fn switch(system: &str, stage: Stage) -> Switch {
         Switch {
-            host: "york".into(),
+            host: Name::from_static("york"),
             system: path(system),
             stage,
         }
@@ -221,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn the_declared_system_is_the_host_s_in_the_signed_declaration() {
+    fn the_declared_system_is_the_host_s_in_the_declaration() {
         let host = Host {
             id: iroh_base::SecretKey::from_bytes(&[0; 32]).public().into(),
             platform: Platform::X86_64Linux,
@@ -229,27 +223,16 @@ mod tests {
             machine: None,
         };
         let declaration = Declaration {
-            locket: locket::Name::from_static("test"),
+            locket: Name::from_static("test"),
             serial: 1,
-            hosts: BTreeMap::from([(locket::Name::from_static("york"), host)]),
+            hosts: BTreeMap::from([(Name::from_static("york"), host)]),
             stores: Vec::new(),
             components: BTreeMap::new(),
             topics: BTreeMap::new(),
             issuer: None,
         };
-        let signed = locket::encode(&Signed {
-            declaration: locket::encode(&declaration),
-            signature: Vec::new(),
-        });
-        assert_eq!(
-            declared(&signed, "york").expect("a declaration"),
-            Some(path(NEW))
-        );
-        assert_eq!(declared(&signed, "bath").expect("a declaration"), None);
-        assert!(matches!(
-            declared(b"declaration", "york"),
-            Err(Error::Locket(_))
-        ));
+        assert_eq!(declared(&declaration, "york"), Some(path(NEW)));
+        assert_eq!(declared(&declaration, "bath"), None);
     }
 
     #[test]

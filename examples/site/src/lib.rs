@@ -11,11 +11,11 @@ use std::fmt::Write as _;
 use bindings::exports::wasi::http::handler::Guest;
 use bindings::verify::prover::prover;
 use bytes::Bytes;
-use http::header::{self, HeaderMap, HeaderValue};
+use http::header::{self, HeaderValue};
 use http::request::Parts;
 use http::{Method, StatusCode};
 use http_body_util::{BodyExt as _, Full, Limited};
-use locket::guest::{Container, Topic};
+use locket::guest::{Container, Topic, principal};
 use locket::{Error, Principal, Result};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use verify::{Proof, TRANSCRIPTS};
@@ -36,14 +36,6 @@ const POLICY: &str = "default-src 'none'; frame-ancestors 'none'";
 
 /// A response of a page.
 pub type Page = http::Response<Full<Bytes>>;
-
-/// Returns the principal the kernel names in `headers`; anonymous where it names none.
-pub fn principal(headers: &HeaderMap) -> Principal {
-    headers
-        .get(locket::PRINCIPAL)
-        .and_then(|value| value.to_str().ok()?.parse().ok())
-        .unwrap_or(Principal::Anonymous)
-}
 
 /// Returns the workload and the steps the form `bytes` states in its fields `workload` and
 /// `steps`.
@@ -326,7 +318,6 @@ mod bindings {
 #[cfg(test)]
 mod tests {
     use expect_test::expect;
-    use http::HeaderMap;
 
     use super::*;
 
@@ -337,20 +328,6 @@ mod tests {
             transcript: format!("{workload}.bin"),
             requester: "person:alice@example.org".into(),
         }
-    }
-
-    #[test]
-    fn the_principal_is_the_header_the_kernel_sets_and_anonymous_without_it() {
-        let mut headers = HeaderMap::new();
-        assert_eq!(principal(&headers), Principal::Anonymous);
-        headers.insert(
-            locket::PRINCIPAL,
-            HeaderValue::from_static("person:alice@example.org"),
-        );
-        assert_eq!(
-            principal(&headers),
-            Principal::Person("alice@example.org".into())
-        );
     }
 
     #[test]

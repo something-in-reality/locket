@@ -1,7 +1,7 @@
 //! `authentication`: proves a person holds an address, and issues their token.
 //!
-//! It believes the newest declaration on `locket:declaration@1` where the locket's key signed it
-//! ([`identity::Id::open`]), and holds none otherwise.
+//! It believes the newest declaration on `locket:declaration@1` where the locket's key signed it,
+//! and holds none otherwise ([`locket::guest::declaration`]).
 //!
 //! A person states their address at `/`. Where some component's access lists the address, in
 //! the declaration it believes, `authentication` publishes on
@@ -18,26 +18,23 @@
 //! they came from where it is such a name ([`session::target`]).
 //!
 //! Its settings are [`KEY`](locket::setting::KEY), the seed whose endpoint key signs every token
-//! and whose public half the declaration lists among its issuer's keys,
-//! [`LOCKET_ID`](locket::setting::LOCKET_ID), the locket's id, [`DOMAIN`], and [`FROM`], the
-//! address links are mailed from.
+//! and whose public half the declaration lists among its issuer's keys, [`DOMAIN`], and
+//! [`FROM`], the address links are mailed from.
 
 pub mod link;
 pub mod page;
 pub mod session;
 
 use bindings::exports::wasi::http::handler::Guest;
-use bindings::wasi::config::store;
 use bytes::Bytes;
 use http::header::{self, HeaderValue};
 use http::request::Parts;
 use http::{Method, StatusCode};
 use http_body_util::{BodyExt as _, Full, Limited};
-use identity::{Component, Id, Locket, SecretKey, Seed};
-use locket::declaration::{Declaration, Signed};
-use locket::guest::Topic;
+use identity::{Component, SecretKey, Seed};
+use locket::guest::{Topic, declaration, principal, setting};
 use locket::mail::Message;
-use locket::{Error, Principal, Result};
+use locket::{Error, Result};
 use wasip3::clocks::system_clock;
 use wasip3::http::types::{ErrorCode, Request, Response};
 use wasip3::http_compat::{IncomingRequestBody, http_from_wasi_request, http_into_wasi_response};
@@ -65,8 +62,6 @@ pub type Page = http::Response<Full<Bytes>>;
 struct Settings {
     /// The endpoint key of the setting `key`, which signs tokens.
     signing: SecretKey,
-    /// The locket's id, whose key signs the declaration.
-    locket: Id<Locket>,
     domain: String,
     from: String,
 }
@@ -74,16 +69,10 @@ struct Settings {
 impl Settings {
     /// Reads the settings.
     fn read() -> Result<Settings> {
-        let invalid = |name: &str| Error::Reject(format!("invalid setting `{name}`"));
-        let key = setting(locket::setting::KEY)?;
-        let seed = Seed::<Component>::from_hex(&key).map_err(|_| invalid(locket::setting::KEY))?;
-        let locket = setting(locket::setting::LOCKET_ID)?;
+        let seed: Seed<Component> = setting(locket::setting::KEY)?;
         Ok(Settings {
             signing: seed.endpoint_key(),
-            locket: locket
-                .parse()
-                .map_err(|_| invalid(locket::setting::LOCKET_ID))?,
-            domain: setting(DOMAIN)?.to_ascii_lowercase(),
+            domain: setting::<String>(DOMAIN)?.to_ascii_lowercase(),
             from: setting(FROM)?,
         })
     }
@@ -115,17 +104,6 @@ impl Form {
         }
         form
     }
-}
-
-/// Returns the person `headers` name in [`locket::PRINCIPAL`], where they name one.
-pub fn person(headers: &http::HeaderMap) -> Option<String> {
-    let principal: Principal = headers
-        .get(locket::PRINCIPAL)?
-        .to_str()
-        .ok()?
-        .parse()
-        .ok()?;
-    principal.person().map(str::to_owned)
 }
 
 /// Returns the page of a request `error` failed: `503` where it may succeed later, and `500`
@@ -191,13 +169,14 @@ async fn respond(parts: &Parts, body: IncomingRequestBody) -> Result<Page> {
     match (&parts.method, parts.uri.path()) {
         (&Method::GET, "/") => {
             let to = target(query.to);
-            let page = page::address(to.as_deref(), person(&parts.headers).as_deref());
+            let principal = principal(&parts.headers);
+            let page = page::address(to.as_deref(), principal.person());
             Ok(html(StatusCode::OK, page))
         }
         (&Method::GET, link::PATH) => {
             let to = target(query.to);
             let token = query.token.unwrap_or_default();
-            let declaration = declaration(&settings).await?;
+            let declaration = declaration().await?;
             let opened = declaration.and_then(|stated| link::opened(&token, &stated, now()));
             Ok(match opened {
                 Some(claims) => html(
@@ -236,7 +215,7 @@ async fn respond(parts: &Parts, body: IncomingRequestBody) -> Result<Page> {
                     page::message("Not an address", text),
                 ));
             };
-            let declaration = declaration(&settings).await?;
+            let declaration = declaration().await?;
             if declaration.is_some_and(|declaration| declaration.lists(&address)) {
                 mail(&settings, authority, &address, to.as_deref()).await?;
             }
@@ -270,7 +249,7 @@ async fn mail(settings: &Settings, authority: &str, address: &str, to: Option<&s
 /// signed in.
 async fn sign_in(settings: &Settings, token: &str, to: Option<&str>) -> Result<Page> {
     let now = now();
-    let declaration = declaration(settings).await?;
+    let declaration = declaration().await?;
     let opened = declaration.and_then(|declaration| link::opened(token, &declaration, now));
     let Some(claims) = opened else {
         return Ok(html(StatusCode::FORBIDDEN, page::refused()));
@@ -298,18 +277,6 @@ async fn sign_in(settings: &Settings, token: &str, to: Option<&str>) -> Result<P
     Ok(response)
 }
 
-/// Returns the newest declaration on `locket:declaration@1`, where the locket's key signed it;
-/// `None` where there is none, or it did not.
-///
-/// # Errors
-///
-/// Returns [`Error::Retry`] where the log cannot answer now, and [`Error::Reject`] where the
-/// component is not granted to read the topic.
-async fn declaration(settings: &Settings) -> Result<Option<Declaration>> {
-    let signed = Topic::<Signed>::open().await?.newest().await?;
-    Ok(signed.and_then(|signed| settings.locket.open(&signed).ok()))
-}
-
 /// Publishes `used`, where its link has no use yet; returns whether it did.
 async fn spend(used: &Used) -> Result<bool> {
     let links = Topic::<Used>::open().await?;
@@ -335,14 +302,6 @@ async fn read(body: IncomingRequestBody) -> Option<Bytes> {
     Some(Limited::new(body, LIMIT).collect().await.ok()?.to_bytes())
 }
 
-/// Returns the setting `name`.
-fn setting(name: &str) -> Result<String> {
-    let value = store::get(name).map_err(|error| match error {
-        store::Error::Upstream(message) | store::Error::Io(message) => Error::Retry(message),
-    })?;
-    value.ok_or_else(|| Error::Reject(format!("no setting `{name}`")))
-}
-
 /// Returns the time, in seconds since the Unix epoch.
 fn now() -> u64 {
     u64::try_from(system_clock::now().seconds).unwrap_or(0)
@@ -364,7 +323,7 @@ mod bindings {
             "locket:messaging/producer@0.1.0": ::locket::guest::messaging::producer,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:http/types@0.3.2": ::wasip3::http::types,
-            "wasi:config/store@0.2.0-rc.1": generate,
+            "wasi:config/store@0.2.0-rc.1": ::locket::guest::config::store,
         },
     });
 
@@ -373,8 +332,6 @@ mod bindings {
 
 #[cfg(test)]
 mod tests {
-    use http::HeaderMap;
-
     use super::*;
 
     #[test]
@@ -387,19 +344,6 @@ mod tests {
         };
         assert_eq!(form, expected);
         assert_eq!(Form::parse(b""), Form::default());
-    }
-
-    #[test]
-    fn the_person_is_the_one_the_kernel_names() {
-        let mut headers = HeaderMap::new();
-        assert_eq!(person(&headers), None);
-        headers.insert(
-            locket::PRINCIPAL,
-            HeaderValue::from_static("person:alice@example.org"),
-        );
-        assert_eq!(person(&headers).as_deref(), Some("alice@example.org"));
-        headers.insert(locket::PRINCIPAL, HeaderValue::from_static("anonymous"));
-        assert_eq!(person(&headers), None);
     }
 
     #[test]

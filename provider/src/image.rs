@@ -2,6 +2,7 @@
 //! size. It is a file of the release's directory of images, which the `locket` command's setting
 //! [`IMAGES`] names, and is read and decompressed in order ([`Image`]).
 
+use locket::guest::filesystem::failed;
 pub use locket::setting::IMAGES;
 use locket::{Error, Hash, Result};
 use ruzstd::decoding::FrameDecoder;
@@ -193,7 +194,7 @@ impl File {
         let descriptor = match opened {
             Ok(descriptor) => descriptor,
             Err(ErrorCode::NoEntry) => return Err(Error::Reject(format!("no image `{name}`"))),
-            Err(code) => return Err(crate::failed(&format!("open image `{name}`"), code)),
+            Err(code) => return Err(failed(&format!("open image `{name}`"), code)),
         };
         let (stream, end) = descriptor.read_via_stream(0);
         Ok(File {
@@ -215,7 +216,7 @@ impl Source for File {
             if matches!(result, StreamResult::Dropped | StreamResult::Cancelled) {
                 if let Some(end) = self.end.take() {
                     let action = format!("read image `{}`", self.name);
-                    end.await.map_err(|code| crate::failed(&action, code))?;
+                    end.await.map_err(|code| failed(&action, code))?;
                 }
                 return Ok(None);
             }

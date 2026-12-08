@@ -8,38 +8,33 @@
 //! directories its settings name; the components are built first, by `nix/gate`, and read from
 //! `target/wasm32-wasip3/release`.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
+use std::collections::BTreeMap;
 use std::io::{Cursor, Read as _};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use expect_test::expect;
 use http::{Method, StatusCode};
+use kernel::Function;
 use kernel::test::Locket;
-use kernel::{Function, Native};
 use locket::Error;
 use locket::declaration::{Platform, Setting, World};
 use locket::interface::{BUCKET, DNS, MACHINE};
 use locket::provider::{Change, Kind, Machine, Outcome, Ports, Record};
-use manifest::Requirements;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
-use wit_parser::{Resolve, WorldItem, WorldKey};
+
+use common::{Probe, TEST, requirements, source, wasm, within, worlds};
 
 use crate::vendors::{
     ADDRESS, Cloudflare, DISK, Google, PROJECT, SERVICE_ACCOUNT_KEY, credential, disk, esp, frame,
 };
 
+mod common;
 mod vendors;
 
 /// The host the providers run on.
 const OPERATOR: &str = "operator";
-
-/// The test's own component, which sends the providers their requests.
-const TEST: &str = "test";
 
 /// The provider of DNS records.
 const CLOUDFLARE: &str = "cloudflare";
@@ -62,43 +57,6 @@ const GUESTS: &str = "/guests";
 /// The image every machine is made from.
 const IMAGE: &str = "aarch64-linux.raw.zst";
 
-/// The test's own component: it sends the providers their requests, as the command does.
-struct Command;
-
-impl Native for Command {
-    const NAME: &'static str = TEST;
-}
-
-/// Returns the directory of the component `name`.
-fn source(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../components")
-        .join(name)
-}
-
-/// Returns the file of the built component `name`.
-fn wasm(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../target/wasm32-wasip3/release")
-        .join(format!("{}.wasm", name.replace('-', "_")))
-}
-
-/// Returns what the `component.toml` of the component `name` states.
-fn requirements(name: &str) -> Requirements {
-    let path = source(name).join(Requirements::FILE);
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()));
-    text.parse::<Requirements>()
-        .unwrap_or_else(|error| panic!("`{name}`: {error}"))
-}
-
-/// Awaits `future`, failing past `seconds`.
-async fn within<T>(seconds: u64, future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(seconds), future)
-        .await
-        .expect("in time")
-}
-
 /// A test locket running providers, and their vendors' accounts.
 struct Test {
     locket: Locket,
@@ -119,8 +77,8 @@ async fn built(names: &[&str]) -> Test {
         Locket::builder()
             .seed(16)
             .host(OPERATOR)
-            .native(&[OPERATOR], world, |_, _| Command);
-    for host in requirements(CLOUDFLARE).grants.http {
+            .native(&[OPERATOR], world, |_, _| Probe);
+    for host in requirements(&source(CLOUDFLARE)).grants.http {
         let account = cloudflare.clone();
         builder = builder.vendor(&host, move |request| {
             let answer = account
@@ -130,7 +88,7 @@ async fn built(names: &[&str]) -> Test {
             async move { answer }
         });
     }
-    for host in requirements(GOOGLE_CLOUD).grants.http {
+    for host in requirements(&source(GOOGLE_CLOUD)).grants.http {
         let project = google.clone();
         builder = builder.vendor(&host, move |request| {
             let answer = project
@@ -162,7 +120,7 @@ async fn built(names: &[&str]) -> Test {
         .into_iter()
         .map(|(name, value)| (name.to_owned(), value))
         .collect();
-        let requirements = requirements(name);
+        let requirements = requirements(&source(name));
         let grants = requirements
             .grants(&name.parse().expect("a name"), &settings)
             .unwrap_or_else(|error| panic!("`{name}`: {error}"));
@@ -512,64 +470,7 @@ async fn hypervisor_makes_a_guest_with_its_host_s_credential_on_its_esp_and_dele
     assert!(!guest.exists(), "the guest's directory is deleted");
 }
 
-/// Returns whether `interface` is of `wasi:cli`, `wasi:clocks` or `wasi:random`, at any version:
-/// the kernel serves them to every component with no grant, and Rust's std imports them.
-fn served(interface: &str) -> bool {
-    ["wasi:cli/", "wasi:clocks/", "wasi:random/"]
-        .iter()
-        .any(|package| interface.starts_with(package))
-}
-
-/// Returns the interfaces `world.wit` of the component `name` imports and exports, but those
-/// [`served`] names.
-fn stated(name: &str) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut resolve = Resolve::default();
-    let (package, _) = resolve.push_dir(source(name)).expect("the world resolves");
-    let world = resolve
-        .select_world(&[package], None)
-        .expect("the package states one world");
-    let world = &resolve.worlds[world];
-    let interface = |(key, item): (&WorldKey, &WorldItem)| {
-        matches!(item, WorldItem::Interface { .. }).then(|| resolve.name_world_key(key))
-    };
-    let unserved = |interface: &String| !served(interface);
-    let imports = world
-        .imports
-        .iter()
-        .filter_map(interface)
-        .filter(unserved)
-        .collect();
-    let exports = world
-        .exports
-        .iter()
-        .filter_map(interface)
-        .filter(unserved)
-        .collect();
-    (imports, exports)
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn each_built_component_imports_and_exports_exactly_what_its_world_wit_states() {
-    let names = [CLOUDFLARE, GOOGLE_CLOUD, HYPERVISOR];
-    let mut builder = Locket::builder().host(OPERATOR);
-    for name in names {
-        builder = builder.component(name, wasm(name), &[]);
-    }
-    let locket = builder.build().await;
-    let unserved = |interfaces: &[String]| -> BTreeSet<String> {
-        interfaces
-            .iter()
-            .filter(|interface| !served(interface))
-            .cloned()
-            .collect()
-    };
-    for name in names {
-        let built = &locket.declaration().components[name].world;
-        let built = (unserved(&built.imports), unserved(&built.exports));
-        assert_eq!(
-            built,
-            stated(name),
-            "`{name}`: the built component, then its world.wit"
-        );
-    }
+    worlds(&[CLOUDFLARE, GOOGLE_CLOUD, HYPERVISOR].map(|name| (name, source(name)))).await;
 }

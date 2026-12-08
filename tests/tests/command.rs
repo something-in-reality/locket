@@ -14,13 +14,12 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::Natives;
+use common::{Natives, copy, name, source, topic, wasm, within};
 use expect_test::expect;
 use futures::FutureExt as _;
 use identity::{Credential, EndpointId, Format as _, Host, Names, Root, Sealed, Seed};
@@ -28,7 +27,6 @@ use kernel::proc::Command as Program;
 use kernel::test::{Locket, Output, Programs};
 use kernel::{Directories, Kernel};
 use locket::Name;
-use locket::Topic;
 use locket::declaration::{Declaration, Setting, Signed};
 use locket::kernel::{Diagnostic, Status};
 use locket::{Event as _, native};
@@ -150,51 +148,6 @@ fn builder(modules: bool) -> String {
          [components.deploy]\nhosts = [\"laptop\"]\nsettings = {{ port = \"5000\" }}\n\n\
          [components.nix]\nhosts = [\"exeter\"]\nsettings = {{ port = \"5000\" }}\n"
     )
-}
-
-/// Returns the directory of the component `name`.
-fn source(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../components")
-        .join(name)
-}
-
-/// Returns the file of the built component `name`.
-fn wasm(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../target/wasm32-wasip3/release")
-        .join(format!("{}.wasm", name.replace('-', "_")))
-}
-
-/// Returns `text` as a name.
-fn name(text: &str) -> Name {
-    text.parse().expect("a name")
-}
-
-/// Returns `name` as a topic.
-fn topic(name: &str) -> Topic {
-    name.parse().expect("the contract's topics are topics")
-}
-
-/// Awaits `future`, failing past `seconds`.
-async fn within<T>(seconds: u64, future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(seconds), future)
-        .await
-        .expect("in time")
-}
-
-/// Copies the directory `from` to `to`, each link followed.
-fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).expect("the directory is created");
-    for entry in std::fs::read_dir(from).expect("the directory reads") {
-        let path = entry.expect("an entry").path();
-        let target = to.join(path.file_name().expect("a name"));
-        if path.is_dir() {
-            copy(&path, &target);
-        } else {
-            std::fs::copy(&path, &target).expect("the file is copied");
-        }
-    }
 }
 
 /// Writes the files of the component `name`'s source, `world.wit`, `deps/` and

@@ -99,7 +99,10 @@ impl Edge {
                     http(tcp).await
                 };
                 if let Err(error) = served {
-                    eprintln!("connection on port {port} ended: {}", crate::report(&error));
+                    eprintln!(
+                        "connection on port {port} ended: {}",
+                        locket::Report::new(&error)
+                    );
                 }
             });
         }

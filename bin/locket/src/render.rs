@@ -704,7 +704,7 @@ mod tests {
             ]),
         };
         let switch = Switch {
-            host: "exeter".into(),
+            host: Name::from_static("exeter"),
             system: StorePath("/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system".into()),
             stage: Stage::Done(Ok(())),
         };

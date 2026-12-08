@@ -13,6 +13,10 @@ workspace = true
 [features]
 # `guest::tcp`: a listener and a connection over `wasi:sockets`, as tokio's I/O traits.
 sockets = ["dep:wasip3", "dep:tokio"]
+# `guest::http`: requests through `wasi:http/client`, and the principal a request names.
+http = ["dep:wasip3", "dep:http", "dep:http-body-util", "dep:bytes", "dep:serde_json"]
+# `guest::filesystem`: the directories a component is granted, and `wasi:filesystem`'s errors.
+filesystem = ["dep:wasip3"]
 
 [dependencies]
 serde.workspace = true
@@ -30,6 +34,10 @@ serde_with.workspace = true
 wit-bindgen.workspace = true
 wasip3 = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 expect-test.workspace = true

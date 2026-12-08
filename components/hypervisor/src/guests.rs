@@ -4,10 +4,11 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use locket::guest::filesystem::failed;
 use locket::provider::{Change, Machine, Outcome};
 use locket::{Error, Result};
 use provider::disk::Stamp;
-use provider::{Account, failed, image};
+use provider::{Account, image};
 use wasip3::filesystem::types::{
     Descriptor, DescriptorFlags, DescriptorType, DirectoryEntry, ErrorCode, OpenFlags, PathFlags,
 };
@@ -31,8 +32,8 @@ impl Guests {
     /// [`Error::Reject`] where either directory is not granted.
     pub(crate) fn new(guests: &str, images: &str, locket: &str) -> Result<Guests> {
         Ok(Guests {
-            guests: provider::directory(guests)?,
-            images: provider::directory(images)?,
+            guests: locket::guest::filesystem::directory(guests)?,
+            images: locket::guest::filesystem::directory(images)?,
             mark: provider::mark(locket),
         })
     }

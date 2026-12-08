@@ -7,7 +7,7 @@ use std::str::FromStr;
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Event, Topic};
+use crate::{Error, Event, Name, Topic};
 
 /// An edge's certificate of a name, and the TLS-ALPN-01 challenge of the order of its next.
 ///
@@ -17,7 +17,7 @@ use crate::{Error, Event, Topic};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Certificate {
     /// The host of the edge whose certificate it is.
-    pub host: String,
+    pub host: Name,
     /// The DNS name it is for.
     pub name: String,
     /// The certificate and its issuers, as PEM; `None` until the first is issued. An event of an
@@ -32,7 +32,7 @@ pub struct Certificate {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Key {
     /// The host of the edge.
-    pub host: String,
+    pub host: Name,
     /// The DNS name.
     pub name: String,
 }
@@ -51,11 +51,11 @@ impl FromStr for Key {
     fn from_str(s: &str) -> Result<Key, Error> {
         let invalid = || Error::Reject(format!("invalid certificate key `{s}`"));
         let (host, name) = s.split_once(' ').ok_or_else(invalid)?;
-        if host.is_empty() || name.is_empty() || name.contains(' ') {
+        if name.is_empty() || name.contains(' ') {
             return Err(invalid());
         }
         Ok(Key {
-            host: host.into(),
+            host: host.parse().map_err(|_| invalid())?,
             name: name.into(),
         })
     }
@@ -82,7 +82,7 @@ mod tests {
     #[test]
     fn a_key_is_written_and_parsed() {
         let key = Key {
-            host: "edge".into(),
+            host: Name::from_static("edge"),
             name: "app.example.org".into(),
         };
         assert_eq!(key.to_string(), "edge app.example.org");

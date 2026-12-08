@@ -34,9 +34,6 @@ pub enum Error {
     /// The words are not a root key.
     #[error("invalid words for a key")]
     Words(#[from] Words),
-    /// The signature is not the locket key's over the declaration.
-    #[error("invalid signature")]
-    Signature,
     /// The sealed bytes fail authentication under this seed and associated data.
     #[error("failed to open sealed bytes")]
     Open,
@@ -93,4 +90,21 @@ pub enum Words {
     /// The last word does not match the others: a word is mistyped or out of place.
     #[error("the words fail their checksum")]
     Checksum,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+
+    use locket::Report;
+
+    // A decoding's report names postcard's refusal after its own message.
+    #[test]
+    fn report_of_a_decoding_names_postcards_refusal() {
+        let error = crate::Credential::<crate::Host>::try_from(&[][..])
+            .expect_err("no credential is empty");
+        let report = Report::new(&error).to_string();
+        let source = error.source().expect("a decoding has a source").to_string();
+        assert_eq!(report, format!("{error}: {source}"));
+    }
 }

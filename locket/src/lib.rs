@@ -13,9 +13,13 @@
 //! ([`native`]), the values of the providers' interfaces ([`provider`]) and of `deploy`'s
 //! ([`deploy`]), and, in a component,
 //! typed topics over `locket:keyvalue` and `locket:messaging` ([`guest`]).
+//!
+//! An error is written with its sources on one line by [`Report`], and a wait after failures in
+//! a row is [`backoff`]'s.
 
 use std::fmt;
 use std::str::FromStr;
+use std::time::Duration;
 
 pub use postcard_schema::Schema;
 use serde::de::DeserializeOwned;
@@ -23,6 +27,7 @@ use serde::{Deserialize, Serialize};
 
 pub use blob::Hash;
 pub use name::Name;
+pub use report::Report;
 pub use topic::{Keep, Topic};
 
 use declaration::Signed;
@@ -52,6 +57,7 @@ mod name;
 pub mod native;
 pub mod nix;
 pub mod provider;
+mod report;
 pub mod ssh;
 mod topic;
 
@@ -283,6 +289,23 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
         )));
     }
     Ok(value)
+}
+
+/// Returns the wait after the `failures`th failure in a row: `first`, doubled with each failure
+/// after the first, up to `longest`.
+///
+/// # Examples
+///
+/// ```
+/// use std::time::Duration;
+///
+/// let (first, longest) = (Duration::from_secs(1), Duration::from_secs(60));
+/// let waits = [1, 2, 3, 7, 8].map(|failures| locket::backoff(first, longest, failures).as_secs());
+/// assert_eq!(waits, [1, 2, 4, 60, 60]);
+/// ```
+pub fn backoff(first: Duration, longest: Duration, failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1).min(31);
+    first.saturating_mul(1 << doublings).min(longest)
 }
 
 /// Returns the structural hash of `T`: of its fields' names and types, in order.

@@ -14,18 +14,17 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
-use std::future::Future;
-use std::net::{Ipv4Addr, TcpListener};
-use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use common::Natives;
+use common::{
+    Natives, Probe, TEST, copy, free, granted, requirements, source, until, wasm, within, worlds,
+};
 use futures::future::BoxFuture;
+use kernel::Function;
 use kernel::proc::Command;
 use kernel::test::{Locket, Output};
-use kernel::{Function, Native};
+use locket::Name;
 use locket::declaration::{Platform, Setting, Use, World};
 use locket::deploy::{Component, Evaluated, Host, Requirements};
 use locket::interface::DEPLOY;
@@ -33,8 +32,6 @@ use locket::nix::{Derivation, Narinfo, StorePath};
 use locket::provider::Ports;
 use locket::setting::DIRECTORY;
 use locket::{Error, Event as _};
-use locket::{Name, Topic};
-use log::Offset;
 use nix_store::cache::PORT;
 use nix_store::proc::nix;
 use serde::Serialize;
@@ -43,9 +40,6 @@ use wit_parser::{Resolve, WorldItem, WorldKey};
 
 /// The host: the store host, and the one `deploy` runs on.
 const HOST: &str = "exeter";
-
-/// The test's own component, which sends `deploy` its requests.
-const TEST: &str = "test";
 
 /// The component under test.
 const DEPLOY_COMPONENT: &str = "deploy";
@@ -100,86 +94,11 @@ in rec {
 }
 "#;
 
-/// The test's own component: it sends `deploy` its requests, as the command does.
-struct Probe;
-
-impl Native for Probe {
-    const NAME: &'static str = TEST;
-}
-
-/// Returns the directory of the component `name`.
-fn source(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../components")
-        .join(name)
-}
-
-/// Returns the file of the built component `name`.
-fn wasm(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../target/wasm32-wasip3/release")
-        .join(format!("{}.wasm", name.replace('-', "_")))
-}
-
 /// Returns the text of the `component.toml` of the component `name`.
 fn component_toml(name: &str) -> String {
     let path = source(name).join(manifest::Requirements::FILE);
     std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()))
-}
-
-/// Returns what the `component.toml` of the component `name` states.
-fn requirements(name: &str) -> manifest::Requirements {
-    component_toml(name)
-        .parse::<manifest::Requirements>()
-        .unwrap_or_else(|error| panic!("`{name}`: {error}"))
-}
-
-/// Returns a port of loopback no socket holds now.
-fn free() -> u16 {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a free port");
-    listener.local_addr().expect("a bound address").port()
-}
-
-/// Returns `name` as a topic.
-fn named(name: &str) -> Topic {
-    name.parse().expect("the contract's topics are topics")
-}
-
-/// Awaits `future`, failing past `seconds`.
-async fn within<T>(seconds: u64, future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(seconds), future)
-        .await
-        .expect("in time")
-}
-
-/// Returns what `attempt` returns once it is `Ok`, trying again for a minute.
-async fn until<T, E: Debug, F: Future<Output = Result<T, E>>>(mut attempt: impl FnMut() -> F) -> T {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        match attempt().await {
-            Ok(value) => return value,
-            Err(error) => assert!(
-                tokio::time::Instant::now() < deadline,
-                "still failing: {error:?}"
-            ),
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-/// Copies the directory `from` to `to`, each link followed.
-fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).expect("the directory is created");
-    for entry in std::fs::read_dir(from).expect("the directory reads") {
-        let path = entry.expect("an entry").path();
-        let target = to.join(path.file_name().expect("a name"));
-        if path.is_dir() {
-            copy(&path, &target);
-        } else {
-            std::fs::copy(&path, &target).expect("the file is copied");
-        }
-    }
 }
 
 /// Returns the directory nix names of the placed component `name`.
@@ -395,11 +314,7 @@ impl StandIn {
 }
 
 /// A test locket running `deploy`, and `nix-cache` where a test copies.
-struct Test {
-    locket: Locket,
-    log: log::native::Component,
-    _directory: tempfile::TempDir,
-}
+type Test = common::Test;
 
 /// Returns the running test locket with `deploy` against `program`, and `nix-cache` where
 /// `cache`, each as its `component.toml` states, with the locket's files in [`LOCKET`] and the
@@ -414,10 +329,10 @@ where
         imports: vec![DEPLOY.into()],
         exports: Vec::new(),
     };
-    let granted: BTreeMap<Topic, BTreeSet<Use>> = [Derivation::TOPIC, Narinfo::TOPIC]
-        .into_iter()
-        .map(|topic| (topic, BTreeSet::from([Use::Read])))
-        .collect();
+    let granted = granted(&[
+        (Derivation::TOPIC, &[Use::Read]),
+        (Narinfo::TOPIC, &[Use::Read]),
+    ]);
     let port = free();
     let builder = Locket::builder().seed(17).host(HOST).stores(&[HOST]);
     let mut builder = natives
@@ -430,7 +345,7 @@ where
         names.push(CACHE);
     }
     for name in names {
-        let requirements = requirements(name);
+        let requirements = requirements(&source(name));
         for (topic, &keep) in &requirements.topics {
             builder = builder.topic(topic, keep);
         }
@@ -470,11 +385,7 @@ where
         copy(&source(name).join("deps"), &placed.join("deps"));
     }
     within(120, locket.running()).await;
-    Test {
-        locket,
-        log: natives.logs()[HOST].clone(),
-        _directory: temporary,
-    }
+    Test::new(locket, &natives, temporary, ())
 }
 
 impl Test {
@@ -508,17 +419,10 @@ impl Test {
         self.ask("build", &(derivations,)).await
     }
 
-    /// Returns every event of `topic`, in order.
-    async fn events(&self, topic: &str) -> Vec<log::Event> {
-        let (log, topic) = (self.log.log(), named(topic));
-        until(|| log.range(TEST, &topic, Offset::from(0), 4096)).await
-    }
-
     /// Returns whether `locket:narinfo@1` holds the narinfo of `path`.
     async fn cached(&self, path: &StorePath) -> bool {
-        let (log, topic) = (self.log.log(), Narinfo::TOPIC);
-        let event = until(|| log.get(TEST, &topic, path.hash_part())).await;
-        event.is_some_and(|event| event.value.is_some())
+        let narinfo = self.newest(&Narinfo::TOPIC, path.hash_part()).await;
+        narinfo.is_some()
     }
 }
 
@@ -586,7 +490,7 @@ async fn a_locket_s_files_evaluate_to_each_host_s_system_and_requirements_and_ea
     let applied = stand_in
         .applied("derivations")
         .expect("the derivations are evaluated");
-    let listen = requirements(CACHE).grants.sockets.listen;
+    let listen = requirements(&source(CACHE)).grants.sockets.listen;
     let stated = format!(
         r#"\"listen\":{}"#,
         serde_json::to_string(&listen).expect("JSON")
@@ -672,32 +576,7 @@ async fn build_copies_each_derivation_s_closure_to_the_cache_and_publishes_each_
     assert_eq!(stand_in.count("copy"), 1);
 }
 
-/// Returns whether `interface` is of `wasi:cli`, `wasi:clocks` or `wasi:random`, at any version:
-/// the kernel serves them to every component with no grant, and Rust's std imports them.
-fn served(interface: &str) -> bool {
-    ["wasi:cli/", "wasi:clocks/", "wasi:random/"]
-        .iter()
-        .any(|package| interface.starts_with(package))
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn the_built_component_imports_and_exports_exactly_what_its_world_wit_states() {
-    let locket = Locket::builder()
-        .host(HOST)
-        .component(DEPLOY_COMPONENT, wasm(DEPLOY_COMPONENT), &[])
-        .build()
-        .await;
-    let unserved = |interfaces: &[String]| -> BTreeSet<String> {
-        interfaces
-            .iter()
-            .filter(|interface| !served(interface))
-            .cloned()
-            .collect()
-    };
-    let built = &locket.declaration().components[DEPLOY_COMPONENT].world;
-    let stated = world(DEPLOY_COMPONENT);
-    assert_eq!(
-        (unserved(&built.imports), unserved(&built.exports)),
-        (unserved(&stated.imports), unserved(&stated.exports))
-    );
+    worlds(&[(DEPLOY_COMPONENT, source(DEPLOY_COMPONENT))]).await;
 }

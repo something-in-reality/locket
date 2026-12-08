@@ -3,7 +3,8 @@
 //! A [`Declaration`] is `locket.toml` and the worlds, evaluated and built: every host, every
 //! component, every topic, and what each component may reach. The `locket` command publishes it
 //! as [`Signed`]; every kernel applies the newest whose signature the locket's key made and whose
-//! serial is above the one it holds. Signing and opening are `identity`'s.
+//! serial is above the one it holds. Signing is `identity`'s; [`Signed::open`] opens it against
+//! the locket's id, [`LocketId`].
 //!
 //! The routes are a pure function of it. A component's [`World`] lists the interfaces it imports
 //! and exports; [`route`] binds an import to the one component that exports it, and [`admits`]
@@ -34,6 +35,67 @@ pub struct Signed {
     pub declaration: Vec<u8>,
     /// The locket's key's signature of `declaration`.
     pub signature: Vec<u8>,
+}
+
+/// The prefix of every message the locket's key signs, so its signature over a declaration signs
+/// nothing else.
+const SIGNED: &[u8] = b"locket 2026-12-08 declaration";
+
+impl Signed {
+    /// Returns the message the locket's key signs for the declaration whose encoding is
+    /// `declaration`: a prefix that the key signs nothing else under, then the encoding.
+    pub fn message(declaration: &[u8]) -> Vec<u8> {
+        [SIGNED, declaration].concat()
+    }
+
+    /// Returns the declaration it holds, where the key whose id is `locket` signed it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] where the signature is not that key's over the
+    /// [`message`](Signed::message) of the encoding, or the encoding is no declaration.
+    pub fn open(&self, locket: &LocketId) -> Result<Declaration> {
+        let unsigned = || Error::Reject("the declaration is not signed by the locket's key".into());
+        let signature = <[u8; 64]>::try_from(self.signature.as_slice()).map_err(|_| unsigned())?;
+        let signature = iroh_base::Signature::from_bytes(&signature);
+        let message = Signed::message(&self.declaration);
+        locket
+            .0
+            .verify(&message, &signature)
+            .map_err(|_| unsigned())?;
+        crate::decode(&self.declaration)
+    }
+}
+
+/// The locket's id: the public half of the key its declarations are signed with.
+///
+/// It is written and parsed as the key's 64 hexadecimal digits, as the setting
+/// [`LOCKET_ID`](crate::setting::LOCKET_ID) holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LocketId(EndpointId);
+
+impl From<EndpointId> for LocketId {
+    fn from(key: EndpointId) -> LocketId {
+        LocketId(key)
+    }
+}
+
+impl fmt::Display for LocketId {
+    /// Writes the key's 64 hexadecimal digits.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl FromStr for LocketId {
+    type Err = Error;
+
+    /// Parses the key as [`Display`](fmt::Display) writes it.
+    fn from_str(s: &str) -> Result<LocketId> {
+        s.parse()
+            .map(LocketId)
+            .map_err(|_| Error::Reject(format!("invalid locket id `{s}`")))
+    }
 }
 
 impl Event for Signed {

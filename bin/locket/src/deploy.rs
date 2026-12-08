@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow};
 use identity::{Credential, Locket, Names, Root, Seed};
-use locket::declaration::{Declaration, HostId, Signed};
+use locket::declaration::{Declaration, HostId, LocketId, Signed};
 use locket::deploy::Evaluated;
 use locket::interface::{BUCKET, DEPLOY, DNS, MACHINE};
 use locket::nix::{Derivation, Run, State, StorePath};
@@ -162,8 +162,8 @@ impl Command {
         let opened = open(&root, &directory, &release, &machine)?;
         let mut first = declare(&opened, &opened.stated, &opened.built)?;
         let started = start(&root, &opened, machine, &release).await?;
-        let running = running(&started).await?;
         let locket = opened.files.locket(&root);
+        let running = running(&started, &locket.id().into()).await?;
         first.serial = running
             .as_ref()
             .map_or(1, |running| running.declaration.serial + 1);
@@ -594,9 +594,11 @@ pub(crate) async fn published(command: Command) -> Result<Published> {
     } = command;
     let opened = open(&root, &directory, &release, &machine)?;
     let started = start(&root, &opened, machine, &release).await?;
-    let running = running(&started).await?.ok_or(Refusal::Undeclared)?;
+    let locket = opened.files.locket(&root);
+    let running = running(&started, &locket.id().into()).await?;
+    let running = running.ok_or(Refusal::Undeclared)?;
     Ok(Published {
-        locket: opened.files.locket(&root),
+        locket,
         started,
         declaration: running.declaration,
     })
@@ -718,9 +720,10 @@ async fn start(
     .await
 }
 
-/// Returns the declaration the hosts run: the log's newest, where the command's kernel keeps a
-/// declaration; `None` where it keeps none, for the locket's first deploy.
-async fn running(started: &Started) -> Result<Option<Running>, Refusal> {
+/// Returns the declaration the hosts run: the log's newest where the key whose id is `locket`
+/// signed it, or else the one the command's kernel keeps; `None` where it keeps none, for the
+/// locket's first deploy.
+async fn running(started: &Started, locket: &LocketId) -> Result<Option<Running>, Refusal> {
     let Some(kept) = started.kernel.declaration() else {
         return Ok(None);
     };
@@ -728,7 +731,7 @@ async fn running(started: &Started) -> Result<Option<Running>, Refusal> {
         .await
         .map_err(Refusal::Unreachable)?;
     Ok(Some(match newest {
-        Some((event, signed)) => match locket::decode::<Declaration>(&signed.declaration) {
+        Some((event, signed)) => match signed.open(locket) {
             Ok(declaration) => Running {
                 declaration,
                 offset: Some(event.offset),

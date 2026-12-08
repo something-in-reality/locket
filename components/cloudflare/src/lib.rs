@@ -11,10 +11,10 @@
 //! refused.
 
 use bindings::exports::locket::dns::provider as wit;
-use bindings::wasi::config::store;
+use locket::Result;
 use locket::guest::component::types;
+use locket::guest::setting;
 use locket::provider::{Change, Kind, Outcome, Record};
-use locket::{Error, Result};
 use provider::Account as _;
 
 use crate::account::Cloudflare;
@@ -56,16 +56,8 @@ impl wit::Guest for Component {
 fn account() -> Result<Cloudflare> {
     Ok(Cloudflare::new(
         setting(TOKEN)?,
-        &setting(locket::setting::LOCKET)?,
+        &setting::<String>(locket::setting::LOCKET)?,
     ))
-}
-
-/// Returns the setting `name`.
-fn setting(name: &str) -> Result<String> {
-    let value = store::get(name).map_err(|error| match error {
-        store::Error::Upstream(message) | store::Error::Io(message) => Error::Retry(message),
-    })?;
-    value.ok_or_else(|| Error::Reject(format!("no setting `{name}`")))
 }
 
 impl From<wit::Kind> for Kind {
@@ -170,7 +162,7 @@ mod bindings {
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:http/types@0.3.2": ::wasip3::http::types,
             "wasi:http/client@0.3.2": ::wasip3::http::client,
-            "wasi:config/store@0.2.0-rc.1": generate,
+            "wasi:config/store@0.2.0-rc.1": ::locket::guest::config::store,
         },
     });
 

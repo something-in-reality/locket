@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use locket::blob::Object;
 use locket::declaration::Declaration;
-use locket::{Hash, Topic, native};
+use locket::{Hash, Report, Topic, native};
 use log::{Event, Log, Offset};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
@@ -75,7 +75,7 @@ pub(crate) async fn protect(shared: Weak<Shared>, mut asked: mpsc::Receiver<Prot
         };
         let protected = protected.await;
         if let Err(error) = &protected {
-            tracing::debug!("the collector skips its sweep: {}", error.chain());
+            tracing::debug!("the collector skips its sweep: {}", Report::new(&error));
         }
         drop(answer.send(protected.ok()));
     }
@@ -102,59 +102,36 @@ pub(crate) async fn follow(shared: Weak<Shared>, mut followed: watch::Receiver<B
 /// [`FIRST`] once a pass has pulled every event the topic held when it began. Ends once the
 /// component is dropped.
 async fn pull(shared: Weak<Shared>, topic: Topic) {
-    let mut backoff = Backoff::default();
+    let mut failures = 0;
     loop {
         let Some(held) = shared.upgrade() else {
             return;
         };
-        let Err(error) = pass(&held, &topic, &mut backoff).await;
+        let Err(error) = pass(&held, &topic, &mut failures).await;
         drop(held);
-        tracing::debug!(%topic, "following a container failed: {}", error.chain());
-        tokio::time::sleep(backoff.next()).await;
+        tracing::debug!(%topic, "following a container failed: {}", Report::new(&error));
+        failures += 1;
+        tokio::time::sleep(locket::backoff(FIRST, LAST, failures)).await;
     }
 }
 
 /// Pulls the blob of each event of `topic` from its first: those it holds, then each as it
-/// arrives. Resets `backoff` once it has pulled those it held.
+/// arrives. Resets `failures`, the failed passes in a row, once it has pulled those it held.
 ///
 /// # Errors
 ///
 /// Returns the first error of the log or of a pull.
-async fn pass(shared: &Shared, topic: &Topic, backoff: &mut Backoff) -> Result<Infallible, Error> {
+async fn pass(shared: &Shared, topic: &Topic, failures: &mut u32) -> Result<Infallible, Error> {
     let mut from = Offset::default();
     for event in history(&shared.log, topic).await? {
         hold(shared, &event).await?;
         from = event.offset.next();
     }
-    backoff.reset();
+    *failures = 0;
     loop {
         let event = shared.log.next(native::BLOB, topic, from).await?;
         hold(shared, &event).await?;
         from = event.offset.next();
-    }
-}
-
-/// The wait before a follower's next pass: doubling from [`FIRST`] to [`LAST`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Backoff(Duration);
-
-impl Default for Backoff {
-    fn default() -> Backoff {
-        Backoff(FIRST)
-    }
-}
-
-impl Backoff {
-    /// Returns the wait, and doubles the next one up to [`LAST`].
-    fn next(&mut self) -> Duration {
-        let wait = self.0;
-        self.0 = (wait * 2).min(LAST);
-        wait
-    }
-
-    /// Begins the waits again at [`FIRST`].
-    fn reset(&mut self) {
-        *self = Backoff::default();
     }
 }
 
@@ -242,16 +219,5 @@ mod tests {
         ];
         let expected = BTreeMap::from([("a".to_owned(), object(3))]);
         assert_eq!(bound(events), expected);
-    }
-
-    // The wait after a failed pass doubles from the first to the last, and begins again once a
-    // pass succeeds.
-    #[test]
-    fn the_wait_after_a_failed_pass_doubles_to_a_minute_and_resets() {
-        let mut backoff = Backoff::default();
-        let waits: Vec<u64> = (0..8).map(|_| backoff.next().as_secs()).collect();
-        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60]);
-        backoff.reset();
-        assert_eq!(backoff.next(), FIRST);
     }
 }

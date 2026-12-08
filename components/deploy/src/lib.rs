@@ -23,11 +23,11 @@ pub mod world;
 use std::collections::BTreeMap;
 
 use bindings::exports::locket::deploy::deploy as wit;
-use bindings::wasi::config::store;
 use locket::declaration::{Platform, World};
 use locket::deploy::{Component, Evaluated, Host, Requirements};
-use locket::guest::Topic;
 use locket::guest::component::types;
+use locket::guest::filesystem::{directory, failed};
+use locket::guest::{Topic, setting};
 use locket::nix::Derivation;
 use locket::provider::{Bucket, Kind, Ports, Record};
 use locket::setting::DIRECTORY;
@@ -35,7 +35,6 @@ use manifest::Manifest;
 use nix_store::cache::PORT;
 use nix_store::{Cache, file, proc};
 use serde::Serialize;
-use wasip3::filesystem::preopens;
 use wasip3::filesystem::types::{
     Descriptor, DescriptorFlags, DescriptorType, ErrorCode, OpenFlags, PathFlags,
 };
@@ -63,20 +62,20 @@ impl wit::Guest for Deploy {
 
 /// Evaluates the locket's files.
 async fn evaluate() -> Result<Evaluated, Error> {
-    let directory = setting(DIRECTORY)?;
-    let manifest = file::read(&directory, Manifest::FILE).await?;
-    let manifest = text(manifest, || format!("{directory}/{}", Manifest::FILE))?;
+    let granted: String = setting(DIRECTORY)?;
+    let manifest = file::read(&granted, Manifest::FILE).await?;
+    let manifest = text(manifest, || format!("{granted}/{}", Manifest::FILE))?;
     let manifest: Manifest = manifest.parse().map_err(Error::Manifest)?;
     let sources = evaluation::sources(&manifest);
-    let printed = eval(&directory, evaluation::COMPONENTS, &sources).await?;
-    let store = granted_store()?;
+    let printed = eval(&granted, evaluation::COMPONENTS, &sources).await?;
+    let store = directory(STORE)?;
     let mut stated = BTreeMap::new();
     for (name, path) in evaluation::directories(&printed)? {
         let read = state(&store, &name, &path).await?;
         stated.insert(name, read);
     }
     let arguments = evaluation::derivations(&manifest, &stated)?;
-    let printed = eval(&directory, evaluation::DERIVATIONS, &arguments).await?;
+    let printed = eval(&granted, evaluation::DERIVATIONS, &arguments).await?;
     evaluation::evaluated(&arguments, &printed, stated)
 }
 
@@ -114,16 +113,9 @@ async fn state(store: &Descriptor, name: &str, path: &str) -> Result<Stated, Err
     })
 }
 
-/// Returns the directory of the store, which the component's grant reads.
-fn granted_store() -> Result<Descriptor, Error> {
-    let mut granted = preopens::get_directories().into_iter();
-    let store = granted.find_map(|(directory, path)| (path == STORE).then_some(directory));
-    store.ok_or_else(|| locket::Error::Reject(format!("`{STORE}` is not granted")).into())
-}
-
 /// Returns the error of reading `path`, which failed with `code`.
 fn unread(path: &str, code: ErrorCode) -> Error {
-    locket::Error::Reject(format!("`{path}` does not read: {code}")).into()
+    failed(&format!("read `{path}`"), code).into()
 }
 
 /// Opens the directory `path` of `directory`, each link followed; `None` where there is none.
@@ -235,7 +227,7 @@ async fn wit_files(directory: &Descriptor) -> Result<Files, Error> {
 /// Copies the closure of each of `derivations` not yet published to the host's cache, then
 /// publishes each on `locket:derivation@1` where its path holds no event.
 async fn build(derivations: Vec<Derivation>) -> Result<(), Error> {
-    let cache: Cache = setting(PORT)?.parse()?;
+    let cache: Cache = setting(PORT)?;
     let topic = Topic::<Derivation>::open().await?;
     let mut unpublished = Vec::new();
     for derivation in derivations {
@@ -254,16 +246,6 @@ async fn build(derivations: Vec<Derivation>) -> Result<(), Error> {
         let _published = topic.swap(cas, &derivation).await?;
     }
     Ok(())
-}
-
-/// Returns the value of the setting `name`.
-fn setting(name: &str) -> Result<String, Error> {
-    let value = store::get(name).map_err(|error| match error {
-        store::Error::Upstream(message) | store::Error::Io(message) => {
-            locket::Error::Retry(message)
-        }
-    })?;
-    Ok(value.ok_or_else(|| locket::Error::Reject(format!("no setting `{name}`")))?)
 }
 
 impl TryFrom<wit::Derivation> for Derivation {
@@ -436,7 +418,7 @@ mod bindings {
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
-            "wasi:config/store@0.2.0-rc.1": generate,
+            "wasi:config/store@0.2.0-rc.1": ::locket::guest::config::store,
         },
     });
 

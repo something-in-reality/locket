@@ -1,24 +1,15 @@
-//! [`Id`], a seed's endpoint id typed by level, and the message a declaration's signature signs.
+//! [`Id`], a seed's endpoint id typed by level.
 
 use std::fmt;
 use std::marker::PhantomData;
 use std::str::FromStr;
 
-use iroh_base::{EndpointId, Signature};
-use locket::declaration::{Declaration, HostId, Signed};
+use iroh_base::EndpointId;
+use locket::declaration::{HostId, LocketId};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::level::{Component, Host, Level, Locket};
-
-/// The prefix of every message the locket key signs, so its signature over a declaration signs
-/// nothing else.
-const DECLARATION: &[u8] = b"locket 2026-12-08 declaration";
-
-/// Returns the message the locket key signs for `declaration`: [`DECLARATION`], then its bytes.
-pub(crate) fn declaration(declaration: &[u8]) -> Vec<u8> {
-    [DECLARATION, declaration].concat()
-}
 
 /// The public half of a [`Seed<L>`](crate::Seed): its endpoint id, typed by level.
 ///
@@ -63,24 +54,11 @@ impl<L: Level> Id<L> {
     }
 }
 
-impl Id<Locket> {
-    /// Returns the declaration `signed` holds, where this locket's key signed it
-    /// ([`Seed::sign`](crate::Seed::sign)).
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Signature`] where the signature is not this locket key's over the bytes, and
-    /// [`Error::Decode`] where the bytes are no declaration.
-    pub fn open(&self, signed: &Signed) -> Result<Declaration> {
-        let signature = <[u8; 64]>::try_from(signed.signature.as_slice());
-        let signature = Signature::from_bytes(&signature.map_err(|_| Error::Signature)?);
-        self.endpoint_id
-            .verify(&declaration(&signed.declaration), &signature)
-            .map_err(|_| Error::Signature)?;
-        postcard::from_bytes(&signed.declaration).map_err(|source| Error::Decode {
-            format: "a declaration",
-            source,
-        })
+/// Returns the id the declaration is opened against
+/// ([`Signed::open`](locket::declaration::Signed::open)).
+impl From<Id<Locket>> for LocketId {
+    fn from(id: Id<Locket>) -> Self {
+        LocketId::from(id.endpoint_id)
     }
 }
 

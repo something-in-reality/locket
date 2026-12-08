@@ -6,7 +6,7 @@
 //! the others: a call of an export, a request of its `wasi:http/handler`, an event told its
 //! watcher or a message handed its consumer. A trap ends the instance; the jobs in flight are
 //! dropped, so their requests are answered [`Error::Retry`], and a new instance starts after
-//! [`Backoff`].
+//! [`backoff`].
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -37,34 +37,15 @@ use crate::state::State;
 use crate::web::{self, HttpRequest, HttpResponse};
 use crate::{link, names, runtime, state};
 
+/// The wait after a first failure; it doubles with each failure after.
+pub(crate) const FIRST: Duration = Duration::from_secs(1);
+
 /// The longest wait between two instances.
-const LONGEST: Duration = Duration::from_secs(60);
+pub(crate) const LONGEST: Duration = Duration::from_secs(60);
 
-/// A wait that doubles with each consecutive failure, from a second up to [`LONGEST`].
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Backoff {
-    next: Duration,
-}
-
-impl Backoff {
-    /// Returns the backoff of no failure yet.
-    pub(crate) fn new() -> Backoff {
-        Backoff {
-            next: Duration::from_secs(1),
-        }
-    }
-
-    /// Returns the wait after one more failure.
-    pub(crate) fn next(&mut self) -> Duration {
-        let wait = self.next;
-        self.next = (self.next * 2).min(LONGEST);
-        wait
-    }
-
-    /// Forgets the failures.
-    pub(crate) fn reset(&mut self) {
-        *self = Backoff::new();
-    }
+/// Returns the wait after the `failures`th failure in a row: from [`FIRST`] up to [`LONGEST`].
+pub(crate) fn backoff(failures: u32) -> Duration {
+    locket::backoff(FIRST, LONGEST, failures)
 }
 
 /// Why an instance does not start, or ends.
@@ -94,18 +75,6 @@ enum Ended {
     /// The instance trapped, or its `wasi:cli/run` returned an error.
     #[error("it trapped")]
     Trap(#[source] Box<dyn std::error::Error + Send + Sync>),
-}
-
-/// Returns `error` and its causes, each after a colon.
-fn chain(error: &dyn std::error::Error) -> String {
-    let mut text = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        text.push_str(": ");
-        text.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    text
 }
 
 /// A call in an instance's loop.
@@ -317,14 +286,15 @@ struct Task {
 impl Task {
     /// Loads the component and runs one instance at a time, each until it traps.
     async fn supervise(mut self) {
-        let mut backoff = Backoff::new();
+        let mut failures = 0;
         let mut generation = 0;
         loop {
             let loaded = match self.refusing(self.load()).await {
                 Ok(loaded) => loaded,
                 Err(ended) => {
                     self.ended("loading failed", &ended);
-                    self.refusing(tokio::time::sleep(backoff.next())).await;
+                    failures += 1;
+                    self.refusing(tokio::time::sleep(backoff(failures))).await;
                     continue;
                 }
             };
@@ -337,16 +307,17 @@ impl Task {
                 };
                 self.ended("instance ended", &ended);
                 if started.elapsed() > LONGEST {
-                    backoff.reset();
+                    failures = 0;
                 }
-                self.refusing(tokio::time::sleep(backoff.next())).await;
+                failures += 1;
+                self.refusing(tokio::time::sleep(backoff(failures))).await;
             }
         }
     }
 
     /// Shows the component restarting for `ended`, and takes it after `what` as its diagnostic.
     fn ended(&self, what: &str, ended: &Ended) {
-        let reason = chain(ended);
+        let reason = locket::Report::new(ended).to_string();
         if let Some(inner) = self.inner.upgrade() {
             inner.diagnostic(&self.name, &format!("{what}: {reason}"));
         }
@@ -539,14 +510,15 @@ async fn answer(
 ///
 /// Returns `None` once the kernel stops.
 async fn read(inner: &Weak<Inner>, hash: locket::Hash, shown: &Shown) -> Option<bytes::Bytes> {
-    let mut backoff = Backoff::new();
+    let mut failures = 0;
     loop {
         let read = inner.upgrade()?.read(hash);
         match read.await {
             Ok(wasm) => return Some(wasm),
             Err(error) => {
                 shown.set(kernel::State::Waiting(format!("blob {hash}: {error}")));
-                tokio::time::sleep(backoff.next()).await;
+                failures += 1;
+                tokio::time::sleep(backoff(failures)).await;
             }
         }
     }
@@ -557,11 +529,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_backoff_doubles_up_to_a_minute_and_resets() {
-        let mut backoff = Backoff::new();
-        let waits: Vec<u64> = (0..8).map(|_| backoff.next().as_secs()).collect();
+    fn the_backoff_doubles_up_to_a_minute() {
+        let waits: Vec<u64> = (1..=8)
+            .map(|failures| backoff(failures).as_secs())
+            .collect();
         assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60]);
-        backoff.reset();
-        assert_eq!(backoff.next(), Duration::from_secs(1));
     }
 }
