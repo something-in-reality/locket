@@ -1,7 +1,10 @@
 //! `authentication`: proves a person holds an address, and issues their token.
 //!
+//! It believes the newest declaration on `locket:declaration@1` where the locket's key signed it
+//! ([`believed`]), and holds none otherwise.
+//!
 //! A person states their address at `/`. Where some component's access lists the address, in
-//! the newest declaration on `locket:declaration@1`, `authentication` publishes on
+//! the declaration it believes, `authentication` publishes on
 //! `locket:mail@1` a message whose link ([`link::url`]) carries a link's token of the address
 //! ([`link::token`]), signed with its key and valid for [`link::LIFETIME`]. It answers the same
 //! page whatever the address, and records nothing then.
@@ -15,8 +18,9 @@
 //! they came from where it is such a name ([`session::target`]).
 //!
 //! Its settings are [`KEY`](locket::setting::KEY), the seed whose endpoint key signs every token
-//! and whose public half the declaration lists among its issuer's keys, [`DOMAIN`], and [`FROM`],
-//! the address links are mailed from.
+//! and whose public half the declaration lists among its issuer's keys,
+//! [`LOCKET_ID`](locket::setting::LOCKET_ID), the locket's id, [`DOMAIN`], and [`FROM`], the
+//! address links are mailed from.
 
 pub mod link;
 pub mod page;
@@ -29,7 +33,7 @@ use http::header::{self, HeaderValue};
 use http::request::Parts;
 use http::{Method, StatusCode};
 use http_body_util::{BodyExt as _, Full, Limited};
-use identity::{Component, SecretKey, Seed};
+use identity::{Component, Id, Locket, SecretKey, Seed, Signature};
 use locket::declaration::{Declaration, Signed};
 use locket::guest::Topic;
 use locket::mail::Message;
@@ -61,6 +65,8 @@ pub type Page = http::Response<Full<Bytes>>;
 struct Settings {
     /// The endpoint key of the setting `key`, which signs tokens.
     signing: SecretKey,
+    /// The locket's id, whose key signs the declaration.
+    locket: Id<Locket>,
     domain: String,
     from: String,
 }
@@ -68,11 +74,16 @@ struct Settings {
 impl Settings {
     /// Reads the settings.
     fn read() -> Result<Settings> {
+        let invalid = |name: &str| Error::Reject(format!("invalid setting `{name}`"));
         let key = setting(locket::setting::KEY)?;
-        let seed = Seed::<Component>::from_hex(&key)
-            .map_err(|_| Error::Reject(format!("invalid setting `{}`", locket::setting::KEY)))?;
+        let seed =
+            Seed::<Component>::from_hex(&key).map_err(|_| invalid(locket::setting::KEY))?;
+        let locket = setting(locket::setting::LOCKET_ID)?;
         Ok(Settings {
             signing: seed.endpoint_key(),
+            locket: locket
+                .parse()
+                .map_err(|_| invalid(locket::setting::LOCKET_ID))?,
             domain: setting(DOMAIN)?.to_ascii_lowercase(),
             from: setting(FROM)?,
         })
@@ -105,6 +116,15 @@ impl Form {
         }
         form
     }
+}
+
+/// Returns the declaration `signed` holds, where the key of the locket whose id is `locket`
+/// signed it; `None` otherwise.
+pub fn believed(signed: &Signed, locket: &Id<Locket>) -> Option<Declaration> {
+    let signature = <[u8; 64]>::try_from(signed.signature.as_slice()).ok()?;
+    let signature = Signature::from_bytes(&signature);
+    locket.verify(&signed.declaration, &signature).ok()?;
+    locket::decode(&signed.declaration).ok()
 }
 
 /// Returns the person `headers` name in [`locket::PRINCIPAL`], where they name one.
@@ -179,7 +199,9 @@ async fn respond(parts: &Parts, body: IncomingRequestBody) -> Result<Page> {
         (&Method::GET, link::PATH) => {
             let to = target(query.to);
             let token = query.token.unwrap_or_default();
-            Ok(match link::opened(&token, &declaration().await?, now()) {
+            let declaration = declaration(&settings).await?;
+            let opened = declaration.and_then(|stated| link::opened(&token, &stated, now()));
+            Ok(match opened {
                 Some(claims) => html(
                     StatusCode::OK,
                     page::link(&claims.subject, &token, to.as_deref()),
@@ -213,7 +235,8 @@ async fn respond(parts: &Parts, body: IncomingRequestBody) -> Result<Page> {
                     page::message("Not an address", text),
                 ));
             };
-            if declaration().await?.lists(&address) {
+            let declaration = declaration(&settings).await?;
+            if declaration.is_some_and(|declaration| declaration.lists(&address)) {
                 mail(&settings, authority, &address, to.as_deref()).await?;
             }
             Ok(html(StatusCode::OK, page::sent(&address)))
@@ -246,7 +269,9 @@ async fn mail(settings: &Settings, authority: &str, address: &str, to: Option<&s
 /// signed in.
 async fn sign_in(settings: &Settings, token: &str, to: Option<&str>) -> Result<Page> {
     let now = now();
-    let Some(claims) = link::opened(token, &declaration().await?, now) else {
+    let declaration = declaration(settings).await?;
+    let opened = declaration.and_then(|declaration| link::opened(token, &declaration, now));
+    let Some(claims) = opened else {
         return Ok(html(StatusCode::FORBIDDEN, page::refused()));
     };
     let used = Used {
@@ -272,16 +297,16 @@ async fn sign_in(settings: &Settings, token: &str, to: Option<&str>) -> Result<P
     Ok(response)
 }
 
-/// Returns the newest declaration on `locket:declaration@1`.
+/// Returns the newest declaration on `locket:declaration@1`, where it is [`believed`]; `None`
+/// where there is none, or it is not.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Retry`] where the log holds none yet or cannot answer now, and
-/// [`Error::Reject`] where it is no declaration.
-async fn declaration() -> Result<Declaration> {
+/// Returns [`Error::Retry`] where the log cannot answer now, and [`Error::Reject`] where the
+/// component is not granted to read the topic.
+async fn declaration(settings: &Settings) -> Result<Option<Declaration>> {
     let signed = Topic::<Signed>::open().await?.newest().await?;
-    let signed = signed.ok_or_else(|| Error::Retry("no declaration yet".into()))?;
-    locket::decode(&signed.declaration)
+    Ok(signed.and_then(|signed| believed(&signed, &settings.locket)))
 }
 
 /// Publishes `used`, where its link has no use yet; returns whether it did.
@@ -374,6 +399,32 @@ mod tests {
         assert_eq!(person(&headers).as_deref(), Some("alice@example.org"));
         headers.insert(locket::PRINCIPAL, HeaderValue::from_static("anonymous"));
         assert_eq!(person(&headers), None);
+    }
+
+    #[test]
+    fn a_declaration_is_believed_where_the_locket_s_key_signed_it_alone() {
+        let root = |byte: &str| Seed::<identity::Root>::from_hex(&byte.repeat(32)).expect("a seed");
+        let locket: Seed<Locket> = root("07").child(&"test".parse().expect("a name"));
+        let other: Seed<Locket> = root("08").child(&"test".parse().expect("a name"));
+        let declaration = Declaration {
+            locket: "test".into(),
+            serial: 3,
+            hosts: Default::default(),
+            stores: Vec::new(),
+            components: Default::default(),
+            topics: Default::default(),
+            issuer: None,
+        };
+        let bytes = locket::encode(&declaration);
+        let signed = |key: &Seed<Locket>| Signed {
+            declaration: bytes.clone(),
+            signature: key.sign(&bytes).to_bytes().to_vec(),
+        };
+        assert_eq!(believed(&signed(&locket), &locket.id()), Some(declaration));
+        assert_eq!(believed(&signed(&other), &locket.id()), None);
+        let mut cut = signed(&locket);
+        cut.signature.pop();
+        assert_eq!(believed(&cut, &locket.id()), None);
     }
 
     #[test]

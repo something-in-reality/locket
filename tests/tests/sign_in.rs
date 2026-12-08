@@ -351,7 +351,12 @@ impl Test {
         edit(&mut self.declaration);
         self.declaration.serial += 1;
         self.locket.declare(&self.declaration);
-        let signed = locket::encode(&self.locket.sign(&self.declaration));
+        self.publish(&self.locket.sign(&self.declaration)).await;
+    }
+
+    /// Publishes `signed` on `locket:declaration@1`, as the command does.
+    async fn publish(&self, signed: &Signed) {
+        let signed = locket::encode(signed);
         let log = self.logs[EDGE].log();
         let put = || Put {
             topic: topic(Signed::TOPIC),
@@ -535,6 +540,38 @@ async fn a_link_for_an_address_no_access_lists_is_not_mailed_and_the_page_is_the
         mail.iter().all(|message| message.to != [CAROL]),
         "{mail:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declaration_on_the_topic_the_locket_s_key_did_not_sign_is_not_believed() {
+    let mut test = built().await;
+    let list_carol = |declaration: &mut Declaration| {
+        let site = declaration.components.get_mut("site").expect("`site` is placed");
+        site.access.push(Access::Address(CAROL.into()));
+    };
+    let mut forged = test.declaration.clone();
+    list_carol(&mut forged);
+    forged.serial += 1;
+    let other = Seed::<identity::Root>::from_hex(&"08".repeat(32)).expect("a seed");
+    let other: Seed<Level> = other.child(&name(kernel::test::NAME));
+    let bytes = locket::encode(&forged);
+    let signature = other.sign(&bytes).to_bytes().to_vec();
+    test.publish(&Signed {
+        declaration: bytes,
+        signature,
+    })
+    .await;
+    let (status, _, page) = test.ask(CAROL).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page, authentication::page::sent(CAROL).into_bytes());
+    let mail = test.mail().await;
+    assert!(
+        mail.iter().all(|message| message.to != [CAROL]),
+        "{mail:?}"
+    );
+    test.declare(list_carol).await;
+    assert_eq!(test.ask(CAROL).await.0, StatusCode::OK);
+    test.link(CAROL).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
