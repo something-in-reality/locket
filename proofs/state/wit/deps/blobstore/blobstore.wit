@@ -1,0 +1,26 @@
+/// The blobstore service: containers, and objects moved between them.
+interface blobstore {
+    use container.{container};
+    use types.{error, container-name, object-id};
+
+    /// Create a new empty container.
+    create-container: async func(name: container-name) -> result<container, error>;
+
+    /// Retrieve a container by name.
+    get-container: async func(name: container-name) -> result<container, error>;
+
+    /// Delete a container and all objects within it.
+    delete-container: async func(name: container-name) -> result<_, error>;
+
+    /// Return true if the container exists.
+    container-exists: async func(name: container-name) -> result<bool, error>;
+
+    /// Copy (duplicate) an object, to the same or a different container. Returns an error if the
+    /// target container does not exist. Overwrites the destination object if it already existed.
+    copy-object: async func(src: object-id, dest: object-id) -> result<_, error>;
+
+    /// Move or rename an object, to the same or a different container. Returns an error if the
+    /// destination container does not exist. Overwrites the destination object if it already
+    /// existed.
+    move-object: async func(src: object-id, dest: object-id) -> result<_, error>;
+}

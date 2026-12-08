@@ -1,0 +1,31 @@
+package locket:keyvalue@0.1.0;
+
+/// The `locket:keyvalue/imports` world provides common APIs for interacting with key-value stores.
+/// Components targeting this world will be able to do:
+///
+/// 1. CRUD (create, read, update, delete) operations on key-value stores.
+/// 2. Atomic `increment` and CAS (compare-and-swap) operations.
+/// 3. Batch operations that can reduce the number of round trips to the network.
+world imports {
+    /// The `store` capability allows the component to perform eventually consistent operations on
+    /// the key-value store.
+    import store;
+
+    /// The `atomics` capability allows the component to perform atomic `increment` and CAS
+    /// (compare-and-swap) operations.
+    import atomics;
+
+    /// The `batch` capability allows the component to perform eventually consistent batch
+    /// operations that can reduce the number of round trips to the network.
+    import batch;
+}
+
+/// The `locket:keyvalue/watch-service` world extends `imports` with the `watcher` export, through
+/// which the host tells the component of changes to a bucket.
+world watch-service {
+    /// The imports of the `imports` world.
+    include imports;
+
+    /// The handlers of a bucket's changes.
+    export watcher;
+}

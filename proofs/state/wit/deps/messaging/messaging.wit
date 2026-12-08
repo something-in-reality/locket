@@ -1,0 +1,18 @@
+package locket:messaging@0.1.0;
+
+/// The `imports` world defines the interfaces that the component will import from the host. It
+/// includes the `producer` interface for sending messages.
+world imports {
+    /// The interface for sending messages.
+    import producer;
+}
+
+/// The `messaging-core` world includes the basic `imports` and exports the `incoming-handler`,
+/// enabling the component to handle incoming messages.
+world messaging-core {
+    /// The imports of the `imports` world.
+    include imports;
+
+    /// The handler of the messages of the topics the component is subscribed to.
+    export incoming-handler;
+}

@@ -148,7 +148,7 @@ Use these words and no others for these things.
 
 `/home/dyl/code/locket` is the live tree: the system that runs today. Its `CLAUDE.md` states
 what it does. Where it has working code for a mechanism this design keeps (the log on fjall with
-its irpc protocol, iroh-blobs, the remote shell, the switch with its trial, vendor APIs, ACME, the
+its protocol, iroh-blobs, the remote shell, the switch with its trial, vendor APIs, ACME, the
 image, the modules, the endpoint's relays, the refusals of a deploy), port that code. Take its
 mechanisms; take no crate layout from it.
 
@@ -166,10 +166,10 @@ mechanisms; take no crate layout from it.
   website by its name, a consumer by its topic, a provider by its resource.
 - A grant scopes an import that names what it reaches as it runs: a directory, a port, a host, a
   program, a topic, a container. An import with no grant reaches nothing.
-- An interface one WebAssembly component exports to another passes values, `stream`s and
-  `future`s, and no `resource`. Each of its functions returns `result<_, error>`, `error` being
-  `retry(string)` or `reject(string)` of `locket:component/types`. A request the kernel cannot
-  deliver is answered `retry`.
+- An interface one WebAssembly component exports to another passes values and `stream<u8>`, a
+  stream with its end as `tuple<stream<u8>, future<result<_, error>>>`, and no `resource`. Each
+  of its functions returns `result<_, error>`, `error` being `retry(string)` or `reject(string)`
+  of `locket:component/types`. A request the kernel cannot deliver is answered `retry`.
 - An event's value is bytes. Each of locket's topics holds postcard of one Rust type of `locket`.
   A topic's name carries its major version, a changed shape is a new name, and a test beside each
   type pins its structural hash.
@@ -206,11 +206,12 @@ signed declaration states.
   memory bounded. A trapped instance is restarted with backoff, and its requests in flight are
   answered `retry`.
 - Between kernels, on one iroh endpoint whose key is the host's, there are two protocols: the
-  request (irpc: sender, target, interface, function and values, each stream a QUIC stream of
-  its own) and iroh-blobs for content between stores. Each is admitted from the declaration.
-  Values cross as postcard, laid out by the function's type. A partition, a trap or a stopped
-  kernel ends a request and its streams with an error.
-- WIT is the boundary between a component and its kernel. irpc is the boundary between two
+  request and iroh-blobs for content between stores. A request is one bidirectional QUIC stream
+  carrying the sender, the target, the interface, the function and the values, and each
+  `stream` among the values is a QUIC stream of its own. Each protocol is admitted from the
+  declaration. Values cross as postcard, laid out by the function's type. A partition, a trap or
+  a stopped kernel ends a request and its streams with an error.
+- WIT is the boundary between a component and its kernel. iroh is the boundary between two
   kernels. Neither appears in the other.
 
 ## The components
@@ -252,7 +253,7 @@ host lost loses nothing, and its leader is replaced without a person.
   on one of its hosts at a time, with the event's key, offset, author and time as the message's
   metadata. Its position is an event. An event whose handler fails is handed over again with
   backoff; one that keeps failing is recorded on `locket:dead-letter` and passed over. Delivery
-  is at least once.
+  is at least once. A removal is told to watchers and is not handed to consumers.
 - A topic keeps every event, the newest of each key, or the events of a period, as the
   declaration states.
 - The store is fjall on each store host. openraft replicates it among the store hosts the

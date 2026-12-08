@@ -1,0 +1,14 @@
+package state:kernel;
+
+/// What the kernel answers and calls of a component that reaches state: the key-value store,
+/// messaging and the blobstore it imports, and the watcher and incoming handler it exports.
+world kernel {
+    /// `locket:keyvalue`'s imports, and its `watcher` export.
+    include locket:keyvalue/watch-service@0.1.0;
+
+    /// `locket:messaging`'s imports, and its `incoming-handler` export.
+    include locket:messaging/messaging-core@0.1.0;
+
+    /// `locket:blobstore`'s imports.
+    include locket:blobstore/imports@0.1.0;
+}

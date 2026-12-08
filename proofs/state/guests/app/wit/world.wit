@@ -1,0 +1,67 @@
+package state:app;
+
+/// What the tests ask of the app.
+interface app {
+    /// The outcome of a swap raced by a change to its key.
+    record contention {
+        /// Whether the swap failed with `cas-failed`.
+        failed: bool,
+
+        /// The value the CAS handle that `cas-failed` carries holds.
+        current: option<list<u8>>,
+
+        /// Whether a swap with that handle succeeded.
+        retried: bool,
+    }
+
+    /// Returns the value of `key` in the bucket `bucket`.
+    get: async func(bucket: string, key: string) -> result<option<list<u8>>, string>;
+
+    /// Sets `key` to `value` in the bucket `bucket`.
+    set: async func(bucket: string, key: string, value: list<u8>) -> result<_, string>;
+
+    /// Opens a CAS on `key` in the bucket `bucket`, sets `key` to `change`, then swaps `value` in
+    /// through the CAS, and again through the handle its failure carries.
+    contend: async func(bucket: string, key: string, change: list<u8>, value: list<u8>) -> result<contention, string>;
+
+    /// Publishes `data` on `topic`.
+    publish: async func(topic: string, data: list<u8>) -> result<_, string>;
+
+    /// Returns the messages handled, in order: each one's topic, data, and the attempt that
+    /// handled it, counted from 1.
+    handled: func() -> list<tuple<string, list<u8>, u32>>;
+
+    /// Returns what the watcher was told, in order: each key, the value set (`none` for a
+    /// delete), and the key's value read from the bucket the watcher was handed.
+    watched: func() -> list<tuple<string, option<list<u8>>, option<list<u8>>>>;
+
+    /// Writes `size` bytes of the pattern as the object `name` of the container `container`,
+    /// which it creates where it does not exist.
+    write: async func(container: string, name: string, size: u64) -> result<_, string>;
+
+    /// Reads the bytes of the object from `start` to `end` inclusive, checking each against the
+    /// pattern; returns their number.
+    read: async func(container: string, name: string, start: u64, end: u64) -> result<u64, string>;
+
+    /// Times `count` gets, then `count` sets, of one key of the bucket `bucket`: the nanoseconds
+    /// each took in all.
+    measure: async func(bucket: string, count: u32) -> result<tuple<u64, u64>, string>;
+}
+
+/// A component that reaches the log and the blob store through the three packages of state.
+world guest {
+    /// The monotonic clock the measurements read.
+    import wasi:clocks/monotonic-clock@0.3.2;
+
+    /// `locket:keyvalue`'s imports, and its `watcher` export.
+    include locket:keyvalue/watch-service@0.1.0;
+
+    /// `locket:messaging`'s imports, and its `incoming-handler` export.
+    include locket:messaging/messaging-core@0.1.0;
+
+    /// `locket:blobstore`'s imports.
+    include locket:blobstore/imports@0.1.0;
+
+    /// What the tests ask of the app.
+    export app;
+}
