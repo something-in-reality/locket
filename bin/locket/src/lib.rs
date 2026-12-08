@@ -23,6 +23,7 @@ pub mod follow;
 pub mod host;
 pub mod key;
 pub mod new;
+pub mod records;
 pub mod release;
 pub mod render;
 mod send;

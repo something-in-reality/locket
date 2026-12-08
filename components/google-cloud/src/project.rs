@@ -353,6 +353,23 @@ impl Project {
     }
 }
 
+impl Project {
+    /// Returns each machine the locket made, as the project holds it, with its addresses.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Retry`] where the project cannot answer now, and [`Error::Reject`] where it
+    /// refuses the read.
+    pub(crate) async fn machines(&self) -> Result<Vec<Machine>> {
+        let instances = self.client.instances().await?;
+        let firewalls = self.client.firewalls().await?;
+        let held = instances
+            .iter()
+            .filter_map(|instance| machine::held(instance, &self.locket, &firewalls));
+        Ok(held.collect())
+    }
+}
+
 impl Account<Machine> for Project {
     async fn plan(&self, stated: Vec<Machine>) -> Result<Vec<Change<Machine>>> {
         let instances = self.client.instances().await?;

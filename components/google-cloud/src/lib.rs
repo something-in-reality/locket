@@ -68,6 +68,11 @@ impl machines::Guest for Component {
         let outcomes = provider::apply(&project()?, changes).await?;
         Ok(outcomes.into_iter().map(machines::Outcome::from).collect())
     }
+
+    async fn machines() -> std::result::Result<Vec<machines::Machine>, types::Error> {
+        let held = project()?.machines().await?;
+        Ok(held.into_iter().map(machines::Machine::from).collect())
+    }
 }
 
 impl buckets::Guest for Component {

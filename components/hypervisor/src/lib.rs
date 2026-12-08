@@ -48,6 +48,11 @@ impl wit::Guest for Component {
         let outcomes = provider::apply(&guests()?, changes).await?;
         Ok(outcomes.into_iter().map(wit::Outcome::from).collect())
     }
+
+    async fn machines() -> std::result::Result<Vec<wit::Machine>, types::Error> {
+        let held = guests()?.list().await?;
+        Ok(held.into_iter().map(wit::Machine::from).collect())
+    }
 }
 
 /// Returns the guests the settings name.

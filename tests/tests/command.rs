@@ -4,15 +4,16 @@
 //! network in memory, with its state, the locket's files, the images and the guests' directory
 //! under a directory of its own. `exeter`, the store host, and `guest`, which `hypervisor` makes,
 //! are kernels of the test locket that wait for a declaration; each runs `log`, `blob` and `ssh`.
-//! The release is `deploy`, `hypervisor` and `nix`, built first by `nix/gate` and read from
+//! The release is [`RELEASE`], built first by `nix/gate` and read from
 //! `target/wasm32-wasip3/release`, beside their `world.wit`, `deps/` and `component.toml`.
 //! `deploy` runs against the stand-in program `nix`, which names each component's directory in
 //! the store, where the test writes a copy of its source, and evaluates each host's system as the
-//! test sets it; `nix` on `exeter` runs against a stand-in whose every build fails.
+//! test sets it; `nix` on `exeter` runs against a stand-in whose every build fails. The vendors
+//! `cloudflare` and `google-cloud` reach from `laptop` are the stand-ins of [`vendors`].
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::io::{Cursor, Read as _};
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -30,6 +31,12 @@ use locket_cli::files::{self, Files};
 use locket_cli::{Command, Exit, Machine, Options, Refusal, Release};
 use log::{Offset, Put, Topic};
 
+use crate::vendors::{
+    ADDRESS, Cloudflare, Google, PROJECT, SERVICE_ACCOUNT_KEY, credential, disk, esp, frame,
+};
+
+mod vendors;
+
 /// The host the command runs on.
 const LAPTOP: &str = "laptop";
 
@@ -40,7 +47,14 @@ const EXETER: &str = "exeter";
 const GUEST: &str = "guest";
 
 /// The components of the release.
-const RELEASE: [&str; 3] = ["deploy", "hypervisor", "nix"];
+const RELEASE: [&str; 6] = [
+    "cloudflare",
+    "deploy",
+    "google-cloud",
+    "hypervisor",
+    "nix",
+    "reverse-proxy",
+];
 
 /// The directory of the store that holds the release's source, as the stand-in names it.
 const SOURCE: &str = "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-source";
@@ -87,6 +101,36 @@ settings = { port = "5000" }
 hosts = ["laptop"]
 settings = { guests = "/guests" }
 "#;
+
+/// [`LOCKET`] with the name `www.example.org` of `reverse-proxy`, on `edge`, whose machine
+/// `google-cloud` makes, and `cloudflare`, which publishes the name's record.
+fn names() -> String {
+    let account = serde_json::json!({
+        "type": "service_account",
+        "client_email": format!("locket@{PROJECT}.iam.gserviceaccount.com"),
+        "private_key": SERVICE_ACCOUNT_KEY,
+        "token_uri": "https://oauth2.googleapis.com/token",
+    });
+    format!(
+        r#"{LOCKET}
+[hosts.edge]
+platform = "aarch64-linux"
+machine = {{ google-cloud = {{ zone = "us-central1-a", machine-type = "c4a-standard-1" }} }}
+
+[components.reverse-proxy]
+hosts = ["edge"]
+names = ["www.example.org"]
+
+[components.cloudflare]
+hosts = ["laptop"]
+settings = {{ token = "cloudflare-token" }}
+
+[components.google-cloud]
+hosts = ["laptop"]
+settings = {{ project = "{PROJECT}", service-account = '''{account}''' }}
+"#
+    )
+}
 
 /// [`LOCKET`] with `nix`, a builder, on `exeter`; with `exeter`'s modules where `modules`.
 fn builder(modules: bool) -> String {
@@ -234,6 +278,8 @@ struct Test {
     logs: BTreeMap<String, log::native::Component>,
     evaluation: Arc<Mutex<Evaluation>>,
     programs: Programs,
+    cloudflare: Arc<Mutex<Cloudflare>>,
+    google: Arc<Mutex<Google>>,
     directory: tempfile::TempDir,
 }
 
@@ -288,6 +334,8 @@ async fn built(files: &str) -> Test {
         logs,
         evaluation,
         programs,
+        cloudflare: Arc::default(),
+        google: Arc::default(),
         directory,
     };
     for name in RELEASE {
@@ -360,6 +408,31 @@ impl Test {
     /// Returns the command on `laptop`, its kernel on the test locket's network.
     fn command(&self) -> Command {
         let network = self.locket.network().clone();
+        let mut vendors: BTreeMap<String, kernel::test::Vendor> = BTreeMap::new();
+        let account = self.cloudflare.clone();
+        let cloudflare: kernel::test::Vendor = Arc::new(move |request| {
+            let answer = account
+                .lock()
+                .expect("the account is whole")
+                .answer(&request);
+            async move { answer }.boxed()
+        });
+        vendors.insert("api.cloudflare.com".to_owned(), cloudflare);
+        for host in [
+            "oauth2.googleapis.com",
+            "compute.googleapis.com",
+            "storage.googleapis.com",
+        ] {
+            let project = self.google.clone();
+            let vendor: kernel::test::Vendor = Arc::new(move |request| {
+                let answer = project
+                    .lock()
+                    .expect("the project is whole")
+                    .answer(&request);
+                async move { answer }.boxed()
+            });
+            vendors.insert(host.to_owned(), vendor);
+        }
         let directories = Directories {
             root: self.root(),
             state: self.state(),
@@ -369,6 +442,7 @@ impl Test {
                 let wire = network.wire(EndpointId::from(credential.seed().id()));
                 Ok(Kernel::host(credential, wire, directories)
                     .memory()
+                    .vendors(vendors)
                     .stderr())
             }
             .boxed()
@@ -439,72 +513,6 @@ impl Test {
             .expect("the log answers");
         locket::decode(event?.value.as_deref()?).ok()
     }
-}
-
-/// Returns a zstd frame of `disk` in raw blocks, stating its size, as an image is.
-fn frame(disk: &[u8]) -> Vec<u8> {
-    let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0xe0];
-    frame.extend((disk.len() as u64).to_le_bytes());
-    let blocks: Vec<&[u8]> = disk.chunks(1 << 16).collect();
-    for (at, block) in blocks.iter().enumerate() {
-        let last = u32::from(at + 1 == blocks.len());
-        let header = last | ((block.len() as u32) << 3);
-        frame.extend(&header.to_le_bytes()[..3]);
-        frame.extend(*block);
-    }
-    frame
-}
-
-/// The size of the image's disk.
-const DISK: usize = 8 << 20;
-
-/// Returns a raw GPT disk of [`DISK`] bytes whose ESP is a FAT volume holding `EFI/`.
-fn disk() -> Vec<u8> {
-    let mut disk = Cursor::new(vec![0; DISK]);
-    let table = gpt::GptConfig::new().writable(true);
-    let mut table = table.create_from_device(&mut disk, None).expect("a table");
-    let id = table.add_partition("esp", 2 << 20, gpt::partition_types::EFI, 0, None);
-    let esp = table.partitions()[&id.expect("a partition")].clone();
-    table.write().expect("the table");
-    let sector = gpt::disk::LogicalBlockSize::Lb512;
-    let start = esp.bytes_start(sector).expect("its start") as usize;
-    let end = start + esp.bytes_len(sector).expect("its length") as usize;
-    let mut disk = disk.into_inner();
-    let mut volume = Cursor::new(disk[start..end].to_vec());
-    fatfs::format_volume(&mut volume, fatfs::FormatVolumeOptions::new()).expect("FAT");
-    {
-        let fat = fatfs::FileSystem::new(&mut volume, fatfs::FsOptions::new()).expect("FAT");
-        fat.root_dir().create_dir("EFI").expect("a directory");
-        fat.unmount().expect("unmounted");
-    }
-    disk[start..end].copy_from_slice(&volume.into_inner());
-    disk
-}
-
-/// Returns the bytes of the file `locket` at the root of the ESP of `disk`, a raw GPT disk.
-fn credential(disk: Vec<u8>) -> Vec<u8> {
-    let table = gpt::GptConfig::new()
-        .writable(false)
-        .open_from_device(Cursor::new(disk.clone()));
-    let table = table.expect("a partition table");
-    let sector = *table.logical_block_size();
-    let esp = table
-        .partitions()
-        .values()
-        .find(|partition| partition.part_type_guid == gpt::partition_types::EFI);
-    let esp = esp.expect("an ESP");
-    let start = esp.bytes_start(sector).expect("its start") as usize;
-    let volume = Cursor::new(
-        disk[start..start + esp.bytes_len(sector).expect("its length") as usize].to_vec(),
-    );
-    let fat = fatfs::FileSystem::new(volume, fatfs::FsOptions::new()).expect("a FAT volume");
-    let mut file = fat
-        .root_dir()
-        .open_file("locket")
-        .expect("the credential's file");
-    let mut held = Vec::new();
-    file.read_to_end(&mut held).expect("its bytes");
-    held
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -685,7 +693,7 @@ async fn a_new_host_is_made_by_its_provider_with_its_credential_handed_the_decla
         host: name(GUEST),
     };
     let made = Credential::new(&test.key(), names, None);
-    assert_eq!(credential(disk), made.to_bytes().to_vec());
+    assert_eq!(credential(Cursor::new(esp(disk))), made.to_bytes().to_vec());
     assert_eq!(
         test.locket
             .host(GUEST)
@@ -780,4 +788,64 @@ async fn status_and_logs_print_what_the_log_holds() {
         exeter/log: a line
     "#]]
     .assert_eq(&String::from_utf8_lossy(&out));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_s_record_points_at_its_host_s_address_once_the_deploy_has_made_the_host() {
+    let test = built(&names()).await;
+    let (exit, shown) = test
+        .deploy(Options {
+            diff: true,
+            yes: false,
+        })
+        .await;
+    assert_eq!(exit.expect("the diff runs"), Exit::Converged);
+    assert!(
+        shown.contains("+ cloudflare: www.example.org -> edge, once it is made\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("+ google-cloud: edge aarch64-linux"),
+        "{shown}"
+    );
+    assert!(
+        test.cloudflare
+            .lock()
+            .expect("the account")
+            .records
+            .is_empty()
+    );
+    let command = test.command();
+    let deploy = tokio::spawn(async move {
+        let mut out = Vec::new();
+        command
+            .deploy(
+                Options {
+                    diff: false,
+                    yes: true,
+                },
+                &mut out,
+            )
+            .await
+            .map(|_| ())
+    });
+    let record = within(120, async {
+        loop {
+            let records = test.cloudflare.lock().expect("the account").records.clone();
+            if let Some(record) = records
+                .into_iter()
+                .find(|record| record["name"] == "www.example.org")
+            {
+                return record;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    deploy.abort();
+    assert_eq!(
+        (record["type"].as_str(), record["content"].as_str()),
+        (Some("A"), Some(ADDRESS))
+    );
+    assert_eq!(test.google.lock().expect("the project").instances.len(), 1);
 }

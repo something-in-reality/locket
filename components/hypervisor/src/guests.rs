@@ -53,6 +53,11 @@ impl Guests {
         Ok(found)
     }
 
+    /// Returns each guest the locket made, as it was made.
+    pub(crate) async fn list(&self) -> Result<Vec<Machine>> {
+        Ok(guest::held(&self.found().await?, &self.mark))
+    }
+
     /// Makes the guest `machine`, and returns it as made.
     async fn make(&self, machine: Machine) -> Result<Machine> {
         let host = machine.host.clone();

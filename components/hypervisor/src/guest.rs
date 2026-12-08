@@ -117,17 +117,22 @@ pub(crate) fn plan(
             .any(|found| found.host == machine.host && !ours(found));
         unmarked.then(|| format!("guest `{}`", machine.host))
     })?;
-    let held = found
-        .iter()
-        .filter(|found| found.disk && ours(found))
-        .filter_map(|found| Some(found.made.clone()?.machine(found.host.clone())))
-        .collect();
     Ok(provider::diff(
         stated,
-        held,
+        held(found, mark),
         |machine| machine.host.clone(),
         |_, _| true,
     ))
+}
+
+/// Returns the guests of `found` the locket marked `mark` made: each whose directory holds a
+/// disk and its mark, as it was made.
+pub(crate) fn held(found: &[Found], mark: &str) -> Vec<Machine> {
+    let ours =
+        |found: &&Found| found.disk && found.made.as_ref().is_some_and(|made| made.mark == mark);
+    let held = found.iter().filter(ours);
+    held.filter_map(|found| Some(found.made.clone()?.machine(found.host.clone())))
+        .collect()
 }
 
 #[cfg(test)]

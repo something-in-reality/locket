@@ -44,6 +44,7 @@ use serde::de::DeserializeOwned;
 use crate::files::{self, Files};
 use crate::follow::{self, QUIET};
 use crate::host::{self, Started};
+use crate::records::{self, Addressed};
 use crate::release::Release;
 use crate::render::{self, Line, Mark};
 use crate::send::{self, newest};
@@ -101,9 +102,13 @@ pub enum Refusal {
         /// The interface it does not export.
         interface: &'static str,
     },
-    /// The hosts' modules state DNS records, and no one component exports `locket:dns/provider`.
-    #[error("the hosts' records need `{DNS}`, which no one component exports")]
+    /// The hosts' modules or the locket's names state DNS records, and no one component exports
+    /// `locket:dns/provider`.
+    #[error("the locket's records need `{DNS}`, which no one component exports")]
     Unrouted,
+    /// A name points at no host with a public address, and at none this deploy makes.
+    #[error("`{0}` points at no host with a public address")]
+    Unaddressed(String),
     /// The deploy changes something, and standard input is no terminal to ask at.
     #[error("standard input is not a terminal to ask at; pass `--yes` to consent")]
     Unasked,
@@ -225,7 +230,7 @@ impl Deploy<'_> {
         let held = running.as_ref().map(|running| &running.declaration);
         let mut runs = BTreeMap::new();
         if running.is_some() {
-            runs = self.runs(&derivations(&evaluated)).await?;
+            runs = Self::runs(started, &derivations(&evaluated)).await?;
         }
         let built = Built {
             serial: first.serial,
@@ -237,16 +242,29 @@ impl Deploy<'_> {
             .filter(|(_, derivation)| !built_run(&runs, &derivation.path))
             .collect();
         let machines = machines(self.root, &self.opened.files, &evaluated, &declared)?;
-        let records = records(&evaluated, &declared)?;
         let buckets = buckets(&evaluated, &declared)?;
-        let machines = self.plans(MACHINE, machines).await;
-        let records = self.plans(DNS, records).await;
-        let buckets = self.plans(BUCKET, buckets).await;
+        let machines = Self::plans(started, MACHINE, machines).await;
+        let made: BTreeSet<String> = machines
+            .values()
+            .filter_map(|plan| plan.as_ref().ok())
+            .flatten()
+            .filter_map(|change| match change {
+                Change::Create(machine) => Some(machine.host.clone()),
+                Change::Update { .. } | Change::Delete(_) => None,
+            })
+            .collect();
+        let (mut addresses, unlisted) = Self::listed(started, machines.keys()).await;
+        let addressed = records::addressed(&declared, &addresses, &made)?;
+        let records = Self::plans(started, DNS, records(&evaluated, &declared, &addressed)?).await;
+        let buckets = Self::plans(started, BUCKET, buckets).await;
         let changed = !held.is_some_and(|held| same(held, &declared));
         self.show(render::changes(held, &declared))?;
         self.show(render::grants(held, &declared))?;
-        let mut planned = false;
-        let mut failed = false;
+        let mut planned = !addressed.pending.is_empty();
+        let mut failed = !unlisted.is_empty();
+        for (provider, error) in unlisted {
+            self.show([Line::new(Mark::Failed, format!("{provider}: {error}"))])?;
+        }
         for (provider, plan) in machines
             .iter()
             .map(|(p, plan)| (p, plan.as_ref().map(|c| render::plan(p, c))))
@@ -272,6 +290,13 @@ impl Deploy<'_> {
                 }
             }
         }
+        if let Some(provider) = records.keys().next() {
+            let pending = addressed
+                .pending
+                .iter()
+                .map(|pending| render::pending(provider, pending));
+            self.show(pending.collect::<Vec<_>>())?;
+        }
         self.show(render::builds(&unbuilt))?;
         if options.diff || failed {
             return Ok(if failed {
@@ -286,10 +311,37 @@ impl Deploy<'_> {
         {
             return Err(Refusal::Cancelled.into());
         }
-        if !(self.apply(MACHINE, &machines).await?
-            & self.apply(DNS, &records).await?
-            & self.apply(BUCKET, &buckets).await?)
-        {
+        let (made, outcomes) = self.apply(MACHINE, &machines).await?;
+        if !made {
+            return Ok(Exit::Failed);
+        }
+        let records = if addressed.pending.is_empty() {
+            records
+        } else {
+            for outcome in outcomes {
+                if let Outcome::Made(machine) = outcome {
+                    addresses.insert(machine.host, machine.addresses);
+                }
+            }
+            let addressed = records::addressed(&declared, &addresses, &BTreeSet::new())?;
+            let records = Self::plans(
+                started,
+                DNS,
+                self::records(&evaluated, &declared, &addressed)?,
+            )
+            .await;
+            for (provider, plan) in &records {
+                match plan {
+                    Ok(changes) => self.show(render::plan(provider, changes))?,
+                    Err(error) => {
+                        self.show([Line::new(Mark::Failed, format!("{provider}: {error}"))])?;
+                        return Ok(Exit::Failed);
+                    }
+                }
+            }
+            records
+        };
+        if !(self.apply(DNS, &records).await?.0 & self.apply(BUCKET, &buckets).await?.0) {
             return Ok(Exit::Failed);
         }
         let mut unfinished = false;
@@ -365,10 +417,13 @@ impl Deploy<'_> {
     }
 
     /// Returns the newest run of each of `derivations` the log holds.
-    async fn runs(&self, derivations: &[(String, Derivation)]) -> Result<BTreeMap<StorePath, Run>> {
+    async fn runs(
+        started: &Started,
+        derivations: &[(String, Derivation)],
+    ) -> Result<BTreeMap<StorePath, Run>> {
         let mut runs = BTreeMap::new();
         for (_, derivation) in derivations {
-            let newest = newest::<Run>(&self.started.log, &derivation.path.0)
+            let newest = newest::<Run>(&started.log, &derivation.path.0)
                 .await
                 .map_err(Refusal::Unreachable)?;
             if let Some((_, run)) = newest {
@@ -379,32 +434,59 @@ impl Deploy<'_> {
     }
 
     /// Returns each provider's plan of `resources`, by the provider.
-    async fn plans<R>(&self, interface: &str, resources: BTreeMap<String, Vec<R>>) -> Plans<R>
+    async fn plans<R>(
+        started: &Started,
+        interface: &str,
+        resources: BTreeMap<String, Vec<R>>,
+    ) -> Plans<R>
     where
         R: Serialize + DeserializeOwned,
     {
         let mut plans = BTreeMap::new();
         for (provider, resources) in resources {
-            let plan = send::call(
-                &self.started.kernel,
-                &provider,
-                interface,
-                "plan",
-                &(resources,),
-            )
-            .await;
+            let plan =
+                send::call(&started.kernel, &provider, interface, "plan", &(resources,)).await;
             plans.insert(provider, plan);
         }
         plans
     }
 
+    /// Returns the addresses of each host whose machine one of `providers` lists, and each
+    /// provider whose list failed, with why.
+    async fn listed<'p>(
+        started: &Started,
+        providers: impl Iterator<Item = &'p String>,
+    ) -> (BTreeMap<String, Vec<String>>, Vec<(String, locket::Error)>) {
+        let mut addresses = BTreeMap::new();
+        let mut unlisted = Vec::new();
+        for provider in providers {
+            let listed: locket::Result<Vec<Machine>> =
+                send::call(&started.kernel, provider, MACHINE, "machines", &()).await;
+            match listed {
+                Ok(machines) => {
+                    let held = machines
+                        .into_iter()
+                        .map(|machine| (machine.host, machine.addresses));
+                    addresses.extend(held);
+                }
+                Err(error) => unlisted.push((provider.clone(), error)),
+            }
+        }
+        (addresses, unlisted)
+    }
+
     /// Has each provider make the changes of its plan, showing the outcome of each; returns
-    /// whether each was made.
-    async fn apply<R>(&mut self, interface: &str, plans: &Plans<R>) -> Result<bool>
+    /// whether each was made, and the outcomes.
+    async fn apply<R>(
+        &mut self,
+        interface: &str,
+        plans: &Plans<R>,
+    ) -> Result<(bool, Vec<Outcome<R>>)>
     where
         R: Serialize + DeserializeOwned + std::fmt::Display,
     {
         let mut made = true;
+        let mut all = Vec::new();
         for (provider, plan) in plans {
             let Ok(changes) = plan else { continue };
             if changes.is_empty() {
@@ -428,6 +510,7 @@ impl Deploy<'_> {
                             .iter()
                             .map(|outcome| render::outcome(provider, outcome)),
                     )?;
+                    all.extend(outcomes);
                 }
                 Err(error) => {
                     made = false;
@@ -435,7 +518,7 @@ impl Deploy<'_> {
                 }
             }
         }
-        Ok(made)
+        Ok((made, all))
     }
 
     /// Waits for the runs of `unbuilt`, showing each as it changes: each run built, or the exit
@@ -447,7 +530,7 @@ impl Deploy<'_> {
         let mut shown: BTreeMap<StorePath, Line> = BTreeMap::new();
         let mut moved = tokio::time::Instant::now();
         loop {
-            let runs = self.runs(unbuilt).await?;
+            let runs = Self::runs(self.started, unbuilt).await?;
             let mut done = 0;
             for (of, derivation) in unbuilt {
                 let line = match runs.get(&derivation.path).map(|run| &run.state) {
@@ -879,23 +962,30 @@ fn machines(
     Ok(machines)
 }
 
-/// Returns the records the hosts' modules state, by the one component that exports
-/// `locket:dns/provider` to the command; none where no record is stated and none exports it.
+/// Returns the records the hosts' modules state and the address records `addressed` holds, by the
+/// one component that exports `locket:dns/provider` to the command; none where there are none and
+/// none exports it.
+///
+/// # Errors
+///
+/// Returns [`Refusal::Unrouted`] where there are records, or names that wait for a host, and no
+/// one component exports `locket:dns/provider`.
 fn records(
     evaluated: &Evaluated,
     declaration: &Declaration,
+    addressed: &Addressed,
 ) -> Result<BTreeMap<String, Vec<Record>>, Refusal> {
-    let records: BTreeSet<Record> = evaluated
+    let stated = evaluated
         .hosts
         .values()
-        .flat_map(|of| of.requirements.records.iter().cloned())
-        .collect();
+        .flat_map(|of| of.requirements.records.iter());
+    let records: BTreeSet<Record> = stated.chain(&addressed.records).cloned().collect();
     match declaration.route(native::LOCKET, DNS) {
         Some(provider) => Ok(BTreeMap::from([(
             provider.to_owned(),
             records.into_iter().collect(),
         )])),
-        None if records.is_empty() => Ok(BTreeMap::new()),
+        None if records.is_empty() && addressed.pending.is_empty() => Ok(BTreeMap::new()),
         None => Err(Refusal::Unrouted),
     }
 }

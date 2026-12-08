@@ -155,7 +155,10 @@ async fn run(verb: Verb) -> Result<Exit> {
     let mut out = anstream::stdout();
     match verb {
         Verb::Kernel { credential, state } => {
-            kernel(&credential, state).await.map(|()| Exit::Converged)
+            let release = release()?;
+            kernel(&credential, state, &release.components)
+                .await
+                .map(|()| Exit::Converged)
         }
         Verb::Deploy { locket, yes } => {
             let deploy = command(&locket)?.deploy(Options { diff: false, yes }, &mut out);
@@ -310,8 +313,9 @@ fn read_secret(prompt: &str) -> Result<Vec<u8>> {
 }
 
 /// Runs the kernel of the host whose credential is the file `credential`, its state under
-/// `state`, until a signal ends it.
-async fn kernel(credential: &Path, state: PathBuf) -> Result<()> {
+/// `state` and the components of the release in `components` in its store, until a signal ends
+/// it.
+async fn kernel(credential: &Path, state: PathBuf, components: &Path) -> Result<()> {
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
         .with_writer(std::io::stderr)
@@ -331,6 +335,7 @@ async fn kernel(credential: &Path, state: PathBuf) -> Result<()> {
     let (builder, _) = host::natives(builder, &host, &keys, &directories, Arc::new(System))
         .context("failed to write `ssh`'s files")?;
     let kernel = builder
+        .release(components)
         .start()
         .await
         .context("failed to start the kernel")?;

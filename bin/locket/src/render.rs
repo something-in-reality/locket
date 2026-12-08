@@ -13,6 +13,8 @@ use locket::nix::{Derivation, Stage, Switch};
 use locket::provider::{Change, Outcome};
 use zeroize::Zeroizing;
 
+use crate::records::Pending;
+
 /// What a line says of its subject.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
@@ -344,6 +346,18 @@ pub fn plan<R: fmt::Display>(provider: &str, changes: &[Change<R>]) -> Vec<Line>
         .collect()
 }
 
+/// Returns the line of a name whose record `provider` makes once the host it points at is made:
+/// the host is named in place of its address.
+pub fn pending(provider: &str, pending: &Pending) -> Line {
+    Line::new(
+        Mark::New,
+        format!(
+            "{provider}: {} -> {}, once it is made",
+            pending.name, pending.host
+        ),
+    )
+}
+
 /// Returns the line of the outcome of a change `provider` made.
 pub fn outcome<R: fmt::Display>(provider: &str, outcome: &Outcome<R>) -> Line {
     let mark = match outcome {
@@ -623,6 +637,13 @@ mod tests {
             value: "192.0.2.1".into(),
         };
         let mut lines = plan("cloudflare", &[Change::Create(record.clone())]);
+        lines.push(pending(
+            "cloudflare",
+            &Pending {
+                name: "www.example.org".into(),
+                host: "edge".into(),
+            },
+        ));
         lines.extend(plan::<Record>("google-cloud", &[]));
         lines.push(outcome("cloudflare", &Outcome::Made(record)));
         lines.push(outcome::<Record>(
@@ -638,6 +659,7 @@ mod tests {
             &lines,
             expect![[r#"
                 + cloudflare: example.org A 192.0.2.1
+                + cloudflare: www.example.org -> edge, once it is made
                 = google-cloud: no change
                 ✓ cloudflare: made example.org A 192.0.2.1
                 ✗ cloudflare: failed: answered 403

@@ -97,4 +97,8 @@ interface provider {
 
     /// Makes `changes`, which a plan returned, and returns the outcome of each, in order.
     apply: async func(changes: list<change>) -> result<list<outcome>, error>;
+
+    /// Returns each machine the provider made for this locket, as the account holds it: with
+    /// the addresses the account assigned it, and no credential.
+    machines: async func() -> result<list<machine>, error>;
 }

@@ -2,7 +2,9 @@
 //!
 //! `locket:machine/provider`, `locket:dns/provider` and `locket:bucket/provider` each plan: read a
 //! vendor's account and return the [`Change`]s that make it hold what is stated. Each then
-//! applies: makes the changes a plan returned and answers an [`Outcome`] for each. Each type here
+//! applies: makes the changes a plan returned and answers an [`Outcome`] for each.
+//! `locket:machine/provider` also lists the machines it made, as the account holds them, with
+//! the addresses the account assigned them. Each type here
 //! is laid out as its WIT type is, so its postcard is the value the kernel carries; a
 //! `list<tuple<string, string>>` is a map.
 //!
