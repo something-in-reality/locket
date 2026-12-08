@@ -7,9 +7,8 @@
 //! transcript.
 
 use bindings::exports::verify::prover::prover::{Guest, Proved};
-use locket::guest::blobstore::blobstore;
 use locket::guest::component::types::Error as Failed;
-use locket::guest::{Topic, wit_future, wit_stream};
+use locket::guest::{Container, Topic};
 use locket::{Error, Result};
 use verify::{Proof, TRANSCRIPTS};
 
@@ -74,38 +73,14 @@ async fn prove(workload: String, steps: u32, requester: String) -> Result<Proved
     check(&workload, steps)?;
     let proof = proof(workload, steps, requester);
     let transcript = verify::transcript(&proof.workload, proof.steps);
-    write(proof.transcript.clone(), transcript).await?;
+    Container::open(TRANSCRIPTS)
+        .await?
+        .write(&proof.transcript, transcript)
+        .await?;
     Topic::<Proof>::open().await?.set(&proof).await?;
     Ok(Proved {
         transcript: proof.transcript,
     })
-}
-
-/// Writes `content` as the object `name` of `verify:transcripts@1`. A blobstore error, the
-/// draft's string, is answered `retry`.
-async fn write(name: String, content: Vec<u8>) -> Result<()> {
-    let container = blobstore::get_container(TRANSCRIPTS.to_owned());
-    let container = container.await.map_err(Error::Retry)?;
-    let (mut writer, stream) = wit_stream::new::<u8>();
-    let (end, ended) = wit_future::new::<std::result::Result<(), String>>(unended);
-    wit_bindgen::spawn_local(async move {
-        let unwritten = writer.write_all(content).await;
-        drop(writer);
-        let outcome = match unwritten.is_empty() {
-            true => Ok(()),
-            false => Err("the transcript was not taken whole".to_owned()),
-        };
-        drop(end.write(outcome).await);
-    });
-    container
-        .write_data(name, (stream, ended))
-        .await
-        .map_err(Error::Retry)
-}
-
-/// Returns the end of a transcript whose future was dropped unwritten.
-fn unended() -> std::result::Result<(), String> {
-    Err("the transcript's end was dropped".to_owned())
 }
 
 /// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Prover`].

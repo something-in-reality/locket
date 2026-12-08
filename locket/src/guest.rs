@@ -5,19 +5,26 @@
 //! bindings of `locket:keyvalue`, `locket:messaging`, `locket:blobstore`, `locket:proc` and
 //! `locket:component`. A component's own bindings name them with wit-bindgen's `with`, so its
 //! exports `locket:keyvalue/watcher` and `locket:messaging/incoming-handler` take their types.
-//! [`wit_stream`] and [`wit_future`] make the streams and futures their functions take, as
-//! `locket:blobstore`'s `write-data` takes an object's value.
 //!
 //! A [`Topic`] is a topic of one [`Event`] type, read and written as a bucket of
 //! `locket:keyvalue` by its events' keys, and published to through `locket:messaging` where its
 //! events have none. Each event is its postcard.
+//!
+//! A [`Container`] is a container of `locket:blobstore`: objects by name, each written through a
+//! [`Writer`] and read through a [`Reader`], a stream of chunks and the end it comes to.
 //!
 //! The bindings compile on every target and reach a host only on WebAssembly, so a component's
 //! logic and glue are checked and unit-tested natively.
 
 use std::fmt;
 use std::marker::PhantomData;
+use std::ops::RangeInclusive;
+use std::rc::Rc;
 use std::str::FromStr;
+
+use wit_bindgen::{
+    FutureReader, FutureWriter, JoinHandle, StreamReader, StreamResult, StreamWriter,
+};
 
 use crate::{Error, Event, Result, decode, encode};
 
@@ -52,8 +59,9 @@ mod bindings {
 }
 
 pub use bindings::locket::{blobstore, component, keyvalue, messaging, proc};
-pub use bindings::{wit_future, wit_stream};
 
+use bindings::{wit_future, wit_stream};
+use blobstore::blobstore::get_container;
 use keyvalue::atomics;
 use keyvalue::store::{self, Bucket};
 use messaging::producer;
@@ -70,7 +78,9 @@ pub struct Topic<E> {
 
 impl<E: Event> fmt::Debug for Topic<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Topic").field("topic", &E::TOPIC).finish_non_exhaustive()
+        f.debug_struct("Topic")
+            .field("topic", &E::TOPIC)
+            .finish_non_exhaustive()
     }
 }
 
@@ -82,7 +92,10 @@ impl<E: Event> Topic<E> {
     /// Returns [`Error::Reject`] where the component is granted no use of the topic.
     pub async fn open() -> Result<Topic<E>> {
         let bucket = store::open(E::TOPIC.to_owned()).await?;
-        Ok(Topic { bucket, event: PhantomData })
+        Ok(Topic {
+            bucket,
+            event: PhantomData,
+        })
     }
 
     /// Returns the newest event of each key that holds one, page by page of its keys; an event
@@ -132,7 +145,10 @@ where
     /// Returns [`Error::Reject`] where the component is not granted to produce the topic, and
     /// [`Error::Retry`] where the log cannot take it now.
     pub async fn set(&self, event: &E) -> Result<()> {
-        Ok(self.bucket.set(event.key().to_string(), encode(event)).await?)
+        Ok(self
+            .bucket
+            .set(event.key().to_string(), encode(event))
+            .await?)
     }
 
     /// Removes `key`: publishes its removal, where it holds an event.
@@ -222,7 +238,243 @@ impl<E: Event> Cas<E> {
 
 impl<E: fmt::Debug> fmt::Debug for Cas<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Cas").field("current", &self.current).finish_non_exhaustive()
+        f.debug_struct("Cas")
+            .field("current", &self.current)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The bytes a [`Reader`] asks for at a time.
+const CHUNK: usize = 64 * 1024;
+
+/// An object's end as `locket:blobstore` carries it: `ok`, or why the object is incomplete.
+type End = std::result::Result<(), String>;
+
+/// A container of `locket:blobstore`: its objects, by name.
+///
+/// The component's grant names the container and whether it writes; the kernel refuses what it
+/// does not grant. A blobstore error is the draft's string, and each is answered
+/// [`Error::Retry`].
+pub struct Container {
+    name: String,
+    container: Rc<blobstore::container::Container>,
+}
+
+impl fmt::Debug for Container {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Container")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Returns the blobstore error `error`, the draft's string, as a request that may be sent again.
+fn retry(error: String) -> Error {
+    Error::Retry(error)
+}
+
+impl Container {
+    /// Opens the container `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where the component is granted no use of the container.
+    pub async fn open(name: &str) -> Result<Container> {
+        let container = get_container(name.to_owned()).await.map_err(retry)?;
+        Ok(Container {
+            name: name.to_owned(),
+            container: Rc::new(container),
+        })
+    }
+
+    /// Writes `content` as the object `object`, replacing any it holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Writer::finish`].
+    pub async fn write(&self, object: &str, content: Vec<u8>) -> Result<()> {
+        let mut writer = self.writer(object);
+        writer.write(content).await?;
+        writer.finish().await
+    }
+
+    /// Returns the writer of the object `object`, which replaces any it holds once the writer
+    /// finishes. A writer dropped unfinished leaves the object as it was.
+    pub fn writer(&self, object: &str) -> Writer {
+        let (stream, content) = wit_stream::new::<u8>();
+        let (end, ended) = wit_future::new::<End>(unfinished);
+        let (container, object) = (self.container.clone(), object.to_owned());
+        let written = wit_bindgen::spawn_local(async move {
+            container.write_data(object, (content, ended)).await
+        });
+        Writer {
+            stream,
+            end,
+            written,
+        }
+    }
+
+    /// Returns the reader of the object `object`, whole.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where the container holds no such object or it cannot be read
+    /// now.
+    pub async fn read(&self, object: &str) -> Result<Reader> {
+        self.read_range(object, 0..=u64::MAX).await
+    }
+
+    /// Returns the reader of the bytes `range` of the object `object`, to its end where `range`
+    /// passes it.
+    ///
+    /// # Errors
+    ///
+    /// As [`read`](Container::read).
+    pub async fn read_range(&self, object: &str, range: RangeInclusive<u64>) -> Result<Reader> {
+        let (start, end) = range.into_inner();
+        let read = self.container.get_data(object.to_owned(), start, end).await;
+        let (stream, end) = read.map_err(retry)?;
+        Ok(Reader { stream, end })
+    }
+
+    /// Removes the object `object`, where the container holds it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where the removal cannot be published now.
+    pub async fn delete(&self, object: &str) -> Result<()> {
+        self.container
+            .delete_object(object.to_owned())
+            .await
+            .map_err(retry)
+    }
+
+    /// Returns whether the container holds the object `object`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where the container cannot be read now.
+    pub async fn contains(&self, object: &str) -> Result<bool> {
+        self.container
+            .has_object(object.to_owned())
+            .await
+            .map_err(retry)
+    }
+
+    /// Returns the names of the container's objects.
+    ///
+    /// # Errors
+    ///
+    /// As [`contains`](Container::contains), and where the names end incomplete.
+    pub async fn names(&self) -> Result<Vec<String>> {
+        let (names, end) = self.container.list_objects().await.map_err(retry)?;
+        let names = names.collect().await;
+        end.await.map_err(retry)?;
+        Ok(names)
+    }
+}
+
+/// Returns the end of an object whose writer was dropped unfinished.
+fn unfinished() -> End {
+    Err("the object's writer was dropped unfinished".to_owned())
+}
+
+/// The writer of one object: its content, chunk by chunk, then its end.
+pub struct Writer {
+    stream: StreamWriter<u8>,
+    end: FutureWriter<End>,
+    written: JoinHandle<End>,
+}
+
+impl fmt::Debug for Writer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Writer").finish_non_exhaustive()
+    }
+}
+
+impl Writer {
+    /// Writes `chunk`, once the container has taken it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where the container took no more: why the write failed.
+    pub async fn write(&mut self, chunk: Vec<u8>) -> Result<()> {
+        if self.stream.write_all(chunk).await.is_empty() {
+            return Ok(());
+        }
+        let refused = (&mut self.written).await.and_then(std::result::Result::err);
+        Err(retry(refused.unwrap_or_else(|| {
+            "the object was not taken whole".to_owned()
+        })))
+    }
+
+    /// Ends the object whole, and returns once the container holds it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where the container did not store it: the component is not
+    /// granted to write the container, or the write cannot be published now.
+    pub async fn finish(self) -> Result<()> {
+        let Writer {
+            stream,
+            end,
+            written,
+        } = self;
+        drop(stream);
+        drop(end.write(Ok(())).await);
+        let written = written
+            .await
+            .unwrap_or_else(|| Err("the write was cancelled".to_owned()));
+        written.map_err(retry)
+    }
+}
+
+/// The reader of one object: its content, chunk by chunk, then the end it came to.
+pub struct Reader {
+    stream: StreamReader<u8>,
+    end: FutureReader<End>,
+}
+
+impl fmt::Debug for Reader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Reader").finish_non_exhaustive()
+    }
+}
+
+impl Reader {
+    /// Returns the next chunk of the object; `None` once its stream has ended, which
+    /// [`finish`](Reader::finish) tells whole or not.
+    pub async fn read(&mut self) -> Option<Vec<u8>> {
+        loop {
+            let (result, chunk) = self.stream.read(Vec::with_capacity(CHUNK)).await;
+            if !chunk.is_empty() {
+                return Some(chunk);
+            }
+            if matches!(result, StreamResult::Dropped | StreamResult::Cancelled) {
+                return None;
+            }
+        }
+    }
+
+    /// Returns how the object ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where it ended incomplete.
+    pub async fn finish(self) -> Result<()> {
+        drop(self.stream);
+        self.end.await.map_err(retry)
+    }
+
+    /// Returns the object's stream and the future of its end, to hand to another interface that
+    /// takes a stream, as a `wasi:http` response's body.
+    pub fn into_parts(
+        self,
+    ) -> (
+        StreamReader<u8>,
+        FutureReader<std::result::Result<(), String>>,
+    ) {
+        (self.stream, self.end)
     }
 }
 

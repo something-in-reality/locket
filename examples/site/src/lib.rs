@@ -15,8 +15,7 @@ use http::header::{self, HeaderMap, HeaderValue};
 use http::request::Parts;
 use http::{Method, StatusCode};
 use http_body_util::{BodyExt as _, Full, Limited};
-use locket::guest::Topic;
-use locket::guest::blobstore::blobstore;
+use locket::guest::{Container, Topic};
 use locket::{Error, Principal, Result};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use verify::{Proof, TRANSCRIPTS};
@@ -278,16 +277,13 @@ async fn read(body: IncomingRequestBody) -> Option<Bytes> {
 }
 
 /// Returns the response whose body is the transcript of `workload`'s proof, its object's stream
-/// itself; `None` where the workload has no proof. A blobstore error, the draft's string, is
-/// answered `retry`.
+/// itself; `None` where the workload has no proof.
 async fn transcript(workload: String) -> Result<Option<Response>> {
     let Some(proof) = Topic::<Proof>::open().await?.get(&workload).await? else {
         return Ok(None);
     };
-    let container = blobstore::get_container(TRANSCRIPTS.to_owned());
-    let container = container.await.map_err(Error::Retry)?;
-    let value = container.get_data(proof.transcript, 0, u64::MAX).await;
-    let (contents, ended) = value.map_err(Error::Retry)?;
+    let container = Container::open(TRANSCRIPTS).await?;
+    let (contents, ended) = container.read(&proof.transcript).await?.into_parts();
     let headers: [(String, Vec<u8>); 1] =
         [(header::CONTENT_TYPE.as_str().to_owned(), OCTETS.into())];
     let headers = Fields::from_list(&headers).expect("a constant header is valid");
