@@ -1,7 +1,8 @@
 # A NixOS host's disk and boot. The root is tmpfs, so each boot starts it empty. The disk holds two
 # partitions, found by label: the ESP, mounted at /boot, which holds the host's credential, and the
 # pool, mounted at /pool, which holds what persists. /nix and /etc/machine-id bind from the same
-# paths under /pool, and impermanence binds each path persistence.nix keeps.
+# paths under /pool, impermanence binds each path persistence.nix keeps, and /tmp is the pool's,
+# emptied at each boot.
 #
 # The disk is image.nix's image, written to a disk of any size: at boot the initrd's systemd-repart
 # grows the pool's partition into the space after it, and the pool's filesystem grows to fill it.
@@ -38,6 +39,16 @@
     fsType = "none";
     options = [ "bind" ];
   };
+
+  # /tmp is on the pool and emptied at each boot: what a program writes there, as nix writes each
+  # NAR it publishes, is not held in memory.
+  environment.persistence."/pool".directories = [
+    {
+      directory = "/tmp";
+      mode = "1777";
+    }
+  ];
+  boot.tmp.cleanOnBoot = true;
 
   # In place before systemd starts, which reads the machine id first and writes it on first boot.
   fileSystems."/etc/machine-id" = {
