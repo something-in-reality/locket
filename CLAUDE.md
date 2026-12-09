@@ -235,8 +235,9 @@ mechanisms; take no crate layout from it.
   `add_to_linker` over any store that views it. It depends on wasmtime, and not on `runtime`.
 - `kernel` holds no logic of a component's. It constructs each, implements the traits they state,
   and links them.
-- A crate's public items are the ones its `lib.rs` names. Its modules are private. A caller that
-  needs more shows the interface is wrong, and the interface is redesigned.
+- A crate's public interface is what its `lib.rs` shows: the items it names, and a module it
+  makes public as a namespace of types (`schema::nix`). A module of mechanism is private. A
+  caller that needs more shows the interface is wrong, and the interface is redesigned.
 - A type is in `schema` only where it is signed, logged, or sent between two crates or two hosts.
 - An interface with no WIT is not an interface: the requests of `kernel`, `log` and `ssh` are
   WIT under `locket/wit` like any other.
