@@ -58,13 +58,13 @@
     "image-aarch64-linux": {
       "flake": false,
       "locked": {
-        "narHash": "sha256-HCy7mlYxV7G401MoB6kU9tOqm6CRxQFwIWHSjyeMkYo=",
+        "narHash": "sha256-ToJBYxE2CdOVCwP5ptonUCraSZB8BCqJBDJR+yUNoLE=",
         "type": "file",
-        "url": "https://github.com/something-in-reality/locket/releases/download/image-3/base-aarch64-linux.raw.zst"
+        "url": "https://github.com/something-in-reality/locket/releases/download/image-4/base-aarch64-linux.raw.zst"
       },
       "original": {
         "type": "file",
-        "url": "https://github.com/something-in-reality/locket/releases/download/image-3/base-aarch64-linux.raw.zst"
+        "url": "https://github.com/something-in-reality/locket/releases/download/image-4/base-aarch64-linux.raw.zst"
       }
     },
     "impermanence": {
