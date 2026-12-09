@@ -209,8 +209,8 @@ A locket is a directory, and a standard flake.
 | `provider/` | What the provider components share: the plan's diff, JSON over `wasi:http`, the image | `locket` |
 | `nix-store/` | What the nix components share: running nix through `proc`, and the reconcile step | `locket` |
 | `components/<name>/` | One WebAssembly component: `world.wit`, `component.toml`, `src/lib.rs` | `locket`, `provider`, `nix-store` |
-| `examples/<name>/` | The verification tool: a prover and a site | `locket` |
-| `bin/locket/` | The `locket` command: the operator in front of a kernel of its own | `kernel`, `manifest` |
+| `examples/<name>/` | The verification tool: a prover and a site, and `verify`, what the two share | `locket`, `verify` |
+| `bin/locket/` | The `locket` command: the operator in front of a kernel of its own | `identity`, `schema`, `net`, `log`, `ssh`, `kernel`, `manifest` |
 | `tests/` | A whole locket in one process | Any |
 | `nix/` | The dev shell, the packages, the image, the modules, the flake's function, and the build scripts | |
 | `proofs/` | The tests that prove a mechanism before the tree depends on it, removed once ported | |
@@ -226,7 +226,7 @@ mechanisms; take no crate layout from it.
 
 - A crate is one thing that stands alone, and the table above is every dependency it may have on
   the tree. `kernel`, the command and `tests` alone join crates. The gate holds each crate to its
-  row.
+  row, as `nix/tree.toml` states it.
 - What a crate needs of the rest it states as a trait of its own, in the terms of what it does:
   the log's `Peers` reaches the log on another host. `kernel` implements each.
 - A component, native or WebAssembly, is its world, and its crate holds all of its own logic. It
@@ -294,8 +294,11 @@ signed declaration states.
   whose key is the locket's.
 - It is itself a component, `kernel`, native and on every host, with a world like any other: it
   reads `locket:declaration`, publishes `locket:status` (what it runs, at each change and on a
-  timer) and `locket:diagnostic` (its components' standard error), and handles a declaration
-  handed to it.
+  timer) and `locket:diagnostic` (its components' standard error), handles a declaration handed
+  to it, and answers the one it keeps.
+- A kernel is made one of two ways: a host's, from the host's credential, which runs what the
+  declaration places on its host; or the operator's, from the locket's key, which runs the
+  components its builder states, acts as the operator, and publishes no status.
 - It knows nothing of nix, of vendors, or of what a topic holds.
 - A component runs as one long-lived instance per host, serving requests concurrently, with its
   memory bounded. A trapped instance is restarted with backoff, and its requests in flight are
@@ -437,6 +440,9 @@ command makes the first host and changes the hundredth setting.
   each account under `accounts/`, and `nix-cache` on a loopback port it chooses, from the release
   the command is installed with. The command alone reads the key, and alone opens an account's
   token, which reaches no host.
+- The command learns the running declaration from the hosts its files name: it asks each for
+  the one it keeps and hands its own kernel the newest. Where none answers and its kernel keeps
+  none, the deploy is the locket's first.
 - A host runs `locket-kernel` as a service. A Mac is brought in by `deploy` run on it.
 - A declaration is a function of the locket's files and what exists, and a deploy states it
   each time what exists changes. Before the build it names every host with its key and the
