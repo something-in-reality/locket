@@ -12,6 +12,9 @@
 //!
 //! [repositories.website]  # a repository's own settings, over the shared ones
 //! description = "012.dev"
+//!
+//! [repositories.old]
+//! archived = true          # a repository's own table alone archives it
 //! ```
 //!
 //! Each thing's state is the fields the file states of it, by GitHub's names; a field the file
@@ -21,11 +24,12 @@
 //! |---|---|---|
 //! | `organization` | the owner's login | exists with its owner: never made or deleted |
 //! | `member` | the user's login | deleted |
-//! | `repository` | the repository's name | archived, never deleted |
+//! | `repository` | the repository's name | deleted |
 //!
 //! A table the file leaves out is neither read nor changed. A login or a repository's name is the
-//! same in any case. An archived repository is read-only: only its `archived` is compared, unless
-//! the file states it unarchived.
+//! same in any case. A repository is archived where its own table states `archived = true`, and
+//! unarchived where it states `archived = false` or leaves the field out. An archived repository
+//! is read-only: one the file states archived is compared by its `archived` alone.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -75,7 +79,16 @@ impl FromStr for File {
     ///
     /// [`Error::Reject`] naming what the grammar refuses.
     fn from_str(text: &str) -> Result<File> {
-        toml::from_str(text).map_err(|error| Error::Reject(format!("invalid owner file: {error}")))
+        let file: File = toml::from_str(text)
+            .map_err(|error| Error::Reject(format!("invalid owner file: {error}")))?;
+        if file.repository.archived.is_some() {
+            return Err(Error::Reject(
+                "invalid owner file: `archived` is stated of a repository's own table, \
+                 `[repositories.<name>]`"
+                    .to_owned(),
+            ));
+        }
+        Ok(file)
     }
 }
 
@@ -208,7 +221,7 @@ pub(crate) struct Repository {
 
 impl Repository {
     /// Returns these settings over `shared`: each field this holds, else the field `shared`
-    /// holds.
+    /// holds; and `archived` as this states it, `false` where it does not.
     fn over(&self, shared: &Repository) -> Repository {
         Repository {
             description: self
@@ -219,7 +232,7 @@ impl Repository {
             has_issues: self.has_issues.or(shared.has_issues),
             has_projects: self.has_projects.or(shared.has_projects),
             has_wiki: self.has_wiki.or(shared.has_wiki),
-            archived: self.archived.or(shared.archived),
+            archived: Some(self.archived.unwrap_or(false)),
         }
     }
 }
@@ -250,9 +263,9 @@ fn archived(value: &Value) -> bool {
 /// Returns the changes that make an owner holding `held` hold `stated`, the things its file
 /// states, whose tables `tables` are.
 ///
-/// A member `held` holds that a stated table does not list is deleted, and a repository archived.
-/// A stated repository `held` holds archived is compared by its `archived` alone, unless it is
-/// stated unarchived.
+/// A member or a repository `held` holds that a stated table does not list is deleted. A stated
+/// repository `held` holds archived that the file states archived is compared by its `archived`
+/// alone.
 ///
 /// # Errors
 ///
@@ -271,13 +284,8 @@ pub(crate) fn plan(mut stated: Vec<Resource>, tables: Tables, held: &Held) -> Re
                 .map(|(_, held)| held.clone()),
         };
         let Some(held) = held else { continue };
-        let frozen = thing.kind == REPOSITORY
-            && archived(&held)
-            && value.get(ARCHIVED) != Some(&Value::Bool(false));
-        if frozen {
-            let value = (value.get(ARCHIVED))
-                .map_or_else(|| json!({}), |stated| json!({ ARCHIVED: stated }));
-            *thing = resource(&thing.kind, &thing.name, &value);
+        if thing.kind == REPOSITORY && archived(&held) && archived(&value) {
+            *thing = resource(&thing.kind, &thing.name, &json!({ ARCHIVED: true }));
         }
         let value = state(thing)?;
         holds.push(resource(
@@ -293,15 +301,10 @@ pub(crate) fn plan(mut stated: Vec<Resource>, tables: Tables, held: &Held) -> Re
         holds.extend(unlisted);
     }
     if tables.repositories {
-        let unlisted: Vec<(String, Value)> = (held.repositories.iter())
-            .filter(|(name, held)| !listed(&stated, REPOSITORY, name) && !archived(held))
-            .cloned()
-            .collect();
-        for (name, held) in unlisted {
-            let retired = json!({ ARCHIVED: true });
-            stated.push(resource(REPOSITORY, &name, &retired));
-            holds.push(resource(REPOSITORY, &name, &as_stated(&held, &retired)));
-        }
+        let unlisted = (held.repositories.iter())
+            .filter(|(name, _)| !listed(&stated, REPOSITORY, name))
+            .map(|(name, held)| resource(REPOSITORY, name, held));
+        holds.extend(unlisted);
     }
     Ok(provider::account::plan(stated, holds))
 }
@@ -330,6 +333,11 @@ mod tests {
 
         [repositories.notes]
         archived = true
+
+        [repositories.frozen]
+        archived = true
+
+        [repositories.revived]
     "#;
 
     fn held() -> Held {
@@ -346,6 +354,14 @@ mod tests {
                 ),
                 (
                     "notes".into(),
+                    json!({ "description": "", "visibility": "public", "archived": false }),
+                ),
+                (
+                    "frozen".into(),
+                    json!({ "description": "", "visibility": "public", "archived": true }),
+                ),
+                (
+                    "revived".into(),
                     json!({ "description": "", "visibility": "public", "archived": true }),
                 ),
                 (
@@ -360,20 +376,24 @@ mod tests {
         }
     }
 
-    // Each thing the file states is made or changed; a member the stated table does not list is
-    // deleted, and a repository archived; an archived repository is compared by its `archived`
-    // alone, and one archived and not listed is left.
+    // Each thing the file states is made or changed; a member or a repository the stated table
+    // does not list is deleted; a repository is archived where its own table states it archived
+    // and unarchived where it does not; an archived repository stated archived is compared by its
+    // `archived` alone.
     #[test]
-    fn a_plan_holds_the_owner_to_its_file() {
+    fn a_plan_holds_the_owner_to_its_file_and_deletes_what_a_stated_table_does_not_list() {
         let file: File = FILE.parse().expect("an owner's file");
         let changes = plan(file.stated("example"), file.tables(), &held()).expect("a plan");
         let lines: Vec<String> = changes.iter().map(ToString::to_string).collect();
         expect![[r#"
             ~ organization example {"blog":""} -> organization example {"blog":"example.org"}
             + member bob {"role":"member"}
-            ~ repository site {"description":"","visibility":"public"} -> repository site {"description":"the site","visibility":"private"}
-            ~ repository old {"archived":false} -> repository old {"archived":true}
-            - member carol {"role":"member"}"#]]
+            ~ repository notes {"archived":false,"visibility":"public"} -> repository notes {"archived":true,"visibility":"private"}
+            ~ repository revived {"archived":true,"visibility":"public"} -> repository revived {"archived":false,"visibility":"private"}
+            ~ repository site {"archived":false,"description":"","visibility":"public"} -> repository site {"archived":false,"description":"the site","visibility":"private"}
+            - member carol {"role":"member"}
+            - repository old {"archived":false,"description":"","visibility":"public"}
+            - repository older {"archived":true,"description":"","visibility":"public"}"#]]
         .assert_eq(&lines.join("\n"));
     }
 
@@ -395,6 +415,7 @@ mod tests {
         for refused in [
             "[members.a]\nrole = \"owner\"",
             "[repositories.a]\ndeploy-keys = {}",
+            "[repository]\narchived = true",
         ] {
             assert!(
                 matches!(refused.parse::<File>(), Err(Error::Reject(_))),

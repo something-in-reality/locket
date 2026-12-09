@@ -13,7 +13,8 @@
 # A host's system is nixpkgs' `nixosSystem` or nix-darwin's `darwinSystem`, by its platform's
 # class, of: locket's module of the class (`nixosModules.default`, `darwinModules.default`); the
 # module of a locket's host (modules/locket.nix), with its name, platform, roles and users as the
-# file states them, and the ports its vendor's firewall admits; where it has users, the module of
+# file states them, and the ports its vendor's firewall admits; on NixOS, the relay's module
+# (modules/relay.nix); where it has users, the module of
 # its users (modules/users.nix); the module of the class of each part its `modules` names, and of
 # each of its users' part, `users/<user>`; and each file of those parts' `home/`, placed in the
 # home of each of its users, and of a user's `home/`, placed in that user's. Every module takes `inputs`, the flake's inputs.
@@ -222,6 +223,7 @@ let
         })
         (lib.setDefaultModuleLocation file (firewall stated composed host))
       ]
+      ++ lib.optional (class == "nixos") (import ../modules/relay.nix { inherit self; })
       ++ lib.optional (host.users != [ ]) (import ../modules/users.nix { inherit self class; })
       ++ map (part class) (taken ++ users)
       ++ lib.concatMap (

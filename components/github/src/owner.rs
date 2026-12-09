@@ -227,6 +227,11 @@ impl Account<Resource> for Owner {
                 let _: Value = self.client.call(Method::DELETE, &route, None).await?;
                 return Ok(Outcome::Deleted);
             }
+            Change::Delete(thing) if thing.kind == REPOSITORY => {
+                let route = format!("repos/{}/{}", self.login, thing.name);
+                let _: Value = self.client.call(Method::DELETE, &route, None).await?;
+                return Ok(Outcome::Deleted);
+            }
             Change::Delete(thing) => {
                 return Err(Error::Reject(format!(
                     "{} `{}` is not deleted",

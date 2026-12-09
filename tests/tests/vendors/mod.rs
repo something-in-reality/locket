@@ -820,6 +820,10 @@ impl Github {
                 Some(repository) => ok(repository),
                 None => missing(),
             },
+            (Method::DELETE, ["repos", OWNER, name]) => match self.repositories.remove(*name) {
+                Some(_) => empty(StatusCode::NO_CONTENT),
+                None => missing(),
+            },
             (Method::PATCH, ["repos", OWNER, name]) => {
                 let Some(repository) = self.repositories.get_mut(*name) else {
                     return missing();

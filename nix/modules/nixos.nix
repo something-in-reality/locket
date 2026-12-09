@@ -47,7 +47,6 @@ in
     (import ./disk.nix { inherit self; })
     ./endpoint.nix
     ./persistence.nix
-    (import ./relay.nix { inherit self; })
   ];
 
   systemd.services.locket = {

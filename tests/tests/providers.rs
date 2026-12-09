@@ -806,10 +806,13 @@ const OWNER_FILE: &str = r#"
 
     [repositories.site]
     description = "the site"
+
+    [repositories.notes]
+    archived = true
 "#;
 
-/// Has the organization hold `alice` and `carol` as members, the repositories `site` and `old`,
-/// and `older` archived.
+/// Has the organization hold `alice` and `carol` as members, the repositories `site`, `notes`
+/// and `old`, and `older` archived.
 fn hold_owner(test: &Test) {
     let mut github = test.github();
     for member in ["alice", "carol"] {
@@ -818,12 +821,14 @@ fn hold_owner(test: &Test) {
             .insert(member.to_owned(), "member".to_owned());
     }
     github.hold("site", false);
+    github.hold("notes", false);
     github.hold("old", false);
     github.hold("older", true);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_owner_is_held_to_its_file_and_a_member_it_no_longer_lists_is_deleted() {
+async fn an_owner_is_held_to_its_file_a_member_or_repository_a_stated_table_does_not_list_is_deleted_and_a_repository_stated_archived_is_archived()
+ {
     let test = built(&[GITHUB]).await;
     hold_owner(&test);
     let plan = test.plan(GITHUB, OWNER, OWNER_FILE).await.expect("a plan");
@@ -832,9 +837,11 @@ async fn an_owner_is_held_to_its_file_and_a_member_it_no_longer_lists_is_deleted
         ~ organization example {"blog":""} -> organization example {"blog":"example.org"}
         ~ member alice {"role":"member"} -> member alice {"role":"admin"}
         + member bob {"role":"member"}
-        ~ repository site {"description":"","visibility":"public"} -> repository site {"description":"the site","visibility":"private"}
-        ~ repository old {"archived":false} -> repository old {"archived":true}
-        - member carol {"role":"member"}"#]]
+        ~ repository notes {"archived":false,"visibility":"public"} -> repository notes {"archived":true,"visibility":"private"}
+        ~ repository site {"archived":false,"description":"","visibility":"public"} -> repository site {"archived":false,"description":"the site","visibility":"private"}
+        - member carol {"role":"member"}
+        - repository old {"archived":false,"description":"","has_issues":true,"has_projects":true,"has_wiki":true,"visibility":"public"}
+        - repository older {"archived":true,"description":"","has_issues":true,"has_projects":true,"has_wiki":true,"visibility":"public"}"#]]
     .assert_eq(&lines.join("\n"));
     assert_eq!(test.github().writes(), []);
     made(test.apply(GITHUB, OWNER, plan).await);
@@ -844,8 +851,9 @@ async fn an_owner_is_held_to_its_file_and_a_member_it_no_longer_lists_is_deleted
         assert_eq!(github.members.get("carol"), None);
         assert_eq!(github.invitations["bob"], "member");
         assert_eq!(github.repositories["site"]["visibility"], "private");
-        assert_eq!(github.repositories["old"]["archived"], true);
-        assert!(github.repositories.contains_key("older"));
+        assert_eq!(github.repositories["notes"]["archived"], true);
+        assert!(!github.repositories.contains_key("old"));
+        assert!(!github.repositories.contains_key("older"));
     }
     assert_eq!(test.plan(GITHUB, OWNER, OWNER_FILE).await, Ok(Vec::new()));
 }
