@@ -77,6 +77,7 @@ pub(crate) struct Store {
     kernel: Kernel,
     clock: Arc<dyn Clock>,
     /// The collector's runs begun.
+    #[cfg(feature = "test-utils")]
     runs: Arc<watch::Sender<u64>>,
 }
 
@@ -103,7 +104,9 @@ impl Store {
     ) -> io::Result<(Store, mpsc::Receiver<Protect>)> {
         let (protect, asked) = mpsc::channel(1);
         let runs = Arc::new(watch::Sender::new(0));
-        let gc = collector(protect, runs.clone(), every);
+        #[cfg(feature = "test-utils")]
+        let counted = Arc::clone(&runs);
+        let gc = collector(protect, runs, every);
         let blobs = match &room {
             Room::Disk(dir) => {
                 let mut options = Options::new(dir);
@@ -123,7 +126,8 @@ impl Store {
             room,
             kernel,
             clock,
-            runs,
+            #[cfg(feature = "test-utils")]
+            runs: counted,
         };
         Ok((store, asked))
     }

@@ -178,12 +178,14 @@ pub fn relative(path: &str) -> Result<&str, Error> {
 /// modules and the ports its components listen on; and each WebAssembly component a flake's input
 /// provides, built on the first platform, in [`Platform`]'s order, a builder runs on.
 ///
-/// A builder is a component `stated` grants to watch `locket:derivation@1`, on its hosts.
+/// A builder is a component `stated` grants to watch `locket:derivation@1`, on its hosts. A port
+/// a component listens on that names a setting is the port its setting in `manifest` holds.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Invalid`] for a component `stated` lacks, and [`Error::NoBuilder`] for a host
-/// whose platform no builder runs on, or a component where no builder runs.
+/// Returns [`Error::Invalid`] for a component `stated` lacks, [`Error::Requirements`] for a port
+/// whose setting holds none, and [`Error::NoBuilder`] for a host whose platform no builder runs
+/// on, or a component where no builder runs.
 pub fn derivations<'a>(
     manifest: &'a Manifest,
     stated: &BTreeMap<Name, Stated>,
@@ -197,16 +199,23 @@ pub fn derivations<'a>(
     let mut builders = BTreeSet::new();
     let mut listen: BTreeMap<&str, BTreeSet<u16>> = BTreeMap::new();
     for (name, component) in &manifest.components {
-        let grants = &of(name)?.requirements.grants;
-        let watched = grants
+        let requirements = &of(name)?.requirements;
+        let watched = requirements
+            .grants
             .topics
             .get(&Derivation::TOPIC)
             .is_some_and(|uses| uses.contains(&Use::Watch));
+        let sockets = requirements
+            .sockets(name, &component.settings)
+            .map_err(|source| Error::Requirements {
+                component: name.to_string(),
+                source,
+            })?;
         for host in &component.hosts {
             listen
                 .entry(host.as_str())
                 .or_default()
-                .extend(&grants.sockets.listen);
+                .extend(&sockets.listen);
             if watched && let Some(host) = manifest.hosts.get(host) {
                 builders.insert(host.platform);
             }
@@ -425,6 +434,7 @@ mod tests {
         [components.site]
         source = "site"
         hosts = ["exeter", "laptop"]
+        settings = { http = "80" }
     "#;
 
     fn manifest() -> Manifest {
@@ -444,7 +454,7 @@ mod tests {
     fn components() -> BTreeMap<Name, Stated> {
         let nix =
             "memory = \"64 MiB\"\n[grants]\ntopics = { \"locket:derivation@1\" = [\"watch\"] }";
-        let site = "memory = \"64 MiB\"\n[grants]\nsockets = { listen = [443, 80] }";
+        let site = "memory = \"64 MiB\"\n[grants]\nsockets = { listen = [443, \"http\"] }";
         BTreeMap::from([
             (Name::from_static("nix"), stated(nix)),
             (Name::from_static("site"), stated(site)),

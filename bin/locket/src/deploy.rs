@@ -671,7 +671,8 @@ fn open(
 }
 
 /// Returns the host the command runs on: the one host of the components of the release that
-/// export `locket:deploy/deploy`.
+/// export `locket:deploy/deploy`. Every other component, a provider among them, is reached on
+/// the host the declaration places it on.
 fn home(files: &Files, stated: &BTreeMap<Name, Stated>) -> Result<Name, Refusal> {
     let exports = |name: &Name| {
         let stated = stated.get(name);

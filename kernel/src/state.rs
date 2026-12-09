@@ -171,6 +171,7 @@ impl State {
             http: WasiHttpCtx::new(),
             client: web::Client {
                 hosts: grants.http.clone(),
+                #[cfg(feature = "test-utils")]
                 vendors: inner.vendors.clone(),
             },
             router: web::Router {

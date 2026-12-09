@@ -26,6 +26,7 @@ use tokio::task::JoinSet;
 use crate::instance::{Jobs, Slot, backoff};
 use crate::link::Target;
 use crate::native::{Handling, Linked};
+#[cfg(feature = "test-utils")]
 use crate::web::Vendor;
 use crate::wire::{self, Inbound, Stream};
 use crate::{
@@ -65,6 +66,7 @@ pub(crate) struct Inner {
     pub(crate) natives: BTreeMap<&'static str, Arc<dyn Linked>>,
     /// The stand-ins for the vendors' hosts `wasi:http/client` reaches, where the kernel stands
     /// in for the internet.
+    #[cfg(feature = "test-utils")]
     pub(crate) vendors: Option<Arc<BTreeMap<String, Vendor>>>,
     /// Notified at each change of what the kernel runs.
     pub(crate) changed: Arc<Notify>,
@@ -102,6 +104,7 @@ impl Inner {
             store,
             seed,
             stderr,
+            #[cfg(feature = "test-utils")]
             vendors,
         } = builder;
         std::fs::create_dir_all(directories.state.join(native::KERNEL))?;
@@ -129,6 +132,7 @@ impl Inner {
                 declaring: Mutex::default(),
                 slots: Mutex::default(),
                 natives: natives.map(|native| (native.name(), native)).collect(),
+                #[cfg(feature = "test-utils")]
                 vendors: vendors.map(Arc::new),
                 changed: Arc::default(),
                 diagnostics,

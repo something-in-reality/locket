@@ -143,7 +143,7 @@ async fn built() -> Test {
         ("prover", example("prover"), &[EDGE]),
     ];
     for (component, directory, hosts) in placed {
-        builder = place(builder, component, &directory, hosts);
+        builder = place(builder, component, &directory, hosts, &[]);
     }
     let value = |value: &str| Setting::Value(value.into());
     let settings = BTreeMap::from([

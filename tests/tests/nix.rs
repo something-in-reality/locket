@@ -10,7 +10,7 @@
 
 mod common;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -125,18 +125,12 @@ async fn built(caches: &[&str], builders: &[&str], build: impl FnOnce(Builder) -
                 (COMPONENT, &[Use::Read]),
             ]);
         });
-    let port = free();
+    let port = free().to_string();
     for (name, hosts) in [(CACHE, caches), (NIX, builders)] {
         if hosts.is_empty() {
             continue;
         }
-        builder = place(builder, name, &source(name), hosts).edit(name, move |component| {
-            if !component.grants.sockets.loopback.is_empty() {
-                component.grants.sockets.loopback = vec![port];
-            }
-            let port = Setting::Value(port.to_string());
-            component.settings = BTreeMap::from([(PORT.to_owned(), port)]);
-        });
+        builder = place(builder, name, &source(name), hosts, &[(PORT, &port)]);
     }
     let locket = build(builder).build().await;
     for host in HOSTS {

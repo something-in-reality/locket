@@ -286,6 +286,7 @@ pub struct Builder {
     seed: Option<u64>,
     stderr: bool,
     /// The stand-ins for the internet's hosts; `None` for the internet.
+    #[cfg(feature = "test-utils")]
     vendors: Option<BTreeMap<String, web::Vendor>>,
 }
 
@@ -313,6 +314,7 @@ impl Kernel {
             store: None,
             seed: None,
             stderr: false,
+            #[cfg(feature = "test-utils")]
             vendors: None,
         }
     }

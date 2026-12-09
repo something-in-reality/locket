@@ -3,7 +3,8 @@
 # wasm32-wasip3 as a release builds them, into target/wasm32-wasip3/release where the tests load
 # them from, and each component as target/components/<name>/component.wasm beside its world.wit, deps and component.toml,
 # where a `locket` built in the dev shell reads them; then the formatting, clippy with warnings
-# denied, and the workspace's tests, with the arguments given to `cargo nextest run`.
+# denied on the `locket` binary as it is released and on the workspace, and the workspace's
+# tests, with the arguments given to `cargo nextest run`.
 set -euo pipefail
 top=$(git rev-parse --show-toplevel)
 cd "$top"
@@ -20,5 +21,6 @@ for manifest in components/*/Cargo.toml; do
   cp -rL "components/$name/deps" "target/components/$name/deps"
 done
 nix/cg fmt --check
+nix/cg clippy -p locket-cli --locked -- --deny warnings
 nix/cg clippy --workspace --all-targets --locked -- --deny warnings
 nix/cg nextest run --workspace --locked --no-fail-fast "$@"

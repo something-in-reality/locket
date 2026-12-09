@@ -6,12 +6,16 @@
 //! `send_request` is where a request leaves the component. A request routed by name is a request
 //! like any other: its head is the values of a [`Message`], and its body the message's stream.
 
+#[cfg(feature = "test-utils")]
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::{Arc, Weak};
+#[cfg(feature = "test-utils")]
+use std::sync::Arc;
+use std::sync::Weak;
 
 use bytes::Bytes;
 use futures::StreamExt as _;
+#[cfg(feature = "test-utils")]
 use futures::future::BoxFuture;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use http_body_util::{BodyExt, Full, StreamBody};
@@ -248,6 +252,7 @@ impl WasiHttpHooks for Router {
 
 /// A stand-in for a vendor's host in a test: from a request, whose body is read whole, the
 /// response.
+#[cfg(feature = "test-utils")]
 pub type Vendor =
     Arc<dyn Fn(http::Request<Bytes>) -> BoxFuture<'static, http::Response<Bytes>> + Send + Sync>;
 
@@ -256,6 +261,7 @@ pub type Vendor =
 /// internet, it goes to the stand-in for its host, and is refused where there is none.
 pub(crate) struct Client {
     pub(crate) hosts: Vec<String>,
+    #[cfg(feature = "test-utils")]
     pub(crate) vendors: Option<Arc<BTreeMap<String, Vendor>>>,
 }
 
@@ -270,11 +276,13 @@ impl WasiHttpHooks for Client {
         let granted = host
             .as_ref()
             .is_some_and(|host| self.hosts.iter().any(|granted| granted == host));
+        #[cfg(feature = "test-utils")]
         let vendors = self.vendors.clone();
         Box::new(async move {
             if !granted {
                 return Err(Error::HttpRequestDenied);
             }
+            #[cfg(feature = "test-utils")]
             if let Some(vendors) = vendors {
                 let vendor = host.and_then(|host| vendors.get(&host).cloned());
                 let vendor = vendor.ok_or(Error::DestinationNotFound)?;

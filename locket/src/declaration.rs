@@ -357,20 +357,22 @@ pub enum Setting {
     Sealed(BTreeMap<Name, Vec<u8>>),
 }
 
-/// What a component's imports reach. An import with no grant reaches nothing.
+/// What a component's imports reach, each port of `sockets` a `P`. An import with no grant
+/// reaches nothing.
 ///
-/// `component.toml` states it as its table `grants`, each mode and use as its word.
+/// `component.toml` states it as its table `grants`, each mode and use as its word, and each port
+/// as the file's own type; the declaration holds each port as its number.
 #[serde_as]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[serde(default, deny_unknown_fields)]
-pub struct Grants {
+pub struct Grants<P = u16> {
     /// `wasi:filesystem`: paths of the host, each read or written.
     #[serde_as(as = "BTreeMap<_, IfIsHumanReadable<DisplayFromStr>>")]
     pub filesystem: BTreeMap<String, Mode>,
     /// `wasi:filesystem`: a directory of the component's own, at `/state`, which its host keeps.
     pub state: bool,
     /// `wasi:sockets`.
-    pub sockets: Sockets,
+    pub sockets: Sockets<P>,
     /// `wasi:http/client`: the hosts it sends requests to.
     pub http: Vec<String>,
     /// `locket:proc`: the programs it runs, by name.
@@ -385,7 +387,23 @@ pub struct Grants {
     pub containers: BTreeMap<Topic, Mode>,
 }
 
-impl Grants {
+impl<P> Default for Grants<P> {
+    /// Returns the grants of nothing.
+    fn default() -> Grants<P> {
+        Grants {
+            filesystem: BTreeMap::new(),
+            state: false,
+            sockets: Sockets::default(),
+            http: Vec::new(),
+            proc: Vec::new(),
+            key: false,
+            topics: BTreeMap::new(),
+            containers: BTreeMap::new(),
+        }
+    }
+}
+
+impl<P> Grants<P> {
     /// Returns whether the grants let the component use `topic` so. A container is a topic: one
     /// it reads it may read, and one it writes it may read and produce.
     pub fn uses(&self, topic: &Topic, how: Use) -> bool {
@@ -439,16 +457,27 @@ impl FromStr for Mode {
     }
 }
 
-/// What `wasi:sockets` reaches.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
+/// What `wasi:sockets` reaches, each port a `P`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[serde(default, deny_unknown_fields)]
-pub struct Sockets {
+pub struct Sockets<P = u16> {
     /// The TCP ports it listens on for any address: each derives a rule of its hosts' firewalls.
-    pub listen: Vec<u16>,
+    pub listen: Vec<P>,
     /// The TCP ports it listens on for the loopback address alone: none derives a firewall rule.
-    pub loopback: Vec<u16>,
+    pub loopback: Vec<P>,
     /// The addresses it connects to, each `host:port`.
     pub connect: Vec<String>,
+}
+
+impl<P> Default for Sockets<P> {
+    /// Returns the sockets of nothing.
+    fn default() -> Sockets<P> {
+        Sockets {
+            listen: Vec::new(),
+            loopback: Vec::new(),
+            connect: Vec::new(),
+        }
+    }
 }
 
 /// How a component uses a topic.

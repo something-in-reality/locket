@@ -41,7 +41,7 @@
 //! [grants]
 //! filesystem = { "/var/lib/site" = "read", "uploads" = "write" }
 //! state = true
-//! sockets = { listen = [8080], connect = ["127.0.0.1:5432"] }
+//! sockets = { listen = [8080], loopback = ["port"], connect = ["127.0.0.1:5432"] }
 //! http = ["api.example.org"]
 //! proc = ["git"]
 //! key = true
@@ -54,7 +54,9 @@
 //!
 //! A `filesystem` grant names a path, or a setting in place of one: the directory the setting
 //! holds, a value of `locket.toml` or a setting the `locket` command gives
-//! ([`locket::setting::is_commands`]).
+//! ([`locket::setting::is_commands`]). A port of `sockets`' `listen` and `loopback` is a number,
+//! or the name of a setting of `locket.toml` that holds one ([`Port`]), so a port is stated once,
+//! where the component is placed.
 //!
 //! Each word of the files is the contract's type, read through its `FromStr`. A host's `modules`
 //! name directories of the locket's `modules/`; a host with none is one locket does not switch. A
@@ -71,8 +73,8 @@ use bytesize::ByteSize;
 use iroh_base::RelayUrl;
 use locket::blob::Object;
 use locket::declaration::{
-    self, Access, Declaration, Grants, HostId, Issuer, Machine, Platform, Problem, Setting, Source,
-    World,
+    self, Access, Declaration, Grants, HostId, Issuer, Machine, Platform, Problem, Setting,
+    Sockets, Source, World,
 };
 use locket::interface::{DEPLOY, HTTP_HANDLER};
 use locket::{Keep, Name, Topic, native, nix, setting};
@@ -220,12 +222,57 @@ pub struct Requirements {
     /// The most memory an instance of it holds, in bytes, stated as a size: `64 MiB`.
     #[serde(deserialize_with = "memory")]
     pub memory: u64,
-    /// What its imports reach.
+    /// What its imports reach, as the file states it: [`Requirements::grants`] resolves the
+    /// settings it names.
     #[serde(default)]
-    pub grants: Grants,
+    pub grants: Grants<Port>,
     /// Each topic it produces, and what the topic keeps.
     #[serde(default, deserialize_with = "topics")]
     pub topics: BTreeMap<Topic, Keep>,
+}
+
+/// A port of a `sockets` grant as `component.toml` states it: a number, or the name of a setting
+/// that holds one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Port {
+    /// The port.
+    Number(u16),
+    /// The setting that holds the port.
+    Setting(String),
+}
+
+impl<'de> Deserialize<'de> for Port {
+    /// Reads a port as its number, or as the name of its setting.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Port, D::Error> {
+        /// Reads a port's number or its setting's name.
+        struct Visitor;
+
+        impl de::Visitor<'_> for Visitor {
+            type Value = Port;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a port, or the name of a setting that holds one")
+            }
+
+            fn visit_i64<E: de::Error>(self, port: i64) -> Result<Port, E> {
+                let port = u16::try_from(port)
+                    .map_err(|_| E::custom(format!("expected a port, found {port}")))?;
+                Ok(Port::Number(port))
+            }
+
+            fn visit_u64<E: de::Error>(self, port: u64) -> Result<Port, E> {
+                let port = u16::try_from(port)
+                    .map_err(|_| E::custom(format!("expected a port, found {port}")))?;
+                Ok(Port::Number(port))
+            }
+
+            fn visit_str<E: de::Error>(self, setting: &str) -> Result<Port, E> {
+                Ok(Port::Setting(setting.to_owned()))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 /// What the files state of one component, read from its source.
@@ -345,14 +392,23 @@ pub enum Error {
     /// A host has no key in what exists.
     #[error("`{0}` has no key")]
     Unkeyed(Name),
-    /// A component's `filesystem` grant names a setting that holds no directory: one not set,
-    /// or sealed.
-    #[error("`{component}` is granted the directory of `{setting}`, which is not set")]
+    /// A component's grant names a setting that holds no value: one not set, or sealed.
+    #[error("`{component}`'s grant names `{setting}`, which is not set")]
     Unset {
         /// The component.
         component: Name,
         /// The setting.
         setting: String,
+    },
+    /// A component's `sockets` grant names a setting that holds no port.
+    #[error("`{component}`'s grant names `{setting}`, which holds `{value}`, not a port")]
+    Port {
+        /// The component.
+        component: Name,
+        /// The setting.
+        setting: String,
+        /// What it holds.
+        value: String,
     },
     /// The issuer is no component of `locket.toml`.
     #[error("the issuer `{0}` is no component")]
@@ -400,11 +456,12 @@ impl Requirements {
 
     /// Returns the grants of the component `component`, whose settings are `settings`: each
     /// `filesystem` grant that names a setting in place of a path granted the directory the
-    /// setting holds.
+    /// setting holds, and each port of [`sockets`](Requirements::sockets) the port it states.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unset`] for a setting a grant names that `settings` lacks.
+    /// Returns [`Error::Unset`] for a setting a grant names that `settings` lacks, and
+    /// [`Error::Port`] for a port's setting that holds no port.
     ///
     /// # Examples
     ///
@@ -431,16 +488,70 @@ impl Requirements {
             let path = if path.starts_with('/') {
                 path.clone()
             } else {
-                settings.get(path).cloned().ok_or_else(|| Error::Unset {
-                    component: component.clone(),
-                    setting: path.clone(),
-                })?
+                setting(component, settings, path)?.to_owned()
             };
             filesystem.insert(path, mode);
         }
+        let grants = &self.grants;
         Ok(Grants {
             filesystem,
-            ..self.grants.clone()
+            state: grants.state,
+            sockets: self.sockets(component, settings)?,
+            http: grants.http.clone(),
+            proc: grants.proc.clone(),
+            key: grants.key,
+            topics: grants.topics.clone(),
+            containers: grants.containers.clone(),
+        })
+    }
+
+    /// Returns what the `sockets` grant of the component `component`, whose settings are
+    /// `settings`, reaches: each port as it states it, or as the setting it names holds it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unset`] for a setting a port names that `settings` lacks, and
+    /// [`Error::Port`] for one that holds no port.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    ///
+    /// use locket::Name;
+    /// use locket_manifest::Requirements;
+    ///
+    /// let requirements: Requirements =
+    ///     "memory = \"1 MiB\"\n[grants]\nsockets = { loopback = [\"port\"] }\n".parse()?;
+    /// let settings = BTreeMap::from([("port".to_owned(), "5001".to_owned())]);
+    /// let sockets = requirements.sockets(&Name::from_static("nix-cache"), &settings)?;
+    /// assert_eq!(sockets.loopback, [5001]);
+    /// # Ok::<(), locket_manifest::Error>(())
+    /// ```
+    pub fn sockets(
+        &self,
+        component: &Name,
+        settings: &BTreeMap<String, String>,
+    ) -> Result<Sockets, Error> {
+        let ports = |ports: &[Port]| -> Result<Vec<u16>, Error> {
+            let port = |port: &Port| match port {
+                Port::Number(port) => Ok(*port),
+                Port::Setting(name) => {
+                    let value = setting(component, settings, name)?;
+                    value.parse().map_err(|_| Error::Port {
+                        component: component.clone(),
+                        setting: name.clone(),
+                        value: value.to_owned(),
+                    })
+                }
+            };
+            ports.iter().map(port).collect()
+        };
+        let stated = &self.grants.sockets;
+        Ok(Sockets {
+            listen: ports(&stated.listen)?,
+            loopback: ports(&stated.loopback)?,
+            connect: stated.connect.clone(),
         })
     }
 
@@ -742,6 +853,20 @@ impl Component {
     }
 }
 
+/// Returns the value of the setting `name` of the component `component`, whose settings are
+/// `settings`, which a grant names.
+fn setting<'a>(
+    component: &Name,
+    settings: &'a BTreeMap<String, String>,
+    name: &str,
+) -> Result<&'a str, Error> {
+    let value = settings.get(name).ok_or_else(|| Error::Unset {
+        component: component.clone(),
+        setting: name.to_owned(),
+    });
+    value.map(String::as_str)
+}
+
 /// Parses `text` as the file `file`.
 fn parse<T: DeserializeOwned>(text: &str, file: &str) -> Result<T, Error> {
     let deserializer = toml::Deserializer::parse(text).map_err(|error| {
@@ -873,7 +998,7 @@ mod tests {
         [grants]
         filesystem = { "/var/lib/site" = "read" }
         state = true
-        sockets = { listen = [8080], loopback = [5000], connect = ["127.0.0.1:5432"] }
+        sockets = { listen = [8080], loopback = ["port"], connect = ["127.0.0.1:5432"] }
         http = ["api.example.org"]
         proc = ["git"]
         key = true
@@ -1078,8 +1203,8 @@ mod tests {
             filesystem: [("/var/lib/site".into(), Mode::Read)].into(),
             state: true,
             sockets: Sockets {
-                listen: vec![8080],
-                loopback: vec![5000],
+                listen: vec![Port::Number(8080)],
+                loopback: vec![Port::Setting("port".into())],
                 connect: vec!["127.0.0.1:5432".into()],
             },
             http: vec!["api.example.org".into()],
@@ -1436,7 +1561,7 @@ mod tests {
 
     #[test]
     fn a_grant_of_a_setting_s_directory_is_the_directory_it_holds() {
-        let text = "memory = \"1 MiB\"\n[grants]\nfilesystem = { \"uploads\" = \"write\", \"images\" = \"read\" }";
+        let text = "memory = \"1 MiB\"\n[grants]\nfilesystem = { \"uploads\" = \"write\", \"directory\" = \"read\" }";
         let mut components = stated();
         components.get_mut("site").expect("site").requirements =
             text.parse().expect("a component's file");
@@ -1447,21 +1572,62 @@ mod tests {
         let mut given = built();
         given
             .settings
-            .insert(setting::IMAGES.into(), "/images".into());
+            .insert(setting::DIRECTORY.into(), "/locket".into());
         let declared = declare(&files, &components, &sealed(), &given).expect("the declaration");
         let site = &declared.components["site"];
         let granted: Vec<&str> = site.grants.filesystem.keys().map(String::as_str).collect();
-        assert_eq!(granted, ["/images", "/var/lib/uploads"]);
+        assert_eq!(granted, ["/locket", "/var/lib/uploads"]);
         assert_eq!(
-            site.settings[setting::IMAGES],
-            Setting::Value("/images".into())
+            site.settings[setting::DIRECTORY],
+            Setting::Value("/locket".into())
         );
         given.settings.clear();
         let unset = Error::Unset {
             component: name("site"),
-            setting: setting::IMAGES.into(),
+            setting: setting::DIRECTORY.into(),
         };
         assert_eq!(refusal(&files, &components, &sealed(), &given), unset);
+    }
+
+    // A port of a `sockets` grant that names a setting is the port the setting holds; one whose
+    // setting is unset, or holds no port, is refused.
+    #[test]
+    fn a_port_that_names_a_setting_is_the_port_it_holds() {
+        let text = "memory = \"1 MiB\"\n[grants]\nsockets = { listen = [443, \"http\"], loopback = [\"port\"] }";
+        let mut components = stated();
+        components.get_mut("site").expect("site").requirements =
+            text.parse().expect("a component's file");
+        let mut files = manifest();
+        let site = files.components.get_mut("site").expect("site");
+        site.settings.insert("http".into(), "8080".into());
+        site.settings.insert("port".into(), "5001".into());
+        let declared = declare(&files, &components, &sealed(), &built()).expect("the declaration");
+        let sockets = &declared.components["site"].grants.sockets;
+        assert_eq!(
+            (&sockets.listen[..], &sockets.loopback[..]),
+            (&[443, 8080][..], &[5001][..])
+        );
+        let site = files.components.get_mut("site").expect("site");
+        site.settings.insert("port".into(), "a port".into());
+        let port = Error::Port {
+            component: name("site"),
+            setting: "port".into(),
+            value: "a port".into(),
+        };
+        assert_eq!(refusal(&files, &components, &sealed(), &built()), port);
+        let site = files.components.get_mut("site").expect("site");
+        site.settings.remove("port");
+        let unset = Error::Unset {
+            component: name("site"),
+            setting: "port".into(),
+        };
+        assert_eq!(refusal(&files, &components, &sealed(), &built()), unset);
+        let beyond = "memory = \"1 MiB\"\n[grants]\nsockets = { listen = [70000] }";
+        let refused = beyond.parse::<Requirements>();
+        assert!(
+            matches!(&refused, Err(Error::Value { key, .. }) if key.starts_with("grants.sockets.listen")),
+            "{refused:?}"
+        );
     }
 
     #[test]
@@ -1535,6 +1701,11 @@ mod tests {
                 component: name("hypervisor"),
                 setting: "guests".into(),
             },
+            Error::Port {
+                component: name("nix-cache"),
+                setting: "port".into(),
+                value: "a port".into(),
+            },
             Error::UnknownIssuer(name("authentication")),
             Error::Problem(Problem::UnknownHost {
                 component: name("log"),
@@ -1554,7 +1725,8 @@ mod tests {
             `site`'s secret `token` is sealed to `york`, which it does not run on
             `site`'s secret `token` is not sealed to `exeter`
             `laptop` has no key
-            `hypervisor` is granted the directory of `guests`, which is not set
+            `hypervisor`'s grant names `guests`, which is not set
+            `nix-cache`'s grant names `port`, which holds `a port`, not a port
             the issuer `authentication` is no component
             `log` runs on `bath`, which is no host
         "#]]

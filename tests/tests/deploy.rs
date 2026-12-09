@@ -67,6 +67,7 @@ hosts = ["exeter"]
 
 [components.nix-cache]
 hosts = ["exeter", "laptop"]
+settings = { port = "5000" }
 "#;
 
 /// The components `locket.toml` places, each from this tree's `components/`.
@@ -361,9 +362,6 @@ where
             .edit(name, move |component| {
                 component.memory = requirements.memory;
                 component.grants = grants;
-                if !component.grants.sockets.loopback.is_empty() {
-                    component.grants.sockets.loopback = vec![port];
-                }
                 component.settings = values
                     .into_iter()
                     .map(|(name, value)| (name, Setting::Value(value)))
@@ -490,7 +488,9 @@ async fn a_locket_s_files_evaluate_to_each_host_s_system_and_requirements_and_ea
     let applied = stand_in
         .applied("derivations")
         .expect("the derivations are evaluated");
-    let listen = requirements(&source(CACHE)).grants.sockets.listen;
+    let settings = BTreeMap::from([(PORT.to_owned(), "5000".to_owned())]);
+    let sockets = requirements(&source(CACHE)).sockets(&Name::from_static(CACHE), &settings);
+    let listen = sockets.expect("the cache's sockets").listen;
     let stated = format!(
         r#"\"listen\":{}"#,
         serde_json::to_string(&listen).expect("JSON")

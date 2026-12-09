@@ -127,6 +127,15 @@ enum KeyVerb {
     New,
     /// Prints the key as 24 words, to a terminal.
     Words,
+    /// Writes a host's credential to a new file, for a machine no provider makes.
+    Credential {
+        #[command(flatten)]
+        locket: Locket,
+        /// The host, as `locket.toml` names it.
+        host: Name,
+        /// The file to write.
+        path: PathBuf,
+    },
 }
 
 /// A command that writes something new.
@@ -215,6 +224,14 @@ async fn run(verb: Verb) -> Result<Exit> {
         Verb::Key {
             command: KeyVerb::Words,
         } => key::words().map(|()| Exit::Converged),
+        Verb::Key {
+            command: KeyVerb::Credential { locket, host, path },
+        } => {
+            let files = Files::read(&directory(&locket)?)?;
+            key::credential(&key::read()?, &files, &host, &path)?;
+            anstream::eprintln!("wrote the credential of `{host}` to {}", path.display());
+            Ok(Exit::Converged)
+        }
         Verb::New {
             command: NewVerb::App { name },
         } => {

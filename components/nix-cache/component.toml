@@ -1,6 +1,6 @@
 memory = "64 MiB"
 
 [grants]
-sockets = { loopback = [5000] }
+sockets = { loopback = ["port"] }
 topics = { "locket:declaration@1" = ["watch"], "locket:narinfo@1" = ["read", "produce"] }
 containers = { "locket:nar@1" = "write" }

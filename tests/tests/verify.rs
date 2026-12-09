@@ -95,7 +95,7 @@ async fn built(collect: Option<Duration>) -> Test {
         .native(&[EDGE], edge, |_, _| Probe)
         .edit(TEST, move |test| test.grants.topics = reads);
     for (name, host) in [("site", EDGE), ("prover", WORKER), ("notifier", WORKER)] {
-        builder = place(builder, name, &example(name), &[host]);
+        builder = place(builder, name, &example(name), &[host], &[]);
     }
     let notified = settings();
     builder = builder

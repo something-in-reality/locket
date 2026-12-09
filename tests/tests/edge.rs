@@ -716,7 +716,7 @@ async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
             std::future::ready(Arc::clone(&answering).answer(&request))
         });
     for component in ["site", "prover"] {
-        builder = place(builder, component, &example(component), &[EDGE]);
+        builder = place(builder, component, &example(component), &[EDGE], &[]);
     }
     builder = builder.edit("site", |site| {
         site.names = vec![APP.into()];
@@ -724,11 +724,14 @@ async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
     });
     for (name, hosts, ports) in [(PROXY, &[EDGE][..], edge), (SECOND, &[][..], west)] {
         let requirements = requirements(&source(PROXY));
+        let grants = requirements
+            .grants(&common::name(PROXY), &BTreeMap::new())
+            .expect("the grants of `reverse-proxy`");
         builder = builder
             .component(name, wasm(PROXY), hosts)
             .edit(name, move |proxy| {
                 proxy.memory = requirements.memory;
-                proxy.grants = requirements.grants;
+                proxy.grants = grants;
                 proxy.grants.sockets = Sockets {
                     listen: vec![ports.https, ports.http],
                     loopback: Vec::new(),

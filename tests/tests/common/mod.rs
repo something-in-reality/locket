@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kernel::Native;
 use kernel::test::{Builder, EPOCH, Locket, Paused};
-use locket::declaration::{Declaration, Signed, Use};
+use locket::declaration::{Declaration, Setting, Signed, Use};
 use locket::{Event as _, Name, Topic, native};
 use log::{Offset, Put};
 use manifest::Requirements;
@@ -130,9 +130,27 @@ pub(crate) fn requirements(directory: &Path) -> Requirements {
 }
 
 /// Returns `builder` with the built component `name` on `hosts`, declared with the memory,
-/// grants and topics the `component.toml` in `directory` states.
-pub(crate) fn place(builder: Builder, name: &str, directory: &Path, hosts: &[&str]) -> Builder {
+/// grants and topics the `component.toml` in `directory` states and the values `settings`, which
+/// the settings its grants name are read from.
+///
+/// # Panics
+///
+/// Panics where a grant names a setting `settings` lacks or holds no port of.
+pub(crate) fn place(
+    builder: Builder,
+    name: &str,
+    directory: &Path,
+    hosts: &[&str],
+    settings: &[(&str, &str)],
+) -> Builder {
     let requirements = requirements(directory);
+    let values: BTreeMap<String, String> = settings
+        .iter()
+        .map(|&(setting, value)| (setting.to_owned(), value.to_owned()))
+        .collect();
+    let grants = requirements
+        .grants(&self::name(name), &values)
+        .unwrap_or_else(|error| panic!("`{name}`: {error}"));
     let mut builder = builder;
     for (topic, &keep) in &requirements.topics {
         builder = builder.topic(topic, keep);
@@ -141,7 +159,11 @@ pub(crate) fn place(builder: Builder, name: &str, directory: &Path, hosts: &[&st
         .component(name, wasm(name), hosts)
         .edit(name, move |component| {
             component.memory = requirements.memory;
-            component.grants = requirements.grants;
+            component.grants = grants;
+            component.settings = values
+                .into_iter()
+                .map(|(setting, value)| (setting, Setting::Value(value)))
+                .collect();
         })
 }
 

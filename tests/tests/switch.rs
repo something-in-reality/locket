@@ -9,7 +9,6 @@
 
 mod common;
 
-use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -20,7 +19,7 @@ use identity::{Root, Seed};
 use kernel::proc::Command;
 use kernel::test::{Locket, Output};
 use locket::Event as _;
-use locket::declaration::{Setting, Signed, Use, World};
+use locket::declaration::{Signed, Use, World};
 use locket::nix::{Stage, StorePath, Switch};
 use nix_store::cache::PORT;
 
@@ -339,11 +338,7 @@ async fn built(name: &str, machine: &Machine) -> Test {
                 (Switch::TOPIC, &[Use::Read]),
             ]);
         });
-    let locket = place(builder, name, &source(name), &[OTHER])
-        .edit(name, move |component| {
-            let port = Setting::Value("5000".into());
-            component.settings = BTreeMap::from([(PORT.to_owned(), port)]);
-        })
+    let locket = place(builder, name, &source(name), &[OTHER], &[(PORT, "5000")])
         .build()
         .await;
     within(60, locket.running()).await;
