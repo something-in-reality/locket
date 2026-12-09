@@ -8,10 +8,12 @@
 //! [`Account`] is the account as a provider reaches it, and [`apply`] makes a plan's changes in
 //! it, one outcome each.
 //!
-//! A provider marks what it makes with the locket's [`mark`], and changes or deletes nothing that
-//! lacks it. A plan is a pure function of what is stated and what was read: [`diff`] of what is
-//! stated and what the account holds that the provider marked, refused by [`unmarked`] where the
-//! account holds, unmarked, a thing of a stated resource's name. A bucket's settings are pairs of
+//! A provider marks what it makes with the locket's [`mark`], `locket <id>` with the locket's id
+//! in z-base-32, and changes or deletes nothing that lacks it: [`is_mark`] tells the locket's
+//! mark, alone or followed by more, from another's. A label holds the id alone. A plan is a pure
+//! function of what is stated and what was read: [`diff`] of what is stated and what the account
+//! holds that the provider marked, refused by [`unmarked`] where the account holds, unmarked, a
+//! thing of a stated resource's name. A bucket's settings are pairs of
 //! a name and a value: [`setting`] reads one, [`known`] checks their names, and [`holds`]
 //! compares what is held with what is stated. A machine's settings are a TOML inline table in
 //! its vendor's grammar: [`settings`] reads them as the vendor's type, and [`written`] writes
@@ -22,6 +24,7 @@
 //! [`disk`] writes a host's credential where its machine reads it. [`account`] holds an account
 //! to its file: the things the file states, each a state in JSON compared as the file states it.
 
+use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::{account as accounts, bucket, dns, machine};
 use locket::schema::{Error, Result};
 use serde::Serialize;
@@ -30,6 +33,9 @@ use serde::de::DeserializeOwned;
 pub mod account;
 pub mod disk;
 pub mod image;
+
+/// The text a mark starts with, before the locket's id.
+const MARK: &str = "locket ";
 
 /// A value of a provider's interface, and the change and outcome of its package: a machine, a
 /// DNS record, a bucket, or a thing an account's file states.
@@ -279,9 +285,32 @@ pub fn written<T: Serialize>(settings: &T) -> String {
     table
 }
 
-/// Returns the mark of what a provider makes for the locket `locket`: `locket <name>`.
-pub fn mark(locket: &str) -> String {
-    format!("locket {locket}")
+/// Returns the mark of what a provider makes for the locket `locket`: `locket <id>`, the
+/// locket's id in z-base-32 ([`Id::to_z32`]).
+///
+/// # Examples
+///
+/// ```
+/// use locket::schema::identity::{Root, Seed};
+///
+/// let locket = Seed::<Root>::generate().child(&"home".parse()?).id();
+/// let mark = locket_provider::mark(&locket);
+/// assert_eq!(mark, format!("locket {}", locket.to_z32()));
+/// assert!(locket_provider::is_mark(&mark, &locket));
+/// # Ok::<(), locket::schema::identity::Error>(())
+/// ```
+pub fn mark(locket: &Id<Locket>) -> String {
+    format!("{MARK}{}", locket.to_z32())
+}
+
+/// Returns whether `text` is the mark of the locket `locket`: `locket <id>`, alone or followed
+/// by a space and what else it says, whose id in z-base-32 is the locket's.
+pub fn is_mark(text: &str, locket: &Id<Locket>) -> bool {
+    let Some(marked) = text.strip_prefix(MARK) else {
+        return false;
+    };
+    let id = marked.split_once(' ').map_or(marked, |(id, _)| id);
+    Id::<Locket>::from_z32(id).is_ok_and(|id| id == *locket)
 }
 
 #[cfg(test)]
@@ -487,8 +516,46 @@ mod tests {
         }
     }
 
+    /// Returns the id of the locket of RFC 8032's first public key.
+    fn locket() -> Id<Locket> {
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+            .parse()
+            .expect("RFC 8032's public key")
+    }
+
+    /// Returns the id of the locket of RFC 8032's second public key.
+    fn other() -> Id<Locket> {
+        "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+            .parse()
+            .expect("RFC 8032's public key")
+    }
+
     #[test]
-    fn a_mark_names_the_locket() {
-        assert_eq!(mark("home"), "locket home");
+    fn a_mark_names_the_locket_by_its_id_in_z_base_32() {
+        assert_eq!(
+            mark(&locket()),
+            "locket 47pjoycnsrfmxikm95jh13y88e8qnhzu5kungjpxyepgt7a8krpy"
+        );
+    }
+
+    // A text is the locket's mark where it is `locket ` and the locket's id, alone or followed
+    // by a space and more; another locket's id, a name, or text of another start is not.
+    #[test]
+    fn a_mark_is_the_locket_s_by_its_id_alone() {
+        let id = locket().to_z32();
+        assert!(is_mark(&mark(&locket()), &locket()));
+        assert!(is_mark(&format!("locket {id} forge"), &locket()));
+        assert!(!is_mark(&mark(&other()), &locket()));
+        for text in [
+            String::new(),
+            "locket ".into(),
+            "locket home".into(),
+            format!("locket {id}x"),
+            format!("locket  {id}"),
+            id.clone(),
+            format!("locket {}", locket()),
+        ] {
+            assert!(!is_mark(&text, &locket()), "{text}");
+        }
     }
 }

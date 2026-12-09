@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::dns::{Change, Outcome, Record, Update};
 use locket::schema::{Error, Result};
 use provider::Account;
@@ -11,12 +12,12 @@ use crate::client::Client;
 use crate::dns;
 use crate::wire::{DnsRecord, Zone};
 
-/// The account, for one request: its client, the locket's mark, and what the request has read
-/// of its zones.
+/// The account, for one request: its client, the locket's id, and what the request has read of
+/// its zones.
 #[derive(Debug)]
 pub(crate) struct Cloudflare {
     client: Client,
-    mark: String,
+    locket: Id<Locket>,
     zones: RefCell<Option<Vec<Zone>>>,
     /// The records of each zone read, by the zone's id, less those a change has taken.
     records: RefCell<BTreeMap<String, Vec<DnsRecord>>>,
@@ -24,10 +25,10 @@ pub(crate) struct Cloudflare {
 
 impl Cloudflare {
     /// Returns the account the API token `token` reaches, for the locket `locket`.
-    pub(crate) fn new(token: String, locket: &str) -> Cloudflare {
+    pub(crate) fn new(token: String, locket: Id<Locket>) -> Cloudflare {
         Cloudflare {
             client: Client::new(token),
-            mark: provider::mark(locket),
+            locket,
             zones: RefCell::default(),
             records: RefCell::default(),
         }
@@ -59,7 +60,7 @@ impl Cloudflare {
         let records = records.entry(zone.id.clone()).or_default();
         let found = records
             .iter()
-            .position(|held| dns::is(held, record, &self.mark));
+            .position(|held| dns::is(held, record, &self.locket));
         Ok(found.map(|found| records.remove(found).id))
     }
 }
@@ -78,7 +79,7 @@ impl Account<Record> for Cloudflare {
         for zone in &zones {
             records.extend(self.client.records(&zone.id).await?);
         }
-        dns::plan(&stated, &zones, &records, &self.mark)
+        dns::plan(&stated, &zones, &records, &self.locket)
     }
 
     async fn apply(&self, change: Change) -> Result<Outcome> {
@@ -86,7 +87,7 @@ impl Account<Record> for Cloudflare {
             Change::Create(record) => {
                 let record = dns::canonical(&record)?;
                 let zone = self.zone(&record.name).await?;
-                let write = dns::write(&record, &self.mark)?;
+                let write = dns::write(&record, &provider::mark(&self.locket))?;
                 made(&self.client.create_record(&zone.id, &write).await?)
             }
             Change::Update(Update { from, to }) => {
@@ -95,7 +96,7 @@ impl Account<Record> for Cloudflare {
                 let id = self.take(&zone, &from).await?.ok_or_else(|| {
                     Error::Reject(format!("record `{from}` is not held as the locket's"))
                 })?;
-                let write = dns::write(&to, &self.mark)?;
+                let write = dns::write(&to, &provider::mark(&self.locket))?;
                 made(&self.client.change_record(&zone.id, &id, &write).await?)
             }
             Change::Delete(record) => {

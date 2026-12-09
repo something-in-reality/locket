@@ -7,6 +7,7 @@
 //! never boots part of one.
 
 use bytesize::ByteSize;
+use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::machine::{Change, Machine, Platform, Ports};
 use locket::schema::{Error, Name, Result};
 use serde::{Deserialize, Serialize};
@@ -133,7 +134,7 @@ pub(crate) fn name(host: &str) -> Result<()> {
 }
 
 /// Returns the changes that make the Mac, whose guests' directories are `found`, run `stated`,
-/// for the locket marked `mark`.
+/// for the locket `locket`.
 ///
 /// The guests the locket made are those whose directory holds a disk and its mark. A guest is
 /// made once; what it runs, and how much of the Mac, its systems decide, and nothing stands
@@ -144,7 +145,11 @@ pub(crate) fn name(host: &str) -> Result<()> {
 /// [`Error::Reject`] for a stated guest whose settings are out of their grammar ([`settings`]),
 /// of a platform other than `aarch64-linux`, or whose directory is held without the locket's
 /// mark.
-pub(crate) fn plan(stated: Vec<Machine>, found: &[Found], mark: &str) -> Result<Vec<Change>> {
+pub(crate) fn plan(
+    stated: Vec<Machine>,
+    found: &[Found],
+    locket: &Id<Locket>,
+) -> Result<Vec<Change>> {
     for machine in &stated {
         name(&machine.host)?;
         settings(machine)?;
@@ -155,27 +160,32 @@ pub(crate) fn plan(stated: Vec<Machine>, found: &[Found], mark: &str) -> Result<
             )));
         }
     }
-    let ours = |found: &Found| found.made.as_ref().is_some_and(|made| made.mark == mark);
     provider::unmarked(&stated, |machine| {
         let unmarked = found
             .iter()
-            .any(|found| found.host == machine.host && !ours(found));
+            .any(|found| found.host == machine.host && !ours(found, locket));
         unmarked.then(|| format!("guest `{}`", machine.host))
     })?;
     Ok(provider::diff(
         stated,
-        held(found, mark),
+        held(found, locket),
         |machine| machine.host.clone(),
         |_, _| true,
     ))
 }
 
-/// Returns the guests of `found` the locket marked `mark` made: each whose directory holds a
-/// disk and its mark, as it was made.
-pub(crate) fn held(found: &[Found], mark: &str) -> Vec<Machine> {
-    let ours =
-        |found: &&Found| found.disk && found.made.as_ref().is_some_and(|made| made.mark == mark);
-    let held = found.iter().filter(ours);
+/// Returns whether the locket `locket` made the guest of `found`: what it was made as holds the
+/// locket's mark.
+pub(crate) fn ours(found: &Found, locket: &Id<Locket>) -> bool {
+    (found.made.as_ref()).is_some_and(|made| provider::is_mark(&made.mark, locket))
+}
+
+/// Returns the guests of `found` the locket `locket` made: each whose directory holds a disk and
+/// its mark, as it was made.
+pub(crate) fn held(found: &[Found], locket: &Id<Locket>) -> Vec<Machine> {
+    let held = found
+        .iter()
+        .filter(|found| found.disk && ours(found, locket));
     held.filter_map(|found| Some(found.made.clone()?.machine(found.host.clone())))
         .collect()
 }
@@ -202,6 +212,21 @@ mod tests {
         }
     }
 
+    /// Returns the id of the locket `home`: RFC 8032's first public key.
+    fn home() -> Id<Locket> {
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+            .parse()
+            .expect("RFC 8032's public key")
+    }
+
+    /// Returns the mark of the locket `work`, whose id is RFC 8032's second public key.
+    fn work() -> String {
+        let id: Id<Locket> = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+            .parse()
+            .expect("RFC 8032's public key");
+        provider::mark(&id)
+    }
+
     fn found(host: &str, mark: Option<&str>, disk: bool) -> Found {
         let made = mark.map(|mark| Made::of(&machine(host, Platform::Aarch64Linux), mark));
         Found {
@@ -215,11 +240,12 @@ mod tests {
     // left whatever its settings; a guest half made by the locket is made again.
     #[test]
     fn a_plan_makes_and_deletes_the_lockets_guests() {
+        let (home, work) = (provider::mark(&home()), work());
         let found = [
-            found("dev", Some("locket home"), true),
-            found("old", Some("locket home"), true),
-            found("half", Some("locket home"), false),
-            found("work", Some("locket work"), true),
+            found("dev", Some(&home), true),
+            found("old", Some(&home), true),
+            found("half", Some(&home), false),
+            found("work", Some(&work), true),
         ];
         let mut dev = machine("dev", Platform::Aarch64Linux);
         dev.settings = r#"{ host = "laptop", memory = "16GiB", disk = "64GiB" }"#.into();
@@ -228,7 +254,7 @@ mod tests {
         let mut old = machine("old", Platform::Aarch64Linux);
         old.credential.clear();
         assert_eq!(
-            plan(vec![dev, new.clone(), half.clone()], &found, "locket home"),
+            plan(vec![dev, new.clone(), half.clone()], &found, &self::home()),
             Ok(vec![
                 Change::Create(new),
                 Change::Create(half),
@@ -241,25 +267,22 @@ mod tests {
     // of a platform a Mac's guests are not.
     #[test]
     fn a_plan_refuses_a_guest_held_unmarked() {
-        for mark in [Some("locket work"), None] {
+        let work = work();
+        for mark in [Some(work.as_str()), Some("locket home"), None] {
             let found = [found("dev", mark, true)];
             let refused = plan(
                 vec![machine("dev", Platform::Aarch64Linux)],
                 &found,
-                "locket home",
+                &home(),
             );
             assert!(matches!(refused, Err(Error::Reject(_))));
         }
-        let refused = plan(
-            vec![machine("pc", Platform::X8664Linux)],
-            &[],
-            "locket home",
-        );
+        let refused = plan(vec![machine("pc", Platform::X8664Linux)], &[], &home());
         assert!(matches!(refused, Err(Error::Reject(_))));
         let refused = plan(
             vec![machine("../etc", Platform::Aarch64Linux)],
             &[],
-            "locket home",
+            &home(),
         );
         assert!(matches!(refused, Err(Error::Reject(_))));
     }
@@ -289,14 +312,17 @@ mod tests {
             };
             let read = settings(&machine);
             assert!(matches!(read, Err(Error::Reject(_))), "{refused}: {read:?}");
-            let planned = plan(vec![machine], &[], "locket home");
+            let planned = plan(vec![machine], &[], &home());
             assert!(matches!(planned, Err(Error::Reject(_))), "{refused}");
         }
     }
 
     #[test]
     fn what_a_guest_is_made_as_holds_no_credential() {
-        let made = Made::of(&machine("dev", Platform::Aarch64Linux), "locket home");
+        let made = Made::of(
+            &machine("dev", Platform::Aarch64Linux),
+            &provider::mark(&home()),
+        );
         let json = serde_json::to_string(&made).expect("JSON");
         assert!(!json.contains("credential"), "{json}");
         assert_eq!(

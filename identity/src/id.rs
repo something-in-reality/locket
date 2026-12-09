@@ -55,6 +55,41 @@ impl<L: Level> Id<L> {
     pub fn as_bytes(&self) -> &[u8; 32] {
         self.endpoint_id.as_bytes()
     }
+
+    /// Returns the id in z-base-32, the form iroh and pkarr name a key in a domain name: 52
+    /// lowercase letters and digits, short enough for a cloud label's value where the hex form
+    /// is not.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Id, Locket, Root, Seed};
+    ///
+    /// let id = Seed::<Root>::generate().child(&"dev".parse()?).id();
+    /// let z32 = id.to_z32();
+    /// assert_eq!(z32.len(), 52);
+    /// assert_eq!(Id::<Locket>::from_z32(&z32)?, id);
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    #[must_use]
+    pub fn to_z32(&self) -> String {
+        self.endpoint_id.to_z32()
+    }
+
+    /// Parses an id from its z-base-32 form, as [`Id::to_z32`] writes it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Value`] if the text is not an endpoint id in z-base-32.
+    pub fn from_z32(text: &str) -> Result<Self> {
+        EndpointId::from_z32(text)
+            .map(Id::new)
+            .map_err(|source| Error::Value {
+                expected: "an endpoint id, 52 z-base-32 characters",
+                found: text.to_owned(),
+                source: Some(source),
+            })
+    }
 }
 
 impl Id<Locket> {
@@ -197,7 +232,40 @@ mod tests {
         ));
     }
 
+    // An id's z-base-32 form is the key's bytes in z-base-32's alphabet: RFC 8032's first public
+    // key, encoded by hand.
+    #[test]
+    fn z32_writes_the_key_in_z_base_32() {
+        let id: Id<Locket> = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+            .parse()
+            .expect("RFC 8032's public key");
+        let z32 = "47pjoycnsrfmxikm95jh13y88e8qnhzu5kungjpxyepgt7a8krpy";
+        assert_eq!(id.to_z32(), z32);
+        assert_eq!(Id::<Locket>::from_z32(z32).expect("an id"), id);
+    }
+
+    #[test]
+    fn text_other_than_an_id_in_z_base_32_is_refused() {
+        let id = fixture::seed::<Locket>([3; 32]).id();
+        let short = &id.to_z32()[..51];
+        let upper = id.to_z32().to_ascii_uppercase();
+        let hex = id.to_string();
+        for text in ["", "dev-3", short, upper.as_str(), hex.as_str()] {
+            let refusal = Id::<Locket>::from_z32(text).expect_err(text);
+            assert!(matches!(refusal, Error::Value { .. }), "{refusal}");
+        }
+    }
+
     proptest! {
+        // An id reads back from its z-base-32 form, of 52 of z-base-32's letters and digits.
+        #[test]
+        fn id_round_trips_as_z32(id in fixture::id::<Host>()) {
+            let z32 = id.to_z32();
+            prop_assert_eq!(z32.len(), 52);
+            prop_assert!(z32.bytes().all(|byte| b"ybndrfg8ejkmcpqxot1uwisza345h769".contains(&byte)));
+            prop_assert_eq!(Id::<Host>::from_z32(&z32).expect("an id"), id);
+        }
+
         // An id reads back from its text, and encodes as its bare endpoint id.
         #[test]
         fn id_round_trips_as_its_endpoint_id(id in fixture::id::<Host>()) {

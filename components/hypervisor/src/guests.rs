@@ -5,6 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use locket::filesystem::failed;
+use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::machine::{Change, Machine, Outcome};
 use locket::schema::{Error, Result};
 use provider::disk::Stamp;
@@ -15,12 +16,12 @@ use wasip3::filesystem::types::{
 
 use crate::guest::{self, DISK, Found, MADE, Made, PART};
 
-/// The Mac's guests, for one request: their directory, the images, and the locket's mark.
+/// The Mac's guests, for one request: their directory, the images, and the locket's id.
 #[derive(Debug)]
 pub(crate) struct Guests {
     guests: Descriptor,
     images: Descriptor,
-    mark: String,
+    locket: Id<Locket>,
 }
 
 impl Guests {
@@ -30,11 +31,11 @@ impl Guests {
     /// # Errors
     ///
     /// [`Error::Reject`] where either directory is not granted.
-    pub(crate) fn new(guests: &str, images: &str, locket: &str) -> Result<Guests> {
+    pub(crate) fn new(guests: &str, images: &str, locket: Id<Locket>) -> Result<Guests> {
         Ok(Guests {
             guests: locket::filesystem::directory(guests)?,
             images: locket::filesystem::directory(images)?,
-            mark: provider::mark(locket),
+            locket,
         })
     }
 
@@ -56,7 +57,7 @@ impl Guests {
 
     /// Returns each guest the locket made, as it was made.
     pub(crate) async fn list(&self) -> Result<Vec<Machine>> {
-        Ok(guest::held(&self.found().await?, &self.mark))
+        Ok(guest::held(&self.found().await?, &self.locket))
     }
 
     /// Makes the guest `machine`, and returns it as made.
@@ -97,7 +98,7 @@ impl Guests {
         part.set_size(image.size()).await.map_err(writing)?;
         part.sync_data().await.map_err(writing)?;
         drop(part);
-        let made = Made::of(&machine, &self.mark);
+        let made = Made::of(&machine, &provider::mark(&self.locket));
         let json = serde_json::to_vec(&made).expect("what a guest is made as serializes to JSON");
         let file = open(&self.guests, &format!("{host}/{MADE}"), create, flags).await?;
         write(&file, 0, json).await?;
@@ -116,9 +117,9 @@ impl Guests {
         let found = self.found().await?;
         match found.into_iter().find(|found| found.host == host) {
             None => Ok(()),
-            Some(Found {
-                made: Some(made), ..
-            }) if made.mark == self.mark => remove(&self.guests, host.to_owned()).await,
+            Some(found) if guest::ours(&found, &self.locket) => {
+                remove(&self.guests, host.to_owned()).await
+            }
             Some(_) => Err(Error::Reject(format!(
                 "guest `{host}` was not made by this locket"
             ))),
@@ -128,7 +129,7 @@ impl Guests {
 
 impl Account<Machine> for Guests {
     async fn plan(&self, stated: Vec<Machine>) -> Result<Vec<Change>> {
-        guest::plan(stated, &self.found().await?, &self.mark)
+        guest::plan(stated, &self.found().await?, &self.locket)
     }
 
     async fn apply(&self, change: Change) -> Result<Outcome> {

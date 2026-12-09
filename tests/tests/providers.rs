@@ -17,6 +17,7 @@ use http::{Method, StatusCode};
 use kernel::Kernel;
 use kernel::test::Locket;
 use schema::declaration::Setting;
+use schema::identity::{self, Id};
 use schema::native::Request;
 use schema::provider::account::{self, Change, Outcome};
 use schema::provider::cost::{self, Charge, Month};
@@ -49,9 +50,6 @@ const HYPERVISOR: &str = "hypervisor";
 
 /// The provider of GitHub's owners.
 const GITHUB: &str = "github";
-
-/// The locket's mark on what its providers make.
-const MARK: &str = "locket test";
 
 /// The directory of images the providers that make machines read.
 const IMAGES: &str = "/images";
@@ -182,6 +180,30 @@ async fn built(names: &[&str]) -> Test {
 }
 
 impl Test {
+    /// Returns the id of the locket `name` under the test locket's key.
+    fn id(&self, name: &str) -> Id<identity::Locket> {
+        let name: Name = name.parse().expect("a name");
+        self.locket.root().child(&name).id()
+    }
+
+    /// Returns the test locket's id.
+    fn locket_id(&self) -> Id<identity::Locket> {
+        self.locket
+            .root()
+            .child(&self.locket.declaration().locket)
+            .id()
+    }
+
+    /// Returns the locket's mark on what its providers make.
+    fn mark(&self) -> String {
+        provider::mark(&self.locket_id())
+    }
+
+    /// Returns the label Google Cloud's objects of the locket carry: its id in z-base-32.
+    fn label(&self) -> String {
+        self.locket_id().to_z32()
+    }
+
     /// Sends `request` to the provider `component`, from the operator, and returns its answer.
     async fn ask<R: Request>(&self, component: &str, request: R) -> Result<R::Response, Error> {
         let component: Name = component.parse().expect("a component's name");
@@ -328,8 +350,9 @@ async fn apply_makes_exactly_the_plan_s_changes_marked_and_a_second_plan_is_empt
     );
     let held = test.cloudflare().records.clone();
     assert_eq!(held.len(), 3);
+    let mark = test.mark();
     assert!(
-        held.iter().all(|record| record["comment"] == MARK),
+        held.iter().all(|record| record["comment"] == mark),
         "{held:?}"
     );
     assert_eq!(
@@ -350,12 +373,9 @@ async fn a_thing_the_provider_did_not_mark_is_never_changed_or_deleted_and_a_dec
     let test = built(&[CLOUDFLARE]).await;
     test.cloudflare()
         .hold("A", "www.example.org", "198.51.100.7", None);
-    test.cloudflare().hold(
-        "A",
-        "other.example.org",
-        "198.51.100.8",
-        Some("locket elsewhere"),
-    );
+    let elsewhere = provider::mark(&test.id("elsewhere"));
+    test.cloudflare()
+        .hold("A", "other.example.org", "198.51.100.8", Some(&elsewhere));
     let held = test.cloudflare().records.clone();
     let refused = test
         .ask(
@@ -459,6 +479,48 @@ async fn a_thing_marked_and_no_longer_declared_is_planned_as_a_deletion() {
         .await,
         Ok(Vec::new())
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_whose_comment_is_the_locket_s_mark_followed_by_a_host_is_the_locket_s() {
+    let test = built(&[CLOUDFLARE]).await;
+    let marked = format!("{} mail", test.mark());
+    test.cloudflare()
+        .hold("A", "www.example.org", "192.0.2.1", Some(&marked));
+    let plan = test
+        .ask(
+            CLOUDFLARE,
+            dns::Plan {
+                records: records().to_vec(),
+            },
+        )
+        .await
+        .expect("a plan");
+    let lines: Vec<String> = plan.iter().map(ToString::to_string).collect();
+    expect![[r#"
+        + example.org MX 10 mail.example.org
+        + _dmarc.example.org TXT v=DMARC1; p=reject"#]]
+    .assert_eq(&lines.join("\n"));
+    let plan = test
+        .ask(
+            CLOUDFLARE,
+            dns::Plan {
+                records: Vec::new(),
+            },
+        )
+        .await
+        .expect("a plan");
+    assert_eq!(plan, vec![dns::Change::Delete(records()[0].clone())]);
+    let outcomes = test
+        .ask(
+            CLOUDFLARE,
+            dns::Apply {
+                changes: plan.to_vec(),
+            },
+        )
+        .await;
+    assert_eq!(outcomes, Ok(vec![dns::Outcome::Deleted]));
+    assert!(test.cloudflare().records.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -597,7 +659,7 @@ async fn google_cloud_makes_a_machine_with_its_host_s_credential_on_a_volume_of_
             .clone();
         (volume, google.instances["test-forge"].clone())
     };
-    assert_eq!(instance["labels"]["locket"], "test");
+    assert_eq!(instance["labels"]["locket"], test.label());
     assert_eq!(
         instance["disks"][1]["initializeParams"]["sourceImage"],
         format!("projects/{PROJECT}/global/images/test-forge-volume")
@@ -665,10 +727,9 @@ async fn hypervisor_makes_a_guest_with_its_host_s_credential_on_its_esp_and_dele
         b"the credential of dev"
     );
     let marked = std::fs::read_to_string(guest.join("locket.json")).expect("the guest's mark");
-    assert!(
-        marked.contains(MARK) && !marked.contains("credential"),
-        "{marked}"
-    );
+    let made_as: serde_json::Value = serde_json::from_str(&marked).expect("JSON");
+    assert_eq!(made_as["mark"], test.mark());
+    assert!(!marked.contains("credential"), "{marked}");
     assert_eq!(
         test.ask(
             HYPERVISOR,
@@ -1008,7 +1069,7 @@ async fn a_machine_s_snapshot_schedule_is_made_after_its_instance_marked_and_att
     {
         let google = test.google();
         let policy = &google.policies["test-forge"];
-        assert_eq!(policy["description"], MARK);
+        assert_eq!(policy["description"], test.mark());
         assert!(
             policy["region"]
                 .as_str()
@@ -1021,7 +1082,7 @@ async fn a_machine_s_snapshot_schedule_is_made_after_its_instance_marked_and_att
         let labels = &schedule["snapshotProperties"]["labels"];
         assert_eq!(
             (&labels["locket"], &labels["locket-host"]),
-            (&json!("test"), &json!("forge"))
+            (&json!(test.label()), &json!("forge"))
         );
         let disk = &google.disks["test-forge"];
         assert_eq!(disk["resourcePolicies"], json!([policy["selfLink"]]));
@@ -1146,7 +1207,7 @@ async fn a_machine_s_address_is_reserved_before_it_is_made_and_released_after_it
         let address = &google.addresses["test-forge"];
         assert_eq!(
             (&address["description"], &address["address"]),
-            (&json!(MARK), &json!(ADDRESS))
+            (&json!(test.mark()), &json!(ADDRESS))
         );
         let instance = &google.instances["test-forge"];
         let access = &instance["networkInterfaces"][0]["accessConfigs"][0];
@@ -1241,4 +1302,210 @@ async fn a_machine_moved_to_another_zone_of_its_region_is_deleted_then_made_and_
         "{instance}"
     );
     assert_eq!((google.reserved, google.addresses.len()), (1, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_locket_s_network_is_made_before_its_first_machine_and_deleted_after_its_last() {
+    let test = built(&[GOOGLE_CLOUD]).await;
+    make_forge(&test).await;
+    {
+        let google = test.google();
+        let network = &google.networks["test"];
+        assert_eq!(
+            (
+                &network["description"],
+                &network["autoCreateSubnetworks"],
+                &network["mtu"]
+            ),
+            (&json!(test.mark()), &json!(true), &json!(1500))
+        );
+        let instance = &google.instances["test-forge"];
+        assert_eq!(
+            instance["networkInterfaces"][0]["network"],
+            "global/networks/test"
+        );
+        assert_eq!(
+            google.firewalls["test-forge"]["network"],
+            "global/networks/test"
+        );
+    }
+    let network = sent(&test, &Method::POST, "global/networks");
+    let instance = sent(&test, &Method::POST, "zones/us-central1-a/instances");
+    assert!(network < instance);
+    let mail = machine("mail", FORGE, b"the credential of mail");
+    make(&test, mail.clone()).await;
+    let made = compute_writes(&test)
+        .into_iter()
+        .filter(|(method, path)| method == Method::POST && path == "global/networks");
+    assert_eq!(made.count(), 1);
+    let plan = test
+        .ask(
+            GOOGLE_CLOUD,
+            machine::Plan {
+                machines: vec![mail],
+            },
+        )
+        .await
+        .expect("a plan");
+    assert!(
+        matches!(plan.as_slice(), [machine::Change::Delete(held)] if held.host == "forge"),
+        "{plan:?}"
+    );
+    let outcomes = test
+        .ask(GOOGLE_CLOUD, machine::Apply { changes: plan })
+        .await;
+    assert_eq!(outcomes, Ok(vec![machine::Outcome::Deleted]));
+    assert!(test.google().networks.contains_key("test"));
+    let plan = test
+        .ask(
+            GOOGLE_CLOUD,
+            machine::Plan {
+                machines: Vec::new(),
+            },
+        )
+        .await
+        .expect("a plan");
+    let outcomes = test
+        .ask(GOOGLE_CLOUD, machine::Apply { changes: plan })
+        .await;
+    assert_eq!(outcomes, Ok(vec![machine::Outcome::Deleted]));
+    let instance = sent(
+        &test,
+        &Method::DELETE,
+        "zones/us-central1-a/instances/test-mail",
+    );
+    let rule = sent(&test, &Method::DELETE, "global/firewalls/test-mail");
+    let network = sent(&test, &Method::DELETE, "global/networks/test");
+    assert!(instance < network && rule < network);
+    assert!(test.google().networks.is_empty());
+}
+
+/// Returns an image of `architecture` as Compute Engine lists it, ready, described
+/// `description` and labelled `labels`.
+fn image(
+    name: &str,
+    architecture: &str,
+    description: &str,
+    labels: serde_json::Value,
+) -> serde_json::Value {
+    json!({
+        "name": name,
+        "status": "READY",
+        "architecture": architecture,
+        "description": description,
+        "labels": labels,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_boot_image_replaces_the_images_the_locket_keeps_of_its_architecture_once_imported() {
+    let test = built(&[GOOGLE_CLOUD]).await;
+    let (label, mark) = (test.label(), test.mark());
+    let elsewhere = provider::mark(&test.id("elsewhere"));
+    let held = [
+        image("test-old", "ARM64", "", json!({ "locket": label })),
+        image("test-older", "ARM64", &mark, json!({})),
+        image("test-x86", "X86_64", "", json!({ "locket": label })),
+        image("elsewhere-old", "ARM64", &elsewhere, json!({})),
+    ];
+    test.google().images.extend(
+        held.into_iter()
+            .map(|image| (image["name"].as_str().expect("a name").to_owned(), image)),
+    );
+    make_forge(&test).await;
+    let google = test.google();
+    let boot = google.instances["test-forge"]["disks"][0]["initializeParams"]["sourceImage"]
+        .as_str()
+        .and_then(|link| link.rsplit('/').next())
+        .expect("the boot image")
+        .to_owned();
+    let images: Vec<&str> = google.images.keys().map(String::as_str).collect();
+    assert_eq!(images, ["elsewhere-old", boot.as_str(), "test-x86"]);
+    drop(google);
+    let imported = sent(&test, &Method::POST, "global/images");
+    for replaced in ["test-old", "test-older"] {
+        let deleted = sent(&test, &Method::DELETE, &format!("global/images/{replaced}"));
+        assert!(imported < deleted, "{replaced}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_images_the_locket_keeps_are_deleted_with_its_network_after_its_last_machine() {
+    let test = built(&[GOOGLE_CLOUD]).await;
+    let elsewhere = provider::mark(&test.id("elsewhere"));
+    let held = [
+        image("test-x86", "X86_64", &test.mark(), json!({})),
+        image("elsewhere-old", "ARM64", &elsewhere, json!({})),
+    ];
+    test.google().images.extend(
+        held.into_iter()
+            .map(|image| (image["name"].as_str().expect("a name").to_owned(), image)),
+    );
+    make_forge(&test).await;
+    assert_eq!(test.google().images.len(), 3);
+    let plan = test
+        .ask(
+            GOOGLE_CLOUD,
+            machine::Plan {
+                machines: Vec::new(),
+            },
+        )
+        .await
+        .expect("a plan");
+    let outcomes = test
+        .ask(GOOGLE_CLOUD, machine::Apply { changes: plan })
+        .await;
+    assert_eq!(outcomes, Ok(vec![machine::Outcome::Deleted]));
+    let network = sent(&test, &Method::DELETE, "global/networks/test");
+    let image = sent(&test, &Method::DELETE, "global/images/test-x86");
+    assert!(network < image);
+    let images: Vec<String> = test.google().images.keys().cloned().collect();
+    assert_eq!(images, ["elsewhere-old"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_network_or_an_instance_of_the_locket_s_names_it_did_not_make_refuses_the_plan() {
+    let test = built(&[GOOGLE_CLOUD]).await;
+    let theirs = json!({ "name": "test", "description": "locket test" });
+    test.google().networks.insert("test".into(), theirs);
+    let refused = test
+        .ask(
+            GOOGLE_CLOUD,
+            machine::Plan {
+                machines: vec![forge()],
+            },
+        )
+        .await;
+    assert!(matches!(refused, Err(Error::Reject(_))), "{refused:?}");
+    let outcomes = test
+        .ask(
+            GOOGLE_CLOUD,
+            machine::Apply {
+                changes: vec![machine::Change::Create(forge())],
+            },
+        )
+        .await;
+    assert!(
+        matches!(outcomes.as_deref(), Ok([machine::Outcome::Failed(_)])),
+        "{outcomes:?}"
+    );
+    assert!(test.google().instances.is_empty());
+    test.google().networks.clear();
+    let link = format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}");
+    let named = json!({
+        "name": "test-forge",
+        "zone": format!("{link}/zones/us-central1-a"),
+        "machineType": format!("{link}/zones/us-central1-a/machineTypes/c4a-standard-1"),
+        "labels": { "locket": "test" },
+    });
+    test.google().instances.insert("test-forge".into(), named);
+    let refused = test
+        .ask(
+            GOOGLE_CLOUD,
+            machine::Plan {
+                machines: vec![forge()],
+            },
+        )
+        .await;
+    assert!(matches!(refused, Err(Error::Reject(_))), "{refused:?}");
 }

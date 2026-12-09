@@ -238,8 +238,8 @@ impl Cloudflare {
     }
 }
 
-/// A Google Cloud project: its instances, their disks, its resource policies, firewall rules,
-/// addresses, images and buckets by name, its objects by bucket and name, the uploads in
+/// A Google Cloud project: its instances, their disks, its resource policies, networks, firewall
+/// rules, addresses, images and buckets by name, its objects by bucket and name, the uploads in
 /// progress, and each upload completed; each request of Compute Engine's API it was sent, by its
 /// path below the project; and the rows its billing export answers a query with, and each query
 /// it was sent.
@@ -249,6 +249,7 @@ pub(crate) struct Google {
     pub(crate) disks: BTreeMap<String, Value>,
     pub(crate) policies: BTreeMap<String, Value>,
     pub(crate) requests: Vec<(Method, String)>,
+    pub(crate) networks: BTreeMap<String, Value>,
     pub(crate) firewalls: BTreeMap<String, Value>,
     pub(crate) addresses: BTreeMap<String, Value>,
     pub(crate) reserved: u8,
@@ -299,6 +300,14 @@ fn policy_path(link: &str) -> &str {
     link.find("regions/").map_or(link, |start| &link[start..])
 }
 
+/// Returns Compute Engine's answer that a request is invalid, for `message`.
+fn invalid(message: &str) -> http::Response<Bytes> {
+    answer(
+        StatusCode::BAD_REQUEST,
+        &json!({ "error": { "code": 400, "message": message } }),
+    )
+}
+
 /// Returns Google's answer that `what` is absent.
 pub(crate) fn absent(what: &str) -> http::Response<Bytes> {
     answer(
@@ -346,6 +355,11 @@ impl Google {
             (Method::POST, ["zones", zone, "instances"]) => {
                 let mut instance = body;
                 let name = instance["name"].as_str().unwrap_or_default().to_owned();
+                let network = instance["networkInterfaces"][0]["network"].as_str();
+                let network = last(network.unwrap_or_default()).to_owned();
+                if !self.networks.contains_key(&network) {
+                    return absent(&format!("network {network}"));
+                }
                 instance["zone"] = json!(format!("{link}/zones/{zone}"));
                 instance["machineType"] = json!(format!(
                     "{link}/{}",
@@ -549,6 +563,31 @@ impl Google {
                 Some(_) => done(),
                 None => absent(name),
             },
+            (Method::GET, ["global", "networks"]) => answer(StatusCode::OK, &items(&self.networks)),
+            (Method::GET, ["global", "networks", name]) => match self.networks.get(*name) {
+                Some(network) => answer(StatusCode::OK, network),
+                None => absent(name),
+            },
+            (Method::POST, ["global", "networks"]) => {
+                let name = body["name"].as_str().unwrap_or_default().to_owned();
+                self.networks.insert(name, body);
+                done()
+            }
+            (Method::DELETE, ["global", "networks", name]) => {
+                let on = |network: &Value| last(network.as_str().unwrap_or_default()) == *name;
+                let interface = |instance: &Value| on(&instance["networkInterfaces"][0]["network"]);
+                let used = self.instances.values().any(interface)
+                    || self.firewalls.values().any(|rule| on(&rule["network"]));
+                if used {
+                    return invalid(&format!(
+                        "The network resource 'projects/{PROJECT}/global/networks/{name}' is already being used"
+                    ));
+                }
+                match self.networks.remove(*name) {
+                    Some(_) => done(),
+                    None => absent(name),
+                }
+            }
             (Method::GET, ["global", "firewalls"]) => {
                 answer(StatusCode::OK, &items(&self.firewalls))
             }
@@ -558,6 +597,10 @@ impl Google {
             },
             (Method::POST, ["global", "firewalls"]) => {
                 let name = body["name"].as_str().unwrap_or_default().to_owned();
+                let network = last(body["network"].as_str().unwrap_or_default()).to_owned();
+                if !self.networks.contains_key(&network) {
+                    return absent(&format!("network {network}"));
+                }
                 self.firewalls.insert(name, body);
                 done()
             }

@@ -1,5 +1,5 @@
-//! Google's APIs, as far as OAuth 2.0's token, Compute Engine's instances, addresses, firewall
-//! rules, images and operations, Cloud Storage's buckets, and BigQuery's queries.
+//! Google's APIs, as far as OAuth 2.0's token, Compute Engine's instances, addresses, networks,
+//! firewall rules, images and operations, Cloud Storage's buckets, and BigQuery's queries.
 
 use std::collections::BTreeMap;
 
@@ -373,6 +373,7 @@ pub(crate) struct Images {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Image {
     pub(crate) name: String,
+    pub(crate) description: Option<String>,
     pub(crate) status: Option<String>,
     pub(crate) architecture: Option<String>,
     #[serde(default)]
@@ -404,6 +405,22 @@ pub(crate) struct Allowed {
     pub(crate) protocol: String,
     #[serde(default)]
     pub(crate) ports: Vec<String>,
+}
+
+/// A page of a list of Compute Engine's networks.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Networks {
+    #[serde(default)]
+    pub(crate) items: Vec<Network>,
+    pub(crate) next_page_token: Option<String>,
+}
+
+/// A Compute Engine network, as far as whose it is.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct Network {
+    pub(crate) name: String,
+    pub(crate) description: Option<String>,
 }
 
 /// A page of a list of Cloud Storage's buckets.

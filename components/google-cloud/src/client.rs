@@ -269,6 +269,15 @@ impl Client {
         .await
     }
 
+    /// Returns the project's networks.
+    pub(crate) async fn networks(&self) -> Result<Vec<wire::Network>> {
+        let url = self.compute("global/networks");
+        self.pages(&url, |page: wire::Networks| {
+            (page.items, page.next_page_token)
+        })
+        .await
+    }
+
     /// Returns the project's buckets.
     pub(crate) async fn buckets(&self) -> Result<Vec<wire::Bucket>> {
         let url = format!("{STORAGE}b?project={}", self.project);

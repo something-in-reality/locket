@@ -7,7 +7,7 @@
 //!
 //! A guest is made by writing its disk in its own directory of the guests' directory: the image
 //! decompressed, with the guest's credential on its ESP, and the locket's
-//! [mark](provider::mark) beside it, with the guest's settings as they were stated: its table in
+//! [mark](provider::mark), of its id, the setting `locket-id`, beside it, with the guest's settings as they were stated: its table in
 //! `locket.toml`, `{ host, memory, disk, nested-virtualization }`, read in its grammar before the
 //! guest is made. The Mac's hypervisor runs a guest once its disk exists. A guest is deleted with
 //! its directory. A guest has no address.
@@ -50,7 +50,7 @@ fn guests() -> Result<Guests> {
     Guests::new(
         &setting::<String>(GUESTS)?,
         &setting::<String>(IMAGES)?,
-        &setting::<String>(locket::schema::setting::LOCKET)?,
+        setting(locket::schema::setting::LOCKET_ID)?,
     )
 }
 

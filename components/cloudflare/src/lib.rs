@@ -8,7 +8,8 @@
 //!
 //! A DNS record is in the zone of the longest name that ends its name, of the zones the token
 //! reaches; its TTL is automatic and Cloudflare does not proxy it. A record the provider makes
-//! carries the locket's [mark](provider::mark) as its comment: the records that carry it are the
+//! carries the locket's [mark](provider::mark), of its id, the setting `locket-id`, as its
+//! comment: the records whose comment is the mark, alone or followed by a host's name, are the
 //! ones a plan holds, and a stated record whose type and name a record without it holds is
 //! refused.
 //!
@@ -81,7 +82,7 @@ impl Accounts for Component {
 fn cloudflare() -> Result<Cloudflare> {
     Ok(Cloudflare::new(
         setting(TOKEN)?,
-        &setting::<String>(locket::schema::setting::LOCKET)?,
+        setting(locket::schema::setting::LOCKET_ID)?,
     ))
 }
 

@@ -9,22 +9,24 @@
 //! image is a file of the directory its setting [`IMAGES`](provider::image::IMAGES) names, which
 //! its `wasi:filesystem` grant reads.
 //!
-//! A machine is a Compute Engine instance, `<locket>-<host>`, on the project's `default`
-//! network with the static external address `<locket>-<host>` of its region, reserved before it
-//! is made and released after it is deleted. Its settings are its table in `locket.toml`:
-//! `zone`, `machine-type`, `disk` and `snapshots = { every, keep }`. Its boot disk's snapshot
-//! schedule is the resource policy `<locket>-<host>` of its region, made after the instance,
-//! attached to its boot disk, changed in place, and deleted after the instance. A machine whose
-//! zone or platform changes is replaced: its instance is deleted, then made again with the
-//! address of its region. Its boot
-//! disk is made from its image, which the project keeps as `<locket>-<hash>`, the hash of the
-//! image file, once imported; its credential is on a second disk, a FAT volume labelled `locket`, which the host takes it from at its first
-//! boot. An image is imported through a staging bucket, `<project>-<locket>-<host>`, deleted once
+//! A machine is a Compute Engine instance, `<locket>-<host>`, on the locket's network,
+//! `<locket>`, in auto mode with an MTU of 1500, made before the locket's first machine and
+//! deleted after its last, with the static external address `<locket>-<host>` of its region,
+//! reserved before it is made and released after it is deleted. Its settings are its table in
+//! `locket.toml`: `zone`, `machine-type`, `disk` and `snapshots = { every, keep }`. Its boot
+//! disk's snapshot schedule is the resource policy `<locket>-<host>` of its region, made after
+//! the instance, attached to its boot disk, changed in place, and deleted after the instance. A
+//! machine whose zone or platform changes is replaced: its instance is deleted, then made again
+//! with the address of its region. Its boot disk is made from its image, which the project keeps
+//! as `<locket>-<hash>`, the hash of the image file, once imported: a new one replaces each other
+//! the locket keeps of its architecture, and those it keeps are deleted with its network. Its
+//! credential is on a second disk, a FAT volume labelled `locket`, which the host takes it from
+//! at its first boot. An image is imported through a staging bucket, `<project>-<locket>-<host>`, deleted once
 //! the instance is made. Its ports are admitted from anywhere by its firewall rule,
 //! `<locket>-<host>`. A bucket is a Cloud Storage bucket. What
-//! the provider makes is labelled `locket` with the locket's name, or carries its
-//! [mark](provider::mark): what carries it is what a plan holds, and a stated name the project
-//! holds without it is refused.
+//! the provider makes is labelled `locket` with the locket's id in z-base-32, its setting
+//! `locket-id`, or carries the locket's [mark](provider::mark) as its description: what carries
+//! it is what a plan holds, and a stated name the project holds without it is refused.
 
 use bindings::exports::locket::bucket::provider::Guest as Buckets;
 use bindings::exports::locket::cost::provider::Guest as Costs;
@@ -39,6 +41,7 @@ use provider::Account;
 use provider::image::IMAGES;
 
 use crate::client::Client;
+use crate::machine::Locket;
 use crate::project::Project;
 
 mod archive;
@@ -115,7 +118,10 @@ impl Buckets for Component {
 /// Returns the project the settings name.
 fn project() -> Result<Project> {
     let key = auth::key(&setting::<String>(TOKEN)?)?;
-    let locket = setting(locket::schema::setting::LOCKET)?;
+    let locket = Locket {
+        name: setting(locket::schema::setting::LOCKET)?,
+        id: setting(locket::schema::setting::LOCKET_ID)?,
+    };
     Ok(Project::new(
         account(store::get_all()?)?,
         key,
