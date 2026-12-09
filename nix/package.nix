@@ -166,13 +166,16 @@ in
       );
 
       # The published base image of each Linux platform, `<system>.raw.zst`, from the flake's input
-      # `image-<system>`.
-      images = pkgs.linkFarm "locket-images" (
-        lib.mapAttrsToList (name: input: {
-          name = "${lib.removePrefix "image-" name}.raw.zst";
-          path = input.outPath;
-        }) (lib.filterAttrs (name: _: lib.hasPrefix "image-" name) inputs)
-      );
+      # `image-<system>`. Each is a file of the directory itself, which a grant of the directory
+      # reaches.
+      images = pkgs.runCommand "locket-images" { } ''
+        mkdir -p $out
+        ${lib.concatStrings (
+          lib.mapAttrsToList (name: input: ''
+            install -m 0444 ${input.outPath} $out/${lib.removePrefix "image-" name}.raw.zst
+          '') (lib.filterAttrs (name: _: lib.hasPrefix "image-" name) inputs)
+        )}
+      '';
 
       native = {
         inherit src version;
