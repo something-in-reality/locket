@@ -3,7 +3,8 @@
 //! A provider exports a resource's interface for one vendor account. A plan reads the account and
 //! returns the changes that make it hold what is stated, changing nothing; an apply makes exactly
 //! the changes a plan returned. A [`Resource`] is the value of one of those interfaces,
-//! `locket:machine`, `locket:dns` or `locket:bucket`, with its package's `change` and `outcome`.
+//! `locket:machine`, `locket:dns`, `locket:bucket` or `locket:account`, with its package's
+//! `change` and `outcome`.
 //! [`Account`] is the account as a provider reaches it, and [`apply`] makes a plan's changes in
 //! it, one outcome each.
 //!
@@ -16,15 +17,18 @@
 //!
 //! A provider sends a vendor's API its requests through `locket::http`. [`image`] reads a
 //! machine's image, decompressed, from the directory the setting [`image::IMAGES`] names, and
-//! [`disk`] writes a host's credential where its machine reads it.
+//! [`disk`] writes a host's credential where its machine reads it. [`account`] holds an account
+//! to its file: the things the file states, each a state in JSON compared as the file states it.
 
-use locket::schema::provider::{bucket, dns, machine};
+use locket::schema::provider::{account as accounts, bucket, dns, machine};
 use locket::schema::{Error, Result};
 
+pub mod account;
 pub mod disk;
 pub mod image;
 
-/// A value of a provider's interface, and the change and outcome of its package.
+/// A value of a provider's interface, and the change and outcome of its package: a machine, a
+/// DNS record, a bucket, or a thing an account's file states.
 pub trait Resource: Sized {
     /// The package's `change`.
     type Change;
@@ -74,6 +78,7 @@ macro_rules! resource {
 resource!(machine::Machine);
 resource!(dns::Record);
 resource!(bucket::Bucket);
+resource!(accounts::Resource);
 
 /// A vendor's account as a provider reaches it, holding resources `R`.
 #[allow(

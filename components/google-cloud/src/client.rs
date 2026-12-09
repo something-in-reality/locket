@@ -1,5 +1,5 @@
-//! Google's APIs, called with the service account's access token: Compute Engine's and Cloud
-//! Storage's JSON APIs, and Cloud Storage's resumable upload.
+//! Google's APIs, called with the service account's access token: Compute Engine's, Cloud
+//! Storage's and BigQuery's JSON APIs, and Cloud Storage's resumable upload.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -205,6 +205,20 @@ impl Client {
                 .flat_map(|scope| scope.instances)
                 .collect();
             (instances, page.next_page_token)
+        })
+        .await
+    }
+
+    /// Returns the project's reserved addresses, of every region.
+    pub(crate) async fn addresses(&self) -> Result<Vec<wire::Address>> {
+        let url = self.compute("aggregated/addresses?returnPartialSuccess=true");
+        self.pages(&url, |page: wire::AggregatedAddresses| {
+            let addresses = page
+                .items
+                .into_values()
+                .flat_map(|scope| scope.addresses)
+                .collect();
+            (addresses, page.next_page_token)
         })
         .await
     }

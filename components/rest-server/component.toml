@@ -1,0 +1,9 @@
+memory = "64 MiB"
+runs = ["nixos"]
+
+[settings]
+port = "8000"
+
+[grants]
+sockets = { loopback = ["port"] }
+containers = { "locket:backup@1" = "write" }

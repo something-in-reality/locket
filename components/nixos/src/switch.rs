@@ -21,12 +21,14 @@
 //! The profile is set only once a switch is confirmed or booted into, so a trial that ends
 //! unconfirmed, by its timer or by a reboot, leaves the host running the system the profile names,
 //! and the switch's failure is published. Each step is taken from what is observed, so a component
-//! restarted at any step resumes there.
+//! restarted at any step resumes there. A switch begins as [`system::begin`] states: a host that
+//! runs the system with no switch to it publishes that it runs it.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use locket::schema::nix::{Stage, StorePath};
+use nix_store::system;
 
 /// The transient unit of a trial: its timer, and the service the timer starts, which reverts.
 pub const TRIAL: &str = "locket-trial";
@@ -132,8 +134,7 @@ pub fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> S
     match stage {
         Some(Stage::Done(_)) => Step::Wait,
         _ if changing => Step::Poll,
-        None if running => Step::Wait,
-        None => Step::Publish(Stage::Substituting),
+        None => Step::Publish(system::begin(target, &observed.current)),
         Some(Stage::Substituting) => substituting(observed),
         Some(Stage::Switching) => switching(observed, running),
         Some(Stage::Rebooting { boot_id }) => rebooting(target, observed, running, boot_id),
@@ -306,13 +307,14 @@ mod tests {
     const UNCONFIRMED: &str = "not confirmed within 600s; reverted";
 
     #[test]
-    fn a_host_begins_a_switch_to_a_system_it_does_not_run_and_waits_where_it_runs_it() {
+    fn a_host_begins_a_switch_to_a_system_it_does_not_run_and_publishes_that_it_runs_one_no_switch_is_to()
+     {
         assert_eq!(step(None, old()), Step::Publish(Stage::Substituting));
         let running = Observed {
             current: path(NEW),
             ..old()
         };
-        assert_eq!(step(None, running), Step::Wait);
+        assert_eq!(step(None, running), done(Ok(())));
         let reverting = Observed {
             revert: Unit::Active,
             ..old()

@@ -1,8 +1,9 @@
 package locket:google-cloud-component;
 
-/// Makes machines and buckets in a Google Cloud project: exports `locket:machine/provider` and
-/// `locket:bucket/provider`, reaches Google's APIs through `wasi:http/client`, and reads a
-/// machine's image through `wasi:filesystem`.
+/// Makes machines and buckets in a Google Cloud project, and reads what it cost: exports
+/// `locket:machine/provider`, `locket:bucket/provider` and `locket:cost/provider`, reaches
+/// Google's APIs through `wasi:http/client`, and reads a machine's image through
+/// `wasi:filesystem`.
 world google-cloud {
     import wasi:http/client@0.3.2;
     import wasi:clocks/system-clock@0.3.2;
@@ -12,4 +13,5 @@ world google-cloud {
 
     export locket:machine/provider@1.0.0;
     export locket:bucket/provider@1.0.0;
+    export locket:cost/provider@1.0.0;
 }

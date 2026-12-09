@@ -3,9 +3,11 @@
 //! `edge` runs `reverse-proxy`, and the example `site` at [`APP`], open to anyone, with `prover`,
 //! which it imports. `west` runs [`SECOND`], a second edge, where a test places it: the same
 //! component under another name, since two edges in one process cannot listen on the same ports.
-//! `store` is the store host; `log`, `blob` and the test's own component run on all three. Each
-//! edge listens on free ports of loopback, as its settings `https` and `http` state, and passes
-//! [`PASSED`] through to a listener of the test.
+//! `store` is the store host; `log`, `blob` and the test's own component run on all three. `edge`
+//! and `west` are the declaration's edges. Each edge listens on free ports of loopback, as its
+//! settings `https` and `http` state; a test that states a module's name places `reverse-proxy`
+//! on the host that serves it too, and a listener of the test is the module's software. A
+//! listener of the test stands in for the relay.
 //!
 //! The ACME directory is a stand-in the test locket's vendor answers ([`Directory`]): no
 //! established crate serves ACME in process, and the stand-in is RFC 8555's resources for the
@@ -19,7 +21,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::io;
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -34,7 +36,9 @@ use http::header::{HOST, LOCATION};
 use http::{HeaderMap, Method, StatusCode};
 use http_body_util::{BodyExt as _, Full};
 use hyper_util::rt::TokioIo;
+use identity::EndpointId;
 use kernel::test::{Builder, EPOCH, Locket};
+use proxy_header::{ParseConfig, ProxyHeader};
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, CertifiedIssuer, DnType,
     IsCa, KeyPair, KeyUsagePurpose,
@@ -78,8 +82,14 @@ const SECOND: &str = "reverse-proxy-west";
 /// The name `site` serves.
 const APP: &str = "app.example.org";
 
-/// The name passed through to a listener of the test.
-const PASSED: &str = "git.example.org";
+/// A name a module serves.
+const GIT: &str = "git.example.org";
+
+/// Another name a module serves.
+const MAIL: &str = "mail.example.org";
+
+/// The name the locket's relay is served at.
+const RELAY: &str = "relay.example.org";
 
 /// A name the declaration does not state.
 const UNKNOWN: &str = "unknown.example.org";
@@ -634,30 +644,29 @@ impl Ports {
         }
     }
 
-    /// Returns the settings of an edge on these ports that orders from the stand-in and passes
-    /// [`PASSED`] through to `upstream`.
-    fn settings(self, upstream: u16) -> BTreeMap<String, Setting> {
-        let value = |value: String| Setting::Value(value);
+    /// Returns the settings of an edge on these ports that orders from the stand-in, passes the
+    /// relay's name to `relay` and answers the relay's admission on `access`.
+    fn settings(self, relay: u16, access: u16) -> BTreeMap<String, String> {
         BTreeMap::from([
-            (reverse_proxy::ACME.to_owned(), value(url("directory"))),
+            (reverse_proxy::ACME.to_owned(), url("directory")),
+            (reverse_proxy::HTTPS.to_owned(), self.https.to_string()),
+            (reverse_proxy::HTTP.to_owned(), self.http.to_string()),
             (
-                reverse_proxy::HTTPS.to_owned(),
-                value(self.https.to_string()),
+                reverse_proxy::RELAY_HTTPS.to_owned(),
+                format!("127.0.0.1:{relay}"),
             ),
-            (reverse_proxy::HTTP.to_owned(), value(self.http.to_string())),
-            (
-                reverse_proxy::PASS_THROUGH.to_owned(),
-                value(format!("{PASSED} = 127.0.0.1:{upstream}")),
-            ),
+            (reverse_proxy::RELAY_ACCESS.to_owned(), access.to_string()),
         ])
     }
 }
 
 /// The stand-ins of what the edges reach, and where the tests reach the edges: the ACME
-/// directory, the listener [`PASSED`] is passed through to, and the ports each edge listens on.
+/// directory, the relay's listener, the port of the relay's admission, and the ports each edge
+/// listens on.
 struct StandIn {
     acme: Arc<Directory>,
-    upstream: TcpListener,
+    relay: TcpListener,
+    access: u16,
     edge: Ports,
     west: Ports,
 }
@@ -670,8 +679,9 @@ type Test = common::Test<StandIn>;
 async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let (edge, west) = (Ports::free(), Ports::free());
-    let upstream = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener");
-    let port = upstream.local_addr().expect("a bound address").port();
+    let relay = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener");
+    let port = relay.local_addr().expect("a bound address").port();
+    let access = free();
     let acme = Arc::new(Directory::new(first, vec![edge.https, west.https]));
     let answering = Arc::clone(&acme);
     let builder = Locket::builder()
@@ -679,7 +689,8 @@ async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
         .host(EDGE)
         .host(WEST)
         .host(STORE)
-        .stores(&[STORE]);
+        .stores(&[STORE])
+        .edges(&[EDGE, WEST]);
     let mut builder = builder
         .native(&HOSTS, World::default(), |_, _| Probe)
         .edit(TEST, |test| {
@@ -699,8 +710,9 @@ async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
     builder = builder.edit("site", |site| site.names = vec![APP.into()]);
     for (name, hosts, ports) in [(PROXY, &[EDGE][..], edge), (SECOND, &[][..], west)] {
         let requirements = requirements(&source(PROXY));
+        let settings = ports.settings(port, access);
         let grants = requirements
-            .grants(&common::name(PROXY), &BTreeMap::new())
+            .grants(&common::name(PROXY), &settings)
             .expect("the grants of `reverse-proxy`");
         builder = builder
             .component(name, wasm(PROXY), hosts)
@@ -709,17 +721,22 @@ async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
                 proxy.grants = grants;
                 proxy.grants.sockets = Sockets {
                     listen: vec![ports.https, ports.http],
-                    loopback: Vec::new(),
+                    loopback: vec![access],
                     connect: vec![format!("127.0.0.1:{port}")],
+                    network: true,
                 };
                 proxy.grants.http = vec![ACME.into()];
-                proxy.settings = ports.settings(port);
+                proxy.settings = settings
+                    .into_iter()
+                    .map(|(setting, value)| (setting, Setting::Value(value)))
+                    .collect();
             });
     }
     let locket = build(builder).build().await;
     let stand_in = StandIn {
         acme,
-        upstream,
+        relay,
+        access,
         edge,
         west,
     };
@@ -876,41 +893,227 @@ async fn an_edge_answers_the_challenge_of_another_edge_s_order() {
     assert_eq!(presented, leaf(&chain));
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_name_ordinary_software_serves_is_passed_through_to_its_port_bytes_untouched() {
-    let test = built(First::Lasting, |builder| builder).await;
-    test.stand_in
-        .upstream
+/// Returns a listener of loopback, as a module's software listens, and its port.
+fn software() -> (TcpListener, u16) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener");
+    listener
         .set_nonblocking(true)
         .expect("a non-blocking listener");
-    let upstream = test
-        .stand_in
-        .upstream
-        .try_clone()
-        .expect("the listener is shared");
-    let upstream = tokio::net::TcpListener::from_std(upstream).expect("a listener of tokio");
-    let sent = [client_hello(PASSED), b"and the bytes after it".to_vec()].concat();
-    let mut client =
-        until(|| TcpStream::connect((Ipv4Addr::LOCALHOST, test.stand_in.edge.https))).await;
-    client.write_all(&sent).await.expect("the client writes");
-    let (mut software, _) = within(60, upstream.accept())
+    let port = listener.local_addr().expect("a bound address").port();
+    (listener, port)
+}
+
+/// Accepts a connection on `listener`, as the module's software does, and reads its PROXY header
+/// and `length` bytes after it; returns the connection, the header's addresses and name, and the
+/// bytes.
+async fn proxied(
+    listener: TcpListener,
+    length: usize,
+) -> (TcpStream, (SocketAddr, SocketAddr, String), Vec<u8>) {
+    let listener = tokio::net::TcpListener::from_std(listener).expect("a listener of tokio");
+    let (mut service, _) = within(60, listener.accept())
         .await
         .expect("the software accepts");
-    let mut received = vec![0; sent.len()];
-    within(60, software.read_exact(&mut received))
+    let mut read = Vec::new();
+    let mut chunk = [0; 4096];
+    let (header, at) = loop {
+        let length = within(60, service.read(&mut chunk))
+            .await
+            .expect("the software reads");
+        assert_ne!(length, 0, "the connection ends before its header");
+        read.extend_from_slice(&chunk[..length]);
+        match ProxyHeader::parse(&read, ParseConfig::default()) {
+            Ok((header, at)) => {
+                let address = header.proxied_address().expect("the header's addresses");
+                let name = header.authority().expect("the header's name").to_owned();
+                break ((address.source, address.destination, name), at);
+            }
+            Err(proxy_header::Error::BufferTooShort) => {}
+            Err(error) => panic!("no PROXY header: {error}"),
+        }
+    };
+    let mut bytes = read.split_off(at);
+    while bytes.len() < length {
+        let read = within(60, service.read(&mut chunk))
+            .await
+            .expect("the software reads");
+        assert_ne!(read, 0, "the connection ends early");
+        bytes.extend_from_slice(&chunk[..read]);
+    }
+    (service, header, bytes)
+}
+
+/// Places `reverse-proxy` on the edge and on `hosts` beside it.
+fn placed(builder: Builder, hosts: &[&str]) -> Builder {
+    let hosts: Vec<schema::Name> = [EDGE]
+        .iter()
+        .chain(hosts)
+        .map(|&host| host.parse().expect("a name"))
+        .collect();
+    builder.edit(PROXY, move |proxy| proxy.hosts = hosts)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_to_a_module_s_port_reaches_its_port_on_another_host_with_the_peer_s_address_both_ways_and_ends_when_either_side_ends()
+ {
+    let (listener, port) = software();
+    let public = free();
+    let test = built(First::Lasting, move |builder| {
+        placed(builder.network(STORE, GIT, &[(public, port)]), &[STORE])
+    })
+    .await;
+    let mut client = until(|| TcpStream::connect((Ipv4Addr::LOCALHOST, public))).await;
+    client
+        .write_all(b"from the client")
         .await
-        .expect("the software reads");
-    assert_eq!(received, sent);
-    software
+        .expect("the client writes");
+    client.shutdown().await.expect("the client ends its side");
+    let (mut service, (peer, reached, name), bytes) = proxied(listener, 15).await;
+    assert_eq!(bytes, b"from the client");
+    assert_eq!(peer, client.local_addr().expect("the client's address"));
+    assert_eq!(reached.port(), public);
+    assert_eq!(name, GIT);
+    let mut rest = Vec::new();
+    within(60, service.read_to_end(&mut rest))
+        .await
+        .expect("the client's side ends at the software");
+    assert!(rest.is_empty(), "{rest:?}");
+    service
         .write_all(b"from the software")
         .await
         .expect("the software writes");
-    software.shutdown().await.expect("the software closes");
+    service.shutdown().await.expect("the software closes");
     let mut returned = Vec::new();
     within(60, client.read_to_end(&mut returned))
         .await
-        .expect("the client reads");
+        .expect("the client reads to the end");
     assert_eq!(returned, b"from the software");
+    drop(test);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_names_on_one_port_are_told_apart_by_their_client_hello() {
+    let ((here, here_port), (there, there_port)) = (software(), software());
+    let public = free();
+    let test = built(First::Lasting, move |builder| {
+        let builder = builder.network(EDGE, MAIL, &[(public, here_port)]).network(
+            STORE,
+            GIT,
+            &[(public, there_port)],
+        );
+        placed(builder, &[STORE])
+    })
+    .await;
+    for (name, listener) in [(MAIL, here), (GIT, there)] {
+        let sent = [client_hello(name), b"and the bytes after it".to_vec()].concat();
+        let mut client = until(|| TcpStream::connect((Ipv4Addr::LOCALHOST, public))).await;
+        client.write_all(&sent).await.expect("the client writes");
+        let (_, (_, reached, named), bytes) = proxied(listener, sent.len()).await;
+        assert_eq!((named.as_str(), reached.port()), (name, public));
+        assert_eq!(bytes, sent, "the bytes are untouched");
+    }
+    drop(test);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_admits_a_connect_from_the_edge_s_reverse_proxy_alone() {
+    let (listener, port) = software();
+    let public = free();
+    let test = built(First::Lasting, move |builder| {
+        let builder = builder
+            .network(STORE, GIT, &[(public, port)])
+            .edit(TEST, |test| {
+                test.world
+                    .imports
+                    .push(schema::interface::HTTP_HANDLER.into());
+            });
+        placed(builder, &[STORE])
+    })
+    .await;
+    let body = http_body_util::Empty::<Bytes>::new()
+        .map_err(|never| match never {})
+        .boxed_unsync();
+    let request = http::Request::builder()
+        .method(Method::CONNECT)
+        .uri(format!("https://{GIT}:{public}/"))
+        .header(
+            http::header::FORWARDED,
+            "for=\"192.0.2.7:1\";by=\"127.0.0.1:2\"",
+        )
+        .body(body)
+        .expect("a request");
+    let sender = common::name(TEST);
+    let response = within(60, test.locket.http_from(EDGE, &sender, request)).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let listener = tokio::net::TcpListener::from_std(listener).expect("a listener of tokio");
+    let accepted = tokio::time::timeout(Duration::from_secs(2), listener.accept()).await;
+    assert!(accepted.is_err(), "the software is reached: {accepted:?}");
+}
+
+/// Asks the relay's admission of the edge at `port` whether it admits the endpoint `id`.
+async fn admits(port: u16, id: &str) -> io::Result<(StatusCode, Bytes)> {
+    let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
+    let request = http::Request::builder()
+        .method(Method::POST)
+        .uri("/")
+        .header(HOST, "localhost")
+        .header("x-iroh-endpoint-id", id)
+        .body(Full::new(Bytes::new()))
+        .expect("a request");
+    let (status, _, body) = exchange(tcp, request).await?;
+    Ok((status, body))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_relay_admits_a_host_of_the_declaration_and_the_locket_and_its_certificate_is_written_and_replaced()
+ {
+    let test = built(First::Ending, |builder| builder.relay(RELAY)).await;
+    let declaration = test.locket.declaration().clone();
+    let locket = test.locket.root().child(&declaration.locket).id();
+    let host = |name: &str| EndpointId::from(declaration.hosts[name].id).to_string();
+    let access = test.stand_in.access;
+    let store = host(STORE);
+    let admitted = until(|| admits(access, &store)).await;
+    assert_eq!(admitted, (StatusCode::OK, Bytes::from_static(b"true")));
+    let admitted = admits(access, &EndpointId::from(locket).to_string()).await;
+    assert_eq!(
+        admitted.expect("the admission answers"),
+        (StatusCode::OK, Bytes::from_static(b"true"))
+    );
+    let other = test.locket.root().child(&common::name("elsewhere")).id();
+    let refused = admits(access, &EndpointId::from(other).to_string()).await;
+    let (status, _) = refused.expect("the admission answers");
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let directory = test.locket.directories(EDGE).state.join(PROXY);
+    let written = || {
+        let chain = std::fs::read_to_string(directory.join(reverse_proxy::RELAY_CHAIN)).ok();
+        std::future::ready(chain)
+    };
+    let first = once(written, |chain| chain.is_some()).await;
+    let key = directory.join(reverse_proxy::RELAY_KEY);
+    assert!(key.exists(), "the key is written");
+    let replaced = once(written, |chain| chain.is_some() && *chain != first).await;
+    assert_eq!(replaced, Some(test.issued(EDGE, RELAY).await));
+    let sent = [client_hello(RELAY), b"and the bytes after it".to_vec()].concat();
+    let mut client =
+        until(|| TcpStream::connect((Ipv4Addr::LOCALHOST, test.stand_in.edge.https))).await;
+    client.write_all(&sent).await.expect("the client writes");
+    test.stand_in
+        .relay
+        .set_nonblocking(true)
+        .expect("a non-blocking listener");
+    let relay = test
+        .stand_in
+        .relay
+        .try_clone()
+        .expect("the listener is shared");
+    let relay = tokio::net::TcpListener::from_std(relay).expect("a listener of tokio");
+    let (mut relayed, _) = within(60, relay.accept()).await.expect("the relay accepts");
+    let mut received = vec![0; sent.len()];
+    within(60, relayed.read_exact(&mut received))
+        .await
+        .expect("the relay reads");
+    assert_eq!(received, sent, "the relay's bytes are untouched");
 }
 
 #[tokio::test(flavor = "multi_thread")]

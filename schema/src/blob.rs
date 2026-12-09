@@ -15,6 +15,10 @@ use crate::{Error, Result, Topic};
 /// declaration names one by its [`Object`].
 pub const COMPONENT: Topic = Topic::from_static("locket:component@1");
 
+/// The container of each host's restic repository, by each file's path below the repository's
+/// root: `<host>/config`, or `<host>/<type>/<name>`. `rest-server` writes it.
+pub const BACKUP: Topic = Topic::from_static("locket:backup@1");
+
 /// The BLAKE3 hash of a blob's content.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 pub struct Hash(pub [u8; 32]);

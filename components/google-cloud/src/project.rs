@@ -174,10 +174,60 @@ impl Project {
         Ok(name)
     }
 
+    /// Returns the URL of the external address of `host` in `zone`'s region.
+    fn address(&self, zone: &str, host: &str) -> String {
+        self.client.compute(&format!(
+            "regions/{}/addresses/{}",
+            machine::region(zone),
+            machine::instance(&self.locket, host)
+        ))
+    }
+
+    /// Returns the external address of `host` in `zone`'s region, where the locket reserved it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Reject`] where the project holds an address of its name the locket did not
+    /// reserve.
+    async fn held_address(&self, zone: &str, host: &str) -> Result<Option<wire::Address>> {
+        let address: Option<wire::Address> = self.client.find(&self.address(zone, host)).await?;
+        match address {
+            Some(address) if !machine::reserved(&address, &self.locket) => Err(Error::Reject(
+                format!("address `{}` was not reserved by this locket", address.name),
+            )),
+            address => Ok(address),
+        }
+    }
+
+    /// Returns the IP address of `host`'s external address in `zone`'s region, reserved where
+    /// the project holds none.
+    async fn reserve(&self, zone: &str, host: &str) -> Result<String> {
+        if self.held_address(zone, host).await?.is_none() {
+            let addresses = self
+                .client
+                .compute(&format!("regions/{}/addresses", machine::region(zone)));
+            let body = machine::reservation(&self.locket, host);
+            self.client
+                .operate(Method::POST, &addresses, Some(&body))
+                .await?;
+        }
+        let address = self
+            .held_address(zone, host)
+            .await?
+            .and_then(|held| held.address);
+        address.ok_or_else(|| {
+            Error::Retry(format!(
+                "address `{}` holds no IP address yet",
+                machine::instance(&self.locket, host)
+            ))
+        })
+    }
+
     /// Makes the instance of `machine` through the bucket `staging`, and returns it as the
     /// project holds it.
     async fn insert(&self, machine: &Machine, staging: &str) -> Result<wire::Instance> {
         let zone = machine::stated(machine)?.zone;
+        let address = self.reserve(zone, &machine.host).await?;
         let bucket = json!({
             "name": staging,
             "location": machine::region(zone),
@@ -201,8 +251,8 @@ impl Project {
         staged.finish().await?;
         let labels = json!({ LOCKET: self.locket, HOST: machine.host });
         self.import(&volume, staging, VOLUME, labels, None).await?;
-        let instance =
-            machine::insert(machine, &self.locket, self.client.project(), &boot, &volume)?;
+        let project = self.client.project();
+        let instance = machine::insert(machine, &self.locket, project, &boot, &volume, &address)?;
         let instances = self.client.compute(&format!("zones/{zone}/instances"));
         self.client
             .operate(Method::POST, &instances, Some(&instance))
@@ -339,6 +389,40 @@ impl Project {
         self.held(&self.client.instance(zone, &name).await?).await
     }
 
+    /// Deletes the instance of `machine`, where the locket made it.
+    async fn remove(&self, machine: &Machine) -> Result<()> {
+        let zone = zone(machine)?;
+        let name = machine::instance(&self.locket, &machine.host);
+        let url = self
+            .client
+            .compute(&format!("zones/{zone}/instances/{name}"));
+        if let Some(instance) = self.client.find::<wire::Instance>(&url).await? {
+            self.held(&instance).await?;
+            self.client.delete(&url).await?;
+        }
+        Ok(())
+    }
+
+    /// Releases the external address of `host` in `zone`'s region, where the locket reserved it.
+    async fn release(&self, zone: &str, host: &str) -> Result<()> {
+        if self.held_address(zone, host).await?.is_some() {
+            self.client.delete(&self.address(zone, host)).await?;
+        }
+        Ok(())
+    }
+
+    /// Replaces the machine `from` with `to`: deletes its instance, releases its address where
+    /// `to` is in another region, then makes `to`, which takes the address its region holds.
+    async fn replace(&self, from: Machine, to: Machine) -> Result<Machine> {
+        let held = zone(&from)?;
+        let moved = machine::region(held) != machine::region(machine::stated(&to)?.zone);
+        self.remove(&from).await?;
+        if moved {
+            self.release(held, &from.host).await?;
+        }
+        self.make(to).await
+    }
+
     /// Returns the machine `instance` is, with the ports its firewall rule admits.
     async fn held(&self, instance: &wire::Instance) -> Result<Machine> {
         let host = instance.labels.get(HOST).map_or("", String::as_str);
@@ -351,6 +435,16 @@ impl Project {
             ))
         })
     }
+}
+
+/// Returns the zone `machine` states.
+///
+/// # Errors
+///
+/// [`Error::Reject`] where it states none.
+fn zone(machine: &Machine) -> Result<&str> {
+    provider::setting(&machine.settings, ZONE)
+        .ok_or_else(|| Error::Reject(format!("machine `{}` states no `{ZONE}`", machine.host)))
 }
 
 impl Project {
@@ -374,7 +468,8 @@ impl Account<Machine> for Project {
     async fn plan(&self, stated: Vec<Machine>) -> Result<Vec<machines::Change>> {
         let instances = self.client.instances().await?;
         let firewalls = self.client.firewalls().await?;
-        machine::plan(stated, &instances, &firewalls, &self.locket)
+        let addresses = self.client.addresses().await?;
+        machine::plan(stated, &instances, &firewalls, &addresses, &self.locket)
     }
 
     async fn apply(&self, change: machines::Change) -> Result<machines::Outcome> {
@@ -383,21 +478,15 @@ impl Account<Machine> for Project {
         match change {
             Change::Create(machine) => Ok(Outcome::Made(self.make(machine).await?)),
             Change::Update(Update { from, to }) => Ok(Outcome::Made(self.change(from, to).await?)),
+            Change::Replace(Update { from, to }) => {
+                Ok(Outcome::Made(self.replace(from, to).await?))
+            }
             Change::Delete(machine) => {
-                let zone = provider::setting(&machine.settings, ZONE).ok_or_else(|| {
-                    Error::Reject(format!("machine `{}` states no `{ZONE}`", machine.host))
-                })?;
-                let name = machine::instance(&self.locket, &machine.host);
-                let url = self
-                    .client
-                    .compute(&format!("zones/{zone}/instances/{name}"));
-                if let Some(instance) = self.client.find::<wire::Instance>(&url).await? {
-                    self.held(&instance).await?;
-                    self.client.delete(&url).await?;
-                }
+                self.remove(&machine).await?;
                 if self.rule(&machine.host).await?.is_some() {
                     self.client.delete(&self.firewall(&machine.host)).await?;
                 }
+                self.release(zone(&machine)?, &machine.host).await?;
                 Ok(Outcome::Deleted)
             }
         }

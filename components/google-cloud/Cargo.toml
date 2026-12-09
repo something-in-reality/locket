@@ -1,6 +1,6 @@
 [package]
 name = "google-cloud"
-description = "Makes machines and buckets in a Google Cloud project"
+description = "Makes machines and buckets in a Google Cloud project, and reads what it cost"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -18,6 +18,8 @@ locket = { workspace = true, features = ["filesystem", "http"] }
 provider.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_with.workspace = true
+toml.workspace = true
 bytes.workspace = true
 http.workspace = true
 url.workspace = true

@@ -1,10 +1,12 @@
 package locket:cloudflare-component;
 
-/// Publishes the locket's DNS records in a Cloudflare account: exports `locket:dns/provider`, and
-/// reaches Cloudflare's API through `wasi:http/client`.
+/// Publishes the locket's DNS records in a Cloudflare account, and holds each zone the locket
+/// states to its file: exports `locket:dns/provider` and `locket:account/provider`, and reaches
+/// Cloudflare's API through `wasi:http/client`.
 world cloudflare {
     import wasi:http/client@0.3.2;
     import wasi:config/store@0.2.0-rc.1;
 
     export locket:dns/provider@1.0.0;
+    export locket:account/provider@1.0.0;
 }

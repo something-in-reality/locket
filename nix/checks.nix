@@ -16,7 +16,10 @@
 #   each path its modules state from the pool, a unit's state directory among them, its own state
 #   and the kernel's as cache; a user reads their sealed files, a file's path below their home
 #   linked to their copy; a unit that reads a sealed file loads it as a credential, starts once it
-#   is written and restarts each time it changes.
+#   is written and restarts each time it changes. A Mac's kernel makes the directories of sealed
+#   files at each start and writes as root alone; on a Mac a user reads their sealed files, a
+#   file's path below their home linked to their copy, and a daemon that reads a sealed file is
+#   started or restarted each time it is written.
 #
 # Each holds once it evaluates, and builds nothing but an empty file. The fixtures are read from the
 # flake's source, so each of their files is one git tracks.
@@ -129,7 +132,7 @@
           got = lib.attrNames exeter.locket.network;
         }
         {
-          rule = "what a host asks of locket is its names, with their ports and records from each module, the ports its vendor's firewall admits, and on NixOS the sealed files it reads";
+          rule = "what a host asks of locket is its names, with their ports and records from each module, the ports its vendor's firewall admits, and the sealed files it reads";
           held =
             let
               mail = exeter.locket.requirements.network."mail.example.org";
@@ -181,6 +184,10 @@
             && mac.locket.requirements == {
               network = { };
               firewall = none;
+              secrets = {
+                services = [ "sync-key" ];
+                users.alice = [ "token" ];
+              };
             };
           got = map (config: config.locket.requirements) [
             exeter
@@ -213,6 +220,11 @@
 
       reader = exeter.systemd.services.mail;
       restart = exeter.systemd.paths.locket-secrets-mail.pathConfig;
+
+      # The start of a Mac's kernel, whole and by line, and the restart of its daemon `sync`.
+      start = mac.launchd.daemons.locket.script;
+      started = lib.filter (line: line != "") (lib.splitString "\n" start);
+      kickstart = mac.launchd.daemons.locket-secrets-sync;
 
       modules = [
         {
@@ -286,6 +298,40 @@
           got = {
             inherit (reader) serviceConfig unitConfig;
             inherit restart;
+          };
+        }
+        {
+          rule = "a Mac's kernel makes the directory of sealed files and each user's at each start, before it runs, and writes as root alone";
+          held =
+            lib.head started == "/usr/bin/install -d -o root -g wheel -m 0711 /run/secrets"
+            && lib.hasInfix "/usr/bin/install -d -o root -g wheel -m 0700 /run/secrets/alice" start
+            && lib.hasPrefix "exec " (lib.last started)
+            && mac.launchd.daemons.locket.serviceConfig.Umask == 63;
+          got = {
+            inherit started;
+            inherit (mac.launchd.daemons.locket.serviceConfig) Umask;
+          };
+        }
+        {
+          rule = "on a Mac a user reads each file of their directory of sealed files, and a file's path below their home links to their copy";
+          held =
+            lib.hasInfix ''/bin/chmod +a "user:alice allow list,search" /run/secrets/alice'' start
+            && lib.hasInfix ''/bin/chmod +a "user:alice allow read,file_inherit,only_inherit" /run/secrets/alice'' start
+            && mac.hjem.users.alice.files.".config/token".source == "/run/secrets/alice/token";
+          got = {
+            inherit started;
+            link = mac.hjem.users.alice.files.".config/token".source;
+          };
+        }
+        {
+          rule = "on a Mac a daemon that reads a sealed file is started or restarted each time it is written";
+          held =
+            kickstart.serviceConfig.WatchPaths == [ "/run/secrets/sync-key" ]
+            && !kickstart.serviceConfig.RunAtLoad
+            && kickstart.command == "/bin/launchctl kickstart -k system/org.nixos.sync";
+          got = {
+            inherit (kickstart) command;
+            inherit (kickstart.serviceConfig) WatchPaths RunAtLoad;
           };
         }
       ];

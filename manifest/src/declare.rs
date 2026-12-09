@@ -7,8 +7,8 @@ use identity::Credential;
 use schema::blob::Object;
 use schema::declaration::{self, Declaration, Platform, Setting, Source, World};
 use schema::deploy::{Evaluate, Evaluated, Host as Evaluation, Source as AppSource};
-use schema::interface::HTTP_HANDLER;
 use schema::nix::StorePath;
+use schema::provider::dns::Kind;
 use schema::provider::machine;
 use schema::{Keep, Name, Topic, native, setting};
 
@@ -52,13 +52,6 @@ pub struct Declared {
     /// What a person reads of the files.
     pub notes: Vec<Note>,
 }
-
-/// The setting of the component at the edge that lists the names it passes through, each on a
-/// line `name = host:port`.
-const PASS_THROUGH: &str = "pass-through";
-
-/// The port a name's TLS is passed through on.
-const HTTPS: u16 = 443;
 
 /// Returns the file name of the image of `platform` in the release's directory of images.
 #[must_use]
@@ -106,22 +99,65 @@ pub fn evaluation(files: &Files, locket: &Locket) -> Result<Evaluate, Error> {
     Ok(Evaluate { hosts, apps })
 }
 
+/// Returns what `evaluated` states of each host of the locket `locket` of `files`, by the host's
+/// name; a host it lacks is absent.
+pub(crate) fn evaluations<'a>(
+    files: &Files,
+    locket: &'a Locket,
+    evaluated: &'a Evaluated,
+) -> BTreeMap<&'a Name, &'a Evaluation> {
+    locket
+        .hosts
+        .keys()
+        .filter_map(|name| {
+            let configuration = files.configuration(&locket.name, name);
+            let (_, evaluation) = evaluated
+                .hosts
+                .iter()
+                .find(|(evaluated, _)| *evaluated == configuration)?;
+            Some((name, evaluation))
+        })
+        .collect()
+}
+
+/// Returns the names the modules of the host `evaluation` states serve, as the declaration
+/// states them: each name with ports, its public ports, and the port of the host each reaches.
+fn network(evaluation: &Evaluation) -> BTreeMap<String, BTreeMap<u16, u16>> {
+    let served = evaluation.network.iter();
+    served
+        .filter(|network| !network.ports.is_empty())
+        .map(|network| {
+            let ports = network
+                .ports
+                .iter()
+                .map(|forward| (forward.port, forward.to));
+            (network.name.clone(), ports.collect())
+        })
+        .collect()
+}
+
 /// Returns the hosts of `locket` each component of `release` runs on, by its `runs`: each host
-/// of a class or a role it lists.
+/// of a class or a role it lists, and, where it lists `network`, each host whose modules serve
+/// a name on a port, as `evaluations` states them.
 pub(crate) fn placements(
     locket: &Locket,
     release: &BTreeMap<Name, Stated>,
+    evaluations: &BTreeMap<&Name, &Evaluation>,
 ) -> BTreeMap<Name, Vec<Name>> {
     release
         .iter()
         .map(|(component, stated)| {
             let runs = &stated.component.runs;
-            let hosts = locket.hosts.iter().filter(|(_, host)| {
+            let hosts = locket.hosts.iter().filter(|(name, host)| {
+                let networked = evaluations
+                    .get(name)
+                    .is_some_and(|evaluation| !network(evaluation).is_empty());
                 runs.contains(&Place::Class(Class::from(host.platform)))
                     || host
                         .roles
                         .iter()
                         .any(|&role| runs.contains(&Place::Role(role)))
+                    || (networked && runs.contains(&Place::Network))
             });
             let hosts = hosts.map(|(name, _)| name.clone()).collect();
             (component.clone(), hosts)
@@ -139,14 +175,13 @@ pub(crate) fn placements(
 /// app runs where `locket.toml` places it, once it is built. Each native component runs on every
 /// host. A host is stated with the system `exists` names for it, or none; one `evaluated` lacks
 /// states no name, and reads no sealed file. A name of a module's `locket.network` with ports is
-/// served by the edge, which passes a name's HTTPS through to the port its host states where
-/// the host is an edge; any other port is a note.
+/// its host's [`network`](declaration::Host::network), which the edges serve.
 ///
 /// # Errors
 ///
 /// Returns [`Error::NoStores`] where no host is a store host, [`Error::Reserved`] for an app
 /// named as a component of locket, [`Error::Runs`] for an app whose `component.toml` states
-/// `runs`, [`Error::ServedTwice`] for a name served twice, [`Error::StatedTwice`] for a topic
+/// `runs`, the errors of [`networks`] for the names served, [`Error::StatedTwice`] for a topic
 /// stated twice, [`Error::Settled`] for a setting locket gives, [`Error::Unset`] and
 /// [`Error::Port`] for a grant of a setting that holds nothing or no port, the errors of
 /// [`secrets`](crate::secrets()), [`Error::Unkeyed`] for a host `exists` has no credential of,
@@ -163,23 +198,11 @@ pub fn declare(
     if stores.is_empty() {
         return Err(Error::NoStores);
     }
-    let evaluations: BTreeMap<&Name, &Evaluation> = locket
-        .hosts
-        .keys()
-        .filter_map(|name| {
-            let configuration = files.configuration(&locket.name, name);
-            let (_, evaluation) = evaluated
-                .hosts
-                .iter()
-                .find(|(evaluated, _)| *evaluated == configuration)?;
-            Some((name, evaluation))
-        })
-        .collect();
+    let evaluations = evaluations(files, locket, evaluated);
     let (secrets, mut notes) = secrets::secrets(files, locket, release, evaluated)?;
     let mut sealed = secrets::settings(&secrets, &exists.sealed);
-    served(locket, &evaluations)?;
-    let passed = passed(locket, &evaluations, &mut notes);
-    let placements = placements(locket, release);
+    networks(locket, &evaluations)?;
+    let placements = placements(locket, release, &evaluations);
     let mut topics: BTreeMap<Topic, Keep> = schema::keep().into_iter().collect();
     let mut produce = |produced: &BTreeMap<Topic, Keep>| -> Result<(), Error> {
         for (topic, &keep) in produced {
@@ -204,16 +227,7 @@ pub fn declare(
         }
         produce(&component.topics)?;
         if !hosts.is_empty() {
-            let mut values = component.settings.clone();
-            if release
-                .world
-                .imports
-                .iter()
-                .any(|import| import == HTTP_HANDLER)
-                && !passed.is_empty()
-            {
-                values.insert(PASS_THROUGH.to_owned(), passed.clone());
-            }
+            let values = component.settings.clone();
             let sealed = sealed.remove(name).unwrap_or_default();
             let placed = placed(name, release, source, hosts.clone(), values, sealed)?;
             components.insert(name.clone(), placed);
@@ -349,6 +363,10 @@ pub fn declare(
             platform: host.platform,
             system: exists.systems.get(name).cloned(),
             machine: host.machine.clone(),
+            network: evaluations
+                .get(name)
+                .map(|evaluation| network(evaluation))
+                .unwrap_or_default(),
         };
         hosts.insert(name.clone(), declared);
     }
@@ -357,6 +375,7 @@ pub fn declare(
         serial: exists.serial,
         hosts,
         stores,
+        edges: locket.with(Role::Edge).cloned().collect(),
         components,
         topics,
     };
@@ -418,51 +437,58 @@ fn placed(
     })
 }
 
-/// Checks that each name the locket's apps and its hosts' modules serve is served once.
+/// Checks the names the locket's apps and its hosts' modules serve, as `evaluations` states
+/// the hosts': each is served once, the edges serve them, and the records of each are not of
+/// its address.
 ///
 /// # Errors
 ///
-/// Returns [`Error::ServedTwice`] for a name served twice.
-fn served(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Result<(), Error> {
+/// Returns [`Error::ServedTwice`] for a name two apps, two hosts' modules, or an app and a
+/// module serve; [`Error::Edgeless`] for a module's name served on a port, or the locket's
+/// relay, where no host is an edge; [`Error::Redirected`] for a module's name served on port
+/// 80, which the edge's redirect holds; and [`Error::Addressed`] for an `A` or `AAAA` record a
+/// module states of a name something serves.
+/// The port of HTTP, which the edge's redirect to HTTPS holds.
+const HTTP: u16 = 80;
+
+fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Result<(), Error> {
     let apps = locket.apps.values().flat_map(|app| app.names.iter());
-    let modules = evaluations.values().flat_map(|evaluation| {
-        let served = evaluation.network.iter();
-        served
-            .filter(|network| !network.ports.is_empty())
-            .map(|network| &network.name)
-    });
+    let modules: Vec<&String> = evaluations
+        .values()
+        .flat_map(|evaluation| {
+            let served = evaluation.network.iter();
+            served
+                .filter(|network| !network.ports.is_empty())
+                .map(|network| &network.name)
+        })
+        .collect();
     let mut served = BTreeSet::new();
-    for name in apps.chain(modules) {
+    for name in apps.chain(modules.iter().copied()) {
         if !served.insert(name.clone()) {
             return Err(Error::ServedTwice(name.clone()));
         }
     }
-    Ok(())
-}
-
-/// Returns the names the edge passes through, each on a line `name = 127.0.0.1:port`: the HTTPS
-/// of each name a module of an edge host serves, to the port the module states. Each other port
-/// of a served name is a note of `notes`.
-fn passed(
-    locket: &Locket,
-    evaluations: &BTreeMap<&Name, &Evaluation>,
-    notes: &mut Vec<Note>,
-) -> String {
-    let mut lines = Vec::new();
-    for (host, evaluation) in evaluations {
-        let edge = locket.hosts[*host].roles.contains(&Role::Edge);
-        for network in &evaluation.network {
-            for forward in &network.ports {
-                if edge && forward.port == HTTPS {
-                    lines.push(format!("{} = 127.0.0.1:{}", network.name, forward.to));
-                } else {
-                    notes.push(Note::Unforwarded {
-                        name: network.name.clone(),
-                        port: forward.port,
-                    });
-                }
-            }
+    let redirected = evaluations
+        .values()
+        .flat_map(|evaluation| evaluation.network.iter())
+        .find(|network| network.ports.iter().any(|forward| forward.port == HTTP));
+    if let Some(network) = redirected {
+        return Err(Error::Redirected(network.name.clone()));
+    }
+    if locket.with(Role::Edge).next().is_none() {
+        let relay = locket.relay.as_ref().and_then(|relay| relay.host_str());
+        if let Some(name) = modules.first().map(|name| name.as_str()).or(relay) {
+            return Err(Error::Edgeless(name.to_owned()));
         }
     }
-    lines.join("\n")
+    let records = evaluations
+        .values()
+        .flat_map(|evaluation| evaluation.network.iter())
+        .flat_map(|network| network.records.iter());
+    for record in records {
+        if matches!(record.kind, Kind::A | Kind::Aaaa) && served.contains(&record.name) {
+            return Err(Error::Addressed(record.name.clone()));
+        }
+    }
+    Ok(())
 }

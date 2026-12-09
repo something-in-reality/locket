@@ -94,14 +94,16 @@ pub(crate) fn response_of(message: Message<Vec<u8>>) -> Result<HttpResponse, Err
 }
 
 /// Answers the request `message` carries with the exported `wasi:http/handler` of the instance
-/// of `jobs`.
+/// of `jobs`, where `admits` admits the name its authority states.
 ///
 /// # Errors
 ///
-/// Returns [`schema::Error::Reject`] where `message` carries no request.
+/// Returns [`schema::Error::Reject`] where `message` carries no request, or one for a name
+/// `admits` refuses.
 pub(crate) async fn serve(
     jobs: &Jobs,
     message: Message<Vec<u8>>,
+    admits: impl Fn(&str) -> bool,
 ) -> schema::Result<Message<Vec<u8>>> {
     let head: Head = schema::decode(&message.value)?;
     let mut request = http::Request::new(body(message.streams));
@@ -124,6 +126,16 @@ pub(crate) async fn serve(
         && !request.headers().contains_key(http::header::HOST)
     {
         request.headers_mut().insert(http::header::HOST, host);
+    }
+    let name = request.uri().host().map(str::to_owned).or_else(|| {
+        let host = request.headers().get(http::header::HOST)?.to_str().ok()?;
+        Some(host.split(':').next().unwrap_or(host).to_owned())
+    });
+    if !name.as_deref().is_some_and(&admits) {
+        return Err(schema::Error::Reject(format!(
+            "a request for `{}` is not admitted",
+            name.unwrap_or_default()
+        )));
     }
     let (parts, body) = jobs.http(request).await.into_parts();
     let status = Status {

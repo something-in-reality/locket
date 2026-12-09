@@ -1,0 +1,27 @@
+[package]
+name = "rest-server"
+description = "restic's REST backend on a port of loopback, from a container"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+locket = { workspace = true, features = ["sockets"] }
+wit-bindgen.workspace = true
+wasip3.workspace = true
+futures.workspace = true
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["server", "http1"] }
+hyper-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true

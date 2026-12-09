@@ -41,14 +41,6 @@ pub enum Note {
     },
     /// No host reads the sealed file.
     Unread(SecretFile),
-    /// A port of a name the edge does not yet forward: one of another host than the edge, or
-    /// one that is not HTTPS's.
-    Unforwarded {
-        /// The name.
-        name: String,
-        /// The port.
-        port: u16,
-    },
 }
 
 impl fmt::Display for Note {
@@ -61,9 +53,6 @@ impl fmt::Display for Note {
                  names: seal `users/{user}/secrets/{secret}.secret`"
             ),
             Note::Unread(file) => write!(f, "no host reads `{file}`"),
-            Note::Unforwarded { name, port } => {
-                write!(f, "port {port} of `{name}` is not forwarded")
-            }
         }
     }
 }
@@ -84,7 +73,8 @@ pub fn secrets(
     release: &BTreeMap<Name, Stated>,
     evaluated: &Evaluated,
 ) -> Result<(Vec<Secret>, Vec<Note>), Error> {
-    let placed = declare::placements(locket, release);
+    let evaluations = declare::evaluations(files, locket, evaluated);
+    let placed = declare::placements(locket, release, &evaluations);
     let mut secrets = Vec::new();
     let mut notes = Vec::new();
     for (name, host) in &locket.hosts {

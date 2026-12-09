@@ -170,7 +170,7 @@ impl State {
             wasi.preopened_dir(&directory, "/state", FsPerms::ReadWrite)
                 .map_err(|error| Error::State(error.into()))?;
         }
-        sockets(&mut wasi, grants);
+        sockets(&mut wasi, grants, Arc::downgrade(inner));
         Ok(State {
             wasi: wasi.build(),
             table: ResourceTable::new(),
@@ -302,34 +302,66 @@ pub(crate) fn linker(
 }
 
 /// Grants `wasi:sockets` the TCP ports `grants` listens on, for any address or for the loopback
-/// address alone, and the addresses it connects to.
-fn sockets(wasi: &mut WasiCtxBuilder, grants: &Grants) {
+/// address alone, and the addresses it connects to; and, where it grants the hosts' `network`,
+/// the ports the declaration `inner` applies states, as each use is checked.
+fn sockets(wasi: &mut WasiCtxBuilder, grants: &Grants, inner: Weak<Inner>) {
     let Sockets {
         listen,
         loopback,
         connect,
+        network,
     } = grants.sockets.clone();
-    if listen.is_empty() && loopback.is_empty() && connect.is_empty() {
+    if listen.is_empty() && loopback.is_empty() && connect.is_empty() && !network {
         return;
     }
     wasi.allow_tcp(true);
     wasi.allow_ip_name_lookup(!connect.is_empty());
     wasi.socket_addr_check(move |address, using| -> Check {
-        let listens = |address: SocketAddr| {
-            let port = address.port();
-            listen.contains(&port) || (address.ip().is_loopback() && loopback.contains(&port))
+        let (public, reached) = if network {
+            networked(&inner)
+        } else {
+            (BTreeSet::new(), BTreeSet::new())
         };
+        let port = address.port();
+        let listens = listen.contains(&port)
+            || public.contains(&port)
+            || (address.ip().is_loopback() && loopback.contains(&port));
+        let connecting = !connect.is_empty() || !reached.is_empty();
         let granted = match using {
-            SocketAddrUse::TcpBind => {
-                listens(address) || (address.port() == 0 && !connect.is_empty())
-            }
-            SocketAddrUse::TcpListen => listens(address),
+            SocketAddrUse::TcpBind => listens || (port == 0 && connecting),
+            SocketAddrUse::TcpListen => listens,
             SocketAddrUse::TcpAccept => true,
+            SocketAddrUse::TcpConnect if address.ip().is_loopback() && reached.contains(&port) => {
+                true
+            }
             SocketAddrUse::TcpConnect => return connects(connect.clone(), address),
             SocketAddrUse::UdpBind | SocketAddrUse::UdpSend | SocketAddrUse::UdpReceive => false,
         };
         Box::pin(std::future::ready(granted))
     });
+}
+
+/// Returns what the hosts' `network` grants a component of `inner`'s host, by the declaration
+/// it applies: the public ports it listens on, where the host is an edge, and the ports of the
+/// loopback address it connects to, which its own host's names reach.
+fn networked(inner: &Weak<Inner>) -> (BTreeSet<u16>, BTreeSet<u16>) {
+    let Some(inner) = inner.upgrade() else {
+        return (BTreeSet::new(), BTreeSet::new());
+    };
+    let (Some(declaration), Some(host)) = (inner.declaration(), inner.identity.host()) else {
+        return (BTreeSet::new(), BTreeSet::new());
+    };
+    let public = if declaration.edges.contains(host) {
+        declaration.public()
+    } else {
+        BTreeSet::new()
+    };
+    let reached = declaration
+        .hosts
+        .get(host)
+        .map(schema::declaration::Host::reached)
+        .unwrap_or_default();
+    (public, reached)
 }
 
 /// What a socket check answers: whether the use of an address is granted.

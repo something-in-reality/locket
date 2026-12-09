@@ -1,15 +1,16 @@
 # The module of a host of a locket's files, of the class `class`, which lib.outputs gives every
 # host beside locket's module of its class and its parts.
 #
-# Read-only, as the locket's file states the host: `locket.roles` and `locket.users`.
+# Read-only, as the locket's file states the host: `locket.roles` and `locket.users`; and as it
+# states the locket, `locket.relay`.
 #
 # Set by a module: `locket.network`, the names of the host the edge serves, each by forwarding the
 # ports one module states to ports of the host, and the DNS records any module states of a name;
-# and on NixOS `locket.secrets` (secrets.nix) and `locket.persistence` (persistence.nix).
+# `locket.secrets` (secrets.nix); and on NixOS `locket.persistence` (persistence.nix).
 #
 # Read by `deploy`: `locket.requirements`, what the host asks of locket: `network`, each name with
 # its ports and records; `firewall`, the ports its vendor's firewall admits, which lib.outputs
-# states and a NixOS host's firewall admits; and on NixOS `secrets` (secrets.nix).
+# states and a NixOS host's firewall admits; and `secrets` (secrets.nix).
 { class }:
 { config, lib, ... }:
 let
@@ -55,7 +56,7 @@ let
   };
 in
 {
-  imports = lib.optional (class == "nixos") ./secrets.nix;
+  imports = [ (import ./secrets.nix { inherit class; }) ];
 
   options.locket = {
     roles = mkOption {
@@ -74,6 +75,12 @@ in
       type = types.listOf types.str;
       readOnly = true;
       description = "The host's users, as the locket's file states them, each `users/<user>/` of the locket's directory.";
+    };
+
+    relay = mkOption {
+      type = types.nullOr types.str;
+      readOnly = true;
+      description = "The DNS name the locket's relay is served at, as the locket's file states it; null for none. An edge runs the relay (relay.nix).";
     };
 
     network = mkOption {
@@ -129,7 +136,7 @@ in
       type = types.attrsOf (types.listOf types.port);
       readOnly = true;
       internal = true;
-      description = "The ports the host's vendor's firewall admits from the internet, `tcp` and `udp`, as lib.outputs states them: on the edge, HTTP, HTTPS, each port of every host's `locket.network` and the endpoint's UDP port; on any other host, none.";
+      description = "The ports the host's vendor's firewall admits from the internet, `tcp` and `udp`, as lib.outputs states them: on the edge, HTTP, HTTPS, each port of every host's `locket.network`, the endpoint's UDP port and, where the locket states a relay, its QUIC address discovery's; on any other host, none.";
     };
   };
 

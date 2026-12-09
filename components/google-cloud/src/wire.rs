@@ -1,5 +1,5 @@
-//! Google's APIs, as far as OAuth 2.0's token, Compute Engine's instances, firewall rules, images
-//! and operations, and Cloud Storage's buckets.
+//! Google's APIs, as far as OAuth 2.0's token, Compute Engine's instances, addresses, firewall
+//! rules, images and operations, Cloud Storage's buckets, and BigQuery's queries.
 
 use std::collections::BTreeMap;
 
@@ -206,6 +206,64 @@ pub(crate) struct AccessConfig {
     #[serde(rename = "natIP")]
     pub(crate) nat_ip: Option<String>,
     pub(crate) external_ipv6: Option<String>,
+}
+
+/// A page of a list of Compute Engine's addresses of every region, by region.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AggregatedAddresses {
+    #[serde(default)]
+    pub(crate) items: BTreeMap<String, ScopedAddresses>,
+    pub(crate) next_page_token: Option<String>,
+}
+
+/// The addresses of one region.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ScopedAddresses {
+    #[serde(default)]
+    pub(crate) addresses: Vec<Address>,
+}
+
+/// A reserved address.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct Address {
+    pub(crate) name: String,
+    pub(crate) description: Option<String>,
+    /// The IP address reserved, once it is.
+    pub(crate) address: Option<String>,
+}
+
+/// A BigQuery query's answer, or a page of its results.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QueryResults {
+    #[serde(default)]
+    pub(crate) job_reference: Option<JobReference>,
+    #[serde(default)]
+    pub(crate) job_complete: bool,
+    #[serde(default)]
+    pub(crate) rows: Vec<Row>,
+    pub(crate) page_token: Option<String>,
+}
+
+/// The job a BigQuery query runs as.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct JobReference {
+    pub(crate) job_id: String,
+    pub(crate) location: Option<String>,
+}
+
+/// A row of a BigQuery query's results: its cells in the order the query selects them.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct Row {
+    pub(crate) f: Vec<Cell>,
+}
+
+/// A cell of a row: its value as text, `None` for null.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct Cell {
+    pub(crate) v: Option<String>,
 }
 
 /// A page of a list of Compute Engine's images.

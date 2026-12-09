@@ -65,6 +65,7 @@ impl Identity {
             serial: 0,
             hosts: BTreeMap::new(),
             stores: Vec::new(),
+            edges: Vec::new(),
             components,
             topics: BTreeMap::new(),
         };
@@ -464,7 +465,8 @@ impl Inner {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] where it is not admitted.
+    /// Returns [`Error::Retry`] where the kernel holds no declaration to admit it by, and
+    /// [`Error::Reject`] where it is not admitted.
     fn admit(&self, principal: &Principal, request: &wire::Request) -> Result<()> {
         let (target, interface) = (request.target.as_str(), request.interface.as_str());
         let own = target == native::KERNEL
@@ -476,6 +478,9 @@ impl Inner {
         let operator = *principal == Principal::Operator;
         if own || operator || admits(self.declaration()) || admits(self.ruling()) {
             return Ok(());
+        }
+        if self.ruling().is_none() {
+            return Err(undeclared());
         }
         Err(Error::Reject(format!(
             "{principal} may not send `{interface}` to `{target}`"
@@ -561,7 +566,13 @@ impl Inner {
         }
         let jobs = self.jobs(&request.target)?;
         if request.interface == HTTP_HANDLER {
-            return web::serve(&jobs, message).await;
+            let declaration = self.declaration();
+            let admits = |name: &str| {
+                declaration
+                    .as_ref()
+                    .is_none_or(|declaration| declaration.admits_name(&principal, name))
+            };
+            return web::serve(&jobs, message, admits).await;
         }
         jobs.export(request.interface, request.function, message)
             .await
@@ -622,17 +633,18 @@ impl Inner {
             Some(host.split(':').next().unwrap_or(host).to_owned())
         });
         let name = name.ok_or(wasmtime_wasi_http::Error::HttpRequestUriInvalid)?;
-        let target = declaration
-            .named(&name)
+        let from = self.identity.host().map_or("", Name::as_str);
+        let placement = declaration
+            .named(&name, from)
             .ok_or(wasmtime_wasi_http::Error::DestinationNotFound)?;
         let function = Function {
-            component: target,
+            component: placement.component.as_str(),
             interface: HTTP_HANDLER,
             name: "handle",
         };
-        let host = self.place(target).map_err(web::unreachable)?;
+        let host = Some(&placement.host);
         let response = self
-            .send(component, function, host.as_ref(), web::message_of(request))
+            .send(component, function, host, web::message_of(request))
             .await;
         web::response_of(response.map_err(web::unreachable)?)
     }
@@ -790,12 +802,14 @@ mod tests {
             platform: Platform::X86_64Linux,
             system: None,
             machine: None,
+            network: BTreeMap::new(),
         };
         let declaration = Declaration {
             locket: names.locket.clone(),
             serial: 1,
             hosts: BTreeMap::from([(names.host.clone(), host)]),
             stores: Vec::new(),
+            edges: Vec::new(),
             components: BTreeMap::from([(Name::from_static(native::SSH), ssh)]),
             topics: BTreeMap::new(),
         };

@@ -35,6 +35,8 @@ futures.workspace = true
 # The times `logs` selects by.
 jiff.workspace = true
 rpassword.workspace = true
+# The node name of the machine the command runs on, which names the Mac it brings in.
+rustix = { workspace = true, features = ["system"] }
 serde_json.workspace = true
 tracing.workspace = true
 wit-parser.workspace = true

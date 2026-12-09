@@ -1,7 +1,12 @@
 # A Mac's kernel: `locket-kernel`, the host's one locket process, the launchd daemon `locket`
-# running as root, started at boot and again whenever it exits. Its credential is `locket` in
-# /Library/Application Support/locket, its state directory `state` beside it; each activation
-# creates both, readable by root alone. Its standard error is /Library/Logs/locket.log.
+# running as root with the umask 077, started at boot and again whenever it exits. Its credential
+# is `locket` in /Library/Application Support/locket, its state directory `state` beside it; each
+# activation creates both, readable by root alone. Its standard error is /Library/Logs/locket.log.
+#
+# /run/secrets, root's and listed by root alone, is the directory the `secrets` component writes
+# the host's opened settings into. /run is nix-darwin's link to /private/var/run, which macOS
+# clears at boot, so the daemon makes the directory at each start, before the kernel; a module of
+# a locket's host adds what it makes below it (secrets.nix).
 #
 # It runs as root: the `nix-darwin` component switches the host's system through `proc`, by `nix`,
 # `nix-env`, `readlink` and `launchctl`, each from the daemon's PATH. It sets the profile and starts
@@ -27,7 +32,20 @@ let
   packages = self.packages.${pkgs.stdenv.hostPlatform.system};
   launcher = lib.getExe packages.launcher;
   support = "/Library/Application Support/locket";
+  secrets = "/run/secrets";
   output = "/var/log/locket";
+
+  # The kernel, as the launcher runs it.
+  kernel = lib.escapeShellArgs [
+    launcher
+    (lib.getExe packages.kernel)
+    "--credential"
+    "${support}/locket"
+    "--state"
+    "${support}/state"
+    "--port"
+    (toString config.locket.port)
+  ];
 in
 {
   imports = [ ./endpoint.nix ];
@@ -37,15 +55,13 @@ in
   '';
 
   launchd.daemons.locket = {
-    command = lib.escapeShellArgs [
-      launcher
-      (lib.getExe packages.kernel)
-      "--credential"
-      "${support}/locket"
-      "--state"
-      "${support}/state"
-      "--port"
-      (toString config.locket.port)
+    script = lib.mkMerge [
+      (lib.mkBefore ''
+        /usr/bin/install -d -o root -g wheel -m 0711 ${secrets}
+      '')
+      (lib.mkAfter ''
+        exec ${kernel}
+      '')
     ];
     # nix and nix-env, before launchd's own PATH.
     path = [
@@ -58,6 +74,8 @@ in
     serviceConfig = {
       RunAtLoad = true;
       KeepAlive = true;
+      # 077: each file the kernel and its components write is root's alone.
+      Umask = 63;
       StandardErrorPath = "/Library/Logs/locket.log";
     };
   };

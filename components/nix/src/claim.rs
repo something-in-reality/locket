@@ -52,6 +52,7 @@ mod tests {
             platform,
             system: None,
             machine: None,
+            network: BTreeMap::new(),
         }
     }
 
@@ -69,6 +70,7 @@ mod tests {
                 ),
             ]),
             stores: vec![locket::schema::Name::from_static("exeter")],
+            edges: Vec::new(),
             components: BTreeMap::new(),
             topics: BTreeMap::new(),
         }

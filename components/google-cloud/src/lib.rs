@@ -1,17 +1,20 @@
-//! `google-cloud`: makes machines and buckets in a Google Cloud project.
+//! `google-cloud`: makes machines and buckets in a Google Cloud project, and reads what it cost.
 //!
-//! It exports `locket:machine/provider` and `locket:bucket/provider`. It reaches Google's APIs
-//! through `wasi:http/client`, granted [`HOSTS`] alone, as the service account whose JSON key its
-//! setting [`TOKEN`] holds, with Compute Admin and Storage Admin in its account's project; it
-//! takes the account's access token for each request. Its account is its one setting whose name
+//! It exports `locket:machine/provider`, `locket:bucket/provider` and `locket:cost/provider`. It
+//! reaches Google's APIs through `wasi:http/client`, granted [`HOSTS`] alone, as the service
+//! account whose JSON key its setting [`TOKEN`] holds, with Compute Admin and Storage Admin in
+//! its account's project; it takes the account's access token for each request. A project's cost
+//! is read from the export to BigQuery its file names. Its account is its one setting whose name
 //! ends [`ACCOUNT`], `<project>.toml`, which holds the account's file and names the project. A machine's
 //! image is a file of the directory its setting [`IMAGES`](provider::image::IMAGES) names, which
 //! its `wasi:filesystem` grant reads.
 //!
 //! A machine is a Compute Engine instance, `<locket>-<host>`, on the project's `default`
-//! network with an ephemeral external address. Its boot disk is made from its image, which the
-//! project keeps as `<locket>-<hash>`, the hash of the image file, once imported; its credential
-//! is on a second disk, a FAT volume labelled `locket`, which the host takes it from at its first
+//! network with the static external address `<locket>-<host>` of its region, reserved before it
+//! is made and released after it is deleted. A machine whose zone or platform changes is
+//! replaced: its instance is deleted, then made again with the address of its region. Its boot
+//! disk is made from its image, which the project keeps as `<locket>-<hash>`, the hash of the
+//! image file, once imported; its credential is on a second disk, a FAT volume labelled `locket`, which the host takes it from at its first
 //! boot. An image is imported through a staging bucket, `<project>-<locket>-<host>`, deleted once
 //! the instance is made. Its ports are admitted from anywhere by its firewall rule,
 //! `<locket>-<host>`. A bucket is a Cloud Storage bucket. What
@@ -20,30 +23,35 @@
 //! holds without it is refused.
 
 use bindings::exports::locket::bucket::provider::Guest as Buckets;
+use bindings::exports::locket::cost::provider::Guest as Costs;
 use bindings::exports::locket::machine::provider::Guest as Machines;
 use locket::component::types;
 use locket::config::store;
+use locket::schema::provider::cost::Month;
 use locket::schema::provider::{bucket as buckets, machine as machines};
 use locket::schema::{Error, Result};
 use locket::setting;
 use provider::Account;
 use provider::image::IMAGES;
 
+use crate::client::Client;
 use crate::project::Project;
 
 mod archive;
 mod auth;
 mod bucket;
 mod client;
+mod cost;
 mod machine;
 mod project;
 mod wire;
 
 /// The hosts of Google's APIs: the ones `wasi:http/client` is granted.
-pub const HOSTS: [&str; 3] = [
+pub const HOSTS: [&str; 4] = [
     "oauth2.googleapis.com",
     "compute.googleapis.com",
     "storage.googleapis.com",
+    "bigquery.googleapis.com",
 ];
 
 /// The setting that holds the service account's key.
@@ -52,8 +60,20 @@ pub const TOKEN: &str = "token";
 /// The end of the name of an account's setting, `<project>.toml`, which holds its file.
 pub const ACCOUNT: &str = ".toml";
 
-/// The component: it exports `locket:machine/provider` and `locket:bucket/provider`.
+/// The component: it exports `locket:machine/provider`, `locket:bucket/provider` and
+/// `locket:cost/provider`.
 struct Component;
+
+impl Costs for Component {
+    async fn cost(
+        account: String,
+        settings: String,
+    ) -> std::result::Result<Option<Vec<Month>>, types::Error> {
+        let file: cost::File = settings.parse()?;
+        let client = Client::new(account.clone(), auth::key(&setting::<String>(TOKEN)?)?);
+        Ok(cost::cost(&client, &account, &file).await?)
+    }
+}
 
 impl Machines for Component {
     async fn plan(
@@ -161,6 +181,7 @@ mod bindings {
             "locket:component/types@1.0.0": ::locket::component::types,
             "locket:machine/types@1.0.0": ::locket::schema::provider::machine,
             "locket:bucket/types@1.0.0": ::locket::schema::provider::bucket,
+            "locket:cost/types@1.0.0": ::locket::schema::provider::cost,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,

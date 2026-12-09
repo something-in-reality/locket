@@ -1,0 +1,164 @@
+//! A connection for a module's name carried between two hosts: the edge sends one request,
+//! `CONNECT <name>:<port>` (RFC 9110 §9.3.6), through its imported `wasi:http/handler`, whose
+//! body is the connection's bytes in and whose response's body is its bytes out; the
+//! `reverse-proxy` of the host that serves the name answers it through its exported handler,
+//! behind a PROXY header, to the port of its own host the name's public port reaches.
+
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr};
+
+use bytes::Bytes;
+use futures::Stream;
+use http::header::FORWARDED;
+use http::{Method, Response, StatusCode};
+use http_body_util::{BodyExt as _, Empty, StreamBody};
+use hyper::body::Frame;
+use locket::schema::Name;
+use locket::schema::declaration::Declaration;
+use locket::tcp::Tcp;
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
+use wasip3::http::types::{ErrorCode, Request as WasiRequest, Response as WasiResponse};
+use wasip3::http_compat::{
+    http_from_wasi_request, http_from_wasi_response, http_into_wasi_request,
+    http_into_wasi_response,
+};
+
+use crate::Error;
+use crate::bindings::wasi::http::handler;
+use crate::proxy;
+
+/// The bytes one read of a connection carried asks for.
+const READ: usize = 64 * 1024;
+
+/// Carries `tcp`, a connection from `peer` that reached the edge at `reached`, for the module's
+/// name `name` on the public port `port` of another host: sends its `CONNECT`, and copies the
+/// bytes both ways until both directions end.
+///
+/// # Errors
+///
+/// Returns [`Error::Carry`] where the request is not answered, [`Error::Refused`] where it is
+/// answered with another status than `200`, and [`Error::Io`] where the connection fails.
+pub(crate) async fn carry(
+    tcp: Tcp,
+    name: &str,
+    port: u16,
+    peer: SocketAddr,
+    reached: SocketAddr,
+) -> Result<(), Error> {
+    let (read, mut write) = tokio::io::split(tcp);
+    let request = http::Request::builder()
+        .method(Method::CONNECT)
+        .uri(format!("https://{name}:{port}/"))
+        .header(FORWARDED, proxy::forwarded(peer, reached))
+        .body(StreamBody::new(frames(read)))
+        .map_err(|error| Error::Io(io::Error::other(error)))?;
+    let request = http_into_wasi_request(request).map_err(Error::Carry)?;
+    let response = handler::handle(request).await.map_err(Error::Carry)?;
+    let response = http_from_wasi_response(response).map_err(Error::Carry)?;
+    if response.status() != StatusCode::OK {
+        return Err(Error::Refused(response.status().as_u16()));
+    }
+    let mut body = response.into_body();
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(Error::Carry)?;
+        if let Ok(data) = frame.into_data() {
+            write.write_all(&data).await?;
+            write.flush().await?;
+        }
+    }
+    write.shutdown().await?;
+    Ok(())
+}
+
+/// Answers `request`, a `CONNECT` the edge sent for a name of this host, `host`, as `declaration`
+/// states its `network`: connects to the port of the loopback address the name's public port
+/// reaches, sends the PROXY header of the peer and the address it reached its `Forwarded` names,
+/// and carries the request's body to it and its bytes back as the response's body.
+///
+/// Answers `405` for any other method, `400` for a request that names no name, port or
+/// addresses, `404` for a name and port this host does not serve, and `502` where the port
+/// refuses the connection.
+pub(crate) async fn answer(
+    request: WasiRequest,
+    host: &Name,
+    declaration: Option<&Declaration>,
+) -> Result<WasiResponse, ErrorCode> {
+    let request = http_from_wasi_request(request)?;
+    if request.method() != Method::CONNECT {
+        return status(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    let authority = request.uri().authority().cloned();
+    let forwarded = request.headers().get(FORWARDED);
+    let addresses = forwarded
+        .and_then(|value| value.to_str().ok())
+        .and_then(proxy::addresses);
+    let (Some(authority), Some((peer, reached))) = (authority, addresses) else {
+        return status(StatusCode::BAD_REQUEST);
+    };
+    let (name, Some(public)) = (authority.host().to_ascii_lowercase(), authority.port_u16()) else {
+        return status(StatusCode::BAD_REQUEST);
+    };
+    let reaches = declaration
+        .and_then(|declaration| declaration.hosts.get(host))
+        .and_then(|stated| stated.network.get(&name))
+        .and_then(|ports| ports.get(&public))
+        .copied();
+    let Some(port) = reaches else {
+        return status(StatusCode::NOT_FOUND);
+    };
+    let Ok(header) = proxy::header(peer, reached, &name) else {
+        return status(StatusCode::BAD_REQUEST);
+    };
+    let service = async {
+        let mut tcp = Tcp::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+            .await
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        tcp.write_all(&header).await?;
+        tcp.flush().await?;
+        Ok::<_, io::Error>(tcp)
+    };
+    let Ok(tcp) = service.await else {
+        return status(StatusCode::BAD_GATEWAY);
+    };
+    let (read, write) = tokio::io::split(tcp);
+    let mut body = request.into_body();
+    wit_bindgen::spawn_local(async move {
+        let mut write = write;
+        while let Some(Ok(frame)) = body.frame().await {
+            let Ok(data) = frame.into_data() else {
+                continue;
+            };
+            if write.write_all(&data).await.is_err() || write.flush().await.is_err() {
+                return;
+            }
+        }
+        drop(write.shutdown().await);
+    });
+    http_into_wasi_response(Response::new(StreamBody::new(frames(read))))
+}
+
+/// Returns a response of `status` with no body.
+fn status(status: StatusCode) -> Result<WasiResponse, ErrorCode> {
+    let mut response = Response::new(Empty::<Bytes>::new());
+    *response.status_mut() = status;
+    http_into_wasi_response(response)
+}
+
+/// Returns the bytes `read` reads, as a body's frames, until it ends.
+fn frames<R>(read: R) -> impl Stream<Item = Result<Frame<Bytes>, io::Error>> + 'static
+where
+    R: AsyncRead + Unpin + 'static,
+{
+    futures::stream::unfold(Some(read), |read| async move {
+        let mut read = read?;
+        let mut buffer = vec![0; READ];
+        match read.read(&mut buffer).await {
+            Ok(0) => None,
+            Ok(length) => {
+                buffer.truncate(length);
+                Some((Ok(Frame::data(Bytes::from(buffer))), Some(read)))
+            }
+            Err(error) => Some((Err(error), None)),
+        }
+    })
+}

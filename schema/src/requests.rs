@@ -13,7 +13,7 @@ use postcard_schema::schema::{DataModelType, DataModelVariant, NamedType};
 use wit_parser::{Resolve, Type, TypeDefKind};
 
 use crate::native::Request;
-use crate::provider::{bucket, dns, machine};
+use crate::provider::{account, bucket, cost, dns, machine};
 use crate::{deploy, kernel, log, ssh};
 
 /// A value as postcard lays it out.
@@ -173,11 +173,13 @@ fn layout(resolve: &Resolve, ty: &Type) -> Layout {
 }
 
 /// The WIT packages of the requests, in the order each is resolved after those it uses.
-const PACKAGES: [&str; 8] = [
+const PACKAGES: [&str; 10] = [
     "component.wit",
     "machine.wit",
     "dns.wit",
     "bucket.wit",
+    "account.wit",
+    "cost.wit",
     "deploy.wit",
     "kernel.wit",
     "ssh.wit",
@@ -245,7 +247,7 @@ fn check<R: Request>(resolve: &Resolve) -> Option<String> {
 #[test]
 fn each_request_is_laid_out_as_its_function_in_the_wit() {
     let resolve = resolve();
-    let checks: [fn(&Resolve) -> Option<String>; 13] = [
+    let checks: [fn(&Resolve) -> Option<String>; 16] = [
         check::<machine::Plan>,
         check::<machine::Apply>,
         check::<machine::Machines>,
@@ -253,6 +255,9 @@ fn each_request_is_laid_out_as_its_function_in_the_wit() {
         check::<dns::Apply>,
         check::<bucket::Plan>,
         check::<bucket::Apply>,
+        check::<account::Plan>,
+        check::<account::Apply>,
+        check::<cost::Cost>,
         check::<deploy::Evaluate>,
         check::<deploy::Build>,
         check::<kernel::Declare>,

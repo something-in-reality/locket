@@ -63,9 +63,20 @@ pub enum Error {
     /// An app's `component.toml` states where it runs, which `locket.toml` states of an app.
     #[error("`{0}`'s `component.toml` states `runs`, which `locket.toml` states of an app")]
     Runs(Name),
-    /// A name is served twice: by two apps, two modules, or an app and a module.
+    /// A name is served twice: by two apps, two hosts' modules, or an app and a module.
     #[error("the name `{0}` is served twice")]
     ServedTwice(String),
+    /// A module's name is served on a port, or the locket states a relay, and no host is an
+    /// edge, which serves it.
+    #[error("`{0}` is served at the edge, and no host is an edge")]
+    Edgeless(String),
+    /// A module serves a name on port 80, which the edge's redirect to HTTPS holds.
+    #[error("`{0}` is served on port 80, which the edge's redirect holds")]
+    Redirected(String),
+    /// A module states an address record of a name something serves, whose addresses are the
+    /// edges'.
+    #[error("`{0}` is served, so its address records are the edges'")]
+    Addressed(String),
     /// A topic is stated twice: by two components, or by a component and locket itself.
     #[error("the topic `{0}` is stated twice")]
     StatedTwice(Topic),

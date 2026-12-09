@@ -77,15 +77,18 @@ pub(crate) fn body(request: &http::Request<Bytes>) -> Value {
 }
 
 /// A Cloudflare account: its zones, by id, [`ZONE`] as `z1`; their records, each with its zone's
-/// id; an answer it gives every request in place of its own where one is set; and each request
-/// it was sent.
+/// id; the settings and the bot management of [`ZONE`]; an answer it gives every request in place
+/// of its own where one is set; and each request it was sent, with the body of each write.
 #[derive(Debug)]
 pub(crate) struct Cloudflare {
     pub(crate) zones: Vec<(String, String)>,
     pub(crate) records: Vec<Value>,
+    pub(crate) settings: BTreeMap<String, Value>,
+    pub(crate) bot_management: Value,
     pub(crate) next: u64,
     pub(crate) answer: Option<(StatusCode, Value)>,
     pub(crate) requests: Vec<(Method, String)>,
+    pub(crate) bodies: Vec<Value>,
 }
 
 impl Default for Cloudflare {
@@ -93,9 +96,12 @@ impl Default for Cloudflare {
         Cloudflare {
             zones: vec![("z1".into(), ZONE.into())],
             records: Vec::new(),
+            settings: BTreeMap::new(),
+            bot_management: json!({}),
             next: 0,
             answer: None,
             requests: Vec::new(),
+            bodies: Vec::new(),
         }
     }
 }
@@ -117,9 +123,16 @@ impl Cloudflare {
             .trim_start_matches("/client/v4/")
             .to_owned();
         self.requests.push((request.method().clone(), path.clone()));
+        if request.method() != Method::GET {
+            self.bodies.push(body(request));
+        }
         if let Some((status, body)) = &self.answer {
             return answer(*status, body);
         }
+        let named =
+            url::form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
+                .find(|(key, _)| key == "name")
+                .map(|(_, name)| name.into_owned());
         let ok = |result: Value| {
             answer(
                 StatusCode::OK,
@@ -136,9 +149,37 @@ impl Cloudflare {
             (Method::GET, ["zones"]) => list(
                 self.zones
                     .iter()
+                    .filter(|(_, name)| named.as_ref().is_none_or(|named| named == name))
                     .map(|(id, name)| json!({ "id": id, "name": name }))
                     .collect(),
             ),
+            (Method::GET, ["zones", "z1", "settings"]) => list(
+                self.settings
+                    .iter()
+                    .map(|(id, value)| json!({ "id": id, "value": value, "editable": true }))
+                    .collect(),
+            ),
+            (Method::GET, ["zones", "z1", "settings", id]) => match self.settings.get(*id) {
+                Some(value) => ok(json!({ "id": id, "value": value })),
+                None => answer(
+                    StatusCode::NOT_FOUND,
+                    &json!({ "errors": [{ "code": 1003, "message": "Invalid or missing zone setting" }] }),
+                ),
+            },
+            (Method::PATCH, ["zones", "z1", "settings", id]) => {
+                let value = body(request)["value"].clone();
+                self.settings.insert((*id).to_owned(), value.clone());
+                ok(json!({ "id": id, "value": value }))
+            }
+            (Method::GET, ["zones", "z1", "bot_management"]) => ok(self.bot_management.clone()),
+            (Method::PUT, ["zones", "z1", "bot_management"]) => {
+                if let (Some(held), Value::Object(fields)) =
+                    (self.bot_management.as_object_mut(), body(request))
+                {
+                    held.extend(fields);
+                }
+                ok(self.bot_management.clone())
+            }
             (Method::GET, ["zones", zone, "dns_records"]) if held(zone) => list(
                 self.records
                     .iter()
@@ -197,17 +238,22 @@ impl Cloudflare {
     }
 }
 
-/// A Google Cloud project: its instances, firewall rules, images and buckets by name, its objects
-/// by bucket and name, the uploads in progress, and each upload completed.
+/// A Google Cloud project: its instances, firewall rules, addresses, images and buckets by name,
+/// its objects by bucket and name, the uploads in progress, and each upload completed; and the
+/// rows its billing export answers a query with, and each query it was sent.
 #[derive(Debug, Default)]
 pub(crate) struct Google {
     pub(crate) instances: BTreeMap<String, Value>,
     pub(crate) firewalls: BTreeMap<String, Value>,
+    pub(crate) addresses: BTreeMap<String, Value>,
+    pub(crate) reserved: u8,
     pub(crate) images: BTreeMap<String, Value>,
     pub(crate) buckets: BTreeMap<String, Value>,
     pub(crate) objects: BTreeMap<(String, String), Vec<u8>>,
     pub(crate) uploads: BTreeMap<String, (String, String, Vec<u8>)>,
     pub(crate) uploaded: Vec<(String, Vec<u8>)>,
+    pub(crate) rows: Vec<Value>,
+    pub(crate) queries: Vec<(String, Value)>,
 }
 
 /// Returns Compute Engine's answer that an operation is done.
@@ -271,6 +317,7 @@ impl Google {
                     .to_owned();
                 self.compute(&method, &path, body(request))
             }
+            "bigquery.googleapis.com" => self.bigquery(request),
             _ => self.storage(request),
         }
     }
@@ -300,9 +347,49 @@ impl Google {
                     }
                 }
                 instance["networkInterfaces"][0]["networkIP"] = json!("10.128.0.2");
-                instance["networkInterfaces"][0]["accessConfigs"][0]["natIP"] = json!(ADDRESS);
+                let access = &mut instance["networkInterfaces"][0]["accessConfigs"][0];
+                if access["natIP"].is_null() {
+                    access["natIP"] = json!(ADDRESS);
+                }
+                let address = access["natIP"].clone();
+                let held = |other: &Value| {
+                    other["networkInterfaces"][0]["accessConfigs"][0]["natIP"] == address
+                };
+                if self.instances.values().any(held) {
+                    let message = format!(
+                        "The IP address {} is already being used by another resource.",
+                        address.as_str().unwrap_or_default()
+                    );
+                    return answer(
+                        StatusCode::BAD_REQUEST,
+                        &json!({ "error": { "code": 400, "message": message } }),
+                    );
+                }
                 self.instances.insert(name, instance);
                 done()
+            }
+            (Method::GET, ["aggregated", "addresses"]) => {
+                aggregated(&self.addresses, "region", "addresses")
+            }
+            (Method::POST, ["regions", region, "addresses"]) => {
+                let mut address = body;
+                let name = address["name"].as_str().unwrap_or_default().to_owned();
+                address["region"] = json!(format!("{link}/regions/{region}"));
+                address["address"] = json!(format!("203.0.113.{}", 7 + self.reserved));
+                address["status"] = json!("RESERVED");
+                self.reserved += 1;
+                self.addresses.insert(name, address);
+                done()
+            }
+            (Method::GET, ["regions", _, "addresses", name]) => match self.addresses.get(*name) {
+                Some(address) => answer(StatusCode::OK, address),
+                None => absent(name),
+            },
+            (Method::DELETE, ["regions", _, "addresses", name]) => {
+                match self.addresses.remove(*name) {
+                    Some(_) => done(),
+                    None => absent(name),
+                }
             }
             (Method::GET, ["zones", _, "instances", name]) => match self.instances.get(*name) {
                 Some(instance) => answer(StatusCode::OK, instance),
@@ -346,6 +433,28 @@ impl Google {
                 None => absent(name),
             },
             _ => absent(path),
+        }
+    }
+
+    /// Answers a request of BigQuery's API: a query, as a job not yet complete; then its results,
+    /// the rows the export answers.
+    fn bigquery(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
+        let path = request.uri().path().to_owned();
+        let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        match (request.method().clone(), segments.as_slice()) {
+            (Method::POST, ["bigquery", "v2", "projects", project, "queries"]) => {
+                self.queries.push(((*project).to_owned(), body(request)));
+                let job = json!({ "projectId": project, "jobId": "job_1", "location": "EU" });
+                answer(
+                    StatusCode::OK,
+                    &json!({ "jobReference": job, "jobComplete": false }),
+                )
+            }
+            (Method::GET, ["bigquery", "v2", "projects", _, "queries", "job_1"]) => answer(
+                StatusCode::OK,
+                &json!({ "jobComplete": true, "rows": self.rows }),
+            ),
+            _ => absent(&path),
         }
     }
 
@@ -438,6 +547,181 @@ impl Google {
             }
             _ => absent(&path),
         }
+    }
+}
+
+/// The GitHub organization the tests hold.
+pub(crate) const OWNER: &str = "example";
+
+/// A GitHub account: the organization [`OWNER`], its settings, its members and invitations by
+/// login with their roles, and its repositories by name; and each request it was sent.
+#[derive(Debug)]
+pub(crate) struct Github {
+    pub(crate) organization: Value,
+    pub(crate) members: BTreeMap<String, String>,
+    pub(crate) invitations: BTreeMap<String, String>,
+    pub(crate) repositories: BTreeMap<String, Value>,
+    pub(crate) requests: Vec<(Method, String)>,
+}
+
+impl Default for Github {
+    fn default() -> Github {
+        Github {
+            organization: json!({
+                "login": OWNER, "id": 1, "name": "Example", "blog": "", "description": null,
+                "has_organization_projects": true, "has_repository_projects": true,
+                "members_can_create_repositories": true, "plan": { "name": "free" },
+            }),
+            members: BTreeMap::new(),
+            invitations: BTreeMap::new(),
+            repositories: BTreeMap::new(),
+            requests: Vec::new(),
+        }
+    }
+}
+
+/// Returns GitHub's answer that what was asked for is absent.
+fn missing() -> http::Response<Bytes> {
+    answer(StatusCode::NOT_FOUND, &json!({ "message": "Not Found" }))
+}
+
+impl Github {
+    /// Adds the repository `name`, archived where `archived`.
+    pub(crate) fn hold(&mut self, name: &str, archived: bool) {
+        let repository = json!({
+            "id": self.repositories.len() + 1, "name": name, "private": false,
+            "visibility": "public", "description": null, "has_issues": true,
+            "has_projects": true, "has_wiki": true, "archived": archived,
+        });
+        self.repositories.insert(name.to_owned(), repository);
+    }
+
+    /// Answers `request` as GitHub's REST API does.
+    pub(crate) fn answer(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
+        let path = request.uri().path().trim_start_matches('/').to_owned();
+        let method = request.method().clone();
+        self.requests.push((method.clone(), path.clone()));
+        let query: BTreeMap<String, String> =
+            url::form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
+                .into_owned()
+                .collect();
+        let segments: Vec<&str> = path.split('/').collect();
+        let ok = |value: &Value| answer(StatusCode::OK, value);
+        match (method, segments.as_slice()) {
+            (Method::GET, ["users", OWNER]) => {
+                ok(&json!({ "login": OWNER, "type": "Organization" }))
+            }
+            (Method::GET, ["users", _]) => missing(),
+            (Method::GET, ["orgs", OWNER]) => ok(&self.organization),
+            (Method::PATCH, ["orgs", OWNER]) => {
+                if let (Some(held), Value::Object(fields)) =
+                    (self.organization.as_object_mut(), body(request))
+                {
+                    held.extend(fields);
+                }
+                ok(&self.organization)
+            }
+            (Method::GET, ["orgs", OWNER, "members"]) => {
+                let role = query.get("role").cloned().unwrap_or_default();
+                let members: Vec<Value> = (self.members.iter())
+                    .filter(|(_, held)| **held == role)
+                    .map(|(login, _)| json!({ "login": login, "type": "User" }))
+                    .collect();
+                ok(&json!(members))
+            }
+            (Method::GET, ["orgs", OWNER, "memberships", user]) => {
+                let active = self.members.get(*user).map(|role| (role, "active"));
+                let pending = self.invitations.get(*user).map(|role| (role, "pending"));
+                match active.or(pending) {
+                    Some((role, state)) => ok(&json!({ "role": role, "state": state })),
+                    None => missing(),
+                }
+            }
+            (Method::PUT, ["orgs", OWNER, "memberships", user]) => {
+                let role = body(request)["role"]
+                    .as_str()
+                    .unwrap_or("member")
+                    .to_owned();
+                let state = match self.members.get_mut(*user) {
+                    Some(held) => {
+                        held.clone_from(&role);
+                        "active"
+                    }
+                    None => {
+                        self.invitations.insert((*user).to_owned(), role.clone());
+                        "pending"
+                    }
+                };
+                ok(&json!({ "role": role, "state": state }))
+            }
+            (Method::DELETE, ["orgs", OWNER, "memberships", user]) => {
+                let held = self
+                    .members
+                    .remove(*user)
+                    .or(self.invitations.remove(*user));
+                match held {
+                    Some(_) => empty(StatusCode::NO_CONTENT),
+                    None => missing(),
+                }
+            }
+            (Method::GET, ["orgs", OWNER, "repos"]) => {
+                ok(&json!(self.repositories.values().collect::<Vec<_>>()))
+            }
+            (Method::POST, ["orgs", OWNER, "repos"]) => {
+                let name = body(request)["name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                self.hold(&name, false);
+                let repository = self.repositories.get_mut(&name).expect("held");
+                repository["private"] = json!(true);
+                repository["visibility"] = json!("private");
+                let repository = repository.clone();
+                answer(StatusCode::CREATED, &repository)
+            }
+            (Method::GET, ["repos", OWNER, name]) => match self.repositories.get(*name) {
+                Some(repository) => ok(repository),
+                None => missing(),
+            },
+            (Method::PATCH, ["repos", OWNER, name]) => {
+                let Some(repository) = self.repositories.get_mut(*name) else {
+                    return missing();
+                };
+                let Value::Object(fields) = body(request) else {
+                    return missing();
+                };
+                let frozen = repository["archived"] == json!(true);
+                if frozen && fields.keys().any(|field| field != "archived") {
+                    let read_only =
+                        json!({ "message": "Repository was archived so is read-only." });
+                    return answer(StatusCode::FORBIDDEN, &read_only);
+                }
+                if let Some(visibility) = fields.get("visibility") {
+                    if repository["visibility"] == *visibility {
+                        let message = format!("Visibility is already {visibility}");
+                        return answer(
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            &json!({ "message": message }),
+                        );
+                    }
+                    repository["private"] = json!(visibility != "public");
+                }
+                if let Some(held) = repository.as_object_mut() {
+                    held.extend(fields);
+                }
+                ok(repository)
+            }
+            _ => missing(),
+        }
+    }
+
+    /// Returns each request that is no read.
+    pub(crate) fn writes(&self) -> Vec<(Method, String)> {
+        self.requests
+            .iter()
+            .filter(|(method, _)| method != Method::GET)
+            .cloned()
+            .collect()
     }
 }
 

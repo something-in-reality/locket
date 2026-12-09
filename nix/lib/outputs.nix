@@ -31,14 +31,16 @@ let
   # The TOML file `relative` of the locket's directory.
   read = relative: builtins.fromTOML (builtins.readFile "${directory}/${relative}");
 
-  # The lockets of the directory, by name, each as `{ file; hosts; }`: the locket of `locket.toml`,
-  # by its `[locket] name`, or each locket of a chain, `chain/<name>.toml`, by its stem.
+  # The lockets of the directory, by name, each as `{ file; relay; hosts; }`: the locket of
+  # `locket.toml`, by its `[locket] name`, or each locket of a chain, `chain/<name>.toml`, by its
+  # stem.
   lockets =
     let
       single = builtins.pathExists "${directory}/locket.toml";
       chained = builtins.pathExists "${directory}/chain";
       stated = file: {
         inherit file;
+        relay = (read file).locket.relay or null;
         hosts = (read file).hosts or { };
       };
       files = lib.filterAttrs (name: type: type == "regular" && lib.hasSuffix ".toml" name) (
@@ -155,12 +157,13 @@ let
       hjem.users.${user}.files.${file.path}.source = file.source;
     };
 
-  # The ports the vendor's firewall of the host `host` admits, of the locket whose systems are
-  # `composed`, by host: on the edge, HTTP and HTTPS, which `reverse-proxy` listens on, each port
-  # of every host's `locket.network`, which it forwards, and the UDP port of the host's endpoint;
-  # on any other host, none.
+  # The ports the vendor's firewall of the host `host` admits, of the locket `stated` whose
+  # systems are `composed`, by host: on the edge, HTTP and HTTPS, which `reverse-proxy` listens
+  # on, each port of every host's `locket.network`, which it forwards, the UDP port of the host's
+  # endpoint and, where the locket states a relay, UDP 7842, its QUIC address discovery
+  # (relay.nix); on any other host, none.
   firewall =
-    composed: host:
+    stated: composed: host:
     { config, ... }:
     let
       edge = lib.elem "edge" host.roles;
@@ -184,15 +187,16 @@ let
             )
           )
         );
-        udp = lib.optionals edge [ config.locket.port ];
+        udp = lib.optionals edge ([ config.locket.port ] ++ lib.optional (stated.relay != null) 7842);
       };
     };
 
-  # The system of the host `name`, which `file` states as `host`, of the locket whose systems are
-  # `composed`, by host.
+  # The system of the host `name`, which the locket `stated` states as `host`, of the locket whose
+  # systems are `composed`, by host.
   system =
-    file: composed: name: host:
+    stated: composed: name: host:
     let
+      inherit (stated) file;
       class = classOf host.platform;
       compose =
         {
@@ -214,8 +218,9 @@ let
           networking.hostName = name;
           locket.roles = host.roles;
           locket.users = host.users;
+          locket.relay = stated.relay;
         })
-        (lib.setDefaultModuleLocation file (firewall composed host))
+        (lib.setDefaultModuleLocation file (firewall stated composed host))
       ]
       ++ lib.optional (host.users != [ ]) (import ../modules/users.nix { inherit self class; })
       ++ map (part class) (taken ++ users)
@@ -229,7 +234,7 @@ let
   systems = lib.mapAttrs (
     _: stated:
     let
-      composed = lib.mapAttrs (system stated.file composed) stated.hosts;
+      composed = lib.mapAttrs (system stated composed) stated.hosts;
     in
     composed
   ) lockets;

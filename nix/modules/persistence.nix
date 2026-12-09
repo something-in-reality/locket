@@ -7,6 +7,10 @@
 # A directory below another kept directory is held by the other's bind. Definitions from several
 # modules merge.
 #
+# `repository` is the URL of the host's restic repository: `rest-server` serves it on loopback, at
+# the host's name, over the container `locket:backup@1`. A module backs up to it with restic or
+# rustic, its own schedule and its own password.
+#
 # Kept on every host: the host's own state, which a created host makes anew, so cache: the users'
 # and groups' ids, systemd's timers and random seed, and the journal; and each systemd unit's
 # StateDirectory=, under /var/lib/private for a unit of DynamicUser=.
@@ -32,6 +36,10 @@ let
       example = [ "**/target" ];
       description = "Globs of the paths kept ${relative} that are cache: made anew where the host is created, and never copied off it.";
     };
+
+  # The port `rest-server` listens on: its setting `port`.
+  restServerPort =
+    (builtins.fromTOML (builtins.readFile ../../components/rest-server/component.toml)).settings.port;
 
   # The host's own state.
   own = [
@@ -100,6 +108,12 @@ in
           ) users
         );
       description = "Every path the host keeps, absolute, the users' below their homes.";
+    };
+    repository = mkOption {
+      type = types.str;
+      readOnly = true;
+      default = "rest:http://127.0.0.1:${restServerPort}/${config.networking.hostName}/";
+      description = "The URL of the host's restic repository, which `rest-server` serves on loopback over the container `locket:backup@1`: the repository a backup module hands restic or rustic.";
     };
   };
 

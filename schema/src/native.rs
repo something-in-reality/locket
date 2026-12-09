@@ -228,6 +228,7 @@ mod tests {
             platform: Platform::Aarch64Linux,
             system: None,
             machine: None,
+            network: BTreeMap::new(),
         };
         let declaration = Declaration {
             locket: name("home"),
@@ -236,6 +237,7 @@ mod tests {
                 .map(|host_name| (name(host_name), host(host_name)))
                 .into(),
             stores: vec![name("exeter")],
+            edges: Vec::new(),
             components,
             topics: crate::keep().into_iter().collect(),
         };

@@ -5,15 +5,19 @@
 //! `disk`, which is its image's where none is stated. Its instance is `<locket>-<host>`, labelled
 //! with the locket, the host and the platform, and holds the file name of its image in its
 //! metadata. Its ports are admitted from anywhere by the firewall rule `<locket>-<host>`, which
-//! targets the instance's tag of that name and carries the locket's mark as its description. A
-//! change of zone or platform makes a new instance; its machine type, a larger disk and its ports
-//! change in place.
+//! targets the instance's tag of that name and carries the locket's mark as its description. Its
+//! external address is the static address `<locket>-<host>` of its zone's region, premium tier,
+//! which carries the locket's mark as its description: it is reserved before the instance is
+//! made and released after it is deleted, so a machine made again keeps its address. A change of
+//! zone or platform replaces the instance: the old one is deleted before the new one is made, as
+//! the address is on one instance at a time, and the address is kept where the region is; its
+//! machine type, a larger disk and its ports change in place.
 
 use locket::schema::provider::machine::{Change, Machine, Platform, Ports};
 use locket::schema::{Error, Hash, Result};
 use serde_json::{Value, json};
 
-use crate::wire::{Firewall, Instance, MetadataItem};
+use crate::wire::{Address, Firewall, Instance, MetadataItem};
 
 /// The setting of the zone a machine is in.
 pub(crate) const ZONE: &str = "zone";
@@ -206,6 +210,21 @@ pub(crate) fn marked(firewall: &Firewall, locket: &str) -> bool {
     firewall.description.as_deref() == Some(provider::mark(locket).as_str())
 }
 
+/// Returns whether the locket `locket` reserved `address`: it carries the locket's mark.
+pub(crate) fn reserved(address: &Address, locket: &str) -> bool {
+    address.description.as_deref() == Some(provider::mark(locket).as_str())
+}
+
+/// Returns the body of the reservation of `host`'s external address in the locket `locket`.
+pub(crate) fn reservation(locket: &str, host: &str) -> Value {
+    json!({
+        "name": instance(locket, host),
+        "description": provider::mark(locket),
+        "addressType": "EXTERNAL",
+        "networkTier": "PREMIUM",
+    })
+}
+
 /// Returns the machine `instance` is, where the locket `locket` made it, with the ports the
 /// locket's rule of `firewalls` admits it.
 pub(crate) fn held(instance: &Instance, locket: &str, firewalls: &[Firewall]) -> Option<Machine> {
@@ -271,19 +290,30 @@ pub(crate) fn addresses(instance: &Instance) -> Vec<String> {
     external.chain(internal).collect()
 }
 
-/// Returns the changes that make a project, whose instances and firewall rules are `instances`
-/// and `firewalls`, hold `stated`, for the locket `locket`.
+/// Returns whether the instance of `from` is replaced to make it `to`: its zone or its platform
+/// differs.
+pub(crate) fn replaced(from: &Machine, to: &Machine) -> bool {
+    provider::setting(&from.settings, ZONE) != provider::setting(&to.settings, ZONE)
+        || from.platform != to.platform
+}
+
+/// Returns the changes that make a project, whose instances, firewall rules and addresses are
+/// `instances`, `firewalls` and `addresses`, hold `stated`, for the locket `locket`.
 ///
-/// A held machine agrees with a stated one where it holds each stated setting and its ports.
+/// A held machine agrees with a stated one where it holds each stated setting and its ports. One
+/// of the host of a stated one that does not is changed in place, or replaced where its instance
+/// is ([`replaced`]).
 ///
 /// # Errors
 ///
 /// [`Error::Reject`] where a stated machine's settings are not a machine's ([`stated`]), or the
-/// project holds an instance or a firewall rule of its name that the locket did not make.
+/// project holds an instance, a firewall rule or an address of its name that the locket did not
+/// make.
 pub(crate) fn plan(
     stated: Vec<Machine>,
     instances: &[Instance],
     firewalls: &[Firewall],
+    addresses: &[Address],
     locket: &str,
 ) -> Result<Vec<Change>> {
     for machine in &stated {
@@ -297,6 +327,12 @@ pub(crate) fn plan(
         {
             return Some(format!("instance `{name}`"));
         }
+        if addresses
+            .iter()
+            .any(|held| held.name == name && !reserved(held, locket))
+        {
+            return Some(format!("address `{name}`"));
+        }
         firewalls
             .iter()
             .any(|held| held.name == name && !marked(held, locket))
@@ -306,26 +342,26 @@ pub(crate) fn plan(
         .iter()
         .filter_map(|instance| held(instance, locket, firewalls))
         .collect();
-    Ok(provider::diff(
+    let changes = provider::diff(
         stated,
         held,
-        |machine| {
-            (
-                machine.host.clone(),
-                machine.platform,
-                provider::setting(&machine.settings, ZONE).map(str::to_owned),
-            )
-        },
+        |machine| machine.host.clone(),
         |held, stated| {
             provider::holds(&held.settings, &stated.settings)
                 && sorted(&held.ports) == sorted(&stated.ports)
+                && held.platform == stated.platform
         },
-    ))
+    );
+    let replacing = |change| match change {
+        Change::Update(update) if replaced(&update.from, &update.to) => Change::Replace(update),
+        change => change,
+    };
+    Ok(changes.into_iter().map(replacing).collect())
 }
 
 /// Returns the body of the creation of the instance of `machine` in the locket `locket`, its
 /// boot disk made from the image `boot` and its credential's disk from the image `volume`, both
-/// in `project`.
+/// in `project`, and its external address `address`.
 ///
 /// # Errors
 ///
@@ -336,6 +372,7 @@ pub(crate) fn insert(
     project: &str,
     boot: &str,
     volume: &str,
+    address: &str,
 ) -> Result<Value> {
     let Settings {
         zone,
@@ -380,7 +417,12 @@ pub(crate) fn insert(
         "networkInterfaces": [{
             "network": "global/networks/default",
             "nicType": "GVNIC",
-            "accessConfigs": [{ "name": "external", "type": "ONE_TO_ONE_NAT" }],
+            "accessConfigs": [{
+                "name": "external",
+                "type": "ONE_TO_ONE_NAT",
+                "natIP": address,
+                "networkTier": "PREMIUM",
+            }],
         }],
         "shieldedInstanceConfig": { "enableSecureBoot": false },
     }))
@@ -392,6 +434,12 @@ mod tests {
 
     use super::*;
     use crate::wire::AggregatedInstances;
+
+    /// The image of a machine's credential.
+    const VOLUME: &str = "home-forge-volume";
+
+    /// The address reserved for a machine.
+    const ADDRESS: &str = "203.0.113.7";
 
     /// The ports of a machine that admits none.
     fn closed() -> Ports {
@@ -459,9 +507,11 @@ mod tests {
                 ("disk", "100"),
             ],
         );
-        let body =
-            insert(&forge, "home", "acme", "home-abab", "home-forge-volume").expect("a machine");
+        let body = insert(&forge, "home", "acme", "home-abab", VOLUME, ADDRESS).expect("a machine");
         assert_eq!(body["name"], "home-forge");
+        let access = &body["networkInterfaces"][0]["accessConfigs"][0];
+        assert_eq!(access["natIP"], ADDRESS);
+        assert_eq!(access["networkTier"], "PREMIUM");
         assert_eq!(
             body["disks"][1]["initializeParams"]["diskType"],
             "zones/us-central1-a/diskTypes/hyperdisk-balanced"
@@ -503,9 +553,10 @@ mod tests {
         assert_eq!(firewall(&closed, "home"), None);
     }
 
-    // A machine of another machine type or a larger disk is updated; of another zone, made anew.
+    // A machine of another machine type or a larger disk is updated in place; of another zone or
+    // platform, replaced.
     #[test]
-    fn a_plan_updates_in_place_or_makes_anew() {
+    fn a_plan_updates_in_place_or_replaces() {
         let settings = [
             ("zone", "us-central1-a"),
             ("machine-type", "c4a-standard-4"),
@@ -518,19 +569,12 @@ mod tests {
                 ("disk", "100"),
             ],
         );
-        let body = insert(
-            &held_forge,
-            "home",
-            "acme",
-            "home-abab",
-            "home-forge-volume",
-        )
-        .expect("a machine");
-        let instances = [listed(&body, "us-central1-a", "203.0.113.7")];
+        let body = insert(&held_forge, "home", "acme", "home-abab", VOLUME, ADDRESS);
+        let instances = [listed(&body.expect("a machine"), "us-central1-a", ADDRESS)];
         let firewalls = [rule(
             &firewall(&held_forge, "home").expect("a firewall rule"),
         )];
-        let planned = |stated: Machine| plan(vec![stated], &instances, &firewalls, "home");
+        let planned = |stated: Machine| plan(vec![stated], &instances, &firewalls, &[], "home");
         let as_held = held(&instances[0], "home", &firewalls).expect("the locket's instance");
         assert_eq!(planned(machine("forge", &settings)), Ok(Vec::new()));
         let opened = Machine {
@@ -570,7 +614,21 @@ mod tests {
         );
         assert_eq!(
             planned(moved.clone()),
-            Ok(vec![Change::Create(moved), Change::Delete(as_held)])
+            Ok(vec![Change::Replace(Update {
+                from: as_held.clone(),
+                to: moved
+            })])
+        );
+        let x86 = Machine {
+            platform: Platform::X8664Linux,
+            ..machine("forge", &settings)
+        };
+        assert_eq!(
+            planned(x86.clone()),
+            Ok(vec![Change::Replace(Update {
+                from: as_held,
+                to: x86
+            })])
         );
         assert!(matches!(
             planned(machine("forge", &[("zone", "us-central1-a")])),
@@ -583,8 +641,8 @@ mod tests {
         assert!(matches!(planned(big), Err(Error::Reject(_))));
     }
 
-    // A stated machine whose instance or firewall rule the project holds without the locket's
-    // label or mark is refused.
+    // A stated machine whose instance, firewall rule or address the project holds without the
+    // locket's label or mark is refused.
     #[test]
     fn a_plan_refuses_a_name_held_unmarked() {
         let forge = machine(
@@ -594,16 +652,23 @@ mod tests {
                 ("machine-type", "c4a-standard-4"),
             ],
         );
-        let body =
-            insert(&forge, "home", "acme", "home-abab", "home-forge-volume").expect("a machine");
-        let mut theirs = listed(&body, "us-central1-a", "203.0.113.7");
+        let body = insert(&forge, "home", "acme", "home-abab", VOLUME, ADDRESS).expect("a machine");
+        let mut theirs = listed(&body, "us-central1-a", ADDRESS);
         theirs.labels.clear();
-        let refused = plan(vec![forge.clone()], &[theirs], &[], "home");
+        let refused = plan(vec![forge.clone()], &[theirs], &[], &[], "home");
         assert!(matches!(refused, Err(Error::Reject(_))));
         let mut rule = rule(&firewall(&forge, "home").expect("a firewall rule"));
         rule.description = None;
         assert!(matches!(
-            plan(vec![forge], &[], &[rule], "home"),
+            plan(vec![forge.clone()], &[], &[rule], &[], "home"),
+            Err(Error::Reject(_))
+        ));
+        let mut address: Address =
+            serde_json::from_value(reservation("home", "forge")).expect("an address");
+        assert!(reserved(&address, "home"));
+        address.description = None;
+        assert!(matches!(
+            plan(vec![forge], &[], &[], &[address], "home"),
             Err(Error::Reject(_))
         ));
     }

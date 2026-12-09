@@ -511,6 +511,17 @@ impl Container {
             .map_err(retry)
     }
 
+    /// Returns the size of the object `object`, in bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where the container holds no such object or it cannot be read
+    /// now.
+    pub async fn size(&self, object: &str) -> Result<u64> {
+        let info = self.container.object_info(object.to_owned()).await;
+        Ok(info.map_err(retry)?.size)
+    }
+
     /// Returns the names of the container's objects.
     ///
     /// # Errors

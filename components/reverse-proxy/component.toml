@@ -1,13 +1,16 @@
 memory = "64 MiB"
-runs = ["edge"]
+runs = ["edge", "network"]
 
 [settings]
 acme = "https://acme-v02.api.letsencrypt.org/directory"
 https = "443"
 http = "80"
+relay-https = "127.0.0.1:7843"
+relay-access = "7844"
 
 [grants]
 key = true
-sockets = { listen = [80, 443] }
+state = true
+sockets = { listen = [80, 443], loopback = ["relay-access"], connect = ["127.0.0.1:7843"], network = true }
 http = ["acme-v02.api.letsencrypt.org"]
 topics = { "locket:declaration@1" = ["read", "watch"], "locket:certificate@1" = ["read", "watch", "produce"] }

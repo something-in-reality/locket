@@ -11,6 +11,7 @@
 # - `kernel`: `locket-kernel`, the program a host runs, with the release and no image, so a host's
 #   store holds the components of its release from the start and its closure no image.
 # - `launcher`, on a Mac: the program launchd runs as the daemons `locket` and `locket-activate`.
+# - `iroh-relay`: iroh's relay server, which an edge runs where the locket states a relay.
 #
 # `workspace`, a module argument of each system, holds what checks.nix and dev.nix build with.
 {
@@ -272,6 +273,19 @@ in
             {
               LOCKET_COMPONENTS = components;
             };
+        # iroh's relay server, the `iroh-relay` of the version the workspace's `iroh` speaks, from
+        # its crate and the lock file it publishes.
+        iroh-relay = craneLib.buildPackage rec {
+          pname = "iroh-relay";
+          version = "1.6.0";
+          src = pkgs.fetchCrate {
+            inherit pname version;
+            hash = "sha256-F7RMXJTjBQJBQeKpeFeREMrLqcyn9J22I9z5HxNWrQE=";
+          };
+          cargoExtraArgs = "--locked --features server --bin iroh-relay";
+          doCheck = false;
+          meta.mainProgram = "iroh-relay";
+        };
         default = locket;
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {

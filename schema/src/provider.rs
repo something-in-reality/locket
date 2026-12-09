@@ -1,17 +1,19 @@
 //! The values of the providers' interfaces, generated from their WIT, and the request of each of
 //! their functions.
 //!
-//! `locket:machine/provider` ([`machine`]), `locket:dns/provider` ([`dns`]) and
-//! `locket:bucket/provider` ([`bucket`]) each plan: read a vendor's account and return the changes
-//! that make it hold what is stated. Each then applies: makes the changes a plan returned and
-//! answers an outcome for each. `locket:machine/provider` also lists the machines it made, as the
-//! account holds them, with the addresses the account assigned them.
+//! `locket:machine/provider` ([`machine`]), `locket:dns/provider` ([`dns`]),
+//! `locket:bucket/provider` ([`bucket`]) and `locket:account/provider` ([`account`]) each plan:
+//! read a vendor's account and return the changes that make it hold what is stated. Each then
+//! applies: makes the changes a plan returned and answers an outcome for each.
+//! `locket:machine/provider` also lists the machines it made, as the account holds them, with the
+//! addresses the account assigned them. `locket:cost/provider` ([`cost`]) answers what an account
+//! was charged.
 //!
 //! Each package's values are its interface `types`, which its `provider` uses: wit-bindgen
 //! generates them here once, serde-derived, and a component that exports the interface takes
 //! them through its bindings' `with`. A value's postcard is the value the kernel carries.
 //!
-//! Each writes itself as a person reads it in a plan: a change as `+`, `~` or `-` and its
+//! Each writes itself as a person reads it in a plan: a change as `+`, `~`, `±` or `-` and its
 //! resource.
 
 use std::fmt;
@@ -22,7 +24,7 @@ use crate::declaration;
 use crate::native::Request;
 
 /// wit-bindgen's types of the interfaces `types` of `locket:machine`, `locket:dns`,
-/// `locket:bucket` and `locket:deploy`.
+/// `locket:bucket`, `locket:account`, `locket:cost` and `locket:deploy`.
 #[allow(
     missing_docs,
     missing_debug_implementations,
@@ -40,6 +42,8 @@ pub(crate) mod bindings {
                 import locket:machine/types@1.0.0;
                 import locket:dns/types@1.0.0;
                 import locket:bucket/types@1.0.0;
+                import locket:account/types@1.0.0;
+                import locket:cost/types@1.0.0;
                 import locket:deploy/types@1.0.0;
             }
         "#,
@@ -48,6 +52,8 @@ pub(crate) mod bindings {
             "../locket/wit/machine.wit",
             "../locket/wit/dns.wit",
             "../locket/wit/bucket.wit",
+            "../locket/wit/account.wit",
+            "../locket/wit/cost.wit",
             "../locket/wit/deploy.wit",
         ],
         additional_derives: [
@@ -199,6 +205,85 @@ pub mod bucket {
     }
 }
 
+/// `locket:account/provider`: a vendor's account, held to its file.
+pub mod account {
+    pub use super::bindings::locket::account::types::{Change, Outcome, Resource, Update};
+
+    use super::Request;
+
+    /// The interface, as a world names it.
+    pub const INTERFACE: &str = "locket:account/provider@1.0.0";
+
+    /// `plan`: the changes that make the account hold what its file states.
+    #[derive(
+        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
+    )]
+    pub struct Plan {
+        /// The account's name: its file's stem.
+        pub account: String,
+        /// The text of its file.
+        pub settings: String,
+    }
+
+    impl Request for Plan {
+        const INTERFACE: &'static str = INTERFACE;
+        const FUNCTION: &'static str = "plan";
+        type Response = Vec<Change>;
+    }
+
+    /// `apply`: makes the changes a plan of the account returned.
+    #[derive(
+        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
+    )]
+    pub struct Apply {
+        /// The account's name.
+        pub account: String,
+        /// The changes, in order.
+        pub changes: Vec<Change>,
+    }
+
+    impl Request for Apply {
+        const INTERFACE: &'static str = INTERFACE;
+        const FUNCTION: &'static str = "apply";
+        type Response = Vec<Outcome>;
+    }
+}
+
+/// `locket:cost/provider`: what an account was charged.
+pub mod cost {
+    pub use super::bindings::locket::cost::types::{Charge, Month};
+
+    use super::Request;
+
+    /// The interface, as a world names it.
+    pub const INTERFACE: &str = "locket:cost/provider@1.0.0";
+
+    /// `cost`: what the account was charged in its current and its previous invoice month; none
+    /// where its file names no billing export.
+    #[derive(
+        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
+    )]
+    pub struct Cost {
+        /// The account's name: its file's stem.
+        pub account: String,
+        /// The text of its file.
+        pub settings: String,
+    }
+
+    impl Request for Cost {
+        const INTERFACE: &'static str = INTERFACE;
+        const FUNCTION: &'static str = "cost";
+        type Response = Option<Vec<Month>>;
+    }
+
+    impl Month {
+        /// Returns the amount of every charge of the month, in millionths of its currency's unit.
+        pub fn total(&self) -> i64 {
+            self.charges.iter().map(|charge| charge.micros).sum()
+        }
+    }
+}
+
 impl From<declaration::Platform> for machine::Platform {
     /// Returns the platform as the interfaces carry it.
     fn from(platform: declaration::Platform) -> machine::Platform {
@@ -316,6 +401,13 @@ impl fmt::Display for dns::Record {
     }
 }
 
+impl fmt::Display for account::Resource {
+    /// Writes what the thing is, its name and its state: `setting ssl "strict"`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {} {}", self.kind, self.name, self.value)
+    }
+}
+
 impl fmt::Display for bucket::Bucket {
     /// Writes the bucket's name and its settings: `backups location=EU`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -324,18 +416,22 @@ impl fmt::Display for bucket::Bucket {
     }
 }
 
-/// Implements `Display` for a package's `change` and `outcome`.
+/// Implements `Display` for a package's `change`, with its case `$replace` where it has one, and
+/// its `outcome`.
 macro_rules! written {
-    ($package:ident) => {
+    ($package:ident $(, $replace:ident)?) => {
         impl fmt::Display for $package::Change {
-            /// Writes `+` and the resource made, `~` and the resource as held and as stated, or
-            /// `-` and the resource removed.
+            /// Writes `+` and the resource made, `~` and the resource as held and as stated, `±`
+            /// and the resource replaced as held and as stated, or `-` and the resource removed.
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 match self {
                     $package::Change::Create(resource) => write!(f, "+ {resource}"),
                     $package::Change::Update(update) => {
                         write!(f, "~ {} -> {}", update.from, update.to)
                     }
+                    $($package::Change::$replace(update) => {
+                        write!(f, "± {} -> {}", update.from, update.to)
+                    })?
                     $package::Change::Delete(resource) => write!(f, "- {resource}"),
                 }
             }
@@ -354,9 +450,10 @@ macro_rules! written {
     };
 }
 
-written!(machine);
+written!(machine, Replace);
 written!(dns);
 written!(bucket);
+written!(account);
 
 #[cfg(test)]
 mod tests {
@@ -368,6 +465,14 @@ mod tests {
         dns::Record {
             name: name.into(),
             kind,
+            value: value.into(),
+        }
+    }
+
+    fn setting(value: &str) -> account::Resource {
+        account::Resource {
+            kind: "setting".into(),
+            name: "ssl".into(),
             value: value.into(),
         }
     }
@@ -407,7 +512,21 @@ mod tests {
             })
             .to_string(),
             bucket::Change::Delete(backups).to_string(),
-            machine::Change::Create(machine).to_string(),
+            machine::Change::Create(machine.clone()).to_string(),
+            machine::Change::Replace(machine::Update {
+                from: machine.clone(),
+                to: machine::Machine {
+                    settings: vec![("zone".into(), "us-central1-b".into())],
+                    addresses: Vec::new(),
+                    ..machine
+                },
+            })
+            .to_string(),
+            account::Change::Update(account::Update {
+                from: setting("\"off\""),
+                to: setting("\"strict\""),
+            })
+            .to_string(),
             dns::Outcome::Failed("api.example.org answered 403: no".into()).to_string(),
         ];
         expect![[r#"
@@ -415,6 +534,8 @@ mod tests {
             ~ www.example.org A 192.0.2.1 -> www.example.org A 192.0.2.2
             - backups location=EU
             + forge aarch64-linux zone=us-central1-a tcp 22,443 udp 41641 at 203.0.113.7
+            ± forge aarch64-linux zone=us-central1-a tcp 22,443 udp 41641 at 203.0.113.7 -> forge aarch64-linux zone=us-central1-b tcp 22,443 udp 41641
+            ~ setting ssl "off" -> setting ssl "strict"
             failed: api.example.org answered 403: no"#]]
         .assert_eq(&lines.join("\n"));
     }

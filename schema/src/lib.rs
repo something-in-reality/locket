@@ -181,10 +181,12 @@ pub mod setting {
     /// The key the component's host derives for it, as 64 hexadecimal digits: set where the
     /// component is granted `key`.
     pub const KEY: &str = "key";
+    /// The DNS name the locket's relay is served at: set on a host of a locket that states one.
+    pub const RELAY: &str = "relay";
 
     /// Returns whether `name` is a setting the kernel gives, which no file states.
     pub fn is_kernels(name: &str) -> bool {
-        matches!(name, HOST | LOCKET | LOCKET_ID | KEY)
+        matches!(name, HOST | LOCKET | LOCKET_ID | KEY | RELAY)
     }
 
     /// The locket's directory on the host the `locket` command runs on: set where a component's
@@ -251,12 +253,13 @@ pub trait Event: Serialize + DeserializeOwned + Schema {
 const PERIOD: u64 = 30 * 24 * 60 * 60;
 
 /// Returns each of locket's own topics, and what it keeps.
-pub fn keep() -> [(Topic, Keep); 12] {
+pub fn keep() -> [(Topic, Keep); 13] {
     [
         (Signed::TOPIC, Keep::Every),
         (nix::Derivation::TOPIC, Keep::Period(PERIOD)),
         (nix::Run::TOPIC, Keep::Period(PERIOD)),
         (blob::COMPONENT, Keep::Newest),
+        (blob::BACKUP, Keep::Newest),
         (nix::NAR, Keep::Newest),
         (nix::Narinfo::TOPIC, Keep::Newest),
         (nix::Switch::TOPIC, Keep::Period(PERIOD)),

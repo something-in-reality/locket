@@ -16,12 +16,10 @@
 //! host's is in flight waits for it, with no backoff.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
 use std::time::Duration;
 
 use locket::schema::Name;
 use locket::schema::certificate::Certificate;
-use locket::schema::declaration::Declaration;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject as _;
 
@@ -50,22 +48,6 @@ pub(crate) fn renewal(chain: &str) -> Option<u64> {
     let from = u64::try_from(validity.not_before.timestamp()).ok()?;
     let to = u64::try_from(validity.not_after.timestamp()).ok()?;
     Some(to - to.saturating_sub(from) / 3)
-}
-
-/// Returns the DNS names `declaration`'s components serve, in lowercase, but those `passed`
-/// passes through.
-pub(crate) fn names(
-    declaration: &Declaration,
-    passed: &BTreeMap<String, SocketAddr>,
-) -> BTreeSet<String> {
-    let names = declaration
-        .components
-        .values()
-        .flat_map(|component| &component.names);
-    names
-        .map(|name| name.to_ascii_lowercase())
-        .filter(|name| !passed.contains_key(name))
-        .collect()
 }
 
 /// The failed orders of a name, and when it is due again.
@@ -250,10 +232,6 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::Hash;
-    use locket::schema::blob::Object;
-    use locket::schema::declaration::{Component, Grants, Source, World};
-
     use super::*;
 
     const DAY: u64 = 24 * 60 * 60;
@@ -476,41 +454,5 @@ mod tests {
             state(&["example.org"], held).plan(FROM + DAY).remove,
             ["gone.example.org"]
         );
-    }
-
-    #[test]
-    fn every_name_of_the_declaration_is_held_but_those_passed_through() {
-        let component = |names: &[&str]| Component {
-            source: Source::Blob(Object {
-                hash: Hash([0; 32]),
-                size: 0,
-            }),
-            world: World::default(),
-            hosts: Vec::new(),
-            names: names.iter().map(|&name| name.to_owned()).collect(),
-            settings: BTreeMap::new(),
-            grants: Grants::default(),
-            memory: 0,
-        };
-        let declaration = Declaration {
-            locket: Name::from_static("test"),
-            serial: 1,
-            hosts: BTreeMap::new(),
-            stores: Vec::new(),
-            components: BTreeMap::from([
-                (Name::from_static("one"), component(&["One.example.org"])),
-                (
-                    Name::from_static("two"),
-                    component(&["two.example.org", "git.example.org"]),
-                ),
-            ]),
-            topics: BTreeMap::new(),
-        };
-        let passed = BTreeMap::from([(
-            "git.example.org".to_owned(),
-            "127.0.0.1:2222".parse().expect("an address"),
-        )]);
-        let names: Vec<String> = names(&declaration, &passed).into_iter().collect();
-        assert_eq!(names, ["one.example.org", "two.example.org"]);
     }
 }

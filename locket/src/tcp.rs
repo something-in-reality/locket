@@ -84,6 +84,23 @@ fn socket_address(address: SocketAddr) -> IpSocketAddress {
     }
 }
 
+/// Returns `address`, as `wasi:sockets` names it, as std's.
+fn socket_addr(address: IpSocketAddress) -> SocketAddr {
+    match address {
+        IpSocketAddress::Ipv4(address) => {
+            let (a, b, c, d) = address.address;
+            SocketAddr::from(([a, b, c, d], address.port))
+        }
+        IpSocketAddress::Ipv6(address) => {
+            let (a, b, c, d, e, f, g, h) = address.address;
+            let ip = std::net::Ipv6Addr::new(a, b, c, d, e, f, g, h);
+            let v6 =
+                std::net::SocketAddrV6::new(ip, address.port, address.flow_info, address.scope_id);
+            SocketAddr::V6(v6)
+        }
+    }
+}
+
 /// Returns the family of `address`.
 fn family(address: &IpSocketAddress) -> IpAddressFamily {
     match address {
@@ -120,7 +137,7 @@ pub struct Tcp {
     position: usize,
     write: Write,
     // The socket and the futures of its two directions live as long as the connection.
-    _socket: TcpSocket,
+    socket: TcpSocket,
     _received: FutureReader<Result<(), ErrorCode>>,
     _sent: FutureReader<Result<(), ErrorCode>>,
 }
@@ -142,6 +159,26 @@ impl Tcp {
         let socket = TcpSocket::create(family(&address)).map_err(SocketError)?;
         socket.connect(address).await.map_err(SocketError)?;
         Ok(Tcp::new(socket))
+    }
+
+    /// Returns the address of the connection's peer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SocketError`] where the socket is no longer connected.
+    pub fn peer(&self) -> Result<SocketAddr, SocketError> {
+        let address = self.socket.get_remote_address().map_err(SocketError)?;
+        Ok(socket_addr(address))
+    }
+
+    /// Returns the address of this end of the connection: the address the peer reached.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SocketError`] where the socket is no longer bound.
+    pub fn local(&self) -> Result<SocketAddr, SocketError> {
+        let address = self.socket.get_local_address().map_err(SocketError)?;
+        Ok(socket_addr(address))
     }
 
     /// Puts `bytes` back before what is yet to be read: the next reads return them first.
@@ -166,7 +203,7 @@ impl Tcp {
             buffer: Vec::new(),
             position: 0,
             write: Write::Idle(writer),
-            _socket: socket,
+            socket,
             _received: receiving,
             _sent: sent,
         }

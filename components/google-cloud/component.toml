@@ -2,5 +2,5 @@ memory = "256 MiB"
 runs = ["account"]
 
 [grants]
-http = ["oauth2.googleapis.com", "compute.googleapis.com", "storage.googleapis.com"]
+http = ["oauth2.googleapis.com", "compute.googleapis.com", "storage.googleapis.com", "bigquery.googleapis.com"]
 filesystem = { "images" = "read" }

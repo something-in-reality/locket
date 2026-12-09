@@ -7,8 +7,10 @@
 //! native components. The release is a few of the tree's components, built first by `nix/gate`
 //! and read from `target/wasm32-wasip3/release`, beside their `world.wit`, `deps/` and
 //! `component.toml`. The program `nix` of every kernel is one stand-in: it evaluates each host's
-//! configuration as the test sets it, copies nothing, and fails every build as nix does. The
-//! vendors `cloudflare` and `google-cloud` reach are the stand-ins of [`vendors`].
+//! configuration as the test sets it, copies nothing, and fails every build as nix does; a Mac's
+//! `readlink` and `launchctl` answer as a Mac that runs [`DARWIN`] and runs no activation. The
+//! vendors `cloudflare` and `google-cloud` reach are the stand-ins of [`vendors`]. The machine the
+//! command runs on is no host, unless a test names it as one, with programs of its own.
 
 mod common;
 mod vendors;
@@ -21,17 +23,18 @@ use std::time::Duration;
 use common::{copy, name, source, wasm, within};
 use expect_test::expect;
 use futures::FutureExt as _;
-use identity::{Root, Seed};
+use identity::{Credential, Names, Root, Seed};
 use kernel::Directories;
-use kernel::test::{Locket, Output};
+use kernel::test::{Locket, Output, Programs};
 use locket_cli::files;
 use locket_cli::status::Shown;
-use locket_cli::{Command, Exit, Options, Refusal, Release};
+use locket_cli::{Command, Exit, Machine, Options, Refusal, Release};
 use log::Offset;
 use manifest::SecretFile;
 use runtime::Command as Program;
 use schema::Event as _;
 use schema::declaration::{Declaration, Setting, Signed};
+use schema::nix::StorePath;
 use serde_json::{Value, json};
 
 use crate::vendors::{Cloudflare, Google, PROJECT, SERVICE_ACCOUNT_KEY};
@@ -41,6 +44,12 @@ const EXETER: &str = "exeter";
 
 /// The locket's name, as the test locket's keys derive by it.
 const LOCKET: &str = "test";
+
+/// The Mac a deploy brings in.
+const MAC: &str = "mac";
+
+/// The system the Mac is brought in on, which it runs.
+const DARWIN: &str = "/nix/store/2c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-darwin-system-mac";
 
 /// The derivation of a host's system, as the stand-in evaluates it.
 fn system(host: &str) -> String {
@@ -80,26 +89,37 @@ fn configuration(host: &str, platform: &str, network: Value, secrets: Value) -> 
     })
 }
 
-/// What the stand-in evaluates: each configuration of `nixosConfigurations`, by name.
+/// What the stand-in evaluates: each configuration, by name.
 type Evaluation = Arc<Mutex<BTreeMap<String, Value>>>;
 
-/// Returns the stand-in `nix`: it prints `evaluation` of `nixosConfigurations` and nothing of
-/// `darwinConfigurations`, fails each build as nix does, and answers anything else with nothing.
+/// Returns the stand-in `nix`: it prints of `evaluation` each configuration of a darwin platform
+/// as `darwinConfigurations` and each other as `nixosConfigurations`, fails each build as nix
+/// does, and answers anything else with nothing.
 fn nix(
     evaluation: Evaluation,
 ) -> impl Fn(Program, Vec<u8>) -> std::future::Ready<Output> + Send + Sync + 'static {
     move |command: Program, _| {
         let arguments = &command.arguments;
         let names = |output: &str| arguments.iter().any(|a| a.ends_with(&format!("#{output}")));
-        let printed = |json: Value| Output {
-            stdout: json.to_string().into(),
-            ..Output::default()
+        let printed = |darwin: bool| {
+            let evaluation = evaluation.lock().expect("the evaluation");
+            let of = evaluation.iter().filter(|(_, configuration)| {
+                let platform = configuration["platform"].as_str().unwrap_or_default();
+                platform.ends_with("-darwin") == darwin
+            });
+            let json = Value::Object(
+                of.map(|(name, value)| (name.clone(), value.clone()))
+                    .collect(),
+            );
+            Output {
+                stdout: json.to_string().into(),
+                ..Output::default()
+            }
         };
         let output = if names("nixosConfigurations") {
-            let evaluation = evaluation.lock().expect("the evaluation");
-            printed(Value::Object(evaluation.clone().into_iter().collect()))
+            printed(false)
         } else if names("darwinConfigurations") {
-            printed(json!({}))
+            printed(true)
         } else if arguments.iter().any(|argument| argument == "build") {
             let message = format!(
                 "error: builder for '{}' failed with exit code 1",
@@ -118,12 +138,26 @@ fn nix(
     }
 }
 
-/// A test locket, and the command's directory beside it.
+/// Returns the output of a Mac's `readlink` and `launchctl`: the Mac runs [`DARWIN`], and its
+/// activation's job has never run.
+fn mac(command: Program, _: Vec<u8>) -> std::future::Ready<Output> {
+    let stdout = match command.program.as_str() {
+        "readlink" => format!("{DARWIN}\n{DARWIN}\n"),
+        _ => "state = not running\nlast exit code = (never exited)\n".to_owned(),
+    };
+    std::future::ready(Output {
+        stdout: stdout.into(),
+        ..Output::default()
+    })
+}
+
+/// A test locket, the command's directory beside it, and the machine the command runs on.
 struct Test {
     locket: Arc<Locket>,
     evaluation: Evaluation,
     cloudflare: Arc<Mutex<Cloudflare>>,
     directory: tempfile::TempDir,
+    machine: Machine,
 }
 
 /// Returns the test locket of `hosts`, each waiting for a declaration, with the components
@@ -135,7 +169,9 @@ async fn built(hosts: &[&str], release: &[&str], files: &str) -> Test {
     let google = Arc::new(Mutex::new(Google::default()));
     let mut builder = Locket::builder()
         .seed(18)
-        .program("nix", nix(evaluation.clone()));
+        .program("nix", nix(evaluation.clone()))
+        .program("readlink", mac)
+        .program("launchctl", mac);
     for host in hosts {
         builder = builder.undeclared(host);
     }
@@ -164,12 +200,17 @@ async fn built(hosts: &[&str], release: &[&str], files: &str) -> Test {
         evaluation,
         cloudflare,
         directory: tempfile::tempdir().expect("a temporary directory"),
+        machine: Machine {
+            name: "operator".to_owned(),
+            system: "x86_64-linux".to_owned(),
+            proc: Arc::new(Programs::default()),
+        },
     };
     for host in hosts {
         let none = json!({ "services": [], "users": {} });
         test.evaluate(host, configuration(host, "x86_64-linux", json!({}), none));
         let root = test.locket.directories(host).root;
-        for directory in ["run/secrets", "nix/store"] {
+        for directory in ["run/secrets", "nix/store", "var/log/locket"] {
             std::fs::create_dir_all(root.join(directory)).expect("the host's directory");
         }
     }
@@ -246,6 +287,7 @@ impl Test {
             operator: Box::new(move |_, _, _, components, directories| {
                 async move { Ok(test.operator(components, directories).await) }.boxed()
             }),
+            machine: self.machine.clone(),
         }
     }
 
@@ -317,6 +359,7 @@ async fn diff_of_a_first_deploy_shows_the_declaration_and_what_is_built_and_chan
         + component log: on exeter
         + component proc: on exeter
         + component ssh: on exeter
+        + topic locket:backup@1: keeps the newest of each key
         + topic locket:certificate@1: keeps the newest of each key
         + topic locket:component@1: keeps the newest of each key
         + topic locket:dead-letter@1: keeps 30 days
@@ -411,7 +454,7 @@ async fn a_deploy_from_a_second_state_directory_learns_the_declaration_from_a_ho
     expect![[r#"
         = 1 host unchanged
         = 6 components unchanged
-        = 12 topics unchanged
+        = 13 topics unchanged
         = nix reaches filesystem /nix/store read; proc nix; topics locket:declaration@1 read, locket:derivation@1 watch, locket:run@1 produce+read; containers locket:component@1 write
         + build system of exeter: /nix/store/1c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-nixos-system-exeter.drv on x86_64-linux
     "#]]
@@ -574,4 +617,122 @@ async fn a_name_s_record_waits_for_the_machine_its_provider_makes() {
     );
     let cloudflare = test.cloudflare.lock().expect("the account");
     assert!(cloudflare.records.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sealed_file_a_mac_reads_is_a_setting_of_secrets_on_the_mac_sealed_to_it_alone() {
+    let mac =
+        "platform = \"aarch64-darwin\"\nroles = [\"builder\"]\nmodules = []\nusers = [\"dyl\"]";
+    let test = built(
+        &[EXETER, MAC],
+        &["deploy", "nix", "secrets"],
+        &locket(&[(EXETER, &exeter("", "")), (MAC, mac)]),
+    )
+    .await;
+    let key = test.key();
+    let netrc: SecretFile = "users/dyl/secrets/netrc.secret"
+        .parse()
+        .expect("a sealed file");
+    files::seal(&key, &test.files(), &netrc, b"machine example.org").expect("sealed");
+    let secrets = json!({ "services": [], "users": { "dyl": ["netrc"] } });
+    test.evaluate(
+        MAC,
+        configuration(MAC, "aarch64-darwin", json!({}), secrets),
+    );
+    let (exit, _) = test.consent("state").await;
+    assert_eq!(
+        exit.expect("the deploy runs"),
+        Exit::Failed,
+        "the build fails"
+    );
+    let published = test.published().await;
+    let secrets = &published[0].components["secrets"];
+    assert!(secrets.runs_on(MAC), "{:?}", secrets.hosts);
+    let Setting::Sealed(sealed) = &secrets.settings["dyl/netrc"] else {
+        panic!("the setting is sealed");
+    };
+    assert_eq!(sealed.keys().collect::<Vec<_>>(), [MAC]);
+    let host = key.child(&name(LOCKET)).child(&name(MAC));
+    let opened = Setting::open(&host, "secrets", "dyl/netrc", &sealed[MAC]);
+    assert_eq!(opened.expect("it opens on the Mac"), "machine example.org");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deploy_on_a_mac_the_files_name_builds_its_system_there_writes_its_credential_activates_it_and_converges()
+ {
+    let body =
+        "platform = \"aarch64-darwin\"\nroles = [\"store\", \"builder\"]\nmodules = []\nusers = []";
+    let mut test = built(&[MAC], &["deploy", "nix-darwin"], &locket(&[(MAC, body)])).await;
+    let none = json!({ "services": [], "users": {} });
+    test.evaluate(MAC, configuration(MAC, "aarch64-darwin", json!({}), none));
+    type Run = (Vec<String>, Vec<u8>);
+    let ran: Arc<Mutex<Vec<Run>>> = Arc::default();
+    let programs = Programs::default();
+    for program in ["nix", "sudo"] {
+        let ran = Arc::clone(&ran);
+        programs.insert(program, move |command: Program, stdin: Vec<u8>| {
+            let stdout = match command.program.as_str() {
+                "nix" => format!("{DARWIN}\n"),
+                _ => String::new(),
+            };
+            let words = std::iter::once(command.program).chain(command.arguments);
+            let record = (words.collect(), stdin);
+            ran.lock().expect("the record").push(record);
+            std::future::ready(Output {
+                stdout: stdout.into(),
+                ..Output::default()
+            })
+        });
+    }
+    test.machine = Machine {
+        name: MAC.to_owned(),
+        system: "aarch64-darwin".to_owned(),
+        proc: Arc::new(programs),
+    };
+    let (exit, shown) = test.consent("state").await;
+    assert_eq!(exit.expect("the deploy runs"), Exit::Converged, "{shown}");
+    let brought: String = shown
+        .lines()
+        .filter(|line| {
+            ["bring in", "brought in", "building"]
+                .iter()
+                .any(|of| line.contains(of))
+        })
+        .map(|line| format!("{line}\n"))
+        .collect();
+    expect![[r#"
+        + bring in mac: this Mac, its system built and activated here
+        … mac: building its system, then activating it through sudo
+        ✓ mac: brought in on <system>
+    "#]]
+    .assert_eq(&brought.replace(DARWIN, "<system>"));
+    let ran = ran.lock().expect("the record").clone();
+    let programs: Vec<String> = ran
+        .iter()
+        .map(|(words, _)| words[..2].join(" ").replace(DARWIN, "<system>"))
+        .collect();
+    assert_eq!(
+        programs,
+        [
+            "nix --extra-experimental-features",
+            "sudo /bin/sh",
+            "sudo <system>/sw/bin/nix-env",
+            "sudo <system>/activate",
+        ]
+    );
+    let names = Names {
+        locket: name(LOCKET),
+        host: name(MAC),
+    };
+    let credential = Credential::new(&test.key(), names, None)
+        .to_bytes()
+        .to_vec();
+    let fed: Vec<&[u8]> = ran.iter().map(|(_, stdin)| stdin.as_slice()).collect();
+    assert_eq!(fed, [&[][..], &credential[..], &[], &[]]);
+    let declaration = test.locket.host(MAC).declaration().expect("a declaration");
+    assert_eq!(declaration.serial, 2);
+    assert_eq!(
+        declaration.hosts[MAC].system,
+        Some(StorePath(DARWIN.to_owned()))
+    );
 }

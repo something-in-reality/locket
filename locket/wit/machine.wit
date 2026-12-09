@@ -71,6 +71,10 @@ interface types {
         /// Changes a machine the account holds.
         update(update),
 
+        /// Replaces a machine the account holds that does not change in place: removes it, then
+        /// makes it as stated.
+        replace(update),
+
         /// Removes a machine the provider made that is not stated.
         delete(machine),
     }

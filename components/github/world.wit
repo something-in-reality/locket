@@ -1,0 +1,10 @@
+package locket:github-component;
+
+/// Holds each GitHub owner the locket states to its file: exports `locket:account/provider`, and
+/// reaches GitHub's API through `wasi:http/client`.
+world github {
+    import wasi:http/client@0.3.2;
+    import wasi:config/store@0.2.0-rc.1;
+
+    export locket:account/provider@1.0.0;
+}

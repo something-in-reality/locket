@@ -104,8 +104,7 @@ struct Printed {
 struct Required {
     network: BTreeMap<String, Named>,
     firewall: Firewall,
-    #[serde(default)]
-    secrets: Option<Read>,
+    secrets: Read,
 }
 
 /// A name of `locket.network`.
@@ -190,10 +189,7 @@ impl Printed {
                 records,
             });
         }
-        let read = self.requirements.secrets.unwrap_or(Read {
-            services: Vec::new(),
-            users: BTreeMap::new(),
-        });
+        let read = self.requirements.secrets;
         Ok(Host {
             system: Derivation {
                 path: self.system,
@@ -303,7 +299,11 @@ mod tests {
             "laptop": {
                 "system": "/nix/store/1c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-darwin-system.drv",
                 "platform": "aarch64-darwin",
-                "requirements": { "network": {}, "firewall": { "tcp": [], "udp": [] } },
+                "requirements": {
+                    "network": {},
+                    "firewall": { "tcp": [], "udp": [] },
+                    "secrets": { "services": [], "users": {} },
+                },
             },
         });
         let hosts = hosts(&serde_json::to_vec(&json).expect("JSON")).expect("the hosts");
@@ -332,7 +332,7 @@ mod tests {
         );
         let laptop = &hosts["laptop"];
         assert!(laptop.secrets.services.is_empty() && laptop.secrets.users.is_empty());
-        let unknown = serde_json::json!({ "a": { "system": "/nix/store/a.drv", "platform": "mips", "requirements": { "network": {}, "firewall": { "tcp": [], "udp": [] } } } });
+        let unknown = serde_json::json!({ "a": { "system": "/nix/store/a.drv", "platform": "mips", "requirements": { "network": {}, "firewall": { "tcp": [], "udp": [] }, "secrets": { "services": [], "users": {} } } } });
         assert!(matches!(
             super::hosts(&serde_json::to_vec(&unknown).expect("JSON")),
             Err(Error::Invalid { .. })

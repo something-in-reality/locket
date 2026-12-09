@@ -105,7 +105,12 @@ fn release() -> BTreeMap<Name, Stated> {
         ),
         (
             name("reverse-proxy"),
-            stated(r#"["edge"]"#, &[HTTP_HANDLER], &[], ""),
+            stated(
+                r#"["edge", "network"]"#,
+                &[HTTP_HANDLER],
+                &[HTTP_HANDLER],
+                "",
+            ),
         ),
         (name("secrets"), stated(r#"["nixos"]"#, &[], &[OPENER], "")),
         (
@@ -435,17 +440,84 @@ fn a_host_that_reads_sealed_files_and_runs_no_opener_is_refused() {
 }
 
 #[test]
-fn the_edge_passes_a_name_s_https_through_and_notes_each_other_port() {
-    let declared = declared();
-    let proxy = &declared.declaration.components["reverse-proxy"].settings;
+fn a_host_s_network_is_each_name_its_modules_serve_on_a_port_and_the_edges_are_its_edge_hosts() {
+    let declaration = declared().declaration;
+    let mail = BTreeMap::from([(443, 10443), (25, 10025)]);
     assert_eq!(
-        proxy["pass-through"],
-        Setting::Value("mail.example.org = 127.0.0.1:10443".into())
+        declaration.hosts[&name("exeter")].network,
+        BTreeMap::from([("mail.example.org".to_owned(), mail)])
     );
-    assert!(declared.notes.contains(&Note::Unforwarded {
+    assert!(declaration.hosts[&name("forge")].network.is_empty());
+    assert_eq!(declaration.edges, [name("exeter")]);
+}
+
+#[test]
+fn network_places_a_component_on_each_host_whose_modules_serve_a_name_on_a_port() {
+    let mut served = evaluated();
+    served.hosts[1].1.network.push(Network {
+        name: "git.example.org".into(),
+        ports: vec![Forward { port: 22, to: 2222 }],
+        records: Vec::new(),
+    });
+    served.hosts[2].1.network.push(Network {
+        name: "notes.example.org".into(),
+        ports: Vec::new(),
+        records: vec![Record {
+            name: "notes.example.org".into(),
+            kind: Kind::Txt,
+            value: "v=spf1 -all".into(),
+        }],
+    });
+    let files = files();
+    let declared = declare(&files, locket_of(&files), &release(), &served, &exists())
+        .expect("the declaration");
+    let proxy = &declared.declaration.components["reverse-proxy"];
+    assert_eq!(hosts(proxy), ["exeter", "forge"]);
+}
+
+#[test]
+fn a_module_s_name_on_a_port_or_the_relay_on_a_locket_with_no_edge_is_refused() {
+    let text = LOCKET.replace("[\"store\", \"edge\"]", "[\"store\"]");
+    assert_eq!(
+        refusal(&stating(&text), &evaluated(), &exists()),
+        Error::Edgeless("mail.example.org".into())
+    );
+    let mut unserved = evaluated();
+    unserved.hosts[0].1.network.clear();
+    let text = text.replace(
+        "name = \"home\"",
+        "name = \"home\"\n    relay = \"relay.example.org\"",
+    );
+    assert_eq!(
+        refusal(&stating(&text), &unserved, &exists()),
+        Error::Edgeless("relay.example.org".into())
+    );
+}
+
+#[test]
+fn a_module_s_name_on_port_80_is_refused() {
+    let mut redirected = evaluated();
+    redirected.hosts[0].1.network[0]
+        .ports
+        .push(Forward { port: 80, to: 8080 });
+    assert_eq!(
+        refusal(&files(), &redirected, &exists()),
+        Error::Redirected("mail.example.org".into())
+    );
+}
+
+#[test]
+fn an_address_record_of_a_name_something_serves_is_refused() {
+    let mut addressed = evaluated();
+    addressed.hosts[0].1.network[0].records.push(Record {
         name: "mail.example.org".into(),
-        port: 25,
-    }));
+        kind: Kind::A,
+        value: "192.0.2.1".into(),
+    });
+    assert_eq!(
+        refusal(&files(), &addressed, &exists()),
+        Error::Addressed("mail.example.org".into())
+    );
 }
 
 #[test]
@@ -611,6 +683,12 @@ fn each_name_points_at_each_public_address_of_the_edge_and_goes_to_its_zone() {
     )
     .expect("the records");
     assert_eq!(pending.pending.len(), 2);
+    assert!(
+        pending
+            .pending
+            .iter()
+            .all(|pending| pending.vendor == "cloudflare")
+    );
     assert_eq!(
         records(
             &files,

@@ -64,7 +64,7 @@ mod own;
 pub mod test;
 mod wire;
 
-pub use runtime::{Clock, Command, Directories, Message, Pipe, Proc, Process};
+pub use runtime::{Clock, Command, Directories, Message, Pipe, Proc, Process, SystemProc};
 
 /// What a kernel fails to start at.
 #[derive(Debug, thiserror::Error)]
@@ -246,7 +246,7 @@ impl Builder {
             endpoint,
             directories,
             release: None,
-            proc: Arc::new(runtime::SystemProc),
+            proc: Arc::new(SystemProc),
             clock: Arc::new(runtime::SystemClock::new()),
             room: None,
             collect: blob::COLLECT,

@@ -1,13 +1,15 @@
-//! Cloudflare's API, called with the account's token.
+//! Cloudflare's API, called with the provider's token.
 
 use std::fmt;
 
 use bytes::Bytes;
-use http::Method;
+use http::{Method, StatusCode};
+use locket::http::Answer;
 use locket::schema::{Error, Result};
 use serde::de::{DeserializeOwned, IgnoredAny};
+use serde_json::Value;
 
-use crate::wire::{self, DnsRecord, Envelope, WriteRecord, Zone};
+use crate::wire::{self, DnsRecord, Envelope, Setting, WriteRecord, Zone};
 
 /// Cloudflare's API.
 const API: &str = "https://api.cloudflare.com/client/v4/";
@@ -32,14 +34,15 @@ impl Client {
         Client { token }
     }
 
-    /// Sends `method` to `path` with `query` and `body`, and returns the answer.
-    async fn call<T: DeserializeOwned>(
+    /// Sends `method` to `path` with `query` and `body`, and returns the answer, whatever its
+    /// status.
+    async fn send(
         &self,
         method: Method,
         path: &str,
         query: &[(&str, &str)],
         body: Bytes,
-    ) -> Result<Envelope<T>> {
+    ) -> Result<Answer> {
         let mut url = url::Url::parse(API)
             .expect("Cloudflare's API is a URL")
             .join(path)
@@ -48,7 +51,18 @@ impl Client {
             url.query_pairs_mut().extend_pairs(query);
         }
         let request = locket::http::request(method, url.as_str(), &self.token, body)?;
-        locket::http::send(request)
+        locket::http::send(request).await
+    }
+
+    /// Sends `method` to `path` with `query` and `body`, and returns the answer.
+    async fn call<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Bytes,
+    ) -> Result<Envelope<T>> {
+        self.send(method, path, query, body)
             .await?
             .success(wire::reason)?
             .json()
@@ -76,6 +90,69 @@ impl Client {
     /// Returns the zones the token reaches.
     pub(crate) async fn zones(&self) -> Result<Vec<Zone>> {
         self.pages("zones").await
+    }
+
+    /// Returns the zone named `name` the token reaches.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Reject`] where it reaches none of that name.
+    pub(crate) async fn zone(&self, name: &str) -> Result<Zone> {
+        let query = [("name", name)];
+        let answer: Envelope<Vec<Zone>> = self
+            .call(Method::GET, "zones", &query, Bytes::new())
+            .await?;
+        let named = |zone: &Zone| zone.name.trim_end_matches('.').eq_ignore_ascii_case(name);
+        answer
+            .result
+            .into_iter()
+            .find(named)
+            .ok_or_else(|| Error::Reject(format!("the token reaches no zone `{name}`")))
+    }
+
+    /// Returns the settings of the zone `zone`, by its id, as its list of them holds them.
+    pub(crate) async fn settings(&self, zone: &str) -> Result<Vec<Setting>> {
+        let path = format!("zones/{zone}/settings");
+        Ok(self
+            .call(Method::GET, &path, &[], Bytes::new())
+            .await?
+            .result)
+    }
+
+    /// Returns the setting `id` of the zone `zone`, or `None` where the zone holds none.
+    pub(crate) async fn setting(&self, zone: &str, id: &str) -> Result<Option<Setting>> {
+        let path = format!("zones/{zone}/settings/{id}");
+        let answer = self.send(Method::GET, &path, &[], Bytes::new()).await?;
+        if answer.status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let answer: Envelope<Setting> = answer.success(wire::reason)?.json()?;
+        Ok(Some(answer.result))
+    }
+
+    /// Sets the setting `id` of the zone `zone` to `value`, and returns it as Cloudflare holds
+    /// it.
+    pub(crate) async fn set_setting(&self, zone: &str, id: &str, value: &Value) -> Result<Setting> {
+        let path = format!("zones/{zone}/settings/{id}");
+        let body = locket::http::json(&serde_json::json!({ "value": value }));
+        Ok(self.call(Method::PATCH, &path, &[], body).await?.result)
+    }
+
+    /// Returns the bot management of the zone `zone`: its fields, as Cloudflare holds them.
+    pub(crate) async fn bot_management(&self, zone: &str) -> Result<Value> {
+        let path = format!("zones/{zone}/bot_management");
+        Ok(self
+            .call(Method::GET, &path, &[], Bytes::new())
+            .await?
+            .result)
+    }
+
+    /// Puts `fields` to the bot management of the zone `zone`, and returns its fields as
+    /// Cloudflare then holds them.
+    pub(crate) async fn put_bot_management(&self, zone: &str, fields: &Value) -> Result<Value> {
+        let path = format!("zones/{zone}/bot_management");
+        let body = locket::http::json(fields);
+        Ok(self.call(Method::PUT, &path, &[], body).await?.result)
     }
 
     /// Returns the DNS records of the zone `zone`, by its id.

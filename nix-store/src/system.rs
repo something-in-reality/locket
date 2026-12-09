@@ -5,7 +5,9 @@
 //!
 //! A host switches to one system at a time: while its newest switch has not ended, a switch is
 //! to that switch's system; once it has, to the system the newest declaration states
-//! ([`target`]). A switch that has ended is not begun again for the same system.
+//! ([`target`]). A switch that has ended is not begun again for the same system. A switch to a
+//! system the host already runs is published done at once ([`begin`]), so `locket:switch@1` holds
+//! the system each host runs.
 
 use std::str::FromStr;
 
@@ -55,6 +57,17 @@ pub fn target<'a>(
 pub fn stage<'a>(target: &StorePath, last: Option<&'a Switch>) -> Option<&'a Stage> {
     last.filter(|switch| switch.system == *target)
         .map(|switch| &switch.stage)
+}
+
+/// Returns the stage a host publishes first of a switch to `target`, where `locket:switch@1`
+/// holds none to it since the newest to another, and the host runs `current`: the switch's success
+/// where it runs `target` already, and else `Substituting`.
+pub fn begin(target: &StorePath, current: &StorePath) -> Stage {
+    if current == target {
+        Stage::Done(Ok(()))
+    } else {
+        Stage::Substituting
+    }
 }
 
 /// Returns the command that substitutes `system` and its closure from `cache`, and from no other.
@@ -215,6 +228,12 @@ mod tests {
     }
 
     #[test]
+    fn a_switch_begins_by_substituting_or_publishes_success_where_the_host_runs_the_system() {
+        assert_eq!(begin(&path(NEW), &path(OLD)), Stage::Substituting);
+        assert_eq!(begin(&path(NEW), &path(NEW)), Stage::Done(Ok(())));
+    }
+
+    #[test]
     fn the_declared_system_is_the_host_s_in_the_declaration() {
         let host = Host {
             id: iroh_base::SecretKey::from_bytes(&[0; 32])
@@ -225,12 +244,14 @@ mod tests {
             platform: Platform::X86_64Linux,
             system: Some(path(NEW)),
             machine: None,
+            network: BTreeMap::new(),
         };
         let declaration = Declaration {
             locket: Name::from_static("test"),
             serial: 1,
             hosts: BTreeMap::from([(Name::from_static("york"), host)]),
             stores: Vec::new(),
+            edges: Vec::new(),
             components: BTreeMap::new(),
             topics: BTreeMap::new(),
         };

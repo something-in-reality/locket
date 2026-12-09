@@ -96,6 +96,9 @@ pub struct Declaration {
     pub hosts: BTreeMap<Name, Host>,
     /// The store hosts, which keep the log and the blobs it names, in order: the first leads.
     pub stores: Vec<Name>,
+    /// The edges, in order: the hosts the locket's names point at, whose components that import
+    /// `wasi:http/handler` listen on the ports the hosts' [`network`](Host::network) states.
+    pub edges: Vec<Name>,
     /// Each component, by name.
     pub components: BTreeMap<Name, Component>,
     /// Each topic, and what it keeps. A container is a topic.
@@ -115,6 +118,19 @@ pub struct Host {
     pub system: Option<nix::StorePath>,
     /// What makes the machine. `None` for a machine that exists.
     pub machine: Option<Machine>,
+    /// The names its modules serve, as nix states them of its system: each name's public ports,
+    /// on which the edges serve it, and the port of this host each reaches.
+    pub network: BTreeMap<String, BTreeMap<u16, u16>>,
+}
+
+impl Host {
+    /// Returns the ports of this host its [`network`](Host::network) reaches.
+    pub fn reached(&self) -> BTreeSet<u16> {
+        self.network
+            .values()
+            .flat_map(|ports| ports.values().copied())
+            .collect()
+    }
 }
 
 /// The platform of a host, in nix's names.
@@ -402,6 +418,10 @@ pub struct Sockets<P = u16> {
     pub loopback: Vec<P>,
     /// The addresses it connects to, each `host:port`.
     pub connect: Vec<String>,
+    /// The ports of the hosts' [`network`](Host::network): on an edge, it listens on each public
+    /// port any host states; on any host, it connects to each port of the loopback address its
+    /// own host's names reach.
+    pub network: bool,
 }
 
 impl<P> Default for Sockets<P> {
@@ -411,6 +431,7 @@ impl<P> Default for Sockets<P> {
             listen: Vec::new(),
             loopback: Vec::new(),
             connect: Vec::new(),
+            network: false,
         }
     }
 }
@@ -497,8 +518,11 @@ pub enum Problem {
     /// A store host is not among the hosts the declaration states.
     #[error("store host `{0}` is no host")]
     UnknownStore(Name),
-    /// Two components serve one name.
-    #[error("two components serve `{0}`")]
+    /// An edge is not among the hosts the declaration states.
+    #[error("edge `{0}` is no host")]
+    UnknownEdge(Name),
+    /// Two components, two hosts' modules, or a component and a host's modules serve one name.
+    #[error("`{0}` is served twice")]
     NamedTwice(String),
     /// A component is granted a topic or a container the declaration does not state.
     #[error("`{component}` is granted `{topic}`, which is no topic")]
@@ -649,26 +673,66 @@ impl Declaration {
             .collect()
     }
 
-    /// Returns the component that serves the DNS name `name`.
-    pub fn named(&self, name: &str) -> Option<&str> {
-        self.components
+    /// Returns where a request for the DNS name `name`, sent from the host `from`, is delivered:
+    /// to the component whose `names` hold it, on `from` where it runs there and else on its
+    /// first host; or, for a name of a host's [`network`](Host::network), to the component on
+    /// that host whose world imports and exports `wasi:http/handler`.
+    ///
+    /// Returns `None` for a name nothing serves, or a name of a host that runs no such component.
+    pub fn named(&self, name: &str, from: &str) -> Option<Placement> {
+        let app = self
+            .components
             .iter()
-            .find(|(_, component)| component.names.iter().any(|served| served == name))
-            .map(|(component, _)| component.as_str())
+            .find(|(_, component)| component.names.iter().any(|served| served == name));
+        if let Some((component, _)) = app {
+            let host = self.host(component, from)?;
+            return Some(Placement {
+                component: component.clone(),
+                host: host.parse().ok()?,
+            });
+        }
+        let (host, _) = self
+            .hosts
+            .iter()
+            .find(|(_, host)| host.network.contains_key(name))?;
+        let (component, _) = self.components.iter().find(|(_, component)| {
+            component.runs_on(host)
+                && lists(&component.world.imports, HTTP_HANDLER)
+                && lists(&component.world.exports, HTTP_HANDLER)
+        })?;
+        Some(Placement {
+            component: component.clone(),
+            host: host.clone(),
+        })
     }
 
-    /// Returns the hosts of the components whose world imports `wasi:http/handler`: the hosts
-    /// the locket's names point at.
-    pub fn edge(&self) -> Vec<&str> {
-        let mut hosts: Vec<&str> = self
-            .components
+    /// Returns whether `principal` may send a request for the DNS name `name` through its
+    /// imported `wasi:http/handler`: any that imports it, for a component's name; for a name of
+    /// a host's [`network`](Host::network), the component it is delivered to, on an edge, alone.
+    pub fn admits_name(&self, principal: &Principal, name: &str) -> bool {
+        let networked = self
+            .hosts
             .values()
-            .filter(|component| lists(&component.world.imports, HTTP_HANDLER))
-            .flat_map(|component| component.hosts.iter().map(Name::as_str))
-            .collect();
-        hosts.sort_unstable();
-        hosts.dedup();
-        hosts
+            .any(|host| host.network.contains_key(name));
+        if !networked {
+            return true;
+        }
+        let Principal::Component(sender) = principal else {
+            return false;
+        };
+        self.edges.contains(&sender.host)
+            && self
+                .named(name, sender.host.as_str())
+                .is_some_and(|placement| placement.component == sender.component)
+    }
+
+    /// Returns the public ports the hosts' [`network`](Host::network) states, on which the edges
+    /// serve them.
+    pub fn public(&self) -> BTreeSet<u16> {
+        self.hosts
+            .values()
+            .flat_map(|host| host.network.values().flat_map(BTreeMap::keys).copied())
+            .collect()
     }
 
     /// Returns the store hosts, the first leading.
@@ -689,6 +753,23 @@ impl Declaration {
             .filter(|store| !self.hosts.contains_key(*store))
             .map(|store| Problem::UnknownStore(store.clone()))
             .collect();
+        problems.extend(
+            self.edges
+                .iter()
+                .filter(|edge| !self.hosts.contains_key(*edge))
+                .map(|edge| Problem::UnknownEdge(edge.clone())),
+        );
+        let mut served: BTreeSet<&str> = BTreeSet::new();
+        let names = self
+            .components
+            .values()
+            .flat_map(|component| &component.names);
+        let names = names.chain(self.hosts.values().flat_map(|host| host.network.keys()));
+        for name in names {
+            if !served.insert(name) {
+                problems.push(Problem::NamedTwice(name.clone()));
+            }
+        }
         for (name, component) in &self.components {
             let routed = |interface: &&String| {
                 interface.starts_with("wasi:") || self.route(name.as_str(), interface).is_some()
@@ -710,11 +791,6 @@ impl Declaration {
                     component: name.clone(),
                     host: host.clone(),
                 });
-            }
-            for served in &component.names {
-                if self.named(served) != Some(name.as_str()) {
-                    problems.push(Problem::NamedTwice(served.clone()));
-                }
             }
             let grants = &component.grants;
             let granted = grants.topics.keys().chain(grants.containers.keys());
@@ -800,6 +876,7 @@ mod tests {
             platform: Platform::Aarch64Linux,
             system: None,
             machine: None,
+            network: BTreeMap::new(),
         }
     }
 
@@ -852,6 +929,7 @@ mod tests {
                 .map(|host| (name(host), self::host()))
                 .into(),
             stores: vec![name("exeter"), name("york")],
+            edges: vec![name("exeter")],
             components: components
                 .into_iter()
                 .map(|(component, c)| (name(component), c))
@@ -1013,6 +1091,49 @@ mod tests {
             declaration.problems(),
             [Problem::NamedTwice("example.org".into())]
         );
+        let mut declaration = self::declaration();
+        get(&mut declaration, "notes")
+            .names
+            .push("example.org".into());
+        let york = declaration.hosts.get_mut("york").expect("york");
+        york.network
+            .insert("example.org".into(), [(22, 2222)].into());
+        assert_eq!(
+            declaration.problems(),
+            [Problem::NamedTwice("example.org".into())]
+        );
+    }
+
+    #[test]
+    fn a_name_of_a_host_s_network_is_delivered_to_its_proxy_there_from_an_edge_alone() {
+        let mut declaration = declaration();
+        let proxy = component(&["exeter", "york"], &[HTTP_HANDLER], &[HTTP_HANDLER]);
+        declaration.components.insert(name("proxy"), proxy);
+        let mut site = component(&["york"], &[], &[HTTP_HANDLER]);
+        site.names.push("example.org".into());
+        declaration.components.insert(name("site"), site);
+        let york = declaration.hosts.get_mut("york").expect("york");
+        york.network
+            .insert("git.example.org".into(), [(22, 2222), (443, 8443)].into());
+        assert_eq!(
+            declaration.named("git.example.org", "exeter"),
+            Some(at("proxy", "york"))
+        );
+        assert_eq!(
+            declaration.named("example.org", "exeter"),
+            Some(at("site", "york"))
+        );
+        assert_eq!(declaration.named("unknown.example.org", "exeter"), None);
+        let from = |component: &str, host: &str| Principal::Component(at(component, host));
+        assert!(declaration.admits_name(&from("proxy", "exeter"), "git.example.org"));
+        assert!(!declaration.admits_name(&from("proxy", "york"), "git.example.org"));
+        assert!(!declaration.admits_name(&from("notes", "exeter"), "git.example.org"));
+        assert!(declaration.admits_name(&from("notes", "exeter"), "example.org"));
+        assert_eq!(declaration.public(), [22, 443].into());
+        assert_eq!(
+            declaration.hosts[&name("york")].reached(),
+            [2222, 8443].into()
+        );
     }
 
     #[test]
@@ -1102,6 +1223,7 @@ mod tests {
             serial,
             hosts: BTreeMap::new(),
             stores: Vec::new(),
+            edges: Vec::new(),
             components: BTreeMap::new(),
             topics: BTreeMap::new(),
         }
@@ -1146,17 +1268,17 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Signed f080ca28107b4521
-            Declaration 63374612c5817ea8
-            Host a075cb08dcc2dd09
+            Declaration 51f00571a03e8a4e
+            Host f5360d2dacf1d73c
             Platform 91d79741f9eda383
             Machine 0ecc51d4445973ab
-            Component 2d32ed82d172336d
+            Component 3c2bb0222486214f
             Source 096cf8ae1557bbd5
             World 8f906a1f47187c91
             Setting 7abaeaeaa71feb77
-            Grants 9d3c554baae8e0d0
+            Grants e27bfa4d19d4b60e
             Mode 1d104b3630824737
-            Sockets 56941f94583d8b23
+            Sockets 7f32677b2720ea37
             Use 256b50f9fb9645b3
         "#]]
         .assert_eq(&schemas!(

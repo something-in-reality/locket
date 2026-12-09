@@ -1,0 +1,66 @@
+//! `github`: holds each GitHub owner the locket states to its file.
+//!
+//! It exports `locket:account/provider`. An account is an owner, a user or an organization,
+//! `accounts/github/<login>.toml`, which states the organization's settings, its members, and its
+//! repositories. It reaches GitHub's REST API through `wasi:http/client`, granted [`HOST`] alone,
+//! with its setting [`TOKEN`], a personal access token that reaches every owner the locket
+//! states. A rate limit is answered `retry`.
+
+use bindings::exports::locket::account::provider::Guest;
+use locket::component::types;
+use locket::schema::provider::account::{Change, Outcome};
+use locket::setting;
+use provider::Account as _;
+
+use crate::file::File;
+use crate::owner::Owner;
+
+mod client;
+mod file;
+mod owner;
+mod wire;
+
+/// The host of GitHub's REST API: the one `wasi:http/client` is granted.
+pub const HOST: &str = "api.github.com";
+
+/// The setting that holds the token.
+pub const TOKEN: &str = "token";
+
+/// The component: it exports `locket:account/provider`.
+struct Component;
+
+impl Guest for Component {
+    async fn plan(account: String, settings: String) -> Result<Vec<Change>, types::Error> {
+        let file: File = settings.parse()?;
+        let stated = file.stated(&account);
+        let owner = Owner::new(setting(TOKEN)?, &account, file);
+        Ok(owner.plan(stated).await?)
+    }
+
+    async fn apply(account: String, changes: Vec<Change>) -> Result<Vec<Outcome>, types::Error> {
+        let owner = Owner::new(setting(TOKEN)?, &account, File::default());
+        Ok(provider::apply(&owner, changes).await?)
+    }
+}
+
+/// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Component`].
+mod bindings {
+    #![allow(unsafe_code)]
+
+    use super::Component;
+
+    wit_bindgen::generate!({
+        path: ".",
+        world: "locket:github-component/github",
+        with: {
+            "locket:component/types@1.0.0": ::locket::component::types,
+            "locket:account/types@1.0.0": ::locket::schema::provider::account,
+            "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
+            "wasi:http/types@0.3.2": ::wasip3::http::types,
+            "wasi:http/client@0.3.2": ::wasip3::http::client,
+            "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
+        },
+    });
+
+    export!(Component with_types_in self);
+}

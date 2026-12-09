@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
-use common::{ask, free, name, requirements, source, until, wasm, within, worlds};
+use common::{free, name, requirements, source, until, wasm, within, worlds};
 use futures::future::BoxFuture;
 use kernel::Kernel;
 use kernel::test::{Locket, Output};
@@ -365,7 +365,9 @@ impl Test {
             hosts: hosts.iter().map(|&host| host.to_owned()).collect(),
             apps: Vec::new(),
         };
-        ask(&self.operator, None, &name(DEPLOY), evaluate).await
+        let deploy = name(DEPLOY);
+        let response = self.operator.request(None, &deploy, evaluate);
+        within(90, response).await.map(|response| response.value)
     }
 
     /// Has `deploy` copy and publish `derivations`.
@@ -373,7 +375,9 @@ impl Test {
         let build = Build {
             derivations: derivations.to_vec(),
         };
-        ask(&self.operator, None, &name(DEPLOY), build).await
+        let deploy = name(DEPLOY);
+        let response = self.operator.request(None, &deploy, build);
+        within(90, response).await.map(|response| response.value)
     }
 
     /// Returns whether `locket:narinfo@1` holds the narinfo of `path`.

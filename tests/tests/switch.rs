@@ -464,19 +464,8 @@ async fn a_host_told_a_new_system_substitutes_switches_confirms_and_publishes_ea
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_host_that_already_runs_the_declared_system_publishes_nothing_and_runs_nothing_but_what_observes_it()
+async fn a_host_that_already_runs_the_declared_system_publishes_that_it_runs_it_once_and_runs_nothing_but_what_observes_it()
  {
-    let machine = Machine::new(NEW);
-    let mut test = built(NIXOS, &machine).await;
-    test.switch_to(NEW).await;
-    let observed = {
-        let machine = machine.clone();
-        move || std::future::ready(machine.count(&["systemctl", "show"]) > 0)
-    };
-    once(observed, |observed| *observed).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let switches = test.switches().await;
-    assert!(switches.is_empty(), "{switches:?}");
     let observing = |command: &Vec<String>| {
         matches!(
             command
@@ -484,11 +473,20 @@ async fn a_host_that_already_runs_the_declared_system_publishes_nothing_and_runs
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .as_slice(),
-            ["readlink", "-f" | "-m", ..] | ["systemctl", "show", ..]
+            ["readlink", "-f" | "-m", ..] | ["systemctl", "show", ..] | ["launchctl", "print", ..]
         )
     };
-    let commands = machine.commands();
-    assert!(commands.iter().all(observing), "{commands:?}");
+    for name in [NIXOS, NIX_DARWIN] {
+        let machine = Machine::new(NEW);
+        let mut test = built(name, &machine).await;
+        test.switch_to(NEW).await;
+        assert_eq!(test.ended(NEW).await, [Stage::Done(Ok(()))], "{name}");
+        test.switch_to(NEW).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(test.switches().await.len(), 1, "{name}");
+        let commands = machine.commands();
+        assert!(commands.iter().all(observing), "{name}: {commands:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

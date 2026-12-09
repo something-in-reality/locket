@@ -133,7 +133,7 @@ impl Account<Machine> for Guests {
     async fn apply(&self, change: Change) -> Result<Outcome> {
         match change {
             Change::Create(machine) => Ok(Outcome::Made(self.make(machine).await?)),
-            Change::Update(update) => Err(Error::Reject(format!(
+            Change::Update(update) | Change::Replace(update) => Err(Error::Reject(format!(
                 "guest `{}` is made once, and its Mac's system changes it",
                 update.to.host
             ))),

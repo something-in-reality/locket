@@ -192,12 +192,14 @@ mod tests {
             platform: Platform::X86_64Linux,
             system: Some(system()),
             machine: None,
+            network: BTreeMap::new(),
         };
         Declaration {
             locket: Name::from_static("home"),
             serial: 2,
             hosts: BTreeMap::from([(Name::from_static("exeter"), exeter)]),
             stores: vec![Name::from_static("exeter")],
+            edges: Vec::new(),
             components: BTreeMap::from([(Name::from_static("site"), site)]),
             topics: BTreeMap::new(),
         }

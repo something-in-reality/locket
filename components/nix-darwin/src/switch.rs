@@ -6,9 +6,11 @@
 //! launchd job [`LABEL`] started, which runs the profile's `activate` apart from the kernel; once
 //! the job has exited, the outcome is published: the Mac runs the system, or why it does not. A
 //! switch whose round did not start the job, as after a restart of the component, starts it
-//! again.
+//! again. A switch begins as [`system::begin`] states: a Mac that runs the system with no switch
+//! to it, as one `deploy` brought in, publishes that it runs it.
 
 use locket::schema::nix::{Stage, StorePath};
+use nix_store::system;
 
 /// The label of the launchd job that runs the activation of the system the profile names.
 pub const LABEL: &str = "org.nixos.locket-activate";
@@ -59,8 +61,7 @@ pub enum Step {
 pub fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step {
     let running = observed.current == *target;
     match stage {
-        None if running => Step::Wait,
-        None => Step::Publish(Stage::Substituting),
+        None => Step::Publish(system::begin(target, &observed.current)),
         Some(Stage::Substituting) if observed.substituted => Step::Publish(Stage::Switching),
         Some(Stage::Substituting) => Step::Substitute,
         Some(Stage::Done(_)) => Step::Wait,
@@ -118,12 +119,13 @@ mod tests {
     }
 
     #[test]
-    fn a_mac_begins_a_switch_to_a_system_it_does_not_run_and_waits_where_it_runs_it() {
+    fn a_mac_begins_a_switch_to_a_system_it_does_not_run_and_publishes_that_it_runs_one_no_switch_is_to()
+     {
         let old = observed(OLD, false, false, Job::Ended);
         assert_eq!(step(None, old), Step::Publish(Stage::Substituting));
         assert_eq!(
             step(None, observed(NEW, false, false, Job::Ended)),
-            Step::Wait
+            Step::Publish(Stage::Done(Ok(())))
         );
     }
 

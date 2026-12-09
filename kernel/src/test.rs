@@ -59,6 +59,13 @@ pub struct Builder {
     iroh: bool,
     /// The store hosts, in order.
     stores: Vec<Name>,
+    /// The edges, in order.
+    edges: Vec<Name>,
+    /// The names each host's modules serve: each name's public ports, and the port of the host
+    /// each reaches.
+    networks: BTreeMap<Name, BTreeMap<String, BTreeMap<u16, u16>>>,
+    /// The locket's relay, which each host's credential names.
+    relay: Option<identity::RelayUrl>,
     /// The topics the test states beside locket's own, and what each keeps.
     topics: BTreeMap<Topic, Keep>,
     /// The stand-in for each vendor's host a component's `wasi:http/client` reaches.
@@ -213,6 +220,39 @@ impl Builder {
         self
     }
 
+    /// Makes `hosts`, in order, the edges; none where unset.
+    ///
+    /// # Panics
+    ///
+    /// Panics where a host is no [`Name`].
+    pub fn edges(mut self, hosts: &[&str]) -> Builder {
+        self.edges = hosts.iter().map(|&host| name(host)).collect();
+        self
+    }
+
+    /// States that the modules of `host` serve the DNS name `served` on each public port of
+    /// `ports`, each reaching the port of the host beside it.
+    ///
+    /// # Panics
+    ///
+    /// Panics where `host` is no [`Name`].
+    pub fn network(mut self, host: &str, served: &str, ports: &[(u16, u16)]) -> Builder {
+        let networks = self.networks.entry(name(host)).or_default();
+        networks.insert(served.to_owned(), ports.iter().copied().collect());
+        self
+    }
+
+    /// States the locket's relay at the DNS name `name`, which each host's credential names.
+    ///
+    /// # Panics
+    ///
+    /// Panics where `name` is no DNS name.
+    pub fn relay(mut self, name: &str) -> Builder {
+        let url = format!("https://{name}/").parse().expect("a relay's URL");
+        self.relay = Some(url);
+        self
+    }
+
     /// Answers each request a component's `wasi:http/client` sends to `host`, which its grant
     /// allows, with `handler`: from the request, its body read whole, the response. A request to
     /// a host with no stand-in is refused, never sent to the network.
@@ -269,6 +309,7 @@ impl Builder {
             serial: 1,
             hosts: BTreeMap::new(),
             stores: self.stores.clone(),
+            edges: self.edges.clone(),
             components: BTreeMap::new(),
             topics: schema::keep().into_iter().chain(self.topics).collect(),
         };
@@ -324,12 +365,13 @@ impl Builder {
                 locket: NAME,
                 host: name.clone(),
             };
-            let credential = Credential::new(&root, names, None);
+            let credential = Credential::new(&root, names, self.relay.clone());
             let host = Host {
                 id: credential.seed().id(),
                 platform: Platform::X86_64Linux,
                 system: None,
                 machine: None,
+                network: self.networks.get(name).cloned().unwrap_or_default(),
             };
             declaration.hosts.insert(name.clone(), host);
             let directories = directories(directory.path(), name);
@@ -488,6 +530,9 @@ impl Locket {
             programs: Programs::default(),
             iroh: false,
             stores: Vec::new(),
+            edges: Vec::new(),
+            networks: BTreeMap::new(),
+            relay: None,
             topics: BTreeMap::new(),
             vendors: BTreeMap::new(),
             free: BTreeMap::new(),
@@ -617,7 +662,23 @@ impl Locket {
             component.runs_on(host) && imports.iter().any(|import| import == HTTP_HANDLER)
         });
         let (edge, _) = edge.unwrap_or_else(|| panic!("no component of `{host}` is at the edge"));
-        let response = self.host(host).runtime.http(edge, request).await;
+        self.http_from(host, edge, request).await
+    }
+
+    /// Sends `request` as the component `sender` of the host `host` sends it through its
+    /// imported `wasi:http/handler`: to the component that serves its authority's name. Returns
+    /// the response, or the status of a request that reaches none.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the locket has no such host.
+    pub async fn http_from(
+        &self,
+        host: &str,
+        sender: &Name,
+        request: http::Request<wasmtime_wasi_http::WasiBody>,
+    ) -> http::Response<wasmtime_wasi_http::WasiBody> {
+        let response = self.host(host).runtime.http(sender, request).await;
         response.expect("a started kernel runs")
     }
 

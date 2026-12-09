@@ -62,8 +62,8 @@ pub struct Component {
     pub topics: BTreeMap<Topic, Keep>,
 }
 
-/// Where a component of locket's release runs: on each host of a class or a role, or in the
-/// command's kernel.
+/// Where a component of locket's release runs: on each host of a class or a role, on each host
+/// whose modules serve a name, or in the command's kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, DeserializeFromStr)]
 pub enum Place {
     /// Each host of the class.
@@ -74,6 +74,8 @@ pub enum Place {
     Command,
     /// The command's kernel, where `accounts/<component>/` states an account.
     Account,
+    /// Each host whose modules serve a name on a port: `locket.network`.
+    Network,
 }
 
 impl FromStr for Place {
@@ -84,14 +86,15 @@ impl FromStr for Place {
         match text {
             "command" => Ok(Place::Command),
             "account" => Ok(Place::Account),
+            "network" => Ok(Place::Network),
             _ => text
                 .parse()
                 .map(Place::Class)
                 .or_else(|_| text.parse().map(Place::Role))
                 .map_err(|_| {
                     Error::Grammar(format!(
-                        "expected `nixos`, `darwin`, `store`, `builder`, `edge`, `command` or \
-                         `account`, found `{text}`"
+                        "expected `nixos`, `darwin`, `store`, `builder`, `edge`, `network`, \
+                         `command` or `account`, found `{text}`"
                     ))
                 }),
         }
@@ -105,6 +108,7 @@ impl fmt::Display for Place {
             Place::Role(role) => role.fmt(f),
             Place::Command => f.write_str("command"),
             Place::Account => f.write_str("account"),
+            Place::Network => f.write_str("network"),
         }
     }
 }
@@ -307,6 +311,7 @@ impl Component {
             listen: ports(&stated.listen)?,
             loopback: ports(&stated.loopback)?,
             connect: stated.connect.clone(),
+            network: stated.network,
         })
     }
 }
@@ -393,7 +398,7 @@ mod tests {
         [grants]
         filesystem = { "/var/lib/site" = "read" }
         state = true
-        sockets = { listen = [8080], loopback = ["port"], connect = ["127.0.0.1:5432"] }
+        sockets = { listen = [8080], loopback = ["port"], connect = ["127.0.0.1:5432"], network = true }
         http = ["api.example.org"]
         proc = ["git"]
         key = true
@@ -418,6 +423,7 @@ mod tests {
                 listen: vec![Port::Number(8080)],
                 loopback: vec![Port::Setting("port".into())],
                 connect: vec!["127.0.0.1:5432".into()],
+                network: true,
             },
             http: vec!["api.example.org".into()],
             proc: vec!["git".into()],

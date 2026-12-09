@@ -35,26 +35,6 @@ pub(crate) async fn within<T>(seconds: u64, future: impl Future<Output = T>) -> 
         .expect("in time")
 }
 
-/// Returns the response of the component `component` of `kernel`, or of the kernel of `host`, to
-/// `request`, sent again while it is answered `retry`, as its instance may still be starting, for
-/// a minute and a half.
-pub(crate) async fn ask<R: schema::native::Request + Clone>(
-    kernel: &kernel::Kernel,
-    host: Option<&Name>,
-    component: &Name,
-    request: R,
-) -> Result<R::Response, schema::Error> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
-    loop {
-        match kernel.request(host, component, request.clone()).await {
-            Err(schema::Error::Retry(_)) if tokio::time::Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            answered => return answered.map(|response| response.value),
-        }
-    }
-}
-
 /// Returns what `attempt` returns once it is `Ok`, trying again for a minute.
 pub(crate) async fn until<T, E: Debug, F: Future<Output = Result<T, E>>>(
     mut attempt: impl FnMut() -> F,

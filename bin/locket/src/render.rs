@@ -12,7 +12,7 @@ use schema::declaration::{Component, Declaration, Grants, Host, Mode, Source};
 use schema::deploy::Derivation;
 use schema::kernel::{Diagnostic, State, Status};
 use schema::nix::{Stage, Switch};
-use schema::provider::{dns, machine};
+use schema::provider::{account, dns, machine};
 use schema::{Keep, Name};
 use zeroize::Zeroizing;
 
@@ -23,6 +23,8 @@ pub enum Mark {
     New,
     /// `~`, yellow: changed.
     Change,
+    /// `±`, yellow: replaced.
+    Replace,
     /// `-`, red: removed.
     Remove,
     /// `=`, dimmed: unchanged.
@@ -46,6 +48,7 @@ impl Mark {
         match self {
             Mark::New => ('+', green.on_default()),
             Mark::Change => ('~', yellow.on_default()),
+            Mark::Replace => ('±', yellow.on_default()),
             Mark::Remove => ('-', red.on_default()),
             Mark::Same => ('=', Style::new().dimmed()),
             Mark::Done => ('✓', green.on_default()),
@@ -129,6 +132,13 @@ pub fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<
             format!("stores: {}", declaration.stores.join(", ")),
         ));
     }
+    if running.edges != declaration.edges {
+        lines.push(Line::new(
+            Mark::Change,
+            format!("edges: {}", declaration.edges.join(", ")),
+        ));
+    }
+    lines.extend(names(running, declaration));
     for (count, noun) in [
         (hosts, "host"),
         (components, "component"),
@@ -144,6 +154,44 @@ pub fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<
     lines
 }
 
+/// Returns a line for each name a host serves that is new, changed or removed from `running` to
+/// `declaration`: the name, its host, and each public port to the port of the host it reaches,
+/// `name mail.example.org on exeter: 25 → 10025, 443 → 10443`.
+fn names(running: &Declaration, declaration: &Declaration) -> Vec<Line> {
+    let served = |held: &Declaration| -> BTreeMap<(String, Name), BTreeMap<u16, u16>> {
+        held.hosts
+            .iter()
+            .flat_map(|(host, stated)| {
+                stated
+                    .network
+                    .iter()
+                    .map(|(name, ports)| ((name.clone(), host.clone()), ports.clone()))
+            })
+            .collect()
+    };
+    let (old, new) = (served(running), served(declaration));
+    let line = |mark: Mark, (name, host): &(String, Name), ports: &BTreeMap<u16, u16>| {
+        let ports: Vec<String> = ports
+            .iter()
+            .map(|(port, to)| format!("{port} → {to}"))
+            .collect();
+        Line::new(mark, format!("name {name} on {host}: {}", ports.join(", ")))
+    };
+    let keys: BTreeSet<&(String, Name)> = old.keys().chain(new.keys()).collect();
+    let mut lines = Vec::new();
+    for key in keys {
+        match (old.get(key), new.get(key)) {
+            (None, Some(ports)) => lines.push(line(Mark::New, key, ports)),
+            (Some(ports), None) => lines.push(line(Mark::Remove, key, ports)),
+            (Some(held), Some(ports)) if held != ports => {
+                lines.push(line(Mark::Change, key, ports));
+            }
+            _ => {}
+        }
+    }
+    lines
+}
+
 /// Returns a declaration of the locket of `like` that states nothing.
 fn empty(like: &Declaration) -> Declaration {
     Declaration {
@@ -151,6 +199,7 @@ fn empty(like: &Declaration) -> Declaration {
         serial: 0,
         hosts: BTreeMap::new(),
         stores: like.stores.clone(),
+        edges: like.edges.clone(),
         components: BTreeMap::new(),
         topics: BTreeMap::new(),
     }
@@ -203,6 +252,7 @@ fn host_changes(old: &Host, new: &Host) -> Vec<&'static str> {
         ("platform", old.platform != new.platform),
         ("system", old.system != new.system),
         ("machine", old.machine != new.machine),
+        ("network", old.network != new.network),
     ])
 }
 
@@ -338,14 +388,16 @@ pub trait Planned {
     fn subject(&self) -> String;
 }
 
-/// Implements [`Planned`] for a package's `change` and `outcome`.
+/// Implements [`Planned`] for a package's `change`, with its case `$replace` where it has one,
+/// and its `outcome`.
 macro_rules! planned {
-    ($package:ident) => {
+    ($package:ident $(, $replace:ident)?) => {
         impl Planned for $package::Change {
             fn mark(&self) -> Mark {
                 match self {
                     $package::Change::Create(_) => Mark::New,
                     $package::Change::Update(_) => Mark::Change,
+                    $($package::Change::$replace(_) => Mark::Replace,)?
                     $package::Change::Delete(_) => Mark::Remove,
                 }
             }
@@ -355,7 +407,7 @@ macro_rules! planned {
                     $package::Change::Create(resource) | $package::Change::Delete(resource) => {
                         resource.to_string()
                     }
-                    $package::Change::Update(update) => {
+                    $package::Change::Update(update) $(| $package::Change::$replace(update))? => {
                         format!("{} -> {}", update.from, update.to)
                     }
                 }
@@ -377,28 +429,26 @@ macro_rules! planned {
     };
 }
 
-planned!(machine);
+planned!(machine, Replace);
 planned!(dns);
+planned!(account);
 
-/// Returns a line for each change of the plan of `provider`, or one that it changes nothing.
+/// Returns a line for each change of the plan of `provider`: none where it changes nothing.
 pub fn plan<C: Planned>(provider: &str, changes: &[C]) -> Vec<Line> {
-    if changes.is_empty() {
-        return vec![Line::new(Mark::Same, format!("{provider}: no change"))];
-    }
     changes
         .iter()
         .map(|change| Line::new(change.mark(), format!("{provider}: {}", change.subject())))
         .collect()
 }
 
-/// Returns the line of a name whose record `provider` makes once the host it points at is made:
+/// Returns the line of a name whose record its vendor makes once the host it points at is made:
 /// the host is named in place of its address.
-pub fn pending(provider: &str, pending: &Pending) -> Line {
+pub fn pending(pending: &Pending) -> Line {
     Line::new(
         Mark::New,
         format!(
-            "{provider}: {} -> {}, once it is made",
-            pending.name, pending.host
+            "{}: {} -> {}, once it is made",
+            pending.vendor, pending.name, pending.host
         ),
     )
 }
@@ -588,6 +638,7 @@ mod tests {
             platform: Platform::Aarch64Linux,
             system: None,
             machine: None,
+            network: BTreeMap::new(),
         }
     }
 
@@ -600,6 +651,7 @@ mod tests {
             serial: 1,
             hosts: BTreeMap::from([(Name::from_static("exeter"), host())]),
             stores: vec![Name::from_static("exeter")],
+            edges: Vec::new(),
             components: BTreeMap::from([
                 (Name::from_static("log"), log),
                 (Name::from_static("site"), component(&["exeter"])),
@@ -641,16 +693,24 @@ mod tests {
             },
         );
         next.components.remove("log");
+        next.edges = vec![Name::from_static("exeter")];
+        let exeter = next.hosts.get_mut("exeter").expect("exeter");
+        exeter.network = BTreeMap::from([(
+            "mail.example.org".to_owned(),
+            BTreeMap::from([(25, 10025), (443, 10443)]),
+        )]);
         let site = next.components.get_mut("site").expect("site");
         site.hosts.push(Name::from_static("rome"));
         site.memory = 2 << 20;
         check(
             &changes(Some(&first), &next),
             expect![[r#"
+                ~ host exeter: network
                 + host rome: aarch64-linux, made by `google-cloud`
                 - component log
                 ~ component site: hosts, memory
-                = 1 host unchanged
+                ~ edges: exeter
+                + name mail.example.org on exeter: 25 → 10025, 443 → 10443
                 = 1 topic unchanged
             "#]],
         );
@@ -686,7 +746,8 @@ mod tests {
         );
     }
 
-    // A plan is a line for each change, or one that the provider changes nothing.
+    // A plan is a line for each change, a replacement's as `±`, and no line where the provider
+    // changes nothing.
     #[test]
     fn a_plan_is_a_line_for_each_change() {
         let record = |value: &str| dns::Record {
@@ -704,14 +765,31 @@ mod tests {
                 }),
             ],
         );
-        lines.push(pending(
-            "cloudflare",
-            &Pending {
-                name: "www.example.org".into(),
-                host: Name::from_static("edge"),
-            },
-        ));
+        lines.push(pending(&Pending {
+            name: "www.example.org".into(),
+            host: Name::from_static("edge"),
+            vendor: Name::from_static("cloudflare"),
+        }));
         lines.extend(plan::<machine::Change>("google-cloud", &[]));
+        let forge = |zone: &str| machine::Machine {
+            host: "forge".into(),
+            platform: machine::Platform::Aarch64Linux,
+            settings: vec![("zone".into(), zone.into())],
+            image: "aarch64-linux.raw.zst".into(),
+            credential: Vec::new(),
+            addresses: Vec::new(),
+            ports: machine::Ports {
+                tcp: vec![22],
+                udp: Vec::new(),
+            },
+        };
+        lines.extend(plan(
+            "google-cloud",
+            &[machine::Change::Replace(machine::Update {
+                from: forge("us-central1-a"),
+                to: forge("us-central1-b"),
+            })],
+        ));
         lines.push(outcome(
             "cloudflare",
             &dns::Outcome::Made(record("192.0.2.1")),
@@ -731,7 +809,7 @@ mod tests {
                 + cloudflare: example.org A 192.0.2.1
                 ~ cloudflare: example.org A 192.0.2.2 -> example.org A 192.0.2.3
                 + cloudflare: www.example.org -> edge, once it is made
-                = google-cloud: no change
+                ± google-cloud: forge aarch64-linux zone=us-central1-a tcp 22 -> forge aarch64-linux zone=us-central1-b tcp 22
                 ✓ cloudflare: made example.org A 192.0.2.1
                 ✗ cloudflare: failed: answered 403
                 + build system of exeter: /nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system.drv on x86_64-linux

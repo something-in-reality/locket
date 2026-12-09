@@ -1,4 +1,4 @@
-//! Cloudflare's API v4, as far as zones and DNS records.
+//! Cloudflare's API v4, as far as zones, their settings and DNS records.
 
 use locket::http::Reason;
 use serde::{Deserialize, Serialize};
@@ -50,6 +50,15 @@ pub(crate) fn reason(body: &[u8]) -> Option<Reason> {
 pub(crate) struct Zone {
     pub(crate) id: String,
     pub(crate) name: String,
+}
+
+/// A zone's setting, as Cloudflare holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct Setting {
+    pub(crate) id: String,
+    /// Its value; a setting that holds none is answered without one.
+    #[serde(default)]
+    pub(crate) value: Option<serde_json::Value>,
 }
 
 /// A DNS record, as Cloudflare holds it.

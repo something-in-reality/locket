@@ -16,7 +16,7 @@ use kernel::{Directories, Kernel};
 use locket_cli::files::{self, Directory};
 use locket_cli::new::{self, New};
 use locket_cli::status::{Moment, Query, Shown};
-use locket_cli::{Command, Exit, HostRef, Options, Refusal, Release, key, update};
+use locket_cli::{Command, Exit, HostRef, Machine, Options, Refusal, Release, key, update};
 use manifest::SecretFile;
 use schema::{Name, Report};
 
@@ -124,6 +124,11 @@ enum Verb {
         /// Keep printing lines as the log takes them
         #[arg(short, long)]
         follow: bool,
+    },
+    /// Show what each account cost this month and last
+    Cost {
+        /// Locket whose accounts to show [default: the only one]
+        locket: Option<Name>,
     },
 }
 
@@ -281,6 +286,7 @@ async fn run(arguments: Arguments) -> Result<Exit> {
         Verb::Update { input } => update::run(&absolute(directory)?, &input, &mut out)
             .await
             .map(|()| Exit::Converged),
+        Verb::Cost { locket } => interruptible(command(directory, locket)?.cost(&mut out)).await,
     }
 }
 
@@ -317,8 +323,8 @@ fn release() -> Result<Release> {
 }
 
 /// Returns the command of the locket `locket` in `directory` on this machine: its kernel's state
-/// in the user's state directory, its root the machine's, and its endpoint on iroh, on any port,
-/// on the locket's relay.
+/// in the user's state directory, its root the machine's, its endpoint on iroh, on any port, on
+/// the locket's relay, and this machine's programs.
 fn command(directory: &Path, locket: Option<Name>) -> Result<Command> {
     let operator: locket_cli::Operator = Box::new(|name, seed, relay, components, directories| {
         async move {
@@ -346,6 +352,7 @@ fn command(directory: &Path, locket: Option<Name>) -> Result<Command> {
             state: state()?,
         },
         operator,
+        machine: Machine::this(),
     })
 }
 
@@ -418,6 +425,7 @@ mod tests {
               key     Print or restore the key as words, or write a host's credential
               update  Update pinned inputs
               logs    Print the lines a host's components wrote to standard error
+              cost    Show what each account cost this month and last
 
             Options:
               -C <DIR>       Run in DIR [default: .]

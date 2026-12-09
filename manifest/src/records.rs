@@ -24,6 +24,8 @@ pub struct Pending {
     pub name: String,
     /// The host.
     pub host: Name,
+    /// The vendor whose zone holds the name, which publishes its records once the host is made.
+    pub vendor: Name,
 }
 
 /// The records of the locket's names, by the vendor whose zone holds each, and the names that
@@ -44,7 +46,7 @@ pub struct Addressed {
 /// # Errors
 ///
 /// Returns [`Error::Unaddressed`] for a name no edge has a public address of or is made, and
-/// [`Error::Unzoned`] for a record no zone holds.
+/// [`Error::Unzoned`] for a record, or a pending name, no zone holds.
 pub fn records(
     files: &Files,
     locket: &Locket,
@@ -68,6 +70,25 @@ pub fn records(
         .filter(|network| !network.ports.is_empty())
         .map(|network| &network.name);
     let names: BTreeSet<&String> = apps.chain(served).collect();
+    let zones: Vec<(&Name, &String)> = files
+        .accounts
+        .iter()
+        .filter(|(vendor, _)| {
+            release
+                .get(*vendor)
+                .is_some_and(|stated| stated.world.exports.iter().any(|export| export == DNS))
+        })
+        .flat_map(|(vendor, accounts)| accounts.keys().map(move |zone| (vendor, zone)))
+        .collect();
+    // The vendor whose zone is the longest suffix of `name`.
+    let zone = |name: &str| -> Result<Name, Error> {
+        let held = zones
+            .iter()
+            .filter(|(_, zone)| name == zone.as_str() || name.ends_with(&format!(".{zone}")))
+            .max_by_key(|(_, zone)| zone.len());
+        let (vendor, _) = held.ok_or_else(|| Error::Unzoned(name.to_owned()))?;
+        Ok((*vendor).clone())
+    };
     let edges: Vec<&Name> = locket.with(Role::Edge).collect();
     let mut stated = Vec::new();
     let mut pending = Vec::new();
@@ -78,6 +99,7 @@ pub fn records(
                 pending.push(Pending {
                     name: name.clone(),
                     host: host.clone(),
+                    vendor: zone(name)?,
                 });
                 pointed = true;
                 continue;
@@ -101,24 +123,9 @@ pub fn records(
             .iter()
             .flat_map(|network| network.records.iter().cloned()),
     );
-    let zones: Vec<(&Name, &String)> = files
-        .accounts
-        .iter()
-        .filter(|(vendor, _)| {
-            release
-                .get(*vendor)
-                .is_some_and(|stated| stated.world.exports.iter().any(|export| export == DNS))
-        })
-        .flat_map(|(vendor, accounts)| accounts.keys().map(move |zone| (vendor, zone)))
-        .collect();
     let mut records: BTreeMap<Name, Vec<Record>> = BTreeMap::new();
     for record in stated {
-        let held = zones
-            .iter()
-            .filter(|(_, zone)| record.name == **zone || record.name.ends_with(&format!(".{zone}")))
-            .max_by_key(|(_, zone)| zone.len());
-        let (vendor, _) = held.ok_or_else(|| Error::Unzoned(record.name.clone()))?;
-        records.entry((*vendor).clone()).or_default().push(record);
+        records.entry(zone(&record.name)?).or_default().push(record);
     }
     Ok(Addressed { records, pending })
 }

@@ -1,8 +1,9 @@
 //! The providers on the test locket, each test named as the rule it states.
 //!
 //! The operator's kernel runs the providers a test names, as the command's does, and sends each
-//! plan and apply. Each vendor is a stand-in: [`Cloudflare`] and [`Google`] answer their APIs
-//! from an account in memory, and the Mac's directory of guests is a directory of the host. Each
+//! plan and apply. Each vendor is a stand-in: [`Cloudflare`], [`Google`] and [`Github`] answer
+//! their APIs from an account in memory, and the Mac's directory of guests is a directory of the
+//! host. Each
 //! component is declared with the memory and grants its `component.toml` states, and the
 //! directories its settings name; the components are built first, by `nix/gate`, and read from
 //! `target/wasm32-wasip3/release`.
@@ -17,15 +18,18 @@ use kernel::Kernel;
 use kernel::test::Locket;
 use schema::declaration::Setting;
 use schema::native::Request;
+use schema::provider::account::{self, Change, Outcome};
+use schema::provider::cost::{self, Charge, Month};
 use schema::provider::dns::{self, Kind, Record};
 use schema::provider::machine::{self, Machine, Ports};
 use schema::{Error, Name};
 use serde_json::json;
 
-use common::{ask, requirements, source, wasm, worlds};
+use common::{requirements, source, wasm, within, worlds};
 
 use crate::vendors::{
-    ADDRESS, Cloudflare, DISK, Google, PROJECT, SERVICE_ACCOUNT_KEY, credential, disk, esp, frame,
+    ADDRESS, Cloudflare, DISK, Github, Google, OWNER, PROJECT, SERVICE_ACCOUNT_KEY, ZONE,
+    credential, disk, esp, frame,
 };
 
 mod common;
@@ -42,6 +46,9 @@ const GOOGLE_CLOUD: &str = "google-cloud";
 
 /// The provider of a Mac's guests.
 const HYPERVISOR: &str = "hypervisor";
+
+/// The provider of GitHub's owners.
+const GITHUB: &str = "github";
 
 /// The locket's mark on what its providers make.
 const MARK: &str = "locket test";
@@ -61,6 +68,7 @@ struct Test {
     operator: Kernel,
     cloudflare: Arc<Mutex<Cloudflare>>,
     google: Arc<Mutex<Google>>,
+    github: Arc<Mutex<Github>>,
 }
 
 /// Returns the test locket and its operator's kernel, which runs the providers `names`, with the
@@ -68,7 +76,18 @@ struct Test {
 async fn built(names: &[&str]) -> Test {
     let cloudflare = Arc::new(Mutex::new(Cloudflare::default()));
     let google = Arc::new(Mutex::new(Google::default()));
+    let github = Arc::new(Mutex::new(Github::default()));
     let mut builder = Locket::builder().seed(16);
+    for host in requirements(&source(GITHUB)).grants.http {
+        let account = github.clone();
+        builder = builder.vendor(&host, move |request| {
+            let answer = account
+                .lock()
+                .expect("the account is whole")
+                .answer(&request);
+            async move { answer }
+        });
+    }
     for host in requirements(&source(CLOUDFLARE)).grants.http {
         let account = cloudflare.clone();
         builder = builder.vendor(&host, move |request| {
@@ -99,6 +118,7 @@ async fn built(names: &[&str]) -> Test {
     for &name in names {
         let settings: BTreeMap<String, String> = match name {
             CLOUDFLARE => vec![("token", "cloudflare-token".to_owned())],
+            GITHUB => vec![("token", "github-token".to_owned())],
             GOOGLE_CLOUD => vec![
                 (account.as_str(), String::new()),
                 ("token", key.to_string()),
@@ -157,18 +177,16 @@ async fn built(names: &[&str]) -> Test {
         operator,
         cloudflare,
         google,
+        github,
     }
 }
 
 impl Test {
     /// Sends `request` to the provider `component`, from the operator, and returns its answer.
-    async fn ask<R: Request + Clone>(
-        &self,
-        component: &str,
-        request: R,
-    ) -> Result<R::Response, Error> {
+    async fn ask<R: Request>(&self, component: &str, request: R) -> Result<R::Response, Error> {
         let component: Name = component.parse().expect("a component's name");
-        ask(&self.operator, None, &component, request).await
+        let response = self.operator.request(None, &component, request);
+        within(90, response).await.map(|response| response.value)
     }
 
     /// Returns the Cloudflare account.
@@ -179,6 +197,35 @@ impl Test {
     /// Returns the Google Cloud project.
     fn google(&self) -> std::sync::MutexGuard<'_, Google> {
         self.google.lock().expect("the project is whole")
+    }
+
+    /// Returns the GitHub account.
+    fn github(&self) -> std::sync::MutexGuard<'_, Github> {
+        self.github.lock().expect("the account is whole")
+    }
+
+    /// Returns the plan of the account `account` of the provider `provider`, whose file's text is
+    /// `file`.
+    async fn plan(&self, provider: &str, account: &str, file: &str) -> Result<Vec<Change>, Error> {
+        let plan = account::Plan {
+            account: account.into(),
+            settings: file.into(),
+        };
+        self.ask(provider, plan).await
+    }
+
+    /// Has the provider `provider` make `changes` in the account `account`.
+    async fn apply(
+        &self,
+        provider: &str,
+        account: &str,
+        changes: Vec<Change>,
+    ) -> Result<Vec<Outcome>, Error> {
+        let apply = account::Apply {
+            account: account.into(),
+            changes,
+        };
+        self.ask(provider, apply).await
     }
 }
 
@@ -660,5 +707,354 @@ async fn hypervisor_makes_a_guest_with_its_host_s_credential_on_its_esp_and_dele
 
 #[tokio::test(flavor = "multi_thread")]
 async fn each_built_component_imports_and_exports_exactly_what_its_world_wit_states() {
-    worlds(&[CLOUDFLARE, GOOGLE_CLOUD, HYPERVISOR].map(|name| (name, source(name)))).await;
+    let names = [CLOUDFLARE, GOOGLE_CLOUD, HYPERVISOR, GITHUB];
+    worlds(&names.map(|name| (name, source(name)))).await;
+}
+
+/// The file of the zone [`ZONE`] the tests state.
+const ZONE_FILE: &str = r#"
+    settings = { ssl = "strict", min_tls_version = "1.2" }
+    bot-management = { fight_mode = false, ai_training = "block" }
+"#;
+
+/// Has the zone hold `ssl` and `always_use_https` off, and Bot Fight Mode and JavaScript
+/// detections on.
+fn hold_zone(test: &Test) {
+    let mut cloudflare = test.cloudflare();
+    cloudflare.settings = BTreeMap::from([
+        ("ssl".to_owned(), json!("off")),
+        ("always_use_https".to_owned(), json!("off")),
+    ]);
+    cloudflare.bot_management = json!({
+        "fight_mode": true, "ai_training": "disabled", "enable_js": true, "using_latest_model": null,
+    });
+}
+
+/// Returns `outcomes` where each made its change.
+fn made(outcomes: Result<Vec<Outcome>, Error>) -> Vec<Outcome> {
+    let outcomes = outcomes.expect("an apply");
+    let failed = |outcome: &Outcome| matches!(outcome, Outcome::Failed(_));
+    assert!(!outcomes.iter().any(failed), "{outcomes:?}");
+    outcomes
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_zone_s_settings_and_bot_management_are_planned_from_its_file_and_applied() {
+    let test = built(&[CLOUDFLARE]).await;
+    hold_zone(&test);
+    let plan = test
+        .plan(CLOUDFLARE, ZONE, ZONE_FILE)
+        .await
+        .expect("a plan");
+    let lines: Vec<String> = plan.iter().map(ToString::to_string).collect();
+    expect![[r#"
+        + setting min_tls_version "1.2"
+        ~ setting ssl "off" -> setting ssl "strict"
+        ~ bot-management example.org {"ai_training":"disabled","fight_mode":true} -> bot-management example.org {"ai_training":"block","fight_mode":false}"#]]
+    .assert_eq(&lines.join("\n"));
+    assert_eq!(test.cloudflare().writes(), []);
+    made(test.apply(CLOUDFLARE, ZONE, plan).await);
+    assert_eq!(test.plan(CLOUDFLARE, ZONE, ZONE_FILE).await, Ok(Vec::new()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_changes_nothing_its_file_does_not_state() {
+    let test = built(&[CLOUDFLARE]).await;
+    hold_zone(&test);
+    let plan = test
+        .plan(CLOUDFLARE, ZONE, ZONE_FILE)
+        .await
+        .expect("a plan");
+    made(test.apply(CLOUDFLARE, ZONE, plan).await);
+    {
+        let cloudflare = test.cloudflare();
+        assert_eq!(cloudflare.settings["always_use_https"], json!("off"));
+        assert_eq!(cloudflare.bot_management["enable_js"], json!(true));
+        let written: Vec<(Method, String)> = [
+            (Method::PATCH, "zones/z1/settings/min_tls_version"),
+            (Method::PATCH, "zones/z1/settings/ssl"),
+            (Method::PUT, "zones/z1/bot_management"),
+        ]
+        .map(|(method, path)| (method, path.to_owned()))
+        .into();
+        assert_eq!(cloudflare.writes(), written);
+        let put = json!({ "fight_mode": false, "ai_training": "block" });
+        assert_eq!(cloudflare.bodies.last(), Some(&put));
+    }
+    let unstated = account::Resource {
+        kind: "setting".into(),
+        name: "always_use_https".into(),
+        value: "\"off\"".into(),
+    };
+    let forged = vec![Change::Delete(unstated)];
+    let outcomes = test.apply(CLOUDFLARE, ZONE, forged).await;
+    assert!(
+        matches!(outcomes.as_deref(), Ok([Outcome::Failed(_)])),
+        "{outcomes:?}"
+    );
+    assert_eq!(test.cloudflare().settings["always_use_https"], json!("off"));
+}
+
+/// The file of the owner [`OWNER`] the tests state.
+const OWNER_FILE: &str = r#"
+    [organization]
+    blog = "example.org"
+
+    [members.alice]
+    role = "admin"
+
+    [members.bob]
+    role = "member"
+
+    [repository]
+    visibility = "private"
+
+    [repositories.site]
+    description = "the site"
+"#;
+
+/// Has the organization hold `alice` and `carol` as members, the repositories `site` and `old`,
+/// and `older` archived.
+fn hold_owner(test: &Test) {
+    let mut github = test.github();
+    for member in ["alice", "carol"] {
+        github
+            .members
+            .insert(member.to_owned(), "member".to_owned());
+    }
+    github.hold("site", false);
+    github.hold("old", false);
+    github.hold("older", true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_is_held_to_its_file_and_a_member_it_no_longer_lists_is_deleted() {
+    let test = built(&[GITHUB]).await;
+    hold_owner(&test);
+    let plan = test.plan(GITHUB, OWNER, OWNER_FILE).await.expect("a plan");
+    let lines: Vec<String> = plan.iter().map(ToString::to_string).collect();
+    expect![[r#"
+        ~ organization example {"blog":""} -> organization example {"blog":"example.org"}
+        ~ member alice {"role":"member"} -> member alice {"role":"admin"}
+        + member bob {"role":"member"}
+        ~ repository site {"description":"","visibility":"public"} -> repository site {"description":"the site","visibility":"private"}
+        ~ repository old {"archived":false} -> repository old {"archived":true}
+        - member carol {"role":"member"}"#]]
+    .assert_eq(&lines.join("\n"));
+    assert_eq!(test.github().writes(), []);
+    made(test.apply(GITHUB, OWNER, plan).await);
+    {
+        let github = test.github();
+        assert_eq!(github.organization["blog"], "example.org");
+        assert_eq!(github.members.get("carol"), None);
+        assert_eq!(github.invitations["bob"], "member");
+        assert_eq!(github.repositories["site"]["visibility"], "private");
+        assert_eq!(github.repositories["old"]["archived"], true);
+        assert!(github.repositories.contains_key("older"));
+    }
+    assert_eq!(test.plan(GITHUB, OWNER, OWNER_FILE).await, Ok(Vec::new()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_table_the_owner_s_file_leaves_out_is_neither_read_nor_changed() {
+    let test = built(&[GITHUB]).await;
+    hold_owner(&test);
+    let file = "[organization]\nblog = \"example.org\"\n";
+    let plan = test.plan(GITHUB, OWNER, file).await.expect("a plan");
+    assert!(
+        matches!(plan.as_slice(), [Change::Update(update)] if update.to.kind == "organization"),
+        "{plan:?}"
+    );
+    let read = test.github().requests.clone();
+    assert!(
+        read.iter()
+            .all(|(_, path)| !path.contains("members") && !path.contains("repos")),
+        "{read:?}"
+    );
+    made(test.apply(GITHUB, OWNER, plan).await);
+    let github = test.github();
+    assert_eq!(github.members.len(), 2);
+    assert_eq!(github.writes(), [(Method::PATCH, format!("orgs/{OWNER}"))]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn google_cloud_answers_a_project_s_cost_from_the_billing_export_its_file_names_and_none_where_it_names_none()
+ {
+    let test = built(&[GOOGLE_CLOUD]).await;
+    let row = |month: &str, service: &str, amount: &str| json!({ "f": [{ "v": month }, { "v": service }, { "v": "AUD" }, { "v": amount }] });
+    test.google().rows = vec![
+        row("202611", "Compute Engine", "130.1"),
+        row("202612", "Cloud Storage", "2.35"),
+        row("202612", "Compute Engine", "10"),
+    ];
+    let asked = |settings: &str| cost::Cost {
+        account: PROJECT.into(),
+        settings: settings.into(),
+    };
+    let cost = test
+        .ask(
+            GOOGLE_CLOUD,
+            asked("billing-export = \"acme-infra.billing\""),
+        )
+        .await;
+    let charge = |service: &str, micros: i64| Charge {
+        service: service.into(),
+        micros,
+    };
+    let month = |month: &str, charges: Vec<Charge>| Month {
+        month: month.into(),
+        currency: "AUD".into(),
+        charges,
+    };
+    assert_eq!(
+        cost,
+        Ok(Some(vec![
+            month(
+                "2026-12",
+                vec![
+                    charge("Compute Engine", 10_000_000),
+                    charge("Cloud Storage", 2_350_000)
+                ]
+            ),
+            month("2026-11", vec![charge("Compute Engine", 130_100_000)]),
+        ]))
+    );
+    let (project, query) = test.google().queries[0].clone();
+    assert_eq!(project, "acme-infra");
+    assert_eq!(
+        query["queryParameters"][0]["parameterValue"]["value"],
+        PROJECT
+    );
+    assert_eq!(query["maximumBytesBilled"], "1073741824");
+    assert_eq!(test.ask(GOOGLE_CLOUD, asked("")).await, Ok(None));
+    assert_eq!(test.google().queries.len(), 1);
+}
+
+/// Returns the machine `forge` Google Cloud makes in the tests.
+fn forge() -> Machine {
+    let settings = [
+        ("zone", "us-central1-a"),
+        ("machine-type", "c4a-standard-1"),
+    ];
+    machine("forge", &settings, b"the credential of forge")
+}
+
+/// Has Google Cloud make `forge`, and returns it as made.
+async fn make_forge(test: &Test) -> Machine {
+    let changes = vec![machine::Change::Create(forge())];
+    let outcomes = test.ask(GOOGLE_CLOUD, machine::Apply { changes }).await;
+    match outcomes.as_deref() {
+        Ok([machine::Outcome::Made(made)]) => made.clone(),
+        _ => panic!("one machine is made: {outcomes:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_s_address_is_reserved_before_it_is_made_and_released_after_it_is_deleted() {
+    let test = built(&[GOOGLE_CLOUD]).await;
+    let made = make_forge(&test).await;
+    assert_eq!(made.addresses.first().map(String::as_str), Some(ADDRESS));
+    {
+        let google = test.google();
+        let address = &google.addresses["test-forge"];
+        assert_eq!(
+            (&address["description"], &address["address"]),
+            (&json!(MARK), &json!(ADDRESS))
+        );
+        let instance = &google.instances["test-forge"];
+        let access = &instance["networkInterfaces"][0]["accessConfigs"][0];
+        assert_eq!(access["natIP"], ADDRESS);
+    }
+    let plan = test
+        .ask(
+            GOOGLE_CLOUD,
+            machine::Plan {
+                machines: Vec::new(),
+            },
+        )
+        .await
+        .expect("a plan");
+    assert!(
+        matches!(plan.as_slice(), [machine::Change::Delete(held)] if held.host == "forge"),
+        "{plan:?}"
+    );
+    let outcomes = test
+        .ask(GOOGLE_CLOUD, machine::Apply { changes: plan })
+        .await;
+    assert_eq!(outcomes, Ok(vec![machine::Outcome::Deleted]));
+    let google = test.google();
+    assert!(google.instances.is_empty() && google.addresses.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_made_again_keeps_its_address() {
+    let test = built(&[GOOGLE_CLOUD]).await;
+    make_forge(&test).await;
+    test.google().instances.clear();
+    let plan = test
+        .ask(
+            GOOGLE_CLOUD,
+            machine::Plan {
+                machines: vec![forge()],
+            },
+        )
+        .await;
+    assert_eq!(plan, Ok(vec![machine::Change::Create(forge())]));
+    let made = make_forge(&test).await;
+    assert_eq!(made.addresses.first().map(String::as_str), Some(ADDRESS));
+    let google = test.google();
+    assert_eq!((google.reserved, google.addresses.len()), (1, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_moved_to_another_zone_of_its_region_is_deleted_then_made_and_keeps_its_address()
+{
+    let test = built(&[GOOGLE_CLOUD]).await;
+    let held = make_forge(&test).await;
+    let moved = machine(
+        "forge",
+        &[
+            ("zone", "us-central1-b"),
+            ("machine-type", "c4a-standard-1"),
+        ],
+        b"the credential of forge",
+    );
+    let plan = test
+        .ask(
+            GOOGLE_CLOUD,
+            machine::Plan {
+                machines: vec![moved.clone()],
+            },
+        )
+        .await;
+    let replace = machine::Change::Replace(machine::Update {
+        from: Machine {
+            credential: Vec::new(),
+            ..held
+        },
+        to: moved,
+    });
+    assert_eq!(plan, Ok(vec![replace.clone()]));
+    let outcomes = test
+        .ask(
+            GOOGLE_CLOUD,
+            machine::Apply {
+                changes: vec![replace],
+            },
+        )
+        .await;
+    let made = match outcomes.as_deref() {
+        Ok([machine::Outcome::Made(made)]) => made.clone(),
+        _ => panic!("one machine is made: {outcomes:?}"),
+    };
+    assert_eq!(made.addresses.first().map(String::as_str), Some(ADDRESS));
+    let google = test.google();
+    let instance = &google.instances["test-forge"];
+    assert!(
+        instance["zone"]
+            .as_str()
+            .is_some_and(|zone| zone.ends_with("/zones/us-central1-b")),
+        "{instance}"
+    );
+    assert_eq!((google.reserved, google.addresses.len()), (1, 1));
 }

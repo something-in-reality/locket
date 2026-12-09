@@ -39,6 +39,7 @@ wit-parser.workspace = true
 reverse-proxy.workspace = true
 hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util.workspace = true
+proxy-header.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
 rcgen = { workspace = true, features = ["x509-parser"] }

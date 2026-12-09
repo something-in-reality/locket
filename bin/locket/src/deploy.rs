@@ -13,13 +13,16 @@
 //! 3. `evaluate`: what nix states of the files. The declaration again, now with each sealed file
 //!    each host reads sealed to it, each app a build already made, and the system the running
 //!    declaration names of each host; each provider's plan; all shown with the notes of the
-//!    files, every grant and what is to build. `diff` stops here.
-//! 4. On consent: each plan is applied, then that declaration is kept, handed to each new host and
-//!    published, where it differs from the one running.
+//!    files, every grant and what is to build, and whether this machine is a Mac to bring in
+//!    ([`darwin`](crate::darwin)). `diff` stops here.
+//! 4. On consent: this Mac is brought in, its system built here; each plan is applied, then that
+//!    declaration is kept, handed to each new host and published, where it differs from the one
+//!    running.
 //! 5. `build`: what is unbuilt is published and waited for. A failed build ends the deploy, and
 //!    no host changes.
-//! 6. The declaration of everything built is signed at the next serial and published, where it
-//!    differs; then each host is followed until it runs it ([`follow`](crate::follow)).
+//! 6. The declaration of everything built, and of the Mac brought in, is signed at the next
+//!    serial and published, where it differs; then each host is followed until it runs it
+//!    ([`follow`](crate::follow)).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal as _, Write};
@@ -41,6 +44,8 @@ use schema::nix::{Run, State, StorePath};
 use schema::provider::{dns, machine};
 use schema::{Event as _, Name, native, setting};
 
+use crate::accounts;
+use crate::darwin::{self, Machine};
 use crate::files::Directory;
 use crate::follow::{self, QUIET};
 use crate::render::{self, Line, Mark, Planned};
@@ -89,6 +94,17 @@ pub enum Refusal {
     /// A host's system or an app is not built after the build.
     #[error("not built: {}", .0.join(", "))]
     Unbuilt(Vec<String>),
+    /// This machine is named as a Mac the files state, to be brought in, and is of another
+    /// platform.
+    #[error("this machine is `{host}`, which the files state on {stated}, and is {machine}")]
+    Platform {
+        /// The host.
+        host: Name,
+        /// The host's platform, as the files state it.
+        stated: schema::declaration::Platform,
+        /// Nix's system of this machine.
+        machine: String,
+    },
 }
 
 /// The setting of `nix-cache` that holds its loopback port, which the command gives the
@@ -177,15 +193,18 @@ impl Command {
         })
     }
 
-    /// Deploys the locket's files: states the declaration, shows what changes, and on consent
-    /// makes it so and follows every host to it, writing what a person reads to `out`.
+    /// Returns what the release's components state, what exists before anything is evaluated,
+    /// and the declaration `opened`'s files state with nothing evaluated, which names the
+    /// components the operator's kernel runs.
     ///
     /// # Errors
     ///
-    /// Returns a [`Refusal`] before anything outside the locket changes, and the errors of the
-    /// kernel, the log and `out`.
-    pub async fn deploy(self, options: Options, out: &mut (dyn Write + Send)) -> Result<Exit> {
-        let opened = self.open()?;
+    /// Returns the errors of the release and of the sealed tokens, and a [`Refusal`] of the
+    /// files.
+    pub(crate) fn before(
+        &self,
+        opened: &Opened,
+    ) -> Result<(BTreeMap<Name, Stated>, Exists, Declared)> {
         let stated = self.release.stated()?;
         let given = given(
             &self.directories.root,
@@ -203,8 +222,22 @@ impl Command {
             hosts: Vec::new(),
             apps: Vec::new(),
         };
-        let first = declare(&opened, &stated, &none, &exists)?;
+        let first = declare(opened, &stated, &none, &exists)?;
+        Ok((stated, exists, first))
+    }
+
+    /// Deploys the locket's files: states the declaration, shows what changes, and on consent
+    /// makes it so and follows every host to it, writing what a person reads to `out`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`Refusal`] before anything outside the locket changes, and the errors of the
+    /// kernel, the log and `out`.
+    pub async fn deploy(self, options: Options, out: &mut (dyn Write + Send)) -> Result<Exit> {
+        let opened = self.open()?;
+        let (stated, exists, first) = self.before(&opened)?;
         let command = first.command.clone();
+        let machine = self.machine.clone();
         let Started {
             root,
             opened,
@@ -218,6 +251,7 @@ impl Command {
             exists,
             command: &command,
             kernel: &kernel,
+            machine: &machine,
             out,
         }
         .run(options, running)
@@ -228,7 +262,7 @@ impl Command {
 /// Starts the operator's kernel of `opened`'s locket, made by `operator` under `root` in
 /// `directories`, its state that of the locket's name, with the components of `release` in its
 /// store, running `components`.
-async fn start(
+pub(crate) async fn start(
     root: &Seed<Root>,
     opened: &Opened,
     operator: Operator,
@@ -559,6 +593,8 @@ struct Deploy<'a> {
     /// The components the operator's kernel runs.
     command: &'a BTreeMap<Name, Component>,
     kernel: &'a Kernel,
+    /// The machine the command runs on.
+    machine: &'a Machine,
     out: &'a mut (dyn Write + Send),
 }
 
@@ -655,9 +691,8 @@ impl Deploy<'_> {
         for (provider, plan) in plans {
             match plan {
                 Ok(changes) => {
-                    let lines = render::plan(provider.as_str(), changes);
-                    planned |= lines.iter().any(|line| line.mark != Mark::Same);
-                    self.show(lines)?;
+                    planned |= !changes.is_empty();
+                    self.show(render::plan(provider.as_str(), changes))?;
                 }
                 Err(error) => {
                     failed = true;
@@ -773,7 +808,8 @@ impl Deploy<'_> {
             .as_ref()
             .map_or(1, |running| running.declaration.serial + 1);
         let held = running.as_ref().map(|running| &running.declaration);
-        let (opened, stated, kernel) = (self.opened, self.stated, self.kernel);
+        let (opened, stated, kernel, machine) =
+            (self.opened, self.stated, self.kernel, self.machine);
         let (files, locket) = (&opened.directory.files, &opened.locket);
         let evaluator = exporter(self.command, DEPLOY)?.clone();
         let evaluation = manifest::evaluation(files, locket).map_err(Refusal::Manifest)?;
@@ -789,9 +825,18 @@ impl Deploy<'_> {
         let sealed = opened.directory.sealed(self.root, &seed, &secrets)?;
         let derivations = derivations(opened, &evaluated);
         let mut runs = BTreeMap::new();
+        let mut reported = BTreeSet::new();
         if held.is_some() {
             runs = self.runs(&derivations).await?;
+            reported = send::reached(REACH, || darwin::reported(kernel.log(), machine))
+                .await
+                .map_err(Refusal::Unreachable)?;
         }
+        let brought = darwin::brought_in(locket, machine, &reported)?
+            .and_then(|host| {
+                (evaluations(opened, &evaluated).into_iter()).find(|(name, _)| name == host)
+            })
+            .map(|(host, of)| (host, of.system.clone()));
         let before = Exists {
             serial,
             systems: held_systems(held),
@@ -802,6 +847,9 @@ impl Deploy<'_> {
         let unbuilt: Vec<(String, deploy::Derivation)> = derivations
             .into_iter()
             .filter(|(_, derivation)| !built(&runs, &derivation.path))
+            .filter(|(_, derivation)| {
+                (brought.as_ref()).is_none_or(|(_, system)| system.path != derivation.path)
+            })
             .collect();
         let machines = self.machines(&declared).await;
         let made: BTreeSet<Name> = machines
@@ -809,7 +857,10 @@ impl Deploy<'_> {
             .filter_map(|plan| plan.as_ref().ok())
             .flatten()
             .filter_map(|change| match change {
-                machine::Change::Create(machine) => machine.host.parse().ok(),
+                machine::Change::Create(machine)
+                | machine::Change::Replace(machine::Update { to: machine, .. }) => {
+                    machine.host.parse().ok()
+                }
                 machine::Change::Update(_) | machine::Change::Delete(_) => None,
             })
             .collect();
@@ -817,6 +868,7 @@ impl Deploy<'_> {
         let addressed = manifest::records(files, locket, stated, &evaluated, &addresses, &made)
             .map_err(Refusal::Manifest)?;
         let records = self.records(&addressed).await;
+        let accounts = accounts::Plans::read(kernel, self.command, &files.accounts).await;
         let changed = !held.is_some_and(|held| same(held, &declared.declaration));
         self.show(declared.notes.iter().map(render::note))?;
         self.show(render::changes(held, &declared.declaration))?;
@@ -827,15 +879,11 @@ impl Deploy<'_> {
         }
         let (machined, unplanned) = self.plans(&machines)?;
         let (recorded, unrecorded) = self.plans(&records)?;
-        failed |= unplanned || unrecorded;
-        if let Some(provider) = records.keys().next() {
-            let pending = addressed
-                .pending
-                .iter()
-                .map(|pending| render::pending(provider.as_str(), pending));
-            self.show(pending.collect::<Vec<_>>())?;
-        }
+        self.show(accounts.lines())?;
+        failed |= unplanned || unrecorded || accounts.failed();
+        self.show(addressed.pending.iter().map(render::pending))?;
         self.show(render::builds(&unbuilt))?;
+        self.show(brought.iter().map(|(host, _)| darwin::planned(host)))?;
         if options.diff || failed {
             return Ok(if failed {
                 Exit::Failed
@@ -843,12 +891,24 @@ impl Deploy<'_> {
                 Exit::Converged
             });
         }
-        let planned = machined || recorded || !addressed.pending.is_empty();
-        if (changed || planned || !unbuilt.is_empty())
+        let planned = machined || recorded || accounts.changes() || !addressed.pending.is_empty();
+        if (changed || planned || !unbuilt.is_empty() || brought.is_some())
             && !options.yes
             && !ask("make these changes?").await?
         {
             return Err(Refusal::Cancelled.into());
+        }
+        let mut activated = BTreeMap::new();
+        if let Some((host, derivation)) = &brought {
+            self.show([darwin::bringing(host)])?;
+            let credential = (self.exists.credentials.get(host))
+                .expect("the key derives the credential of each host of the files");
+            let system = darwin::bring_in(&*machine.proc, derivation, credential).await;
+            self.show([darwin::brought(host, &system)])?;
+            let Ok(system) = system else {
+                return Ok(Exit::Failed);
+            };
+            activated.insert(host.clone(), system);
         }
         let (made, outcomes) = self
             .apply(&machines, |changes| machine::Apply { changes })
@@ -888,6 +948,11 @@ impl Deploy<'_> {
         {
             return Ok(Exit::Failed);
         }
+        let (made, lines) = accounts.apply(kernel).await;
+        self.show(lines)?;
+        if !made {
+            return Ok(Exit::Failed);
+        }
         let mut unfinished = false;
         let new = new_hosts(held, &declared.declaration);
         let mut current = match running {
@@ -915,7 +980,9 @@ impl Deploy<'_> {
         }
         let after = Exists {
             serial: current.declaration.serial + 1,
-            systems: built_systems(opened, &evaluated, &runs),
+            systems: (built_systems(opened, &evaluated, &runs).into_iter())
+                .chain(activated)
+                .collect(),
             ..with_apps(before.clone(), &evaluated, &runs)
         };
         check(opened, &evaluated, &after)?;
@@ -1059,6 +1126,7 @@ mod tests {
             platform: Platform::X86_64Linux,
             system: None,
             machine: None,
+            network: BTreeMap::new(),
         }
     }
 
@@ -1071,6 +1139,7 @@ mod tests {
                 .map(|&(name, id)| (name.parse().expect("a name"), host(id)))
                 .collect(),
             stores: vec![Name::from_static("exeter")],
+            edges: Vec::new(),
             components: BTreeMap::new(),
             topics: BTreeMap::new(),
         }

@@ -9,10 +9,13 @@
 //! command chooses. Its state is kept under the command's state directory by the locket's name.
 //!
 //! [`Command::deploy`] is the deploy: a sequence of decisions over what was observed, each
-//! refusing with a [`Refusal`] before anything outside the locket changes ([`deploy`]).
+//! refusing with a [`Refusal`] before anything outside the locket changes ([`deploy`]); run on
+//! a Mac the files name as a host, it brings that Mac in ([`darwin`]).
 //! [`Command::status`] and [`Command::logs`] read the log, [`Command::ssh`] opens a shell on a
-//! host, and [`files::seal`] seals a secret at its path in the locket's directory. What a person
-//! reads is [`render`]'s.
+//! host, [`Command::cost`] asks each account's provider what the account cost, and
+//! [`files::seal`] seals a secret at its path in the locket's directory. A deploy holds each
+//! account under `accounts/` to its file through its vendor's provider. What a person reads is
+//! [`render`]'s.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -25,6 +28,9 @@ use kernel::Directories;
 use schema::Name;
 use schema::declaration::Component;
 
+mod accounts;
+mod cost;
+pub mod darwin;
 pub mod deploy;
 pub mod files;
 pub mod follow;
@@ -36,6 +42,7 @@ mod send;
 pub mod status;
 pub mod update;
 
+pub use crate::darwin::Machine;
 pub use crate::deploy::{Options, Refusal};
 pub use crate::release::Release;
 
@@ -126,7 +133,8 @@ impl From<Exit> for ExitCode {
 }
 
 /// A run of the command: the key, the locket's directory and the locket named in it, the release
-/// the command is installed with, and how the operator's kernel is made on this machine.
+/// the command is installed with, how the operator's kernel is made on this machine, and the
+/// machine.
 pub struct Command {
     /// The key.
     pub root: Seed<Root>,
@@ -141,6 +149,9 @@ pub struct Command {
     pub directories: Directories,
     /// Makes the operator's kernel.
     pub operator: Operator,
+    /// The machine the command runs on, which a deploy brings in where it is a Mac the files name
+    /// as a host.
+    pub machine: Machine,
 }
 
 impl fmt::Debug for Command {
@@ -150,6 +161,7 @@ impl fmt::Debug for Command {
             .field("locket", &self.locket)
             .field("release", &self.release)
             .field("directories", &self.directories)
+            .field("machine", &self.machine)
             .finish_non_exhaustive()
     }
 }
