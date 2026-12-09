@@ -69,8 +69,10 @@ in
         "--port ${toString config.locket.port}"
       ];
       LoadCredential = "locket:/boot/locket";
+      # A user's sshd reads the authorized key under the state directory, so every user passes
+      # through it; what the kernel writes there is its own alone.
       StateDirectory = "locket";
-      StateDirectoryMode = "0700";
+      StateDirectoryMode = "0711";
       UMask = "0077";
       # The files `log` and `blob` hold open are the kernel's; this is systemd's own hard limit.
       LimitNOFILE = 524288;
