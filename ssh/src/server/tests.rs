@@ -1,5 +1,5 @@
 use identity::{Root, Seed};
-use kernel::test::Programs;
+use runtime::test::Programs;
 
 use super::*;
 

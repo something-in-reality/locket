@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use bytes::Bytes;
-use common::{Natives, Probe, TEST, example, once, place, within, worlds};
+use common::{Probe, TEST, example, once, place, within, worlds};
 use http::header::{CONTENT_TYPE, LOCATION};
 use http::{HeaderMap, StatusCode};
 use http_body_util::{BodyExt as _, Full};
@@ -55,8 +55,10 @@ fn proved(workload: &str, steps: u32) -> Proof {
 /// stated.
 async fn built(collect: Option<Duration>) -> Test {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let natives = collect.map_or_else(Natives::default, Natives::sweeping);
     let mut builder = Locket::builder().seed(10);
+    if let Some(every) = collect {
+        builder = builder.collect(every);
+    }
     for host in HOSTS {
         builder = builder.host(host);
     }
@@ -65,8 +67,8 @@ async fn built(collect: Option<Duration>) -> Test {
         exports: Vec::new(),
     };
     let reads = BTreeMap::from([(Proof::TOPIC.to_owned(), BTreeSet::from([Use::Read]))]);
-    builder = natives
-        .add(builder.stores(&[STORE]), &HOSTS, directory.path())
+    builder = builder
+        .stores(&[STORE])
         .native(&[EDGE], edge, |_, _| Probe)
         .edit(TEST, move |test| test.grants.topics = reads);
     for (name, host) in [("site", EDGE), ("prover", WORKER)] {
@@ -75,7 +77,7 @@ async fn built(collect: Option<Duration>) -> Test {
     builder = builder.edit("site", |site| site.names = vec![NAME.into()]);
     let locket = builder.build().await;
     within(60, locket.running()).await;
-    Test::new(locket, &natives, directory, ())
+    Test::new(locket, directory, ())
 }
 
 impl Test {
@@ -116,7 +118,7 @@ impl Test {
 
     /// Returns whether the store of `host` holds the blob `hash` whole.
     async fn holds(&self, host: &str, hash: Hash) -> bool {
-        let holds = self.blobs[host].holds(hash).await;
+        let holds = self.locket.blob(host).holds(hash).await;
         holds.expect("the store answers")
     }
 
@@ -130,8 +132,8 @@ impl Test {
     /// second deletes what they held.
     async fn lapsed(&self, host: &str) {
         tokio::time::advance(Duration::from_secs(24 * 60 * 60 + 1)).await;
-        within(60, self.blobs[host].swept()).await;
-        within(60, self.blobs[host].swept()).await;
+        within(60, self.locket.blob(host).swept()).await;
+        within(60, self.locket.blob(host).swept()).await;
     }
 }
 

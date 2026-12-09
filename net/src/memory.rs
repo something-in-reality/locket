@@ -1,0 +1,392 @@
+//! [`Network`], endpoints joined in memory.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::io;
+use std::ops::Range;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use futures::StreamExt as _;
+use identity::EndpointId;
+use rand::rngs::StdRng;
+use rand::{RngExt as _, SeedableRng as _};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::watch;
+use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
+
+use crate::{Endpoint, Error, Handler, Message, Pipe, Result, Stream};
+
+/// The bytes a stream of another protocol holds in flight each way.
+const STREAM: usize = 1 << 16;
+
+/// Endpoints joined in memory, in one process.
+///
+/// It models what a test of a locket depends on, and nothing else:
+///
+/// - Each message and stream is delivered to the handler of its endpoint, after a delay drawn
+///   from [`Network::delay`], unless it is dropped: with probability [`Network::loss`], or where
+///   the two endpoints are partitioned.
+/// - A partition ([`Network::partition`]) ends what is in flight between the two endpoints, as a
+///   real partition does once the connection's idle timeout passes: a message awaiting its
+///   answer gets [`Error::Unreachable`] while the handler that took it runs on; an answer is not
+///   delivered; a message's or an answer's stream ends with [`Error::Cut`]; a stream of another
+///   protocol fails.
+/// - It counts the bytes of the streams messages carry ([`Network::carried`]).
+/// - The randomness of the drops and the delays derives from the network's seed.
+///
+/// It models no bandwidth, no reordering within a stream, and no connection set-up. Clones are
+/// the same network.
+#[derive(Clone)]
+pub struct Network(Arc<Shared>);
+
+/// What the clones of a [`Network`] share.
+struct Shared {
+    links: Mutex<Links>,
+    /// The bytes carried by the streams of messages, and of answers.
+    carried: [watch::Sender<u64>; 2],
+}
+
+/// The state of a [`Network`].
+struct Links {
+    random: StdRng,
+    handlers: HashMap<EndpointId, Arc<dyn Handler>>,
+    /// The pairs of endpoints that reach each other not, in both orders.
+    partitions: HashSet<(EndpointId, EndpointId)>,
+    /// The token of each pair of endpoints, lower first, that a partition cancels: what is in
+    /// flight between them holds it.
+    cuts: HashMap<(EndpointId, EndpointId), CancellationToken>,
+    /// The probability that a message or a stream is dropped.
+    loss: f64,
+    /// The range a delay is drawn from.
+    delay: Range<Duration>,
+}
+
+impl fmt::Debug for Network {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let links = lock(&self.0.links);
+        f.debug_struct("Network")
+            .field("partitions", &links.partitions)
+            .field("loss", &links.loss)
+            .field("delay", &links.delay)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Returns the pair of `a` and `b`, lower first.
+fn pair(a: EndpointId, b: EndpointId) -> (EndpointId, EndpointId) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+/// Returns the error of a peer the network does not reach.
+fn unreachable(peer: EndpointId) -> Error {
+    Error::Unreachable { peer }
+}
+
+/// Returns the error of what a partition ends.
+fn partitioned() -> Error {
+    Error::cut(io::Error::new(
+        io::ErrorKind::ConnectionAborted,
+        "partitioned",
+    ))
+}
+
+impl Network {
+    /// Returns a network that delivers everything at once, its randomness from `seed`.
+    #[must_use]
+    pub fn new(seed: u64) -> Network {
+        let links = Links {
+            random: StdRng::seed_from_u64(seed),
+            handlers: HashMap::new(),
+            partitions: HashSet::new(),
+            cuts: HashMap::new(),
+            loss: 0.0,
+            delay: Duration::ZERO..Duration::ZERO,
+        };
+        Network(Arc::new(Shared {
+            links: Mutex::new(links),
+            carried: [watch::Sender::new(0), watch::Sender::new(0)],
+        }))
+    }
+
+    /// Returns the endpoint `id` on the network.
+    #[must_use]
+    pub fn endpoint(&self, id: EndpointId) -> Endpoint {
+        Endpoint::memory(Port {
+            id,
+            network: self.clone(),
+        })
+    }
+
+    /// Partitions `a` from `b`: each message and stream between them is dropped, and what is in
+    /// flight between them ends.
+    pub fn partition(&self, a: EndpointId, b: EndpointId) {
+        let mut links = lock(&self.0.links);
+        links.partitions.insert((a, b));
+        links.partitions.insert((b, a));
+        if let Some(cut) = links.cuts.remove(&pair(a, b)) {
+            cut.cancel();
+        }
+    }
+
+    /// Heals the partition between `a` and `b`.
+    pub fn heal(&self, a: EndpointId, b: EndpointId) {
+        let mut links = lock(&self.0.links);
+        links.partitions.remove(&(a, b));
+        links.partitions.remove(&(b, a));
+    }
+
+    /// Drops each message and stream with probability `loss`.
+    pub fn loss(&self, loss: f64) {
+        lock(&self.0.links).loss = loss;
+    }
+
+    /// Delays each message and stream by a duration drawn from `delay`.
+    pub fn delay(&self, delay: Range<Duration>) {
+        lock(&self.0.links).delay = delay;
+    }
+
+    /// Waits until the streams of the messages it carried have carried `messages` bytes, and
+    /// those of the answers `answers`.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the network is dropped first, which it is not while this borrows it.
+    pub async fn carried(&self, messages: u64, answers: u64) {
+        for (carried, bytes) in self.0.carried.iter().zip([messages, answers]) {
+            let mut carried = carried.subscribe();
+            let reached = carried.wait_for(|carried| *carried >= bytes).await;
+            reached.expect("the network holds its counts");
+        }
+    }
+
+    /// Returns whether `a` and `b` are partitioned.
+    fn partitioned(&self, a: EndpointId, b: EndpointId) -> bool {
+        lock(&self.0.links).partitions.contains(&(a, b))
+    }
+
+    /// Returns the handler of `to` once what `from` sends it arrives, and the token a partition
+    /// between them cancels.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unreachable`] where the network drops it.
+    async fn reach(
+        &self,
+        from: EndpointId,
+        to: EndpointId,
+    ) -> Result<(Arc<dyn Handler>, CancellationToken)> {
+        let (handler, cut, delay) = {
+            let mut links = lock(&self.0.links);
+            let loss = links.loss;
+            if links.partitions.contains(&(from, to)) || links.random.random_bool(loss) {
+                return Err(unreachable(to));
+            }
+            let delay = if links.delay.is_empty() {
+                links.delay.start
+            } else {
+                let range = links.delay.clone();
+                links.random.random_range(range)
+            };
+            let handler = links.handlers.get(&to).cloned();
+            let handler = handler.ok_or_else(|| unreachable(to))?;
+            let cut = links.cuts.entry(pair(from, to)).or_default().clone();
+            (handler, cut, delay)
+        };
+        tokio::select! {
+            () = tokio::time::sleep(delay) => Ok((handler, cut)),
+            () = cut.cancelled() => Err(unreachable(to)),
+        }
+    }
+
+    /// Returns what `answer` answers, where `from` and `to` are not partitioned before it does
+    /// or when it is delivered. `answer` runs on while the partition holds.
+    async fn answer<T: Send + 'static>(
+        &self,
+        from: EndpointId,
+        to: EndpointId,
+        cut: CancellationToken,
+        answer: impl Future<Output = T> + Send + 'static,
+    ) -> Result<T> {
+        let answer = tokio::spawn(answer);
+        let answered = tokio::select! {
+            answered = answer => answered.map_err(|_| unreachable(to))?,
+            () = cut.cancelled() => return Err(unreachable(to)),
+        };
+        if self.partitioned(from, to) {
+            return Err(unreachable(to));
+        }
+        Ok(answered)
+    }
+
+    /// Returns `message`, each of whose streams ends with [`Error::Cut`] once `cut` is cancelled
+    /// and counts what it carries on the side `side`: 0 for a message, 1 for an answer.
+    fn carry(&self, message: Message, cut: &CancellationToken, side: usize) -> Message {
+        let streams = message.streams.into_iter().map(|pipe| {
+            let (shared, cut) = (self.0.clone(), cut.clone());
+            let counted = pipe.inspect(move |chunk| {
+                if let Ok(chunk) = chunk {
+                    shared.carried[side].send_modify(|carried| *carried += chunk.len() as u64);
+                }
+            });
+            let pipe: Pipe = Box::pin(futures::stream::unfold(
+                Some((counted, cut)),
+                |state| async move {
+                    let (mut pipe, cut) = state?;
+                    if cut.is_cancelled() {
+                        return Some((Err(partitioned()), None));
+                    }
+                    tokio::select! {
+                        chunk = pipe.next() => chunk.map(|chunk| (chunk, Some((pipe, cut)))),
+                        () = cut.cancelled() => Some((Err(partitioned()), None)),
+                    }
+                },
+            ));
+            pipe
+        });
+        Message {
+            bytes: message.bytes,
+            streams: streams.collect(),
+        }
+    }
+}
+
+/// An endpoint on a [`Network`].
+#[derive(Debug, Clone)]
+pub(crate) struct Port {
+    id: EndpointId,
+    network: Network,
+}
+
+impl Port {
+    /// Returns the endpoint's id.
+    pub(crate) fn id(&self) -> EndpointId {
+        self.id
+    }
+
+    /// Hands `handler` what arrives at the endpoint.
+    pub(crate) fn serve(&self, handler: Arc<dyn Handler>) {
+        lock(&self.network.0.links)
+            .handlers
+            .insert(self.id, handler);
+    }
+
+    /// Sends `message` to `peer`, and returns its answer.
+    pub(crate) async fn call(&self, peer: EndpointId, message: Message) -> Result<Message> {
+        let (network, from) = (&self.network, self.id);
+        let (handler, cut) = network.reach(from, peer).await?;
+        let message = network.carry(message, &cut, 0);
+        let answer = async move { handler.call(from, message).await };
+        let answer = network.answer(from, peer, cut.clone(), answer).await?;
+        Ok(network.carry(answer, &cut, 1))
+    }
+
+    /// Opens a stream of the protocol `alpn` to `peer`, which its handler serves where `peer`
+    /// serves the protocol and this endpoint is a member.
+    pub(crate) async fn open(&self, peer: EndpointId, alpn: &[u8]) -> Result<Stream> {
+        let (network, from) = (&self.network, self.id);
+        let (handler, cut) = network.reach(from, peer).await?;
+        if !handler.alpns().contains(&alpn) {
+            return Err(unreachable(peer));
+        }
+        let (opened, accepted) = pair_of_streams();
+        if handler.member(from) {
+            tokio::spawn(handler.open(from, alpn, cut_stream(accepted, &cut)));
+        }
+        Ok(cut_stream(opened, &cut))
+    }
+}
+
+/// Returns two streams joined in memory: what one writes the other reads.
+fn pair_of_streams() -> (Stream, Stream) {
+    let (one_send, two_recv) = tokio::io::duplex(STREAM);
+    let (two_send, one_recv) = tokio::io::duplex(STREAM);
+    let one = Stream {
+        send: Box::pin(one_send),
+        recv: Box::pin(one_recv),
+    };
+    let two = Stream {
+        send: Box::pin(two_send),
+        recv: Box::pin(two_recv),
+    };
+    (one, two)
+}
+
+/// Returns `stream`, whose reads and writes fail once `cut` is cancelled.
+fn cut_stream(stream: Stream, cut: &CancellationToken) -> Stream {
+    Stream {
+        send: Box::pin(Cut::new(stream.send, cut)),
+        recv: Box::pin(Cut::new(stream.recv, cut)),
+    }
+}
+
+/// A half of a stream that fails once its token is cancelled.
+struct Cut<T: ?Sized> {
+    inner: Pin<Box<T>>,
+    cut: Pin<Box<WaitForCancellationFutureOwned>>,
+}
+
+impl<T: ?Sized> Cut<T> {
+    fn new(inner: Pin<Box<T>>, cut: &CancellationToken) -> Cut<T> {
+        Cut {
+            inner,
+            cut: Box::pin(cut.clone().cancelled_owned()),
+        }
+    }
+
+    /// Returns the error of a stream cut, once it is.
+    fn poll_cut(&mut self, cx: &mut Context<'_>) -> Option<io::Error> {
+        self.cut
+            .as_mut()
+            .poll(cx)
+            .is_ready()
+            .then(|| io::Error::new(io::ErrorKind::ConnectionAborted, "partitioned"))
+    }
+}
+
+impl<T: AsyncRead + ?Sized> AsyncRead for Cut<T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if let Some(error) = self.poll_cut(cx) {
+            return Poll::Ready(Err(error));
+        }
+        self.inner.as_mut().poll_read(cx, buffer)
+    }
+}
+
+impl<T: AsyncWrite + ?Sized> AsyncWrite for Cut<T> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if let Some(error) = self.poll_cut(cx) {
+            return Poll::Ready(Err(error));
+        }
+        self.inner.as_mut().poll_write(cx, bytes)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if let Some(error) = self.poll_cut(cx) {
+            return Poll::Ready(Err(error));
+        }
+        self.inner.as_mut().poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if let Some(error) = self.poll_cut(cx) {
+            return Poll::Ready(Err(error));
+        }
+        self.inner.as_mut().poll_shutdown(cx)
+    }
+}
+
+/// Returns the guard of `mutex`, whose state every holder leaves whole.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}

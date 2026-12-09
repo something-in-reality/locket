@@ -1,6 +1,6 @@
 [package]
 name = "kernel"
-description = "The one native program on a host"
+description = "The one native program on a host: the runtime, the network and the native components joined"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -10,44 +10,50 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "locket-kernel"
+path = "src/main.rs"
+
 [features]
-# The test locket: kernels in one process joined by a wire in memory or by iroh on loopback, a
-# fake `proc` and releases in memory; compilations kept in wasmtime's cache on disk.
-test-utils = ["dep:tempfile", "wasmtime/cache"]
+# The test locket: kernels in one process joined by a network in memory or by iroh on loopback,
+# fake programs, stores in memory, stand-ins for vendors' hosts.
+test-utils = [
+  "net/test-utils",
+  "runtime/test-utils",
+  "blob/test-utils",
+  "dep:bytes",
+  "dep:blake3",
+  "dep:hex",
+  "dep:http",
+  "dep:tempfile",
+  "dep:wasmtime-wasi-http",
+]
 
 [dependencies]
 identity.workspace = true
 schema.workspace = true
-serde.workspace = true
-postcard.workspace = true
-bytes.workspace = true
-futures.workspace = true
-hex.workspace = true
-blake3.workspace = true
-http.workspace = true
-http-body.workspace = true
-http-body-util.workspace = true
-tracing.workspace = true
-# A component's randomness, seeded where a test seeds it.
-rand.workspace = true
-wasmtime.workspace = true
-wasmtime-wasi.workspace = true
-wasmtime-wasi-http.workspace = true
-wasmtime-wasi-config.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
-# A reader as a stream of chunks, the partitions of the test locket's network, and tasks aborted
-# when dropped.
-tokio-util = { workspace = true, features = ["rt"] }
-thiserror.workspace = true
-iroh.workspace = true
+net.workspace = true
+runtime.workspace = true
+log = { workspace = true, features = ["native"] }
+blob.workspace = true
+ssh.workspace = true
 # The ALPN of the protocol of the host's blob store.
 iroh-blobs.workspace = true
-# The directories of the test locket.
+futures.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "signal", "time"] }
+# `locket-kernel`: its arguments, and its diagnostics on standard error.
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+# The test locket: its release, its root seed, its requests of `wasi:http`, its directories.
+bytes = { workspace = true, optional = true }
+blake3 = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
-
-[dev-dependencies]
-kernel = { path = ".", features = ["test-utils"] }
-tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
-# Components written as text, in the tests of the link and the codec.
-wasmtime = { workspace = true, features = ["wat"] }
+wasmtime-wasi-http = { workspace = true, optional = true }

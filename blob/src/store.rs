@@ -33,7 +33,7 @@ use iroh_blobs::util::{
     AsyncReadRecvStream, AsyncReadRecvStreamExtra, AsyncWriteSendStream, AsyncWriteSendStreamExtra,
 };
 use iroh_blobs::{Hash, HashAndFormat};
-use kernel::{Clock, Kernel, Stream as Wired};
+use runtime::{Clock, Kernel, Stream as Wired};
 use schema::Name;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch};

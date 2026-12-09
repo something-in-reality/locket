@@ -29,7 +29,7 @@ impl Command {
             declaration,
             ..
         } = deploy::published(self).await?;
-        let observed: Observed = follow::observe(&started.log, &declaration)
+        let observed: Observed = follow::observe(&started.log(), &declaration)
             .await
             .map_err(Refusal::Unreachable)?;
         for line in render::status(&declaration, &observed.statuses, &observed.switches) {
@@ -56,7 +56,7 @@ impl Command {
         let mut from = Offset::from(0);
         loop {
             let events = started
-                .log
+                .log()
                 .range(schema::native::LOCKET, &diagnostics, from, PAGE)
                 .await;
             let events = events.map_err(Refusal::Unreachable)?;
@@ -94,7 +94,7 @@ impl Command {
             .parse()
             .with_context(|| format!("invalid host `{host}`"))?;
         let keys = ssh::Keys::from(&locket.child(&name));
-        let stream = ssh::open(&started.kernel, host).await?;
+        let stream = started.ssh(host).await?;
         let session = ssh::Session::connect(stream, &keys, user).await?;
         let exit = session.attach(argv).await?;
         session.close().await?;

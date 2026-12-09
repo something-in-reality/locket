@@ -2,7 +2,7 @@
 # The whole build and every test, run at the end of a batch: the components and the examples for
 # wasm32-wasip3 as a release builds them, into target/wasm32-wasip3/release where the tests load
 # them from, and each component as target/components/<name>/component.wasm beside its world.wit, deps and component.toml,
-# where a `locket` built in the dev shell reads them; the guests the kernel's, the log's and the
+# where a `locket` built in the dev shell reads them; the guests the runtime's, the log's and the
 # blob store's tests run, into each guests' workspace's target; then the formatting, clippy with warnings
 # denied on the `locket` binary as it is released and on the workspace, and the workspace's
 # tests, with the arguments given to `cargo nextest run`.
@@ -21,7 +21,7 @@ for manifest in components/*/Cargo.toml; do
   rm -rf "target/components/$name/deps"
   cp -rL "components/$name/deps" "target/components/$name/deps"
 done
-for guests in kernel/guests log/guests blob/guests; do
+for guests in runtime/guests log/guests blob/guests; do
   "$guests/build" --locked
 done
 nix/cg fmt --check

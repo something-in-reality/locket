@@ -17,15 +17,13 @@ use std::fmt::Debug;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
-use common::{
-    Natives, Probe, TEST, copy, free, granted, requirements, source, until, wasm, within, worlds,
-};
+use common::{Probe, TEST, copy, free, granted, requirements, source, until, wasm, within, worlds};
 use futures::future::BoxFuture;
 use kernel::Function;
-use kernel::proc::Command;
 use kernel::test::{Locket, Output};
 use nix_store::cache::PORT;
 use nix_store::proc::nix;
+use runtime::proc::Command;
 use schema::Name;
 use schema::declaration::{Platform, Setting, Use, World};
 use schema::deploy::{Component, Evaluated, Host, Requirements};
@@ -325,7 +323,6 @@ where
     F: Fn(Command, Vec<u8>) -> BoxFuture<'static, Output> + Send + Sync + 'static,
 {
     let temporary = tempfile::tempdir().expect("a temporary directory");
-    let natives = Natives::default();
     let world = World {
         imports: vec![DEPLOY.into()],
         exports: Vec::new(),
@@ -336,8 +333,7 @@ where
     ]);
     let port = free();
     let builder = Locket::builder().seed(17).host(HOST).stores(&[HOST]);
-    let mut builder = natives
-        .add(builder, &[HOST], temporary.path())
+    let mut builder = builder
         .native(&[HOST], world, |_, _| Probe)
         .edit(TEST, |test| test.grants.topics = granted)
         .program("nix", program);
@@ -383,7 +379,7 @@ where
         copy(&source(name).join("deps"), &placed.join("deps"));
     }
     within(120, locket.running()).await;
-    Test::new(locket, &natives, temporary, ())
+    Test::new(locket, temporary, ())
 }
 
 impl Test {

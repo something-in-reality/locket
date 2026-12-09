@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use futures::{StreamExt as _, TryStreamExt as _, stream};
-use kernel::proc::{Command, Process};
-use kernel::{Handler, Message, Native, Pipe, Proc};
+use runtime::proc::{Command, Process};
+use runtime::{Handler, Message, Native, Pipe, Proc};
 use schema::ssh::Session;
 use schema::{Principal, native};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
@@ -47,12 +47,12 @@ const CONFIG: &str = "sshd_config";
 ///
 /// ```no_run
 /// use identity::{Credential, Host};
-/// use kernel::{Directories, Kernel, wire::Iroh};
+/// use runtime::{Directories, Kernel, Wire};
 ///
-/// # async fn serve(credential: Credential<Host>, wire: Iroh, directories: Directories)
+/// # fn serve(credential: Credential<Host>, wire: impl Wire, directories: Directories)
 /// # -> Result<(), Box<dyn std::error::Error>> {
 /// let keys = ssh::Keys::from(credential.seed());
-/// let server = ssh::Server::new("/var/lib/locket/ssh", &keys, kernel::proc::System)?;
+/// let server = ssh::Server::new("/var/lib/locket/ssh", &keys, runtime::proc::System)?;
 /// let running = Kernel::host(credential, wire, directories)
 ///     .handler(server)
 ///     .start()?;

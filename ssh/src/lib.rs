@@ -5,7 +5,7 @@
 //! each way, as the command's component, and [`Session`] speaks SSH over those streams as one of
 //! the host's users: russh's client, built into the binary, so nothing runs OpenSSH's `ssh` and no
 //! `~/.ssh` file, agent or client configuration is read or written. [`Server`] is the native
-//! component `ssh`: each session is one `sshd -i`, run through a [`Proc`](kernel::Proc), whose
+//! component `ssh`: each session is one `sshd -i`, run through a [`Proc`](runtime::Proc), whose
 //! standard input is the request's stream and whose standard output is the response's, so sshd
 //! listens on no port. The kernel admits a session where the declaration routes the sender's
 //! import of [`schema::ssh::Session`] to `ssh`. `sshd` is the OpenSSH in locket's closure

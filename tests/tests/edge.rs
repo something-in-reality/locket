@@ -27,8 +27,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use common::{
-    Natives, Probe, TEST, example, free, granted, once, place, requirements, source, until, wasm,
-    within, worlds,
+    Probe, TEST, example, free, granted, once, place, requirements, source, until, wasm, within,
+    worlds,
 };
 use http::header::{HOST, LOCATION};
 use http::{HeaderMap, Method, StatusCode};
@@ -669,7 +669,6 @@ type Test = common::Test<StandIn>;
 /// applied to its builder.
 async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let natives = Natives::default();
     let (edge, west) = (Ports::free(), Ports::free());
     let upstream = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener");
     let port = upstream.local_addr().expect("a bound address").port();
@@ -681,8 +680,7 @@ async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
         .host(WEST)
         .host(STORE)
         .stores(&[STORE]);
-    let mut builder = natives
-        .add(builder, &HOSTS, directory.path())
+    let mut builder = builder
         .native(&HOSTS, World::default(), |_, _| Probe)
         .edit(TEST, |test| {
             test.grants.topics = granted(&[
@@ -725,7 +723,7 @@ async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
         edge,
         west,
     };
-    let test = Test::new(locket, &natives, directory, stand_in);
+    let test = Test::new(locket, directory, stand_in);
     test.publish(&test.signed()).await;
     within(60, test.locket.running()).await;
     test
@@ -954,7 +952,7 @@ async fn a_response_s_stream_of_50_mib_passes_through_the_proxy_bounded_to_its_m
     })
     .await;
     let bytes: Vec<u8> = (0..LARGE).map(|index| (index % 251) as u8).collect();
-    let added = test.blobs[EDGE].add(bytes.clone()).await;
+    let added = test.locket.blob(EDGE).add(bytes.clone()).await;
     let object = Object {
         hash: added.expect("the store adds"),
         size: LARGE as u64,

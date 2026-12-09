@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow};
 use identity::{Credential, Id, Locket, Names, Root, Seed};
+use kernel::{Kernel, Native};
 use log::{Offset, Put, When};
 use manifest::{Built, Stated};
 use schema::declaration::{Declaration, Signed};
@@ -44,7 +45,6 @@ use serde::de::DeserializeOwned;
 
 use crate::files::{self, Files};
 use crate::follow::{self, QUIET};
-use crate::host::{self, Started};
 use crate::records::{self, Addressed};
 use crate::release::Release;
 use crate::render::{self, Line, Mark};
@@ -171,7 +171,6 @@ impl Command {
         let held = running.as_ref().map(|running| &running.declaration);
         if !held.is_some_and(|held| same(held, &first)) {
             started
-                .kernel
                 .apply(Signed::sign(&first, &locket))
                 .map_err(|error| anyhow!(error))?;
         }
@@ -191,7 +190,7 @@ impl Command {
 struct Deploy<'a> {
     root: &'a Seed<Root>,
     opened: &'a Opened,
-    started: &'a Started,
+    started: &'a Kernel,
     locket: &'a Seed<Locket>,
     out: &'a mut (dyn Write + Send),
 }
@@ -216,7 +215,7 @@ impl Deploy<'_> {
         running: Option<Running>,
     ) -> Result<Exit> {
         let started = self.started;
-        let kernel = &started.kernel;
+        let kernel = &started;
         let deploy = first
             .route(native::LOCKET, DEPLOY)
             .ok_or(Refusal::Homeless)?
@@ -376,7 +375,7 @@ impl Deploy<'_> {
                     }
                 }
                 let after = running.and_then(|running| running.offset);
-                let offset = publish(&started.log, &signed, after).await?;
+                let offset = publish(&started.log(), &signed, after).await?;
                 Running {
                     declaration: declared,
                     offset: Some(offset),
@@ -408,13 +407,13 @@ impl Deploy<'_> {
             kernel
                 .declare(signed.clone())
                 .map_err(|error| anyhow!(error))?;
-            let offset = publish(&started.log, &signed, current.offset).await?;
+            let offset = publish(&started.log(), &signed, current.offset).await?;
             current = Running {
                 declaration: last,
                 offset: Some(offset),
             };
         }
-        let exit = follow::follow(&started.log, &current.declaration, self.out).await?;
+        let exit = follow::follow(&started.log(), &current.declaration, self.out).await?;
         Ok(match exit {
             Exit::Converged if unfinished => Exit::Unfinished,
             exit => exit,
@@ -423,12 +422,12 @@ impl Deploy<'_> {
 
     /// Returns the newest run of each of `derivations` the log holds.
     async fn runs(
-        started: &Started,
+        started: &Kernel,
         derivations: &[(String, Derivation)],
     ) -> Result<BTreeMap<StorePath, Run>> {
         let mut runs = BTreeMap::new();
         for (_, derivation) in derivations {
-            let newest = newest::<Run>(&started.log, &derivation.path.0)
+            let newest = newest::<Run>(&started.log(), &derivation.path.0)
                 .await
                 .map_err(Refusal::Unreachable)?;
             if let Some((_, run)) = newest {
@@ -440,7 +439,7 @@ impl Deploy<'_> {
 
     /// Returns each provider's plan of `resources`, by the provider.
     async fn plans<R>(
-        started: &Started,
+        started: &Kernel,
         interface: &str,
         resources: BTreeMap<String, Vec<R>>,
     ) -> Plans<R>
@@ -449,8 +448,7 @@ impl Deploy<'_> {
     {
         let mut plans = BTreeMap::new();
         for (provider, resources) in resources {
-            let plan =
-                send::call(&started.kernel, &provider, interface, "plan", &(resources,)).await;
+            let plan = send::call(started, &provider, interface, "plan", &(resources,)).await;
             plans.insert(provider, plan);
         }
         plans
@@ -459,14 +457,14 @@ impl Deploy<'_> {
     /// Returns the addresses of each host whose machine one of `providers` lists, and each
     /// provider whose list failed, with why.
     async fn listed<'p>(
-        started: &Started,
+        started: &Kernel,
         providers: impl Iterator<Item = &'p String>,
     ) -> (BTreeMap<String, Vec<String>>, Vec<(String, schema::Error)>) {
         let mut addresses = BTreeMap::new();
         let mut unlisted = Vec::new();
         for provider in providers {
             let listed: schema::Result<Vec<Machine>> =
-                send::call(&started.kernel, provider, MACHINE, "machines", &()).await;
+                send::call(started, provider, MACHINE, "machines", &()).await;
             match listed {
                 Ok(machines) => {
                     let held = machines
@@ -497,14 +495,8 @@ impl Deploy<'_> {
             if changes.is_empty() {
                 continue;
             }
-            let outcomes: schema::Result<Vec<Outcome<R>>> = send::call(
-                &self.started.kernel,
-                provider,
-                interface,
-                "apply",
-                &(changes,),
-            )
-            .await;
+            let outcomes: schema::Result<Vec<Outcome<R>>> =
+                send::call(self.started, provider, interface, "apply", &(changes,)).await;
             match outcomes {
                 Ok(outcomes) => {
                     made &= outcomes
@@ -578,7 +570,7 @@ pub(crate) struct Published {
     /// The locket's seed.
     pub(crate) locket: Seed<Locket>,
     /// The kernel.
-    pub(crate) started: Started,
+    pub(crate) started: Kernel,
     /// The declaration published.
     pub(crate) declaration: Declaration,
 }
@@ -614,7 +606,7 @@ fn open(
     root: &Seed<Root>,
     directory: &Path,
     release: &Release,
-    machine: &host::Machine,
+    machine: &crate::Machine,
 ) -> Result<Opened> {
     let files = Files::read(directory)?;
     let mut stated = BTreeMap::new();
@@ -689,34 +681,51 @@ fn granted(root: &Path, path: &Path) -> Result<String, Refusal> {
     Ok(Path::new("/").join(relative).display().to_string())
 }
 
-/// Starts the command's kernel on `opened.host`.
+/// Starts the command's kernel on `opened.host`, on `machine`: with the components of the
+/// release in its store, and `locket`, the native component its requests are sent as. It applies
+/// the declaration it keeps.
 async fn start(
     root: &Seed<Root>,
     opened: &Opened,
-    machine: host::Machine,
+    machine: crate::Machine,
     release: &Release,
-) -> Result<Started> {
+) -> Result<Kernel> {
     let names = Names {
         locket: opened.files.manifest.name.clone(),
         host: opened.host.clone(),
     };
     let relay = opened.files.manifest.relay.clone();
-    host::start(
-        machine,
-        Credential::new(root, names, relay),
-        &release.components,
-    )
-    .await
+    let crate::Machine {
+        directories,
+        kernel,
+    } = machine;
+    let builder = kernel(Credential::new(root, names, relay), directories)
+        .await
+        .context("failed to bind the endpoint")?;
+    let kernel = builder
+        .release(&release.components)
+        .native(Own)
+        .start()
+        .await
+        .context("failed to start the kernel")?;
+    Ok(kernel)
+}
+
+/// The native component `locket`: what the command's requests are sent as. It exports nothing.
+struct Own;
+
+impl Native for Own {
+    const NAME: &'static str = native::LOCKET;
 }
 
 /// Returns the declaration the hosts run: the log's newest where the key whose id is `locket`
 /// signed it, or else the one the command's kernel keeps; `None` where it keeps none, for the
 /// locket's first deploy.
-async fn running(started: &Started, locket: &Id<Locket>) -> Result<Option<Running>, Refusal> {
-    let Some(kept) = started.kernel.declaration() else {
+async fn running(started: &Kernel, locket: &Id<Locket>) -> Result<Option<Running>, Refusal> {
+    let Some(kept) = started.declaration() else {
         return Ok(None);
     };
-    let newest = newest::<Signed>(&started.log, "")
+    let newest = newest::<Signed>(&started.log(), "")
         .await
         .map_err(Refusal::Unreachable)?;
     Ok(Some(match newest {

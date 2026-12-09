@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::TryStreamExt as _;
-use kernel::{Kernel, Message, Pipe};
+use runtime::{Kernel, Message, Pipe};
 use russh::client::{self, Handle, Msg};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, Disconnect, Pty, Sig};
@@ -90,7 +90,7 @@ pub async fn open(
 /// ```no_run
 /// use identity::{Locket, Seed};
 ///
-/// # async fn run(kernel: kernel::Kernel, locket: Seed<Locket>) -> ssh::Result<()> {
+/// # async fn run(kernel: runtime::Kernel, locket: Seed<Locket>) -> ssh::Result<()> {
 /// let host = locket.child(&"dev-3".parse().expect("a name"));
 /// let stream = ssh::open(&kernel, "dev-3").await?;
 /// let session = ssh::Session::connect(stream, &ssh::Keys::from(&host), "root").await?;

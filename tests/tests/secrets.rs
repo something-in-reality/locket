@@ -16,7 +16,7 @@ use kernel::test::Locket;
 use schema::declaration::{Setting, Signed, Use, World};
 use schema::{Event as _, Name};
 
-use common::{Natives, Probe, TEST, granted, name, once, place, requirements, source, within};
+use common::{Probe, TEST, granted, name, once, place, requirements, source, within};
 
 /// A host that runs `secrets`.
 const EDGE: &str = "edge";
@@ -27,16 +27,12 @@ const WEST: &str = "west";
 /// The store host.
 const STORE: &str = "store";
 
-/// The hosts.
-const HOSTS: [&str; 3] = [EDGE, WEST, STORE];
-
 /// A test locket running `secrets`.
 type Test = common::Test;
 
 /// Returns the running locket.
 async fn built() -> Test {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let natives = Natives::default();
     let topics = granted(&[(Signed::TOPIC, &[Use::Produce])]);
     let builder = Locket::builder()
         .seed(12)
@@ -44,13 +40,12 @@ async fn built() -> Test {
         .host(WEST)
         .host(STORE)
         .stores(&[STORE]);
-    let builder = natives
-        .add(builder, &HOSTS, directory.path())
+    let builder = builder
         .native(&[EDGE], World::default(), |_, _| Probe)
         .edit(TEST, move |test| test.grants.topics = topics);
     let builder = place(builder, "secrets", &source("secrets"), &[EDGE, WEST], &[]);
     let locket = builder.build().await;
-    let test = Test::new(locket, &natives, directory, ());
+    let test = Test::new(locket, directory, ());
     test.publish(&test.signed()).await;
     within(60, test.locket.running()).await;
     test

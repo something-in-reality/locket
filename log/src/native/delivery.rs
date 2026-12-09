@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::stream::BoxStream;
-use kernel::Kernel;
+use runtime::Kernel;
 use schema::declaration::{Declaration, Use};
 use schema::log::{DeadLetter, Position, PositionKey};
 use schema::native::LOG;

@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["identity", "schema", "locket", "manifest", "kernel", "log", "blob", "ssh", "nix-store", "provider", "components/*", "bin/locket", "tests", "examples/*"]
+members = ["identity", "schema", "locket", "manifest", "net", "runtime", "kernel", "log", "blob", "ssh", "nix-store", "provider", "components/*", "bin/locket", "tests", "examples/*"]
 # What `cargo check` and `cargo test` build with no target named: the native crates. A component
 # builds with `--target wasm32-wasip3`.
-default-members = ["identity", "schema", "locket", "manifest", "kernel", "log", "blob", "ssh", "nix-store", "provider", "bin/locket", "tests"]
+default-members = ["identity", "schema", "locket", "manifest", "net", "runtime", "kernel", "log", "blob", "ssh", "nix-store", "provider", "bin/locket", "tests"]
 
 [workspace.package]
 edition = "2024"
@@ -39,6 +39,8 @@ identity = { path = "identity" }
 schema = { path = "schema" }
 locket = { path = "locket" }
 manifest = { path = "manifest", package = "locket-manifest" }
+net = { path = "net" }
+runtime = { path = "runtime" }
 kernel = { path = "kernel" }
 log = { path = "log" }
 blob = { path = "blob" }

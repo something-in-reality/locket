@@ -3,7 +3,7 @@
 //! guest reads, and reports how it ended; [`Received`] hands on the value a guest writes into a
 //! future; [`content`] is a guest's bytes, which end only where its future says they are whole.
 //! A guest's bytes are written into an `AsyncWrite` by the kernel's
-//! [`WriteConsumer`](kernel::pipe::WriteConsumer).
+//! [`WriteConsumer`](runtime::pipe::WriteConsumer).
 
 use std::io;
 use std::pin::Pin;

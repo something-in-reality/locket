@@ -1,6 +1,5 @@
 //! What the tests of a whole locket share: the test's own component, the waits, the components
-//! of the tree and their worlds, `log` and `blob` on each host made with its kernel, and the
-//! [`Test`] each file builds.
+//! of the tree and their worlds, and the [`Test`] each file builds.
 
 #![allow(dead_code, reason = "each test file uses what it reaches")]
 
@@ -9,15 +8,14 @@ use std::fmt::Debug;
 use std::future::Future;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use kernel::Native;
-use kernel::test::{Builder, EPOCH, Locket, Paused};
+use kernel::test::{Builder, Locket};
 use log::{Offset, Put};
 use manifest::Requirements;
 use schema::declaration::{Declaration, Setting, Signed, Use};
-use schema::{Event as _, Name, Topic, native};
+use schema::{Event as _, Name, Topic};
 use wit_parser::{Resolve, WorldItem, WorldKey};
 
 /// The test's own component.
@@ -243,88 +241,10 @@ pub(crate) async fn worlds(components: &[(&str, PathBuf)]) {
     }
 }
 
-/// Each host's `log` and `blob`, as the test locket makes them.
-#[derive(Debug, Clone)]
-pub(crate) struct Natives {
-    logs: Arc<Mutex<BTreeMap<String, log::native::Component>>>,
-    blobs: Arc<Mutex<BTreeMap<String, blob::Component>>>,
-    /// How often each host's collector sweeps.
-    collect: Duration,
-}
-
-impl Default for Natives {
-    fn default() -> Natives {
-        Natives::sweeping(blob::COLLECT)
-    }
-}
-
-impl Natives {
-    /// Returns the natives whose collectors sweep each `every`.
-    pub(crate) fn sweeping(every: Duration) -> Natives {
-        Natives {
-            logs: Arc::default(),
-            blobs: Arc::default(),
-            collect: every,
-        }
-    }
-
-    /// Returns `builder` with `log` on each of `hosts`, its store under `root`, and `blob` on
-    /// every host, its store in memory holding the release.
-    pub(crate) fn add(&self, builder: Builder, hosts: &[&str], root: &Path) -> Builder {
-        let (logs, blobs, root) = (self.logs.clone(), self.blobs.clone(), root.to_owned());
-        let (held, collect) = (self.logs.clone(), self.collect);
-        builder
-            .handler(hosts, native::log(), move |host, kernel| {
-                let log = log::native::Component::new(kernel, root.join(host), now);
-                lock(&logs).insert(host.to_owned(), log.clone());
-                log
-            })
-            .blob(move |host, kernel, release| {
-                let log = lock(&held)[host].log();
-                let (blobs, host) = (blobs.clone(), host.to_owned());
-                async move {
-                    let (room, clock) = (blob::Room::Memory(u64::MAX), Paused::new(EPOCH));
-                    let blob = blob::Component::open(kernel, log, room, clock, collect).await;
-                    let blob = blob.expect("the store opens");
-                    let released = blob.release(&release).await;
-                    released.expect("the release is added");
-                    lock(&blobs).insert(host, blob.clone());
-                    blob
-                }
-            })
-    }
-
-    /// Returns each host's `log`.
-    pub(crate) fn logs(&self) -> BTreeMap<String, log::native::Component> {
-        lock(&self.logs).clone()
-    }
-
-    /// Returns each host's `blob`.
-    pub(crate) fn blobs(&self) -> BTreeMap<String, blob::Component> {
-        lock(&self.blobs).clone()
-    }
-}
-
-/// Returns the milliseconds since the Unix epoch.
-fn now() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| {
-        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-    })
-}
-
-/// Returns the guard of `mutex`, whose state every holder leaves whole.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// A test locket: its kernels, each host's `log` and `blob`, the declaration the hosts were last
-/// handed, the stand-ins `S` of what the locket reaches outside it, and the directory its stores
-/// are in.
+/// A test locket: its kernels, the declaration the hosts were last handed, the stand-ins `S` of
+/// what the locket reaches outside it, and a directory of the test's.
 pub(crate) struct Test<S = ()> {
     pub(crate) locket: Locket,
-    pub(crate) logs: BTreeMap<String, log::native::Component>,
-    pub(crate) blobs: BTreeMap<String, blob::Component>,
     /// The declaration the hosts were last handed.
     pub(crate) declaration: Declaration,
     pub(crate) stand_in: S,
@@ -332,19 +252,11 @@ pub(crate) struct Test<S = ()> {
 }
 
 impl<S> Test<S> {
-    /// Returns the test of `locket`, built with `natives` and its stores in `directory`, with
-    /// the stand-ins `stand_in`.
-    pub(crate) fn new(
-        locket: Locket,
-        natives: &Natives,
-        directory: tempfile::TempDir,
-        stand_in: S,
-    ) -> Test<S> {
+    /// Returns the test of `locket`, with `directory` and the stand-ins `stand_in`.
+    pub(crate) fn new(locket: Locket, directory: tempfile::TempDir, stand_in: S) -> Test<S> {
         Test {
             declaration: locket.declaration().clone(),
             locket,
-            logs: natives.logs(),
-            blobs: natives.blobs(),
             stand_in,
             directory,
         }
@@ -354,7 +266,7 @@ impl<S> Test<S> {
     pub(crate) fn log(&self) -> log::Log {
         let hosts = &self.declaration.components[TEST].hosts;
         let host = hosts.first().expect("the test's own component is placed");
-        self.logs[host.as_str()].log()
+        self.locket.host(host).log()
     }
 
     /// Returns the value of the newest event of `key` on `topic`; `None` where it holds none.

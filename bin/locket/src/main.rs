@@ -1,5 +1,4 @@
-//! The `locket` command: the kernel of the host it runs on, with a person in front of it; and with
-//! `locket kernel`, a host's kernel as a service.
+//! The `locket` command: the kernel of the host it runs on, with a person in front of it.
 //!
 //! A command of a locket runs in its directory, the current one or `-C`. A failure prints
 //! `error:` and its chain on one line. The command exits 0 converged, 1 failed, 2 usage, 75
@@ -8,21 +7,17 @@
 use std::io::{IsTerminal as _, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use anstyle::{AnsiColor, Style};
 use anyhow::{Context as _, Result, anyhow};
 use clap::{Args, Parser, Subcommand};
 use futures::FutureExt as _;
 use identity::{Credential, Host};
-use kernel::proc::System;
-use kernel::wire::Iroh;
 use kernel::{Directories, Kernel};
 use locket_cli::files::{self, Files};
-use locket_cli::{Command, Exit, Machine, Options, Release, host, key, new, update};
+use locket_cli::{Command, Exit, Machine, Options, Release, key, new, update};
 use schema::deploy::SecretFile;
-use schema::{Name, Report, native};
-use tokio::signal::unix::{SignalKind, signal};
+use schema::{Name, Report};
 
 /// The style of the label `error:`.
 const ERROR: Style = AnsiColor::Red.on_default().bold();
@@ -38,15 +33,6 @@ struct Arguments {
 /// A command.
 #[derive(Debug, Subcommand)]
 enum Verb {
-    /// Runs a host's kernel until a signal.
-    Kernel {
-        /// The host's credential.
-        #[arg(long)]
-        credential: PathBuf,
-        /// The directory of each component's state and the kernel's own.
-        #[arg(long)]
-        state: PathBuf,
-    },
     /// Deploys the locket's files, and follows each host to the declaration.
     Deploy {
         #[command(flatten)]
@@ -172,12 +158,6 @@ async fn main() -> ExitCode {
 async fn run(verb: Verb) -> Result<Exit> {
     let mut out = anstream::stdout();
     match verb {
-        Verb::Kernel { credential, state } => {
-            let release = release()?;
-            kernel(&credential, state, &release.components)
-                .await
-                .map(|()| Exit::Converged)
-        }
         Verb::Deploy { locket, yes } => {
             let deploy = command(&locket)?.deploy(Options { diff: false, yes }, &mut out);
             interruptible(deploy).await
@@ -291,22 +271,21 @@ fn release() -> Result<Release> {
 }
 
 /// Returns the command of the locket `locket` on this machine: its kernel's state in the user's
-/// state directory, its root the machine's, and its wire iroh.
+/// state directory, its root the machine's, and its endpoint on iroh, on any port.
 fn command(locket: &Locket) -> Result<Command> {
     let state = state()?;
     let machine = Machine {
-        room: blob::Room::Disk(state.join(native::BLOB)),
         directories: Directories {
             root: "/".into(),
             state,
         },
-        proc: Arc::new(System),
         kernel: Box::new(|credential: Credential<Host>, directories: Directories| {
             async move {
-                let wire = Iroh::bind(&credential)
-                    .await
-                    .map_err(std::io::Error::other)?;
-                Ok(Kernel::host(credential, wire, directories))
+                let endpoint = net::Endpoint::builder(credential.seed().endpoint_key())
+                    .relay(credential.relay().cloned())
+                    .bind()
+                    .await?;
+                Ok(Kernel::builder(credential, endpoint, directories))
             }
             .boxed()
         }),
@@ -342,43 +321,4 @@ fn read_secret(prompt: &str) -> Result<zeroize::Zeroizing<Vec<u8>>> {
         .read_to_end(&mut value)
         .context("failed to read the secret")?;
     Ok(value)
-}
-
-/// Runs the kernel of the host whose credential is the file `credential`, its state under
-/// `state` and the components of the release in `components` in its store, until a signal ends
-/// it.
-async fn kernel(credential: &Path, state: PathBuf, components: &Path) -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
-        .with_writer(std::io::stderr)
-        .init();
-    let credential = Credential::<Host>::read(credential)
-        .with_context(|| format!("failed to read the credential `{}`", credential.display()))?;
-    let keys = ssh::Keys::from(credential.seed());
-    let wire = Iroh::bind(&credential)
-        .await
-        .context("failed to bind the endpoint")?;
-    let directories = Directories {
-        root: "/".into(),
-        state,
-    };
-    let builder = Kernel::host(credential, wire, directories.clone());
-    let room = blob::Room::Disk(directories.state.join(native::BLOB));
-    let (builder, _) = host::natives(
-        builder,
-        &keys,
-        &directories,
-        room,
-        Arc::new(System),
-        components,
-    )
-    .await?;
-    let kernel = builder.start().context("failed to start the kernel")?;
-    let mut terminate = signal(SignalKind::terminate()).context("failed to watch for SIGTERM")?;
-    tokio::select! {
-        interrupted = tokio::signal::ctrl_c() => interrupted.context("failed to watch for SIGINT")?,
-        _ = terminate.recv() => {}
-    }
-    drop(kernel);
-    Ok(())
 }

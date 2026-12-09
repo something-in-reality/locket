@@ -28,7 +28,10 @@ rustdoc is the reference.
 |---|---|
 | `schema/` | What is signed, logged or sent |
 | `locket/` | What a component is written against, and the WIT |
-| `kernel/`, `log/`, `blob/`, `ssh/` | The native components |
+| `kernel/` | The one native program: `net/`, `runtime/` and the native components joined |
+| `net/` | Hosts joined: an iroh endpoint, a message with its streams |
+| `runtime/` | Components run, and requests delivered between them |
+| `log/`, `blob/`, `ssh/` | The native components |
 | `components/` | The WebAssembly components |
 | `bin/locket/` | The `locket` command |
 | `manifest/`, `identity/` | `locket.toml` as types; the key and what derives from it |

@@ -1,5 +1,5 @@
 //! The native component `blob`: the host's store of blobs on iroh-blobs, which the kernel loads
-//! components from ([`kernel::Store`]), served to components through `locket:blobstore`.
+//! components from ([`runtime::Store`]), served to components through `locket:blobstore`.
 //!
 //! A container is a topic of the log, and an object an event of it: the key is the object's name,
 //! the value the postcard of an [`Object`](schema::blob::Object), the blob the name is bound to.
@@ -22,11 +22,9 @@
 //! A host's `blob`, its store on disk:
 //!
 //! ```no_run
-//! use kernel::Kernel;
-//!
-//! # async fn run(builder: kernel::Builder, log: log::Log) -> std::io::Result<()> {
+//! # async fn run(builder: runtime::Builder, log: log::Log) -> std::io::Result<()> {
 //! let room = blob::Room::Disk("/var/lib/locket/blob".into());
-//! let clock = kernel::clock::System::new();
+//! let clock = runtime::clock::System::new();
 //! let blob = blob::Component::open(builder.kernel(), log, room, clock, blob::COLLECT).await?;
 //! let running = builder.native(blob.clone()).store(blob).start()?;
 //! # Ok(())
@@ -41,8 +39,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use kernel::{Clock, Importer, Kernel, Native};
 use log::Log;
+use runtime::{Clock, Importer, Kernel, Native};
 use schema::declaration::Declaration;
 use schema::{Hash, Name, Topic, native};
 use tokio::sync::watch;
@@ -191,7 +189,7 @@ impl Native for Component {
     }
 }
 
-impl kernel::Store for Component {
+impl runtime::Store for Component {
     fn read(&self, hash: Hash) -> BoxFuture<'static, schema::Result<Bytes>> {
         let shared = self.shared.clone();
         Box::pin(async move {
@@ -201,7 +199,7 @@ impl kernel::Store for Component {
         })
     }
 
-    fn serve(&self, stream: kernel::Stream) -> BoxFuture<'static, ()> {
+    fn serve(&self, stream: runtime::Stream) -> BoxFuture<'static, ()> {
         let shared = self.shared.clone();
         Box::pin(async move { shared.store.serve(stream).await })
     }

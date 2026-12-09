@@ -1,6 +1,6 @@
-# A NixOS host's kernel: `locket kernel`, the host's one locket process, a systemd service started
+# A NixOS host's kernel: `locket-kernel`, the host's one locket process, a systemd service started
 # at boot and restarted whenever it exits, on the disk disk.nix lays out, keeping what
-# persistence.nix states, with the users users.nix states. Its state directory holds the kernel's
+# persistence.nix states. Its state directory holds the kernel's
 # declaration and store and each component's state, and persists as cache, so a host starts without
 # the log. Each file it creates is root's alone.
 #
@@ -15,8 +15,9 @@
 # next one's to decide whether a switch reboots.
 #
 # /run/secrets, on the memory filesystem /run, root's and listed by root alone, is the directory
-# the `secrets` component writes the host's opened settings into; a service reads one as a
-# credential its `secrets` names, and a user reads their copy below it (secrets.nix).
+# the `secrets` component writes the host's opened settings into; on a host of a locket's files a
+# service reads one as a credential `locket.secrets.services` names, and a user reads their copy
+# below it (secrets.nix).
 { self }:
 {
   config,
@@ -44,9 +45,8 @@ in
 {
   imports = [
     (import ./disk.nix { inherit self; })
-    (import ./users.nix { class = "nixos"; })
+    ./endpoint.nix
     ./persistence.nix
-    ./secrets.nix
   ];
 
   systemd.services.locket = {
@@ -63,9 +63,9 @@ in
     serviceConfig = {
       ExecStart = lib.concatStringsSep " " [
         (lib.getExe self.packages.${pkgs.stdenv.hostPlatform.system}.kernel)
-        "kernel"
         "--credential %d/locket"
         "--state %S/locket"
+        "--port ${toString config.locket.port}"
       ];
       LoadCredential = "locket:/boot/locket";
       StateDirectory = "locket";

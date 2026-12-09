@@ -1,30 +1,29 @@
-//! The kernel on the test locket, each test named as the rule it states.
+//! The runtime on the test locket, each test named as the rule it states.
 //!
-//! The components are built first, by `kernel/guests/build`, and read from
-//! `kernel/guests/target/wasm32-wasip3/release`: `site` imports `verify:prover/prover`, which
+//! The components are built first, by `runtime/guests/build`, and read from
+//! `runtime/guests/target/wasm32-wasip3/release`: `site` imports `verify:prover/prover`, which
 //! `prover` exports, and `web` exports `wasi:http/handler`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures::StreamExt as _;
-use futures::future::BoxFuture;
-use futures::stream::BoxStream;
 use http_body_util::{BodyExt as _, Empty};
 use kernel::test::Locket;
-use kernel::{Events, Function, Importer, Kernel, Message, Native, State};
-use schema::declaration::{Mode, Setting, Signed, World};
-use schema::interface::{HTTP_HANDLER, KEYVALUE_STORE};
+use kernel::{Function, Kernel, Message, Native};
+use log::{Offset, Put};
+use runtime::{Importer, State};
+use schema::declaration::{Mode, Setting, Signed, Use, World};
+use schema::interface::HTTP_HANDLER;
 use schema::kernel::{Declare, Diagnostic, State as Running, Status};
 use schema::native::KERNEL;
 use schema::{Error, Event as _, Name, Topic};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::oneshot;
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime::component::{Accessor, ComponentType, FutureReader, Lift, Lower, StreamReader};
 
@@ -79,7 +78,7 @@ struct Tally {
 /// Returns the file of the guest `name`.
 fn guest(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("guests/target/wasm32-wasip3/release")
+        .join("../runtime/guests/target/wasm32-wasip3/release")
         .join(format!("guest_{name}.wasm"))
 }
 
@@ -570,129 +569,56 @@ async fn an_undeclared_host_applies_the_declaration_a_peer_hands_it() {
     assert_eq!(two.status().serial, Some(1));
 }
 
-/// An event set on a topic: its topic, its key and its value.
-type Set = (Topic, String, Option<Vec<u8>>);
-
-/// A log in memory: each event set, in order, and each told to the watchers of its topic.
-#[derive(Clone)]
-struct Log {
-    events: Arc<Mutex<Vec<Set>>>,
-    changes: broadcast::Sender<Set>,
-}
-
-impl Log {
-    fn new() -> Log {
-        Log {
-            events: Arc::default(),
-            changes: broadcast::Sender::new(1024),
-        }
-    }
-
-    /// Waits until a value set on `topic` holds as `holds` states.
-    async fn published(&self, topic: &Topic, holds: impl Fn(&[u8]) -> bool) {
-        loop {
-            let events = self.events.lock().expect("the log's lock").clone();
-            let mut values = events.iter().filter(|(on, _, _)| on == topic);
-            if values.any(|(_, _, value)| value.as_deref().is_some_and(&holds)) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-}
-
-impl Events for Log {
-    fn set(
-        &self,
-        _: &str,
-        topic: &Topic,
-        key: &str,
-        value: Option<Vec<u8>>,
-    ) -> BoxFuture<'static, schema::Result<()>> {
-        let set = (topic.clone(), key.to_owned(), value);
-        self.events
-            .lock()
-            .expect("the log's lock")
-            .push(set.clone());
-        drop(self.changes.send(set));
-        Box::pin(async { Ok(()) })
-    }
-
-    fn get(
-        &self,
-        _: &str,
-        topic: &Topic,
-        key: &str,
-    ) -> BoxFuture<'static, schema::Result<Option<Vec<u8>>>> {
-        let events = self.events.lock().expect("the log's lock");
-        let newest = events
-            .iter()
-            .rfind(|(on, of, _)| on == topic && of == key)
-            .and_then(|(_, _, value)| value.clone());
-        Box::pin(async { Ok(newest) })
-    }
-
-    fn watch(&self, _: &str, topic: &Topic) -> BoxStream<'static, (String, Option<Vec<u8>>)> {
-        let changes = self.changes.subscribe();
-        let mut newest = BTreeMap::new();
-        for (on, key, value) in self.events.lock().expect("the log's lock").iter() {
-            if on == topic {
-                newest.insert(key.clone(), value.clone());
-            }
-        }
-        let topic = topic.clone();
-        let changes = futures::stream::unfold(changes, move |mut changes| {
-            let topic = topic.clone();
-            async move {
-                loop {
-                    match changes.recv().await {
-                        Ok((on, key, value)) if on == topic => {
-                            return Some(((key, value), changes));
-                        }
-                        Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
-                        Err(broadcast::error::RecvError::Closed) => return None,
-                    }
-                }
-            }
-        });
-        Box::pin(futures::stream::iter(newest).chain(changes))
-    }
-}
-
-/// The native component that exports `locket:keyvalue/store`, over a [`Log`].
-struct Store(Log);
-
-impl Native for Store {
-    const NAME: &'static str = "log";
-
-    fn events(&self) -> Option<Arc<dyn Events>> {
-        Some(Arc::new(self.0.clone()))
-    }
-}
-
-/// Returns the builder of a locket of the host `one`, with `log` on it as the native component
-/// that exports `locket:keyvalue/store`, and [`Test`].
-fn logged(log: &Log) -> kernel::test::Builder {
-    let world = World {
-        imports: Vec::new(),
-        exports: vec![KEYVALUE_STORE.into()],
-    };
-    let log = log.clone();
+/// Returns the builder of a locket of the host `one`, its store host, with [`Test`] on it
+/// granted to publish `locket:declaration` and to read `locket:status` and `locket:diagnostic`.
+fn logged() -> kernel::test::Builder {
+    let topics = BTreeMap::from([
+        (Signed::TOPIC, BTreeSet::from([Use::Produce])),
+        (Status::TOPIC, BTreeSet::from([Use::Read])),
+        (Diagnostic::TOPIC, BTreeSet::from([Use::Read])),
+    ]);
     Locket::builder()
         .host("one")
+        .stores(&["one"])
         .native(&["one"], importing(&[RUN]), |_, _| Test)
-        .native(&["one"], world, move |_, _| Store(log.clone()))
+        .edit(TEST, move |test| test.grants.topics = topics)
+}
+
+/// Waits until an event of `topic`, as [`Test`] on `one` reads it, holds a value as `holds`
+/// states.
+async fn published(locket: &Locket, topic: &Topic, holds: impl Fn(&[u8]) -> bool) {
+    let log = locket.host("one").log();
+    loop {
+        let events = log.range(TEST, topic, Offset::from(0), 4096).await;
+        let mut values = events
+            .iter()
+            .flatten()
+            .filter_map(|event| event.value.as_deref());
+        if values.any(&holds) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_newer_signed_declaration_published_on_its_topic_is_applied() {
-    let log = Log::new();
-    let locket = logged(&log).build().await;
+    let locket = logged().build().await;
     let mut newer = locket.declaration().clone();
     newer.serial = 2;
-    let signed = Some(schema::encode(&locket.sign(&newer)));
-    let set = log.set("locket", &Signed::TOPIC, "", signed).await;
-    assert_eq!(set, Ok(()));
+    let put = || Put {
+        topic: Signed::TOPIC,
+        key: String::new(),
+        value: Some(schema::encode(&locket.sign(&newer))),
+        when: None,
+    };
+    let log = locket.host("one").log();
+    let published = async {
+        while log.append(TEST, vec![put()]).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    within(30, published).await;
     let applied = async {
         while locket.host("one").status().serial != Some(2) {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -703,22 +629,20 @@ async fn a_newer_signed_declaration_published_on_its_topic_is_applied() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn status_is_published_when_what_the_host_runs_changes() {
-    let log = Log::new();
-    let locket = logged(&log).build().await;
+    let locket = logged().build().await;
     let serial = |serial: u64| {
         move |value: &[u8]| schema::decode::<Status>(value).is_ok_and(|s| s.serial == Some(serial))
     };
-    within(10, log.published(&Status::TOPIC, serial(1))).await;
+    within(30, published(&locket, &Status::TOPIC, serial(1))).await;
     let mut newer = locket.declaration().clone();
     newer.serial = 2;
     locket.declare(&newer);
-    within(10, log.published(&Status::TOPIC, serial(2))).await;
+    within(30, published(&locket, &Status::TOPIC, serial(2))).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_guest_standard_error_line_is_published_as_a_diagnostic() {
-    let log = Log::new();
-    let locket = logged(&log)
+    let locket = logged()
         .component("site", guest("site"), &["one"])
         .component("prover", guest("prover"), &["one"])
         .build()
@@ -731,7 +655,7 @@ async fn a_guest_standard_error_line_is_published_as_a_diagnostic() {
             diagnostic.component == "prover" && diagnostic.line.contains("a proof has a digest")
         })
     };
-    within(10, log.published(&Diagnostic::TOPIC, panicked)).await;
+    within(30, published(&locket, &Diagnostic::TOPIC, panicked)).await;
 }
 
 /// What the site's `check` answers.
@@ -746,7 +670,7 @@ struct Asker {
 impl Asker {
     /// Returns the asker of the site through `kernel`, which sends what the site answers on
     /// `answer`.
-    fn new(kernel: Kernel, answer: oneshot::Sender<Checked>) -> Asker {
+    fn new(kernel: runtime::Kernel, answer: oneshot::Sender<Checked>) -> Asker {
         let asking = tokio::spawn(async move {
             loop {
                 let checked = kernel

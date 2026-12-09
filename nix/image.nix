@@ -1,7 +1,7 @@
 # The base image of each Linux platform, `packages.<system>.image`: NixOS with the kernel and no
 # component, on this flake's nixpkgs with its release as state version, as the raw GPT disk
 # systemd-repart writes in the build sandbox, compressed by zstd into `base-<system>.raw.zst`.
-# It boots, takes its credential from /boot/locket, and runs `locket kernel`, which waits for its
+# It boots, takes its credential from /boot/locket, and runs `locket-kernel`, which waits for its
 # declaration. The operator stamps a copy with a host's credential on its ESP.
 #
 # The ESP holds systemd-boot at the fallback path, one entry booting the system, and its kernel and

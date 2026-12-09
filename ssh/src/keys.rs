@@ -24,7 +24,7 @@ use crate::error::Result;
 /// let host = root.child(&"dev".parse()?).child(&"dev-3".parse()?);
 /// let keys = ssh::Keys::from(&host);
 /// let directory = tempfile::tempdir()?.path().join("ssh");
-/// let server = ssh::Server::new(directory, &keys, kernel::proc::System)?;
+/// let server = ssh::Server::new(directory, &keys, runtime::proc::System)?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct Keys {

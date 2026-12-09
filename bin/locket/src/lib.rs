@@ -23,12 +23,13 @@ use std::fmt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use identity::{Root, Seed};
+use futures::future::BoxFuture;
+use identity::{Credential, Host, Root, Seed};
+use kernel::Directories;
 
 pub mod deploy;
 pub mod files;
 pub mod follow;
-pub mod host;
 pub mod key;
 pub mod new;
 pub mod records;
@@ -39,8 +40,35 @@ pub mod status;
 pub mod update;
 
 pub use crate::deploy::{Options, Refusal};
-pub use crate::host::Machine;
 pub use crate::release::Release;
+
+/// The machine the command runs on: what its host's kernel is made of.
+pub struct Machine {
+    /// The directories of its kernel: a path a `filesystem` grant names is under `root`.
+    pub directories: Directories,
+    /// Returns the builder of its kernel, of the host whose credential it is given, with the
+    /// directories given and what else differs on the machine, its endpoint bound: before the
+    /// command adds the release and its own component.
+    #[allow(
+        clippy::type_complexity,
+        reason = "the one constructor of the command's kernel"
+    )]
+    pub kernel: Box<
+        dyn FnOnce(
+                Credential<Host>,
+                Directories,
+            ) -> BoxFuture<'static, net::Result<kernel::Builder>>
+            + Send,
+    >,
+}
+
+impl fmt::Debug for Machine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Machine")
+            .field("directories", &self.directories)
+            .finish_non_exhaustive()
+    }
+}
 
 /// How a command ends, as its exit code states it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

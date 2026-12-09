@@ -406,8 +406,19 @@ impl Inner {
         self.wire.call(peer, request, message).await
     }
 
-    /// Answers `request` from the kernel `peer`, its sender on the host the declaration lists
-    /// with the peer's key, or anonymous.
+    /// Returns whether `peer`'s key is the locket's: the operator's endpoint.
+    fn operator(&self, peer: EndpointId) -> bool {
+        peer.as_bytes() == self.credential.locket().as_bytes()
+    }
+
+    /// Returns whether `peer` is a member: the declaration lists its key, or its key is the
+    /// locket's.
+    pub(crate) fn member(&self, peer: EndpointId) -> bool {
+        self.operator(peer) || self.host_of(peer).is_some()
+    }
+
+    /// Answers `request` from the endpoint `peer`: its sender on the host the declaration lists
+    /// with the peer's key, the operator where the peer's key is the locket's, or anonymous.
     pub(crate) async fn inbound(
         &self,
         peer: EndpointId,
@@ -419,15 +430,15 @@ impl Inner {
                 component: request.sender.clone(),
                 host,
             }),
+            None if self.operator(peer) => Principal::Operator,
             None => Principal::Anonymous,
         };
         self.deliver(principal, request, message).await
     }
 
-    /// Serves `stream` of iroh-blobs' protocol from the kernel `peer` on the host's store, where
-    /// the declaration lists its host.
-    pub(crate) async fn inbound_blobs(&self, peer: EndpointId, stream: Stream) {
-        if let (Some(_), Some(store)) = (self.host_of(peer), &self.store) {
+    /// Serves `stream` of iroh-blobs' protocol, which a member opened, on the host's store.
+    pub(crate) async fn inbound_blobs(&self, stream: Stream) {
+        if let Some(store) = &self.store {
             store.serve(stream).await;
         }
     }
@@ -708,4 +719,128 @@ fn undeclared() -> Error {
 /// Returns the guard of `mutex`, whose state every holder leaves whole.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use identity::{Names, Root, Seed};
+    use schema::declaration::{Grants, Host, Platform};
+    use schema::ssh::Session;
+
+    use super::*;
+    use crate::wire::Request as Head;
+    use crate::{Kernel, Message};
+
+    /// A wire that reaches no peer, and keeps what it is to hand each request that arrives.
+    struct Fake {
+        id: EndpointId,
+        inbound: Arc<Mutex<Option<Inbound>>>,
+    }
+
+    impl Wire for Fake {
+        fn id(&self) -> EndpointId {
+            self.id
+        }
+
+        fn listen(&self, inbound: Inbound) {
+            *lock(&self.inbound) = Some(inbound);
+        }
+
+        fn call(&self, _: EndpointId, _: Head, _: Raw) -> BoxFuture<'static, Result<Raw>> {
+            Box::pin(async { Err(Error::Retry("no peer".into())) })
+        }
+
+        fn blobs(&self, _: EndpointId) -> BoxFuture<'static, Result<Stream>> {
+            Box::pin(async { Err(Error::Retry("no peer".into())) })
+        }
+    }
+
+    /// `ssh`, keeping the principal of each session it handles.
+    struct Recorder(Arc<Mutex<Vec<Principal>>>);
+
+    impl Native for Recorder {
+        const NAME: &'static str = native::SSH;
+    }
+
+    impl Handler for Recorder {
+        type Request = Session;
+
+        fn handle(
+            &self,
+            principal: Principal,
+            _: Message<Session>,
+        ) -> BoxFuture<'static, Result<Message<()>>> {
+            lock(&self.0).push(principal);
+            Box::pin(async { Ok(Message::from(())) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_peer_whose_key_is_the_locket_s_is_the_operator_and_is_admitted() {
+        let root = Seed::<Root>::generate();
+        let names = Names {
+            locket: Name::from_static("test"),
+            host: Name::from_static("one"),
+        };
+        let credential = Credential::new(&root, names.clone(), None);
+        let locket = root.child(&names.locket);
+        let ssh = schema::declaration::Component {
+            source: Source::Native,
+            world: native::ssh(),
+            hosts: vec![names.host.clone()],
+            names: Vec::new(),
+            settings: BTreeMap::new(),
+            grants: Grants::default(),
+            memory: 0,
+        };
+        let host = Host {
+            id: credential.seed().id(),
+            platform: Platform::X86_64Linux,
+            system: None,
+            machine: None,
+        };
+        let declaration = Declaration {
+            locket: names.locket.clone(),
+            serial: 1,
+            hosts: BTreeMap::from([(names.host.clone(), host)]),
+            stores: Vec::new(),
+            components: BTreeMap::from([(Name::from_static(native::SSH), ssh)]),
+            topics: BTreeMap::new(),
+        };
+        let directory = tempfile::tempdir().expect("a directory");
+        let directories = Directories {
+            root: directory.path().join("root"),
+            state: directory.path().join("state"),
+        };
+        let held = Arc::new(Mutex::new(None));
+        let wire = Fake {
+            id: EndpointId::from(credential.seed().id()),
+            inbound: held.clone(),
+        };
+        let principals = Arc::new(Mutex::new(Vec::new()));
+        let kernel = Kernel::host(credential, wire, directories)
+            .handler(Recorder(principals.clone()))
+            .start()
+            .expect("the kernel starts");
+        kernel
+            .declare(Signed::sign(&declaration, &locket))
+            .expect("the declaration applies");
+        let inbound = lock(&held).clone().expect("the kernel listens");
+        let session = || Head {
+            sender: Name::from_static(native::LOCKET),
+            target: Name::from_static(native::SSH),
+            interface: Session::INTERFACE.to_owned(),
+            function: Session::FUNCTION.to_owned(),
+        };
+        let message = || Message::from(schema::encode(&Session));
+        let operator = EndpointId::from_bytes(locket.id().as_bytes()).expect("a public key");
+        let stranger = Seed::<Root>::generate().child(&names.locket);
+        let stranger = EndpointId::from(stranger.child(&names.host).id());
+        let admitted = inbound.request(operator, session(), message()).await;
+        assert!(admitted.is_ok(), "{admitted:?}");
+        let refused = inbound.request(stranger, session(), message()).await;
+        assert!(matches!(refused, Err(Error::Reject(_))), "{refused:?}");
+        assert_eq!(*lock(&principals), [Principal::Operator]);
+        assert!(inbound.member(operator) && !inbound.member(stranger));
+    }
 }

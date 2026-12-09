@@ -1,6 +1,6 @@
 //! `locket:keyvalue` and `locket:messaging` as wasmtime's bindgen generates them: the interfaces
 //! `log` serves beside those whose resources the kernel mints, `store` and `types`, which are the
-//! kernel's ([`kernel::bindings`]).
+//! kernel's ([`runtime::bindings`]).
 
 #![allow(
     unreachable_pub,
@@ -23,8 +23,8 @@ wasmtime::component::bindgen!({
     ",
     imports: { default: trappable },
     with: {
-        "locket:keyvalue/store": kernel::bindings::keyvalue::store,
-        "locket:messaging/types": kernel::bindings::messaging::types,
+        "locket:keyvalue/store": runtime::bindings::keyvalue::store,
+        "locket:messaging/types": runtime::bindings::messaging::types,
         "locket:keyvalue/atomics.cas": crate::native::keyvalue::Cas,
     },
 });

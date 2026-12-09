@@ -19,16 +19,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{Natives, copy, name, source, topic, wasm, within};
+use common::{copy, name, source, topic, wasm, within};
 use expect_test::expect;
 use futures::FutureExt as _;
 use identity::{Credential, EndpointId, Host, Names, Root, Seed};
-use kernel::proc::Command as Program;
 use kernel::test::{Locket, Output, Programs};
 use kernel::{Directories, Kernel};
 use locket_cli::files::{self, Files};
 use locket_cli::{Command, Exit, Machine, Options, Refusal, Release};
 use log::{Offset, Put};
+use runtime::proc::Command as Program;
 use schema::Name;
 use schema::declaration::{Declaration, Setting, Signed};
 use schema::kernel::{Diagnostic, Status};
@@ -231,7 +231,6 @@ fn failing(command: Program, _: Vec<u8>) -> std::future::Ready<Output> {
 /// A test locket, and the command's machine beside it.
 struct Test {
     locket: Locket,
-    logs: BTreeMap<String, log::native::Component>,
     evaluation: Arc<Mutex<Evaluation>>,
     programs: Programs,
     cloudflare: Arc<Mutex<Cloudflare>>,
@@ -243,27 +242,11 @@ struct Test {
 /// `laptop`'s directory with the release, the locket's `files` and the image of `aarch64-linux`.
 async fn built(files: &str) -> Test {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let hosts = [EXETER, GUEST];
-    let natives = Natives::default();
-    let keys = directory.path().join("ssh");
     let mut builder = Locket::builder().seed(18);
-    for host in hosts {
+    for host in [EXETER, GUEST] {
         builder = builder.undeclared(host);
     }
-    builder = natives
-        .add(builder, &hosts, &directory.path().join("logs"))
-        .handler(&hosts, native::ssh(), move |host, _| {
-            let seed = Seed::<Root>::generate()
-                .child(&name("test"))
-                .child(&name(host));
-            let server = ssh::Server::new(
-                keys.join(host),
-                &ssh::Keys::from(&seed),
-                Programs::default(),
-            );
-            server.expect("`ssh`'s files are written")
-        })
-        .program("nix", failing);
+    builder = builder.program("nix", failing);
     for name in RELEASE {
         builder = builder.component(name, wasm(name), &[]);
     }
@@ -275,7 +258,6 @@ async fn built(files: &str) -> Test {
     programs.insert("nix", evaluating(evaluation.clone()));
     let test = Test {
         locket,
-        logs: natives.logs(),
         evaluation,
         programs,
         cloudflare: Arc::default(),
@@ -379,10 +361,13 @@ impl Test {
             root: self.root(),
             state: self.state(),
         };
+        let programs = self.programs.clone();
         let kernel = move |credential: Credential<Host>, directories: Directories| {
             async move {
-                let wire = network.wire(EndpointId::from(credential.seed().id()));
-                Ok(Kernel::host(credential, wire, directories)
+                let endpoint = network.endpoint(EndpointId::from(credential.seed().id()));
+                Ok(Kernel::builder(credential, endpoint, directories)
+                    .proc(programs)
+                    .room(blob::Room::Memory(u64::MAX))
                     .vendors(vendors)
                     .stderr())
             }
@@ -394,8 +379,6 @@ impl Test {
             release: self.release(),
             machine: Machine {
                 directories,
-                proc: Arc::new(self.programs.clone()),
-                room: blob::Room::Memory(u64::MAX),
                 kernel: Box::new(kernel),
             },
         }
@@ -423,7 +406,7 @@ impl Test {
 
     /// Returns the log, as `exeter` reaches it.
     fn log(&self) -> log::Log {
-        self.logs[EXETER].log()
+        self.locket.host(EXETER).log()
     }
 
     /// Returns each event of `topic`, as `exeter`'s kernel reads it.

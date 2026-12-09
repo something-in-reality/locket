@@ -1,8 +1,8 @@
 //! `locket:blobstore` as bindgen links it for one importer: `types`, `container` and `blobstore`
 //! over the importer's [`Objects`].
 
-use kernel::State;
-use kernel::pipe::WriteConsumer;
+use runtime::State;
+use runtime::pipe::WriteConsumer;
 use schema::declaration::Mode;
 use wasmtime::component::{Accessor, FutureReader, HasData, Resource, ResourceTable, StreamReader};
 
@@ -58,7 +58,7 @@ fn answer<T>(answer: Result<T, Error>) -> Answer<T> {
 ///
 /// Returns wasmtime's error where an interface is defined already.
 pub(crate) fn define(
-    importer: &mut kernel::Importer<'_>,
+    importer: &mut runtime::Importer<'_>,
     objects: Objects,
 ) -> wasmtime::Result<()> {
     importer.slot(objects);

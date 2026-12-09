@@ -1,4 +1,4 @@
-//! `log` as the kernel's native component, on the kernel's test locket, each test named as the
+//! `log` as the kernel's native component, on the test locket, each test named as the
 //! rule it states.
 //!
 //! The guest is built first, by `log/guests/build`, and read from
@@ -8,12 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use kernel::test::Locket;
 use kernel::{Function, Native};
-use log::native::Component;
 use schema::declaration::{Use, World};
 use schema::log::Position;
 use schema::{Error, Name, Topic};
@@ -66,25 +64,15 @@ struct Change {
 /// A component of the guest: its name, its hosts, and the topics its grant states.
 type App<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, &'a [Use])]);
 
-/// A test locket with `log` on every host, and each host's `log`.
+/// A test locket, `log` on every host.
 struct Test {
     locket: Locket,
-    logs: BTreeMap<String, Component>,
-    _directory: tempfile::TempDir,
 }
 
 /// Returns the file of the guest.
 fn guest() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("guests/target/wasm32-wasip3/release/guest_app.wasm")
-}
-
-/// Returns the milliseconds since the Unix epoch.
-fn now() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| {
-        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-    })
+        .join("../log/guests/target/wasm32-wasip3/release/guest_app.wasm")
 }
 
 /// Returns a running locket of `hosts`, whose store hosts are `stores`, with `log` on every host
@@ -104,26 +92,15 @@ impl Native for Sender {
 
 /// Returns the locket [`locket`] returns, the moment it is built.
 async fn built(hosts: &[&str], stores: &[&str], apps: &[App<'_>]) -> Test {
-    let directory = tempfile::tempdir().expect("a directory");
-    let logs: Arc<Mutex<BTreeMap<String, Component>>> = Arc::default();
     let mut builder = Locket::builder().seed(7);
     for host in hosts {
         builder = builder.host(host);
     }
-    let (made, root) = (logs.clone(), directory.path().to_owned());
     let sender = World {
         imports: vec![APP.to_owned()],
         exports: Vec::new(),
     };
-    builder = builder
-        .stores(stores)
-        .handler(hosts, schema::native::log(), move |host, kernel| {
-            let log = Component::new(kernel, root.join(host), now);
-            let mut made = made.lock().expect("the logs' lock");
-            made.insert(host.to_owned(), log.clone());
-            log
-        })
-        .native(hosts, sender, |_, _| Sender);
+    builder = builder.stores(stores).native(hosts, sender, |_, _| Sender);
     for &(name, placed, grants) in apps {
         let grants: BTreeMap<Topic, BTreeSet<Use>> = grants
             .iter()
@@ -137,12 +114,8 @@ async fn built(hosts: &[&str], stores: &[&str], apps: &[App<'_>]) -> Test {
         builder = builder.component(name, guest(), placed);
         builder = builder.edit(name, move |component| component.grants.topics = grants);
     }
-    let locket = builder.build().await;
-    let logs = std::mem::take(&mut *logs.lock().expect("the logs' lock"));
     Test {
-        locket,
-        logs,
-        _directory: directory,
+        locket: builder.build().await,
     }
 }
 
@@ -529,7 +502,7 @@ async fn a_watcher_is_told_an_event_with_no_key_as_a_value_set_at_the_empty_key(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_value_set_through_kernel_events_is_read_by_a_component_and_the_reverse() {
     let test = locket(&["a"], &["a"], &[("app", &["a"], &[(NOTES, READ_PRODUCE)])]).await;
-    let events = test.logs["a"].events().expect("`log` has events");
+    let events = test.locket.log("a").events().expect("`log` has events");
     let notes = NOTES.parse::<Topic>().expect("a topic");
     until(|| events.set("app", &notes, "k1", Some(bytes("v1")))).await;
     let read: Option<Vec<u8>> = until(|| ask(&test, "a", "app", "get", (NOTES, "k1"))).await;

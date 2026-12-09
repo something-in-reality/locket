@@ -16,13 +16,13 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{Natives, Probe, TEST, free, granted, once, place, source, until, within, worlds};
-use kernel::proc::Command;
+use common::{Probe, TEST, free, granted, once, place, source, until, within, worlds};
 use kernel::test::{Builder, Locket, Output};
 use log::Offset;
 use nix_store::Cache;
 use nix_store::cache::PORT;
 use nix_store::proc::nix;
+use runtime::proc::Command;
 use schema::blob::{COMPONENT, Object};
 use schema::declaration::{Platform, Setting, Signed, Use, World};
 use schema::nix::{Derivation, NAR, Narinfo as Published, Run, State, StorePath};
@@ -107,13 +107,12 @@ type Test = common::Test;
 /// builder.
 async fn built(caches: &[&str], builders: &[&str], build: impl FnOnce(Builder) -> Builder) -> Test {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let natives = Natives::default();
     let mut builder = Locket::builder().seed(13);
     for host in HOSTS {
         builder = builder.host(host);
     }
-    builder = natives
-        .add(builder.stores(&[STORE]), &HOSTS, directory.path())
+    builder = builder
+        .stores(&[STORE])
         .native(&HOSTS, World::default(), |_, _| Probe)
         .edit(TEST, |test| {
             test.grants.topics = granted(&[
@@ -138,7 +137,7 @@ async fn built(caches: &[&str], builders: &[&str], build: impl FnOnce(Builder) -
         std::fs::create_dir_all(store).expect("the store directory is created");
     }
     within(60, locket.running()).await;
-    Test::new(locket, &natives, directory, ())
+    Test::new(locket, directory, ())
 }
 
 impl Test {
@@ -210,7 +209,7 @@ impl Test {
 
     /// Returns whether the store of `host` holds the blob `hash` whole.
     async fn holds(&self, host: &str, hash: Hash) -> bool {
-        let holds = self.blobs[host].holds(hash).await;
+        let holds = self.locket.blob(host).holds(hash).await;
         holds.expect("the store answers")
     }
 }

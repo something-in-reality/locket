@@ -506,18 +506,14 @@ dependencies = [
 name = "blob"
 version = "1.0.0"
 dependencies = [
- "blob",
  "bytes",
  "futures",
  "iroh",
  "iroh-blobs",
- "kernel",
  "log 1.0.0",
- "postcard",
+ "runtime",
  "rustix",
  "schema",
- "serde",
- "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -3167,28 +3163,25 @@ name = "kernel"
 version = "1.0.0"
 dependencies = [
  "blake3",
+ "blob",
  "bytes",
+ "clap",
  "futures",
  "hex",
  "http",
- "http-body",
- "http-body-util",
  "identity",
- "iroh",
  "iroh-blobs",
- "kernel",
- "postcard",
- "rand",
+ "log 1.0.0",
+ "net",
+ "runtime",
  "schema",
  "serde",
+ "ssh",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-util",
  "tracing",
- "wasmtime",
- "wasmtime-wasi",
- "wasmtime-wasi-config",
+ "tracing-subscriber",
  "wasmtime-wasi-http",
 ]
 
@@ -3269,7 +3262,6 @@ dependencies = [
  "anstream",
  "anstyle",
  "anyhow",
- "blob",
  "clap",
  "expect-test",
  "futures",
@@ -3278,6 +3270,7 @@ dependencies = [
  "kernel",
  "locket-manifest",
  "log 1.0.0",
+ "net",
  "rpassword",
  "schema",
  "serde",
@@ -3287,7 +3280,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "wit-parser 0.264.0",
  "zeroize",
 ]
@@ -3332,10 +3324,10 @@ dependencies = [
  "fjall",
  "futures",
  "getrandom 0.4.4",
- "kernel",
  "log 1.0.0",
  "openraft",
  "postcard",
+ "runtime",
  "schema",
  "serde",
  "tempfile",
@@ -3616,6 +3608,22 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "net"
+version = "1.0.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "identity",
+ "iroh",
+ "postcard",
+ "rand",
+ "serde",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -4968,6 +4976,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "runtime"
+version = "1.0.0"
+dependencies = [
+ "blake3",
+ "bytes",
+ "futures",
+ "http",
+ "http-body",
+ "http-body-util",
+ "identity",
+ "postcard",
+ "rand",
+ "schema",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "wasmtime",
+ "wasmtime-wasi",
+ "wasmtime-wasi-config",
+ "wasmtime-wasi-http",
+]
+
+[[package]]
 name = "russh"
 version = "0.65.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5747,7 +5781,7 @@ dependencies = [
  "fs-err",
  "futures",
  "identity",
- "kernel",
+ "runtime",
  "russh",
  "rustix",
  "schema",
@@ -6026,6 +6060,7 @@ dependencies = [
  "rcgen",
  "reverse-proxy",
  "ring",
+ "runtime",
  "rustls",
  "schema",
  "serde",
@@ -6035,8 +6070,10 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "url",
  "verify",
+ "wasmtime",
  "wit-parser 0.264.0",
  "x509-parser",
 ]

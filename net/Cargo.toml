@@ -1,0 +1,31 @@
+[package]
+name = "net"
+description = "Hosts joined: an iroh endpoint, a message with its streams, a protocol's streams"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The network in memory, and endpoints on loopback that find each other in process.
+test-utils = ["dep:rand", "dep:tokio-util"]
+
+[dependencies]
+# An endpoint's key and id, and the locket's relay.
+identity.workspace = true
+iroh.workspace = true
+bytes.workspace = true
+futures.workspace = true
+# The framing of a message and its streams.
+postcard.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+# The drops and the delays of the network in memory.
+rand = { workspace = true, optional = true }
+# The partitions of the network in memory.
+tokio-util = { workspace = true, optional = true }

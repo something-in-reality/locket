@@ -3,8 +3,8 @@
 //! while the key's newest event is the one its CAS read, and `increment` holds postcard of an
 //! `s64`.
 
-use kernel::bindings::Bucket;
-use kernel::bindings::keyvalue::store::{self, KeyResponse};
+use runtime::bindings::Bucket;
+use runtime::bindings::keyvalue::store::{self, KeyResponse};
 use schema::Topic;
 use schema::declaration::Use;
 use wasmtime::component::{Accessor, Resource};

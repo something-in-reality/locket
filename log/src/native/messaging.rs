@@ -2,8 +2,8 @@
 //! topic is an event appended to it with the empty key, and a message handed to a consumer is an
 //! event, its key, offset, author, host and time its metadata ([`received`]).
 
-use kernel::bindings::messaging::types::{self, Metadata};
-use kernel::bindings::{Client, Message};
+use runtime::bindings::messaging::types::{self, Metadata};
+use runtime::bindings::{Client, Message};
 use schema::Topic;
 use schema::declaration::Use;
 use wasmtime::component::{Accessor, Resource};

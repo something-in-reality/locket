@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
-use kernel::{Handler, Importer, Kernel, Message, Native, State};
+use runtime::{Handler, Importer, Kernel, Message, Native, State};
 use schema::declaration::{Declaration, Use};
 use schema::native::LOG;
 use schema::{Name, Placement, Principal, Topic};
@@ -134,10 +134,10 @@ impl Native for Component {
             log: self.shared.log.clone(),
         });
         let linker = &mut *importer.linker;
-        kernel::bindings::keyvalue::store::add_to_linker::<State, Served>(linker, view)?;
+        runtime::bindings::keyvalue::store::add_to_linker::<State, Served>(linker, view)?;
         bindings::locket::keyvalue::atomics::add_to_linker::<State, Served>(linker, view)?;
         bindings::locket::keyvalue::batch::add_to_linker::<State, Served>(linker, view)?;
-        kernel::bindings::messaging::types::add_to_linker::<State, Served>(linker, view)?;
+        runtime::bindings::messaging::types::add_to_linker::<State, Served>(linker, view)?;
         bindings::locket::messaging::producer::add_to_linker::<State, Served>(linker, view)
     }
 
@@ -158,7 +158,7 @@ impl Native for Component {
             .send_replace(Some(declaration.clone()));
     }
 
-    fn events(&self) -> Option<Arc<dyn kernel::Events>> {
+    fn events(&self) -> Option<Arc<dyn runtime::Events>> {
         Some(Arc::new(Events {
             log: self.shared.log.clone(),
         }))
@@ -380,7 +380,7 @@ struct Events {
     log: Log,
 }
 
-impl kernel::Events for Events {
+impl runtime::Events for Events {
     fn set(
         &self,
         author: &str,

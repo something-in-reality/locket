@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the log's test components for wasm32-wasip3, release, into
-# log/guests/target/wasm32-wasip3/release, where the log's tests read them.
+# log/guests/target/wasm32-wasip3/release, where the log's tests in tests/ read them.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 exec "$here/../../nix/cg" build --manifest-path "$here/Cargo.toml" --target wasm32-wasip3 --release "$@"

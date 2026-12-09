@@ -34,6 +34,12 @@ pub trait Proc: Send + Sync + 'static {
     fn spawn(&self, command: Command) -> io::Result<Process>;
 }
 
+impl<P: Proc + ?Sized> Proc for Arc<P> {
+    fn spawn(&self, command: Command) -> io::Result<Process> {
+        (**self).spawn(command)
+    }
+}
+
 /// A program to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {

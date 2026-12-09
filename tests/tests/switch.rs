@@ -14,11 +14,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{Natives, Probe, TEST, granted, once, place, source, within, worlds};
+use common::{Probe, TEST, granted, once, place, source, within, worlds};
 use identity::{Root, Seed};
-use kernel::proc::Command;
 use kernel::test::{Locket, Output};
 use nix_store::cache::PORT;
+use runtime::proc::Command;
 use schema::Event as _;
 use schema::declaration::{Signed, Use, World};
 use schema::nix::{Stage, StorePath, Switch};
@@ -318,7 +318,6 @@ type Test = common::Test;
 /// `component.toml` states it, whose programs are `machine`'s.
 async fn built(name: &str, machine: &Machine) -> Test {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let natives = Natives::default();
     let mut builder = Locket::builder().seed(14);
     for host in HOSTS {
         builder = builder.host(host);
@@ -329,8 +328,8 @@ async fn built(name: &str, machine: &Machine) -> Test {
             std::future::ready(machine.run(command))
         });
     }
-    let builder = natives
-        .add(builder.stores(&[STORE]), &HOSTS, directory.path())
+    let builder = builder
+        .stores(&[STORE])
         .native(&HOSTS, World::default(), |_, _| Probe)
         .edit(TEST, |test| {
             test.grants.topics = granted(&[
@@ -344,7 +343,7 @@ async fn built(name: &str, machine: &Machine) -> Test {
     within(60, locket.running()).await;
     let root = locket.directories(OTHER).root;
     machine.state().output = root.join("var/log/locket/activate.log");
-    let test = Test::new(locket, &natives, directory, ());
+    let test = Test::new(locket, directory, ());
     test.boot_id("1");
     test
 }

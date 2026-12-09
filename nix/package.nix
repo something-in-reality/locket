@@ -8,8 +8,8 @@
 #   release.
 # - `locket`: the `locket` command, which reads that directory from `LOCKET_COMPONENTS` and the
 #   published base images from `LOCKET_IMAGES`, both named at build time.
-# - `kernel`: the same binary with the release and no image, which a host runs, so a host's store
-#   holds the components of its release from the start and its closure no image.
+# - `kernel`: `locket-kernel`, the program a host runs, with the release and no image, so a host's
+#   store holds the components of its release from the start and its closure no image.
 # - `launcher`, on a Mac: the program launchd runs as the daemons `locket` and `locket-activate`.
 #
 # The flake's `components.<name>`, for each component of the release, is its directory of the
@@ -198,7 +198,7 @@ in
         // dummy
         // {
           buildPhaseCargoCommand = ''
-            cargo build --locked --release -p locket-cli
+            cargo build --locked --release -p locket-cli -p kernel
             cargo check --locked --workspace --all-targets
             cargo test --locked --workspace --no-run
           '';
@@ -206,15 +206,21 @@ in
         }
       );
 
-      # The `locket` binary, reading its components and images from the directories `env` names.
+      # The binary `program` of the package `package`, reading the directories `env` names.
       binary =
-        pname: env:
+        {
+          pname,
+          package,
+          program,
+          description,
+        }:
+        env:
         craneLib.buildPackage (
           native
           // {
             inherit pname;
             cargoArtifacts = nativeDeps;
-            cargoExtraArgs = "--locked -p locket-cli";
+            cargoExtraArgs = "--locked -p ${package} --bin ${program}";
             env =
               nativeEnv
               // lib.mapAttrs (_: toString) env
@@ -223,8 +229,8 @@ in
               };
             doCheck = false;
             meta = {
-              mainProgram = "locket";
-              description = "Run your machines and accounts";
+              mainProgram = program;
+              inherit description;
               homepage = "https://github.com/something-in-reality/locket";
               license = lib.licenses.mit;
               platforms = lib.platforms.linux ++ lib.platforms.darwin;
@@ -250,14 +256,29 @@ in
 
       packages = rec {
         inherit components;
-        locket = binary "locket" {
-          LOCKET_COMPONENTS = components;
-          LOCKET_IMAGES = images;
-        };
-        kernel = binary "locket-kernel" {
-          LOCKET_COMPONENTS = components;
-          LOCKET_IMAGES = pkgs.emptyDirectory;
-        };
+        locket =
+          binary
+            {
+              pname = "locket";
+              package = "locket-cli";
+              program = "locket";
+              description = "Run your machines and accounts";
+            }
+            {
+              LOCKET_COMPONENTS = components;
+              LOCKET_IMAGES = images;
+            };
+        kernel =
+          binary
+            {
+              pname = "locket-kernel";
+              package = "kernel";
+              program = "locket-kernel";
+              description = "A host's kernel";
+            }
+            {
+              LOCKET_COMPONENTS = components;
+            };
         default = locket;
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
