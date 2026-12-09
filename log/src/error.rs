@@ -87,6 +87,9 @@ pub(crate) enum Failure {
     Refused(String),
     /// As [`Error::Unavailable`].
     Unavailable(String),
+    /// A store that knows no leader, and did nothing of what it was asked: another store host
+    /// may lead. As [`Error::Unavailable`] where none does.
+    Leaderless(String),
     /// As [`Error::Store`], with the failure's chain as text.
     Store(String),
 }
@@ -115,7 +118,9 @@ impl From<Failure> for Error {
         match failure {
             Failure::Conflict { index, newest } => Error::Conflict { index, newest },
             Failure::Refused(reason) => Error::Refused { reason },
-            Failure::Unavailable(reason) => Error::Unavailable { reason },
+            Failure::Unavailable(reason) | Failure::Leaderless(reason) => {
+                Error::Unavailable { reason }
+            }
             Failure::Store(reason) => Error::Store(io::Error::other(reason)),
         }
     }

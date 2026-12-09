@@ -217,6 +217,11 @@ impl Server {
         }
     }
 
+    /// Returns whether this host's store is a voter of the log: a member a majority counts.
+    pub fn votes(&self) -> bool {
+        self.inner.votes()
+    }
+
     /// Returns what the server holds, which its host's clients reach it by.
     pub(crate) fn downgrade(&self) -> Weak<Inner> {
         Arc::downgrade(&self.inner)
@@ -711,7 +716,12 @@ impl Inner {
 
     /// Returns the failure of an operation this store was to lead and does not.
     fn not_leading(&self) -> Failure {
-        Failure::Unavailable(format!("`{}` does not lead", self.member.host))
+        Failure::Leaderless(format!("`{}` does not lead", self.member.host))
+    }
+
+    /// Returns whether this host's store is a voter of the log.
+    pub(crate) fn votes(&self) -> bool {
+        self.raft.voter_ids().any(|voter| voter == self.member)
     }
 
     /// Returns the leader this store knows once it knows one, or `None` once [`DEADLINE`] has

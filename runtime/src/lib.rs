@@ -349,6 +349,17 @@ impl Kernel {
         self.inner()?.declare(signed)
     }
 
+    /// Stops the kernel, as its machine powers off: each instance it runs ends, its requests in
+    /// flight answered [`Error::Retry`], and it starts and delivers nothing again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] while the kernel is not running.
+    pub fn stop(&self) -> Result<()> {
+        self.inner()?.stop();
+        Ok(())
+    }
+
     /// Returns what the kernel runs: nothing while it is not running.
     pub fn status(&self) -> Status {
         match self.inner() {

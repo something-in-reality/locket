@@ -1,0 +1,29 @@
+[locket]
+name = "test"
+
+# The person's Mac, which builds its own system; brought in by the first deploy run on it.
+[hosts.mac]
+platform = "aarch64-darwin"
+roles = ["builder"]
+modules = ["base"]
+users = ["dyl"]
+
+# The Mac's guest, which builds the Linux systems and the app; brought with its credential.
+[hosts.guest]
+platform = "aarch64-linux"
+roles = ["builder"]
+modules = ["base"]
+users = ["dyl"]
+
+# The cloud machine: the store host and the edge, made by Google Cloud.
+[hosts.cloud]
+platform = "aarch64-linux"
+machine = { google-cloud = { zone = "australia-southeast1-b", machine-type = "c4a-standard-1" } }
+roles = ["store", "edge"]
+modules = ["base", "mail/stalwart"]
+users = []
+
+[apps.site]
+source = "github:example/site"
+hosts = ["cloud"]
+names = ["example.org"]

@@ -1,0 +1,6 @@
+package example:site;
+
+/// The site: answers each request for its name.
+world site {
+    export wasi:http/handler@0.3.2;
+}

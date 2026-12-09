@@ -80,6 +80,10 @@ pub(crate) struct Machine {
     timer: bool,
     /// Whether nix-darwin's activation job has run, and its status.
     exited: Option<i32>,
+    /// Whether an activation started waits for [`Nix::finish`].
+    holding: bool,
+    /// The system an activation held activates.
+    pub(crate) activating: Option<String>,
 }
 
 /// What nix in memory holds.
@@ -194,6 +198,22 @@ impl Nix {
         };
         for build in held {
             let _unheard = build.send(fails);
+        }
+    }
+
+    /// Holds each activation `host` starts until [`Nix::finish`].
+    pub(crate) fn hold_switch(&self, host: &str) {
+        let mut state = self.state();
+        state.machines.entry(host.to_owned()).or_default().holding = true;
+    }
+
+    /// Ends the activation `host` holds: it runs the system activated, and holds none after.
+    pub(crate) fn finish(&self, host: &str) {
+        let mut state = self.state();
+        let machine = state.machines.entry(host.to_owned()).or_default();
+        machine.holding = false;
+        if let Some(system) = machine.activating.take() {
+            machine.current = system;
         }
     }
 
@@ -349,7 +369,7 @@ impl Nix {
                 "{}\n{to}\n",
                 running.replace(CURRENT, &machine.current)
             )),
-            ("systemctl", ["show", ..]) => ok(shown(machine.timer)),
+            ("systemctl", ["show", ..]) => ok(shown(machine.timer, machine.activating.is_some())),
             ("systemctl", ["start", "locket-trial.service"]) => {
                 machine.current = machine.profile.clone();
                 ok(String::new())
@@ -367,6 +387,8 @@ impl Nix {
                 let system = system.replace("/nix/var/nix/profiles/system", &machine.profile);
                 if words.iter().any(|word| word.starts_with("--on-active=")) {
                     machine.timer = true;
+                } else if *unit == "--unit=locket-switch" && machine.holding {
+                    machine.activating = Some(system);
                 } else if *unit == "--unit=locket-switch" || *unit == "--unit=locket-trial" {
                     machine.current = system;
                 }
@@ -420,13 +442,21 @@ impl Nix {
     }
 }
 
-/// Returns what `systemctl show` prints of the trial's units, its timer waiting where `timer`.
-fn shown(timer: bool) -> String {
+/// Returns what `systemctl show` prints of the trial's units, its timer waiting where `timer`,
+/// and its activation running where `activating`.
+fn shown(timer: bool, activating: bool) -> String {
     let timer = if timer { "active" } else { "inactive" };
+    let (activation, invocation) = if activating {
+        ("activating", "1")
+    } else {
+        ("inactive", "")
+    };
     [
         format!("Id=locket-trial.timer\nActiveState={timer}\nResult=success\nInvocationID=\n"),
         "Id=locket-trial.service\nActiveState=inactive\nResult=success\nInvocationID=\n".into(),
-        "Id=locket-switch.service\nActiveState=inactive\nResult=success\nInvocationID=\n".into(),
+        format!(
+            "Id=locket-switch.service\nActiveState={activation}\nResult=success\nInvocationID={invocation}\n"
+        ),
     ]
     .join("\n")
 }

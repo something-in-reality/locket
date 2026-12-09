@@ -238,7 +238,8 @@ impl Client {
     /// Asks a store host `request`, and returns its answer, a `T`.
     ///
     /// A store host that cannot be reached is passed over where `repeatable`; otherwise its
-    /// failure ends the call, as the store may have done what it was asked.
+    /// failure ends the call, as the store may have done what it was asked. A store host that
+    /// knows no leader did nothing, and is passed over.
     async fn call<T: DeserializeOwned>(&self, request: Vec<u8>, repeatable: bool) -> Result<T> {
         let stores = self.stores.borrow().members.clone();
         let first = self.first().filter(|first| stores.contains(first));
@@ -249,9 +250,17 @@ impl Client {
         for host in order {
             match self.send(host, request.clone()).await {
                 Ok(answer) => {
-                    self.set_first(Some(host.clone()));
                     let answer = postcard::from_bytes::<Result<T, Failure>>(&answer);
-                    return answer.map_err(Error::Wire)?.map_err(Error::from);
+                    match answer.map_err(Error::Wire)? {
+                        Err(Failure::Leaderless(leaderless)) => {
+                            reason = leaderless;
+                            self.set_first(following(&stores, host));
+                        }
+                        answer => {
+                            self.set_first(Some(host.clone()));
+                            return answer.map_err(Error::from);
+                        }
+                    }
                 }
                 Err(error) => {
                     reason = format!("failed to reach `{host}`: {error}");

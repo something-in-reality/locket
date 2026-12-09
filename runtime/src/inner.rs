@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use bytes::Bytes;
@@ -194,6 +195,8 @@ pub(crate) struct Inner {
     diagnostics: Arc<dyn Fn(Diagnostic) + Send + Sync>,
     /// Takes each declaration applied, before what it places runs.
     applies: Applies,
+    /// Whether the kernel has stopped: it runs and delivers nothing.
+    stopped: AtomicBool,
 }
 
 impl fmt::Debug for Inner {
@@ -256,6 +259,7 @@ impl Inner {
                 changed: Arc::default(),
                 diagnostics,
                 applies,
+                stopped: AtomicBool::new(false),
             }
         });
         inner.wire.listen(Inbound(Arc::downgrade(&inner)));
@@ -285,6 +289,15 @@ impl Inner {
             .state
             .join(native::KERNEL)
             .join("declaration")
+    }
+
+    /// Stops the kernel: each instance it runs ends, its requests in flight answered `retry`, and
+    /// it starts and delivers nothing again.
+    pub(crate) fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        let slots = std::mem::take(&mut *lock(&self.slots));
+        drop(slots);
+        self.changed.notify_one();
     }
 
     /// Returns the declaration applied.
@@ -383,6 +396,9 @@ impl Inner {
     /// Runs what the ruling declaration places here: starts each component of WebAssembly that
     /// is not running as it states, and stops each it no longer places.
     fn run(&self) {
+        if self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
         let (Some(me), Some(ruling)) = (self.me.upgrade(), self.ruling()) else {
             return;
         };
@@ -560,6 +576,9 @@ impl Inner {
         request: wire::Request,
         message: Raw,
     ) -> Result<Raw> {
+        if self.stopped.load(Ordering::SeqCst) {
+            return Err(Error::Retry("the kernel stopped".into()));
+        }
         self.admit(&principal, &request)?;
         if let Some(native) = self.natives.get(request.target.as_str()) {
             return native.handle(principal, &request, message).await;

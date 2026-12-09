@@ -191,6 +191,7 @@ impl Kernel {
     /// is in flight to or from it ends with an error, and its log's store closes. It runs
     /// nothing once this and its clones are dropped; its directories stay.
     pub async fn stop(self) {
+        drop(self.runtime.stop());
         self.endpoint.close().await;
         self.natives.0.close().await;
     }

@@ -23,6 +23,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use schema::declaration::{Declaration, Use};
@@ -152,6 +153,14 @@ impl Component {
     #[must_use]
     pub fn log(&self, author: Principal) -> Log {
         self.shared.log.by(author)
+    }
+
+    /// Returns whether this host's store is a voter of the log: a member a majority counts.
+    /// `false` on a host that keeps no store.
+    pub fn votes(&self) -> bool {
+        lock(&self.shared.server)
+            .as_ref()
+            .is_some_and(|server| server.votes())
     }
 
     /// Closes this host's store, as the host stops: Raft shuts down and the store is closed;
@@ -303,21 +312,44 @@ async fn converging(
     shared: Weak<Shared>,
     mut declaration: watch::Receiver<Option<Arc<Declaration>>>,
 ) {
-    while declaration.changed().await.is_ok() {
-        let Some(shared) = shared.upgrade() else {
+    let mut failures = 0;
+    loop {
+        let Some(held) = shared.upgrade() else {
             return;
         };
         let applied = declaration.borrow_and_update().clone();
-        if let Some(applied) = applied {
-            shared.converge(&applied).await;
+        let whole = match &applied {
+            Some(applied) => held.converge(applied).await,
+            None => true,
+        };
+        drop(held);
+        if whole {
+            failures = 0;
+            if declaration.changed().await.is_err() {
+                return;
+            }
+            continue;
+        }
+        failures += 1;
+        let wait = schema::backoff(OPENED, Duration::from_secs(10), failures);
+        tokio::select! {
+            changed = declaration.changed() => if changed.is_err() {
+                return;
+            },
+            () = tokio::time::sleep(wait) => {}
         }
     }
 }
 
+/// The first wait before a store that did not open is opened again; it doubles with each
+/// failure.
+const OPENED: Duration = Duration::from_millis(100);
+
 impl Shared {
     /// Brings the component to `declaration`: the store where this host is a store host, the
-    /// store hosts the client asks, and delivery.
-    async fn converge(&self, declaration: &Declaration) {
+    /// store hosts the client asks, and delivery. Returns whether it holds all of it: false where
+    /// this host's store did not open, which [`converging`] opens again.
+    async fn converge(&self, declaration: &Declaration) -> bool {
         let stores: Vec<String> = declaration
             .stores()
             .into_iter()
@@ -342,7 +374,9 @@ impl Shared {
         if let Some(host) = &self.host {
             lock(&self.deliveries).bring(declaration, host, &self.instances, &self.log);
         }
-        let Some(server) = server else { return };
+        let Some(server) = server else {
+            return host.is_none();
+        };
         let configuration = Configuration {
             members: stores,
             topics: declaration.topics.clone(),
@@ -353,6 +387,7 @@ impl Shared {
         {
             tracing::warn!(host = ?self.host, error = %error, "failed to configure log");
         }
+        true
     }
 
     /// Returns this host's store, waiting up to [`DEADLINE`] for it to open where the newest
