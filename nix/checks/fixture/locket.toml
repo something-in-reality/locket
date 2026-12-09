@@ -1,0 +1,23 @@
+# The fixture locket: exeter, the store host and the edge, serving mail, every part of the module
+# `mail`; arm, a builder serving a site; and a Mac. exeter and the Mac have the user alice.
+
+[locket]
+name = "fixture"
+
+[hosts.exeter]
+platform = "x86_64-linux"
+roles    = ["store", "edge"]
+modules  = ["base/host", "mail"]
+users    = ["alice"]
+
+[hosts.arm]
+platform = "aarch64-linux"
+roles    = ["builder"]
+modules  = ["base/host", "web/site"]
+users    = []
+
+[hosts.mac]
+platform = "aarch64-darwin"
+roles    = []
+modules  = ["base/host"]
+users    = ["alice"]

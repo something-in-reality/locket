@@ -3,20 +3,23 @@
 # - `gate`: what nix/gate runs. The components and the examples are package.nix's, placed in
 #   target/wasm32-wasip3/release as their release build names them, where the tests load them
 #   from; then the formatting, clippy with warnings denied, and the workspace's tests.
-# - `evaluation`: lib/evaluate.nix over the fixture locket in fixture/, whose module `base` admits
-#   TCP port 22 and reads secrets, and whose input `site` provides the component `site`. Each
-#   component of the release is its directory of locket's source, holding its `world.wit` and
-#   `component.toml`; a host of each platform evaluates to its system's derivation, a NixOS host's
-#   firewall admitting its module's port and its components' listening ports, with the secrets its
-#   module states; and `site` evaluates to its derivation.
-# - `modules`: locket's modules of a NixOS host and a Mac with the user `alice`. Each host's users
-#   are its accounts; a NixOS host keeps each path its modules state from the pool, a unit's state
-#   directory among them, its own state and the kernel's as cache; a user reads their secrets, each
-#   linked below their home each time it is written; a unit that reads a secret starts once it is
-#   written and restarts each time it changes; and what the host reads is each name its services
-#   read once, and each user's names.
+# - `evaluation`: lib.outputs over the fixture locket in checks/fixture/ and the fixture chain in
+#   checks/chain/. Each host is a configuration of its platform's class by its name, or by its
+#   locket and its name where a chain states the name twice; its system evaluates to its toplevel's
+#   derivation; its roles reach its configuration; its `modules` names a part, or each part of a
+#   module, a directory or a file; what it asks of locket is its requirements, a name's records
+#   from each module that states them; the edge admits HTTP, HTTPS, each port of every host's
+#   names and the endpoint's UDP port, in its requirements and its firewall, and no other host
+#   admits them; a name two modules serve is refused.
+# - `modules`: the module of a locket's host over the fixture. Each host's users are its accounts;
+#   each part's home is placed in each user's home and each user's in their own; a NixOS host keeps
+#   each path its modules state from the pool, a unit's state directory among them, its own state
+#   and the kernel's as cache; a user reads their sealed files, a file's path below their home
+#   linked to their copy; a unit that reads a sealed file loads it as a credential, starts once it
+#   is written and restarts each time it changes; a unit no module defines reads none.
 #
-# Each holds once it evaluates, and builds nothing but an empty file.
+# Each holds once it evaluates, and builds nothing but an empty file. The fixtures are read from the
+# flake's source, so each of their files is one git tracks.
 { self, ... }:
 {
   perSystem =
@@ -29,127 +32,30 @@
     let
       inherit (workspace) components;
 
-      # A derivation of x86_64-linux that is never built.
-      site = derivation {
-        name = "site";
-        system = "x86_64-linux";
-        builder = "/bin/sh";
-      };
+      fixture = self.lib.outputs { self = ./checks/fixture; };
+      chain = self.lib.outputs { self = ./checks/chain; };
 
-      locket = import ./lib/evaluate.nix {
-        inherit self;
-        inputs = {
-          self = ./fixture;
-          site = {
-            components.site = ./fixture;
-            packages.x86_64-linux.site = site;
-          };
-        };
-      };
-
-      release = [
-        "nix"
-        "nix-cache"
-      ];
-      directories = locket.components (
-        lib.genAttrs release (_: {
-          source = null;
-        })
-      );
-
-      evaluated = locket.derivations {
-        hosts = {
-          exeter = {
-            platform = "x86_64-linux";
-            modules = [ "base" ];
-            listen = [ 443 ];
-          };
-          arm = {
-            platform = "aarch64-linux";
-            modules = [ "base" ];
-            listen = [ ];
-          };
-          mac = {
-            platform = "aarch64-darwin";
-            modules = [ "base" ];
-            listen = [ ];
-          };
-        };
-        components.site = {
-          source = "site";
-          platform = "x86_64-linux";
-        };
-      };
-
-      # What a host whose firewall admits the TCP ports `tcp` requires: of a NixOS host of the
-      # fixture's module `base`, also the secrets it reads.
-      requires = tcp: {
-        names = [ ];
-        records = [ ];
-        buckets = { };
-        inherit tcp;
-        udp = [ ];
-        secrets = {
-          services = [ ];
-          users = { };
-        };
-      };
-      based =
-        tcp:
-        requires tcp
-        // {
-          secrets = {
-            services = [ "resend-key" ];
-            users.alice = [ "token" ];
-          };
-        };
+      exeter = fixture.nixosConfigurations.exeter.config;
+      arm = fixture.nixosConfigurations.arm.config;
+      mac = fixture.darwinConfigurations.mac.config;
 
       # Whether `path` is the derivation of a system named by `pattern`.
       system = pattern: path: builtins.match "/nix/store/[0-9a-z]{32}-${pattern}\\.drv" path != null;
 
-      # locket's modules of each class, with the user `alice`; on NixOS, what she keeps, a secret
-      # she reads, and a unit with a state directory.
-      nixos =
-        (self.inputs.nixpkgs.lib.nixosSystem {
-          modules = [
-            self.nixosModules.default
-            {
-              nixpkgs.hostPlatform = "x86_64-linux";
-              system.stateVersion = lib.trivial.release;
-              locket.users = [ "alice" ];
-              locket.persistence.users.alice = {
-                directories = [
-                  "notes"
-                  "notes/drafts"
-                ];
-                cache = [ "notes/drafts" ];
-              };
-              locket.secrets.token.path = ".config/token";
-              systemd.services.site = {
-                serviceConfig.StateDirectory = "site";
-                secrets = {
-                  token = true;
-                  dkim = true;
-                };
-              };
-              systemd.services.mail.secrets.dkim = true;
-            }
-          ];
-        }).config;
-      darwin =
-        (self.inputs.nix-darwin.lib.darwinSystem {
-          modules = [
-            self.darwinModules.default
-            {
-              nixpkgs.hostPlatform = "aarch64-darwin";
-              system.stateVersion = 6;
-              locket.users = [ "alice" ];
-            }
-          ];
-        }).config;
-      copy = nixos.systemd.services.locket-secret-alice-token;
-      reader = nixos.systemd.services.site;
-      restart = nixos.systemd.paths.locket-secrets-site.pathConfig;
+      # The TCP ports the edge admits for the fixture, in order, and the endpoint's UDP port.
+      forwarded = [
+        25
+        80
+        443
+        8443
+      ];
+      endpoint = exeter.locket.port;
+
+      # The ports a host that is no edge admits.
+      none = {
+        tcp = [ ];
+        udp = [ ];
+      };
 
       # The check that holds where each of `holds` does, and otherwise names each that does not.
       verdict =
@@ -164,124 +70,233 @@
             lib.concatMapStringsSep "\n" (check: "not held: ${check.rule}: ${builtins.toJSON check.got}") failed
           );
 
+      evaluation = [
+        {
+          rule = "each host is a configuration of its platform's class, by its name";
+          held =
+            lib.attrNames fixture.nixosConfigurations == [
+              "arm"
+              "exeter"
+            ]
+            && lib.attrNames fixture.darwinConfigurations == [ "mac" ];
+          got = {
+            nixos = lib.attrNames fixture.nixosConfigurations;
+            darwin = lib.attrNames fixture.darwinConfigurations;
+          };
+        }
+        {
+          rule = "a chain's host is named by its locket and its name where two lockets state the name";
+          held = lib.attrNames chain.nixosConfigurations == [
+            "one/exeter"
+            "two/exeter"
+            "york"
+          ];
+          got = lib.attrNames chain.nixosConfigurations;
+        }
+        {
+          rule = "a host's system evaluates to its toplevel's derivation";
+          held =
+            system "nixos-system-exeter-.+" exeter.system.build.toplevel.drvPath
+            && system "nixos-system-arm-.+" arm.system.build.toplevel.drvPath
+            && system "darwin-system-.+" mac.system.build.toplevel.drvPath;
+          got = map (config: config.system.build.toplevel.drvPath) [
+            exeter
+            arm
+            mac
+          ];
+        }
+        {
+          rule = "a host's roles reach its configuration";
+          held =
+            exeter.locket.roles == [
+              "store"
+              "edge"
+            ]
+            && arm.locket.roles == [ "builder" ]
+            && mac.locket.roles == [ ];
+          got = map (config: config.locket.roles) [
+            exeter
+            arm
+            mac
+          ];
+        }
+        {
+          rule = "a host's `modules` names a part, or every part of a module, a directory or a file";
+          held = lib.all (name: exeter.locket.network ? ${name}) [
+            "mail.example.org"
+            "_dmarc.example.org"
+          ];
+          got = lib.attrNames exeter.locket.network;
+        }
+        {
+          rule = "what a host asks of locket is its names, with their ports and records from each module, the ports its vendor's firewall admits, and on NixOS the sealed files it reads";
+          held =
+            let
+              mail = exeter.locket.requirements.network."mail.example.org";
+            in
+            removeAttrs exeter.locket.requirements.network [ "mail.example.org" ] == {
+              "_dmarc.example.org" = {
+                ports = { };
+                records = [
+                  {
+                    type = "TXT";
+                    value = "v=DMARC1; p=reject";
+                  }
+                ];
+              };
+            }
+            && mail.ports == {
+              "25" = 10025;
+              "443" = 10443;
+            }
+            && lib.sort (a: b: a.value < b.value) mail.records == [
+              {
+                type = "MX";
+                value = "10 mail.example.org";
+              }
+              {
+                type = "TXT";
+                value = "v=spf1 mx -all";
+              }
+            ]
+            && exeter.locket.requirements.firewall == {
+              tcp = forwarded;
+              udp = [ endpoint ];
+            }
+            && exeter.locket.requirements.secrets == {
+              services = [ "resend-key" ];
+              users.alice = [ "token" ];
+            }
+            && arm.locket.requirements == {
+              network."site.example.org" = {
+                ports."8443" = 3000;
+                records = [ ];
+              };
+              firewall = none;
+              secrets = {
+                services = [ ];
+                users = { };
+              };
+            }
+            && mac.locket.requirements == {
+              network = { };
+              firewall = none;
+            };
+          got = map (config: config.locket.requirements) [
+            exeter
+            arm
+            mac
+          ];
+        }
+        {
+          rule = "the edge admits HTTP, HTTPS, each port of every host's names and the endpoint's UDP port, and no other host admits them";
+          held =
+            lib.all (port: lib.elem port exeter.networking.firewall.allowedTCPPorts) forwarded
+            && lib.elem endpoint exeter.networking.firewall.allowedUDPPorts
+            && !lib.any (port: lib.elem port arm.networking.firewall.allowedTCPPorts) forwarded
+            && !lib.elem endpoint arm.networking.firewall.allowedUDPPorts;
+          got = {
+            exeter = { inherit (exeter.networking.firewall) allowedTCPPorts allowedUDPPorts; };
+            arm = { inherit (arm.networking.firewall) allowedTCPPorts allowedUDPPorts; };
+          };
+        }
+        {
+          rule = "a name two modules serve is refused";
+          held =
+            let
+              network = chain.nixosConfigurations."two/exeter".config.locket.requirements.network;
+            in
+            !(builtins.tryEval (builtins.deepSeq network network)).success;
+          got = null;
+        }
+      ];
+
+      reader = exeter.systemd.services.mail;
+      restart = exeter.systemd.paths.locket-secrets-mail.pathConfig;
+      york = chain.nixosConfigurations.york.config;
+
       modules = [
         {
           rule = "a host's users are its accounts, a Mac's with their homes below /Users";
-          held = nixos.users.users.alice.isNormalUser && darwin.users.users.alice.home == "/Users/alice";
+          held = exeter.users.users.alice.isNormalUser && mac.users.users.alice.home == "/Users/alice";
           got = {
-            nixos = nixos.users.users.alice.isNormalUser;
-            darwin = darwin.users.users.alice.home;
+            nixos = exeter.users.users.alice.isNormalUser;
+            darwin = mac.users.users.alice.home;
           };
+        }
+        {
+          rule = "each part's home is placed in the home of each of the host's users, and each user's in their own";
+          held =
+            lib.all (
+              config:
+              builtins.readFile config.hjem.users.alice.files.".config/base".source == "base\n"
+              && builtins.readFile config.hjem.users.alice.files.".gitconfig".source
+                == "[user]\n\tname = alice\n"
+            ) [
+              exeter
+              mac
+            ];
+          got = map (config: lib.attrNames config.hjem.users.alice.files) [
+            exeter
+            mac
+          ];
         }
         {
           rule = "a NixOS host keeps each path stated, a unit's state directory among them, once";
           held =
-            lib.all (path: lib.elem path nixos.locket.persistence.kept) [
-              "/var/lib/site"
+            lib.all (path: lib.elem path exeter.locket.persistence.kept) [
+              "/var/lib/mail"
               "/var/lib/locket"
               "/var/log"
               "/home/alice/notes"
             ]
-            && !lib.elem "/home/alice/notes/drafts" nixos.locket.persistence.kept;
-          got = nixos.locket.persistence.kept;
+            && !lib.elem "/home/alice/notes/drafts" exeter.locket.persistence.kept;
+          got = exeter.locket.persistence.kept;
         }
         {
           rule = "the host's own state and the kernel's are cache";
-          held = lib.all (path: lib.elem path nixos.locket.persistence.cache) [
+          held = lib.all (path: lib.elem path exeter.locket.persistence.cache) [
             "/var/lib/nixos"
             "/var/lib/systemd"
             "/var/log"
             "/var/lib/locket"
           ];
-          got = nixos.locket.persistence.cache;
+          got = exeter.locket.persistence.cache;
         }
         {
-          rule = "a user reads each file of their directory of secrets, and their secret is linked below their home each time it is written";
+          rule = "a user reads each file of their directory of sealed files, and a file's path below their home links to their copy";
           held =
-            nixos.systemd.tmpfiles.settings.locket-secrets."/run/secrets/alice"."a+".argument
+            exeter.systemd.tmpfiles.settings.locket-secrets."/run/secrets/alice"."a+".argument
             == "u:alice:rx,d:u:alice:r"
-            && copy.unitConfig.ConditionPathExists == "/run/secrets/alice/token"
-            && nixos.systemd.paths.locket-secret-alice-token.pathConfig.PathChanged == "/run/secrets/alice/token"
-            && lib.hasInfix "ln -sfn /run/secrets/alice/token /home/alice/.config/token" copy.script;
+            && exeter.hjem.users.alice.files.".config/token".source == "/run/secrets/alice/token";
           got = {
-            inherit (copy) script;
-            tmpfiles = nixos.systemd.tmpfiles.settings.locket-secrets;
+            tmpfiles = exeter.systemd.tmpfiles.settings.locket-secrets;
+            link = exeter.hjem.users.alice.files.".config/token".source;
           };
         }
         {
-          rule = "a unit that reads a secret loads it as a credential, starts once it is written and restarts each time it changes";
+          rule = "a unit that reads a sealed file loads it as a credential, starts once it is written and restarts each time it changes";
           held =
-            reader.serviceConfig.LoadCredential == [
-              "dkim:/run/secrets/dkim"
-              "token:/run/secrets/token"
-            ]
-            && reader.unitConfig.ConditionPathExists == [
-              "/run/secrets/dkim"
-              "/run/secrets/token"
-            ]
-            && restart.PathChanged == [
-              "/run/secrets/dkim"
-              "/run/secrets/token"
-            ]
-            && restart.Unit == "locket-restart@site.service"
+            reader.serviceConfig.LoadCredential == [ "resend-key:/run/secrets/resend-key" ]
+            && reader.unitConfig.ConditionPathExists == [ "/run/secrets/resend-key" ]
+            && restart.PathChanged == [ "/run/secrets/resend-key" ]
+            && restart.Unit == "locket-restart@mail.service"
             &&
               lib.hasSuffix "systemctl restart %i.service"
-                nixos.systemd.services."locket-restart@".serviceConfig.ExecStart;
+                exeter.systemd.services."locket-restart@".serviceConfig.ExecStart;
           got = {
             inherit (reader) serviceConfig unitConfig;
             inherit restart;
           };
         }
         {
-          rule = "what the host reads is each name its services read once, and the names each user reads";
-          held = nixos.locket.opened == {
-            services = [
-              "dkim"
-              "token"
-            ];
-            users.alice = [ "token" ];
-          };
-          got = nixos.locket.opened;
-        }
-      ];
-
-      holds = [
-        {
-          rule = "each component of the release is its directory of locket's source";
-          held =
-            directories == lib.genAttrs release (name: "${self}/components/${name}")
-            && lib.all (
-              directory:
-              builtins.pathExists "${directory}/world.wit" && builtins.pathExists "${directory}/component.toml"
-            ) (lib.attrValues directories);
-          got = directories;
-        }
-        {
-          rule = "a NixOS host's system admits its module's port and its components' listening ports, and states the records it publishes and the secrets it reads";
-          held =
-            system "nixos-system-exeter-.+" evaluated.hosts.exeter.system
-            &&
-              evaluated.hosts.exeter.requirements == based [
-                22
-                443
-              ];
-          got = evaluated.hosts.exeter;
-        }
-        {
-          rule = "a host of each platform evaluates to its system";
-          held =
-            system "nixos-system-arm-.+" evaluated.hosts.arm.system
-            && evaluated.hosts.arm.requirements == based [ 22 ]
-            && system "darwin-system-.+" evaluated.hosts.mac.system
-            && evaluated.hosts.mac.requirements == requires [ ];
-          got = {
-            inherit (evaluated.hosts) arm mac;
-          };
-        }
-        {
-          rule = "a component an input provides evaluates to its derivation";
-          held = evaluated.components == { site = site.drvPath; };
-          got = evaluated.components;
+          rule = "a unit no module defines reads no sealed file";
+          held = lib.any (
+            assertion: !assertion.assertion && lib.hasInfix "`missing`" assertion.message
+          ) york.assertions;
+          got = map (assertion: assertion.message) (
+            lib.filter (assertion: !assertion.assertion) york.assertions
+          );
         }
       ];
     in
@@ -310,7 +325,7 @@
         }
       );
 
-      checks.evaluation = verdict holds;
+      checks.evaluation = verdict evaluation;
       checks.modules = verdict modules;
     };
 }
