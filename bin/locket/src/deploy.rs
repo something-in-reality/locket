@@ -901,6 +901,12 @@ impl Deploy<'_> {
             .filter(|(_, derivation)| !built(&runs, &derivation.path))
             .collect();
         let machines = self.machines(&declared).await;
+        // A name's address is its machine's: a machine's plan that failed is shown, and the
+        // deploy ends there.
+        if machines.values().any(Result::is_err) {
+            self.plans(&machines)?;
+            return Ok(Exit::Failed);
+        }
         let making: BTreeSet<Name> = machines
             .values()
             .filter_map(|plan| plan.as_ref().ok())

@@ -39,8 +39,8 @@ pub struct Addressed {
 }
 
 /// Returns the records of the names of the locket `locket` of `files`, as `evaluated` states
-/// its hosts', each name pointing at each edge from the addresses `addresses` holds of it; an
-/// edge `made` holds is pending. `release` holds what each component of locket's release states,
+/// its hosts', each name an app or a module serves and the relay's pointing at each edge from the
+/// addresses `addresses` holds of it; an edge `made` holds is pending. `release` holds what each component of locket's release states,
 /// whose worlds name the vendors that publish names.
 ///
 /// # Errors
@@ -69,7 +69,9 @@ pub fn records(
         .iter()
         .filter(|network| !network.ports.is_empty())
         .map(|network| &network.name);
-    let names: BTreeSet<&String> = apps.chain(served).collect();
+    let relay = locket.relay.as_ref().and_then(|relay| relay.host_str());
+    let relay = relay.map(str::to_owned);
+    let names: BTreeSet<&String> = apps.chain(served).chain(&relay).collect();
     let zones: Vec<(&Name, &String)> = files
         .accounts
         .iter()

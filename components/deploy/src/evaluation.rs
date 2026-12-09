@@ -60,6 +60,16 @@ pub fn metadata(address: &str) -> Vec<String> {
         .collect()
 }
 
+/// Returns the arguments of `nix` that place the source of the flake at `locked` in the store
+/// and print where, as JSON.
+pub fn prefetch(locked: &str) -> Vec<String> {
+    FLAKES
+        .into_iter()
+        .chain(["flake", "prefetch", "--json", locked])
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Returns the arguments of `nix` that print the store path of the derivation of the component
 /// the flake at `locked` builds on `platform`: its package `default`.
 pub fn derivation(locked: &str, platform: Platform) -> Vec<String> {
@@ -210,12 +220,17 @@ impl Printed {
 
 /// The metadata of a flake, as [`metadata`] prints it: what `deploy` reads of it.
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Metadata {
     /// The flake's address, locked to the revision evaluated.
-    pub locked_url: String,
-    /// The store path of its source.
-    pub path: String,
+    pub url: String,
+}
+
+/// A flake's source in the store, as [`prefetch`] prints it: what `deploy` reads of it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Source {
+    /// The store path of the source.
+    pub store_path: String,
 }
 
 /// Returns the metadata [`metadata`] printed in `json`.
@@ -225,6 +240,15 @@ pub struct Metadata {
 /// Returns [`Error::Invalid`] where nix printed what does not parse.
 pub fn locked(json: &[u8]) -> Result<Metadata, Error> {
     parse("flake metadata", json)
+}
+
+/// Returns the source [`prefetch`] printed in `json`.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] where nix printed what does not parse.
+pub fn source(json: &[u8]) -> Result<Source, Error> {
+    parse("flake source", json)
 }
 
 /// Returns `path` relative to [`STORE`]: a path under it, each of its names neither empty, `.`
@@ -340,14 +364,23 @@ mod tests {
     }
 
     #[test]
-    fn an_app_is_locked_then_evaluated_on_its_platform() {
-        let metadata = br#"{ "lockedUrl": "github:o/site/0c7ydlc", "path": "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-source", "revision": "0c7ydlc" }"#;
+    fn an_app_is_locked_then_evaluated_on_its_platform_and_its_source_placed() {
+        let metadata = br#"{ "url": "github:o/site/0c7ydlc", "revision": "0c7ydlc" }"#;
         let locked = locked(metadata).expect("the metadata");
-        assert_eq!(locked.locked_url, "github:o/site/0c7ydlc");
-        let command = derivation(&locked.locked_url, Platform::Aarch64Linux);
+        assert_eq!(locked.url, "github:o/site/0c7ydlc");
+        let command = derivation(&locked.url, Platform::Aarch64Linux);
         assert_eq!(
             command.last().map(String::as_str),
             Some("github:o/site/0c7ydlc#packages.aarch64-linux.default.drvPath")
+        );
+        let prefetched = br#"{ "hash": "sha256-0c7", "storePath": "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-source" }"#;
+        assert_eq!(
+            source(prefetched).expect("the source").store_path,
+            "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-source"
+        );
+        assert_eq!(
+            prefetch(&locked.url).last().map(String::as_str),
+            Some("github:o/site/0c7ydlc")
         );
     }
 

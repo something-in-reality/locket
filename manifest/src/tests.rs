@@ -476,6 +476,31 @@ fn network_places_a_component_on_each_host_whose_modules_serve_a_name_on_a_port(
 }
 
 #[test]
+fn the_relay_s_name_points_at_the_edge() {
+    let text = LOCKET.replace(
+        "name = \"home\"",
+        "name = \"home\"\n    relay = \"relay.example.org\"",
+    );
+    let files = stating(&text);
+    let addresses = BTreeMap::from([(name("exeter"), vec!["203.0.113.7".to_owned()])]);
+    let addressed = records(
+        &files,
+        locket_of(&files),
+        &release(),
+        &evaluated(),
+        &addresses,
+        &BTreeSet::new(),
+    )
+    .expect("the records");
+    let pointed = addressed
+        .records
+        .values()
+        .flatten()
+        .any(|record| record.name == "relay.example.org" && record.value == "203.0.113.7");
+    assert!(pointed, "{:?}", addressed.records);
+}
+
+#[test]
 fn a_module_s_name_on_a_port_or_the_relay_on_a_locket_with_no_edge_is_refused() {
     let text = LOCKET.replace("[\"store\", \"edge\"]", "[\"store\"]");
     assert_eq!(

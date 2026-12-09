@@ -290,7 +290,16 @@ impl Nix {
             let address = words.last().copied().unwrap_or_default();
             let state = self.state();
             return match state.apps.get(address) {
-                Some(app) => ok(json!({ "lockedUrl": app.locked, "path": app.source }).to_string()),
+                Some(app) => ok(json!({ "url": app.locked }).to_string()),
+                None => failed("error: no flake", 1),
+            };
+        }
+        if has("flake") && has("prefetch") {
+            let locked = words.last().copied().unwrap_or_default();
+            let state = self.state();
+            let app = state.apps.values().find(|app| app.locked == locked);
+            return match app {
+                Some(app) => ok(json!({ "storePath": app.source }).to_string()),
                 None => failed("error: no flake", 1),
             };
         }

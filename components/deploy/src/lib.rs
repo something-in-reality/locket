@@ -102,26 +102,28 @@ async fn app(store: &Descriptor, name: &str, source: &Source) -> Result<App, Err
     let metadata = proc::output(proc::nix(evaluation::metadata(&source.address))).await?;
     let locked = evaluation::locked(&metadata)?;
     let platform = Platform::from(source.platform);
-    let command = proc::nix(evaluation::derivation(&locked.locked_url, platform));
+    let command = proc::nix(evaluation::derivation(&locked.url, platform));
     let path = proc::output(command).await?;
     let path = String::from_utf8(path).map_err(|error| Error::Invalid {
         what: "derivation",
         value: String::from_utf8_lossy(error.as_bytes()).into_owned(),
     })?;
-    let relative = evaluation::relative(&locked.path)?;
+    let placed = proc::output(proc::nix(evaluation::prefetch(&locked.url))).await?;
+    let placed = evaluation::source(&placed)?.store_path;
+    let relative = evaluation::relative(&placed)?;
     let directory = open(store, relative)
         .await?
-        .ok_or_else(|| Error::Missing(locked.path.clone()))?;
+        .ok_or_else(|| Error::Missing(placed.clone()))?;
     let world = world::world(&wit_files(&directory).await?).map_err(|message| Error::World {
         component: name.to_owned(),
         message,
     })?;
     let requirements = read(&directory, COMPONENT).await?;
     let requirements = requirements
-        .map(|bytes| text(Some(bytes), || format!("{}/{COMPONENT}", locked.path)))
+        .map(|bytes| text(Some(bytes), || format!("{placed}/{COMPONENT}")))
         .transpose()?;
     Ok(App {
-        locked: locked.locked_url,
+        locked: locked.url,
         derivation: Derivation {
             path: path.trim().to_owned(),
             platform: source.platform,
