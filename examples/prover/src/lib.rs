@@ -1,15 +1,14 @@
 //! `prover`: proves a workload.
 //!
-//! A request names a workload, the steps of its hash chain, and the principal that asked. The
-//! prover checks it ([`check`]), writes the chain's transcript ([`verify::transcript`]) as the
+//! A request names a workload and the steps of its hash chain. The prover checks it ([`check`]), writes the chain's transcript ([`verify::transcript`]) as the
 //! object [`object`] of `verify:transcripts@1`, then publishes the proof ([`proof`]) on
 //! `verify:proofs@1`. A proof proved again replaces the first, and its object the first
 //! transcript.
 
 use bindings::exports::verify::prover::prover::{Guest, Proved};
-use locket::guest::component::types::Error as Failed;
-use locket::guest::{Container, Topic};
-use locket::{Error, Result};
+use locket::component::types::Error as Failed;
+use locket::schema::{Error, Result};
+use locket::{Container, Topic};
 use verify::{Proof, TRANSCRIPTS};
 
 /// The most steps a request may ask for.
@@ -44,13 +43,12 @@ pub fn object(workload: &str) -> String {
     format!("{workload}.bin")
 }
 
-/// Returns the proof of `steps` steps of `workload`, asked for by `requester`.
-pub fn proof(workload: String, steps: u32, requester: String) -> Proof {
+/// Returns the proof of `steps` steps of `workload`.
+pub fn proof(workload: String, steps: u32) -> Proof {
     Proof {
         transcript: object(&workload),
         workload,
         steps,
-        requester,
     }
 }
 
@@ -58,20 +56,15 @@ pub fn proof(workload: String, steps: u32, requester: String) -> Proof {
 struct Prover;
 
 impl Guest for Prover {
-    async fn prove(
-        workload: String,
-        steps: u32,
-        requester: String,
-    ) -> std::result::Result<Proved, Failed> {
-        Ok(prove(workload, steps, requester).await?)
+    async fn prove(workload: String, steps: u32) -> std::result::Result<Proved, Failed> {
+        Ok(prove(workload, steps).await?)
     }
 }
 
-/// Proves `workload` in `steps` steps for `requester`: writes its transcript, then publishes its
-/// proof.
-async fn prove(workload: String, steps: u32, requester: String) -> Result<Proved> {
+/// Proves `workload` in `steps` steps: writes its transcript, then publishes its proof.
+async fn prove(workload: String, steps: u32) -> Result<Proved> {
     check(&workload, steps)?;
-    let proof = proof(workload, steps, requester);
+    let proof = proof(workload, steps);
     let transcript = verify::transcript(&proof.workload, proof.steps);
     Container::open(&TRANSCRIPTS)
         .await?
@@ -93,11 +86,11 @@ mod bindings {
         path: ".",
         world: "verify:prover-component/prover",
         with: {
-            "locket:component/types@1.0.0": ::locket::guest::component::types,
-            "locket:keyvalue/store@0.1.0": ::locket::guest::keyvalue::store,
-            "locket:blobstore/types@0.1.0": ::locket::guest::blobstore::types,
-            "locket:blobstore/container@0.1.0": ::locket::guest::blobstore::container,
-            "locket:blobstore/blobstore@0.1.0": ::locket::guest::blobstore::blobstore,
+            "locket:component/types@1.0.0": ::locket::component::types,
+            "locket:keyvalue/store@0.1.0": ::locket::keyvalue::store,
+            "locket:blobstore/types@0.1.0": ::locket::blobstore::types,
+            "locket:blobstore/container@0.1.0": ::locket::blobstore::container,
+            "locket:blobstore/blobstore@0.1.0": ::locket::blobstore::blobstore,
         },
     });
 
@@ -122,13 +115,12 @@ mod tests {
     }
 
     #[test]
-    fn a_proof_names_its_workload_s_object_and_its_requester() {
-        let proof = proof("sha-chain".into(), 3, "person:alice@example.org".into());
+    fn a_proof_names_its_workload_s_object() {
+        let proof = proof("sha-chain".into(), 3);
         let expected = Proof {
             workload: "sha-chain".into(),
             steps: 3,
             transcript: "sha-chain.bin".into(),
-            requester: "person:alice@example.org".into(),
         };
         assert_eq!(proof, expected);
     }

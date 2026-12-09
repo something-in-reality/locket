@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use identity::{Component, Seed};
-use locket::certificate::Certificate;
+use locket::schema::certificate::Certificate;
 use rustls::ServerConfig;
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject as _;
@@ -194,7 +194,7 @@ mod tests {
 
     fn certificate(name: &str, chain: Option<String>, challenge: Option<[u8; 32]>) -> Certificate {
         Certificate {
-            host: locket::Name::from_static("edge"),
+            host: locket::schema::Name::from_static("edge"),
             name: name.into(),
             chain,
             challenge,

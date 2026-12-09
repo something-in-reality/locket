@@ -1,8 +1,0 @@
-memory = "64 MiB"
-
-[grants]
-key = true
-topics = { "locket:declaration@1" = ["read"], "locket:mail@1" = ["produce"], "authentication:links@1" = ["read", "produce"] }
-
-[topics."authentication:links@1"]
-keep = "1 day"

@@ -7,7 +7,7 @@ use wasmtime_wasi::{HostMonotonicClock, HostWallClock};
 
 /// The time: the wall clock's, and a monotonic clock's.
 ///
-/// A kernel verifies tokens by [`now`](Clock::now), and a component's `wasi:clocks` read both.
+/// A component's `wasi:clocks` read both.
 /// A wait, the kernel's or a component's, is tokio's, so a clock for tests reads tokio's paused
 /// time.
 pub trait Clock: Send + Sync + 'static {

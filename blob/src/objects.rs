@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::Stream;
-use locket::blob::Object;
-use locket::declaration::{Declaration, Mode};
-use locket::{Name, Topic};
 use log::{Event, Put, When};
+use schema::blob::Object;
+use schema::declaration::{Declaration, Mode};
+use schema::{Name, Topic};
 use tokio::io::AsyncRead;
 use tokio::sync::oneshot;
 
@@ -144,7 +144,7 @@ impl Objects {
         let Some(value) = &event.value else {
             return Ok(None);
         };
-        let object = locket::decode::<Object>(value).map_err(Error::Decode)?;
+        let object = schema::decode::<Object>(value).map_err(Error::Decode)?;
         Ok(Some((event, object)))
     }
 
@@ -215,7 +215,7 @@ fn put(topic: Topic, name: String, object: Option<&Object>) -> Put {
     Put {
         topic,
         key: name,
-        value: object.map(locket::encode),
+        value: object.map(schema::encode),
         when: None,
     }
 }

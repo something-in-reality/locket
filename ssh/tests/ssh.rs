@@ -7,7 +7,7 @@ use std::time::Duration;
 use identity::{Root, Seed};
 use kernel::Native;
 use kernel::test::{Locket, Output, Programs};
-use locket::{Error, native};
+use schema::{Error, native};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 /// The command's component, which sends sessions and handles nothing.

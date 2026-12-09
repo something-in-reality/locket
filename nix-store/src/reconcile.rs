@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use locket::Report;
+use locket::schema::Report;
 
 use crate::Result;
 
@@ -15,7 +15,8 @@ pub const LONGEST: Duration = Duration::from_secs(5 * 60);
 
 /// Runs `round` until it succeeds or fails for good. A failure that may pass
 /// ([`is_transient`](crate::Error::is_transient)) is written to standard error after `what`, and
-/// the round runs again after its [`backoff`](locket::backoff) from [`FIRST`] up to [`LONGEST`].
+/// the round runs again after its [`backoff`](locket::schema::backoff) from [`FIRST`] up to
+/// [`LONGEST`].
 ///
 /// # Errors
 ///
@@ -27,7 +28,7 @@ pub async fn retry<T>(what: &str, mut round: impl AsyncFnMut() -> Result<T>) -> 
             Err(error) if error.is_transient() => {
                 failures += 1;
                 eprintln!("{what} failed: {}", Report::new(&error));
-                sleep(locket::backoff(FIRST, LONGEST, failures)).await;
+                sleep(locket::schema::backoff(FIRST, LONGEST, failures)).await;
             }
             done => return done,
         }

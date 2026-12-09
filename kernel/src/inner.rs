@@ -11,15 +11,14 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
-use identity::paseto;
 use identity::{Credential, EndpointId, Host};
-use locket::declaration::{Declaration, HostId, Signed, Source};
-use locket::interface::{
+use schema::declaration::{Declaration, Signed, Source};
+use schema::interface::{
     HTTP_HANDLER, KEYVALUE_STORE, KEYVALUE_WATCHER, MESSAGING_INCOMING_HANDLER,
 };
-use locket::kernel::{Declare, Diagnostic, State, Status};
-use locket::native::{self, Request as _};
-use locket::{Error, Event as _, Hash, Name, Placement, Principal, Result};
+use schema::kernel::{Declare, Diagnostic, State, Status};
+use schema::native::{self, Request as _};
+use schema::{Error, Event as _, Hash, Name, Placement, Principal, Result};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinSet;
 
@@ -141,7 +140,7 @@ impl Inner {
         });
         inner.wire.listen(Inbound(Arc::downgrade(&inner)));
         if let Ok(bytes) = std::fs::read(inner.kept())
-            && let Ok(signed) = locket::decode::<Signed>(&bytes)
+            && let Ok(signed) = schema::decode::<Signed>(&bytes)
             && let Err(error) = inner.declare(signed)
         {
             tracing::warn!("the declaration kept does not apply: {error}");
@@ -207,7 +206,7 @@ impl Inner {
         }
         self.newer(&declaration)?;
         let declaration = Arc::new(declaration);
-        let bytes = locket::encode(&signed);
+        let bytes = schema::encode(&signed);
         let written = identity::file::write(self.kept(), 0o600, |file| {
             io::Write::write_all(file, &bytes)
         });
@@ -238,7 +237,7 @@ impl Inner {
 
     /// Returns the declaration `signed` holds, where the locket's key signed it.
     fn open(&self, signed: &Signed) -> Result<Declaration> {
-        let declaration = signed.open(&self.credential.locket().into());
+        let declaration = signed.open(&self.credential.locket());
         declaration.map_err(|error| Error::Reject(format!("no declaration of the locket: {error}")))
     }
 
@@ -324,7 +323,7 @@ impl Inner {
     fn host_of(&self, peer: EndpointId) -> Option<Name> {
         let declaration = self.declaration()?;
         let mut hosts = declaration.hosts.iter();
-        let (host, _) = hosts.find(|(_, host)| host.id == HostId::from(peer))?;
+        let (host, _) = hosts.find(|(_, host)| EndpointId::from(host.id) == peer)?;
         Some(host.clone())
     }
 
@@ -513,12 +512,11 @@ impl Inner {
     }
 
     /// Answers the `wasi:http` request `request` from the component `component` of this host,
-    /// routed by its authority to the component that serves the name: from the person its
-    /// bearer token names, or from anyone.
+    /// routed by its authority to the component that serves the name.
     pub(crate) async fn route_http(
         &self,
         component: &Name,
-        mut request: web::HttpRequest,
+        request: web::HttpRequest,
     ) -> std::result::Result<web::HttpResponse, wasmtime_wasi_http::Error> {
         let declaration = self
             .declaration()
@@ -531,27 +529,6 @@ impl Inner {
         let target = declaration
             .named(&name)
             .ok_or(wasmtime_wasi_http::Error::DestinationNotFound)?;
-        let principal = match web::bearer(request.headers()) {
-            None => Principal::Anonymous,
-            Some(token) => {
-                let now = self.clock.now().as_secs();
-                let keys = declaration.issuer.iter().flat_map(|issuer| &issuer.keys);
-                let person = keys
-                    .into_iter()
-                    .find_map(|key| paseto::verify(token, key, now).ok());
-                match person {
-                    Some(claims) => Principal::Person(claims.subject),
-                    None => return Ok(web::status(http::StatusCode::UNAUTHORIZED)),
-                }
-            }
-        };
-        if !declaration.opens(&principal, target) {
-            return Ok(web::status(match principal {
-                Principal::Anonymous => http::StatusCode::UNAUTHORIZED,
-                _ => http::StatusCode::FORBIDDEN,
-            }));
-        }
-        web::name(request.headers_mut(), &principal);
         let function = Function {
             component: target,
             interface: HTTP_HANDLER,
@@ -605,7 +582,7 @@ impl Native for Own {
     fn link(&self, importer: &mut crate::Importer<'_>) -> wasmtime::Result<()> {
         importer
             .linker
-            .instance(locket::interface::COMPONENT_TYPES)?;
+            .instance(schema::interface::COMPONENT_TYPES)?;
         Ok(())
     }
 }
@@ -653,7 +630,7 @@ async fn read_declarations(inner: Weak<Inner>) {
             let Some(kernel) = inner.upgrade() else {
                 return;
             };
-            let signed = value.map(|value| locket::decode::<Signed>(&value));
+            let signed = value.map(|value| schema::decode::<Signed>(&value));
             if let Some(Err(error)) = signed.map(|signed| kernel.declare(signed?)) {
                 tracing::debug!("the declaration published does not apply: {error}");
             }
@@ -678,7 +655,7 @@ async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>) {
             .filter(|_| published.as_ref() != Some(&status));
         let mut wait = STATUS;
         if let Some(events) = events {
-            let value = Some(locket::encode(&status));
+            let value = Some(schema::encode(&status));
             let set = events.set(native::KERNEL, &Status::TOPIC, &kernel.host, value);
             drop(kernel);
             match set.await {
@@ -713,7 +690,7 @@ async fn publish_diagnostics(inner: Weak<Inner>, mut lines: mpsc::UnboundedRecei
             continue;
         };
         drop(kernel);
-        let value = Some(locket::encode(&diagnostic));
+        let value = Some(schema::encode(&diagnostic));
         if let Err(error) = events
             .set(native::KERNEL, &Diagnostic::TOPIC, "", value)
             .await

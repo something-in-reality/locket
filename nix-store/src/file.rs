@@ -1,7 +1,7 @@
 //! A file of a directory the component's grant `filesystem` names, read through
 //! `wasi:filesystem`.
 
-use locket::guest::filesystem::{directory, failed};
+use locket::filesystem::{directory, failed};
 use wasip3::filesystem::types::{DescriptorFlags, ErrorCode, OpenFlags, PathFlags};
 
 use crate::Result;

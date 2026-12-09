@@ -4,8 +4,8 @@
 
 use kernel::bindings::messaging::types::{self, Metadata};
 use kernel::bindings::{Client, Message};
-use locket::Topic;
-use locket::declaration::Use;
+use schema::Topic;
+use schema::declaration::Use;
 use wasmtime::component::{Accessor, Resource};
 
 use super::bindings::locket::messaging::producer;

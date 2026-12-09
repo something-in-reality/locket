@@ -19,9 +19,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use locket::Name;
-use locket::certificate::Certificate;
-use locket::declaration::Declaration;
+use locket::schema::Name;
+use locket::schema::certificate::Certificate;
+use locket::schema::declaration::Declaration;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject as _;
 
@@ -35,7 +35,7 @@ pub(crate) const BACKOFF: u64 = 60;
 /// after each, up to [`LEASE`].
 pub(crate) fn backoff(failures: u32) -> u64 {
     let (first, longest) = (Duration::from_secs(BACKOFF), Duration::from_secs(LEASE));
-    locket::backoff(first, longest, failures).as_secs()
+    locket::schema::backoff(first, longest, failures).as_secs()
 }
 
 /// Returns when the certificate `chain` begins with is renewed: when a third of its validity is
@@ -250,9 +250,9 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use locket::Hash;
-    use locket::blob::Object;
-    use locket::declaration::{Component, Grants, Source, World};
+    use locket::schema::Hash;
+    use locket::schema::blob::Object;
+    use locket::schema::declaration::{Component, Grants, Source, World};
 
     use super::*;
 
@@ -488,7 +488,6 @@ mod tests {
             world: World::default(),
             hosts: Vec::new(),
             names: names.iter().map(|&name| name.to_owned()).collect(),
-            access: Vec::new(),
             settings: BTreeMap::new(),
             grants: Grants::default(),
             memory: 0,
@@ -506,7 +505,6 @@ mod tests {
                 ),
             ]),
             topics: BTreeMap::new(),
-            issuer: None,
         };
         let passed = BTreeMap::from([(
             "git.example.org".to_owned(),

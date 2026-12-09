@@ -13,10 +13,10 @@ use std::time::Duration;
 
 use futures::stream::BoxStream;
 use kernel::Kernel;
-use locket::declaration::{Declaration, Use};
-use locket::log::{DeadLetter, Position, PositionKey};
-use locket::native::LOG;
-use locket::{Event as _, Name, Topic};
+use schema::declaration::{Declaration, Use};
+use schema::log::{DeadLetter, Position, PositionKey};
+use schema::native::LOG;
+use schema::{Event as _, Name, Topic};
 use tokio::sync::Notify;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -39,10 +39,10 @@ type Task = AbortOnDropHandle<()>;
 /// Counts one more failure in a row of those `failed` counts, and waits the [`backoff`] after
 /// it: from [`FIRST`] up to [`LONGEST`].
 ///
-/// [`backoff`]: locket::backoff
+/// [`backoff`]: schema::backoff
 async fn wait(failed: &mut u32) {
     *failed += 1;
-    tokio::time::sleep(locket::backoff(FIRST, LONGEST, *failed)).await;
+    tokio::time::sleep(schema::backoff(FIRST, LONGEST, *failed)).await;
 }
 
 /// The events read and not yet told: the newest of each key of each topic, by offset.
@@ -268,7 +268,7 @@ async fn watcher(
 }
 
 /// Tells `component`'s watcher of `event`: a value set, or a removal.
-async fn tell(kernel: &Kernel, component: &Name, event: Event) -> locket::Result<()> {
+async fn tell(kernel: &Kernel, component: &Name, event: Event) -> schema::Result<()> {
     kernel
         .tell(LOG, component, event.topic, event.key, event.value)
         .await
@@ -308,7 +308,7 @@ async fn consume(
         .map_or(When::Absent, |event| When::At(event.offset));
     let position = read.and_then(|event| event.value);
     let position = position
-        .map(|value| locket::decode::<Position>(&value))
+        .map(|value| schema::decode::<Position>(&value))
         .transpose();
     let position = position.map_err(|error| Error::Store(std::io::Error::other(error)))?;
     let mut from = position.map_or(Offset::default(), |position| {
@@ -346,7 +346,7 @@ async fn consume(
             puts.push(Put {
                 topic: DeadLetter::TOPIC,
                 key: dead.key().to_string(),
-                value: Some(locket::encode(&dead)),
+                value: Some(schema::encode(&dead)),
                 when: None,
             });
         }
@@ -358,7 +358,7 @@ async fn consume(
         puts.push(Put {
             topic: Position::TOPIC,
             key: key.clone(),
-            value: Some(locket::encode(&handled)),
+            value: Some(schema::encode(&handled)),
             when: Some(held),
         });
         let appended = log.append(LOG, puts).await?;
@@ -373,6 +373,6 @@ async fn hand(
     component: &Name,
     event: &Event,
     data: Vec<u8>,
-) -> locket::Result<Result<(), String>> {
+) -> schema::Result<Result<(), String>> {
     kernel.hand(LOG, component, received(event, data)).await
 }

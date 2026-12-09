@@ -60,15 +60,15 @@ impl From<fjall::Error> for Error {
     }
 }
 
-impl From<Error> for locket::Error {
-    /// Returns `error` as the contract's: [`locket::Error::Retry`] where it is transient, and
-    /// [`locket::Error::Reject`] otherwise, its chain as text.
+impl From<Error> for schema::Error {
+    /// Returns `error` as the contract's: [`schema::Error::Retry`] where it is transient, and
+    /// [`schema::Error::Reject`] otherwise, its chain as text.
     fn from(error: Error) -> Self {
-        let text = locket::Report::new(&error).to_string();
+        let text = schema::Report::new(&error).to_string();
         if error.is_transient() {
-            locket::Error::Retry(text)
+            schema::Error::Retry(text)
         } else {
-            locket::Error::Reject(text)
+            schema::Error::Reject(text)
         }
     }
 }
@@ -94,7 +94,7 @@ pub(crate) enum Failure {
 impl Failure {
     /// Returns the failure of a store that failed with `error`, its chain as text.
     pub(crate) fn store(error: &(dyn std::error::Error + 'static)) -> Failure {
-        Failure::Store(locket::Report::new(error).to_string())
+        Failure::Store(schema::Report::new(error).to_string())
     }
 }
 

@@ -7,8 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use locket::Name;
-use locket::deploy::{Note, Secret, SecretFile, SecretName, UserName};
+use locket::schema::Name;
+use locket::schema::deploy::{Note, Secret, SecretFile, SecretName, UserName};
 use manifest::Manifest;
 use serde::Deserialize;
 

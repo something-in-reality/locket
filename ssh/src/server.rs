@@ -10,8 +10,8 @@ use futures::future::BoxFuture;
 use futures::{StreamExt as _, TryStreamExt as _, stream};
 use kernel::proc::{Command, Process};
 use kernel::{Handler, Message, Native, Pipe, Proc};
-use locket::ssh::Session;
-use locket::{Principal, native};
+use schema::ssh::Session;
+use schema::{Principal, native};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio_util::io::{ReaderStream, StreamReader};
 use tracing::debug;
@@ -29,7 +29,7 @@ const AUTHORIZED_KEYS: &str = "authorized_keys";
 /// sshd's configuration file in the server's directory.
 const CONFIG: &str = "sshd_config";
 
-/// The native component `ssh`: it answers each [`locket::ssh::Session`] with one `sshd -i`, run
+/// The native component `ssh`: it answers each [`schema::ssh::Session`] with one `sshd -i`, run
 /// through a [`Proc`], whose standard input is the request's stream and whose standard output is
 /// the response's.
 ///
@@ -131,15 +131,15 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// [`locket::Error::Reject`] where `request` carries no stream, and
-    /// [`locket::Error::Retry`] where sshd does not start.
+    /// [`schema::Error::Reject`] where `request` carries no stream, and
+    /// [`schema::Error::Retry`] where sshd does not start.
     fn serve(
         &self,
         principal: Principal,
         request: Message<Session>,
-    ) -> locket::Result<Message<()>> {
+    ) -> schema::Result<Message<()>> {
         let Some(input) = request.streams.into_iter().next() else {
-            return Err(locket::Error::Reject("a session carries a stream".into()));
+            return Err(schema::Error::Reject("a session carries a stream".into()));
         };
         let Process {
             mut stdin,
@@ -147,7 +147,7 @@ impl Server {
             stderr,
             status,
         } = (self.proc.spawn(self.sshd()))
-            .map_err(|error| locket::Error::Retry(format!("sshd failed to start: {error}")))?;
+            .map_err(|error| schema::Error::Retry(format!("sshd failed to start: {error}")))?;
         tokio::spawn(async move {
             // An input that ends with an error closes sshd's standard input as its end does.
             let mut input = StreamReader::new(input.map_err(io::Error::other));
@@ -162,7 +162,7 @@ impl Server {
             }
         });
         let output = ReaderStream::new(stdout).map_err(|error| {
-            locket::Error::Retry(format!("sshd's output failed to read: {error}"))
+            schema::Error::Retry(format!("sshd's output failed to read: {error}"))
         });
         let end = stream::once(async move { exited(status.await).map(Err) });
         let pipe: Pipe = Box::pin(output.chain(end.filter_map(std::future::ready)));
@@ -184,7 +184,7 @@ impl Handler for Server {
         &self,
         principal: Principal,
         request: Message<Session>,
-    ) -> BoxFuture<'static, locket::Result<Message<()>>> {
+    ) -> BoxFuture<'static, schema::Result<Message<()>>> {
         let server = self.clone();
         Box::pin(async move { server.serve(principal, request) })
     }
@@ -192,13 +192,13 @@ impl Handler for Server {
 
 /// Returns the error a session's stream ends with after sshd's output, from sshd's exit status:
 /// none for status 0.
-fn exited(status: io::Result<i32>) -> Option<locket::Error> {
+fn exited(status: io::Result<i32>) -> Option<schema::Error> {
     match status {
         Ok(0) => None,
-        Ok(status) => Some(locket::Error::Reject(format!(
+        Ok(status) => Some(schema::Error::Reject(format!(
             "sshd exited with status {status}"
         ))),
-        Err(error) => Some(locket::Error::Retry(format!(
+        Err(error) => Some(schema::Error::Retry(format!(
             "sshd's status failed to read: {error}"
         ))),
     }

@@ -1,9 +1,9 @@
 //! The verification tool on the test locket, each test named as the rule it states.
 //!
-//! `edge` runs `site`, `worker` runs `prover` and `notifier`, and `store` is the store host;
-//! `log` and `blob` run on all three. Each example is declared with the memory, grants and
-//! topics its `component.toml` states. The examples are built first, by `nix/gate`, and read
-//! from `target/wasm32-wasip3/release`.
+//! `edge` runs `site`, `worker` runs `prover`, and `store` is the store host; `log` and `blob` run
+//! on all three. Each example is declared with the memory, grants and topics its `component.toml`
+//! states. The examples are built first, by `nix/gate`, and read from
+//! `target/wasm32-wasip3/release`.
 
 mod common;
 
@@ -11,24 +11,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use bytes::Bytes;
-use common::{Natives, Probe, TEST, example, once, place, until, within, worlds};
-use http::header::{AUTHORIZATION, CONTENT_TYPE, LOCATION};
+use common::{Natives, Probe, TEST, example, once, place, within, worlds};
+use http::header::{CONTENT_TYPE, LOCATION};
 use http::{HeaderMap, StatusCode};
 use http_body_util::{BodyExt as _, Full};
-use identity::SecretKey;
-use identity::paseto::{self, Claims};
-use kernel::test::{EPOCH, Locket};
-use locket::declaration::{Access, Issuer, Setting, Use, World};
-use locket::interface::HTTP_HANDLER;
-use locket::mail::Message;
-use locket::{Event as _, Hash, Principal};
-use log::Put;
+use kernel::test::Locket;
+use schema::declaration::{Use, World};
+use schema::interface::HTTP_HANDLER;
+use schema::{Event as _, Hash};
 use verify::Proof;
 
 /// The host at the edge, which runs `site`.
 const EDGE: &str = "edge";
 
-/// The host that runs `prover` and `notifier`.
+/// The host that runs `prover`.
 const WORKER: &str = "worker";
 
 /// The store host.
@@ -40,35 +36,18 @@ const HOSTS: [&str; 3] = [EDGE, WORKER, STORE];
 /// The name `site` serves.
 const NAME: &str = "proofs.test";
 
-/// The person the tests sign in.
-const ALICE: &str = "alice@example.org";
-
 /// A response: its status, its headers and its body.
 type Answer = (StatusCode, HeaderMap, Bytes);
 
 /// A test locket running the verification tool.
 type Test = common::Test;
 
-/// Returns the key that signs the tokens the tests send.
-fn issuer() -> SecretKey {
-    SecretKey::from_bytes(&[10; 32])
-}
-
-/// Returns `notifier`'s settings.
-fn settings() -> notifier::Settings {
-    notifier::Settings {
-        from: "proofs@example.org".into(),
-        to: vec![ALICE.into()],
-    }
-}
-
-/// Returns the proof of `steps` steps of `workload`, asked for by `requester`.
-fn proved(workload: &str, steps: u32, requester: &Principal) -> Proof {
+/// Returns the proof of `steps` steps of `workload`.
+fn proved(workload: &str, steps: u32) -> Proof {
     Proof {
         workload: workload.into(),
         steps,
         transcript: format!("{workload}.bin"),
-        requester: requester.to_string(),
     }
 }
 
@@ -85,75 +64,23 @@ async fn built(collect: Option<Duration>) -> Test {
         imports: vec![HTTP_HANDLER.into()],
         exports: Vec::new(),
     };
-    let read = || BTreeSet::from([Use::Read]);
-    let reads = BTreeMap::from([
-        (Proof::TOPIC.to_owned(), read()),
-        (Message::TOPIC.to_owned(), read()),
-    ]);
+    let reads = BTreeMap::from([(Proof::TOPIC.to_owned(), BTreeSet::from([Use::Read]))]);
     builder = natives
         .add(builder.stores(&[STORE]), &HOSTS, directory.path())
         .native(&[EDGE], edge, |_, _| Probe)
         .edit(TEST, move |test| test.grants.topics = reads);
-    for (name, host) in [("site", EDGE), ("prover", WORKER), ("notifier", WORKER)] {
+    for (name, host) in [("site", EDGE), ("prover", WORKER)] {
         builder = place(builder, name, &example(name), &[host], &[]);
     }
-    let notified = settings();
-    builder = builder
-        .edit("site", |site| {
-            site.names = vec![NAME.into()];
-            site.access = vec![Access::Public];
-        })
-        .edit("notifier", move |component| {
-            component.settings = BTreeMap::from([
-                (notifier::FROM.to_owned(), Setting::Value(notified.from)),
-                (
-                    notifier::TO.to_owned(),
-                    Setting::Value(notified.to.join(",")),
-                ),
-            ]);
-        });
+    builder = builder.edit("site", |site| site.names = vec![NAME.into()]);
     let locket = builder.build().await;
     within(60, locket.running()).await;
     Test::new(locket, &natives, directory, ())
 }
 
 impl Test {
-    /// Hands every host the declaration naming [`TEST`] its issuer, whose key is [`issuer`]'s.
-    fn issue(&self) {
-        let mut declaration = self.locket.declaration().clone();
-        declaration.serial += 1;
-        let keys = vec![*issuer().public().as_bytes()];
-        declaration.issuer = Some(Issuer {
-            component: locket::Name::from_static(TEST),
-            keys,
-        });
-        self.locket.declare(&declaration);
-    }
-
-    /// Returns a token of [`issuer`] that names `person`.
-    fn token(person: &str) -> String {
-        let issued = EPOCH.as_secs();
-        let claims = Claims {
-            subject: person.into(),
-            issued,
-            expires: issued + 3600,
-        };
-        paseto::sign(&issuer(), &claims)
-    }
-
-    /// Sends `request` with `body` to `site` from the edge, from `person` where one is named.
-    async fn send(
-        &self,
-        request: http::request::Builder,
-        body: Bytes,
-        person: Option<&str>,
-    ) -> Answer {
-        let request = match person {
-            Some(person) => {
-                request.header(AUTHORIZATION, format!("Bearer {}", Test::token(person)))
-            }
-            None => request,
-        };
+    /// Sends `request` with `body` to `site` from the edge.
+    async fn send(&self, request: http::request::Builder, body: Bytes) -> Answer {
         let body = Full::new(body)
             .map_err(|never| match never {})
             .boxed_unsync();
@@ -167,48 +94,24 @@ impl Test {
         (parts.status, parts.headers, body)
     }
 
-    /// Gets the page `path`, from `person` where one is named.
-    async fn get(&self, path: &str, person: Option<&str>) -> Answer {
-        self.send(
-            http::Request::get(format!("http://{NAME}{path}")),
-            Bytes::new(),
-            person,
-        )
-        .await
+    /// Gets the page `path`.
+    async fn get(&self, path: &str) -> Answer {
+        let request = http::Request::get(format!("http://{NAME}{path}"));
+        self.send(request, Bytes::new()).await
     }
 
-    /// Asks through the form for `steps` steps of `workload`, from `person` where one is named.
-    async fn prove(&self, workload: &str, steps: u32, person: Option<&str>) -> Answer {
+    /// Asks through the form for `steps` steps of `workload`.
+    async fn prove(&self, workload: &str, steps: u32) -> Answer {
         let request = http::Request::post(format!("http://{NAME}/prove"))
             .header(CONTENT_TYPE, "application/x-www-form-urlencoded");
         let form = Bytes::from(format!("workload={workload}&steps={steps}"));
-        self.send(request, form, person).await
+        self.send(request, form).await
     }
 
     /// Returns the newest proof of `workload` on `verify:proofs@1`.
     async fn proof(&self, workload: &str) -> Option<Proof> {
         let value = self.newest(&Proof::TOPIC, workload).await?;
-        Some(locket::decode(&value).expect("a proof is postcard of a `Proof`"))
-    }
-
-    /// Returns every message on `locket:mail@1`, in order.
-    async fn mail(&self) -> Vec<Message> {
-        let events = self.events(&Message::TOPIC).await;
-        let value = |event: log::Event| event.value;
-        let decode = |value: Vec<u8>| locket::decode(&value).expect("a message");
-        events.into_iter().filter_map(value).map(decode).collect()
-    }
-
-    /// Removes the proof of `workload`, as `prover`.
-    async fn remove(&self, workload: &str) {
-        let log = self.logs[WORKER].log();
-        let put = || Put {
-            topic: Proof::TOPIC,
-            key: workload.to_owned(),
-            value: None,
-            when: None,
-        };
-        until(|| log.append("prover", vec![put()])).await;
+        Some(schema::decode(&value).expect("a proof is postcard of a `Proof`"))
     }
 
     /// Returns whether the store of `host` holds the blob `hash` whole.
@@ -235,21 +138,18 @@ impl Test {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_proof_asked_for_through_the_site_is_published_on_its_topic_keyed_by_its_workload() {
     let test = built(None).await;
-    let (status, headers, _) = test.prove("sha-chain", 100, None).await;
+    let (status, headers, _) = test.prove("sha-chain", 100).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(headers[LOCATION], "/");
     let proof = test.proof("sha-chain").await;
-    assert_eq!(proof, Some(proved("sha-chain", 100, &Principal::Anonymous)));
+    assert_eq!(proof, Some(proved("sha-chain", 100)));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_transcript_the_site_serves_is_the_prover_s_object_read_on_another_host_and_verifies() {
     let test = built(None).await;
-    assert_eq!(
-        test.prove("sha-chain", 300, None).await.0,
-        StatusCode::SEE_OTHER
-    );
-    let (status, headers, transcript) = test.get("/transcript/sha-chain", None).await;
+    assert_eq!(test.prove("sha-chain", 300).await.0, StatusCode::SEE_OTHER);
+    let (status, headers, transcript) = test.get("/transcript/sha-chain").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[CONTENT_TYPE], "application/octet-stream");
     assert_eq!(transcript, verify::transcript("sha-chain", 300));
@@ -261,51 +161,16 @@ async fn the_transcript_the_site_serves_is_the_prover_s_object_read_on_another_h
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_site_names_the_person_the_kernel_proved_and_an_anonymous_request_has_none() {
-    let test = built(None).await;
-    test.issue();
-    let alice = Principal::Person(ALICE.into());
-    let (status, _, page) = test.get("/", Some(ALICE)).await;
-    assert_eq!(status, StatusCode::OK);
-    let page = String::from_utf8_lossy(&page);
-    assert!(
-        page.contains("You are <code>person:alice@example.org</code>."),
-        "{page}"
-    );
-    let (status, _, page) = test.get("/", None).await;
-    assert_eq!(status, StatusCode::OK);
-    let page = String::from_utf8_lossy(&page);
-    assert!(page.contains("You are <code>anonymous</code>."), "{page}");
-    assert!(!page.contains("person:"), "{page}");
-    assert_eq!(
-        test.prove("mine", 10, Some(ALICE)).await.0,
-        StatusCode::SEE_OTHER
-    );
-    assert_eq!(
-        test.prove("theirs", 10, None).await.0,
-        StatusCode::SEE_OTHER
-    );
-    assert_eq!(test.proof("mine").await, Some(proved("mine", 10, &alice)));
-    assert_eq!(
-        test.proof("theirs").await,
-        Some(proved("theirs", 10, &Principal::Anonymous))
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_container_the_site_is_not_granted_is_refused_not_retried() {
     let test = built(None).await;
-    assert_eq!(
-        test.prove("sha-chain", 10, None).await.0,
-        StatusCode::SEE_OTHER
-    );
+    assert_eq!(test.prove("sha-chain", 10).await.0, StatusCode::SEE_OTHER);
     let mut declaration = test.locket.declaration().clone();
     declaration.serial += 1;
     let site = declaration.components.get_mut("site").expect("the site");
     site.grants.containers.remove(&verify::TRANSCRIPTS);
     test.locket.declare(&declaration);
     let refused = once(
-        || test.get("/transcript/sha-chain", None),
+        || test.get("/transcript/sha-chain"),
         |answer| answer.0 == StatusCode::BAD_REQUEST,
     );
     let (_, headers, _) = refused.await;
@@ -315,7 +180,7 @@ async fn a_container_the_site_is_not_granted_is_refused_not_retried() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_the_prover_rejects_is_a_page_for_the_person_and_publishes_nothing() {
     let test = built(None).await;
-    let (status, headers, _) = test.prove("nothing", 0, None).await;
+    let (status, headers, _) = test.prove("nothing", 0).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(headers[CONTENT_TYPE], "text/html; charset=utf-8");
     assert_eq!(test.proof("nothing").await, None);
@@ -326,53 +191,29 @@ async fn with_the_prover_s_host_cut_off_the_site_answers_an_error_and_proves_aga
     let test = built(None).await;
     let (edge, worker) = (test.locket.host(EDGE).id(), test.locket.host(WORKER).id());
     test.locket.network().partition(edge, worker);
-    let (status, headers, _) = test.prove("cut", 10, None).await;
+    let (status, headers, _) = test.prove("cut", 10).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(headers[CONTENT_TYPE], "text/html; charset=utf-8");
     assert_eq!(test.proof("cut").await, None);
     test.locket.network().heal(edge, worker);
     let healed = once(
-        || test.prove("cut", 10, None),
+        || test.prove("cut", 10),
         |answer| answer.0 == StatusCode::SEE_OTHER,
     );
     healed.await;
-    assert_eq!(
-        test.proof("cut").await,
-        Some(proved("cut", 10, &Principal::Anonymous))
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_notifier_publishes_one_message_for_each_proof_and_none_for_a_removal() {
-    let test = built(None).await;
-    for workload in ["a", "b"] {
-        assert_eq!(
-            test.prove(workload, 64, None).await.0,
-            StatusCode::SEE_OTHER
-        );
-    }
-    once(|| test.mail(), |mail| mail.len() >= 2).await;
-    test.remove("a").await;
-    assert_eq!(test.prove("c", 64, None).await.0, StatusCode::SEE_OTHER);
-    let mail = once(|| test.mail(), |mail| mail.len() >= 3).await;
-    let message =
-        |workload| notifier::message(&settings(), &proved(workload, 64, &Principal::Anonymous));
-    assert_eq!(mail, ["a", "b", "c"].map(message));
+    assert_eq!(test.proof("cut").await, Some(proved("cut", 10)));
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_proof_proved_again_replaces_the_first_and_a_sweep_once_its_hold_lapses_removes_the_first_transcript()
  {
     let test = built(Some(Duration::from_millis(200))).await;
-    assert_eq!(test.prove("w", 100, None).await.0, StatusCode::SEE_OTHER);
+    assert_eq!(test.prove("w", 100).await.0, StatusCode::SEE_OTHER);
     let first = Hash::of(&verify::transcript("w", 100));
     test.pulled(STORE, first).await;
-    assert_eq!(test.prove("w", 200, None).await.0, StatusCode::SEE_OTHER);
+    assert_eq!(test.prove("w", 200).await.0, StatusCode::SEE_OTHER);
     let second = Hash::of(&verify::transcript("w", 200));
-    assert_eq!(
-        test.proof("w").await,
-        Some(proved("w", 200, &Principal::Anonymous))
-    );
+    assert_eq!(test.proof("w").await, Some(proved("w", 200)));
     test.pulled(STORE, second).await;
     test.lapsed(STORE).await;
     assert!(
@@ -388,6 +229,6 @@ async fn a_proof_proved_again_replaces_the_first_and_a_sweep_once_its_hold_lapse
 #[tokio::test(flavor = "multi_thread")]
 async fn each_built_component_imports_and_exports_exactly_what_its_world_wit_states_beside_what_every_component_is_served()
  {
-    let names = ["site", "prover", "notifier"];
+    let names = ["site", "prover"];
     worlds(&names.map(|name| (name, example(name)))).await;
 }

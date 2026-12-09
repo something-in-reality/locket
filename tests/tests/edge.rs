@@ -30,17 +30,11 @@ use common::{
     Natives, Probe, TEST, example, free, granted, once, place, requirements, source, until, wasm,
     within, worlds,
 };
-use http::header::{COOKIE, HOST, LOCATION};
+use http::header::{HOST, LOCATION};
 use http::{HeaderMap, Method, StatusCode};
 use http_body_util::{BodyExt as _, Full};
 use hyper_util::rt::TokioIo;
-use identity::SecretKey;
-use identity::paseto::{self, Claims};
 use kernel::test::{Builder, EPOCH, Locket};
-use locket::blob::Object;
-use locket::certificate::{self, Certificate};
-use locket::declaration::{Access, Issuer, Setting, Signed, Sockets, Use, World};
-use locket::{Event as _, Principal};
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, CertifiedIssuer, DnType,
     IsCa, KeyPair, KeyUsagePurpose,
@@ -52,6 +46,10 @@ use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, CertificateSigningRequestDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
+use schema::Event as _;
+use schema::blob::Object;
+use schema::certificate::{self, Certificate};
+use schema::declaration::{Setting, Signed, Sockets, Use, World};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -89,12 +87,6 @@ const UNKNOWN: &str = "unknown.example.org";
 /// The host of the ACME directory's stand-in.
 const ACME: &str = "acme.example.org";
 
-/// The person whose token the tests send.
-const ALICE: &str = "alice@example.org";
-
-/// The key the declaration's issuer signs tokens with.
-const ISSUER: [u8; 32] = [9; 32];
-
 /// The length of the large response, in bytes: 50 MiB.
 const LARGE: usize = 50 << 20;
 
@@ -103,18 +95,6 @@ const ACME_IDENTIFIER: &str = "1.3.6.1.5.5.7.1.31";
 
 /// A response: its status, its headers and its body.
 type Answer = (StatusCode, HeaderMap, Bytes);
-
-/// Returns a token of `address`, signed by [`ISSUER`], valid for a year of the test's time.
-fn token(address: &str) -> String {
-    let issued = EPOCH.as_secs();
-    let expires = issued + 365 * 24 * 60 * 60;
-    let claims = Claims {
-        subject: address.into(),
-        issued,
-        expires,
-    };
-    paseto::sign(&SecretKey::from_bytes(&ISSUER), &claims)
-}
 
 /// Returns a `GET` of `path` at `name`, which carries its name in `Host`.
 fn get(name: &str, path: &str) -> http::request::Builder {
@@ -718,10 +698,7 @@ async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
     for component in ["site", "prover"] {
         builder = place(builder, component, &example(component), &[EDGE], &[]);
     }
-    builder = builder.edit("site", |site| {
-        site.names = vec![APP.into()];
-        site.access = vec![Access::Public];
-    });
+    builder = builder.edit("site", |site| site.names = vec![APP.into()]);
     for (name, hosts, ports) in [(PROXY, &[EDGE][..], edge), (SECOND, &[][..], west)] {
         let requirements = requirements(&source(PROXY));
         let grants = requirements
@@ -748,14 +725,7 @@ async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
         edge,
         west,
     };
-    let mut test = Test::new(locket, &natives, directory, stand_in);
-    let keys = vec![*SecretKey::from_bytes(&ISSUER).public().as_bytes()];
-    test.declare(|declaration| {
-        declaration.issuer = Some(Issuer {
-            component: locket::Name::from_static(TEST),
-            keys,
-        });
-    });
+    let test = Test::new(locket, &natives, directory, stand_in);
     test.publish(&test.signed()).await;
     within(60, test.locket.running()).await;
     test
@@ -769,7 +739,7 @@ impl Test {
             name: name.into(),
         };
         let value = self.newest(&Certificate::TOPIC, &key.to_string()).await?;
-        Some(locket::decode(&value).expect("a certificate"))
+        Some(schema::decode(&value).expect("a certificate"))
     }
 
     /// Returns the chain of the edge on `host`'s certificate of `name`, once one is issued and
@@ -791,14 +761,14 @@ impl Test {
         let runs = || {
             let status = self.locket.host(host).status();
             let state = status.components.get(component);
-            std::future::ready(state == Some(&locket::kernel::State::Running))
+            std::future::ready(state == Some(&schema::kernel::State::Running))
         };
         once(runs, |runs| *runs == running).await;
     }
 
     /// Hands every host a declaration that places `component` on `hosts`.
     async fn place(&mut self, component: &str, hosts: &[&str]) {
-        let hosts: Vec<locket::Name> = hosts
+        let hosts: Vec<schema::Name> = hosts
             .iter()
             .map(|&host| host.parse().expect("a name"))
             .collect();
@@ -862,7 +832,7 @@ async fn each_of_two_edges_obtains_and_serves_its_own_certificate_for_one_name_a
  {
     let mut test = built(First::Lasting, |builder| {
         builder.edit(SECOND, |second| {
-            second.hosts = vec![locket::Name::from_static(WEST)]
+            second.hosts = vec![schema::Name::from_static(WEST)]
         })
     })
     .await;
@@ -894,7 +864,7 @@ async fn an_edge_answers_the_challenge_of_another_edge_s_order() {
         builder
             .edit(PROXY, |proxy| proxy.hosts = Vec::new())
             .edit(SECOND, |second| {
-                second.hosts = vec![locket::Name::from_static(WEST)]
+                second.hosts = vec![schema::Name::from_static(WEST)]
             })
     })
     .await;
@@ -906,36 +876,6 @@ async fn an_edge_answers_the_challenge_of_another_edge_s_order() {
     let chain = test.issued(EDGE, APP).await;
     let (_, presented) = test.served(|| get(APP, "/")).await;
     assert_eq!(presented, leaf(&chain));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_person_s_token_in_a_cookie_reaches_the_handler_as_locket_principal_a_request_with_none_is_anonymous_and_a_client_s_own_locket_principal_is_not_believed()
- {
-    let test = built(First::Lasting, |builder| builder).await;
-    let cookie = format!("theme=dark; {}={}", locket::SESSION, token(ALICE));
-    let page = |answer: &Answer| String::from_utf8_lossy(&answer.2).into_owned();
-    let (person, _) = test
-        .served(|| get(APP, "/").header(COOKIE, cookie.as_str()))
-        .await;
-    assert_eq!(person.0, StatusCode::OK);
-    assert!(
-        page(&person).contains("<code>person:alice@example.org</code>"),
-        "{}",
-        page(&person)
-    );
-    let (anonymous, _) = test.served(|| get(APP, "/")).await;
-    assert!(
-        page(&anonymous).contains("<code>anonymous</code>"),
-        "{}",
-        page(&anonymous)
-    );
-    let forged = || get(APP, "/").header(locket::PRINCIPAL, "person:alice@example.org");
-    let (forged, _) = test.served(forged).await;
-    assert!(
-        page(&forged).contains("<code>anonymous</code>"),
-        "{}",
-        page(&forged)
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1019,15 +959,14 @@ async fn a_response_s_stream_of_50_mib_passes_through_the_proxy_bounded_to_its_m
         hash: added.expect("the store adds"),
         size: LARGE as u64,
     };
-    test.put(&TRANSCRIPTS, "large.bin", Some(locket::encode(&object)))
+    test.put(&TRANSCRIPTS, "large.bin", Some(schema::encode(&object)))
         .await;
     let proof = Proof {
         workload: "large".into(),
         steps: 1,
         transcript: "large.bin".into(),
-        requester: Principal::Anonymous.to_string(),
     };
-    test.put(&Proof::TOPIC, "large", Some(locket::encode(&proof)))
+    test.put(&Proof::TOPIC, "large", Some(schema::encode(&proof)))
         .await;
     let ((status, _, body), _) = test.served(|| get(APP, "/transcript/large")).await;
     assert_eq!(status, StatusCode::OK);

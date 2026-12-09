@@ -1,377 +1,702 @@
-//! The contract every locket component is written against.
+//! What a locket component is written against.
 //!
 //! A component is its world: the interfaces it imports and exports, typed WIT in WASI 0.3's
 //! idiom. Locket's own packages are under `wit/`: `locket:component` (the `error` every request
 //! may answer), `locket:proc`, the providers' `locket:machine`, `locket:dns` and `locket:bucket`,
 //! `locket:deploy`, and the interfaces of state, `locket:keyvalue`, `locket:messaging` and
-//! `locket:blobstore`, which `log` and `blob` serve.
+//! `locket:blobstore`, which `log` and `blob` serve. What a component signs, logs or sends is
+//! [`schema`]'s, which this crate re-exports.
 //!
-//! This crate holds what components and kernels share beside the WIT: the
-//! [`Declaration`](declaration::Declaration) and the routes it derives, the [`Name`]s of lockets,
-//! hosts and components, the [`Topic`]s of the log and what each [`Keep`]s, the [`Principal`] of a
-//! request, the [`Event`]s of locket's topics, the requests native components send each other
-//! ([`native`]), the values of the providers' interfaces ([`provider`]) and of `deploy`'s
-//! ([`deploy`]), and, in a component,
-//! typed topics over `locket:keyvalue` and `locket:messaging` ([`guest`]).
+//! [`keyvalue`], [`messaging`], [`blobstore`], [`proc`], [`component`] and [`config`] are
+//! wit-bindgen's bindings of `locket:keyvalue`, `locket:messaging`, `locket:blobstore`,
+//! `locket:proc`, `locket:component` and `wasi:config`. A component's own bindings name them with
+//! wit-bindgen's `with`, so its exports `locket:keyvalue/watcher` and
+//! `locket:messaging/incoming-handler` take their types.
 //!
-//! An error is written with its sources on one line by [`Report`], and a wait after failures in
-//! a row is [`backoff`]'s.
+//! [`setting`] reads a setting of `wasi:config`, parsed. [`declaration`] reads the newest
+//! declaration and [`open`] one handed to the component, each believed only where the locket's
+//! key, the setting [`LOCKET_ID`](schema::setting::LOCKET_ID), signed it.
+//!
+//! A [`Topic`] is a topic of one [`Event`] type, read and written as a bucket of
+//! `locket:keyvalue` by its events' keys, and published to through `locket:messaging` where its
+//! events have none. Each event is its postcard.
+//!
+//! A [`Container`] is a container of `locket:blobstore`: objects by name, each written through a
+//! [`Writer`] and read through a [`Reader`], a stream of chunks and the end it comes to.
+//!
+//! A [`Process`] is a program of the host started through `locket:proc`.
+//!
+//! With the feature `sockets`, [`tcp`] is TCP through `wasi:sockets`: a listener, and a
+//! connection as tokio's `AsyncRead` and `AsyncWrite`. With the feature `http`, [`http`] sends
+//! requests through `wasi:http/client`. With the feature `filesystem`, [`filesystem`] reaches the
+//! directories the component is granted.
+//!
+//! The bindings compile on every target and reach a host only on WebAssembly, so a component's
+//! logic and glue are checked and unit-tested natively.
 
 use std::fmt;
+use std::marker::PhantomData;
+use std::ops::RangeInclusive;
+use std::rc::Rc;
 use std::str::FromStr;
-use std::time::Duration;
 
-pub use postcard_schema::Schema;
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use wit_bindgen::{
+    FutureReader, FutureWriter, JoinHandle, StreamReader, StreamResult, StreamWriter,
+};
 
-pub use blob::Hash;
-pub use name::Name;
-pub use report::Report;
-pub use topic::{Keep, Topic};
+pub use schema;
+use schema::declaration::{Declaration, Signed};
+use schema::identity::{Id, Locket};
+use schema::{Error, Event, Result, decode, encode};
 
-use declaration::Signed;
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    reason = "wit-bindgen generates the items and documents what the WIT documents"
+)]
+mod bindings {
+    wit_bindgen::generate!({
+        inline: r#"
+            package locket:guest;
 
-/// Returns each type's name and [`schema_hash`], one line each, for a test to pin.
-#[cfg(test)]
-macro_rules! schemas {
-    ($($ty:ty),* $(,)?) => {{
-        let mut schemas = String::new();
-        $(
-            let hash = hex::encode($crate::schema_hash::<$ty>());
-            schemas.push_str(&format!("{} {hash}\n", stringify!($ty)));
-        )*
-        schemas
-    }};
+            world guest {
+                import locket:keyvalue/store@0.1.0;
+                import locket:keyvalue/atomics@0.1.0;
+                import locket:keyvalue/batch@0.1.0;
+                import locket:messaging/producer@0.1.0;
+                import locket:blobstore/blobstore@0.1.0;
+                import locket:proc/proc@1.0.0;
+                import wasi:config/store@0.2.0-rc.1;
+            }
+        "#,
+        path: [
+            "wit/component.wit",
+            "wit/proc.wit",
+            "wit/keyvalue",
+            "wit/messaging",
+            "wit/blobstore",
+            "wit/deps/config",
+        ],
+        generate_all,
+    });
 }
 
-pub mod blob;
-pub mod certificate;
-pub mod declaration;
-pub mod deploy;
-pub mod guest;
-pub mod kernel;
-pub mod log;
-pub mod mail;
-mod name;
-pub mod native;
-pub mod nix;
-pub mod provider;
-mod report;
-pub mod ssh;
-mod topic;
+pub use bindings::locket::{blobstore, component, keyvalue, messaging, proc};
+pub use bindings::wasi::config;
 
-/// The interfaces the contract names, each as a world names it, with its version.
-pub mod interface {
-    /// `wasi:http/handler`: a component that imports it is at the edge, and one that exports it
-    /// serves names.
-    pub const HTTP_HANDLER: &str = "wasi:http/handler@0.3.2";
-    /// `locket:keyvalue/store`: a topic as a bucket. Its exporter is the log.
-    pub const KEYVALUE_STORE: &str = "locket:keyvalue/store@0.1.0";
-    /// `locket:keyvalue/atomics`: a conditional event.
-    pub const KEYVALUE_ATOMICS: &str = "locket:keyvalue/atomics@0.1.0";
-    /// `locket:keyvalue/batch`: several events of a topic in one request.
-    pub const KEYVALUE_BATCH: &str = "locket:keyvalue/batch@0.1.0";
-    /// `locket:keyvalue/watcher`: exported by a component told each change of the topics it
-    /// watches.
-    pub const KEYVALUE_WATCHER: &str = "locket:keyvalue/watcher@0.1.0";
-    /// `locket:messaging/types`: the messaging interfaces' types.
-    pub const MESSAGING_TYPES: &str = "locket:messaging/types@0.1.0";
-    /// `locket:messaging/producer`: publishes an event with no key.
-    pub const MESSAGING_PRODUCER: &str = "locket:messaging/producer@0.1.0";
-    /// `locket:messaging/incoming-handler`: exported by a component handed each event of the
-    /// topics it consumes, once.
-    pub const MESSAGING_INCOMING_HANDLER: &str = "locket:messaging/incoming-handler@0.1.0";
-    /// `locket:blobstore/types`: the blobstore interfaces' types.
-    pub const BLOBSTORE_TYPES: &str = "locket:blobstore/types@0.1.0";
-    /// `locket:blobstore/container`: a container's objects.
-    pub const BLOBSTORE_CONTAINER: &str = "locket:blobstore/container@0.1.0";
-    /// `locket:blobstore/blobstore`: containers, by name.
-    pub const BLOBSTORE: &str = "locket:blobstore/blobstore@0.1.0";
-    /// `locket:component/types`: the `error` every request may answer.
-    pub const COMPONENT_TYPES: &str = "locket:component/types@1.0.0";
-    /// `locket:proc/proc`: runs a program of the host.
-    pub const PROC: &str = "locket:proc/proc@1.0.0";
-    /// `locket:machine/provider`: a provider of machines.
-    pub const MACHINE: &str = "locket:machine/provider@1.0.0";
-    /// `locket:dns/provider`: a provider of DNS records.
-    pub const DNS: &str = "locket:dns/provider@1.0.0";
-    /// `locket:bucket/provider`: a provider of buckets.
-    pub const BUCKET: &str = "locket:bucket/provider@1.0.0";
-    /// `locket:deploy/deploy`: evaluates the locket's files.
-    pub const DEPLOY: &str = "locket:deploy/deploy@1.0.0";
-    /// `locket:secrets/opener`: exported by the component that places its host's secrets, which
-    /// are its settings.
-    pub const OPENER: &str = "locket:secrets/opener@1.0.0";
-    /// `locket:log/log`: `log`'s own requests between hosts.
-    pub const LOG: &str = "locket:log/log@1.0.0";
+#[cfg(feature = "filesystem")]
+pub mod filesystem;
+#[cfg(feature = "http")]
+pub mod http;
+#[cfg(feature = "sockets")]
+pub mod tcp;
+
+use bindings::{wit_future, wit_stream};
+use blobstore::blobstore::get_container;
+use keyvalue::atomics;
+use keyvalue::store::{self, Bucket};
+use messaging::producer;
+use messaging::types::{Client, Message};
+
+/// Returns the setting `name`, parsed.
+///
+/// # Errors
+///
+/// Returns [`Error::Reject`] where the component has no such setting or it does not parse as a
+/// `T`, and [`Error::Retry`] where `wasi:config` cannot answer now.
+pub fn setting<T>(name: &str) -> Result<T>
+where
+    T: FromStr,
+    T::Err: fmt::Display,
+{
+    optional_setting(name)?.ok_or_else(|| Error::Reject(format!("no setting `{name}`")))
 }
 
-/// Who makes a request, as the kernel that delivers it has verified.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
-pub enum Principal {
-    /// A component, on the host named.
-    Component(Placement),
-    /// A person, by the address a token proves.
-    Person(String),
-    /// Nobody known.
-    Anonymous,
+/// Returns the setting `name`, parsed; `None` where the component has no such setting.
+///
+/// # Errors
+///
+/// Returns [`Error::Reject`] where the setting does not parse as a `T`, and [`Error::Retry`]
+/// where `wasi:config` cannot answer now.
+pub fn optional_setting<T>(name: &str) -> Result<Option<T>>
+where
+    T: FromStr,
+    T::Err: fmt::Display,
+{
+    let value = config::store::get(name)?;
+    let parse = |value: String| {
+        value
+            .parse()
+            .map_err(|error| Error::Reject(format!("invalid setting `{name}`: {error}")))
+    };
+    value.map(parse).transpose()
 }
 
-impl Principal {
-    /// Returns the address of the person the principal is, where it is one.
-    pub fn person(&self) -> Option<&str> {
-        match self {
-            Principal::Person(address) => Some(address),
-            Principal::Component(_) | Principal::Anonymous => None,
-        }
-    }
-
-    /// Returns the component the principal is, on its host, where it is one.
-    pub fn placement(&self) -> Option<&Placement> {
-        match self {
-            Principal::Component(placement) => Some(placement),
-            Principal::Person(_) | Principal::Anonymous => None,
-        }
-    }
+/// Returns the locket's id: the setting [`LOCKET_ID`](schema::setting::LOCKET_ID).
+///
+/// # Errors
+///
+/// As [`setting`].
+fn locket() -> Result<Id<Locket>> {
+    setting(schema::setting::LOCKET_ID)
 }
 
-impl fmt::Display for Principal {
-    /// Writes the principal as the header [`PRINCIPAL`] carries it: `component:log@exeter`,
-    /// `person:alice@example.org`, `anonymous`.
+/// Returns the newest declaration on `locket:declaration@1`, where the locket's key signed it:
+/// the key whose id is the setting [`LOCKET_ID`](schema::setting::LOCKET_ID). `None` where none
+/// is published, or the locket's key did not sign the newest.
+///
+/// # Errors
+///
+/// As [`setting`], and as [`Topic::newest`].
+pub async fn declaration() -> Result<Option<Declaration>> {
+    let locket = locket()?;
+    let signed = Topic::<Signed>::open().await?.newest().await?;
+    Ok(signed.and_then(|signed| signed.open(&locket).ok()))
+}
+
+/// Returns the declaration `signed` holds, where the locket's key signed it: the key whose id is
+/// the setting [`LOCKET_ID`](schema::setting::LOCKET_ID).
+///
+/// # Errors
+///
+/// Returns [`Error::Reject`] where the locket's key did not sign it, as [`Signed::open`], and as
+/// [`setting`].
+pub fn open(signed: &Signed) -> Result<Declaration> {
+    signed.open(&locket()?)
+}
+
+/// A topic of the log whose events are `E`'s, opened as a bucket of `locket:keyvalue`.
+///
+/// The component's grant names the topic and how it uses it; the kernel refuses what it does not
+/// grant.
+pub struct Topic<E> {
+    bucket: Bucket,
+    event: PhantomData<fn() -> E>,
+}
+
+impl<E: Event> fmt::Debug for Topic<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Principal::Component(placement) => {
-                write!(f, "component:{}@{}", placement.component, placement.host)
+        f.debug_struct("Topic")
+            .field("topic", &E::TOPIC)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<E: Event> Topic<E> {
+    /// Opens `E`'s topic.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] where the component is granted no use of the topic.
+    pub async fn open() -> Result<Topic<E>> {
+        let bucket = store::open(E::TOPIC.to_string()).await?;
+        Ok(Topic {
+            bucket,
+            event: PhantomData,
+        })
+    }
+
+    /// Returns the newest event of each key that holds one, page by page of its keys; an event
+    /// names its own key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] where the component is not granted to read the topic, or an
+    /// event is not postcard of an `E`, and [`Error::Retry`] where the log cannot answer now.
+    pub async fn values(&self) -> Result<Vec<E>> {
+        let (mut values, mut cursor) = (Vec::new(), None);
+        loop {
+            let page = self.bucket.list_keys(cursor).await?;
+            for key in page.keys {
+                if let Some(value) = self.bucket.get(key).await? {
+                    values.push(decode(&value)?);
+                }
             }
-            Principal::Person(address) => write!(f, "person:{address}"),
-            Principal::Anonymous => f.write_str("anonymous"),
+            cursor = page.cursor;
+            if cursor.is_none() {
+                return Ok(values);
+            }
         }
     }
 }
 
-impl FromStr for Principal {
-    type Err = Error;
+impl<E> Topic<E>
+where
+    E: Event,
+    E::Key: fmt::Display + FromStr,
+{
+    /// Returns the newest event of `key`, or `None` where the key holds none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] where the component is not granted to read the topic, or the
+    /// event is not postcard of an `E`, and [`Error::Retry`] where the log cannot answer now.
+    pub async fn get(&self, key: &E::Key) -> Result<Option<E>> {
+        let value = self.bucket.get(key.to_string()).await?;
+        value.as_deref().map(decode).transpose()
+    }
 
-    /// Parses the principal as [`Display`](fmt::Display) writes it.
-    fn from_str(s: &str) -> Result<Principal> {
-        let invalid = || Error::Reject(format!("invalid principal `{s}`"));
-        Ok(match s.split_once(':') {
-            None if s == "anonymous" => Principal::Anonymous,
-            Some(("person", address)) => Principal::Person(address.into()),
-            Some(("component", placement)) => {
-                let (component, host) = placement.split_once('@').ok_or_else(invalid)?;
-                Principal::Component(Placement {
-                    component: component.parse()?,
-                    host: host.parse()?,
-                })
-            }
-            _ => return Err(invalid()),
+    /// Publishes `event` as its key's newest.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] where the component is not granted to produce the topic, and
+    /// [`Error::Retry`] where the log cannot take it now.
+    pub async fn set(&self, event: &E) -> Result<()> {
+        Ok(self
+            .bucket
+            .set(event.key().to_string(), encode(event))
+            .await?)
+    }
+
+    /// Removes `key`: publishes its removal, where it holds an event.
+    ///
+    /// # Errors
+    ///
+    /// As [`set`](Topic::set).
+    pub async fn delete(&self, key: &E::Key) -> Result<()> {
+        Ok(self.bucket.delete(key.to_string()).await?)
+    }
+
+    /// Reads the newest event of `key`, which a [`swap`](Topic::swap) is conditional on.
+    ///
+    /// # Errors
+    ///
+    /// As [`get`](Topic::get).
+    pub async fn cas(&self, key: &E::Key) -> Result<Cas<E>> {
+        Cas::read(atomics::Cas::new(&self.bucket, key.to_string()).await?).await
+    }
+
+    /// Publishes `event` as its key's newest, where the key's newest event is still the one
+    /// `cas` read.
+    ///
+    /// Returns `Err` with the key's newest event, read again, where another event has replaced
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// As [`set`](Topic::set) and [`get`](Topic::get).
+    pub async fn swap(&self, cas: Cas<E>, event: &E) -> Result<Result<(), Cas<E>>> {
+        match atomics::swap(cas.cas, encode(event)).await {
+            Ok(()) => Ok(Ok(())),
+            Err(atomics::CasError::CasFailed(cas)) => Ok(Err(Cas::read(cas).await?)),
+            Err(atomics::CasError::StoreError(error)) => Err(error.into()),
+        }
+    }
+
+    /// Returns a page of the topic's keys that hold an event, from `cursor`, and the cursor of
+    /// the next page; `None` after the last.
+    ///
+    /// # Errors
+    ///
+    /// As [`get`](Topic::get), and [`Error::Reject`] where a key does not parse as `E`'s.
+    pub async fn keys(&self, cursor: Option<String>) -> Result<(Vec<E::Key>, Option<String>)> {
+        let page = self.bucket.list_keys(cursor).await?;
+        let parse = |key: String| {
+            key.parse()
+                .map_err(|_| Error::Reject(format!("invalid key `{key}` of `{}`", E::TOPIC)))
+        };
+        let keys = page.keys.into_iter().map(parse).collect::<Result<_>>()?;
+        Ok((keys, page.cursor))
+    }
+}
+
+impl<E: Event<Key = ()>> Topic<E> {
+    /// Publishes `event` on `E`'s topic, whose events have no key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] where the component is not granted to produce the topic, and
+    /// [`Error::Retry`] where the log cannot take it now.
+    pub async fn publish(event: &E) -> Result<()> {
+        let client = Client::connect(String::new()).await?;
+        Ok(producer::send(&client, E::TOPIC.to_string(), Message::new(&encode(event))).await?)
+    }
+
+    /// Returns the topic's newest event, which its bucket holds as the value of the empty key;
+    /// `None` where it holds none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] where the component is not granted to read the topic, or the
+    /// event is not postcard of an `E`, and [`Error::Retry`] where the log cannot answer now.
+    pub async fn newest(&self) -> Result<Option<E>> {
+        let value = self.bucket.get(String::new()).await?;
+        value.as_deref().map(decode).transpose()
+    }
+}
+
+/// A program of the host, started through `locket:proc` with no input: its standard output, its
+/// standard error, and the status it exits with, which is 128 and the signal's number where a
+/// signal ended it.
+pub struct Process {
+    /// Its standard output.
+    pub stdout: StreamReader<u8>,
+    /// Its standard error.
+    pub stderr: StreamReader<u8>,
+    /// Its exit status, once it exits.
+    pub status: FutureReader<i32>,
+}
+
+impl fmt::Debug for Process {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Process").finish_non_exhaustive()
+    }
+}
+
+impl Process {
+    /// Starts `command`, its standard input closed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] where the component's grant does not name the program, and
+    /// [`Error::Retry`] where it does not start now.
+    pub async fn start(command: proc::proc::Command) -> Result<Process> {
+        let (input, stdin) = wit_stream::new::<u8>();
+        drop(input);
+        let (stdout, stderr, status) = proc::proc::run(command, stdin).await?;
+        Ok(Process {
+            stdout,
+            stderr,
+            status,
         })
     }
 }
 
-/// The header of a `wasi:http` request that names its principal. The kernel sets it on every
-/// request it delivers, and removes any the request arrived with.
-pub const PRINCIPAL: &str = "locket-principal";
+/// The newest event of a key as read, which a [`swap`](Topic::swap) of the key holds only while
+/// it is still the newest.
+pub struct Cas<E> {
+    cas: atomics::Cas,
+    current: Option<E>,
+}
 
-/// The cookie a browser carries a person's token in. `authentication` sets it, and
-/// `reverse-proxy` sends it on as the request's `authorization: Bearer` header.
-pub const SESSION: &str = "locket-session";
-
-/// The settings the kernel gives every component beside its own, through `wasi:config`.
-pub mod setting {
-    /// The name of the host the component runs on.
-    pub const HOST: &str = "host";
-    /// The locket's name.
-    pub const LOCKET: &str = "locket";
-    /// The locket's id, as its 64 hexadecimal digits: the public key its declarations are
-    /// signed with.
-    pub const LOCKET_ID: &str = "locket-id";
-    /// The key the component's host derives for it, as 64 hexadecimal digits: set where the
-    /// component is granted `key`.
-    pub const KEY: &str = "key";
-
-    /// Returns whether `name` is a setting the kernel gives, which no file states.
-    pub fn is_kernels(name: &str) -> bool {
-        matches!(name, HOST | LOCKET | LOCKET_ID | KEY)
+impl<E: Event> Cas<E> {
+    /// Returns the handle `cas` with the event it reads.
+    async fn read(cas: atomics::Cas) -> Result<Cas<E>> {
+        let current = cas.current().await?.as_deref().map(decode).transpose()?;
+        Ok(Cas { cas, current })
     }
 
-    /// The locket's directory on the host the `locket` command runs on: set where a component's
-    /// `filesystem` grant names it.
-    pub const DIRECTORY: &str = "directory";
-    /// The directory of the images of the `locket` command's release, each `<platform>.raw.zst`:
-    /// set where a component's `filesystem` grant names it.
-    pub const IMAGES: &str = "images";
-
-    /// Returns whether `name` is a setting the `locket` command gives, which no file states.
-    pub fn is_commands(name: &str) -> bool {
-        matches!(name, DIRECTORY | IMAGES)
+    /// Returns the key's newest event as read; `None` where the key held none.
+    pub fn current(&self) -> Option<&E> {
+        self.current.as_ref()
     }
 }
 
-/// A component on one of its hosts.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
-pub struct Placement {
-    /// The component's name in the declaration.
-    pub component: Name,
-    /// The host's name in the declaration.
-    pub host: Name,
-}
-
-/// Why a request has no response: `locket:component/types`'s `error`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
-pub enum Error {
-    /// The request may be sent again later: its handler is restarting, unreachable or busy.
-    #[error("retry: {0}")]
-    Retry(String),
-    /// The request is refused for good: no route allows it, or its handler refuses it.
-    #[error("{0}")]
-    Reject(String),
-}
-
-/// A response, or why there is none.
-pub type Result<T, E = Error> = std::result::Result<T, E>;
-
-/// An event of one of locket's topics, and the type of its key.
-///
-/// An event's value in the log is its postcard. A topic's name carries its major version, so an
-/// event of a changed shape is published on a new topic; a test beside each event pins its
-/// [`schema_hash`].
-pub trait Event: Serialize + DeserializeOwned + Schema {
-    /// The topic, by name and major version: `locket:run@1`.
-    const TOPIC: Topic;
-
-    /// The key the topic holds its newest event by: a type written and parsed as a string,
-    /// through `Display` and `FromStr`, or `()` where the topic's events have no key.
-    type Key;
-
-    /// Returns the event's key.
-    fn key(&self) -> Self::Key;
-}
-
-/// The period a topic that keeps a period keeps its events for, in seconds: thirty days.
-const PERIOD: u64 = 30 * 24 * 60 * 60;
-
-/// Returns each of locket's own topics, and what it keeps.
-pub fn keep() -> [(Topic, Keep); 13] {
-    [
-        (Signed::TOPIC, Keep::Every),
-        (nix::Derivation::TOPIC, Keep::Period(PERIOD)),
-        (nix::Run::TOPIC, Keep::Period(PERIOD)),
-        (blob::COMPONENT, Keep::Newest),
-        (nix::NAR, Keep::Newest),
-        (nix::Narinfo::TOPIC, Keep::Newest),
-        (nix::Switch::TOPIC, Keep::Period(PERIOD)),
-        (kernel::Status::TOPIC, Keep::Newest),
-        (kernel::Diagnostic::TOPIC, Keep::Period(PERIOD)),
-        (certificate::Certificate::TOPIC, Keep::Newest),
-        (mail::Message::TOPIC, Keep::Period(PERIOD)),
-        (log::Position::TOPIC, Keep::Newest),
-        (log::DeadLetter::TOPIC, Keep::Period(PERIOD)),
-    ]
-}
-
-/// Returns `value`'s postcard.
-pub fn encode<T: Serialize + ?Sized>(value: &T) -> Vec<u8> {
-    postcard::to_allocvec(value).expect("postcard encodes to a vector")
-}
-
-/// Returns the value `bytes` are postcard of.
-///
-/// # Errors
-///
-/// Returns [`Error::Reject`] where they are not postcard of a `T`, or hold bytes after it.
-pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
-    let (value, rest) = postcard::take_from_bytes(bytes)
-        .map_err(|error| Error::Reject(format!("undecodable: {error}")))?;
-    if !rest.is_empty() {
-        return Err(Error::Reject(format!(
-            "undecodable: {} bytes after the value",
-            rest.len()
-        )));
+impl<E: fmt::Debug> fmt::Debug for Cas<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Cas")
+            .field("current", &self.current)
+            .finish_non_exhaustive()
     }
-    Ok(value)
 }
 
-/// Returns the wait after the `failures`th failure in a row: `first`, doubled with each failure
-/// after the first, up to `longest`.
+/// The bytes a [`Reader`] asks for at a time.
+const CHUNK: usize = 64 * 1024;
+
+/// An object's end as `locket:blobstore` carries it: `ok`, or why the object is incomplete.
+type End = std::result::Result<(), String>;
+
+/// A container of `locket:blobstore`: its objects, by name.
 ///
-/// # Examples
-///
-/// ```
-/// use std::time::Duration;
-///
-/// let (first, longest) = (Duration::from_secs(1), Duration::from_secs(60));
-/// let waits = [1, 2, 3, 7, 8].map(|failures| locket::backoff(first, longest, failures).as_secs());
-/// assert_eq!(waits, [1, 2, 4, 60, 60]);
-/// ```
-pub fn backoff(first: Duration, longest: Duration, failures: u32) -> Duration {
-    let doublings = failures.saturating_sub(1).min(31);
-    first.saturating_mul(1 << doublings).min(longest)
+/// The component's grant names the container and whether it writes; the kernel refuses what it
+/// does not grant. A blobstore error is the draft's string: a container the grant does not name
+/// is answered [`Error::Reject`] as it is opened, and any error after [`Error::Retry`].
+pub struct Container {
+    name: schema::Topic,
+    container: Rc<blobstore::container::Container>,
 }
 
-/// Returns the structural hash of `T`: of its fields' names and types, in order.
-///
-/// A test beside each event and each native request pins its hash, so a change of shape fails a
-/// test until the topic's or the interface's major version changes with it.
-pub const fn schema_hash<T: Schema + ?Sized>() -> [u8; 8] {
-    postcard_schema::key::Key::for_path::<T>("").to_bytes()
+impl fmt::Debug for Container {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Container")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Returns the blobstore error `error`, the draft's string, as a request that may be sent again.
+fn retry(error: String) -> Error {
+    Error::Retry(error)
+}
+
+impl Container {
+    /// Opens the container `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] where the component is granted no use of the container: the
+    /// one error `get-container` answers.
+    pub async fn open(name: &schema::Topic) -> Result<Container> {
+        let container = get_container(name.to_string())
+            .await
+            .map_err(Error::Reject)?;
+        Ok(Container {
+            name: name.clone(),
+            container: Rc::new(container),
+        })
+    }
+
+    /// Writes `content` as the object `object`, replacing any it holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Writer::finish`].
+    pub async fn write(&self, object: &str, content: Vec<u8>) -> Result<()> {
+        let mut writer = self.writer(object);
+        writer.write(content).await?;
+        writer.finish().await
+    }
+
+    /// Returns the writer of the object `object`, which replaces any it holds once the writer
+    /// finishes. A writer dropped unfinished leaves the object as it was.
+    pub fn writer(&self, object: &str) -> Writer {
+        let (stream, content) = wit_stream::new::<u8>();
+        let (end, ended) = wit_future::new::<End>(unfinished);
+        let (container, object) = (self.container.clone(), object.to_owned());
+        let written = wit_bindgen::spawn_local(async move {
+            container.write_data(object, (content, ended)).await
+        });
+        Writer {
+            stream,
+            end,
+            written,
+        }
+    }
+
+    /// Returns the reader of the object `object`, whole.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where the container holds no such object or it cannot be read
+    /// now.
+    pub async fn read(&self, object: &str) -> Result<Reader> {
+        self.read_range(object, 0..=u64::MAX).await
+    }
+
+    /// Returns the reader of the bytes `range` of the object `object`, to its end where `range`
+    /// passes it.
+    ///
+    /// # Errors
+    ///
+    /// As [`read`](Container::read).
+    pub async fn read_range(&self, object: &str, range: RangeInclusive<u64>) -> Result<Reader> {
+        let (start, end) = range.into_inner();
+        let read = self.container.get_data(object.to_owned(), start, end).await;
+        let (stream, end) = read.map_err(retry)?;
+        Ok(Reader { stream, end })
+    }
+
+    /// Removes the object `object`, where the container holds it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where the removal cannot be published now.
+    pub async fn delete(&self, object: &str) -> Result<()> {
+        self.container
+            .delete_object(object.to_owned())
+            .await
+            .map_err(retry)
+    }
+
+    /// Returns whether the container holds the object `object`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where the container cannot be read now.
+    pub async fn contains(&self, object: &str) -> Result<bool> {
+        self.container
+            .has_object(object.to_owned())
+            .await
+            .map_err(retry)
+    }
+
+    /// Returns the names of the container's objects.
+    ///
+    /// # Errors
+    ///
+    /// As [`contains`](Container::contains), and where the names end incomplete.
+    pub async fn names(&self) -> Result<Vec<String>> {
+        let (names, end) = self.container.list_objects().await.map_err(retry)?;
+        let names = names.collect().await;
+        end.await.map_err(retry)?;
+        Ok(names)
+    }
+}
+
+/// Returns the end of an object whose writer was dropped unfinished.
+fn unfinished() -> End {
+    Err("the object's writer was dropped unfinished".to_owned())
+}
+
+/// The writer of one object: its content, chunk by chunk, then its end.
+pub struct Writer {
+    stream: StreamWriter<u8>,
+    end: FutureWriter<End>,
+    written: JoinHandle<End>,
+}
+
+impl fmt::Debug for Writer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Writer").finish_non_exhaustive()
+    }
+}
+
+impl Writer {
+    /// Writes `chunk`, once the container has taken it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where the container took no more: why the write failed.
+    pub async fn write(&mut self, chunk: Vec<u8>) -> Result<()> {
+        if self.stream.write_all(chunk).await.is_empty() {
+            return Ok(());
+        }
+        let refused = (&mut self.written).await.and_then(std::result::Result::err);
+        Err(retry(refused.unwrap_or_else(|| {
+            "the object was not taken whole".to_owned()
+        })))
+    }
+
+    /// Ends the object whole, and returns once the container holds it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where the container did not store it: the component is not
+    /// granted to write the container, or the write cannot be published now.
+    pub async fn finish(self) -> Result<()> {
+        let Writer {
+            stream,
+            end,
+            written,
+        } = self;
+        drop(stream);
+        drop(end.write(Ok(())).await);
+        let written = written
+            .await
+            .unwrap_or_else(|| Err("the write was cancelled".to_owned()));
+        written.map_err(retry)
+    }
+}
+
+/// The reader of one object: its content, chunk by chunk, then the end it came to.
+pub struct Reader {
+    stream: StreamReader<u8>,
+    end: FutureReader<End>,
+}
+
+impl fmt::Debug for Reader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Reader").finish_non_exhaustive()
+    }
+}
+
+impl Reader {
+    /// Returns the next chunk of the object; `None` once its stream has ended, which
+    /// [`finish`](Reader::finish) tells whole or not.
+    pub async fn read(&mut self) -> Option<Vec<u8>> {
+        loop {
+            let (result, chunk) = self.stream.read(Vec::with_capacity(CHUNK)).await;
+            if !chunk.is_empty() {
+                return Some(chunk);
+            }
+            if matches!(result, StreamResult::Dropped | StreamResult::Cancelled) {
+                return None;
+            }
+        }
+    }
+
+    /// Returns how the object ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where it ended incomplete.
+    pub async fn finish(self) -> Result<()> {
+        drop(self.stream);
+        self.end.await.map_err(retry)
+    }
+
+    /// Returns the object's stream and the future of its end, to hand to another interface that
+    /// takes a stream, as a `wasi:http` response's body.
+    pub fn into_parts(
+        self,
+    ) -> (
+        StreamReader<u8>,
+        FutureReader<std::result::Result<(), String>>,
+    ) {
+        (self.stream, self.end)
+    }
+}
+
+impl From<config::store::Error> for Error {
+    /// Returns a failure of `wasi:config` as a request that may be sent again.
+    fn from(error: config::store::Error) -> Error {
+        match error {
+            config::store::Error::Upstream(message) | config::store::Error::Io(message) => {
+                Error::Retry(message)
+            }
+        }
+    }
+}
+
+impl From<store::Error> for Error {
+    fn from(error: store::Error) -> Error {
+        match error {
+            store::Error::NoSuchStore => Error::Reject("no such topic".into()),
+            store::Error::AccessDenied => Error::Reject("topic not granted".into()),
+            store::Error::Other(message) => Error::Retry(message),
+        }
+    }
+}
+
+impl From<messaging::types::Error> for Error {
+    fn from(error: messaging::types::Error) -> Error {
+        use messaging::types::Error as Messaging;
+        match error {
+            Messaging::Timeout => Error::Retry("timed out".into()),
+            Messaging::Connection(message) | Messaging::Other(message) => Error::Retry(message),
+            Messaging::PermissionDenied(message) => Error::Reject(message),
+        }
+    }
+}
+
+impl From<Error> for messaging::types::Error {
+    /// Returns `error` as a consumer's handler answers it, the inverse of the conversion into
+    /// [`Error`]: a refusal as `permission-denied`, anything else as `other`.
+    fn from(error: Error) -> messaging::types::Error {
+        use messaging::types::Error as Messaging;
+        match error {
+            Error::Retry(message) => Messaging::Other(message),
+            Error::Reject(message) => Messaging::PermissionDenied(message),
+        }
+    }
+}
+
+impl From<component::types::Error> for Error {
+    fn from(error: component::types::Error) -> Error {
+        match error {
+            component::types::Error::Retry(message) => Error::Retry(message),
+            component::types::Error::Reject(message) => Error::Reject(message),
+        }
+    }
+}
+
+impl From<Error> for component::types::Error {
+    fn from(error: Error) -> component::types::Error {
+        match error {
+            Error::Retry(message) => component::types::Error::Retry(message),
+            Error::Reject(message) => component::types::Error::Reject(message),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
-    use expect_test::expect;
-
     use super::*;
 
     #[test]
-    fn a_principal_is_written_and_parsed() {
-        let principals = [
-            Principal::Component(Placement {
-                component: Name::from_static("log"),
-                host: Name::from_static("exeter"),
-            }),
-            Principal::Person("alice@example.org".into()),
-            Principal::Anonymous,
-        ];
-        for principal in principals {
-            assert_eq!(principal.to_string().parse::<Principal>(), Ok(principal));
-        }
-        assert_eq!(
-            Principal::Component(Placement {
-                component: Name::from_static("log"),
-                host: Name::from_static("exeter"),
-            })
-            .to_string(),
-            "component:log@exeter"
-        );
-        for invalid in ["operator", "host:exeter", "component:log"] {
-            assert!(invalid.parse::<Principal>().is_err(), "{invalid}");
-        }
-    }
-
-    #[test]
-    fn decoding_refuses_bytes_after_the_value() {
-        assert_eq!(decode::<u8>(&encode(&7u8)), Ok(7));
-        assert!(decode::<u8>(&encode(&(7u8, 8u8))).is_err());
-    }
-
-    #[test]
-    fn each_of_locket_s_topics_is_kept_once() {
-        let topics: BTreeSet<Topic> = keep().into_iter().map(|(topic, _)| topic).collect();
-        assert_eq!(topics.len(), keep().len());
-    }
-
-    #[test]
-    fn schemas() {
-        expect![[r#"
-            Principal 25a80edab43b88ae
-            Placement 2db939e9575e3023
-            Error 85f31568386043f4
-        "#]]
-        .assert_eq(&schemas!(Principal, Placement, Error));
+    fn a_failure_of_wasi_config_may_pass() {
+        let failed = config::store::Error::Io("unreadable".into());
+        assert_eq!(Error::from(failed), Error::Retry("unreadable".into()));
     }
 }

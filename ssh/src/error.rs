@@ -19,7 +19,7 @@ pub enum Error {
         /// The host.
         host: String,
         /// What the kernels refused.
-        source: locket::Error,
+        source: schema::Error,
     },
     /// The host presented a key other than the one its seed derives.
     #[error("host key differs from the derived key")]

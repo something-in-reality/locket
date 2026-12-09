@@ -208,7 +208,7 @@ A locket is a directory, and a standard flake.
 | `provider/` | What the provider components share: the plan's diff, JSON over `wasi:http`, the image | `locket` |
 | `nix-store/` | What the nix components share: running nix through `proc`, and the reconcile step | `locket` |
 | `components/<name>/` | One WebAssembly component: `world.wit`, `component.toml`, `src/lib.rs` | `locket`, `provider`, `nix-store` |
-| `examples/<name>/` | The verification tool: a prover, a site, a notifier | `locket` |
+| `examples/<name>/` | The verification tool: a prover and a site | `locket` |
 | `bin/locket/` | The `locket` command: the operator in front of a kernel of its own | `kernel`, `manifest` |
 | `tests/` | A whole locket in one process | Any |
 | `nix/` | The dev shell, the packages, the image, the modules, the flake's function, and the build scripts | |

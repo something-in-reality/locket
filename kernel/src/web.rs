@@ -19,7 +19,7 @@ use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use http_body_util::{BodyExt, Full, StreamBody};
-use locket::{Name, Principal};
+use schema::Name;
 use serde::{Deserialize, Serialize};
 use wasmtime::component::{Accessor, Linker, Resource};
 use wasmtime_wasi_http::p3::bindings::http::client::HostWithStore as _;
@@ -74,7 +74,7 @@ pub(crate) fn message_of(request: HttpRequest) -> Message<Vec<u8>> {
         headers: fields(&parts.headers),
     };
     Message {
-        value: locket::encode(&head),
+        value: schema::encode(&head),
         streams: vec![pipe(body)],
     }
 }
@@ -85,8 +85,8 @@ pub(crate) fn message_of(request: HttpRequest) -> Message<Vec<u8>> {
 ///
 /// Returns [`Error::InternalError`] where it carries none.
 pub(crate) fn response_of(message: Message<Vec<u8>>) -> Result<HttpResponse, Error> {
-    let invalid = |error: locket::Error| Error::InternalError(Some(error.to_string()));
-    let status: Status = locket::decode(&message.value).map_err(invalid)?;
+    let invalid = |error: schema::Error| Error::InternalError(Some(error.to_string()));
+    let status: Status = schema::decode(&message.value).map_err(invalid)?;
     let mut response = http::Response::new(body(message.streams));
     *response.status_mut() = StatusCode::from_u16(status.status).unwrap_or(StatusCode::BAD_GATEWAY);
     *response.headers_mut() = header_map(status.headers);
@@ -98,21 +98,21 @@ pub(crate) fn response_of(message: Message<Vec<u8>>) -> Result<HttpResponse, Err
 ///
 /// # Errors
 ///
-/// Returns [`locket::Error::Reject`] where `message` carries no request.
+/// Returns [`schema::Error::Reject`] where `message` carries no request.
 pub(crate) async fn serve(
     jobs: &Jobs,
     message: Message<Vec<u8>>,
-) -> locket::Result<Message<Vec<u8>>> {
-    let head: Head = locket::decode(&message.value)?;
+) -> schema::Result<Message<Vec<u8>>> {
+    let head: Head = schema::decode(&message.value)?;
     let mut request = http::Request::new(body(message.streams));
     *request.method_mut() = head
         .method
         .parse()
-        .map_err(|_| locket::Error::Reject(format!("invalid method `{}`", head.method)))?;
+        .map_err(|_| schema::Error::Reject(format!("invalid method `{}`", head.method)))?;
     *request.uri_mut() = head
         .uri
         .parse()
-        .map_err(|_| locket::Error::Reject(format!("invalid uri `{}`", head.uri)))?;
+        .map_err(|_| schema::Error::Reject(format!("invalid uri `{}`", head.uri)))?;
     *request.headers_mut() = header_map(head.headers);
     // Sets `Host` to the authority of an absolute-form request that lacks it, as HTTP/1.1
     // requires (RFC 9112 §3.2).
@@ -131,7 +131,7 @@ pub(crate) async fn serve(
         headers: fields(&parts.headers),
     };
     Ok(Message {
-        value: locket::encode(&status),
+        value: schema::encode(&status),
         streams: vec![pipe(body)],
     })
 }
@@ -139,7 +139,7 @@ pub(crate) async fn serve(
 /// Returns the bytes of `body` as a pipe, which ends with the body's error where it has one.
 fn pipe(body: WasiBody) -> crate::Pipe {
     let chunks = body.into_data_stream();
-    Box::pin(chunks.map(|chunk| chunk.map_err(|error| locket::Error::Retry(error.to_string()))))
+    Box::pin(chunks.map(|chunk| chunk.map_err(|error| schema::Error::Retry(error.to_string()))))
 }
 
 /// Returns the body of the first of `streams`, empty where there is none.
@@ -197,28 +197,14 @@ fn empty() -> WasiBody {
         .boxed_unsync()
 }
 
-/// Returns the bearer token `headers` carry in `Authorization`.
-pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
-    let authorization = headers.get(http::header::AUTHORIZATION)?.to_str().ok()?;
-    authorization.strip_prefix("Bearer ").map(str::trim)
-}
-
-/// Sets [`locket::PRINCIPAL`] in `headers` to `principal` alone.
-pub(crate) fn name(headers: &mut HeaderMap, principal: &Principal) {
-    headers.remove(locket::PRINCIPAL);
-    if let Ok(value) = HeaderValue::try_from(principal.to_string()) {
-        headers.insert(locket::PRINCIPAL, value);
-    }
-}
-
 /// Returns the `wasi:http` error of a request the kernel could not deliver.
-pub(crate) fn unreachable(error: locket::Error) -> Error {
+pub(crate) fn unreachable(error: schema::Error) -> Error {
     match error {
-        locket::Error::Retry(reason) => {
+        schema::Error::Retry(reason) => {
             tracing::debug!("routing failed: {reason}");
             Error::DestinationUnavailable
         }
-        locket::Error::Reject(reason) => {
+        schema::Error::Reject(reason) => {
             tracing::debug!("routing refused: {reason}");
             Error::DestinationNotFound
         }
@@ -226,7 +212,7 @@ pub(crate) fn unreachable(error: locket::Error) -> Error {
 }
 
 /// The hooks of a component's imported `wasi:http/handler`: a request goes to the component
-/// that serves the name its authority states, from the person its bearer token names.
+/// that serves the name its authority states.
 pub(crate) struct Router {
     pub(crate) inner: Weak<Inner>,
     /// The component that sends.

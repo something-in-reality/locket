@@ -12,15 +12,12 @@ workspace = true
 
 [dev-dependencies]
 identity.workspace = true
-locket.workspace = true
+schema.workspace = true
 manifest.workspace = true
 kernel = { workspace = true, features = ["test-utils"] }
 log = { workspace = true, features = ["native"] }
 blob = { workspace = true, features = ["test-utils"] }
 verify.workspace = true
-notifier.workspace = true
-authentication.workspace = true
-resend.workspace = true
 nix-store.workspace = true
 serde_json.workspace = true
 url.workspace = true

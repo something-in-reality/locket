@@ -17,16 +17,14 @@
 //! `add_to_linker`, with what it holds for the importer in the importer's [`State`]. Any other is
 //! linked to the target of its route ([`Declaration::route`]), on the host [`Declaration::host`]
 //! chooses, from the component's types alone. An imported `wasi:http/handler` reaches the
-//! component a request's name belongs to ([`Declaration::named`]), from the person the request's
-//! token names, where the component's `access` lists them; the kernel sets the header
-//! [`locket::PRINCIPAL`].
+//! component a request's name belongs to ([`Declaration::named`]).
 //!
 //! # Instances
 //!
 //! A component runs as one long-lived instance, which serves its requests concurrently, its
 //! memory bounded by the declaration. An export of `wasi:cli/run` is called once the instance
 //! starts. A trap ends the instance: its requests in flight are answered
-//! [`Error::Retry`](locket::Error::Retry), and a new instance starts after a wait that doubles
+//! [`Error::Retry`](schema::Error::Retry), and a new instance starts after a wait that doubles
 //! with each consecutive trap, up to a minute. The kernel tells a watcher its events and hands a
 //! consumer its messages ([`Kernel::tell`], [`Kernel::hand`]), minting the resources they carry.
 //!
@@ -64,10 +62,10 @@
 //! # }
 //! ```
 //!
-//! [`Declaration::route`]: locket::declaration::Declaration::route
-//! [`Declaration::host`]: locket::declaration::Declaration::host
-//! [`Declaration::named`]: locket::declaration::Declaration::named
-//! [`Declaration::admits`]: locket::declaration::Declaration::admits
+//! [`Declaration::route`]: schema::declaration::Declaration::route
+//! [`Declaration::host`]: schema::declaration::Declaration::host
+//! [`Declaration::named`]: schema::declaration::Declaration::named
+//! [`Declaration::admits`]: schema::declaration::Declaration::admits
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -80,10 +78,10 @@ use bytes::Bytes;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use identity::{Credential, EndpointId, Host};
-use locket::declaration::{Declaration, Signed};
-use locket::kernel::Status;
-use locket::native::Request;
-use locket::{Error, Hash, Name, Principal, Result, Topic};
+use schema::declaration::{Declaration, Signed};
+use schema::kernel::Status;
+use schema::native::Request;
+use schema::{Error, Hash, Name, Principal, Result, Topic};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -99,7 +97,7 @@ mod native;
 pub mod pipe;
 pub mod proc;
 mod runtime;
-pub mod setting;
+mod setting;
 mod state;
 #[cfg(feature = "test-utils")]
 pub mod test;

@@ -24,14 +24,14 @@ pub mod world;
 use std::collections::{BTreeMap, BTreeSet};
 
 use bindings::exports::locket::deploy::deploy as wit;
-use locket::declaration::{Platform, World};
-use locket::deploy::{Component, Evaluated, Host, Note, Requirements, Secret, SecretFile};
-use locket::guest::component::types;
-use locket::guest::filesystem::{directory, failed};
-use locket::guest::{Topic, setting};
-use locket::nix::Derivation;
-use locket::provider::{Bucket, Kind, Ports, Record};
-use locket::setting::DIRECTORY;
+use locket::component::types;
+use locket::filesystem::{directory, failed};
+use locket::schema::declaration::{Platform, World};
+use locket::schema::deploy::{Component, Evaluated, Host, Note, Requirements, Secret, SecretFile};
+use locket::schema::nix::Derivation;
+use locket::schema::provider::{Bucket, Kind, Ports, Record};
+use locket::schema::setting::DIRECTORY;
+use locket::{Topic, setting};
 use manifest::Manifest;
 use nix_store::cache::PORT;
 use nix_store::{Cache, file, proc};
@@ -50,14 +50,16 @@ struct Deploy;
 
 impl wit::Guest for Deploy {
     async fn evaluate() -> Result<wit::Evaluated, types::Error> {
-        let evaluated = evaluate().await.map_err(locket::Error::from)?;
+        let evaluated = evaluate().await.map_err(locket::schema::Error::from)?;
         Ok(evaluated.into())
     }
 
     async fn build(derivations: Vec<wit::Derivation>) -> Result<(), types::Error> {
         let derivations = derivations.into_iter().map(Derivation::try_from);
-        let derivations = derivations.collect::<locket::Result<Vec<_>>>()?;
-        Ok(build(derivations).await.map_err(locket::Error::from)?)
+        let derivations = derivations.collect::<locket::schema::Result<Vec<_>>>()?;
+        Ok(build(derivations)
+            .await
+            .map_err(locket::schema::Error::from)?)
     }
 }
 
@@ -304,9 +306,9 @@ async fn build(derivations: Vec<Derivation>) -> Result<(), Error> {
 }
 
 impl TryFrom<wit::Derivation> for Derivation {
-    type Error = locket::Error;
+    type Error = locket::schema::Error;
 
-    fn try_from(derivation: wit::Derivation) -> locket::Result<Derivation> {
+    fn try_from(derivation: wit::Derivation) -> locket::schema::Result<Derivation> {
         Ok(Derivation {
             path: derivation.path.parse()?,
             platform: derivation.platform.into(),
@@ -494,15 +496,15 @@ mod bindings {
         path: ".",
         world: "locket:deploy-component/deploy",
         with: {
-            "locket:component/types@1.0.0": ::locket::guest::component::types,
-            "locket:keyvalue/store@0.1.0": ::locket::guest::keyvalue::store,
-            "locket:keyvalue/atomics@0.1.0": ::locket::guest::keyvalue::atomics,
-            "locket:proc/proc@1.0.0": ::locket::guest::proc::proc,
+            "locket:component/types@1.0.0": ::locket::component::types,
+            "locket:keyvalue/store@0.1.0": ::locket::keyvalue::store,
+            "locket:keyvalue/atomics@0.1.0": ::locket::keyvalue::atomics,
+            "locket:proc/proc@1.0.0": ::locket::proc::proc,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
-            "wasi:config/store@0.2.0-rc.1": ::locket::guest::config::store,
+            "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
         },
     });
 

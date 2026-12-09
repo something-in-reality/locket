@@ -1,5 +1,5 @@
 //! ACME (RFC 8555) by instant-acme, its requests sent through `wasi:http/client`
-//! (`locket::guest::http`), its authorizations answered by TLS-ALPN-01 (RFC 8737).
+//! (`locket::http`), its authorizations answered by TLS-ALPN-01 (RFC 8737).
 //!
 //! An order is begun ([`Acme::order`]), its challenge's digest published for every edge to
 //! answer, and then finished ([`Pending::finish`]).
@@ -15,7 +15,7 @@ use instant_acme::{
     Account, AuthorizationStatus, BodyWrapper, BytesResponse, ChallengeType, HttpClient,
     Identifier, NewOrder, Order, OrderStatus,
 };
-use locket::guest::http as client;
+use locket::http as client;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use wasip3::clocks::monotonic_clock;
 

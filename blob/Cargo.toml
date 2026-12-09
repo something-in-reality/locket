@@ -16,7 +16,7 @@ test-utils = []
 
 [dependencies]
 kernel.workspace = true
-locket.workspace = true
+schema.workspace = true
 log.workspace = true
 bytes.workspace = true
 futures.workspace = true

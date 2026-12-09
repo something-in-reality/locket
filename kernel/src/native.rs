@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use locket::declaration::Declaration;
-use locket::native::Request;
-use locket::{Error, Principal, Result};
+use schema::declaration::Declaration;
+use schema::native::Request;
+use schema::{Error, Principal, Result};
 
 use crate::wire;
 use crate::{Events, Handler, Importer, Message, Native};

@@ -7,10 +7,10 @@ use std::io::Write;
 use std::time::Duration;
 
 use anyhow::Result;
-use locket::Name;
-use locket::declaration::{Declaration, Host};
-use locket::kernel::{State, Status};
-use locket::nix::Switch;
+use schema::Name;
+use schema::declaration::{Declaration, Host};
+use schema::kernel::{State, Status};
+use schema::nix::Switch;
 
 use crate::Exit;
 use crate::render::{self, Line, Mark};
@@ -158,10 +158,10 @@ pub(crate) async fn follow(
 #[cfg(test)]
 mod tests {
     use expect_test::expect;
-    use locket::Hash;
-    use locket::blob::Object;
-    use locket::declaration::{Component, Grants, Platform, Source, World};
-    use locket::nix::{Stage, StorePath};
+    use schema::Hash;
+    use schema::blob::Object;
+    use schema::declaration::{Component, Grants, Platform, Source, World};
+    use schema::nix::{Stage, StorePath};
 
     use super::*;
 
@@ -179,13 +179,16 @@ mod tests {
             world: World::default(),
             hosts: vec![Name::from_static("exeter")],
             names: Vec::new(),
-            access: Vec::new(),
             settings: BTreeMap::new(),
             grants: Grants::default(),
             memory: 1 << 20,
         };
         let exeter = Host {
-            id: iroh_base::SecretKey::from_bytes(&[1; 32]).public().into(),
+            id: iroh_base::SecretKey::from_bytes(&[1; 32])
+                .public()
+                .to_string()
+                .parse()
+                .expect("an endpoint id is a host's id"),
             platform: Platform::X86_64Linux,
             system: Some(system()),
             machine: None,
@@ -197,7 +200,6 @@ mod tests {
             stores: vec![Name::from_static("exeter")],
             components: BTreeMap::from([(Name::from_static("site"), site)]),
             topics: BTreeMap::new(),
-            issuer: None,
         }
     }
 

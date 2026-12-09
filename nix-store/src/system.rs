@@ -9,11 +9,11 @@
 
 use std::str::FromStr;
 
-use locket::Name;
-use locket::declaration::Declaration;
-use locket::guest::proc::proc::Command;
-use locket::guest::{Cas, Topic};
-use locket::nix::{Stage, StorePath, Switch};
+use locket::proc::proc::Command;
+use locket::schema::Name;
+use locket::schema::declaration::Declaration;
+use locket::schema::nix::{Stage, StorePath, Switch};
+use locket::{Cas, Topic};
 
 use crate::proc::{self, command};
 use crate::{Cache, Error, Result};
@@ -171,7 +171,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use expect_test::expect;
-    use locket::declaration::{Host, Platform};
+    use locket::schema::declaration::{Host, Platform};
 
     use super::*;
 
@@ -217,7 +217,11 @@ mod tests {
     #[test]
     fn the_declared_system_is_the_host_s_in_the_declaration() {
         let host = Host {
-            id: iroh_base::SecretKey::from_bytes(&[0; 32]).public().into(),
+            id: iroh_base::SecretKey::from_bytes(&[0; 32])
+                .public()
+                .to_string()
+                .parse()
+                .expect("an endpoint id is a host's id"),
             platform: Platform::X86_64Linux,
             system: Some(path(NEW)),
             machine: None,
@@ -229,7 +233,6 @@ mod tests {
             stores: Vec::new(),
             components: BTreeMap::new(),
             topics: BTreeMap::new(),
-            issuer: None,
         };
         assert_eq!(declared(&declaration, "york"), Some(path(NEW)));
         assert_eq!(declared(&declaration, "bath"), None);

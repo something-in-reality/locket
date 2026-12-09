@@ -6,7 +6,7 @@ pub enum Error {
     /// A request of locket failed: a program did not start, or the log or a container did not
     /// answer.
     #[error(transparent)]
-    Locket(#[from] locket::Error),
+    Locket(#[from] locket::schema::Error),
     /// A program exited with a status other than 0.
     #[error("`{program}` exited with status {status}")]
     Exited {
@@ -33,9 +33,9 @@ pub enum Error {
 
 impl Error {
     /// Returns whether what failed may succeed if done again: a request of locket that may be
-    /// sent again ([`locket::Error::Retry`]).
+    /// sent again ([`locket::schema::Error::Retry`]).
     pub fn is_transient(&self) -> bool {
-        matches!(self, Error::Locket(locket::Error::Retry(_)))
+        matches!(self, Error::Locket(locket::schema::Error::Retry(_)))
     }
 
     /// Returns what the failure reports to a person: the lines a program wrote last, where it
@@ -43,7 +43,7 @@ impl Error {
     pub fn reason(&self) -> String {
         match self {
             Error::Exited { cause, .. } if !cause.is_empty() => cause.clone(),
-            error => locket::Report::new(error).to_string(),
+            error => locket::schema::Report::new(error).to_string(),
         }
     }
 }

@@ -4,7 +4,6 @@
 //! it, and served as HTTP/1.1 or HTTP/2 by the ALPN negotiated, each request handed to the
 //! imported `wasi:http/handler`. The HTTP port redirects each request to HTTPS.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::io;
@@ -20,7 +19,7 @@ use hyper::body::Incoming;
 use hyper::server::conn::{http1, http2};
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use locket::guest::tcp::{Listener, Tcp};
+use locket::tcp::{Listener, Tcp};
 use rustls::ServerConfig;
 use rustls::server::Acceptor;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -50,23 +49,13 @@ pub(crate) struct Ports {
 pub(crate) struct Edge {
     config: Arc<ServerConfig>,
     passed: BTreeMap<String, SocketAddr>,
-    sign_in: RefCell<Option<String>>,
 }
 
 impl Edge {
     /// Returns the edge that terminates TLS by `config` and passes through the names `passed`
     /// lists to their addresses.
     pub(crate) fn new(config: Arc<ServerConfig>, passed: BTreeMap<String, SocketAddr>) -> Edge {
-        Edge {
-            config,
-            passed,
-            sign_in: RefCell::new(None),
-        }
-    }
-
-    /// Sets the name a `401` to a browser is redirected to; none where `None`.
-    pub(crate) fn sign_in(&self, name: Option<String>) {
-        *self.sign_in.borrow_mut() = name;
+        Edge { config, passed }
     }
 
     /// Serves `ports` on every address of both families until a listener ends, and returns why
@@ -101,7 +90,7 @@ impl Edge {
                 if let Err(error) = served {
                     eprintln!(
                         "connection on port {port} ended: {}",
-                        locket::Report::new(&error)
+                        locket::schema::Report::new(&error)
                     );
                 }
             });
@@ -145,12 +134,12 @@ impl Edge {
     }
 
     /// Hands `request` to the imported `wasi:http/handler`, its body streamed both ways, and
-    /// returns its response, or the redirect to sign in that a `401` to a browser becomes.
+    /// returns its response.
     async fn forward(&self, request: http::Request<Incoming>) -> Response<Body> {
         let Some(request) = forward::forwarded(request) else {
             return answer(StatusCode::BAD_REQUEST);
         };
-        let (url, page) = (request.uri().clone(), forward::page(request.headers()));
+        let url = request.uri().clone();
         let response = match handle(request).await {
             Ok(response) => response,
             Err(code) => {
@@ -158,13 +147,6 @@ impl Edge {
                 return answer(StatusCode::BAD_GATEWAY);
             }
         };
-        let sign_in = self.sign_in.borrow().clone();
-        if let Some(location) = forward::redirect(response.status(), page, &url, sign_in.as_deref())
-        {
-            let mut response = answer(StatusCode::SEE_OTHER);
-            response.headers_mut().insert(header::LOCATION, location);
-            return response;
-        }
         response.map(|body| body.map_err(|code| format!("{code:?}")).boxed_unsync())
     }
 }

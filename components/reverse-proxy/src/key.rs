@@ -1,5 +1,6 @@
 //! The private keys `reverse-proxy` derives from its seed, the setting
-//! [`KEY`](locket::setting::KEY): each name's certificate's, and each ACME directory's account's.
+//! [`KEY`](locket::schema::setting::KEY): each name's certificate's, and each ACME directory's
+//! account's.
 
 use identity::{Component, Seed};
 use p256::ecdsa::SigningKey;

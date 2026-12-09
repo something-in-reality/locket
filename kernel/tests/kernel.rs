@@ -15,15 +15,13 @@ use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use http_body_util::{BodyExt as _, Empty};
-use identity::SecretKey;
-use identity::paseto::{self, Claims};
-use kernel::test::{EPOCH, Locket};
+use kernel::test::Locket;
 use kernel::{Events, Function, Importer, Kernel, Message, Native, State};
-use locket::declaration::{Access, Declaration, Issuer, Mode, Setting, Signed, World};
-use locket::interface::{HTTP_HANDLER, KEYVALUE_STORE};
-use locket::kernel::{Declare, Diagnostic, State as Running, Status};
-use locket::native::KERNEL;
-use locket::{Error, Event as _, Name, Topic};
+use schema::declaration::{Mode, Setting, Signed, World};
+use schema::interface::{HTTP_HANDLER, KEYVALUE_STORE};
+use schema::kernel::{Declare, Diagnostic, State as Running, Status};
+use schema::native::KERNEL;
+use schema::{Error, Event as _, Name, Topic};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, oneshot};
@@ -412,7 +410,7 @@ async fn a_request_from_a_host_the_declaration_does_not_place_the_sender_on_is_r
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_person_is_admitted_to_a_name_by_access_and_the_handler_reads_them_from_the_header() {
+async fn a_request_for_a_name_reaches_the_component_that_serves_it_on_another_host() {
     let edge = World {
         imports: vec![HTTP_HANDLER.into()],
         exports: Vec::new(),
@@ -422,58 +420,27 @@ async fn a_person_is_admitted_to_a_name_by_access_and_the_handler_reads_them_fro
         .host("two")
         .native(&["one"], edge, |_, _| Edge)
         .component("web", guest("web"), &["two"])
-        .edit("web", |web| {
-            web.names = vec!["web.test".into()];
-            web.access = vec![Access::Address("alice@example.org".into())];
-        })
+        .edit("web", |web| web.names = vec!["web.test".into()])
         .build()
         .await;
     within(60, locket.running()).await;
-    let issuer = SecretKey::from_bytes(&[7; 32]);
-    let mut declaration: Declaration = locket.declaration().clone();
-    declaration.serial = 2;
-    declaration.issuer = Some(Issuer {
-        component: Name::from_static("web"),
-        keys: vec![*issuer.public().as_bytes()],
-    });
-    locket.declare(&declaration);
-    let token = |subject: &str| {
-        let now = EPOCH.as_secs();
-        let claims = Claims {
-            subject: subject.into(),
-            issued: now,
-            expires: now + 3600,
-        };
-        paseto::sign(&issuer, &claims)
-    };
-    let asked = |token: Option<String>| async {
-        let mut request = http::Request::get("http://web.test/");
-        if let Some(token) = token {
-            request = request.header(http::header::AUTHORIZATION, format!("Bearer {token}"));
-        }
-        let body = Empty::<Bytes>::new()
-            .map_err(|never| match never {})
-            .boxed_unsync();
-        let request = request.body(body).expect("the request is whole");
-        let response = within(10, locket.http("one", request)).await;
-        let status = response.status();
-        let body = response
-            .into_body()
-            .collect()
-            .await
-            .expect("the body is read")
-            .to_bytes();
-        (status, String::from_utf8_lossy(&body).into_owned())
-    };
-    let alice = asked(Some(token("alice@example.org"))).await;
+    let body = Empty::<Bytes>::new()
+        .map_err(|never| match never {})
+        .boxed_unsync();
+    let request = http::Request::get("http://web.test/notes?page=2").body(body);
+    let request = request.expect("the request is whole");
+    let response = within(10, locket.http("one", request)).await;
+    let status = response.status();
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("the body is read")
+        .to_bytes();
     assert_eq!(
-        alice,
-        (http::StatusCode::OK, "person:alice@example.org".to_owned())
+        (status, String::from_utf8_lossy(&body).into_owned()),
+        (http::StatusCode::OK, "/notes?page=2".to_owned())
     );
-    let (bob, _) = asked(Some(token("bob@example.org"))).await;
-    assert_eq!(bob, http::StatusCode::FORBIDDEN);
-    let (nobody, _) = asked(None).await;
-    assert_eq!(nobody, http::StatusCode::UNAUTHORIZED);
 }
 
 /// A native component that imports `wasi:http/handler`, as `reverse-proxy` does.
@@ -641,7 +608,7 @@ impl Events for Log {
         topic: &Topic,
         key: &str,
         value: Option<Vec<u8>>,
-    ) -> BoxFuture<'static, locket::Result<()>> {
+    ) -> BoxFuture<'static, schema::Result<()>> {
         let set = (topic.clone(), key.to_owned(), value);
         self.events
             .lock()
@@ -656,7 +623,7 @@ impl Events for Log {
         _: &str,
         topic: &Topic,
         key: &str,
-    ) -> BoxFuture<'static, locket::Result<Option<Vec<u8>>>> {
+    ) -> BoxFuture<'static, schema::Result<Option<Vec<u8>>>> {
         let events = self.events.lock().expect("the log's lock");
         let newest = events
             .iter()
@@ -723,7 +690,7 @@ async fn a_newer_signed_declaration_published_on_its_topic_is_applied() {
     let locket = logged(&log).build().await;
     let mut newer = locket.declaration().clone();
     newer.serial = 2;
-    let signed = Some(locket::encode(&locket.sign(&newer)));
+    let signed = Some(schema::encode(&locket.sign(&newer)));
     let set = log.set("locket", &Signed::TOPIC, "", signed).await;
     assert_eq!(set, Ok(()));
     let applied = async {
@@ -739,7 +706,7 @@ async fn status_is_published_when_what_the_host_runs_changes() {
     let log = Log::new();
     let locket = logged(&log).build().await;
     let serial = |serial: u64| {
-        move |value: &[u8]| locket::decode::<Status>(value).is_ok_and(|s| s.serial == Some(serial))
+        move |value: &[u8]| schema::decode::<Status>(value).is_ok_and(|s| s.serial == Some(serial))
     };
     within(10, log.published(&Status::TOPIC, serial(1))).await;
     let mut newer = locket.declaration().clone();
@@ -760,7 +727,7 @@ async fn a_guest_standard_error_line_is_published_as_a_diagnostic() {
     let trapped: Result<bool, Error> = ask(run(&locket), "check", (proof(b""),)).await;
     assert!(matches!(trapped, Err(Error::Retry(_))), "{trapped:?}");
     let panicked = |value: &[u8]| {
-        locket::decode::<Diagnostic>(value).is_ok_and(|diagnostic| {
+        schema::decode::<Diagnostic>(value).is_ok_and(|diagnostic| {
             diagnostic.component == "prover" && diagnostic.line.contains("a proof has a digest")
         })
     };
@@ -768,7 +735,7 @@ async fn a_guest_standard_error_line_is_published_as_a_diagnostic() {
 }
 
 /// What the site's `check` answers.
-type Checked = locket::Result<Result<bool, Error>>;
+type Checked = schema::Result<Result<bool, Error>>;
 
 /// A native component that, made with its kernel, asks the site's `check` from a task of its
 /// own until the site runs, and sends what it answers.

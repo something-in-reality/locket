@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use identity::{Credential, Names, Root, Seed};
-use locket::Name;
+use schema::Name;
 use zeroize::Zeroizing;
 
 use crate::files::Files;

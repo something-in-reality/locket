@@ -6,9 +6,7 @@ use std::io::Write as _;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
-use iroh_base::SecretKey;
-use locket::Name;
-use locket::declaration::{Declaration, Signed};
+use iroh_base::{SecretKey, Signature};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result, Words};
@@ -16,6 +14,7 @@ use crate::error::{Error, Result, Words};
 use crate::file;
 use crate::id::Id;
 use crate::level::{Component, Host, Level, Locket, Parent, Root};
+use crate::name::Name;
 use crate::sealed::Sealed;
 
 /// 32 secret bytes at level `L` of the hierarchy, zeroized on drop.
@@ -245,42 +244,22 @@ const SSH_HOST_KEY: &str = "locket 2026-12-04 ssh host key";
 const SSH_USER_KEY: &str = "locket 2026-12-04 ssh user key";
 
 impl Seed<Locket> {
-    /// Returns `declaration`, a declaration of this locket, as published: its encoding, and the
-    /// locket key's signature of it.
-    ///
-    /// The signature is ed25519 by the endpoint key over [`Signed::message`] of the encoding.
-    /// [`Signed::open`] on the locket's id checks it.
+    /// Returns the locket's signature of `message`: ed25519 by its endpoint key, which its id
+    /// verifies ([`Id::verify`]).
     ///
     /// # Examples
     ///
     /// ```
-    /// use std::collections::BTreeMap;
-    ///
     /// use identity::{Root, Seed};
-    /// use locket::declaration::Declaration;
     ///
     /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
-    /// let declaration = Declaration {
-    ///     locket: "dev".parse()?,
-    ///     serial: 1,
-    ///     hosts: BTreeMap::new(),
-    ///     stores: Vec::new(),
-    ///     components: BTreeMap::new(),
-    ///     topics: BTreeMap::new(),
-    ///     issuer: None,
-    /// };
-    /// let signed = locket.sign(&declaration);
-    /// assert_eq!(signed.open(&locket.id().into())?, declaration);
+    /// let signature = locket.sign(b"serial 1");
+    /// assert!(locket.id().verify(b"serial 1", &signature).is_ok());
     /// # Ok::<(), identity::Error>(())
     /// ```
     #[must_use]
-    pub fn sign(&self, declaration: &Declaration) -> Signed {
-        let declaration = locket::encode(declaration);
-        let signature = self.endpoint_key().sign(&Signed::message(&declaration));
-        Signed {
-            declaration,
-            signature: signature.to_bytes().to_vec(),
-        }
+    pub fn sign(&self, message: &[u8]) -> Signature {
+        self.endpoint_key().sign(message)
     }
 }
 
@@ -621,7 +600,6 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use iroh_base::PublicKey;
-    use locket::declaration::LocketId;
     use proptest::prelude::*;
 
     use super::*;
@@ -798,40 +776,6 @@ mod tests {
                 host.component(&b).endpoint_key().public(),
             ];
             prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
-        }
-
-        // A locket's signature over one declaration opens under its own id alone, and over that
-        // declaration alone.
-        #[test]
-        fn a_declaration_opens_under_its_locket_alone(
-            locket in any::<[u8; 32]>(),
-            other in any::<[u8; 32]>(),
-            serial in any::<u64>(),
-            elsewhere in any::<u64>(),
-        ) {
-            prop_assume!(locket != other && serial != elsewhere);
-            let (locket, other) = (fixture::seed::<Locket>(locket), fixture::seed::<Locket>(other));
-            let declaration = fixture::declaration(serial);
-            let signed = locket.sign(&declaration);
-            let id = LocketId::from(locket.id());
-            prop_assert_eq!(signed.open(&id).expect("it opens"), declaration);
-            let moved = Signed {
-                declaration: locket::encode(&fixture::declaration(elsewhere)),
-                ..signed.clone()
-            };
-            prop_assert!(matches!(moved.open(&id), Err(locket::Error::Reject(_))));
-            let other = LocketId::from(other.id());
-            prop_assert!(matches!(signed.open(&other), Err(locket::Error::Reject(_))));
-            let unprefixed = Signed {
-                signature: locket.endpoint_key().sign(&signed.declaration).to_bytes().to_vec(),
-                ..signed.clone()
-            };
-            prop_assert!(matches!(unprefixed.open(&id), Err(locket::Error::Reject(_))));
-            let cut = Signed {
-                signature: signed.signature[1..].to_vec(),
-                ..signed
-            };
-            prop_assert!(matches!(cut.open(&id), Err(locket::Error::Reject(_))));
         }
 
         // One parent's bytes and one name derive a distinct child at each level: the level's

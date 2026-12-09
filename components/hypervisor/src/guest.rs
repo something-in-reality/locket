@@ -8,9 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use locket::declaration::Platform;
-use locket::provider::{Change, Machine, Ports};
-use locket::{Error, Result};
+use locket::schema::declaration::Platform;
+use locket::schema::provider::{Change, Machine, Ports};
+use locket::schema::{Error, Result};
 use serde::{Deserialize, Serialize};
 
 /// The file of a guest's disk in its directory.

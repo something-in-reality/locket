@@ -1,6 +1,6 @@
 [package]
 name = "locket"
-description = "The contract every locket component is written against"
+description = "What a locket component is written against"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -11,26 +11,18 @@ publish.workspace = true
 workspace = true
 
 [features]
-# `guest::tcp`: a listener and a connection over `wasi:sockets`, as tokio's I/O traits.
+# `tcp`: a listener and a connection over `wasi:sockets`, as tokio's I/O traits.
 sockets = ["dep:wasip3", "dep:tokio"]
-# `guest::http`: requests through `wasi:http/client`, and the principal a request names.
+# `http`: requests through `wasi:http/client`.
 http = ["dep:wasip3", "dep:http", "dep:http-body-util", "dep:bytes", "dep:serde_json"]
-# `guest::filesystem`: the directories a component is granted, and `wasi:filesystem`'s errors.
+# `filesystem`: the directories a component is granted, and `wasi:filesystem`'s errors.
 filesystem = ["dep:wasip3"]
 
 [dependencies]
+# What a component signs, logs and sends, which the crate re-exports.
+schema.workspace = true
 serde.workspace = true
-postcard.workspace = true
-postcard-schema.workspace = true
 thiserror.workspace = true
-blake3.workspace = true
-# A host's id: the endpoint id of iroh, which its kernel binds.
-iroh-base.workspace = true
-# A period a topic keeps, as `30 days`.
-jiff.workspace = true
-# `Name` and `Topic` through their `Display` and `FromStr`, and a grant's words in
-# `component.toml`.
-serde_with.workspace = true
 wit-bindgen.workspace = true
 wasip3 = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
@@ -38,9 +30,3 @@ http = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-
-[dev-dependencies]
-expect-test.workspace = true
-hex.workspace = true
-proptest.workspace = true
-trybuild.workspace = true

@@ -7,12 +7,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use anstyle::{AnsiColor, Style};
-use locket::declaration::{Component, Declaration, Grants, Host, Mode, Source};
-use locket::deploy::Note;
-use locket::kernel::{Diagnostic, State, Status};
-use locket::nix::{Derivation, Stage, Switch};
-use locket::provider::{Change, Outcome};
-use locket::{Keep, Name};
+use schema::declaration::{Component, Declaration, Grants, Host, Mode, Source};
+use schema::deploy::Note;
+use schema::kernel::{Diagnostic, State, Status};
+use schema::nix::{Derivation, Stage, Switch};
+use schema::provider::{Change, Outcome};
+use schema::{Keep, Name};
 use zeroize::Zeroizing;
 
 use crate::records::Pending;
@@ -94,8 +94,8 @@ pub fn counted(count: usize, noun: &str) -> String {
 }
 
 /// Returns the changes from `running`, the declaration the hosts run, if any, to `declaration`:
-/// each host, component and topic new, removed or changed, by name, the store hosts and the
-/// issuer where they change, and how many are unchanged. Serials are not compared.
+/// each host, component and topic new, removed or changed, by name, the store hosts where they
+/// change, and how many are unchanged. Serials are not compared.
 pub fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line> {
     let none = empty(declaration);
     let running = running.unwrap_or(&none);
@@ -130,13 +130,6 @@ pub fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<
             format!("stores: {}", declaration.stores.join(", ")),
         ));
     }
-    if running.issuer != declaration.issuer {
-        let issuer = declaration
-            .issuer
-            .as_ref()
-            .map_or("none", |issuer| issuer.component.as_str());
-        lines.push(Line::new(Mark::Change, format!("issuer: {issuer}")));
-    }
     for (count, noun) in [
         (hosts, "host"),
         (components, "component"),
@@ -161,7 +154,6 @@ fn empty(like: &Declaration) -> Declaration {
         stores: like.stores.clone(),
         components: BTreeMap::new(),
         topics: BTreeMap::new(),
-        issuer: like.issuer.clone(),
     }
 }
 
@@ -222,7 +214,6 @@ fn component_changes(old: &Component, new: &Component) -> Vec<&'static str> {
         ("world", old.world != new.world),
         ("hosts", old.hosts != new.hosts),
         ("names", old.names != new.names),
-        ("access", old.access != new.access),
         ("settings", old.settings != new.settings),
         ("grants", old.grants != new.grants),
         ("memory", old.memory != new.memory),
@@ -508,11 +499,11 @@ pub fn words(words: &str) -> Zeroizing<String> {
 #[cfg(test)]
 mod tests {
     use expect_test::{Expect, expect};
-    use locket::Hash;
-    use locket::blob::Object;
-    use locket::declaration::{Machine, Platform, Use, World};
-    use locket::nix::StorePath;
-    use locket::provider::Record;
+    use schema::Hash;
+    use schema::blob::Object;
+    use schema::declaration::{Machine, Platform, Use, World};
+    use schema::nix::StorePath;
+    use schema::provider::Record;
 
     use super::*;
 
@@ -540,7 +531,6 @@ mod tests {
                 .map(|&host| host.parse().expect("a name"))
                 .collect(),
             names: Vec::new(),
-            access: Vec::new(),
             settings: BTreeMap::new(),
             grants: Grants::default(),
             memory: 1 << 20,
@@ -549,7 +539,11 @@ mod tests {
 
     fn host() -> Host {
         Host {
-            id: iroh_base::SecretKey::from_bytes(&[1; 32]).public().into(),
+            id: iroh_base::SecretKey::from_bytes(&[1; 32])
+                .public()
+                .to_string()
+                .parse()
+                .expect("an endpoint id is a host's id"),
             platform: Platform::Aarch64Linux,
             system: None,
             machine: None,
@@ -569,8 +563,7 @@ mod tests {
                 (Name::from_static("log"), log),
                 (Name::from_static("site"), component(&["exeter"])),
             ]),
-            topics: BTreeMap::from([(locket::Topic::from_static("site:visit@1"), Keep::Newest)]),
-            issuer: None,
+            topics: BTreeMap::from([(schema::Topic::from_static("site:visit@1"), Keep::Newest)]),
         }
     }
 
@@ -597,7 +590,11 @@ mod tests {
         next.hosts.insert(
             Name::from_static("rome"),
             Host {
-                id: iroh_base::SecretKey::from_bytes(&[2; 32]).public().into(),
+                id: iroh_base::SecretKey::from_bytes(&[2; 32])
+                    .public()
+                    .to_string()
+                    .parse()
+                    .expect("an endpoint id is a host's id"),
                 machine: Some(machine),
                 ..host()
             },
@@ -636,7 +633,7 @@ mod tests {
         site.grants.filesystem.insert("/locket".into(), Mode::Read);
         site.grants.proc.push("nix".into());
         site.grants.topics.insert(
-            locket::Topic::from_static("site:visit@1"),
+            schema::Topic::from_static("site:visit@1"),
             [Use::Produce, Use::Read].into(),
         );
         site.grants.sockets.listen.push(5000);
@@ -653,7 +650,7 @@ mod tests {
     fn a_plan_is_a_line_for_each_change() {
         let record = Record {
             name: "example.org".into(),
-            kind: locket::provider::Kind::A,
+            kind: schema::provider::Kind::A,
             value: "192.0.2.1".into(),
         };
         let mut lines = plan("cloudflare", &[Change::Create(record.clone())]);
@@ -696,7 +693,11 @@ mod tests {
         declaration.hosts.insert(
             Name::from_static("rome"),
             Host {
-                id: iroh_base::SecretKey::from_bytes(&[2; 32]).public().into(),
+                id: iroh_base::SecretKey::from_bytes(&[2; 32])
+                    .public()
+                    .to_string()
+                    .parse()
+                    .expect("an endpoint id is a host's id"),
                 ..host()
             },
         );

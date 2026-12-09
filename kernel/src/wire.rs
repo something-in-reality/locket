@@ -17,7 +17,7 @@ use identity::{Credential, EndpointId, Host};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{RelayConfig, RelayMode};
-use locket::{Error, Name, Result};
+use schema::{Error, Name, Result};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
@@ -237,7 +237,7 @@ impl Wire for Iroh {
                 bytes: message.value,
                 streams: count(&message.streams)?,
             };
-            send.write_all(&locket::encode(&head))
+            send.write_all(&schema::encode(&head))
                 .await
                 .map_err(|e| cut(&e))?;
             send.finish().map_err(|e| cut(&e))?;
@@ -245,7 +245,7 @@ impl Wire for Iroh {
                 tokio::spawn(send_stream(connection.connection.clone(), id, index, pipe));
             }
             let answer = recv.read_to_end(LIMIT).await.map_err(|e| cut(&e))?;
-            let answer: Result<Answer> = locket::decode(&answer)?;
+            let answer: Result<Answer> = schema::decode(&answer)?;
             let answer = answer?;
             let streams = (0..answer.streams)
                 .map(|index| connection.streams.expect(id, index))
@@ -381,7 +381,7 @@ async fn answer(
     let Ok(head) = recv.read_to_end(LIMIT).await else {
         return;
     };
-    let (answer, pipes) = match locket::decode::<Head>(&head) {
+    let (answer, pipes) = match schema::decode::<Head>(&head) {
         Ok(head) => {
             let id = head.id;
             let pipes = (0..head.streams)
@@ -407,7 +407,7 @@ async fn answer(
         }
         Err(error) => (Err(error), None),
     };
-    if send.write_all(&locket::encode(&answer)).await.is_err() || send.finish().is_err() {
+    if send.write_all(&schema::encode(&answer)).await.is_err() || send.finish().is_err() {
         return;
     }
     if let Some((id, pipes)) = pipes {
@@ -456,7 +456,7 @@ async fn send_stream(connection: Connection, id: u64, index: u32, mut pipe: Pipe
     };
     let written = async {
         send.write_all(&0u32.to_le_bytes()).await?;
-        send.write_all(&locket::encode(&ended)).await
+        send.write_all(&schema::encode(&ended)).await
     };
     if written.await.is_ok() {
         drop(send.finish());
@@ -479,7 +479,7 @@ fn frames(recv: RecvStream) -> Pipe {
         }
         if length == 0 {
             let ended = match recv.read_to_end(LIMIT).await {
-                Ok(ended) => locket::decode::<Result<()>>(&ended).and_then(|ended| ended),
+                Ok(ended) => schema::decode::<Result<()>>(&ended).and_then(|ended| ended),
                 Err(error) => Err(cut(&error)),
             };
             return ended.err().map(|error| (Err(error), None));

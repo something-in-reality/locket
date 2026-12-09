@@ -19,8 +19,8 @@ use futures::future::FusedFuture as _;
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt as _, StreamExt as _};
 use http::Extensions;
-use locket::declaration::{Component, Declaration, Source};
-use locket::{Error, Name, Result, kernel};
+use schema::declaration::{Component, Declaration, Source};
+use schema::{Error, Name, Result, kernel};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime::component::types::ComponentItem;
@@ -45,7 +45,7 @@ pub(crate) const LONGEST: Duration = Duration::from_secs(60);
 
 /// Returns the wait after the `failures`th failure in a row: from [`FIRST`] up to [`LONGEST`].
 pub(crate) fn backoff(failures: u32) -> Duration {
-    locket::backoff(FIRST, LONGEST, failures)
+    schema::backoff(FIRST, LONGEST, failures)
 }
 
 /// Why an instance does not start, or ends.
@@ -317,7 +317,7 @@ impl Task {
 
     /// Shows the component restarting for `ended`, and takes it after `what` as its diagnostic.
     fn ended(&self, what: &str, ended: &Ended) {
-        let reason = locket::Report::new(ended).to_string();
+        let reason = schema::Report::new(ended).to_string();
         if let Some(inner) = self.inner.upgrade() {
             inner.diagnostic(&self.name, &format!("{what}: {reason}"));
         }
@@ -509,7 +509,7 @@ async fn answer(
 /// not hold it and no store host serves it.
 ///
 /// Returns `None` once the kernel stops.
-async fn read(inner: &Weak<Inner>, hash: locket::Hash, shown: &Shown) -> Option<bytes::Bytes> {
+async fn read(inner: &Weak<Inner>, hash: schema::Hash, shown: &Shown) -> Option<bytes::Bytes> {
     let mut failures = 0;
     loop {
         let read = inner.upgrade()?.read(hash);

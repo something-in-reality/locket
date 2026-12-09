@@ -34,7 +34,7 @@ use crate::consensus::{
     Command, Entry, LogId, Membership, Outcome, Snapshot, SnapshotMeta, Types, decode, encode,
     minted,
 };
-use locket::{Keep, Topic};
+use schema::{Keep, Topic};
 
 use crate::event::{Event, Offset, Put, When};
 

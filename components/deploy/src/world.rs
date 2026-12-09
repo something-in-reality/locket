@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use locket::declaration::World;
+use locket::schema::declaration::World;
 use wit_parser::{Resolve, SourceMap, WorldItem, WorldKey};
 
 /// The directory of a package's dependencies, beside its own files.

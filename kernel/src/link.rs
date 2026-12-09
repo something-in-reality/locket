@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use locket::Error;
+use schema::Error;
 use wasmtime::component::types::{ComponentFunc, ComponentItem, Type};
 use wasmtime::component::{Accessor, Component, Func, Linker, Val};
 use wasmtime::{Engine, bail, format_err};

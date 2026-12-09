@@ -10,10 +10,10 @@ use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 
 use http::Extensions;
-use locket::declaration::{Component, Declaration, Grants, Mode, Sockets, Source};
-use locket::{Name, Placement};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use schema::declaration::{Component, Declaration, Grants, Mode, Sockets, Source};
+use schema::{Name, Placement};
 use tokio::io::AsyncWrite;
 use wasmtime::component::{Linker, ResourceTable};
 use wasmtime::{ResourceLimiter, bail, format_err};

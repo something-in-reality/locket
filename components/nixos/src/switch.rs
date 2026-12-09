@@ -26,7 +26,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use locket::nix::{Stage, StorePath};
+use locket::schema::nix::{Stage, StorePath};
 
 /// The transient unit of a trial: its timer, and the service the timer starts, which reverts.
 pub const TRIAL: &str = "locket-trial";

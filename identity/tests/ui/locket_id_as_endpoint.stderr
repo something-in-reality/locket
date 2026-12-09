@@ -11,10 +11,5 @@ help: `iroh_base::key::PublicKey` implements trait `From<T>`
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<Id<Host>>`
 ...
   | impl From<Id<Component>> for EndpointId {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<Id<identity::Component>>`
-  |
- ::: $WORKSPACE/locket/src/declaration.rs
-  |
-  | impl From<HostId> for EndpointId {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<locket::declaration::HostId>`
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<Id<Component>>`
   = note: required for `Id<Locket>` to implement `Into<iroh_base::key::PublicKey>`

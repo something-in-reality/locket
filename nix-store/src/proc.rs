@@ -5,8 +5,8 @@
 
 use std::fmt;
 
-use locket::guest::Process;
-use locket::guest::proc::proc::Command;
+use locket::Process;
+use locket::proc::proc::Command;
 use wit_bindgen::{FutureReader, JoinHandle, StreamReader, StreamResult};
 
 use crate::log::{Building, Log};

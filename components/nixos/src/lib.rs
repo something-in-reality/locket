@@ -17,10 +17,10 @@ pub mod switch;
 use std::time::Duration;
 
 use bindings::exports::locket::keyvalue::watcher;
-use locket::guest::keyvalue::store::Bucket;
-use locket::guest::{open, setting};
-use locket::nix::{Stage, StorePath};
-use locket::{Name, Report};
+use locket::keyvalue::store::Bucket;
+use locket::schema::nix::{Stage, StorePath};
+use locket::schema::{Name, Report};
+use locket::{open, setting};
 use nix_store::cache::PORT;
 use nix_store::file;
 use nix_store::proc::output;
@@ -59,9 +59,9 @@ impl watcher::Guest for Nixos {
 /// Switches the host toward the system the declaration `value` encodes states, where the
 /// locket's key signed it, until it has no step to take.
 async fn told(value: &[u8]) -> Result<()> {
-    let host: Name = setting(locket::setting::HOST)?;
+    let host: Name = setting(locket::schema::setting::HOST)?;
     let cache: Cache = setting(PORT)?;
-    let declaration = open(&locket::decode(value)?)?;
+    let declaration = open(&locket::schema::decode(value)?)?;
     let declared = system::declared(&declaration, &host);
     let mut substituted = None;
     loop {
@@ -115,7 +115,7 @@ async fn told(value: &[u8]) -> Result<()> {
 }
 
 /// Runs `command` to its exit.
-async fn ran(command: locket::guest::proc::proc::Command) -> Result<()> {
+async fn ran(command: locket::proc::proc::Command) -> Result<()> {
     output(command).await.map(drop)
 }
 
@@ -258,15 +258,15 @@ mod bindings {
         path: ".",
         world: "locket:nixos-component/nixos",
         with: {
-            "locket:component/types@1.0.0": ::locket::guest::component::types,
-            "locket:keyvalue/store@0.1.0": ::locket::guest::keyvalue::store,
-            "locket:keyvalue/atomics@0.1.0": ::locket::guest::keyvalue::atomics,
-            "locket:proc/proc@1.0.0": ::locket::guest::proc::proc,
+            "locket:component/types@1.0.0": ::locket::component::types,
+            "locket:keyvalue/store@0.1.0": ::locket::keyvalue::store,
+            "locket:keyvalue/atomics@0.1.0": ::locket::keyvalue::atomics,
+            "locket:proc/proc@1.0.0": ::locket::proc::proc,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
-            "wasi:config/store@0.2.0-rc.1": ::locket::guest::config::store,
+            "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
         },
     });
 

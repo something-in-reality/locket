@@ -1,49 +1,16 @@
 //! A component's settings, as its `wasi:config/store` carries them.
 //!
 //! A [`Setting::Sealed`] holds, for each host the setting reaches, the value sealed to that host's
-//! seed ([`seal`]), bound to the component's name and the setting's; on a host it does not reach,
-//! the component lacks the setting. Beside its own, a
-//! component reads [`locket::setting::LOCKET`], [`locket::setting::LOCKET_ID`],
-//! [`locket::setting::HOST`] and, where it is granted `key`, [`locket::setting::KEY`]: the seed
+//! seed ([`Setting::seal`]), bound to the component's name and the setting's; on a host it does not
+//! reach, the component lacks the setting. Beside its own, a
+//! component reads [`schema::setting::LOCKET`], [`schema::setting::LOCKET_ID`],
+//! [`schema::setting::HOST`] and, where it is granted `key`, [`schema::setting::KEY`]: the seed
 //! its host derives for it.
 
-use identity::{Credential, Format as _, Host, Level, Sealed, Seed};
-use locket::Name;
-use locket::declaration::{Component, Declaration, Setting};
+use identity::{Credential, Host};
+use schema::Name;
+use schema::declaration::{Component, Declaration, Setting};
 use wasmtime_wasi_config::WasiConfigVariables;
-
-/// Seals `value`, the setting `setting` of the component `component`, to the host whose seed is
-/// `host`: the bytes [`Setting::Sealed`] holds for the host.
-///
-/// # Examples
-///
-/// ```
-/// use identity::{Root, Seed};
-///
-/// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
-/// let sealed = kernel::setting::seal(&host, "resend", "token", "re_123");
-/// assert!(!sealed.is_empty());
-/// # Ok::<(), identity::Error>(())
-/// ```
-pub fn seal(host: &Seed<Host>, component: &str, setting: &str, value: &str) -> Vec<u8> {
-    host.seal(
-        &[component.as_bytes(), setting.as_bytes()],
-        value.as_bytes(),
-    )
-    .encode()
-}
-
-/// Returns the value [`seal`] sealed to `seed`.
-fn open<L: Level>(
-    seed: &Seed<L>,
-    component: &str,
-    setting: &str,
-    sealed: &[u8],
-) -> identity::Result<String> {
-    let sealed = Sealed::decode(sealed)?;
-    let value = seed.open(&[component.as_bytes(), setting.as_bytes()], &sealed)?;
-    String::from_utf8(value.to_vec()).map_err(|_| identity::Error::Open)
-}
 
 /// Why a component's settings are not given.
 #[derive(Debug, thiserror::Error)]
@@ -78,45 +45,22 @@ pub(crate) fn variables(
                 let Some(sealed) = sealed.get(host) else {
                     continue;
                 };
-                open(credential.seed(), name, setting, sealed).map_err(|source| Error::Open {
-                    setting: setting.clone(),
-                    source,
+                Setting::open(credential.seed(), name, setting, sealed).map_err(|source| {
+                    Error::Open {
+                        setting: setting.clone(),
+                        source,
+                    }
                 })?
             }
         };
         variables.insert(setting.as_str(), value);
     }
-    variables.insert(locket::setting::LOCKET, declaration.locket.as_str());
-    variables.insert(locket::setting::LOCKET_ID, credential.locket().to_string());
-    variables.insert(locket::setting::HOST, host.as_str());
+    variables.insert(schema::setting::LOCKET, declaration.locket.as_str());
+    variables.insert(schema::setting::LOCKET_ID, credential.locket().to_string());
+    variables.insert(schema::setting::HOST, host.as_str());
     if component.grants.key {
         let key = credential.seed().component(name).to_hex();
-        variables.insert(locket::setting::KEY, key.as_str());
+        variables.insert(schema::setting::KEY, key.as_str());
     }
     Ok(variables)
-}
-
-#[cfg(test)]
-mod tests {
-    use identity::Root;
-
-    use super::*;
-
-    fn host(name: &str) -> Seed<Host> {
-        let locket = Seed::<Root>::from_hex(&"07".repeat(32)).expect("a seed");
-        locket
-            .child(&"test".parse().expect("a name"))
-            .child(&name.parse().expect("a name"))
-    }
-
-    // A value sealed to a host opens under its seed, for its component and setting alone.
-    #[test]
-    fn a_sealed_setting_opens_for_its_host_component_and_name() {
-        let sealed = seal(&host("one"), "resend", "token", "re_123");
-        let opened = open(&host("one"), "resend", "token", &sealed).expect("it opens");
-        assert_eq!(opened, "re_123");
-        assert!(open(&host("two"), "resend", "token", &sealed).is_err());
-        assert!(open(&host("one"), "cloudflare", "token", &sealed).is_err());
-        assert!(open(&host("one"), "resend", "key", &sealed).is_err());
-    }
 }

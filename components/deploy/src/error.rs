@@ -1,13 +1,13 @@
 //! [`Error`], why the locket's files do not evaluate, or their derivations are not published.
 
-use locket::deploy::{SecretFile, SecretName};
+use locket::schema::deploy::{SecretFile, SecretName};
 
 /// Why the locket's files do not evaluate, or their derivations are not published.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// A request of locket failed: a program did not start, or the log or a file did not answer.
     #[error(transparent)]
-    Locket(#[from] locket::Error),
+    Locket(#[from] locket::schema::Error),
     /// nix failed.
     #[error(transparent)]
     Nix(nix_store::Error),
@@ -48,7 +48,7 @@ pub enum Error {
     /// A host's system, or a component, has no builder: no component on a host of the platform
     /// it is built on watches `locket:derivation@1`.
     #[error("no builder runs on the platform `{0}` is built on")]
-    NoBuilder(locket::Name),
+    NoBuilder(locket::schema::Name),
     /// A host's service reads a secret no module of the host holds.
     #[error(
         "`{host}` reads the secret `{secret}`, which no module it takes holds: seal \
@@ -56,7 +56,7 @@ pub enum Error {
     )]
     Unsealed {
         /// The host.
-        host: locket::Name,
+        host: locket::schema::Name,
         /// The secret.
         secret: SecretName,
     },
@@ -64,7 +64,7 @@ pub enum Error {
     #[error("`{host}` reads the secret `{secret}`, which each of {} holds", .files.iter().map(|file| format!("`{file}`")).collect::<Vec<_>>().join(", "))]
     SealedTwice {
         /// The host.
-        host: locket::Name,
+        host: locket::schema::Name,
         /// The secret.
         secret: SecretName,
         /// The files that hold it.
@@ -81,15 +81,15 @@ impl From<nix_store::Error> for Error {
     }
 }
 
-impl From<Error> for locket::Error {
+impl From<Error> for locket::schema::Error {
     /// Returns `retry` for a failure that may pass, and otherwise `reject` with what a person
     /// reads: the lines nix wrote last where nix failed, or the error followed by each of its
     /// sources.
-    fn from(error: Error) -> locket::Error {
+    fn from(error: Error) -> locket::schema::Error {
         match error {
             Error::Locket(error) => error,
-            Error::Nix(error) => locket::Error::Reject(error.reason()),
-            error => locket::Error::Reject(locket::Report::new(&error).to_string()),
+            Error::Nix(error) => locket::schema::Error::Reject(error.reason()),
+            error => locket::schema::Error::Reject(locket::schema::Report::new(&error).to_string()),
         }
     }
 }

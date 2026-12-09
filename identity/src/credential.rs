@@ -4,7 +4,6 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use iroh_base::RelayUrl;
-use locket::Name;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -12,6 +11,7 @@ use crate::encoding::Format;
 use crate::error::{Error, Result};
 use crate::id::Id;
 use crate::level::{Component, Host, Level, Locket, Root};
+use crate::name::Name;
 use crate::seed::Seed;
 
 /// A principal's identity on its host: a host's, `Credential<Host>`, or a component's,

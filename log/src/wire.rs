@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::Peers;
 use crate::consensus::{LogId, Member, SnapshotMeta, Types, Vote};
 use crate::event::{Offset, Put};
-use locket::Topic;
+use schema::Topic;
 
 /// A request to the log on a store host.
 #[derive(Debug, Serialize, Deserialize)]

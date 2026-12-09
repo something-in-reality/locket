@@ -8,14 +8,14 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// What `identity` refuses.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The text is not a value of the type it was parsed as.
+    /// The text is not a value of the type it was parsed as: a name or an id.
     #[error("invalid `{found}`: expected {expected}")]
     Value {
         /// The type and its grammar.
         expected: &'static str,
         /// The text offered.
         found: String,
-        /// What iroh's parse refused, for an endpoint id.
+        /// What iroh's parse refused, for an id.
         source: Option<iroh_base::KeyParsingError>,
     },
     /// The root seed file does not hold a seed.
@@ -37,6 +37,9 @@ pub enum Error {
     /// The sealed bytes fail authentication under this seed and associated data.
     #[error("failed to open sealed bytes")]
     Open,
+    /// The signature is not the key's over the message.
+    #[error("failed to verify the signature")]
+    Signature,
     /// Another version of locket wrote the bytes.
     #[error("unsupported version {found} of {format}: expected {expected}")]
     Version {
@@ -64,9 +67,6 @@ pub enum Error {
         /// What postcard refused.
         source: postcard::Error,
     },
-    /// The text is not a name.
-    #[error(transparent)]
-    Name(#[from] locket::Error),
     /// An I/O error.
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -96,15 +96,12 @@ pub enum Words {
 mod tests {
     use std::error::Error as _;
 
-    use locket::Report;
-
-    // A decoding's report names postcard's refusal after its own message.
+    // A decoding's source is postcard's refusal.
     #[test]
-    fn report_of_a_decoding_names_postcards_refusal() {
+    fn a_decoding_has_postcards_refusal_as_its_source() {
         let error = crate::Credential::<crate::Host>::try_from(&[][..])
             .expect_err("no credential is empty");
-        let report = Report::new(&error).to_string();
-        let source = error.source().expect("a decoding has a source").to_string();
-        assert_eq!(report, format!("{error}: {source}"));
+        let source = error.source().expect("a decoding has a source");
+        assert!(source.is::<postcard::Error>(), "{source}");
     }
 }

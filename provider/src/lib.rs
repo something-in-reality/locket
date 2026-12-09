@@ -10,14 +10,14 @@
 //! stated and what the account holds that the provider marked, refused by [`unmarked`] where the
 //! account holds, unmarked, a thing of a stated resource's name.
 //!
-//! A provider sends a vendor's API its requests through `locket::guest::http`. [`image`] reads a
+//! A provider sends a vendor's API its requests through `locket::http`. [`image`] reads a
 //! machine's image, decompressed, from the directory the setting [`image::IMAGES`] names, and
 //! [`disk`] writes a host's credential where its machine reads it.
 
 use std::collections::BTreeMap;
 
-use locket::provider::{Change, Outcome};
-use locket::{Error, Result};
+use locket::schema::provider::{Change, Outcome};
+use locket::schema::{Error, Result};
 
 pub mod disk;
 pub mod image;

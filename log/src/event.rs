@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use locket::{Keep, Topic};
+use schema::{Keep, Topic};
 use serde::{Deserialize, Serialize};
 
 /// A position in the log: one sequence across every topic, from zero.

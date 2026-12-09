@@ -1,9 +1,8 @@
-//! The locket's root of trust: the seed hierarchy, sealing, the declaration's signature, PASETO
-//! tokens ([`paseto`]), the boot [`Credential`], the persisted [`Format`], atomic file writes
+//! The locket's root of trust: the [`Name`]s keys derive by, the seed hierarchy, sealing,
+//! signatures, the boot [`Credential`], the persisted [`Format`], atomic file writes
 //! ([`file`](mod@file), on Unix).
 //!
-//! One root [`Seed`] derives every persistent key, level by level, each child by
-//! [`Name`](locket::Name):
+//! One root [`Seed`] derives every persistent key, level by level, each child by [`Name`]:
 //!
 //! ```text
 //! Seed<Root>                the key
@@ -16,8 +15,7 @@
 //! sealing key; a host's seed also derives its SSH host and user keys, and a locket's seed each
 //! secret it derives in place of one sealed in a file ([`Seed::secret`]). Whoever derives a seed
 //! opens what is sealed to it, so authority flows down the hierarchy. The locket seed's endpoint
-//! key signs each declaration ([`Seed::sign`]), which every host opens under the locket's id
-//! ([`Signed::open`](locket::declaration::Signed::open)).
+//! key signs bytes ([`Seed::sign`]), and the locket's id verifies them ([`Id::verify`]).
 //!
 //! No key is generated on a host and none is copied between hosts. A principal on a host holds
 //! one [`Credential`]: its seed, the names of its locket and host, the locket's id, and the
@@ -66,7 +64,7 @@ pub mod file;
 mod fixture;
 mod id;
 mod level;
-pub mod paseto;
+mod name;
 mod sealed;
 mod seed;
 
@@ -74,8 +72,9 @@ pub use credential::{Credential, Names};
 pub use encoding::Format;
 pub use error::{Error, Result, Words};
 pub use id::Id;
-pub use iroh_base::{EndpointId, RelayUrl, SecretKey};
+pub use iroh_base::{EndpointId, RelayUrl, SecretKey, Signature};
 pub use level::{Component, Host, Level, Locket, Parent, Root};
+pub use name::Name;
 pub use sealed::Sealed;
 pub use seed::Seed;
 

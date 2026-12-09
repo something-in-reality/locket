@@ -1,0 +1,30 @@
+[package]
+name = "schema"
+description = "What locket signs, logs and sends"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The names, ids, seeds and signatures the declaration holds and is signed with.
+identity.workspace = true
+serde.workspace = true
+postcard.workspace = true
+postcard-schema.workspace = true
+thiserror.workspace = true
+blake3.workspace = true
+# A period a topic keeps, as `30 days`.
+jiff.workspace = true
+# `Topic` through its `Display` and `FromStr`, and a grant's words in `component.toml`.
+serde_with.workspace = true
+
+[dev-dependencies]
+expect-test.workspace = true
+hex.workspace = true
+proptest.workspace = true
+trybuild.workspace = true

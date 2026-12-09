@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
-use locket::declaration::Declaration;
-use locket::provider::{Kind, Record};
+use schema::declaration::Declaration;
+use schema::provider::{Kind, Record};
 
 use crate::Refusal;
 
@@ -103,10 +103,10 @@ fn public(address: &str) -> Option<Kind> {
 
 #[cfg(test)]
 mod tests {
-    use locket::Hash;
-    use locket::blob::Object;
-    use locket::declaration::{Component, Grants, Host, Platform, Source, World};
-    use locket::interface::HTTP_HANDLER;
+    use schema::Hash;
+    use schema::blob::Object;
+    use schema::declaration::{Component, Grants, Host, Platform, Source, World};
+    use schema::interface::HTTP_HANDLER;
 
     use super::*;
 
@@ -126,7 +126,6 @@ mod tests {
                 .map(|host| host.parse().expect("a name"))
                 .collect(),
             names: owned(names),
-            access: Vec::new(),
             settings: BTreeMap::new(),
             grants: Grants::default(),
             memory: 1 << 20,
@@ -136,30 +135,33 @@ mod tests {
     /// `site` serves two names; `reverse-proxy` imports `wasi:http/handler` on `edge` and `west`.
     fn declaration() -> Declaration {
         let host = || Host {
-            id: iroh_base::SecretKey::from_bytes(&[1; 32]).public().into(),
+            id: iroh_base::SecretKey::from_bytes(&[1; 32])
+                .public()
+                .to_string()
+                .parse()
+                .expect("an endpoint id is a host's id"),
             platform: Platform::X86_64Linux,
             system: None,
             machine: None,
         };
         Declaration {
-            locket: locket::Name::from_static("home"),
+            locket: schema::Name::from_static("home"),
             serial: 1,
             hosts: ["edge", "west", "store"]
-                .map(|name| (locket::Name::from_static(name), host()))
+                .map(|name| (schema::Name::from_static(name), host()))
                 .into(),
-            stores: vec![locket::Name::from_static("store")],
+            stores: vec![schema::Name::from_static("store")],
             components: BTreeMap::from([
                 (
-                    locket::Name::from_static("reverse-proxy"),
+                    schema::Name::from_static("reverse-proxy"),
                     component(&["edge", "west"], &[HTTP_HANDLER], &[]),
                 ),
                 (
-                    locket::Name::from_static("site"),
+                    schema::Name::from_static("site"),
                     component(&["store"], &[], &["example.org", "www.example.org"]),
                 ),
             ]),
             topics: BTreeMap::new(),
-            issuer: None,
         }
     }
 

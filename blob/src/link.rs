@@ -3,7 +3,7 @@
 
 use kernel::State;
 use kernel::pipe::WriteConsumer;
-use locket::declaration::Mode;
+use schema::declaration::Mode;
 use wasmtime::component::{Accessor, FutureReader, HasData, Resource, ResourceTable, StreamReader};
 
 use crate::Error;
@@ -48,7 +48,7 @@ type Answer<T> = wasmtime::Result<Result<T, types::Error>>;
 /// Returns `answer` as a function of `locket:blobstore` answers it: its error and its causes as
 /// text.
 fn answer<T>(answer: Result<T, Error>) -> Answer<T> {
-    Ok(answer.map_err(|error| locket::Report::new(error).to_string()))
+    Ok(answer.map_err(|error| schema::Report::new(error).to_string()))
 }
 
 /// Puts `objects` in the importer's slot, and defines `locket:blobstore`'s three interfaces in

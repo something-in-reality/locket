@@ -1,4 +1,4 @@
-# Exports `wasi:http/handler`: each response's body is the principal its request names.
+# Exports `wasi:http/handler`: each response's body is its request's path.
 [package]
 name = "guest-web"
 edition.workspace = true

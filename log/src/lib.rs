@@ -25,7 +25,7 @@ mod wire;
 
 use std::io;
 
-use locket::Topic;
+use schema::Topic;
 
 pub use crate::client::Log;
 pub use crate::error::{Error, Result};

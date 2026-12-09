@@ -9,7 +9,7 @@
 //! `wit/` also holds the packages the tool's worlds use, as links to the contract's: a
 //! component's `deps` is `wit/`.
 
-use locket::{Event, Hash, Schema, Topic};
+use locket::schema::{Event, Hash, Schema, Topic};
 use serde::{Deserialize, Serialize};
 
 /// The container of transcripts, each the object `<workload>.bin`.
@@ -24,8 +24,6 @@ pub struct Proof {
     pub steps: u32,
     /// The transcript's object in [`TRANSCRIPTS`].
     pub transcript: String,
-    /// The principal that asked for it, as the header `locket-principal` writes one.
-    pub requester: String,
 }
 
 impl Event for Proof {
@@ -129,16 +127,15 @@ mod tests {
             workload: "w".into(),
             steps: 1,
             transcript: "w.bin".into(),
-            requester: "anonymous".into(),
         };
         assert_eq!(proof.key(), "w");
     }
 
     #[test]
     fn schemas() {
-        let hash = hex::encode(locket::schema_hash::<Proof>());
+        let hash = hex::encode(locket::schema::schema_hash::<Proof>());
         expect![[r#"
-            Proof 0a4a05284d3a9c93
+            Proof c30606b1784b51a8
         "#]]
         .assert_eq(&format!("Proof {hash}\n"));
     }

@@ -1,4 +1,0 @@
-memory = "64 MiB"
-
-[grants]
-topics = { "verify:proofs@1" = ["consume"], "locket:mail@1" = ["produce"] }

@@ -22,17 +22,17 @@ use std::time::Duration;
 use common::{Natives, copy, name, source, topic, wasm, within};
 use expect_test::expect;
 use futures::FutureExt as _;
-use identity::{Credential, EndpointId, Format as _, Host, Names, Root, Sealed, Seed};
+use identity::{Credential, EndpointId, Host, Names, Root, Seed};
 use kernel::proc::Command as Program;
 use kernel::test::{Locket, Output, Programs};
 use kernel::{Directories, Kernel};
-use locket::Name;
-use locket::declaration::{Declaration, Setting, Signed};
-use locket::kernel::{Diagnostic, Status};
-use locket::{Event as _, native};
 use locket_cli::files::{self, Files};
 use locket_cli::{Command, Exit, Machine, Options, Refusal, Release};
 use log::{Offset, Put};
+use schema::Name;
+use schema::declaration::{Declaration, Setting, Signed};
+use schema::kernel::{Diagnostic, Status};
+use schema::{Event as _, native};
 
 use crate::vendors::{
     ADDRESS, Cloudflare, Google, PROJECT, SERVICE_ACCOUNT_KEY, credential, disk, esp, frame,
@@ -300,7 +300,7 @@ async fn built(files: &str) -> Test {
     std::fs::write(
         test.release()
             .images
-            .join(Release::image(locket::declaration::Platform::Aarch64Linux)),
+            .join(Release::image(schema::declaration::Platform::Aarch64Linux)),
         frame(&disk()),
     )
     .expect("the image");
@@ -442,8 +442,8 @@ impl Test {
             .last()
             .and_then(|event| event.value.clone())
             .expect("a declaration is published");
-        let signed: Signed = locket::decode(&value).expect("a signed declaration");
-        locket::decode(&signed.declaration).expect("a declaration")
+        let signed: Signed = schema::decode(&value).expect("a signed declaration");
+        schema::decode(&signed.declaration).expect("a declaration")
     }
 
     /// Returns the status `host` published.
@@ -453,7 +453,7 @@ impl Test {
             .get(native::KERNEL, &Status::TOPIC, host)
             .await
             .expect("the log answers");
-        locket::decode(event?.value.as_deref()?).ok()
+        schema::decode(event?.value.as_deref()?).ok()
     }
 }
 
@@ -507,7 +507,6 @@ async fn diff_shows_the_changes_every_grant_and_each_provider_s_plan_and_changes
         + topic locket:declaration@1: keeps every event
         + topic locket:derivation@1: keeps 30 days
         + topic locket:diagnostic@1: keeps 30 days
-        + topic locket:mail@1: keeps 30 days
         + topic locket:nar@1: keeps the newest of each key
         + topic locket:narinfo@1: keeps the newest of each key
         + topic locket:position@1: keeps the newest of each key
@@ -677,13 +676,8 @@ async fn a_sealed_setting_reaches_only_the_host_that_runs_its_component() {
         panic!("the setting is sealed");
     };
     assert_eq!(sealed.keys().collect::<Vec<_>>(), [LAPTOP]);
-    let opened = |host: &str| {
-        let sealed = Sealed::decode(&sealed[LAPTOP]).expect("sealed");
-        test.host(host)
-            .open(&[b"deploy".as_slice(), b"token".as_slice()], &sealed)
-            .map(|value| value.to_vec())
-    };
-    assert_eq!(opened(LAPTOP).expect("it opens on its host"), b"hunter2");
+    let opened = |host: &str| Setting::open(&test.host(host), "deploy", "token", &sealed[LAPTOP]);
+    assert_eq!(opened(LAPTOP).expect("it opens on its host"), "hunter2");
     assert!(opened(EXETER).is_err());
 }
 
@@ -730,14 +724,11 @@ async fn a_secret_a_host_s_service_or_user_reads_is_a_setting_of_the_host_s_open
             panic!("the setting is sealed");
         };
         assert_eq!(sealed.keys().collect::<Vec<_>>(), [EXETER]);
-        let sealed = Sealed::decode(&sealed[EXETER]).expect("sealed");
-        let opened = test
-            .host(EXETER)
-            .open(&[b"secrets".as_slice(), place.as_bytes()], &sealed);
-        opened.expect("it opens on its host").to_vec()
+        let opened = Setting::open(&test.host(EXETER), "secrets", place, &sealed[EXETER]);
+        opened.expect("it opens on its host")
     };
-    assert_eq!(opened("resend-key"), b"re_789");
-    assert_eq!(opened("dyl/netrc"), b"machine example.org");
+    assert_eq!(opened("resend-key"), "re_789");
+    assert_eq!(opened("dyl/netrc"), "machine example.org");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -752,7 +743,7 @@ async fn status_and_logs_print_what_the_log_holds() {
     let put = Put {
         topic: Diagnostic::TOPIC,
         key: String::new(),
-        value: Some(locket::encode(&diagnostic)),
+        value: Some(schema::encode(&diagnostic)),
         when: None,
     };
     test.log()

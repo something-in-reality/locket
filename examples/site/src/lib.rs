@@ -1,8 +1,7 @@
 //! `site`: the pages of the verification tool.
 //!
-//! `/` lists the proofs of `verify:proofs@1` and names the principal the kernel names for the
-//! request; its form posts to `/prove`, which asks `verify:prover` for a proof with that
-//! principal as its requester and sends the person back to `/`. A form from another site is
+//! `/` lists the proofs of `verify:proofs@1`; its form posts to `/prove`, which asks
+//! `verify:prover` for a proof and sends the person back to `/`. A form from another site is
 //! refused. `/transcript/<workload>` is the transcript of the workload's proof, streamed from
 //! `verify:transcripts@1`.
 
@@ -15,8 +14,8 @@ use http::header::{self, HeaderValue};
 use http::request::Parts;
 use http::{Method, StatusCode};
 use http_body_util::{BodyExt as _, Full, Limited};
-use locket::guest::{Container, Topic, principal};
-use locket::{Error, Principal, Result};
+use locket::schema::{Error, Result};
+use locket::{Container, Topic};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use verify::{Proof, TRANSCRIPTS};
 use wasip3::http::types::{ErrorCode, Fields, Request, Response};
@@ -81,18 +80,15 @@ pub fn workload(path: &str) -> Option<String> {
     Some(percent_decode_str(encoded).decode_utf8().ok()?.into_owned())
 }
 
-/// Returns the page that lists `proofs`, for `principal`, with the form that asks for a proof.
-pub fn proofs(principal: &Principal, proofs: &[Proof]) -> String {
-    let mut body = format!(
-        "<p>You are <code>{}</code>.</p>",
-        escape(&principal.to_string())
-    );
+/// Returns the page that lists `proofs`, with the form that asks for a proof.
+pub fn proofs(proofs: &[Proof]) -> String {
+    let mut body = String::new();
     if proofs.is_empty() {
         body.push_str("<p>Nothing has been proved yet.</p>");
     } else {
         body.push_str(concat!(
             "<table><thead><tr><th>Workload</th><th>Steps</th><th>Transcript</th>",
-            "<th>Asked by</th></tr></thead><tbody>",
+            "</tr></thead><tbody>",
         ));
         for proof in proofs {
             let link = utf8_percent_encode(&proof.workload, NON_ALPHANUMERIC);
@@ -100,15 +96,13 @@ pub fn proofs(principal: &Principal, proofs: &[Proof]) -> String {
                 body,
                 concat!(
                     "<tr><td>{workload}</td><td>{steps}</td>",
-                    r#"<td><a href="{prefix}{link}">{transcript}</a></td>"#,
-                    "<td><code>{requester}</code></td></tr>",
+                    r#"<td><a href="{prefix}{link}">{transcript}</a></td></tr>"#,
                 ),
                 workload = escape(&proof.workload),
                 steps = proof.steps,
                 prefix = TRANSCRIPT,
                 link = link,
                 transcript = escape(&proof.transcript),
-                requester = escape(&proof.requester),
             );
         }
         body.push_str("</tbody></table>");
@@ -215,7 +209,7 @@ impl Guest for Site {
                 Err(error) => failed(&error),
             },
             (&Method::GET, "/", _) => match listed().await {
-                Ok(listed) => html(StatusCode::OK, proofs(&principal(&parts.headers), &listed)),
+                Ok(listed) => html(StatusCode::OK, proofs(&listed)),
                 Err(error) => failed(&error),
             },
             (&Method::POST, "/prove", _) => asked(&parts, body).await,
@@ -237,8 +231,8 @@ async fn listed() -> Result<Vec<Proof>> {
     Topic::<Proof>::open().await?.values().await
 }
 
-/// Asks for the proof the form `body` states, from the principal `parts` names, and answers the
-/// redirect to `/`; refuses a form of another origin.
+/// Asks for the proof the form `body` states, and answers the redirect to `/`; refuses a form of
+/// another origin.
 async fn asked(parts: &Parts, body: IncomingRequestBody) -> Page {
     let origin = parts
         .headers
@@ -256,8 +250,7 @@ async fn asked(parts: &Parts, body: IncomingRequestBody) -> Page {
         let text = "The form names no workload, or no number of steps.";
         return html(StatusCode::BAD_REQUEST, message("Refused", text));
     };
-    let requester = principal(&parts.headers).to_string();
-    match prover::prove(workload, steps, requester).await {
+    match prover::prove(workload, steps).await {
         Ok(_) => see_other("/"),
         Err(error) => failed(&error.into()),
     }
@@ -301,11 +294,11 @@ mod bindings {
         path: ".",
         world: "verify:site-component/site",
         with: {
-            "locket:component/types@1.0.0": ::locket::guest::component::types,
-            "locket:keyvalue/store@0.1.0": ::locket::guest::keyvalue::store,
-            "locket:blobstore/types@0.1.0": ::locket::guest::blobstore::types,
-            "locket:blobstore/container@0.1.0": ::locket::guest::blobstore::container,
-            "locket:blobstore/blobstore@0.1.0": ::locket::guest::blobstore::blobstore,
+            "locket:component/types@1.0.0": ::locket::component::types,
+            "locket:keyvalue/store@0.1.0": ::locket::keyvalue::store,
+            "locket:blobstore/types@0.1.0": ::locket::blobstore::types,
+            "locket:blobstore/container@0.1.0": ::locket::blobstore::container,
+            "locket:blobstore/blobstore@0.1.0": ::locket::blobstore::blobstore,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:http/types@0.3.2": ::wasip3::http::types,
             "verify:prover/prover@1.0.0": generate,
@@ -326,23 +319,20 @@ mod tests {
             workload: workload.into(),
             steps: 7,
             transcript: format!("{workload}.bin"),
-            requester: "person:alice@example.org".into(),
         }
     }
 
     #[test]
-    fn the_list_names_the_principal_and_links_each_proof_s_transcript() {
-        let person = Principal::Person("alice@example.org".into());
-        expect![[r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Proofs</title></head><body><main><h1>Proofs</h1><p>You are <code>person:alice@example.org</code>.</p><table><thead><tr><th>Workload</th><th>Steps</th><th>Transcript</th><th>Asked by</th></tr></thead><tbody><tr><td>sha chain</td><td>7</td><td><a href="/transcript/sha%20chain">sha chain.bin</a></td><td><code>person:alice@example.org</code></td></tr></tbody></table><form method="post" action="/prove"><label for="workload">Workload</label><input id="workload" name="workload" required maxlength="256"><label for="steps">Steps</label><input id="steps" name="steps" type="number" min="1" required><button type="submit">Prove</button></form></main></body></html>"#]]
-        .assert_eq(&proofs(&person, &[proof("sha chain")]));
-        let empty = proofs(&Principal::Anonymous, &[]);
-        assert!(empty.contains("<p>You are <code>anonymous</code>.</p>"));
+    fn the_list_links_each_proof_s_transcript() {
+        expect![[r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Proofs</title></head><body><main><h1>Proofs</h1><table><thead><tr><th>Workload</th><th>Steps</th><th>Transcript</th></tr></thead><tbody><tr><td>sha chain</td><td>7</td><td><a href="/transcript/sha%20chain">sha chain.bin</a></td></tr></tbody></table><form method="post" action="/prove"><label for="workload">Workload</label><input id="workload" name="workload" required maxlength="256"><label for="steps">Steps</label><input id="steps" name="steps" type="number" min="1" required><button type="submit">Prove</button></form></main></body></html>"#]]
+        .assert_eq(&proofs(&[proof("sha chain")]));
+        let empty = proofs(&[]);
         assert!(empty.contains("<p>Nothing has been proved yet.</p>"));
     }
 
     #[test]
     fn the_list_escapes_what_it_lists() {
-        let page = proofs(&Principal::Anonymous, &[proof("<b>&")]);
+        let page = proofs(&[proof("<b>&")]);
         assert!(page.contains("<td>&lt;b&gt;&amp;</td>"));
         assert!(!page.contains("<b>"));
     }

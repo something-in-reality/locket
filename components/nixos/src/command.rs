@@ -5,8 +5,8 @@
 //! `systemd-run` starts, as `nixos-rebuild` runs it, so an activation outlives the kernel it
 //! restarts.
 
-use locket::guest::proc::proc::Command;
-use locket::nix::StorePath;
+use locket::proc::proc::Command;
+use locket::schema::nix::StorePath;
 use nix_store::log::LINES;
 use nix_store::proc::command;
 use nix_store::system::{CURRENT, PROFILE, READLINK};

@@ -5,8 +5,8 @@
 
 use kernel::bindings::Bucket;
 use kernel::bindings::keyvalue::store::{self, KeyResponse};
-use locket::Topic;
-use locket::declaration::Use;
+use schema::Topic;
+use schema::declaration::Use;
 use wasmtime::component::{Accessor, Resource};
 
 use super::bindings::locket::keyvalue::{atomics, batch};
@@ -323,7 +323,7 @@ async fn increment(
         let puts = vec![put(
             topic,
             key.clone(),
-            Some(locket::encode(&sum)),
+            Some(schema::encode(&sum)),
             Some(when),
         )];
         match access.append(puts).await {

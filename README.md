@@ -18,18 +18,20 @@ Locket makes a set of machines one computer.
 - A **controller** is a component that watches the log and reconciles toward it. A
   **provider** is a component for one vendor account: it plans, then applies, and touches only
   what it made.
-- A **principal** is who makes a request: a component on a host, a person, or nobody.
+- A **principal** is who makes a request: a component on a host, the operator, or nobody.
 
-The design is `CLAUDE.md`. The interfaces are the WIT under `locket/wit`, and the contract's
-Rust is the crate `locket`, whose rustdoc is the reference.
+The design is `CLAUDE.md`. The interfaces are the WIT under `locket/wit`. What is signed, logged
+or sent is the crate `schema`, and a component is written against the crate `locket`; their
+rustdoc is the reference.
 
 | Path | Holds |
 |---|---|
-| `locket/` | The contract |
+| `schema/` | What is signed, logged or sent |
+| `locket/` | What a component is written against, and the WIT |
 | `kernel/`, `log/`, `blob/`, `ssh/` | The native components |
 | `components/` | The WebAssembly components |
 | `bin/locket/` | The `locket` command |
 | `manifest/`, `identity/` | `locket.toml` as types; the key and what derives from it |
-| `examples/` | A verification tool written as three components |
+| `examples/` | A verification tool written as two components |
 | `tests/` | A whole locket in one process |
 | `nix/` | The packages, the image and the modules |

@@ -10,8 +10,8 @@ use std::borrow::Cow;
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use locket::provider::{Change, Kind, Record};
-use locket::{Error, Result};
+use locket::schema::provider::{Change, Kind, Record};
+use locket::schema::{Error, Result};
 
 use crate::wire::{Data, DnsRecord, WriteRecord, Zone};
 

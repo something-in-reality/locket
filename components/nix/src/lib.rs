@@ -13,11 +13,11 @@ pub mod claim;
 
 use bindings::exports::locket::keyvalue::watcher;
 use build::Held;
-use locket::declaration::Declaration;
-use locket::guest::keyvalue::store::Bucket;
-use locket::guest::{Topic, setting};
-use locket::nix::{Derivation, Run, State};
-use locket::{Name, Report};
+use locket::keyvalue::store::Bucket;
+use locket::schema::declaration::Declaration;
+use locket::schema::nix::{Derivation, Run, State};
+use locket::schema::{Name, Report};
+use locket::{Topic, setting};
 use nix_store::cache::PORT;
 use nix_store::reconcile::retry;
 use nix_store::{Cache, Result};
@@ -37,8 +37,8 @@ impl watcher::Guest for Nix {
 
 /// Claims and realises the derivation `value` encodes, where this builder claims it.
 async fn told(value: &[u8]) -> Result<()> {
-    let derivation: Derivation = locket::decode(value)?;
-    let host: Name = setting(locket::setting::HOST)?;
+    let derivation: Derivation = locket::schema::decode(value)?;
+    let host: Name = setting(locket::schema::setting::HOST)?;
     let cache: Cache = setting(PORT)?;
     let declaration = declaration().await?;
     let runs = Topic::<Run>::open().await?;
@@ -72,10 +72,11 @@ async fn told(value: &[u8]) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Returns [`locket::Error::Retry`] where none is published yet.
+/// Returns [`locket::schema::Error::Retry`] where none is published yet.
 async fn declaration() -> Result<Declaration> {
-    let declaration = locket::guest::declaration().await?;
-    Ok(declaration.ok_or_else(|| locket::Error::Retry("no declaration is published".into()))?)
+    let declaration = locket::declaration().await?;
+    Ok(declaration
+        .ok_or_else(|| locket::schema::Error::Retry("no declaration is published".into()))?)
 }
 
 /// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Nix`].
@@ -88,18 +89,18 @@ mod bindings {
         path: ".",
         world: "locket:nix-component/nix",
         with: {
-            "locket:component/types@1.0.0": ::locket::guest::component::types,
-            "locket:keyvalue/store@0.1.0": ::locket::guest::keyvalue::store,
-            "locket:keyvalue/atomics@0.1.0": ::locket::guest::keyvalue::atomics,
-            "locket:blobstore/types@0.1.0": ::locket::guest::blobstore::types,
-            "locket:blobstore/container@0.1.0": ::locket::guest::blobstore::container,
-            "locket:blobstore/blobstore@0.1.0": ::locket::guest::blobstore::blobstore,
-            "locket:proc/proc@1.0.0": ::locket::guest::proc::proc,
+            "locket:component/types@1.0.0": ::locket::component::types,
+            "locket:keyvalue/store@0.1.0": ::locket::keyvalue::store,
+            "locket:keyvalue/atomics@0.1.0": ::locket::keyvalue::atomics,
+            "locket:blobstore/types@0.1.0": ::locket::blobstore::types,
+            "locket:blobstore/container@0.1.0": ::locket::blobstore::container,
+            "locket:blobstore/blobstore@0.1.0": ::locket::blobstore::blobstore,
+            "locket:proc/proc@1.0.0": ::locket::proc::proc,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
-            "wasi:config/store@0.2.0-rc.1": ::locket::guest::config::store,
+            "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
         },
     });
 

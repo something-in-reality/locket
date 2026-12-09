@@ -4,8 +4,9 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::str::FromStr;
 
-use iroh_base::EndpointId;
-use locket::declaration::{HostId, LocketId};
+use iroh_base::{EndpointId, Signature};
+use postcard_schema::Schema;
+use postcard_schema::schema::NamedType;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -14,8 +15,10 @@ use crate::level::{Component, Host, Level, Locket};
 /// The public half of a [`Seed<L>`](crate::Seed): its endpoint id, typed by level.
 ///
 /// Created by [`Seed::id`](crate::Seed::id). `Display`, `FromStr` and serde use the endpoint id's
-/// forms, so an `Id<L>` and an [`EndpointId`] encode alike. Only a host's and a component's ids
-/// convert into an [`EndpointId`]: the locket and the root bind no endpoint.
+/// forms, so an `Id<L>` and an [`EndpointId`] encode alike: its postcard is the key's 32 bytes,
+/// and decoding refuses bytes that are no ed25519 public key. Only a host's and a component's ids
+/// convert into an [`EndpointId`]: the locket and the root bind no endpoint. A locket's id
+/// verifies what its seed signs ([`Id::verify`]).
 ///
 /// # Examples
 ///
@@ -54,11 +57,29 @@ impl<L: Level> Id<L> {
     }
 }
 
-/// Returns the id the declaration is opened against
-/// ([`Signed::open`](locket::declaration::Signed::open)).
-impl From<Id<Locket>> for LocketId {
-    fn from(id: Id<Locket>) -> Self {
-        LocketId::from(id.endpoint_id)
+impl Id<Locket> {
+    /// Verifies that the locket's seed signed `message` with `signature`
+    /// ([`Seed::sign`](crate::Seed::sign)).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Root, Seed};
+    ///
+    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
+    /// let signature = locket.sign(b"serial 1");
+    /// assert!(locket.id().verify(b"serial 1", &signature).is_ok());
+    /// assert!(locket.id().verify(b"serial 2", &signature).is_err());
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Signature`] where the signature is not the locket's seed's over `message`.
+    pub fn verify(&self, message: &[u8], signature: &Signature) -> Result<()> {
+        self.endpoint_id
+            .verify(message, signature)
+            .map_err(|_| Error::Signature)
     }
 }
 
@@ -66,13 +87,6 @@ impl From<Id<Locket>> for LocketId {
 impl From<Id<Host>> for EndpointId {
     fn from(id: Id<Host>) -> Self {
         id.endpoint_id
-    }
-}
-
-/// Returns the id the declaration states the host with.
-impl From<Id<Host>> for HostId {
-    fn from(id: Id<Host>) -> Self {
-        HostId::from(id.endpoint_id)
     }
 }
 
@@ -107,6 +121,11 @@ impl<L: Level> FromStr for Id<L> {
     }
 }
 
+impl<L> Schema for Id<L> {
+    /// 32 bytes': the endpoint key's.
+    const SCHEMA: &'static NamedType = <[u8; 32]>::SCHEMA;
+}
+
 impl<L: Level> fmt::Debug for Id<L> {
     /// Writes the level and the endpoint id's hex, as `Id<Host>(…)`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -135,6 +154,40 @@ mod tests {
     fn debug_names_the_level_and_the_endpoint_id() {
         let id = fixture::seed::<Host>([7; 32]).id();
         assert_eq!(format!("{id:?}"), format!("Id<Host>({id})"));
+    }
+
+    // Bytes that are no ed25519 public key do not decode as an id.
+    #[test]
+    fn bytes_off_the_curve_are_no_id() {
+        let off_curve = (0..=u8::MAX)
+            .map(|byte| {
+                let mut bytes = [0; 32];
+                bytes[0] = byte;
+                bytes
+            })
+            .find(|bytes| EndpointId::from_bytes(bytes).is_err())
+            .expect("bytes that are no ed25519 public key");
+        let encoded = postcard::to_allocvec(&off_curve).expect("bytes encode");
+        assert!(postcard::from_bytes::<Id<Host>>(&encoded).is_err());
+    }
+
+    // A locket's signature verifies under its own id alone, and over its own message alone.
+    #[test]
+    fn a_signature_verifies_under_its_locket_and_message_alone() {
+        let (locket, other) = (
+            fixture::seed::<Locket>([1; 32]),
+            fixture::seed::<Locket>([2; 32]),
+        );
+        let signature = locket.sign(b"one");
+        assert!(locket.id().verify(b"one", &signature).is_ok());
+        assert!(matches!(
+            locket.id().verify(b"two", &signature),
+            Err(Error::Signature)
+        ));
+        assert!(matches!(
+            other.id().verify(b"one", &signature),
+            Err(Error::Signature)
+        ));
     }
 
     proptest! {

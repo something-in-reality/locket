@@ -1,5 +1,0 @@
-memory = "64 MiB"
-
-[grants]
-http = ["api.resend.com"]
-topics = { "locket:mail@1" = ["consume"] }

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use locket::nix::StorePath;
+use locket::schema::nix::StorePath;
 use nix_store::Narinfo;
 
 /// What the cache removes: narinfos by their store paths' hash parts, and NARs by file name.

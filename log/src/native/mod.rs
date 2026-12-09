@@ -5,7 +5,7 @@
 //! The store hosts are the declaration's `stores`; a host among them opens its [`Server`] and
 //! applies the declaration's members and topics to it. The host's one [`Log`] follows the
 //! declaration: its store hosts, and its own server where it has one. Every request between
-//! hosts, a client's and Raft's alike, is a [`locket::log::Request`] from `log` to `log`, through
+//! hosts, a client's and Raft's alike, is a [`schema::log::Request`] from `log` to `log`, through
 //! the kernel, which admits it from a host's `log` alone. A store host admits an append or a read
 //! by the author's grant, where the author is the component the requesting host's `log` names
 //! and the host the request came from.
@@ -29,9 +29,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use kernel::{Handler, Importer, Kernel, Message, Native, State};
-use locket::declaration::{Declaration, Use};
-use locket::native::LOG;
-use locket::{Name, Placement, Principal, Topic};
+use schema::declaration::{Declaration, Use};
+use schema::native::LOG;
+use schema::{Name, Placement, Principal, Topic};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime::component::{HasData, ResourceTable};
@@ -166,22 +166,22 @@ impl Native for Component {
 }
 
 impl Handler for Component {
-    type Request = locket::log::Request;
+    type Request = schema::log::Request;
 
     /// Answers a request of the `log` of another host, or of this one, with this host's store.
     fn handle(
         &self,
         principal: Principal,
-        request: Message<locket::log::Request>,
-    ) -> BoxFuture<'static, locket::Result<Message<Vec<u8>>>> {
+        request: Message<schema::log::Request>,
+    ) -> BoxFuture<'static, schema::Result<Message<Vec<u8>>>> {
         let shared = self.shared.clone();
         Box::pin(async move {
             let placement = principal
                 .placement()
                 .expect("the kernel admits a request from a component alone");
-            let locket::log::Request(request) = request.value;
+            let schema::log::Request(request) = request.value;
             let store = shared.store().await;
-            let store = store.ok_or_else(|| locket::Error::Retry("no store here".into()))?;
+            let store = store.ok_or_else(|| schema::Error::Retry("no store here".into()))?;
             Ok(Message::from(store.handle(&placement.host, request).await))
         })
     }
@@ -288,7 +288,7 @@ impl Peers for Wire {
         let (kernel, host) = (self.0.clone(), host.parse::<Name>());
         async move {
             let host = host.map_err(io::Error::other)?;
-            let request = locket::log::Request(request);
+            let request = schema::log::Request(request);
             let answer = kernel.request(LOG, Some(&host), request).await;
             Ok(answer.map_err(io::Error::other)?.value)
         }
@@ -387,7 +387,7 @@ impl kernel::Events for Events {
         topic: &Topic,
         key: &str,
         value: Option<Vec<u8>>,
-    ) -> BoxFuture<'static, locket::Result<()>> {
+    ) -> BoxFuture<'static, schema::Result<()>> {
         let (log, author) = (self.log.clone(), author.to_owned());
         let put = Put {
             topic: topic.clone(),
@@ -399,7 +399,7 @@ impl kernel::Events for Events {
             log.append(&author, vec![put])
                 .await
                 .map(drop)
-                .map_err(locket::Error::from)
+                .map_err(schema::Error::from)
         })
     }
 
@@ -408,7 +408,7 @@ impl kernel::Events for Events {
         author: &str,
         topic: &Topic,
         key: &str,
-    ) -> BoxFuture<'static, locket::Result<Option<Vec<u8>>>> {
+    ) -> BoxFuture<'static, schema::Result<Option<Vec<u8>>>> {
         let (log, topic) = (self.log.clone(), topic.clone());
         let (author, key) = (author.to_owned(), key.to_owned());
         Box::pin(async move {

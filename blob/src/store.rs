@@ -34,7 +34,7 @@ use iroh_blobs::util::{
 };
 use iroh_blobs::{Hash, HashAndFormat};
 use kernel::{Clock, Kernel, Stream as Wired};
-use locket::Name;
+use schema::Name;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -57,7 +57,7 @@ const RELEASE_FILE: &str = "component.wasm";
 
 /// A question the collector asks before each sweep: the hashes to protect beside the tags, or
 /// `None` to skip the sweep.
-pub(crate) type Protect = oneshot::Sender<Option<HashSet<locket::Hash>>>;
+pub(crate) type Protect = oneshot::Sender<Option<HashSet<schema::Hash>>>;
 
 /// Where a store keeps its blobs, and what bounds a pull.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,7 +177,7 @@ impl Store {
     /// As [`Store::fetch`], and [`Error::Store`] where the store fails to read it.
     pub(crate) async fn bytes(
         &self,
-        hash: locket::Hash,
+        hash: schema::Hash,
         providers: &[Name],
     ) -> Result<Bytes, Error> {
         self.fetch(hash, providers).await?;
@@ -193,7 +193,7 @@ impl Store {
     /// As [`Store::fetch`], and [`Error::Store`] where the store fails to seek.
     pub(crate) async fn reader(
         &self,
-        hash: locket::Hash,
+        hash: schema::Hash,
         providers: &[Name],
         (start, length): (u64, u64),
     ) -> Result<impl AsyncRead + Send + 'static + use<>, Error> {
@@ -216,7 +216,7 @@ impl Store {
         &self,
         content: impl Stream<Item = io::Result<Bytes>> + Send + 'static,
         incomplete: oneshot::Receiver<String>,
-    ) -> Result<locket::blob::Object, Error> {
+    ) -> Result<schema::blob::Object, Error> {
         let add = async { self.blobs.add_stream(content).await.temp_tag().await };
         let added = tokio::select! {
             added = add => added.map_err(|error| Error::Store(error.into()))?,
@@ -225,8 +225,8 @@ impl Store {
         let hash = added.hash();
         let size = self.size(hash).await?.ok_or(Error::Partial)?;
         self.hold_for(hash).await?;
-        Ok(locket::blob::Object {
-            hash: locket::Hash(*hash.as_bytes()),
+        Ok(schema::blob::Object {
+            hash: schema::Hash(*hash.as_bytes()),
             size,
         })
     }
@@ -241,7 +241,7 @@ impl Store {
     ///
     /// Returns [`Error::Unheld`] where no provider but this host is named, the disk lacks room,
     /// or no provider serves the blob, and [`Error::Store`] where the store fails.
-    pub(crate) async fn fetch(&self, hash: locket::Hash, providers: &[Name]) -> Result<(), Error> {
+    pub(crate) async fn fetch(&self, hash: schema::Hash, providers: &[Name]) -> Result<(), Error> {
         let hash = iroh(hash);
         let _held = self.temporary(hash).await?;
         let own = self.kernel.host_name();
@@ -252,12 +252,12 @@ impl Store {
             }
             match self.pull(hash, provider).await {
                 Ok(()) => break,
-                Err(error) => reasons.push(format!("{provider}: {}", locket::Report::new(&error))),
+                Err(error) => reasons.push(format!("{provider}: {}", schema::Report::new(&error))),
             }
         }
         if !self.complete(hash).await? {
             return Err(Error::Unheld {
-                hash: locket::Hash(*hash.as_bytes()),
+                hash: schema::Hash(*hash.as_bytes()),
                 reasons: if reasons.is_empty() {
                     "no provider".to_owned()
                 } else {
@@ -324,7 +324,7 @@ impl Store {
     /// # Errors
     ///
     /// Returns [`Error::Store`] where the store fails.
-    pub(crate) async fn holds(&self, hash: locket::Hash) -> Result<bool, Error> {
+    pub(crate) async fn holds(&self, hash: schema::Hash) -> Result<bool, Error> {
         self.complete(iroh(hash)).await
     }
 
@@ -334,11 +334,11 @@ impl Store {
     ///
     /// Returns [`Error::Store`] where the store fails.
     #[cfg(feature = "test-utils")]
-    pub(crate) async fn add_bytes(&self, bytes: Vec<u8>) -> Result<locket::Hash, Error> {
+    pub(crate) async fn add_bytes(&self, bytes: Vec<u8>) -> Result<schema::Hash, Error> {
         let added = self.blobs.add_bytes(bytes).temp_tag().await;
         let added = added.map_err(|error| Error::Store(error.into()))?;
         self.hold_for(added.hash()).await?;
-        Ok(locket::Hash(*added.hash().as_bytes()))
+        Ok(schema::Hash(*added.hash().as_bytes()))
     }
 
     /// Holds the blob `hash` for [`HELD`] from now.
@@ -382,7 +382,7 @@ impl Store {
 }
 
 /// Returns iroh-blobs' hash of `hash`.
-fn iroh(hash: locket::Hash) -> Hash {
+fn iroh(hash: schema::Hash) -> Hash {
     Hash::from_bytes(hash.0)
 }
 

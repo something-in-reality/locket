@@ -16,7 +16,7 @@
 //! Publish a store path and its closure to the host's cache:
 //!
 //! ```no_run
-//! use locket::nix::StorePath;
+//! use locket::schema::nix::StorePath;
 //! use nix_store::{Cache, proc};
 //!
 //! # async fn publish(path: StorePath) -> nix_store::Result<()> {

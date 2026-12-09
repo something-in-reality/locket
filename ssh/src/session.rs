@@ -6,12 +6,12 @@ use std::time::Duration;
 
 use futures::TryStreamExt as _;
 use kernel::{Kernel, Message, Pipe};
-use locket::{Name, native};
 use russh::client::{self, Handle, Msg};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, Disconnect, Pty, Sig};
 use rustix::process::Signal;
 use rustix::termios::{self, OptionalActions, SpecialCodeIndex, Termios, Winsize};
+use schema::{Name, native};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::UnixStream;
 use tokio::signal::unix::{SignalKind, signal};
@@ -41,7 +41,7 @@ const SSH_VDISABLE: u32 = 255;
 /// The bytes a session's input holds before a write waits for the host to take them.
 const BUFFER: usize = 64 * 1024;
 
-/// Opens a session with the sshd of the host `host`: sends [`locket::ssh::Session`] through
+/// Opens a session with the sshd of the host `host`: sends [`schema::ssh::Session`] through
 /// `kernel` as the command's component, and returns the request's stream and the response's as
 /// one stream.
 ///
@@ -52,26 +52,28 @@ pub async fn open(
     kernel: &Kernel,
     host: &str,
 ) -> Result<impl AsyncRead + AsyncWrite + Unpin + Send + 'static + use<>> {
-    let refused = |source: locket::Error| Error::Open {
+    let refused = |source: schema::Error| Error::Open {
         host: host.to_owned(),
         source,
     };
-    let name: Name = host.parse().map_err(refused)?;
+    let name = host
+        .parse::<Name>()
+        .map_err(|error| refused(error.into()))?;
     let (input, writer) = tokio::io::simplex(BUFFER);
     let input: Pipe =
         Box::pin(ReaderStream::new(input).map_err(|error| {
-            locket::Error::Retry(format!("session input failed to read: {error}"))
+            schema::Error::Retry(format!("session input failed to read: {error}"))
         }));
     let request = Message {
-        value: locket::ssh::Session,
+        value: schema::ssh::Session,
         streams: vec![input],
     };
     let response = kernel
-        .request::<locket::ssh::Session>(native::LOCKET, Some(&name), request)
+        .request::<schema::ssh::Session>(native::LOCKET, Some(&name), request)
         .await;
     let output = response.map_err(refused)?.streams.into_iter().next();
     let output =
-        output.ok_or_else(|| refused(locket::Error::Reject("no session stream".into())))?;
+        output.ok_or_else(|| refused(schema::Error::Reject("no session stream".into())))?;
     let reader = StreamReader::new(output.map_err(io::Error::other));
     Ok(tokio::io::join(reader, writer))
 }

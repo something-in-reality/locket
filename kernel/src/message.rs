@@ -5,7 +5,7 @@ use std::pin::Pin;
 
 use bytes::Bytes;
 use futures::Stream;
-use locket::{Error, Result};
+use schema::{Error, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -66,7 +66,7 @@ impl Message<Vec<u8>> {
     /// Returns [`Error::Reject`] where the bytes are not the postcard of a `T`, whole.
     pub(crate) fn decode<T: DeserializeOwned>(self) -> Result<Message<T>> {
         Ok(Message {
-            value: locket::decode(&self.value)?,
+            value: schema::decode(&self.value)?,
             streams: self.streams,
         })
     }

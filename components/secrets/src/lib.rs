@@ -12,9 +12,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bindings::exports::wasi::cli::run::Guest;
-use locket::guest::config::store;
-use locket::guest::filesystem::failed;
-use locket::{Error, Result};
+use locket::config::store;
+use locket::filesystem::failed;
+use locket::schema::{Error, Result};
 use wasip3::filesystem::preopens;
 use wasip3::filesystem::types::{
     Descriptor, DescriptorFlags, DescriptorType, ErrorCode, OpenFlags, PathFlags,
@@ -42,7 +42,7 @@ pub fn plan(
 ) -> Result<Plan> {
     let writes: BTreeMap<String, String> = settings
         .into_iter()
-        .filter(|(name, _)| !locket::setting::is_kernels(name))
+        .filter(|(name, _)| !locket::schema::setting::is_kernels(name))
         .map(|(name, value)| file(&name).map(|()| (name, value)))
         .collect::<Result<_>>()?;
     let removals = present
@@ -199,7 +199,7 @@ mod bindings {
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
-            "wasi:config/store@0.2.0-rc.1": ::locket::guest::config::store,
+            "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
             "wasi:cli/run@0.3.2": generate,
             "locket:secrets/opener@1.0.0": generate,
         },

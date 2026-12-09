@@ -13,10 +13,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kernel::test::Locket;
 use kernel::{Function, Native};
-use locket::declaration::{Use, World};
-use locket::log::Position;
-use locket::{Error, Name, Topic};
 use log::native::Component;
+use schema::declaration::{Use, World};
+use schema::log::Position;
+use schema::{Error, Name, Topic};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -117,7 +117,7 @@ async fn built(hosts: &[&str], stores: &[&str], apps: &[App<'_>]) -> Test {
     };
     builder = builder
         .stores(stores)
-        .handler(hosts, locket::native::log(), move |host, kernel| {
+        .handler(hosts, schema::native::log(), move |host, kernel| {
             let log = Component::new(kernel, root.join(host), now);
             let mut made = made.lock().expect("the logs' lock");
             made.insert(host.to_owned(), log.clone());
@@ -221,7 +221,7 @@ fn bytes(value: &str) -> Vec<u8> {
 }
 
 /// Hands every host `test`'s declaration with `edit` made, as the next serial.
-fn redeclare(test: &Test, edit: impl FnOnce(&mut locket::declaration::Declaration)) {
+fn redeclare(test: &Test, edit: impl FnOnce(&mut schema::declaration::Declaration)) {
     let mut declaration = test.locket.declaration().clone();
     declaration.serial += 1;
     edit(&mut declaration);
@@ -449,7 +449,7 @@ async fn a_consumer_restarted_is_handed_events_from_its_position() {
     once(
         || ask::<_, Option<Vec<u8>>>(&test, "a", "app", "get", (POSITION, "app test:notes@1")),
         |position| {
-            let position = position.as_deref().map(locket::decode::<Position>);
+            let position = position.as_deref().map(schema::decode::<Position>);
             position.is_some_and(|position| position.is_ok_and(|held| held.offset == offset))
         },
     )

@@ -1,13 +1,9 @@
-//! What `reverse-proxy` does to a request on its way to the handler of its name, and to the
-//! response on its way back. The request keeps its authority and its credentials as they came,
-//! and the token of a browser's session cookie is also its bearer token (`locket::SESSION`), which
-//! the kernel verifies; a `401` to a browser becomes a redirect to the first name of the
-//! component that issues tokens.
+//! What `reverse-proxy` does to a request on its way to the handler of its name. The request
+//! keeps its authority and its credentials as they came.
 
-use http::header::{self, HeaderMap, HeaderName, HeaderValue};
+use http::header::{self, HeaderMap, HeaderName};
 use http::uri::{Authority, PathAndQuery, Scheme};
-use http::{Request, StatusCode, Uri};
-use locket::declaration::Declaration;
+use http::{Request, Uri};
 
 /// The headers of one connection, which a forwarded request does not carry (RFC 9110 §7.6.1).
 static HOP_BY_HOP: [HeaderName; 7] = [
@@ -20,17 +16,6 @@ static HOP_BY_HOP: [HeaderName; 7] = [
     HeaderName::from_static("http2-settings"),
 ];
 
-/// Returns the name a person signs in at: the first name of the component `declaration` states
-/// issues tokens, in lowercase, where it has one.
-pub(crate) fn sign_in(declaration: &Declaration) -> Option<String> {
-    let issuer = declaration.issuer.as_ref()?;
-    let component = declaration.components.get(&issuer.component)?;
-    component
-        .names
-        .first()
-        .map(|name| name.to_ascii_lowercase())
-}
-
 /// Returns the authority `request` is for, in lowercase: its URI's, as HTTP/2's `:authority`
 /// gives it, or else its `Host` header's.
 fn authority<B>(request: &Request<B>) -> Option<Authority> {
@@ -42,9 +27,7 @@ fn authority<B>(request: &Request<B>) -> Option<Authority> {
 }
 
 /// Returns `request` as the handler of its name takes it: to the `https` URL of its authority
-/// and path, without a `Host` header or the headers of the client's connection, and with the
-/// token of its session cookie as `authorization: Bearer` where it has no `authorization` of its
-/// own.
+/// and path, without a `Host` header or the headers of the client's connection.
 ///
 /// Returns `None` where the request names no authority.
 pub(crate) fn forwarded<B>(mut request: Request<B>) -> Option<Request<B>> {
@@ -53,15 +36,6 @@ pub(crate) fn forwarded<B>(mut request: Request<B>) -> Option<Request<B>> {
     let headers = request.headers_mut();
     strip(headers);
     headers.remove(header::HOST);
-    let bearer = session(headers)
-        .filter(|_| !headers.contains_key(header::AUTHORIZATION))
-        .map(|token| {
-            HeaderValue::try_from(format!("Bearer {token}"))
-                .expect("a cookie's visible ASCII makes a header value")
-        });
-    if let Some(bearer) = bearer {
-        headers.insert(header::AUTHORIZATION, bearer);
-    }
     Some(request)
 }
 
@@ -71,32 +45,6 @@ pub(crate) fn secure<B>(request: &Request<B>) -> Option<Uri> {
     let authority = authority(request)?;
     let host = authority.host().parse().ok()?;
     Some(https(host, request.uri().path_and_query()))
-}
-
-/// Returns whether a request of `headers` accepts HTML, as a browser's navigation does.
-pub(crate) fn page(headers: &HeaderMap) -> bool {
-    let accepts = headers.get_all(header::ACCEPT).iter();
-    accepts
-        .filter_map(|value| value.to_str().ok())
-        .any(|accept| accept.contains("text/html"))
-}
-
-/// Returns where to redirect a request to `url` answered with `status` instead: the page of
-/// `sign_in` with `url` as its parameter `to`, where the status is `401`, the request is for a
-/// [`page`], and `url` is not at `sign_in` itself.
-pub(crate) fn redirect(
-    status: StatusCode,
-    page: bool,
-    url: &Uri,
-    sign_in: Option<&str>,
-) -> Option<HeaderValue> {
-    let sign_in = sign_in?;
-    if status != StatusCode::UNAUTHORIZED || !page || url.host() == Some(sign_in) {
-        return None;
-    }
-    let location =
-        url::Url::parse_with_params(&format!("https://{sign_in}/"), [("to", url.to_string())]);
-    HeaderValue::try_from(location.ok()?.as_str()).ok()
 }
 
 /// Returns the `https` URL of `authority` and `path`.
@@ -126,19 +74,6 @@ fn strip(headers: &mut HeaderMap) {
     }
 }
 
-/// Returns the value of the cookie [`locket::SESSION`] among `headers`' cookies (RFC 6265 §5.4).
-fn session(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(';'))
-        .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(name, _)| *name == locket::SESSION)
-        .map(|(_, value)| value.trim_matches('"'))
-        .filter(|value| !value.is_empty())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,28 +87,17 @@ mod tests {
     }
 
     #[test]
-    fn the_session_cookie_is_kept_and_its_token_is_the_bearer_token() {
-        let cookie = format!("theme=dark; {}=v4.public.abc; other=1", locket::SESSION);
-        let request = request("/a?b", &[("host", "App.example.org"), ("cookie", &cookie)]);
-        let request = forwarded(request).expect("an authority");
-        assert_eq!(request.uri(), "https://app.example.org/a?b");
-        assert_eq!(
-            request.headers()[header::AUTHORIZATION],
-            "Bearer v4.public.abc"
-        );
-        assert_eq!(request.headers()[header::COOKIE], cookie.as_str());
-        assert!(!request.headers().contains_key(header::HOST));
-    }
-
-    #[test]
-    fn an_authorization_of_the_request_s_own_is_kept() {
-        let cookie = format!("{}=v4.public.abc", locket::SESSION);
+    fn a_request_keeps_its_credentials_and_goes_to_the_https_url_of_its_name() {
         let headers = [
+            ("host", "App.example.org"),
             ("authorization", "Bearer mine"),
-            ("cookie", cookie.as_str()),
+            ("cookie", "theme=dark"),
         ];
-        let request = forwarded(request("https://app.example.org/", &headers)).expect("forwarded");
+        let request = forwarded(request("/a?b", &headers)).expect("an authority");
+        assert_eq!(request.uri(), "https://app.example.org/a?b");
         assert_eq!(request.headers()[header::AUTHORIZATION], "Bearer mine");
+        assert_eq!(request.headers()[header::COOKIE], "theme=dark");
+        assert!(!request.headers().contains_key(header::HOST));
     }
 
     #[test]
@@ -202,38 +126,5 @@ mod tests {
             secure(&request).expect("a URL"),
             "https://app.example.org/a?b"
         );
-    }
-
-    #[test]
-    fn a_401_to_a_browser_redirects_to_sign_in_with_the_page_it_came_from() {
-        let url: Uri = "https://app.example.org/a?b=c&d".parse().expect("a URL");
-        let sign_in = Some("auth.example.org");
-        let location = redirect(StatusCode::UNAUTHORIZED, true, &url, sign_in).expect("a redirect");
-        let expected = "https://auth.example.org/?to=https%3A%2F%2Fapp.example.org%2Fa%3Fb%3Dc%26d";
-        assert_eq!(location, expected);
-        assert_eq!(redirect(StatusCode::FORBIDDEN, true, &url, sign_in), None);
-        assert_eq!(redirect(StatusCode::UNAUTHORIZED, true, &url, None), None);
-        assert_eq!(
-            redirect(StatusCode::UNAUTHORIZED, false, &url, sign_in),
-            None
-        );
-        let own: Uri = "https://auth.example.org/".parse().expect("a URL");
-        assert_eq!(
-            redirect(StatusCode::UNAUTHORIZED, true, &own, sign_in),
-            None
-        );
-    }
-
-    #[test]
-    fn a_page_is_a_request_that_accepts_html() {
-        let mut headers = HeaderMap::new();
-        assert!(!page(&headers));
-        headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
-        assert!(!page(&headers));
-        headers.append(
-            header::ACCEPT,
-            HeaderValue::from_static("text/html,*/*;q=0.8"),
-        );
-        assert!(page(&headers));
     }
 }

@@ -11,9 +11,9 @@
 
 use std::collections::BTreeMap;
 
-use locket::declaration::Platform;
-use locket::provider::{Change, Machine, Ports};
-use locket::{Error, Hash, Result};
+use locket::schema::declaration::Platform;
+use locket::schema::provider::{Change, Machine, Ports};
+use locket::schema::{Error, Hash, Result};
 use serde_json::{Value, json};
 
 use crate::wire::{Firewall, Instance, MetadataItem};

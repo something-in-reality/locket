@@ -18,10 +18,10 @@ use common::{Natives, Probe, TEST, granted, once, place, source, within, worlds}
 use identity::{Root, Seed};
 use kernel::proc::Command;
 use kernel::test::{Locket, Output};
-use locket::Event as _;
-use locket::declaration::{Signed, Use, World};
-use locket::nix::{Stage, StorePath, Switch};
 use nix_store::cache::PORT;
+use schema::Event as _;
+use schema::declaration::{Signed, Use, World};
+use schema::nix::{Stage, StorePath, Switch};
 
 /// The store host.
 const STORE: &str = "store";
@@ -387,7 +387,7 @@ impl Test {
     async fn switches(&self) -> Vec<Switch> {
         let events = self.events(&Switch::TOPIC).await;
         let of = events.into_iter().filter(|event| event.key == OTHER);
-        let decode = |value: Vec<u8>| locket::decode(&value).expect("a switch");
+        let decode = |value: Vec<u8>| schema::decode(&value).expect("a switch");
         of.filter_map(|event| event.value).map(decode).collect()
     }
 
@@ -501,8 +501,8 @@ async fn a_declaration_the_locket_s_key_did_not_sign_switches_no_host() {
     let host = forged.hosts.get_mut(OTHER).expect("the host switched");
     host.system = Some(StorePath(NEW.into()));
     let other = Seed::<Root>::from_hex(&"0b".repeat(32)).expect("a seed");
-    let other = other.child(&locket::Name::from_static("test"));
-    test.publish(&other.sign(&forged)).await;
+    let other = other.child(&schema::Name::from_static("test"));
+    test.publish(&Signed::sign(&forged, &other)).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     let commands = machine.commands();
     assert!(commands.is_empty(), "{commands:?}");

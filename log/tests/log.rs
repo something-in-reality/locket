@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use locket::{Keep, Topic};
 use log::{Admit, Configuration, Error, Event, Log, Offset, Peers, Put, Server, When};
+use schema::{Keep, Topic};
 use tokio::runtime::{Handle, Runtime};
 
 /// The author every [`Authors`] refuses.

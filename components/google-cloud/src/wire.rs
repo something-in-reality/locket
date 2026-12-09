@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use locket::guest::http::Reason;
+use locket::http::Reason;
 use serde::{Deserialize, Serialize};
 
 /// A service account's key, as Google writes it as JSON.

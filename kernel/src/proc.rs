@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
-use locket::{Error, native};
+use schema::{Error, native};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::io::ReaderStream;
 use wasmtime::AsContextMut;

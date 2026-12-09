@@ -8,7 +8,7 @@
 //! switch whose round did not start the job, as after a restart of the component, starts it
 //! again.
 
-use locket::nix::{Stage, StorePath};
+use locket::schema::nix::{Stage, StorePath};
 
 /// The label of the launchd job that runs the activation of the system the profile names.
 pub const LABEL: &str = "org.nixos.locket-activate";

@@ -24,13 +24,13 @@ use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use identity::{Credential, EndpointId, Locket as Level, Names, Root, Seed};
 use iroh::address_lookup::memory::MemoryLookup;
-use locket::blob::Object;
-use locket::declaration::{Component, Declaration, Grants, Host, Platform, Signed, Source, World};
-use locket::interface::HTTP_HANDLER;
-use locket::kernel::State;
-use locket::{Error, Hash, Keep, Name, Result, Topic, native};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
+use schema::blob::Object;
+use schema::declaration::{Component, Declaration, Grants, Host, Platform, Signed, Source, World};
+use schema::interface::HTTP_HANDLER;
+use schema::kernel::State;
+use schema::{Error, Hash, Keep, Name, Result, Topic, native};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use tokio::sync::watch;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
@@ -754,8 +754,7 @@ impl Builder {
             hosts: BTreeMap::new(),
             stores: self.stores.clone(),
             components: BTreeMap::new(),
-            topics: locket::keep().into_iter().chain(self.topics).collect(),
-            issuer: None,
+            topics: schema::keep().into_iter().chain(self.topics).collect(),
         };
         let hosts: Vec<&str> = self.hosts.iter().map(Name::as_str).collect();
         let mut own = vec![
@@ -818,7 +817,7 @@ impl Builder {
             };
             let credential = Credential::new(&root, names, None);
             let host = Host {
-                id: credential.seed().id().into(),
+                id: credential.seed().id(),
                 platform: Platform::X86_64Linux,
                 system: None,
                 machine: None,
@@ -943,7 +942,6 @@ fn component(source: Source, world: World, hosts: &[&str]) -> Component {
         world,
         hosts: hosts.iter().map(|&host| name(host)).collect(),
         names: Vec::new(),
-        access: Vec::new(),
         settings: BTreeMap::new(),
         grants: Grants::default(),
         memory: MEMORY,
@@ -1040,7 +1038,7 @@ impl Locket {
     /// Returns `declaration` signed by the locket's key.
     pub fn sign(&self, declaration: &Declaration) -> Signed {
         let key: Seed<Level> = self.root.child(&NAME);
-        key.sign(declaration)
+        Signed::sign(declaration, &key)
     }
 
     /// Hands each host `declaration`, signed.
@@ -1058,8 +1056,7 @@ impl Locket {
     }
 
     /// Sends `request` as the component of the host `host` that imports `wasi:http/handler`
-    /// does: to the component that serves its authority's name, from the person its bearer
-    /// token names.
+    /// does: to the component that serves its authority's name.
     ///
     /// # Panics
     ///

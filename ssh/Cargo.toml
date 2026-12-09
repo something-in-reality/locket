@@ -20,7 +20,7 @@ identity.workspace = true
 # through `proc`.
 kernel.workspace = true
 # The request of the remote shell, and the names of `ssh` and the command.
-locket.workspace = true
+schema.workspace = true
 # The SSH client: a session over a stream to a host's sshd.
 russh.workspace = true
 # The process's effective user, which decides whom sshd logs in; the terminal a session attaches.

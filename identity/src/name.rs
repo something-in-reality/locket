@@ -1,0 +1,252 @@
+//! [`Name`]: the DNS label a locket, a host or a component is named by.
+
+use std::borrow::{Borrow, Cow};
+use std::fmt;
+use std::ops::Deref;
+use std::str::FromStr;
+
+use postcard_schema::Schema;
+use postcard_schema::schema::NamedType;
+use serde_with::{DeserializeFromStr, SerializeDisplay};
+
+use crate::error::{Error, Result};
+
+/// The longest label: RFC 1035's limit.
+const MAX_LEN: usize = 63;
+
+/// What a [`Name`] is, as its refusal states.
+const EXPECTED: &str = "a DNS label of lowercase letters, digits and `-`, beginning and ending \
+                        with a letter or digit, at most 63 characters";
+
+/// A DNS label: lowercase letters, digits and dashes, beginning and ending on a letter or a digit,
+/// at most 63 characters. A locket, each host and each component is named by one.
+///
+/// The grammar is a host name label per RFC 1123 section 2.1, so `012` is a name, restricted to
+/// lowercase: host names compare without case, and a name's bytes are key material. systemd's
+/// `hostname_is_valid` and NixOS's `networking.hostName` accept every `Name`.
+///
+/// It is written and read as its text, and its postcard is a string's. Deserializing parses.
+///
+/// # Examples
+///
+/// ```
+/// use identity::Name;
+///
+/// let name: Name = "dev-3".parse()?;
+/// assert_eq!(name.to_string(), "dev-3");
+/// assert!("012".parse::<Name>().is_ok());
+/// assert!("Dev_3".parse::<Name>().is_err());
+/// # Ok::<(), identity::Error>(())
+/// ```
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
+)]
+pub struct Name(Cow<'static, str>);
+
+impl Name {
+    /// Returns the name `label`.
+    ///
+    /// # Panics
+    ///
+    /// Panics where `label` is not a DNS label: at compile time in a constant.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::Name;
+    ///
+    /// const LOG: Name = Name::from_static("log");
+    /// assert_eq!(LOG, "log");
+    /// ```
+    #[must_use]
+    pub const fn from_static(label: &'static str) -> Name {
+        assert!(is_label(label.as_bytes()), "a name is a DNS label");
+        Name(Cow::Borrowed(label))
+    }
+
+    /// Returns the label.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Returns whether `bytes` are a DNS label of at most [`MAX_LEN`] bytes.
+const fn is_label(bytes: &[u8]) -> bool {
+    let (Some(&first), Some(&last)) = (bytes.first(), bytes.last()) else {
+        return false;
+    };
+    if bytes.len() > MAX_LEN || !alphanumeric(first) || !alphanumeric(last) {
+        return false;
+    }
+    let mut at = 0;
+    while at < bytes.len() {
+        if !alphanumeric(bytes[at]) && bytes[at] != b'-' {
+            return false;
+        }
+        at += 1;
+    }
+    true
+}
+
+/// Returns whether `byte` is a lowercase letter or a digit.
+const fn alphanumeric(byte: u8) -> bool {
+    byte.is_ascii_lowercase() || byte.is_ascii_digit()
+}
+
+impl FromStr for Name {
+    type Err = Error;
+
+    /// Parses a DNS label.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Value`] where the text is not a name.
+    fn from_str(text: &str) -> Result<Name> {
+        Name::try_from(text.to_owned())
+    }
+}
+
+impl TryFrom<String> for Name {
+    type Error = Error;
+
+    /// Parses a DNS label, keeping the text it parsed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Value`] where the text is not a name.
+    fn try_from(text: String) -> Result<Name> {
+        if is_label(text.as_bytes()) {
+            Ok(Name(Cow::Owned(text)))
+        } else {
+            Err(Error::Value {
+                expected: EXPECTED,
+                found: text,
+                source: None,
+            })
+        }
+    }
+}
+
+impl From<Name> for String {
+    fn from(name: Name) -> String {
+        name.0.into_owned()
+    }
+}
+
+impl Deref for Name {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for Name {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Name {
+    /// Writes the label; `pad` applies the formatter's width and alignment.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(&self.0)
+    }
+}
+
+/// Indexes a `BTreeMap<Name, _>` or `HashSet<Name>` by `&str`. `Eq`, `Ord` and `Hash` agree with
+/// `str`'s, as `Borrow` requires.
+impl Borrow<str> for Name {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq<str> for Name {
+    fn eq(&self, other: &str) -> bool {
+        *self.0 == *other
+    }
+}
+
+impl PartialEq<&str> for Name {
+    fn eq(&self, other: &&str) -> bool {
+        *self.0 == **other
+    }
+}
+
+impl Schema for Name {
+    /// A string's: a name is written as its text.
+    const SCHEMA: &'static NamedType = String::SCHEMA;
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+    use proptest::sample::Index;
+
+    use super::*;
+
+    /// Returns `value`'s postcard.
+    fn encode<T: serde::Serialize + ?Sized>(value: &T) -> Vec<u8> {
+        postcard::to_allocvec(value).expect("postcard encodes to a vector")
+    }
+
+    /// The DNS label grammar as a proptest regex.
+    const LABEL: &str = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
+
+    // Labels that break the grammar in one place: empty, a leading dash, a trailing dash, a
+    // character outside the alphabet, or a length past `MAX_LEN`.
+    fn invalid() -> impl Strategy<Value = String> {
+        let outside = any::<char>().prop_filter("a character outside the alphabet", |c| {
+            !(c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
+        });
+        prop_oneof![
+            Just(String::new()),
+            LABEL.prop_map(|label| format!("-{label}")),
+            LABEL.prop_map(|label| format!("{label}-")),
+            (LABEL, any::<Index>(), outside).prop_map(|(mut label, at, c)| {
+                label.insert(at.index(label.len() + 1), c);
+                label
+            }),
+            (MAX_LEN + 1..=2 * MAX_LEN).prop_map(|len| "a".repeat(len)),
+        ]
+    }
+
+    // A label may begin with a digit (RFC 1123); a dash at either end, a dot, an uppercase letter
+    // and an underscore are refused.
+    #[test]
+    fn a_label_may_begin_with_a_digit() {
+        for text in ["012", "0", "3-dev", "9a", "dev-3"] {
+            assert_eq!(text.parse::<Name>().expect(text).as_str(), text);
+        }
+        for text in ["-12", "12-", "0.1", "0A", "0_1", ""] {
+            let parsed = text.parse::<Name>();
+            assert!(matches!(parsed, Err(Error::Value { .. })), "{text:?}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn a_label_parses_and_displays_as_written(text in LABEL) {
+            let name: Name = text.parse().expect("a DNS label");
+            prop_assert_eq!(name.as_str(), text.as_str());
+            prop_assert_eq!(name.to_string(), text);
+        }
+
+        #[test]
+        fn an_invalid_label_is_refused(text in invalid()) {
+            let parsed = text.parse::<Name>();
+            prop_assert!(matches!(parsed, Err(Error::Value { .. })), "{text:?} parsed as {parsed:?}");
+        }
+
+        // A name's postcard is its text's, and decoding parses.
+        #[test]
+        fn a_name_decodes_as_it_encodes(text in LABEL, refused in invalid()) {
+            let name: Name = text.parse().expect("a DNS label");
+            prop_assert_eq!(encode(&name), encode(&text));
+            prop_assert_eq!(postcard::from_bytes::<Name>(&encode(&name)).ok(), Some(name));
+            prop_assert!(postcard::from_bytes::<Name>(&encode(&refused)).is_err());
+        }
+    }
+}

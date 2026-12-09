@@ -1,13 +1,12 @@
 //! A locket's files as types, what a deploy builds from them, and the [`Declaration`] they state
 //! with what was built.
 //!
-//! `locket.toml`, the locket's, states where things run: the locket's name, its store hosts, the
-//! component that issues tokens, each host, and each WebAssembly component's placement.
+//! `locket.toml`, the locket's, states where things run: the locket's name, its store hosts, each
+//! host, and each WebAssembly component's placement.
 //!
 //! ```toml
 //! name = "home"
 //! stores = ["exeter"]             # the store hosts, in order: the first leads the log
-//! issuer = "authentication"       # optional: the component whose tokens name people
 //! relay = "https://relay.example.org"  # optional: a relay every host's endpoint uses beside iroh's
 //!
 //! [hosts.exeter]
@@ -22,7 +21,6 @@
 //! source = "site"                 # an input of the locket's flake; none for a component of the release
 //! hosts = ["exeter", "laptop"]
 //! names = ["example.org"]
-//! access = ["public"]             # `public`, an address, or `@` and a domain
 //! settings = { greeting = "hello" }
 //! secrets = ["token"]             # each sealed in `secrets/<component>/<secret>.secret`
 //! ```
@@ -54,7 +52,7 @@
 //!
 //! A `filesystem` grant names a path, or a setting in place of one: the directory the setting
 //! holds, a value of `locket.toml` or a setting the `locket` command gives
-//! ([`locket::setting::is_commands`]). A port of `sockets`' `listen` and `loopback` is a number,
+//! ([`schema::setting::is_commands`]). A port of `sockets`' `listen` and `loopback` is a number,
 //! or the name of a setting of `locket.toml` that holds one ([`Port`]), so a port is stated once,
 //! where the component is placed.
 //!
@@ -71,14 +69,14 @@ use std::str::FromStr;
 
 use bytesize::ByteSize;
 use iroh_base::RelayUrl;
-use locket::blob::Object;
-use locket::declaration::{
-    self, Access, Declaration, Grants, HostId, Issuer, Machine, Platform, Problem, Setting,
-    Sockets, Source, World,
+use schema::blob::Object;
+use schema::declaration::{
+    self, Declaration, Grants, Machine, Platform, Problem, Setting, Sockets, Source, World,
 };
-use locket::deploy::SecretName;
-use locket::interface::{DEPLOY, HTTP_HANDLER, OPENER};
-use locket::{Keep, Name, Topic, native, nix, setting};
+use schema::deploy::SecretName;
+use schema::identity::Id;
+use schema::interface::{DEPLOY, HTTP_HANDLER, OPENER};
+use schema::{Keep, Name, Topic, native, nix, setting};
 use serde::Deserialize;
 use serde::de::{self, DeserializeOwned, Deserializer};
 use serde_with::{DisplayFromStr, serde_as};
@@ -92,9 +90,6 @@ pub struct Manifest {
     pub name: Name,
     /// The store hosts, in order: the first leads the log.
     pub stores: Vec<Name>,
-    /// The component whose tokens name people; `None` for a locket no person signs in to.
-    #[serde(default)]
-    pub issuer: Option<Name>,
     /// The relay every host's endpoint uses beside iroh's default relays, carried in each
     /// credential the command derives; `None` for iroh's default relays alone.
     #[serde_as(as = "Option<DisplayFromStr>")]
@@ -139,10 +134,6 @@ pub struct Component {
     /// The DNS names it serves.
     #[serde(default)]
     pub names: Vec<String>,
-    /// Who may open those names.
-    #[serde_as(as = "Vec<DisplayFromStr>")]
-    #[serde(default)]
-    pub access: Vec<Access>,
     /// Its settings, each a value.
     #[serde(default)]
     pub settings: BTreeMap<String, String>,
@@ -247,14 +238,12 @@ pub struct Built {
     /// One more than the declaration this replaces.
     pub serial: u64,
     /// Each host's id, which the command derives.
-    pub hosts: BTreeMap<Name, HostId>,
+    pub hosts: BTreeMap<Name, Id<schema::identity::Host>>,
     /// The system each host runs, by its name; a host it lacks runs its image as it is.
     pub systems: BTreeMap<Name, nix::StorePath>,
     /// The WebAssembly of each component that exists: each of the release, and each built.
     pub sources: BTreeMap<Name, Object>,
-    /// The keys of the component that issues tokens: one for each host it runs on.
-    pub issuer: Vec<[u8; 32]>,
-    /// The settings the `locket` command gives ([`locket::setting::is_commands`]), by name.
+    /// The settings the `locket` command gives ([`schema::setting::is_commands`]), by name.
     pub settings: BTreeMap<String, String>,
 }
 
@@ -310,7 +299,7 @@ pub enum Error {
         components: Vec<Name>,
     },
     /// A component states, as a setting or a secret, a setting the kernel or the `locket` command
-    /// gives ([`locket::setting`]).
+    /// gives ([`schema::setting`]).
     #[error("`{component}` states `{setting}`, which locket sets")]
     Reserved {
         /// The component.
@@ -349,9 +338,6 @@ pub enum Error {
         /// What it holds.
         value: String,
     },
-    /// The issuer is no component of `locket.toml`.
-    #[error("the issuer `{0}` is no component")]
-    UnknownIssuer(Name),
     /// The declaration has a problem that does not depend on the native components the command
     /// adds.
     #[error(transparent)]
@@ -407,7 +393,7 @@ impl Requirements {
     /// ```
     /// use std::collections::BTreeMap;
     ///
-    /// use locket::Name;
+    /// use schema::Name;
     /// use locket_manifest::Requirements;
     ///
     /// let requirements: Requirements =
@@ -457,7 +443,7 @@ impl Requirements {
     /// ```
     /// use std::collections::BTreeMap;
     ///
-    /// use locket::Name;
+    /// use schema::Name;
     /// use locket_manifest::Requirements;
     ///
     /// let requirements: Requirements =
@@ -574,7 +560,7 @@ impl Build {
 /// command's own ([`native::LOCKET`]), which is placed on the hosts of the components that export
 /// `locket:deploy/deploy`. Its grants are the contract's, `blob` reading every container a
 /// component is granted, and its `memory` is 0: it holds the kernel's.
-/// The declaration's topics are [`locket::keep`] and every topic a component states.
+/// The declaration's topics are [`schema::keep`] and every topic a component states.
 /// `components` holds what each component's source states, by name; `sealed` holds the locket's
 /// sealed settings: each component's secrets, and each opener's.
 ///
@@ -586,8 +572,8 @@ impl Build {
 /// component states twice, [`Error::Unsealed`] for a secret not sealed to a host of its
 /// component, [`Error::Reserved`] for a setting or secret locket sets, [`Error::Unset`] for a
 /// grant of a setting's directory that is not set, [`Error::Unkeyed`] for a host `built` has no
-/// key of, [`Error::UnknownIssuer`] for an issuer that is no component, and [`Error::Problem`]
-/// for the first of the declaration's [`problems`](Declaration::problems).
+/// key of, and [`Error::Problem`] for the first of the declaration's
+/// [`problems`](Declaration::problems).
 pub fn declare(
     manifest: &Manifest,
     components: &BTreeMap<Name, Stated>,
@@ -597,7 +583,7 @@ pub fn declare(
     if manifest.stores.is_empty() {
         return Err(Error::NoStores);
     }
-    let mut topics: BTreeMap<Topic, Keep> = locket::keep().into_iter().collect();
+    let mut topics: BTreeMap<Topic, Keep> = schema::keep().into_iter().collect();
     let mut placed = BTreeMap::new();
     for (name, component) in &manifest.components {
         let stated = stated(components, name)?;
@@ -641,7 +627,6 @@ pub fn declare(
             world,
             hosts,
             names: Vec::new(),
-            access: Vec::new(),
             settings: BTreeMap::new(),
             grants,
             memory: 0,
@@ -652,14 +637,6 @@ pub fn declare(
     for (name, host) in &manifest.hosts {
         hosts.insert(name.clone(), host.declare(name, built)?);
     }
-    let issuer = match &manifest.issuer {
-        None => None,
-        Some(component) if manifest.components.contains_key(component) => Some(Issuer {
-            component: component.clone(),
-            keys: built.issuer.clone(),
-        }),
-        Some(component) => return Err(Error::UnknownIssuer(component.clone())),
-    };
     let declared = Declaration {
         locket: manifest.name.clone(),
         serial: built.serial,
@@ -667,7 +644,6 @@ pub fn declare(
         stores: manifest.stores.clone(),
         components: placed,
         topics,
-        issuer,
     };
     match declared.problems().into_iter().next() {
         Some(problem) => Err(Error::Problem(problem)),
@@ -811,7 +787,6 @@ impl Component {
             world: stated.world.clone(),
             hosts: self.hosts.clone(),
             names: self.names.clone(),
-            access: self.access.clone(),
             settings,
             grants: stated.requirements.grants(name, &values)?,
             memory: stated.requirements.memory,
@@ -898,8 +873,8 @@ mod tests {
 
     use expect_test::expect;
     use iroh_base::SecretKey;
-    use locket::declaration::{Mode, Sockets, Use};
-    use locket::interface::{HTTP_HANDLER, KEYVALUE_STORE, KEYVALUE_WATCHER, MESSAGING_PRODUCER};
+    use schema::declaration::{Mode, Sockets, Use};
+    use schema::interface::{HTTP_HANDLER, KEYVALUE_STORE, KEYVALUE_WATCHER, MESSAGING_PRODUCER};
 
     use super::*;
 
@@ -924,7 +899,6 @@ mod tests {
         source = "site"
         hosts = ["exeter"]
         names = ["example.org"]
-        access = ["public"]
         settings = { greeting = "hello" }
         secrets = ["token"]
     "#;
@@ -975,8 +949,11 @@ mod tests {
         text.parse().expect("a secret's name")
     }
 
-    fn id(byte: u8) -> HostId {
-        SecretKey::from_bytes(&[byte; 32]).public().into()
+    fn id(byte: u8) -> Id<schema::identity::Host> {
+        let key = SecretKey::from_bytes(&[byte; 32]).public();
+        key.to_string()
+            .parse()
+            .expect("an endpoint id is a host's id")
     }
 
     fn manifest() -> Manifest {
@@ -1005,7 +982,6 @@ mod tests {
             source: Some("notes".into()),
             hosts: vec![name("exeter")],
             names: Vec::new(),
-            access: Vec::new(),
             settings: BTreeMap::new(),
             secrets: Vec::new(),
         };
@@ -1029,19 +1005,18 @@ mod tests {
 
     /// `site`'s blob, as built.
     const SITE_BLOB: Object = Object {
-        hash: locket::Hash([4; 32]),
+        hash: schema::Hash([4; 32]),
         size: 4,
     };
 
-    /// What the command and a build add to [`LOCKET`]: a key for each host, `exeter`'s system,
-    /// `site`'s blob and an issuer's key.
+    /// What the command and a build add to [`LOCKET`]: a key for each host, `exeter`'s system
+    /// and `site`'s blob.
     fn built() -> Built {
         Built {
             serial: 1,
             hosts: BTreeMap::from([(name("exeter"), id(1)), (name("laptop"), id(2))]),
             systems: BTreeMap::from([(name("exeter"), system())]),
             sources: BTreeMap::from([(name("site"), SITE_BLOB)]),
-            issuer: vec![[3; 32]],
             settings: BTreeMap::new(),
         }
     }
@@ -1062,7 +1037,7 @@ mod tests {
     #[test]
     fn locket_toml_parses_to_what_it_states() {
         let manifest = manifest();
-        assert_eq!((&manifest.name, &manifest.issuer), (&name("home"), &None));
+        assert_eq!(manifest.name, name("home"));
         assert_eq!(manifest.stores, [name("exeter")]);
         let relay = manifest.relay.as_ref().map(|relay| relay.as_str());
         assert_eq!(relay, Some("https://relay.example.org/"));
@@ -1092,7 +1067,6 @@ mod tests {
             source: Some("site".into()),
             hosts: vec![name("exeter")],
             names: vec!["example.org".into()],
-            access: vec![Access::Public],
             settings: [("greeting".into(), "hello".into())].into(),
             secrets: vec![secret("token")],
         };
@@ -1163,19 +1137,6 @@ mod tests {
     }
 
     #[test]
-    fn access_is_public_an_address_or_a_domain() {
-        let text = "name = \"home\"\nstores = []\n[components.a]\nhosts = []\n\
-                    access = [\"public\", \"alice@example.org\", \"@example.com\"]";
-        let manifest: Manifest = text.parse().expect("the locket's file");
-        let access = [
-            Access::Public,
-            Access::Address("alice@example.org".into()),
-            Access::Domain("example.com".into()),
-        ];
-        assert_eq!(manifest.components[&name("a")].access, access);
-    }
-
-    #[test]
     fn a_key_the_file_does_not_know_is_refused_with_its_path() {
         let host = "name = \"home\"\n[hosts.exeter]\nplatform = \"aarch64-linux\"\nsize = 1"
             .parse::<Manifest>();
@@ -1223,7 +1184,6 @@ mod tests {
             declare(&manifest(), &stated(), &sealed(), &built()).expect("the declaration");
         assert_eq!(declared.locket, "home");
         assert_eq!(declared.serial, 1);
-        assert_eq!(declared.issuer, None);
         let laptop = declaration::Host {
             id: id(2),
             platform: Platform::Aarch64Darwin,
@@ -1253,7 +1213,7 @@ mod tests {
             ),
         ]);
         assert_eq!(site.settings, settings);
-        let topics: BTreeMap<Topic, Keep> = locket::keep()
+        let topics: BTreeMap<Topic, Keep> = schema::keep()
             .into_iter()
             .chain([(VISIT, Keep::Period(THIRTY_DAYS))])
             .collect();
@@ -1354,7 +1314,7 @@ mod tests {
         topics.insert(VISIT, Keep::Newest);
         let twice = Error::StatedTwice(VISIT);
         assert_eq!(refusal(&files, &components, &sealed(), &building), twice);
-        let [(own, keep), ..] = locket::keep();
+        let [(own, keep), ..] = schema::keep();
         let mut components = stated();
         let site = &mut components
             .get_mut("site")
@@ -1574,21 +1534,6 @@ mod tests {
     }
 
     #[test]
-    fn the_issuer_is_a_component_of_the_locket_with_the_keys_built() {
-        let mut manifest = manifest();
-        manifest.issuer = Some(name("site"));
-        let declared = declare(&manifest, &stated(), &sealed(), &built()).expect("the declaration");
-        let issuer = Issuer {
-            component: name("site"),
-            keys: vec![[3; 32]],
-        };
-        assert_eq!(declared.issuer, Some(issuer));
-        manifest.issuer = Some(name("authentication"));
-        let unknown = Error::UnknownIssuer(name("authentication"));
-        assert_eq!(refusal(&manifest, &stated(), &sealed(), &built()), unknown);
-    }
-
-    #[test]
     fn a_build_is_each_system_each_webassembly_source_and_the_names_at_the_edge() {
         let mut components = stated();
         components
@@ -1649,7 +1594,6 @@ mod tests {
                 setting: "port".into(),
                 value: "a port".into(),
             },
-            Error::UnknownIssuer(name("authentication")),
             Error::Problem(Problem::UnknownHost {
                 component: name("log"),
                 host: name("bath"),
@@ -1671,7 +1615,6 @@ mod tests {
             `laptop` has no key
             `hypervisor`'s grant names `guests`, which is not set
             `nix-cache`'s grant names `port`, which holds `a port`, not a port
-            the issuer `authentication` is no component
             `log` runs on `bath`, which is no host
         "#]]
         .assert_eq(&read);

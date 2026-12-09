@@ -4,9 +4,9 @@
 use std::io::Write;
 
 use anyhow::{Context as _, Result};
-use locket::Event as _;
-use locket::kernel::Diagnostic;
 use log::Offset;
+use schema::Event as _;
+use schema::kernel::Diagnostic;
 
 use crate::follow::{self, Observed};
 use crate::{Command, Exit, Refusal, deploy, render};
@@ -57,7 +57,7 @@ impl Command {
         loop {
             let events = started
                 .log
-                .range(locket::native::LOCKET, &diagnostics, from, PAGE)
+                .range(schema::native::LOCKET, &diagnostics, from, PAGE)
                 .await;
             let events = events.map_err(Refusal::Unreachable)?;
             let Some(last) = events.last() else {
@@ -68,7 +68,7 @@ impl Command {
                 let Some(diagnostic) = event
                     .value
                     .as_deref()
-                    .and_then(|value| locket::decode::<Diagnostic>(value).ok())
+                    .and_then(|value| schema::decode::<Diagnostic>(value).ok())
                 else {
                     continue;
                 };
@@ -90,7 +90,7 @@ impl Command {
         let deploy::Published {
             locket, started, ..
         } = deploy::published(self).await?;
-        let name: locket::Name = host
+        let name: schema::Name = host
             .parse()
             .with_context(|| format!("invalid host `{host}`"))?;
         let keys = ssh::Keys::from(&locket.child(&name));

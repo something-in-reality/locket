@@ -8,8 +8,8 @@
 
 use std::collections::BTreeMap;
 
-use locket::provider::{Bucket, Change};
-use locket::{Error, Result};
+use locket::schema::provider::{Bucket, Change};
+use locket::schema::{Error, Result};
 use serde_json::{Value, json};
 
 use crate::machine::{HOST, LOCKET};

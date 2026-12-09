@@ -26,10 +26,10 @@ use hyper::body::{Frame, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use locket::guest::tcp::Tcp;
-use locket::guest::{Container, Topic};
-use locket::nix::{NAR, Narinfo as Published};
-use locket::{Error, Result};
+use locket::schema::nix::{NAR, Narinfo as Published};
+use locket::schema::{Error, Result};
+use locket::tcp::Tcp;
+use locket::{Container, Topic};
 use nix_store::Narinfo;
 
 /// The body of `nix-cache-info`: the store the cache's paths belong to, and that nix may ask it

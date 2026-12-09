@@ -7,7 +7,7 @@
 //! A native component's bindgen of an interface that uses these names them in its `with`:
 //! `"locket:keyvalue/store": kernel::bindings::keyvalue::store`.
 
-use locket::Topic;
+use schema::Topic;
 
 #[allow(
     unreachable_pub,
@@ -78,20 +78,20 @@ pub struct Message {
     pub metadata: Option<Vec<(String, String)>>,
 }
 
-impl From<locket::Error> for component::types::Error {
-    fn from(error: locket::Error) -> component::types::Error {
+impl From<schema::Error> for component::types::Error {
+    fn from(error: schema::Error) -> component::types::Error {
         match error {
-            locket::Error::Retry(reason) => component::types::Error::Retry(reason),
-            locket::Error::Reject(reason) => component::types::Error::Reject(reason),
+            schema::Error::Retry(reason) => component::types::Error::Retry(reason),
+            schema::Error::Reject(reason) => component::types::Error::Reject(reason),
         }
     }
 }
 
-impl From<component::types::Error> for locket::Error {
-    fn from(error: component::types::Error) -> locket::Error {
+impl From<component::types::Error> for schema::Error {
+    fn from(error: component::types::Error) -> schema::Error {
         match error {
-            component::types::Error::Retry(reason) => locket::Error::Retry(reason),
-            component::types::Error::Reject(reason) => locket::Error::Reject(reason),
+            component::types::Error::Retry(reason) => schema::Error::Retry(reason),
+            component::types::Error::Reject(reason) => schema::Error::Reject(reason),
         }
     }
 }

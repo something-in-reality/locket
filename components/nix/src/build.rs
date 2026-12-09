@@ -7,11 +7,11 @@
 
 use std::collections::BTreeMap;
 
-use locket::blob::{COMPONENT, Object};
-use locket::guest::filesystem::{directory, failed};
-use locket::guest::{Container, Topic};
-use locket::nix::{Run, State, StorePath};
-use locket::{Hash, Name};
+use locket::filesystem::{directory, failed};
+use locket::schema::blob::{COMPONENT, Object};
+use locket::schema::nix::{Run, State, StorePath};
+use locket::schema::{Hash, Name};
+use locket::{Container, Topic};
 use nix_store::log::Building;
 use nix_store::proc::{self, Child};
 use nix_store::{Cache, Error, Result};
@@ -133,7 +133,7 @@ impl Held {
     /// # Errors
     ///
     /// Returns the error of reading or publishing the run.
-    pub async fn publish(&mut self, state: State) -> locket::Result<bool> {
+    pub async fn publish(&mut self, state: State) -> locket::schema::Result<bool> {
         if self.lost {
             return Ok(false);
         }

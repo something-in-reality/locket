@@ -19,7 +19,6 @@ locket = { workspace = true, features = ["http", "sockets"] }
 identity.workspace = true
 thiserror.workspace = true
 futures.workspace = true
-url.workspace = true
 wasip3.workspace = true
 wit-bindgen.workspace = true
 http.workspace = true

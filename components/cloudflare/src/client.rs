@@ -4,7 +4,7 @@ use std::fmt;
 
 use bytes::Bytes;
 use http::Method;
-use locket::{Error, Result};
+use locket::schema::{Error, Result};
 use serde::de::{DeserializeOwned, IgnoredAny};
 
 use crate::wire::{self, DnsRecord, Envelope, WriteRecord, Zone};
@@ -47,8 +47,8 @@ impl Client {
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
-        let request = locket::guest::http::request(method, url.as_str(), &self.token, body)?;
-        locket::guest::http::send(request)
+        let request = locket::http::request(method, url.as_str(), &self.token, body)?;
+        locket::http::send(request)
             .await?
             .success(wire::reason)?
             .json()
@@ -90,7 +90,7 @@ impl Client {
         record: &WriteRecord,
     ) -> Result<DnsRecord> {
         let path = format!("zones/{zone}/dns_records");
-        let body = locket::guest::http::json(record);
+        let body = locket::http::json(record);
         Ok(self.call(Method::POST, &path, &[], body).await?.result)
     }
 
@@ -103,7 +103,7 @@ impl Client {
         record: &WriteRecord,
     ) -> Result<DnsRecord> {
         let path = format!("zones/{zone}/dns_records/{id}");
-        let body = locket::guest::http::json(record);
+        let body = locket::http::json(record);
         Ok(self.call(Method::PATCH, &path, &[], body).await?.result)
     }
 

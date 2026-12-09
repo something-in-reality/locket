@@ -1,8 +1,8 @@
 //! The Google Cloud project, as one request reaches it: its machines and its buckets.
 
 use http::Method;
-use locket::provider::{Bucket, Change, Machine, Outcome};
-use locket::{Error, Result};
+use locket::schema::provider::{Bucket, Change, Machine, Outcome};
+use locket::schema::{Error, Result};
 use provider::Account;
 use provider::image::{self, File, Image};
 use serde::de::IgnoredAny;
@@ -77,7 +77,7 @@ impl Project {
 
     /// Returns the directory of images.
     fn images(&self) -> Result<Descriptor> {
-        locket::guest::filesystem::directory(&self.images)
+        locket::filesystem::directory(&self.images)
     }
 
     /// Returns the staging bucket of `host`.

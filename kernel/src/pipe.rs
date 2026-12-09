@@ -13,7 +13,7 @@ use std::task::{Context, Poll};
 use bytes::Bytes;
 use futures::channel::mpsc;
 use futures::{StreamExt as _, stream};
-use locket::Error;
+use schema::Error;
 use tokio::io::AsyncWrite;
 use tokio::sync::oneshot;
 use wasmtime::component::{

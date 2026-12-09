@@ -2,9 +2,9 @@
 //! size. It is a file of the release's directory of images, which the `locket` command's setting
 //! [`IMAGES`] names, and is read and decompressed in order ([`Image`]).
 
-use locket::guest::filesystem::failed;
-pub use locket::setting::IMAGES;
-use locket::{Error, Hash, Result};
+use locket::filesystem::failed;
+pub use locket::schema::setting::IMAGES;
+use locket::schema::{Error, Hash, Result};
 use ruzstd::decoding::FrameDecoder;
 use wasip3::filesystem::types::{Descriptor, DescriptorFlags, ErrorCode, OpenFlags, PathFlags};
 use wasip3::wit_bindgen::{FutureReader, StreamReader, StreamResult};

@@ -12,11 +12,11 @@
 //! directory. A guest has no address.
 
 use bindings::exports::locket::machine::provider as wit;
-use locket::Result;
-use locket::declaration::Platform;
-use locket::guest::component::types;
-use locket::guest::setting;
-use locket::provider::{Change, Machine, Outcome, Ports};
+use locket::component::types;
+use locket::schema::Result;
+use locket::schema::declaration::Platform;
+use locket::schema::provider::{Change, Machine, Outcome, Ports};
+use locket::setting;
 use provider::Account as _;
 use provider::image::IMAGES;
 
@@ -60,7 +60,7 @@ fn guests() -> Result<Guests> {
     Guests::new(
         &setting::<String>(GUESTS)?,
         &setting::<String>(IMAGES)?,
-        &setting::<String>(locket::setting::LOCKET)?,
+        &setting::<String>(locket::schema::setting::LOCKET)?,
     )
 }
 
@@ -152,12 +152,12 @@ mod bindings {
         path: ".",
         world: "locket:hypervisor-component/hypervisor",
         with: {
-            "locket:component/types@1.0.0": ::locket::guest::component::types,
+            "locket:component/types@1.0.0": ::locket::component::types,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
-            "wasi:config/store@0.2.0-rc.1": ::locket::guest::config::store,
+            "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
         },
     });
 

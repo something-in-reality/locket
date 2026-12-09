@@ -14,7 +14,7 @@ use crate::error::{Error, Failure, Result};
 use crate::event::{Configuration, Event, Offset, Put};
 use crate::server::Inner;
 use crate::wire::{Operation, Request, Transport};
-use locket::Topic;
+use schema::Topic;
 
 /// The log as any host uses it. Cheap to clone.
 ///

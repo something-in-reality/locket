@@ -2,7 +2,7 @@
 //! components from ([`kernel::Store`]), served to components through `locket:blobstore`.
 //!
 //! A container is a topic of the log, and an object an event of it: the key is the object's name,
-//! the value the postcard of an [`Object`](locket::blob::Object), the blob the name is bound to.
+//! the value the postcard of an [`Object`](schema::blob::Object), the blob the name is bound to.
 //! Writing an object adds its content to the host's store as it streams and, where it ends whole
 //! and its future resolves `ok`, appends the event with the writer as its author. Reading one
 //! streams the blob, pulled first from the host of the event's author and then from the store
@@ -42,9 +42,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use kernel::{Clock, Importer, Kernel, Native};
-use locket::declaration::Declaration;
-use locket::{Hash, Name, Topic, native};
 use log::Log;
+use schema::declaration::Declaration;
+use schema::{Hash, Name, Topic, native};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -192,7 +192,7 @@ impl Native for Component {
 }
 
 impl kernel::Store for Component {
-    fn read(&self, hash: Hash) -> BoxFuture<'static, locket::Result<Bytes>> {
+    fn read(&self, hash: Hash) -> BoxFuture<'static, schema::Result<Bytes>> {
         let shared = self.shared.clone();
         Box::pin(async move {
             let declaration = shared.kernel.declaration().ok_or(Error::Undeclared)?;

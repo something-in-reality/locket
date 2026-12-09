@@ -1,6 +1,6 @@
 //! [`Error`]: why `blob` refuses or fails a request.
 
-use locket::{Hash, Topic};
+use schema::{Hash, Topic};
 
 /// Why `blob` refuses or fails a request.
 #[derive(Debug, thiserror::Error)]
@@ -53,10 +53,10 @@ pub enum Error {
     Log(#[from] log::Error),
     /// The kernel did not reach another host's store.
     #[error("the kernel did not reach the host")]
-    Kernel(#[from] locket::Error),
+    Kernel(#[from] schema::Error),
     /// An event of a container holds no object.
     #[error("an object's event does not decode")]
-    Decode(#[source] locket::Error),
+    Decode(#[source] schema::Error),
     /// The kernel holds no declaration yet.
     #[error("no declaration")]
     Undeclared,
@@ -73,7 +73,7 @@ impl Error {
             | Error::Store(_)
             | Error::Undeclared => true,
             Error::Log(error) => error.is_transient(),
-            Error::Kernel(error) => matches!(error, locket::Error::Retry(_)),
+            Error::Kernel(error) => matches!(error, schema::Error::Retry(_)),
             Error::NotGranted(_)
             | Error::ReadOnly(_)
             | Error::NoObject { .. }
@@ -84,13 +84,13 @@ impl Error {
     }
 }
 
-impl From<Error> for locket::Error {
-    fn from(error: Error) -> locket::Error {
-        let text = locket::Report::new(&error).to_string();
+impl From<Error> for schema::Error {
+    fn from(error: Error) -> schema::Error {
+        let text = schema::Report::new(&error).to_string();
         if error.is_transient() {
-            locket::Error::Retry(text)
+            schema::Error::Retry(text)
         } else {
-            locket::Error::Reject(text)
+            schema::Error::Reject(text)
         }
     }
 }

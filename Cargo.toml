@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["identity", "locket", "manifest", "kernel", "log", "blob", "ssh", "nix-store", "provider", "components/*", "bin/locket", "tests", "examples/*"]
+members = ["identity", "schema", "locket", "manifest", "kernel", "log", "blob", "ssh", "nix-store", "provider", "components/*", "bin/locket", "tests", "examples/*"]
 # What `cargo check` and `cargo test` build with no target named: the native crates. A component
 # builds with `--target wasm32-wasip3`.
-default-members = ["identity", "locket", "manifest", "kernel", "log", "blob", "ssh", "nix-store", "provider", "bin/locket", "tests"]
+default-members = ["identity", "schema", "locket", "manifest", "kernel", "log", "blob", "ssh", "nix-store", "provider", "bin/locket", "tests"]
 
 [workspace.package]
 edition = "2024"
@@ -36,6 +36,7 @@ all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
 identity = { path = "identity" }
+schema = { path = "schema" }
 locket = { path = "locket" }
 manifest = { path = "manifest", package = "locket-manifest" }
 kernel = { path = "kernel" }
@@ -46,12 +47,8 @@ nix-store = { path = "nix-store" }
 provider = { path = "provider", package = "locket-provider" }
 # The command as a library, which the tests run in process.
 locket-cli = { path = "bin/locket" }
-# The example components, whose types and messages the tests share.
+# The verification tool's contract, whose types the tests share.
 verify = { path = "examples/verify" }
-notifier = { path = "examples/notifier" }
-# The components whose settings, pages and topics the sign-in tests share.
-authentication = { path = "components/authentication" }
-resend = { path = "components/resend" }
 # The component whose settings the edge's tests share.
 reverse-proxy = { path = "components/reverse-proxy" }
 
@@ -93,12 +90,11 @@ expect-test = "1"
 trybuild = "1"
 tracing = "0.1"
 
-# The root key, sealing, and the tokens a person holds: PASETO v4.public.
+# The root key, and sealing.
 aes-siv = { version = "0.8", default-features = false, features = ["alloc", "zeroize"] }
 aes = { version = "0.9", features = ["zeroize"] }
 cmac = { version = "0.8", features = ["zeroize"] }
 bip39 = { version = "3", features = ["zeroize"] }
-pasetors = { version = "0.8.1", default-features = false, features = ["v4"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem", "std"] }
 
 # A component's side of the component model: its bindings, and WASI 0.3.

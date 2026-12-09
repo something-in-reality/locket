@@ -3,8 +3,8 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use locket::provider::{Change, Outcome, Record};
-use locket::{Error, Result};
+use locket::schema::provider::{Change, Outcome, Record};
+use locket::schema::{Error, Result};
 use provider::Account;
 
 use crate::client::Client;

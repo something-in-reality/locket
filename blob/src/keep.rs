@@ -7,10 +7,10 @@ use std::convert::Infallible;
 use std::sync::Weak;
 use std::time::Duration;
 
-use locket::blob::Object;
-use locket::declaration::Declaration;
-use locket::{Hash, Report, Topic, native};
 use log::{Event, Log, Offset};
+use schema::blob::Object;
+use schema::declaration::Declaration;
+use schema::{Hash, Report, Topic, native};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
@@ -111,7 +111,7 @@ async fn pull(shared: Weak<Shared>, topic: Topic) {
         drop(held);
         tracing::debug!(%topic, "following a container failed: {}", Report::new(&error));
         failures += 1;
-        tokio::time::sleep(locket::backoff(FIRST, LAST, failures)).await;
+        tokio::time::sleep(schema::backoff(FIRST, LAST, failures)).await;
     }
 }
 
@@ -139,7 +139,7 @@ async fn pass(shared: &Shared, topic: &Topic, failures: &mut u32) -> Result<Infa
 /// store hosts, where the store lacks it. An event that removes its object, or whose value is no
 /// object, names no blob.
 async fn hold(shared: &Shared, event: &Event) -> Result<(), Error> {
-    let Some(Ok(object)) = event.value.as_deref().map(locket::decode::<Object>) else {
+    let Some(Ok(object)) = event.value.as_deref().map(schema::decode::<Object>) else {
         return Ok(());
     };
     if shared.store.holds(object.hash).await? {
@@ -173,7 +173,7 @@ async fn history(log: &Log, topic: &Topic) -> Result<Vec<Event>, Error> {
 fn bound(events: impl IntoIterator<Item = Event>) -> BTreeMap<String, Object> {
     let mut bound = BTreeMap::new();
     for event in events {
-        let object = event.value.as_deref().map(locket::decode::<Object>);
+        let object = event.value.as_deref().map(schema::decode::<Object>);
         match object {
             Some(Ok(object)) => bound.insert(event.key, object),
             Some(Err(_)) | None => bound.remove(&event.key),
@@ -208,7 +208,7 @@ mod tests {
     // A name is bound by its newest event, and unbound by a removal or a value that is no object.
     #[test]
     fn a_name_is_bound_by_its_newest_event() {
-        let encoded = |byte| Some(locket::encode(&object(byte)));
+        let encoded = |byte| Some(schema::encode(&object(byte)));
         let events = [
             event(0, "a", encoded(1), "one"),
             event(1, "b", encoded(2), "one"),

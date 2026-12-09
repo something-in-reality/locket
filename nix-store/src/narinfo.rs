@@ -2,7 +2,7 @@
 
 use std::str::FromStr;
 
-use locket::nix::StorePath;
+use locket::schema::nix::StorePath;
 
 use crate::Error;
 

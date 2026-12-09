@@ -11,11 +11,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use locket::declaration::{Platform, Use, World};
-use locket::deploy::{Component, Evaluated, Host, Note, Requirements, SecretFile};
-use locket::nix::{Derivation, StorePath};
-use locket::provider::{Bucket, Kind, Ports, Record};
-use locket::{Event as _, Name};
+use locket::schema::declaration::{Platform, Use, World};
+use locket::schema::deploy::{Component, Evaluated, Host, Note, Requirements, SecretFile};
+use locket::schema::nix::{Derivation, StorePath};
+use locket::schema::provider::{Bucket, Kind, Ports, Record};
+use locket::schema::{Event as _, Name};
 use manifest::Manifest;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize, Serializer};
@@ -437,7 +437,7 @@ fn parse<T: DeserializeOwned>(what: &'static str, json: &[u8]) -> Result<T, Erro
 #[cfg(test)]
 mod tests {
     use expect_test::expect;
-    use locket::deploy::Secret;
+    use locket::schema::deploy::Secret;
 
     use super::*;
 

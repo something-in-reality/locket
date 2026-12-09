@@ -18,10 +18,10 @@ use identity::{Credential, Host};
 use kernel::proc::System;
 use kernel::wire::Iroh;
 use kernel::{Directories, Kernel};
-use locket::deploy::SecretFile;
-use locket::{Name, Report, native};
 use locket_cli::files::{self, Files};
 use locket_cli::{Command, Exit, Machine, Options, Release, host, key, new, update};
+use schema::deploy::SecretFile;
+use schema::{Name, Report, native};
 use tokio::signal::unix::{SignalKind, signal};
 
 /// The style of the label `error:`.

@@ -9,10 +9,10 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use locket::Hash;
-use locket::blob::Object;
-use locket::declaration::{Platform, World};
 use manifest::{Requirements, Stated};
+use schema::Hash;
+use schema::blob::Object;
+use schema::declaration::{Platform, World};
 use wit_parser::{Resolve, WorldItem, WorldKey};
 
 /// The file of a component's WebAssembly in its directory of the release.

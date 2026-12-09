@@ -24,16 +24,16 @@ use futures::future::BoxFuture;
 use kernel::Function;
 use kernel::proc::Command;
 use kernel::test::{Locket, Output};
-use locket::Name;
-use locket::declaration::{Platform, Setting, Use, World};
-use locket::deploy::{Component, Evaluated, Host, Requirements};
-use locket::interface::DEPLOY;
-use locket::nix::{Derivation, Narinfo, StorePath};
-use locket::provider::Ports;
-use locket::setting::DIRECTORY;
-use locket::{Error, Event as _};
 use nix_store::cache::PORT;
 use nix_store::proc::nix;
+use schema::Name;
+use schema::declaration::{Platform, Setting, Use, World};
+use schema::deploy::{Component, Evaluated, Host, Requirements};
+use schema::interface::DEPLOY;
+use schema::nix::{Derivation, Narinfo, StorePath};
+use schema::provider::Ports;
+use schema::setting::DIRECTORY;
+use schema::{Error, Event as _};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use wit_parser::{Resolve, WorldItem, WorldKey};
@@ -568,7 +568,7 @@ async fn build_copies_each_derivation_s_closure_to_the_cache_and_publishes_each_
     );
     for event in &published {
         let value = event.value.as_deref().expect("a derivation");
-        let derivation: Derivation = locket::decode(value).expect("a derivation event");
+        let derivation: Derivation = schema::decode(value).expect("a derivation event");
         assert!(derivations.contains(&derivation), "{derivation:?}");
     }
     assert_eq!(stand_in.count("copy"), 1);

@@ -29,7 +29,7 @@ use crate::machine::{MAX_KEY, Machine, blocking};
 use crate::network::Network;
 use crate::wire::{AppendReply, Operation, Request, Rpc, Transport};
 use crate::{Admit, Peers};
-use locket::{Keep, Topic};
+use schema::{Keep, Topic};
 
 /// The interval of the leader's heartbeats, in milliseconds.
 const HEARTBEAT: u64 = 250;

@@ -6,8 +6,8 @@
 //! left; and one whose run a builder on a host the declaration no longer states holds. A run built
 //! or failed is not claimed again.
 
-use locket::declaration::Declaration;
-use locket::nix::{Derivation, Run, State};
+use locket::schema::declaration::Declaration;
+use locket::schema::nix::{Derivation, Run, State};
 
 /// Returns whether the builder on `host` claims `derivation`, whose run reads `run`.
 pub fn claims(
@@ -35,8 +35,8 @@ pub fn claims(
 mod tests {
     use std::collections::BTreeMap;
 
-    use locket::declaration::{Host, Platform};
-    use locket::nix::StorePath;
+    use locket::schema::declaration::{Host, Platform};
+    use locket::schema::nix::StorePath;
 
     use super::*;
 
@@ -44,7 +44,11 @@ mod tests {
 
     fn host(platform: Platform) -> Host {
         Host {
-            id: iroh_base::SecretKey::from_bytes(&[0; 32]).public().into(),
+            id: iroh_base::SecretKey::from_bytes(&[0; 32])
+                .public()
+                .to_string()
+                .parse()
+                .expect("an endpoint id is a host's id"),
             platform,
             system: None,
             machine: None,
@@ -54,20 +58,19 @@ mod tests {
     /// The builders `exeter` and `york` on Linux, and `mac` on Darwin.
     fn declaration() -> Declaration {
         Declaration {
-            locket: locket::Name::from_static("test"),
+            locket: locket::schema::Name::from_static("test"),
             serial: 1,
             hosts: BTreeMap::from([
-                (locket::Name::from_static("exeter"), host(LINUX)),
-                (locket::Name::from_static("york"), host(LINUX)),
+                (locket::schema::Name::from_static("exeter"), host(LINUX)),
+                (locket::schema::Name::from_static("york"), host(LINUX)),
                 (
-                    locket::Name::from_static("mac"),
+                    locket::schema::Name::from_static("mac"),
                     host(Platform::Aarch64Darwin),
                 ),
             ]),
-            stores: vec![locket::Name::from_static("exeter")],
+            stores: vec![locket::schema::Name::from_static("exeter")],
             components: BTreeMap::new(),
             topics: BTreeMap::new(),
-            issuer: None,
         }
     }
 
@@ -147,7 +150,7 @@ mod tests {
             component: None,
         });
         let failed = run(State::Failed {
-            host: locket::Name::from_static("exeter"),
+            host: locket::schema::Name::from_static("exeter"),
             reason: "exit status 1".into(),
         });
         for run in [built, failed] {

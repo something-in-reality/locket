@@ -13,8 +13,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kernel::test::{Builder, EPOCH, Locket, Paused};
 use kernel::{Function, Native};
-use locket::declaration::{Mode, Source, World};
-use locket::{Error, Hash, Keep, Name, Topic, native};
+use schema::declaration::{Mode, Source, World};
+use schema::{Error, Hash, Keep, Name, Topic, native};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 

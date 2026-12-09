@@ -19,7 +19,7 @@ path = "src/main.rs"
 
 [dependencies]
 identity.workspace = true
-locket.workspace = true
+schema.workspace = true
 kernel.workspace = true
 manifest.workspace = true
 log = { workspace = true, features = ["native"] }

@@ -19,14 +19,14 @@ use std::time::Duration;
 use common::{Natives, Probe, TEST, free, granted, once, place, source, until, within, worlds};
 use kernel::proc::Command;
 use kernel::test::{Builder, Locket, Output};
-use locket::blob::{COMPONENT, Object};
-use locket::declaration::{Platform, Setting, Signed, Use, World};
-use locket::nix::{Derivation, NAR, Narinfo as Published, Run, State, StorePath};
-use locket::{Event as _, Hash};
 use log::Offset;
 use nix_store::Cache;
 use nix_store::cache::PORT;
 use nix_store::proc::nix;
+use schema::blob::{COMPONENT, Object};
+use schema::declaration::{Platform, Setting, Signed, Use, World};
+use schema::nix::{Derivation, NAR, Narinfo as Published, Run, State, StorePath};
+use schema::{Event as _, Hash};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 /// The store host.
@@ -155,14 +155,14 @@ impl Test {
     /// Returns the narinfo of `path` on `locket:narinfo@1`.
     async fn narinfo(&self, path: &StorePath) -> Option<nix_store::Narinfo> {
         let value = self.newest(&Published::TOPIC, path.hash_part()).await?;
-        let published: Published = locket::decode(&value).expect("a narinfo event");
+        let published: Published = schema::decode(&value).expect("a narinfo event");
         Some(published.text.parse().expect("a narinfo"))
     }
 
     /// Returns the object `name` of `container`.
     async fn object(&self, container: &str, name: &str) -> Option<Object> {
         let value = self.newest(container, name).await?;
-        Some(locket::decode(&value).expect("an object event"))
+        Some(schema::decode(&value).expect("an object event"))
     }
 
     /// Waits until the cache answers.
@@ -178,7 +178,7 @@ impl Test {
                 self.locket.host(from).status(),
                 self.locket.host(to).status(),
             );
-            let running = to.components.get(component) == Some(&locket::kernel::State::Running);
+            let running = to.components.get(component) == Some(&schema::kernel::State::Running);
             std::future::ready(running && !from.components.contains_key(component))
         };
         once(placed, |moved| *moved).await;
@@ -190,21 +190,21 @@ impl Test {
             path: StorePath(DRV.into()),
             platform: Platform::X86_64Linux,
         };
-        self.put(&Derivation::TOPIC, DRV, Some(locket::encode(&derivation)))
+        self.put(&Derivation::TOPIC, DRV, Some(schema::encode(&derivation)))
             .await;
     }
 
     /// Returns the newest run of [`DRV`].
     async fn run(&self) -> Option<Run> {
         let value = self.newest(&Run::TOPIC, DRV).await?;
-        Some(locket::decode(&value).expect("a run"))
+        Some(schema::decode(&value).expect("a run"))
     }
 
     /// Returns every run of [`DRV`], in order.
     async fn runs(&self) -> Vec<Run> {
         let events = self.events(&Run::TOPIC).await;
         let of = events.into_iter().filter(|event| event.key == DRV);
-        let decode = |value: Vec<u8>| locket::decode(&value).expect("a run");
+        let decode = |value: Vec<u8>| schema::decode(&value).expect("a run");
         of.filter_map(|event| event.value).map(decode).collect()
     }
 
@@ -444,7 +444,7 @@ async fn a_path_published_through_the_cache_on_one_host_is_substituted_from_the_
             .components
             .get_mut(CACHE)
             .expect("the cache is declared");
-        cache.hosts = vec![locket::Name::from_static(OTHER)];
+        cache.hosts = vec![schema::Name::from_static(OTHER)];
     });
     test.moved(CACHE, STORE, OTHER).await;
     test.served().await;
@@ -618,12 +618,12 @@ async fn a_derivation_whose_claim_s_builder_is_no_longer_declared_is_taken_over(
     let gone = Run {
         derivation: StorePath(DRV.into()),
         state: State::Building {
-            host: locket::Name::from_static("gone"),
+            host: schema::Name::from_static("gone"),
             built: 0,
             line: String::new(),
         },
     };
-    test.put(&Run::TOPIC, DRV, Some(locket::encode(&gone)))
+    test.put(&Run::TOPIC, DRV, Some(schema::encode(&gone)))
         .await;
     test.derive().await;
     let run = once(|| test.run(), ended).await;

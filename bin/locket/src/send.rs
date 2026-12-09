@@ -7,9 +7,9 @@
 use std::time::Duration;
 
 use kernel::{Function, Kernel};
-use locket::kernel::Declare;
-use locket::native;
-use locket::{Error, Event, Name, Result};
+use schema::kernel::Declare;
+use schema::native;
+use schema::{Error, Event, Name, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -35,7 +35,7 @@ where
             Err(Error::Retry(reason)) if tokio::time::Instant::now() < deadline => {
                 tracing::debug!("sending again: {reason}");
                 failures += 1;
-                tokio::time::sleep(locket::backoff(FIRST, LONGEST, failures)).await;
+                tokio::time::sleep(schema::backoff(FIRST, LONGEST, failures)).await;
             }
             answered => return answered,
         }
@@ -74,7 +74,7 @@ where
 pub(crate) async fn declare(
     kernel: &Kernel,
     host: &str,
-    signed: &locket::declaration::Signed,
+    signed: &schema::declaration::Signed,
     within: Duration,
 ) -> Result<()> {
     let host: Name = host.parse()?;
@@ -98,7 +98,7 @@ pub(crate) async fn newest<T: Event>(
 ) -> std::result::Result<Option<(log::Event, T)>, log::Error> {
     let event = log.get(native::LOCKET, &T::TOPIC, key).await?;
     Ok(event.and_then(|event| {
-        let value = locket::decode::<T>(event.value.as_deref()?).ok()?;
+        let value = schema::decode::<T>(event.value.as_deref()?).ok()?;
         Some((event, value))
     }))
 }

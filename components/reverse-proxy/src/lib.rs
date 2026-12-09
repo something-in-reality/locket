@@ -15,7 +15,7 @@
 //! third of its validity left, publishing the order's TLS-ALPN-01 challenge and then the
 //! certificate. It answers the challenge of every edge's order of a name it serves, its own
 //! first, since the CA may connect to any host the name points at. Every private key derives
-//! from its seed, the setting [`KEY`](locket::setting::KEY), and a name ([`key`]).
+//! from its seed, the setting [`KEY`](locket::schema::setting::KEY), and a name ([`key`]).
 
 mod acme;
 mod edge;
@@ -39,11 +39,11 @@ use futures::StreamExt as _;
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use futures::future::Either;
 use identity::{Component, Seed};
-use locket::certificate::{self, Certificate};
-use locket::guest::keyvalue::store::Bucket;
-use locket::guest::tcp::SocketError;
-use locket::guest::{Topic, declaration, optional_setting, setting};
-use locket::{Name, Report};
+use locket::keyvalue::store::Bucket;
+use locket::schema::certificate::{self, Certificate};
+use locket::schema::{Name, Report};
+use locket::tcp::SocketError;
+use locket::{Topic, declaration, optional_setting, setting};
 use wasip3::clocks::{monotonic_clock, system_clock};
 
 use acme::{Acme, Pending};
@@ -79,7 +79,7 @@ pub enum Error {
     },
     /// A request of locket failed: a setting, the log, or the declaration.
     #[error(transparent)]
-    Locket(#[from] locket::Error),
+    Locket(#[from] locket::schema::Error),
     /// A port cannot be listened on.
     #[error("port {port} unavailable")]
     Listen {
@@ -170,8 +170,8 @@ impl Settings {
             None => BTreeMap::new(),
         };
         Ok(Settings {
-            host: setting(locket::setting::HOST)?,
-            key: setting(locket::setting::KEY)?,
+            host: setting(locket::schema::setting::HOST)?,
+            key: setting(locket::schema::setting::KEY)?,
             acme: setting(ACME)?,
             ports: Ports {
                 https: setting(HTTPS)?,
@@ -236,7 +236,6 @@ async fn serve() -> Result<Infallible, Error> {
         acme: settings.acme,
         passed: settings.passed,
         certificates,
-        edge: Rc::clone(&edge),
         account: RefCell::new(None),
         state: RefCell::new(State::new(&settings.host)),
     });
@@ -260,7 +259,6 @@ struct Controller {
     acme: String,
     passed: BTreeMap<String, SocketAddr>,
     certificates: Arc<Certificates>,
-    edge: Rc<Edge>,
     /// The account at the directory, once made.
     account: RefCell<Option<Rc<Acme>>>,
     state: RefCell<State>,
@@ -311,8 +309,6 @@ impl Controller {
                 .is_some_and(|names| names.contains(&held.name))
         };
         let others: Vec<_> = others.into_iter().filter(served).collect();
-        self.edge
-            .sign_in(declaration.as_ref().and_then(forward::sign_in));
         let now = now();
         let (plan, answering) = {
             let mut state = self.state.borrow_mut();
@@ -419,13 +415,13 @@ mod bindings {
         path: ".",
         world: "locket:reverse-proxy-component/reverse-proxy",
         with: {
-            "locket:keyvalue/store@0.1.0": ::locket::guest::keyvalue::store,
+            "locket:keyvalue/store@0.1.0": ::locket::keyvalue::store,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:sockets/types@0.3.2": ::wasip3::sockets::types,
             "wasi:http/types@0.3.2": ::wasip3::http::types,
             "wasi:http/client@0.3.2": ::wasip3::http::client,
             "wasi:http/handler@0.3.2": generate,
-            "wasi:config/store@0.2.0-rc.1": ::locket::guest::config::store,
+            "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
         },
     });
 

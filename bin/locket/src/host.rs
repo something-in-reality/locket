@@ -17,7 +17,7 @@ use futures::future::BoxFuture;
 use identity::{Credential, Host};
 use kernel::proc::{Command, Process};
 use kernel::{Builder, Directories, Native, Proc, Running};
-use locket::native;
+use schema::native;
 
 /// The machine the command runs on: what its host's kernel is made of.
 pub struct Machine {

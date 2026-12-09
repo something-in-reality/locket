@@ -9,7 +9,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::str::FromStr;
 
-use locket::nix::StorePath;
+use locket::schema::nix::StorePath;
 
 use crate::Error;
 

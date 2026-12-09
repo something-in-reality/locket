@@ -14,10 +14,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kernel::Native;
 use kernel::test::{Builder, EPOCH, Locket, Paused};
-use locket::declaration::{Declaration, Setting, Signed, Use};
-use locket::{Event as _, Name, Topic, native};
 use log::{Offset, Put};
 use manifest::Requirements;
+use schema::declaration::{Declaration, Setting, Signed, Use};
+use schema::{Event as _, Name, Topic, native};
 use wit_parser::{Resolve, WorldItem, WorldKey};
 
 /// The test's own component.
@@ -396,7 +396,7 @@ impl<S> Test<S> {
 
     /// Publishes `signed` on `locket:declaration@1`, as the command does.
     pub(crate) async fn publish(&self, signed: &Signed) {
-        self.put(&Signed::TOPIC, "", Some(locket::encode(signed)))
+        self.put(&Signed::TOPIC, "", Some(schema::encode(signed)))
             .await;
     }
 }

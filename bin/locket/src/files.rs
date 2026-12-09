@@ -6,18 +6,18 @@
 //! component ([`Files::sealed`]). A secret a host's modules read is a part's or a user's file,
 //! which each deploy opens and seals to that host alone as a setting of the host's opener
 //! ([`Files::opened`]). A host's kernel opens a
-//! sealed setting as [`kernel::setting::seal`] sealed it. Sealing is deterministic, so a secret
+//! sealed setting as [`Setting::seal`] sealed it. Sealing is deterministic, so a secret
 //! unchanged is sealed the same.
 
 use std::collections::BTreeMap;
 use std::path::{Component as PathComponent, Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use identity::{Format as _, Host, Locket, Root, Sealed, Seed};
-use locket::Name;
-use locket::declaration::HostId;
-use locket::deploy::{Evaluated, SecretFile};
+use identity::{Format as _, Host, Id, Locket, Root, Sealed, Seed};
 use manifest::{Manifest, Stated};
+use schema::Name;
+use schema::declaration::Setting;
+use schema::deploy::{Evaluated, SecretFile};
 use zeroize::Zeroizing;
 
 use crate::Refusal;
@@ -75,7 +75,7 @@ impl Files {
                 };
                 let hosts = stated.hosts.iter().map(|host| {
                     let seed: Seed<Host> = locket.child(host);
-                    let bytes = kernel::setting::seal(&seed, component, secret.as_str(), &value);
+                    let bytes = Setting::seal(&seed, component, secret.as_str(), &value);
                     (host.clone(), bytes)
                 });
                 sealed.insert((component.clone(), secret.to_string()), hosts.collect());
@@ -115,7 +115,7 @@ impl Files {
                     .open(&locket, file)?
                     .with_context(|| format!("the secret `{file}` is missing"))?;
                 let place = secret.place();
-                let bytes = kernel::setting::seal(&seed, opener, &place, &value);
+                let bytes = Setting::seal(&seed, opener, &place, &value);
                 let to = sealed.entry((opener.clone(), place)).or_default();
                 to.insert(host.clone(), bytes);
             }
@@ -229,20 +229,20 @@ pub fn moved(root: &Seed<Root>, files: &Files, from: &Path, file: &SecretFile) -
 }
 
 /// Returns each host's id, which `root` derives by the locket's name and the host's.
-pub(crate) fn hosts(root: &Seed<Root>, files: &Files) -> BTreeMap<Name, HostId> {
+pub(crate) fn hosts(root: &Seed<Root>, files: &Files) -> BTreeMap<Name, Id<Host>> {
     let locket = files.locket(root);
     let hosts = files.manifest.hosts.keys();
     hosts
-        .map(|host| (host.clone(), locket.child(host).id().into()))
+        .map(|host| (host.clone(), locket.child(host).id()))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use locket::declaration::{Platform, World};
-    use locket::deploy::{Host as Evaluation, Requirements, Secret};
-    use locket::interface::OPENER;
-    use locket::nix::{Derivation, StorePath};
+    use schema::declaration::{Platform, World};
+    use schema::deploy::{Host as Evaluation, Requirements, Secret};
+    use schema::interface::OPENER;
+    use schema::nix::{Derivation, StorePath};
 
     use super::*;
 
@@ -257,7 +257,7 @@ mod tests {
         [hosts.york]
         platform = "x86_64-linux"
 
-        [components.resend]
+        [components.notes]
         hosts = ["exeter"]
         secrets = ["token"]
 
@@ -290,9 +290,8 @@ mod tests {
         sealed: &[u8],
     ) -> Option<Vec<u8>> {
         let seed: Seed<Host> = files.locket(root).child(&name(host));
-        let sealed = Sealed::decode(sealed).expect("sealed");
-        let aad = [component.as_bytes(), setting.as_bytes()];
-        seed.open(&aad, &sealed).ok().map(|value| value.to_vec())
+        let opened = Setting::open(&seed, component, setting, sealed);
+        opened.ok().map(String::into_bytes)
     }
 
     // A component's secret sealed into the locket's directory is sealed again at each deploy to
@@ -305,19 +304,14 @@ mod tests {
             files.sealed(&root).expect("no secret yet"),
             manifest::Sealed::new()
         );
-        let token = file("secrets/resend/token.secret");
+        let token = file("secrets/notes/token.secret");
         seal(&root, &files, &token, b"re_123").expect("sealed");
-        assert!(
-            files
-                .directory
-                .join("secrets/resend/token.secret")
-                .is_file()
-        );
+        assert!(files.directory.join("secrets/notes/token.secret").is_file());
         let sealed = files.sealed(&root).expect("the secrets");
         assert_eq!(sealed, files.sealed(&root).expect("the secrets again"));
-        let hosts = &sealed[&(name("resend"), "token".to_owned())];
+        let hosts = &sealed[&(name("notes"), "token".to_owned())];
         assert_eq!(hosts.keys().collect::<Vec<_>>(), ["exeter"]);
-        let at = ("resend", "token");
+        let at = ("notes", "token");
         let exeter = opened(&files, &root, "exeter", at, &hosts["exeter"]);
         assert_eq!(exeter.as_deref(), Some(b"re_123".as_slice()));
         assert_eq!(opened(&files, &root, "york", at, &hosts["exeter"]), None);

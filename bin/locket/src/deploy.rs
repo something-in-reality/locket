@@ -30,15 +30,15 @@ use std::io::{IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow};
-use identity::{Credential, Locket, Names, Root, Seed};
-use locket::declaration::{Declaration, HostId, LocketId, Signed};
-use locket::deploy::Evaluated;
-use locket::interface::{BUCKET, DEPLOY, DNS, MACHINE};
-use locket::nix::{Derivation, Run, State, StorePath};
-use locket::provider::{Bucket, Change, Machine, Outcome, Record};
-use locket::{Event as _, Name, native, setting};
+use identity::{Credential, Id, Locket, Names, Root, Seed};
 use log::{Offset, Put, When};
 use manifest::{Built, Stated};
+use schema::declaration::{Declaration, Signed};
+use schema::deploy::Evaluated;
+use schema::interface::{BUCKET, DEPLOY, DNS, MACHINE};
+use schema::nix::{Derivation, Run, State, StorePath};
+use schema::provider::{Bucket, Change, Machine, Outcome, Record};
+use schema::{Event as _, Name, native, setting};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -164,7 +164,7 @@ impl Command {
         let mut first = declare(&opened, &opened.stated, &opened.sealed, &opened.built)?;
         let started = start(&root, &opened, machine, &release).await?;
         let locket = opened.files.locket(&root);
-        let running = running(&started, &locket.id().into()).await?;
+        let running = running(&started, &locket.id()).await?;
         first.serial = running
             .as_ref()
             .map_or(1, |running| running.declaration.serial + 1);
@@ -172,7 +172,7 @@ impl Command {
         if !held.is_some_and(|held| same(held, &first)) {
             started
                 .kernel
-                .apply(locket.sign(&first))
+                .apply(Signed::sign(&first, &locket))
                 .map_err(|error| anyhow!(error))?;
         }
         Deploy {
@@ -197,7 +197,7 @@ struct Deploy<'a> {
 }
 
 /// Each provider's plan of its resources of one kind, by the provider.
-type Plans<R> = BTreeMap<String, locket::Result<Vec<Change<R>>>>;
+type Plans<R> = BTreeMap<String, schema::Result<Vec<Change<R>>>>;
 
 impl Deploy<'_> {
     /// Writes `lines` to the output.
@@ -224,7 +224,7 @@ impl Deploy<'_> {
         let evaluated: Evaluated = send::call(kernel, &deploy, DEPLOY, "evaluate", &())
             .await
             .map_err(|error| match error {
-                locket::Error::Reject(reason) => anyhow!(Refusal::Evaluation(reason)),
+                schema::Error::Reject(reason) => anyhow!(Refusal::Evaluation(reason)),
                 retry => anyhow!(retry).context("`deploy` does not answer"),
             })?;
         let stated = stated(self.opened, &evaluated)?;
@@ -353,12 +353,12 @@ impl Deploy<'_> {
         let mut current = match running {
             Some(running) if !changed => {
                 kernel
-                    .apply(self.locket.sign(&running.declaration))
+                    .apply(Signed::sign(&running.declaration, self.locket))
                     .map_err(|error| anyhow!(error))?;
                 running
             }
             running => {
-                let signed = self.locket.sign(&declared);
+                let signed = Signed::sign(&declared, self.locket);
                 kernel
                     .declare(signed.clone())
                     .map_err(|error| anyhow!(error))?;
@@ -386,7 +386,7 @@ impl Deploy<'_> {
         if !unbuilt.is_empty() {
             let derivations: Vec<&Derivation> =
                 unbuilt.iter().map(|(_, derivation)| derivation).collect();
-            let published: locket::Result<()> =
+            let published: schema::Result<()> =
                 send::call(kernel, &deploy, DEPLOY, "build", &(derivations,)).await;
             published
                 .map_err(|error| anyhow!(error))
@@ -404,7 +404,7 @@ impl Deploy<'_> {
         check(&self.opened.files, &evaluated, &built)?;
         let last = declare(self.opened, &stated, &sealed, &built)?;
         if !same(&current.declaration, &last) {
-            let signed = self.locket.sign(&last);
+            let signed = Signed::sign(&last, self.locket);
             kernel
                 .declare(signed.clone())
                 .map_err(|error| anyhow!(error))?;
@@ -461,11 +461,11 @@ impl Deploy<'_> {
     async fn listed<'p>(
         started: &Started,
         providers: impl Iterator<Item = &'p String>,
-    ) -> (BTreeMap<String, Vec<String>>, Vec<(String, locket::Error)>) {
+    ) -> (BTreeMap<String, Vec<String>>, Vec<(String, schema::Error)>) {
         let mut addresses = BTreeMap::new();
         let mut unlisted = Vec::new();
         for provider in providers {
-            let listed: locket::Result<Vec<Machine>> =
+            let listed: schema::Result<Vec<Machine>> =
                 send::call(&started.kernel, provider, MACHINE, "machines", &()).await;
             match listed {
                 Ok(machines) => {
@@ -497,7 +497,7 @@ impl Deploy<'_> {
             if changes.is_empty() {
                 continue;
             }
-            let outcomes: locket::Result<Vec<Outcome<R>>> = send::call(
+            let outcomes: schema::Result<Vec<Outcome<R>>> = send::call(
                 &self.started.kernel,
                 provider,
                 interface,
@@ -600,7 +600,7 @@ pub(crate) async fn published(command: Command) -> Result<Published> {
     let opened = open(&root, &directory, &release, &machine)?;
     let started = start(&root, &opened, machine, &release).await?;
     let locket = opened.files.locket(&root);
-    let running = running(&started, &locket.id().into()).await?;
+    let running = running(&started, &locket.id()).await?;
     let running = running.ok_or(Refusal::Undeclared)?;
     Ok(Published {
         locket,
@@ -630,23 +630,6 @@ fn open(
     }
     let host = home(&files, &stated)?;
     let sealed = files.sealed(root)?;
-    let locket = files.locket(root);
-    let issuer = files
-        .manifest
-        .issuer
-        .as_ref()
-        .and_then(|issuer| files.manifest.components.get(issuer).map(|c| (issuer, c)));
-    let issuer = issuer.map_or_else(Vec::new, |(issuer, component)| {
-        let key = |host: &Name| {
-            *locket
-                .child(host)
-                .component(issuer)
-                .endpoint_key()
-                .public()
-                .as_bytes()
-        };
-        component.hosts.iter().map(key).collect()
-    });
     let root_directory = &machine.directories.root;
     let settings = BTreeMap::from([
         (
@@ -663,7 +646,6 @@ fn open(
         hosts: files::hosts(root, &files),
         systems: BTreeMap::new(),
         sources,
-        issuer,
         settings,
     };
     Ok(Opened {
@@ -730,7 +712,7 @@ async fn start(
 /// Returns the declaration the hosts run: the log's newest where the key whose id is `locket`
 /// signed it, or else the one the command's kernel keeps; `None` where it keeps none, for the
 /// locket's first deploy.
-async fn running(started: &Started, locket: &LocketId) -> Result<Option<Running>, Refusal> {
+async fn running(started: &Started, locket: &Id<Locket>) -> Result<Option<Running>, Refusal> {
     let Some(kept) = started.kernel.declaration() else {
         return Ok(None);
     };
@@ -902,7 +884,7 @@ fn same(a: &Declaration, b: &Declaration) -> bool {
 /// Returns the hosts of `declaration` that `running` lacks, or lists with another key, but
 /// `home`: those the declaration is handed to.
 fn new_hosts(running: Option<&Declaration>, declaration: &Declaration, home: &str) -> Vec<Name> {
-    let known = |name: &Name, id: HostId| {
+    let known = |name: &Name, id: Id<identity::Host>| {
         running
             .and_then(|running| running.hosts.get(name))
             .is_some_and(|held| held.id == id)
@@ -1030,7 +1012,7 @@ async fn publish(log: &log::Log, signed: &Signed, after: Option<Offset>) -> Resu
     let put = Put {
         topic: Signed::TOPIC,
         key: String::new(),
-        value: Some(locket::encode(signed)),
+        value: Some(schema::encode(signed)),
         when: Some(after.map_or(When::Absent, When::At)),
     };
     let deadline = tokio::time::Instant::now() + QUIET;
@@ -1073,9 +1055,9 @@ async fn ask(question: &'static str) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use locket::declaration::{Host, Platform};
-    use locket::deploy;
-    use locket::provider::Ports;
+    use schema::declaration::{Host, Platform};
+    use schema::deploy;
+    use schema::provider::Ports;
 
     use super::*;
 
@@ -1105,7 +1087,11 @@ mod tests {
 
     fn host(id: u8) -> Host {
         Host {
-            id: iroh_base::SecretKey::from_bytes(&[id; 32]).public().into(),
+            id: iroh_base::SecretKey::from_bytes(&[id; 32])
+                .public()
+                .to_string()
+                .parse()
+                .expect("an endpoint id is a host's id"),
             platform: Platform::X86_64Linux,
             system: None,
             machine: None,
@@ -1123,7 +1109,6 @@ mod tests {
             stores: vec![Name::from_static("exeter")],
             components: BTreeMap::new(),
             topics: BTreeMap::new(),
-            issuer: None,
         }
     }
 
@@ -1207,15 +1192,14 @@ mod tests {
         );
     }
 
-    fn manifest_component() -> locket::declaration::Component {
-        locket::declaration::Component {
-            source: locket::declaration::Source::Native,
-            world: locket::declaration::World::default(),
+    fn manifest_component() -> schema::declaration::Component {
+        schema::declaration::Component {
+            source: schema::declaration::Source::Native,
+            world: schema::declaration::World::default(),
             hosts: Vec::new(),
             names: Vec::new(),
-            access: Vec::new(),
             settings: BTreeMap::new(),
-            grants: locket::declaration::Grants::default(),
+            grants: schema::declaration::Grants::default(),
             memory: 0,
         }
     }
@@ -1228,7 +1212,6 @@ mod tests {
             hosts: BTreeMap::new(),
             systems: BTreeMap::new(),
             sources: BTreeMap::new(),
-            issuer: Vec::new(),
             settings: BTreeMap::new(),
         };
         let refused = check(&files(), &evaluated(), &built);
