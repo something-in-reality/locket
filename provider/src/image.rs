@@ -5,7 +5,8 @@
 use locket::filesystem::failed;
 pub use locket::schema::setting::IMAGES;
 use locket::schema::{Error, Hash, Result};
-use ruzstd::decoding::FrameDecoder;
+use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
+use std::io::Read;
 use wasip3::filesystem::types::{Descriptor, DescriptorFlags, ErrorCode, OpenFlags, PathFlags};
 use wasip3::wit_bindgen::{FutureReader, StreamReader, StreamResult};
 
@@ -14,6 +15,9 @@ const CHUNK: usize = 1 << 20;
 
 /// The longest header of a zstd frame.
 const HEADER: usize = 18;
+
+/// The longest block of a zstd frame with its header, and the checksum after a frame's last.
+const BLOCK: usize = 3 + (128 << 10) + 4;
 
 /// Where an image's compressed bytes come from, in order.
 #[allow(
@@ -34,8 +38,9 @@ pub trait Source {
 pub struct Image<S> {
     name: String,
     source: S,
-    /// The bytes read and not yet decompressed.
+    /// The bytes read, of which those from `at` are not yet decompressed.
     input: Vec<u8>,
+    at: usize,
     decoder: FrameDecoder,
     output: Vec<u8>,
     /// The disk's bytes decompressed so far.
@@ -64,6 +69,7 @@ impl<S: Source> Image<S> {
             name: name.to_owned(),
             source,
             input: Vec::new(),
+            at: 0,
             decoder: FrameDecoder::new(),
             output: vec![0; CHUNK],
             written: 0,
@@ -73,8 +79,7 @@ impl<S: Source> Image<S> {
         if let Err(error) = image.decoder.init(&mut header) {
             return Err(image.invalid(error));
         }
-        let used = image.input.len() - header.len();
-        image.input.drain(..used);
+        image.at = image.input.len() - header.len();
         if image.size() == 0 {
             return Err(Error::Reject(format!(
                 "image `{name}` states no size of its disk"
@@ -88,7 +93,8 @@ impl<S: Source> Image<S> {
         self.decoder.content_size()
     }
 
-    /// Returns the disk's next bytes, or `None` at its end.
+    /// Returns the disk's next bytes, or `None` at its end. One block is decompressed at a time,
+    /// so the decoder holds the frame's window and a block.
     ///
     /// # Errors
     ///
@@ -96,12 +102,10 @@ impl<S: Source> Image<S> {
     /// the bytes its frame states; and the errors of its source.
     pub async fn next(&mut self) -> Result<Option<&[u8]>> {
         loop {
-            let decoded = self.decoder.decode_from_to(&self.input, &mut self.output);
-            let (read, written) = match decoded {
-                Ok(decoded) => decoded,
+            let written = match self.decoder.read(&mut self.output) {
+                Ok(written) => written,
                 Err(error) => return Err(self.invalid(error)),
             };
-            self.input.drain(..read);
             if written > 0 {
                 self.written += written as u64;
                 if self.written > self.size() {
@@ -109,26 +113,35 @@ impl<S: Source> Image<S> {
                 }
                 return Ok(Some(&self.output[..written]));
             }
-            if read > 0 {
-                continue;
-            }
             if self.decoder.is_finished() {
                 if self.written != self.size() {
                     return Err(self.sized());
                 }
                 return Ok(None);
             }
-            if !self.fill().await? {
+            while self.input.len() - self.at < BLOCK && self.fill().await? {}
+            let mut block = &self.input[self.at..];
+            if block.is_empty() {
                 return Err(Error::Reject(format!(
                     "image `{}` ends inside its frame",
                     self.name
                 )));
             }
+            let decoded = self
+                .decoder
+                .decode_blocks(&mut block, BlockDecodingStrategy::UptoBlocks(1));
+            self.at = self.input.len() - block.len();
+            if let Err(error) = decoded {
+                return Err(self.invalid(error));
+            }
         }
     }
 
-    /// Reads the source's next bytes into the input; returns whether there were any.
+    /// Reads the source's next bytes into the input, after those not yet decompressed; returns
+    /// whether there were any.
     async fn fill(&mut self) -> Result<bool> {
+        self.input.drain(..self.at);
+        self.at = 0;
         match self.source.read().await? {
             Some(bytes) => {
                 self.input.extend(bytes);
@@ -304,6 +317,34 @@ mod tests {
         for piece in [3, 4096, usize::MAX] {
             assert_eq!(decompress(frame(&disk), piece).as_deref(), Ok(&disk[..]));
         }
+    }
+
+    // A disk's long run arrives as many blocks in few bytes: each is decompressed as it is
+    // asked for, and none is held beyond the frame's window.
+    #[test]
+    fn an_image_is_decompressed_a_block_at_a_time() {
+        const RUN: u32 = 128 << 10;
+        let blocks = 512u64;
+        // A frame of a 128 KiB window, stating its size, in blocks that each repeat one byte.
+        let mut image = vec![0x28, 0xb5, 0x2f, 0xfd, 0xc0, 0x38];
+        image.extend((blocks * u64::from(RUN)).to_le_bytes());
+        for at in 0..blocks {
+            let header = u32::from(at + 1 == blocks) | (1 << 1) | (RUN << 3);
+            image.extend(&header.to_le_bytes()[..3]);
+            image.push(0);
+        }
+        ready(async {
+            let mut image = Image::new("disk.raw.zst", Pieces(vec![image])).await?;
+            let mut size = 0;
+            while let Some(bytes) = image.next().await? {
+                assert!(bytes.iter().all(|byte| *byte == 0));
+                size += bytes.len() as u64;
+                assert!(image.decoder.can_collect() <= RUN as usize);
+            }
+            assert_eq!(size, image.size());
+            Ok::<_, Error>(())
+        })
+        .expect("the disk");
     }
 
     // An image that ends inside its frame, or is no frame, is refused.
