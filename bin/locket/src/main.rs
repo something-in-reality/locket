@@ -273,7 +273,7 @@ fn command(locket: &Locket) -> Result<Command> {
         proc: Arc::new(System),
         kernel: Box::new(|credential: Credential<Host>, directories: Directories| {
             async move {
-                let wire = Iroh::bind(credential.seed().endpoint_key())
+                let wire = Iroh::bind(&credential)
                     .await
                     .map_err(std::io::Error::other)?;
                 Ok(Kernel::host(credential, wire, directories))
@@ -325,7 +325,7 @@ async fn kernel(credential: &Path, state: PathBuf, components: &Path) -> Result<
     let credential = Credential::<Host>::read(credential)
         .with_context(|| format!("failed to read the credential `{}`", credential.display()))?;
     let keys = ssh::Keys::from(credential.seed());
-    let wire = Iroh::bind(credential.seed().endpoint_key())
+    let wire = Iroh::bind(&credential)
         .await
         .context("failed to bind the endpoint")?;
     let directories = Directories {

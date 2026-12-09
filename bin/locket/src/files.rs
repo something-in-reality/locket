@@ -2,9 +2,11 @@
 //!
 //! A component's secret `secret` is the file `secrets/<component>/<secret>.secret` of the
 //! locket's directory ([`secret`]): its value sealed under the locket's seed, with the file's path
-//! as associated data. [`seal`] writes it. Each deploy opens it with the key and seals it to each
-//! host of the component ([`Files::sealed`]), as the kernel of that host opens it
-//! ([`kernel::setting::seal`]); sealing is deterministic, so a secret unchanged is sealed the same.
+//! as associated data. [`seal`] writes it. A derived secret has no file: its value is the one the
+//! locket's seed derives by the component's name and the secret's ([`Seed::secret`]). Each deploy
+//! opens or derives each secret with the key and seals it to each host it reaches
+//! ([`Files::sealed`]), as the kernel of that host opens it ([`kernel::setting::seal`]); sealing is
+//! deterministic, so a secret unchanged is sealed the same.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -53,8 +55,8 @@ impl Files {
         root.child(&self.manifest.name)
     }
 
-    /// Returns each component's secrets sealed to each host it runs on: those whose files the
-    /// directory holds.
+    /// Returns each component's secrets sealed to each host they reach: those whose files the
+    /// directory holds, and each derived secret.
     ///
     /// # Errors
     ///
@@ -64,17 +66,23 @@ impl Files {
         let locket = self.locket(root);
         let mut sealed = manifest::Sealed::new();
         for (component, stated) in &self.manifest.components {
-            for name in &stated.secrets {
-                let path = secret(component.as_str(), name);
-                let Some(value) = self.open(&locket, &path)? else {
-                    continue;
-                };
-                let hosts = stated.hosts.iter().map(|host| {
+            let mut seal = |secret: &manifest::Secret, value: &str| {
+                let hosts = stated.sealed_to(secret).iter().map(|host| {
                     let seed: Seed<Host> = locket.child(host);
-                    let bytes = kernel::setting::seal(&seed, component, name, &value);
+                    let bytes = kernel::setting::seal(&seed, component, &secret.name, value);
                     (host.clone(), bytes)
                 });
-                sealed.insert((component.clone(), name.clone()), hosts.collect());
+                let key = (component.clone(), secret.name.clone());
+                sealed.insert(key, hosts.collect());
+            };
+            for filed in &stated.secrets {
+                let path = secret(component.as_str(), &filed.name);
+                if let Some(value) = self.open(&locket, &path)? {
+                    seal(filed, &value);
+                }
+            }
+            for derived in &stated.derived {
+                seal(derived, &locket.secret(component, &derived.name));
             }
         }
         Ok(sealed)
@@ -137,7 +145,7 @@ pub fn seal(
     let Some(placed) = files.manifest.components.get(component) else {
         bail!("`{component}` is no component of `{}`", Manifest::FILE);
     };
-    if !placed.secrets.iter().any(|secret| secret == name) {
+    if !placed.secrets.iter().any(|secret| secret.name == name) {
         bail!("`{component}` states no secret `{name}`");
     }
     if std::str::from_utf8(value).is_err() {
@@ -245,5 +253,38 @@ mod tests {
         let root = Seed::<Root>::generate();
         assert!(seal(&root, &files, &name("resend"), "other", b"x").is_err());
         assert!(seal(&root, &files, &name("site"), "token", b"x").is_err());
+    }
+
+    // A secret that states one of its component's two hosts is sealed to that host alone. A
+    // derived secret has no file and is sealed like any: the value the locket derives, the same at
+    // each deploy, opening on each host of its component.
+    #[test]
+    fn a_secret_reaches_the_hosts_it_states_and_a_derived_one_is_sealed_without_a_file() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let text = LOCKET.replace(
+            "hosts = [\"exeter\"]\n        secrets = [\"token\"]",
+            "hosts = [\"exeter\", \"york\"]\n        \
+             secrets = [{ name = \"token\", hosts = [\"exeter\"] }]\n        \
+             derived = [\"password\"]",
+        );
+        std::fs::write(directory.path().join(Manifest::FILE), text).expect("locket.toml");
+        let files = Files::read(directory.path()).expect("the locket");
+        let root = Seed::<Root>::generate();
+        assert!(seal(&root, &files, &name("resend"), "password", b"x").is_err());
+        seal(&root, &files, &name("resend"), "token", b"re_123").expect("sealed");
+        let sealed = files.sealed(&root).expect("the secrets");
+        assert_eq!(sealed, files.sealed(&root).expect("the secrets again"));
+        let token = &sealed[&(name("resend"), "token".to_owned())];
+        assert_eq!(token.keys().collect::<Vec<_>>(), ["exeter"]);
+        let password = &sealed[&(name("resend"), "password".to_owned())];
+        assert_eq!(password.keys().collect::<Vec<_>>(), ["exeter", "york"]);
+        let locket = files.locket(&root);
+        let york: Seed<Host> = locket.child(&name("york"));
+        let opened = york.open(
+            &[b"resend".as_slice(), b"password".as_slice()],
+            &Sealed::decode(&password["york"]).expect("sealed"),
+        );
+        let derived = locket.secret(&name("resend"), "password");
+        assert_eq!(*opened.expect("it opens"), derived.as_bytes());
     }
 }

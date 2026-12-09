@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use bytes::Bytes;
 use futures::future::{BoxFuture, Shared};
 use futures::{FutureExt as _, StreamExt as _, stream};
-use identity::{EndpointId, SecretKey};
+use identity::{Credential, EndpointId, Host};
+use iroh::RelayMode;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use locket::{Error, Name, Result};
@@ -171,14 +172,16 @@ impl fmt::Debug for Iroh {
 }
 
 impl Iroh {
-    /// Binds an endpoint under `key`, on n0's relays.
+    /// Binds the endpoint of the host of `credential`: under its endpoint key, on the relay it
+    /// carries alone, or on iroh's default relays where it carries none.
     ///
     /// # Errors
     ///
     /// Returns iroh's error where the endpoint does not bind.
-    pub async fn bind(key: SecretKey) -> Result<Iroh, iroh::endpoint::BindError> {
+    pub async fn bind(credential: &Credential<Host>) -> Result<Iroh, iroh::endpoint::BindError> {
         let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::N0)
-            .secret_key(key)
+            .secret_key(credential.seed().endpoint_key())
+            .relay_mode(relays(credential))
             .bind()
             .await?;
         Ok(Iroh::new(endpoint))
@@ -581,4 +584,38 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Returns the error of a request `peer` did not answer.
 fn unreachable(peer: EndpointId, error: &dyn fmt::Display) -> Error {
     Error::Retry(format!("`{}` is unreachable: {error}", peer.fmt_short()))
+}
+
+/// Returns the relays of the endpoint of the host of `credential`: the relay it carries alone, or
+/// iroh's default relays where it carries none.
+fn relays(credential: &Credential<Host>) -> RelayMode {
+    match credential.relay() {
+        Some(relay) => RelayMode::custom([relay.clone()]),
+        None => iroh::endpoint::default_relay_mode(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use identity::{Names, Root, Seed};
+
+    use super::*;
+
+    // A credential that carries the locket's relay binds on it alone; one that carries none, on
+    // iroh's default relays.
+    #[test]
+    fn an_endpoint_uses_the_relay_its_credential_carries_or_iroh_s_defaults() {
+        let root = Seed::<Root>::generate();
+        let names = Names {
+            locket: Name::from_static("home"),
+            host: Name::from_static("exeter"),
+        };
+        let relay: iroh::RelayUrl = "https://relay.example.org".parse().expect("a relay's URL");
+        let carried = Credential::new(&root, names.clone(), Some(relay.clone()));
+        let mode = relays(&carried);
+        assert_eq!(mode, RelayMode::custom([relay.clone()]));
+        assert_eq!(mode.relay_map().urls::<Vec<_>>(), [relay]);
+        let default = Credential::new(&root, names, None);
+        assert_eq!(relays(&default), iroh::endpoint::default_relay_mode());
+    }
 }

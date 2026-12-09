@@ -1,11 +1,11 @@
 //! Sign-in, mail and secrets on the test locket, each test named as the rule it states.
 //!
-//! `edge` and `west` run `authentication` at [`SIGN_IN`], the locket's issuer; `edge` also runs
-//! the example `site` at [`APP`] (with `prover`, which it imports) for [`ALICE`] alone, `resend`,
-//! whose vendor the test stands in for, and `secrets`. `store` is the store host, and `log` and
-//! `blob` run on all three. `authentication`'s access lists [`BOB`] beside the public, so a link
-//! may be mailed to him. The test publishes each declaration on `locket:declaration@1`, as the
-//! command does. Each component is declared with the memory, grants and topics its
+//! `edge` and `west` run `authentication` at [`SIGN_IN`], the locket's issuer, and `secrets`;
+//! `edge` also runs the example `site` at [`APP`] (with `prover`, which it imports) for [`ALICE`]
+//! alone, and `resend`, whose vendor the test stands in for. `store` is the store host, and `log`
+//! and `blob` run on all three. `authentication`'s access lists [`BOB`] beside the public, so a
+//! link may be mailed to him. The test publishes each declaration on `locket:declaration@1`, as
+//! the command does. Each component is declared with the memory, grants and topics its
 //! `component.toml` states; the components are built first, by `nix/gate`, and read from
 //! `target/wasm32-wasip3/release`.
 
@@ -138,7 +138,7 @@ async fn built() -> Test {
     let placed: [(&str, PathBuf, &[&str]); 5] = [
         (AUTHENTICATION, source(AUTHENTICATION), &[EDGE, WEST]),
         ("resend", source("resend"), &[EDGE]),
-        ("secrets", source("secrets"), &[EDGE]),
+        ("secrets", source("secrets"), &[EDGE, WEST]),
         ("site", example("site"), &[EDGE]),
         ("prover", example("prover"), &[EDGE]),
     ];
@@ -203,14 +203,14 @@ impl Test {
         *seed.endpoint_key().public().as_bytes()
     }
 
-    /// Returns the directory of [`EDGE`] that `secrets` is granted.
-    fn secrets(&self) -> PathBuf {
+    /// Returns the directory of `host` that `secrets` is granted.
+    fn secrets(&self, host: &str) -> PathBuf {
         let granted = requirements(&source("secrets")).grants.filesystem;
         let (path, _) = granted
             .first_key_value()
             .expect("`secrets` is granted a directory");
         self.locket
-            .directories(EDGE)
+            .directories(host)
             .root
             .join(path.trim_start_matches('/'))
     }
@@ -320,9 +320,12 @@ impl Test {
         session(&headers).expect("the link gives a token")
     }
 
-    /// Returns each file of the directory `secrets` is granted, and its content.
-    async fn placed(&self) -> BTreeMap<String, String> {
-        let entries = std::fs::read_dir(self.secrets()).expect("the directory reads");
+    /// Returns each file of the directory `secrets` is granted on `host`, and its content: none
+    /// before the directory is made.
+    async fn placed(&self, host: &str) -> BTreeMap<String, String> {
+        let Ok(entries) = std::fs::read_dir(self.secrets(host)) else {
+            return BTreeMap::new();
+        };
         entries
             .map(|entry| {
                 let entry = entry.expect("an entry");
@@ -493,7 +496,7 @@ async fn secrets_writes_each_setting_as_a_file_a_sealed_one_opened_and_removes_t
         ("greeting".to_owned(), "hello".to_owned()),
         ("token".to_owned(), "re_123".to_owned()),
     ]);
-    once(|| test.placed(), |placed| *placed == expected).await;
+    once(|| test.placed(EDGE), |placed| *placed == expected).await;
     test.declare(|declaration| {
         let secrets = declaration
             .components
@@ -503,5 +506,30 @@ async fn secrets_writes_each_setting_as_a_file_a_sealed_one_opened_and_removes_t
     });
     test.publish(&test.signed()).await;
     let expected = BTreeMap::from([("token".to_owned(), "re_123".to_owned())]);
-    once(|| test.placed(), |placed| *placed == expected).await;
+    once(|| test.placed(EDGE), |placed| *placed == expected).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_sealed_to_one_host_of_its_component_reaches_that_host_alone() {
+    let mut test = built().await;
+    let sealed = kernel::setting::seal(&test.host(EDGE), "secrets", "token", "re_123");
+    test.declare(|declaration| {
+        let secrets = declaration
+            .components
+            .get_mut("secrets")
+            .expect("`secrets` is placed");
+        secrets.settings = BTreeMap::from([
+            ("greeting".to_owned(), Setting::Value("hello".into())),
+            (
+                "token".to_owned(),
+                Setting::Sealed(BTreeMap::from([(Name::from_static(EDGE), sealed)])),
+            ),
+        ]);
+    });
+    test.publish(&test.signed()).await;
+    let greeting = ("greeting".to_owned(), "hello".to_owned());
+    let edge = BTreeMap::from([greeting.clone(), ("token".to_owned(), "re_123".to_owned())]);
+    once(|| test.placed(EDGE), |placed| *placed == edge).await;
+    let west = BTreeMap::from([greeting]);
+    once(|| test.placed(WEST), |placed| *placed == west).await;
 }

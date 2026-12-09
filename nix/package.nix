@@ -78,7 +78,7 @@ in
                 (craneLib.fileset.commonCargoSources ../.)
                 (lib.fileset.fileFilter (
                   file:
-                  file.hasExt "wit" || file.hasExt "stderr" || file.name == "component.toml" || file.type == "symlink"
+                  file.hasExt "wit" || file.hasExt "stderr" || file.hasExt "lock" || file.name == "component.toml" || file.type == "symlink"
                 ) ../.)
                 ../.config
                 ../tests

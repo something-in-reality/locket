@@ -350,6 +350,39 @@ async fn a_thing_marked_and_no_longer_declared_is_planned_as_a_deletion() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_record_is_written_to_the_zone_whose_name_is_its_longest_suffix_and_one_of_no_zone_is_refused()
+ {
+    let test = built(&[CLOUDFLARE]).await;
+    test.cloudflare().zones.extend([
+        ("z2".to_owned(), "example.com".to_owned()),
+        ("z3".to_owned(), "dev.example.org".to_owned()),
+    ]);
+    let stated = [
+        record("www.example.org", Kind::A, "192.0.2.1"),
+        record("example.com", Kind::Mx, "10 mail.example.com"),
+        record("a.dev.example.org", Kind::A, "192.0.2.2"),
+    ];
+    let plan = test.plan(CLOUDFLARE, DNS, &stated).await.expect("a plan");
+    let outcomes = test.apply(CLOUDFLARE, DNS, &plan).await.expect("an apply");
+    assert_eq!(
+        outcomes,
+        stated
+            .iter()
+            .cloned()
+            .map(Outcome::Made)
+            .collect::<Vec<_>>()
+    );
+    let written: Vec<(Method, String)> = ["z1", "z2", "z3"]
+        .map(|zone| (Method::POST, format!("zones/{zone}/dns_records")))
+        .into();
+    assert_eq!(test.cloudflare().writes(), written);
+    assert_eq!(test.plan(CLOUDFLARE, DNS, &stated).await, Ok(Vec::new()));
+    let elsewhere = [record("www.example.net", Kind::A, "192.0.2.3")];
+    let refused = test.plan(CLOUDFLARE, DNS, &elsewhere).await;
+    assert!(matches!(refused, Err(Error::Reject(_))), "{refused:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_vendor_s_rate_limit_is_retry_and_a_refused_request_is_reject_with_the_vendor_s_reason() {
     let test = built(&[CLOUDFLARE]).await;
     let limited = json!({ "success": false, "errors": [{ "code": 971, "message": "Please wait and consider throttling your request speed" }] });
@@ -417,6 +450,78 @@ async fn google_cloud_makes_a_machine_with_its_host_s_credential_on_a_volume_of_
     );
     assert_eq!(
         test.plan(GOOGLE_CLOUD, MACHINE, std::slice::from_ref(&forge))
+            .await,
+        Ok(Vec::new())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn google_cloud_snapshots_a_machine_s_disk_on_its_schedule_and_removes_the_schedule_once_unstated()
+ {
+    let test = built(&[GOOGLE_CLOUD]).await;
+    let settings = [
+        ("zone", "us-central1-a"),
+        ("machine-type", "c4a-standard-1"),
+    ];
+    let plain = machine("forge", &settings, b"the credential of forge");
+    let scheduled = [
+        &settings[..],
+        &[("snapshots.every", "1d"), ("snapshots.keep", "14d")],
+    ];
+    let forge = machine("forge", &scheduled.concat(), b"the credential of forge");
+    let outcomes = test
+        .apply(GOOGLE_CLOUD, MACHINE, &[Change::Create(forge.clone())])
+        .await;
+    let Ok([Outcome::Made(made)]) = outcomes.as_deref() else {
+        panic!("one machine is made: {outcomes:?}");
+    };
+    assert_eq!(
+        made.settings.get("snapshots.every").map(String::as_str),
+        Some("1d")
+    );
+    assert_eq!(
+        made.settings.get("snapshots.keep").map(String::as_str),
+        Some("14d")
+    );
+    {
+        let google = test.google();
+        let policy = &google.policies["test-forge"];
+        assert_eq!(policy["description"], MARK);
+        let schedule = &policy["snapshotSchedulePolicy"];
+        assert_eq!(schedule["schedule"]["dailySchedule"]["daysInCycle"], 1);
+        assert_eq!(schedule["retentionPolicy"]["maxRetentionDays"], 14);
+        assert_eq!(
+            google.disks["test-forge"]["resourcePolicies"],
+            json!([format!(
+                "https://www.googleapis.com/compute/v1/projects/{PROJECT}/regions/us-central1/resourcePolicies/test-forge"
+            )])
+        );
+    }
+    assert_eq!(
+        test.plan(GOOGLE_CLOUD, MACHINE, std::slice::from_ref(&forge))
+            .await,
+        Ok(Vec::new())
+    );
+    let plan = test
+        .plan(GOOGLE_CLOUD, MACHINE, std::slice::from_ref(&plain))
+        .await
+        .expect("a plan");
+    assert!(
+        matches!(plan.as_slice(), [Change::Update { to, .. }] if *to == plain),
+        "{plan:?}"
+    );
+    let outcomes = test.apply(GOOGLE_CLOUD, MACHINE, &plan).await;
+    assert!(
+        matches!(outcomes.as_deref(), Ok([Outcome::Made(_)])),
+        "{outcomes:?}"
+    );
+    {
+        let google = test.google();
+        assert!(google.policies.is_empty(), "the schedule is deleted");
+        assert_eq!(google.disks["test-forge"]["resourcePolicies"], json!([]));
+    }
+    assert_eq!(
+        test.plan(GOOGLE_CLOUD, MACHINE, std::slice::from_ref(&plain))
             .await,
         Ok(Vec::new())
     );

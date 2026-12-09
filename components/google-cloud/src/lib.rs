@@ -13,9 +13,11 @@
 //! is on a second disk, a FAT volume labelled `locket`, which the host takes it from at its first
 //! boot. An image is imported through a staging bucket, `<project>-<locket>-<host>`, deleted once
 //! the instance is made. Its ports are admitted from anywhere by its firewall rule,
-//! `<locket>-<host>`. A bucket is a Cloud Storage bucket. What the provider makes is labelled
-//! `locket` with the locket's name, or carries its [mark](provider::mark): what carries it is
-//! what a plan holds, and a stated name the project holds without it is refused.
+//! `<locket>-<host>`, and its boot disk is snapshotted, where the machine states a schedule, by
+//! the resource policy `<locket>-<host>` of its region. A bucket is a Cloud Storage bucket. What
+//! the provider makes is labelled `locket` with the locket's name, or carries its
+//! [mark](provider::mark): what carries it is what a plan holds, and a stated name the project
+//! holds without it is refused.
 
 use bindings::exports::locket::{bucket::provider as buckets, machine::provider as machines};
 use locket::Result;
@@ -34,6 +36,7 @@ mod bucket;
 mod client;
 mod machine;
 mod project;
+mod snapshots;
 mod wire;
 
 /// The hosts of Google's APIs: the ones `wasi:http/client` is granted.

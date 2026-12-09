@@ -54,7 +54,7 @@
 //! use kernel::{Directories, Kernel, wire::Iroh};
 //!
 //! # async fn run(credential: Credential<Host>) -> Result<(), Box<dyn std::error::Error>> {
-//! let wire = Iroh::bind(credential.seed().endpoint_key()).await?;
+//! let wire = Iroh::bind(&credential).await?;
 //! let directories = Directories {
 //!     root: "/".into(),
 //!     state: "/var/lib/locket".into(),

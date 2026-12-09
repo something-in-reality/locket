@@ -712,9 +712,10 @@ async fn start(
         locket: opened.files.manifest.name.clone(),
         host: opened.host.clone(),
     };
+    let relay = opened.files.manifest.relay.clone();
     host::start(
         machine,
-        Credential::new(root, names, None),
+        Credential::new(root, names, relay),
         &release.components,
     )
     .await
@@ -908,7 +909,7 @@ fn new_hosts(running: Option<&Declaration>, declaration: &Declaration, home: &st
 
 /// Returns each machine the declaration states, by the provider that makes it, and each
 /// component that exports `locket:machine/provider` with none: made from the image of its
-/// platform, with its host's credential and the ports its modules admit.
+/// platform, with its host's credential, on the locket's relay, and the ports its modules admit.
 fn machines(
     root: &Seed<Root>,
     files: &Files,
@@ -945,7 +946,9 @@ fn machines(
             platform: host.platform,
             settings: machine.settings.clone(),
             image: Release::image(host.platform),
-            credential: Credential::new(root, names, None).to_bytes().to_vec(),
+            credential: Credential::new(root, names, files.manifest.relay.clone())
+                .to_bytes()
+                .to_vec(),
             addresses: Vec::new(),
             ports,
         });
@@ -1072,6 +1075,7 @@ mod tests {
     const LOCKET: &str = r#"
         name = "home"
         stores = ["exeter"]
+        relay = "https://relay.example.org"
 
         [hosts.exeter]
         platform = "x86_64-linux"
@@ -1154,9 +1158,9 @@ mod tests {
         );
     }
 
-    // A machine is made from the image of its platform, with its host's credential and the
-    // ports its modules admit, by the provider `locket.toml` names; a provider that exports no
-    // machines refuses before anything changes.
+    // A machine is made from the image of its platform, with its host's credential on the
+    // locket's relay and the ports its modules admit, by the provider `locket.toml` names; a
+    // provider that exports no machines refuses before anything changes.
     #[test]
     fn a_machine_carries_its_host_s_credential_and_a_missing_provider_is_refused() {
         let root = Seed::<Root>::generate();
@@ -1187,9 +1191,12 @@ mod tests {
             locket: "home".parse().expect("a name"),
             host: "dev".parse().expect("a name"),
         };
+        let relay = "https://relay.example.org".parse().expect("a relay's URL");
         assert_eq!(
             dev.credential,
-            Credential::new(&root, names, None).to_bytes().to_vec()
+            Credential::new(&root, names, Some(relay))
+                .to_bytes()
+                .to_vec()
         );
     }
 

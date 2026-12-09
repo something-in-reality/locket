@@ -1,7 +1,8 @@
 //! A component's settings, as its `wasi:config/store` carries them.
 //!
-//! A [`Setting::Sealed`] holds, for each host the component runs on, the value sealed to that
-//! host's seed ([`seal`]), bound to the component's name and the setting's. Beside its own, a
+//! A [`Setting::Sealed`] holds, for each host the setting reaches, the value sealed to that host's
+//! seed ([`seal`]), bound to the component's name and the setting's; on a host it does not reach,
+//! the component lacks the setting. Beside its own, a
 //! component reads [`locket::setting::LOCKET`], [`locket::setting::LOCKET_ID`],
 //! [`locket::setting::HOST`] and, where it is granted `key`, [`locket::setting::KEY`]: the seed
 //! its host derives for it.
@@ -47,9 +48,6 @@ fn open<L: Level>(
 /// Why a component's settings are not given.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    /// A sealed setting holds no value for this host.
-    #[error("setting `{0}` is not sealed to this host")]
-    Unsealed(String),
     /// A sealed setting does not open under this host's seed.
     #[error("setting `{setting}` does not open")]
     Open {
@@ -60,7 +58,7 @@ pub(crate) enum Error {
 }
 
 /// Returns the settings of the component `name`, as `component` states them, on the host of
-/// `credential`.
+/// `credential`: each value, and each sealed setting that reaches the host, opened.
 ///
 /// # Errors
 ///
@@ -77,9 +75,9 @@ pub(crate) fn variables(
         let value = match value {
             Setting::Value(value) => value.clone(),
             Setting::Sealed(sealed) => {
-                let sealed = sealed
-                    .get(host)
-                    .ok_or_else(|| Error::Unsealed(setting.clone()))?;
+                let Some(sealed) = sealed.get(host) else {
+                    continue;
+                };
                 open(credential.seed(), name, setting, sealed).map_err(|source| Error::Open {
                     setting: setting.clone(),
                     source,

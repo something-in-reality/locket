@@ -209,6 +209,34 @@ impl Client {
         .await
     }
 
+    /// Returns the project's disks, of every zone.
+    pub(crate) async fn disks(&self) -> Result<Vec<wire::Disk>> {
+        let url = self.compute("aggregated/disks?returnPartialSuccess=true");
+        self.pages(&url, |page: wire::AggregatedDisks| {
+            let disks = page
+                .items
+                .into_values()
+                .flat_map(|scope| scope.disks)
+                .collect();
+            (disks, page.next_page_token)
+        })
+        .await
+    }
+
+    /// Returns the project's resource policies, of every region.
+    pub(crate) async fn policies(&self) -> Result<Vec<wire::ResourcePolicy>> {
+        let url = self.compute("aggregated/resourcePolicies?returnPartialSuccess=true");
+        self.pages(&url, |page: wire::AggregatedPolicies| {
+            let policies = page
+                .items
+                .into_values()
+                .flat_map(|scope| scope.resource_policies)
+                .collect();
+            (policies, page.next_page_token)
+        })
+        .await
+    }
+
     /// Returns the instance `name` of `zone`.
     pub(crate) async fn instance(&self, zone: &str, name: &str) -> Result<Instance> {
         self.call(

@@ -1,10 +1,16 @@
-# locket.secrets: the settings of the component `secrets` the host's users read. `secrets` writes
-# each of its settings at /run/secrets/<name>, root's. For each name locket.secrets states, each of
-# the host's users reads a copy of their own at /run/secrets/<user>/<name>, and with a path also
-# finds that path below their home linked to it.
+# The settings of the component `secrets`, which it writes at /run/secrets/<name>, root's, as the
+# host's users and services read them.
 #
-# The unit `locket-secret-<user>-<name>` places the copy and the link. Its path unit starts it each
-# time `secrets` writes the setting, and a switch starts it where the setting is already written.
+# locket.secrets: the settings the host's users read. For each name it states, each of the host's
+# users reads a copy of their own at /run/secrets/<user>/<name>, and with a path also finds that
+# path below their home linked to it. The unit `locket-secret-<user>-<name>` places the copy and the
+# link. Its path unit starts it each time `secrets` writes the setting, and a switch starts it where
+# the setting is already written.
+#
+# systemd.services.<unit>.secrets: the settings a service reads, each as the credential of its name
+# (`LoadCredential=`). The unit starts only once each is written (`ConditionPathExists=`), and the
+# path unit `locket-secrets-<unit>` restarts it, through `locket-restart@<unit>`, each time
+# `secrets` writes one: the first write starts it, a later one restarts it with the new value.
 {
   config,
   lib,
@@ -14,6 +20,9 @@
 let
   inherit (lib) mkOption types;
   directory = "/run/secrets";
+
+  # The services that read a secret, by unit.
+  readers = lib.filterAttrs (_: service: service.secrets != [ ]) config.systemd.services;
 
   # A path below a home: relative, of plain components, without `.`, `..` or empty ones.
   relative =
@@ -89,21 +98,59 @@ in
     description = "The settings of the component `secrets` the host's users read, by name, each `true` or `{ path = \"<path>\"; }`.";
   };
 
-  config = {
-    systemd.services = lib.listToAttrs (
-      map (copy: lib.nameValuePair (unit copy) (service copy)) copies
-    );
-    systemd.paths = lib.listToAttrs (
-      map (
-        copy:
-        lib.nameValuePair (unit copy) {
-          wantedBy = [ "paths.target" ];
-          pathConfig = {
-            PathChanged = setting copy;
-            Unit = "${unit copy}.service";
+  options.systemd.services = mkOption {
+    type = types.attrsOf (
+      types.submodule (
+        { config, ... }:
+        {
+          options.secrets = mkOption {
+            type = types.listOf types.str;
+            default = [ ];
+            example = [ "resend-key" ];
+            description = "The settings of the component `secrets` the service reads, each as the credential of its name.";
+          };
+          config = lib.mkIf (config.secrets != [ ]) {
+            serviceConfig.LoadCredential = map (name: "${name}:${directory}/${name}") config.secrets;
+            unitConfig.ConditionPathExists = map (name: "${directory}/${name}") config.secrets;
           };
         }
-      ) copies
+      )
     );
+  };
+
+  config = {
+    systemd.services = {
+      "locket-restart@" = {
+        description = "restart of %i for a secret it reads";
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${config.systemd.package}/bin/systemctl restart %i.service";
+        };
+      };
+    }
+    // lib.listToAttrs (map (copy: lib.nameValuePair (unit copy) (service copy)) copies);
+    systemd.paths =
+      lib.listToAttrs (
+        map (
+          copy:
+          lib.nameValuePair (unit copy) {
+            wantedBy = [ "paths.target" ];
+            pathConfig = {
+              PathChanged = setting copy;
+              Unit = "${unit copy}.service";
+            };
+          }
+        ) copies
+      )
+      // lib.mapAttrs' (
+        name: service:
+        lib.nameValuePair "locket-secrets-${name}" {
+          wantedBy = [ "paths.target" ];
+          pathConfig = {
+            PathChanged = map (secret: "${directory}/${secret}") service.secrets;
+            Unit = "locket-restart@${name}.service";
+          };
+        }
+      ) readers;
   };
 }

@@ -16,7 +16,7 @@
 #
 # /run/secrets, on the memory filesystem /run, root's and listed by root alone, is the directory
 # the `secrets` component writes the host's opened settings into; a service reads one as a
-# credential (`LoadCredential=`), and a user reads their copy below it (secrets.nix).
+# credential its `secrets` names, and a user reads their copy below it (secrets.nix).
 { self }:
 {
   config,

@@ -13,7 +13,8 @@
 //! ```
 //!
 //! Every seed has an ed25519 endpoint key, whose public half is its [`Id`], and an AES-256-SIV
-//! sealing key; a host's seed also derives its SSH host and user keys. Whoever derives a seed
+//! sealing key; a host's seed also derives its SSH host and user keys, and a locket's seed each
+//! secret it derives in place of one sealed in a file ([`Seed::secret`]). Whoever derives a seed
 //! opens what is sealed to it, so authority flows down the hierarchy. The locket seed's endpoint
 //! key signs each declaration ([`Seed::sign`]), which every host opens under the locket's id
 //! ([`Signed::open`](locket::declaration::Signed::open)).

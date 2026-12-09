@@ -350,9 +350,10 @@ impl FromStr for Access {
 pub enum Setting {
     /// A value.
     Value(String),
-    /// A secret, sealed to each host the component runs on, by the host's name: the encoding of
-    /// `identity::Sealed`, under the host's seed, with the component's name and the setting's as
-    /// its two parts of associated data.
+    /// A secret, sealed to each host of the component it reaches, by the host's name: the
+    /// encoding of `identity::Sealed`, under the host's seed, with the component's name and the
+    /// setting's as its two parts of associated data. On a host it does not reach, the component
+    /// lacks the setting.
     Sealed(BTreeMap<Name, Vec<u8>>),
 }
 

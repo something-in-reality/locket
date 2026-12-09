@@ -10,8 +10,9 @@
 #   its module's port and its components' listening ports; and `site` evaluates to its derivation.
 # - `modules`: locket's modules of a NixOS host and a Mac with the user `alice`. Each host's users
 #   are its accounts; a NixOS host keeps each path its modules state from the pool, a unit's state
-#   directory among them, its own state and the kernel's as cache; and a user's copy of a secret is
-#   placed each time `secrets` writes it.
+#   directory among them, its own state and the kernel's as cache; a user's copy of a secret is
+#   placed each time `secrets` writes it; and a unit that reads a secret starts once it is written
+#   and restarts each time it changes.
 #
 # Each holds once it evaluates, and builds nothing but an empty file.
 { self, ... }:
@@ -108,7 +109,10 @@
                 cache = [ "notes/drafts" ];
               };
               locket.secrets.token.path = ".config/token";
-              systemd.services.site.serviceConfig.StateDirectory = "site";
+              systemd.services.site = {
+                serviceConfig.StateDirectory = "site";
+                secrets = [ "token" ];
+              };
             }
           ];
         }).config;
@@ -124,6 +128,8 @@
           ];
         }).config;
       copy = nixos.systemd.services.locket-secret-alice-token;
+      reader = nixos.systemd.services.site;
+      restart = nixos.systemd.paths.locket-secrets-site.pathConfig;
 
       # The check that holds where each of `holds` does, and otherwise names each that does not.
       verdict =
@@ -177,6 +183,21 @@
             && lib.hasInfix "/run/secrets/token /run/secrets/alice/token" copy.script
             && lib.hasInfix "ln -sfn /run/secrets/alice/token /home/alice/.config/token" copy.script;
           got = copy.script;
+        }
+        {
+          rule = "a unit that reads a secret loads it as a credential, starts once it is written and restarts each time it changes";
+          held =
+            reader.serviceConfig.LoadCredential == [ "token:/run/secrets/token" ]
+            && reader.unitConfig.ConditionPathExists == [ "/run/secrets/token" ]
+            && restart.PathChanged == [ "/run/secrets/token" ]
+            && restart.Unit == "locket-restart@site.service"
+            &&
+              lib.hasSuffix "systemctl restart %i.service"
+                nixos.systemd.services."locket-restart@".serviceConfig.ExecStart;
+          got = {
+            inherit (reader) serviceConfig unitConfig;
+            inherit restart;
+          };
         }
       ];
 

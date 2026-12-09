@@ -76,22 +76,36 @@ pub(crate) fn body(request: &http::Request<Bytes>) -> Value {
     serde_json::from_slice(request.body()).unwrap_or_default()
 }
 
-/// A Cloudflare account: its zone's records, an answer it gives every request in place of its
-/// own where one is set, and each request it was sent.
-#[derive(Debug, Default)]
+/// A Cloudflare account: its zones, by id, [`ZONE`] as `z1`; their records, each with its zone's
+/// id; an answer it gives every request in place of its own where one is set; and each request
+/// it was sent.
+#[derive(Debug)]
 pub(crate) struct Cloudflare {
+    pub(crate) zones: Vec<(String, String)>,
     pub(crate) records: Vec<Value>,
     pub(crate) next: u64,
     pub(crate) answer: Option<(StatusCode, Value)>,
     pub(crate) requests: Vec<(Method, String)>,
 }
 
+impl Default for Cloudflare {
+    fn default() -> Cloudflare {
+        Cloudflare {
+            zones: vec![("z1".into(), ZONE.into())],
+            records: Vec::new(),
+            next: 0,
+            answer: None,
+            requests: Vec::new(),
+        }
+    }
+}
+
 impl Cloudflare {
-    /// Adds a record of the account's zone, its comment `comment`.
+    /// Adds a record of [`ZONE`], its comment `comment`.
     pub(crate) fn hold(&mut self, kind: &str, name: &str, content: &str, comment: Option<&str>) {
         self.next += 1;
         let id = format!("r{}", self.next);
-        let record = json!({ "id": id, "type": kind, "name": name, "content": content, "ttl": 1, "comment": comment });
+        let record = json!({ "id": id, "zone_id": "z1", "type": kind, "name": name, "content": content, "ttl": 1, "comment": comment });
         self.records.push(record);
     }
 
@@ -117,24 +131,42 @@ impl Cloudflare {
             answer(StatusCode::OK, &body)
         };
         let segments: Vec<&str> = path.split('/').collect();
+        let held = |zone: &str| self.zones.iter().any(|(id, _)| id == zone);
         match (request.method().clone(), segments.as_slice()) {
-            (Method::GET, ["zones"]) => list(vec![json!({ "id": "z1", "name": ZONE })]),
-            (Method::GET, ["zones", "z1", "dns_records"]) => list(self.records.clone()),
-            (Method::POST, ["zones", "z1", "dns_records"]) => {
+            (Method::GET, ["zones"]) => list(
+                self.zones
+                    .iter()
+                    .map(|(id, name)| json!({ "id": id, "name": name }))
+                    .collect(),
+            ),
+            (Method::GET, ["zones", zone, "dns_records"]) if held(zone) => list(
+                self.records
+                    .iter()
+                    .filter(|record| record["zone_id"] == *zone)
+                    .cloned()
+                    .collect(),
+            ),
+            (Method::POST, ["zones", zone, "dns_records"]) if held(zone) => {
                 let written = body(request);
                 self.next += 1;
                 let mut record = written.clone();
                 record["id"] = json!(format!("r{}", self.next));
+                record["zone_id"] = json!(zone);
                 self.records.push(record.clone());
                 ok(record)
             }
-            (Method::PATCH, ["zones", "z1", "dns_records", id]) => {
+            (Method::PATCH, ["zones", zone, "dns_records", id]) => {
                 let written = body(request);
-                match self.records.iter_mut().find(|record| record["id"] == *id) {
+                let found = self
+                    .records
+                    .iter_mut()
+                    .find(|record| record["id"] == *id && record["zone_id"] == *zone);
+                match found {
                     Some(record) => {
-                        let id = record["id"].clone();
+                        let (id, zone) = (record["id"].clone(), record["zone_id"].clone());
                         *record = written;
                         record["id"] = id;
+                        record["zone_id"] = zone;
                         ok(record.clone())
                     }
                     None => answer(
@@ -143,8 +175,9 @@ impl Cloudflare {
                     ),
                 }
             }
-            (Method::DELETE, ["zones", "z1", "dns_records", id]) => {
-                self.records.retain(|record| record["id"] != *id);
+            (Method::DELETE, ["zones", zone, "dns_records", id]) => {
+                self.records
+                    .retain(|record| record["id"] != *id || record["zone_id"] != *zone);
                 ok(json!({ "id": id }))
             }
             _ => answer(
@@ -164,11 +197,14 @@ impl Cloudflare {
     }
 }
 
-/// A Google Cloud project: its instances, firewall rules, images and buckets by name, its
-/// objects by bucket and name, the uploads in progress, and each upload completed.
+/// A Google Cloud project: its instances, disks, resource policies, firewall rules, images and
+/// buckets by name, its objects by bucket and name, the uploads in progress, and each upload
+/// completed. An instance's disks are made with it and deleted with it.
 #[derive(Debug, Default)]
 pub(crate) struct Google {
     pub(crate) instances: BTreeMap<String, Value>,
+    pub(crate) disks: BTreeMap<String, Value>,
+    pub(crate) policies: BTreeMap<String, Value>,
     pub(crate) firewalls: BTreeMap<String, Value>,
     pub(crate) images: BTreeMap<String, Value>,
     pub(crate) buckets: BTreeMap<String, Value>,
@@ -186,6 +222,27 @@ pub(crate) fn done() -> http::Response<Bytes> {
         StatusCode::OK,
         &json!({ "kind": "compute#operation", "status": "DONE", "selfLink": link }),
     )
+}
+
+/// Returns Compute Engine's aggregated list of `values`, each under the scope its link `scope`
+/// names (`zone` or `region`), as `kind`.
+fn aggregated(values: &BTreeMap<String, Value>, scope: &str, kind: &str) -> http::Response<Bytes> {
+    let mut scopes: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for value in values.values() {
+        let name = last(value[scope].as_str().unwrap_or_default());
+        let held = scopes.entry(format!("{scope}s/{name}")).or_default();
+        held.push(value.clone());
+    }
+    let items: BTreeMap<String, Value> = scopes
+        .into_iter()
+        .map(|(scope, values)| (scope, json!({ kind: values })))
+        .collect();
+    answer(StatusCode::OK, &json!({ "items": items }))
+}
+
+/// Returns the last segment of `link`.
+fn last(link: &str) -> &str {
+    link.rsplit('/').next().unwrap_or(link)
 }
 
 /// Returns Google's answer that `what` is absent.
@@ -225,31 +282,14 @@ impl Google {
     fn compute(&mut self, method: &Method, path: &str, body: Value) -> http::Response<Bytes> {
         let segments: Vec<&str> = path.split('/').collect();
         let items = |values: &BTreeMap<String, Value>| json!({ "items": values.values().collect::<Vec<_>>() });
+        let link = format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}");
         match (method.clone(), segments.as_slice()) {
             (Method::GET, ["aggregated", "instances"]) => {
-                let mut zones: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-                for instance in self.instances.values() {
-                    let zone = instance["zone"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or_default();
-                    zones
-                        .entry(format!("zones/{zone}"))
-                        .or_default()
-                        .push(instance.clone());
-                }
-                let items: BTreeMap<String, Value> = zones
-                    .into_iter()
-                    .map(|(zone, instances)| (zone, json!({ "instances": instances })))
-                    .collect();
-                answer(StatusCode::OK, &json!({ "items": items }))
+                aggregated(&self.instances, "zone", "instances")
             }
             (Method::POST, ["zones", zone, "instances"]) => {
                 let mut instance = body;
                 let name = instance["name"].as_str().unwrap_or_default().to_owned();
-                let link = format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}");
                 instance["zone"] = json!(format!("{link}/zones/{zone}"));
                 instance["machineType"] = json!(format!(
                     "{link}/{}",
@@ -257,10 +297,16 @@ impl Google {
                 ));
                 if let Some(disks) = instance["disks"].as_array_mut() {
                     for disk in disks {
-                        let size = disk["initializeParams"]["diskSizeGb"]
-                            .as_str()
-                            .unwrap_or("10")
-                            .to_owned();
+                        let made = &disk["initializeParams"];
+                        let size = made["diskSizeGb"].as_str().unwrap_or("10").to_owned();
+                        let name = made["diskName"].as_str().unwrap_or_default().to_owned();
+                        let made = json!({
+                            "name": name,
+                            "zone": format!("{link}/zones/{zone}"),
+                            "sizeGb": size,
+                            "resourcePolicies": [],
+                        });
+                        self.disks.insert(name, made);
                         disk["diskSizeGb"] = json!(size);
                     }
                 }
@@ -275,9 +321,95 @@ impl Google {
             },
             (Method::DELETE, ["zones", _, "instances", name]) => match self.instances.remove(*name)
             {
-                Some(_) => done(),
+                Some(instance) => {
+                    let disks = instance["disks"].as_array().cloned().unwrap_or_default();
+                    for disk in disks {
+                        let name = disk["initializeParams"]["diskName"].as_str();
+                        self.disks.remove(name.unwrap_or_default());
+                    }
+                    done()
+                }
                 None => absent(name),
             },
+            (Method::GET, ["aggregated", "disks"]) => aggregated(&self.disks, "zone", "disks"),
+            (Method::GET, ["zones", _, "disks", name]) => match self.disks.get(*name) {
+                Some(disk) => answer(StatusCode::OK, disk),
+                None => absent(name),
+            },
+            (Method::POST, ["zones", _, "disks", name, change]) => {
+                let Some(disk) = self.disks.get_mut(*name) else {
+                    return absent(name);
+                };
+                let named = body["resourcePolicies"].as_array().cloned();
+                let named: Vec<String> = named
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|policy| Some(last(policy.as_str()?).to_owned()))
+                    .collect();
+                let held = disk["resourcePolicies"].as_array().cloned();
+                let mut held: Vec<Value> = held.unwrap_or_default();
+                match *change {
+                    "addResourcePolicies" => {
+                        let region = |name: &str| {
+                            let policy = self.policies.get(name)?;
+                            Some(policy["region"].as_str()?.to_owned())
+                        };
+                        for name in &named {
+                            let Some(region) = region(name) else {
+                                return absent(name);
+                            };
+                            held.push(json!(format!("{region}/resourcePolicies/{name}")));
+                        }
+                    }
+                    "removeResourcePolicies" => held.retain(|policy| {
+                        !named
+                            .iter()
+                            .any(|name| policy.as_str().map(last) == Some(name))
+                    }),
+                    _ => return absent(path),
+                }
+                disk["resourcePolicies"] = json!(held);
+                done()
+            }
+            (Method::GET, ["aggregated", "resourcePolicies"]) => {
+                aggregated(&self.policies, "region", "resourcePolicies")
+            }
+            (Method::POST, ["regions", region, "resourcePolicies"]) => {
+                let mut policy = body;
+                let name = policy["name"].as_str().unwrap_or_default().to_owned();
+                policy["region"] = json!(format!("{link}/regions/{region}"));
+                self.policies.insert(name, policy);
+                done()
+            }
+            (Method::GET, ["regions", _, "resourcePolicies", name]) => {
+                match self.policies.get(*name) {
+                    Some(policy) => answer(StatusCode::OK, policy),
+                    None => absent(name),
+                }
+            }
+            (Method::PATCH, ["regions", _, "resourcePolicies", name]) => {
+                let Some(policy) = self.policies.get_mut(*name) else {
+                    return absent(name);
+                };
+                policy["snapshotSchedulePolicy"] = body["snapshotSchedulePolicy"].clone();
+                done()
+            }
+            (Method::DELETE, ["regions", _, "resourcePolicies", name]) => {
+                let used = self.disks.values().any(|disk| {
+                    let held = disk["resourcePolicies"].as_array();
+                    let held = held.map(Vec::as_slice).unwrap_or_default();
+                    held.iter()
+                        .any(|policy| policy.as_str().map(last) == Some(*name))
+                });
+                if used {
+                    let refused = json!({ "error": { "code": 400, "message": format!("The resource_policy resource '{name}' is already being used") } });
+                    return answer(StatusCode::BAD_REQUEST, &refused);
+                }
+                match self.policies.remove(*name) {
+                    Some(_) => done(),
+                    None => absent(name),
+                }
+            }
             (Method::GET, ["global", "images"]) => answer(StatusCode::OK, &items(&self.images)),
             (Method::POST, ["global", "images"]) => {
                 let mut image = body;

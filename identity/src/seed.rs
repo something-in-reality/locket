@@ -244,7 +244,45 @@ const SSH_HOST_KEY: &str = "locket 2026-12-04 ssh host key";
 /// The BLAKE3 `derive_key` context of the SSH user key a host authorizes.
 const SSH_USER_KEY: &str = "locket 2026-12-04 ssh user key";
 
+/// The BLAKE3 `derive_key` context of a secret the locket derives by its component's name and its
+/// own.
+const SECRET: &str = "locket 2026-12-09 derived secret";
+
 impl Seed<Locket> {
+    /// Returns the secret `secret` of the component `component`, which the locket derives in place
+    /// of one sealed in a file: 64 lowercase hex characters.
+    ///
+    /// The secret is BLAKE3 `derive_key` under its own context of the locket seed's 32 bytes, the
+    /// component's name, `/` and the secret's name. A component's name holds no `/`, so each pair
+    /// of names is a distinct input.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Root, Seed};
+    ///
+    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
+    /// let mail = "mail-server".parse()?;
+    /// let password = locket.secret(&mail, "admin-password");
+    /// assert_eq!(password, locket.secret(&mail, "admin-password"));
+    /// assert_ne!(password, locket.secret(&mail, "backup-password"));
+    /// assert_eq!(password.len(), 64);
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    #[must_use]
+    pub fn secret(&self, component: &Name, secret: &str) -> Zeroizing<String> {
+        let bytes: Zeroizing<[u8; 32]> = derive(
+            SECRET,
+            &[
+                self.bytes.as_slice(),
+                component.as_str().as_bytes(),
+                b"/",
+                secret.as_bytes(),
+            ],
+        );
+        Zeroizing::new(hex::encode(bytes.as_slice()))
+    }
+
     /// Returns `declaration`, a declaration of this locket, as published: its encoding, and the
     /// locket key's signature of it.
     ///
@@ -723,6 +761,31 @@ mod tests {
             as_root.endpoint_key().public(),
             host.endpoint_key().public()
         );
+    }
+
+    // A derived secret is the same each time, and differs by the locket, the component and the
+    // secret, however the two names divide their characters.
+    #[test]
+    fn a_derived_secret_is_stable_and_differs_by_name() {
+        let locket = fixture::known_root().child(&name("dev"));
+        let secret = |component: &str, secret: &str| locket.secret(&name(component), secret);
+        let password = secret("mail-server", "admin-password");
+        assert_eq!(password, secret("mail-server", "admin-password"));
+        assert_eq!(password.len(), 64);
+        assert!(password.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        let others = [
+            secret("mail-server", "password"),
+            secret("backup", "admin-password"),
+            secret("a", "bc"),
+            secret("ab", "c"),
+            fixture::known_root()
+                .child(&name("prod"))
+                .secret(&name("mail-server"), "admin-password"),
+        ];
+        let all: BTreeSet<&str> = std::iter::once(password.as_str())
+            .chain(others.iter().map(|other| other.as_str()))
+            .collect();
+        assert_eq!(all.len(), others.len() + 1);
     }
 
     #[test]
