@@ -11,8 +11,12 @@
 //!
 //! A machine is a Compute Engine instance, `<locket>-<host>`, on the project's `default`
 //! network with the static external address `<locket>-<host>` of its region, reserved before it
-//! is made and released after it is deleted. A machine whose zone or platform changes is
-//! replaced: its instance is deleted, then made again with the address of its region. Its boot
+//! is made and released after it is deleted. Its settings are its table in `locket.toml`:
+//! `zone`, `machine-type`, `disk` and `snapshots = { every, keep }`. Its boot disk's snapshot
+//! schedule is the resource policy `<locket>-<host>` of its region, made after the instance,
+//! attached to its boot disk, changed in place, and deleted after the instance. A machine whose
+//! zone or platform changes is replaced: its instance is deleted, then made again with the
+//! address of its region. Its boot
 //! disk is made from its image, which the project keeps as `<locket>-<hash>`, the hash of the
 //! image file, once imported; its credential is on a second disk, a FAT volume labelled `locket`, which the host takes it from at its first
 //! boot. An image is imported through a staging bucket, `<project>-<locket>-<host>`, deleted once
@@ -44,6 +48,7 @@ mod client;
 mod cost;
 mod machine;
 mod project;
+mod settings;
 mod wire;
 
 /// The hosts of Google's APIs: the ones `wasi:http/client` is granted.

@@ -208,6 +208,100 @@ pub(crate) struct AccessConfig {
     pub(crate) external_ipv6: Option<String>,
 }
 
+/// A page of a list of Compute Engine's disks of every zone, by zone.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AggregatedDisks {
+    #[serde(default)]
+    pub(crate) items: BTreeMap<String, ScopedDisks>,
+    pub(crate) next_page_token: Option<String>,
+}
+
+/// The disks of one zone.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ScopedDisks {
+    #[serde(default)]
+    pub(crate) disks: Vec<Disk>,
+}
+
+/// A Compute Engine disk, as far as the resource policies attached to it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Disk {
+    pub(crate) name: String,
+    /// The link of its zone.
+    pub(crate) zone: String,
+    /// The links of the resource policies attached to it.
+    #[serde(default)]
+    pub(crate) resource_policies: Vec<String>,
+}
+
+/// A page of a list of Compute Engine's resource policies of every region, by region.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AggregatedPolicies {
+    #[serde(default)]
+    pub(crate) items: BTreeMap<String, ScopedPolicies>,
+    pub(crate) next_page_token: Option<String>,
+}
+
+/// The resource policies of one region.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ScopedPolicies {
+    #[serde(default)]
+    pub(crate) resource_policies: Vec<ResourcePolicy>,
+}
+
+/// A Compute Engine resource policy, as far as its snapshot schedule.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ResourcePolicy {
+    pub(crate) name: String,
+    pub(crate) description: Option<String>,
+    /// The link of its region.
+    pub(crate) region: String,
+    pub(crate) self_link: String,
+    pub(crate) snapshot_schedule_policy: Option<SnapshotSchedulePolicy>,
+}
+
+/// A resource policy's snapshot schedule: when it snapshots, and how long it keeps each.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SnapshotSchedulePolicy {
+    pub(crate) schedule: Option<Cycle>,
+    pub(crate) retention_policy: Option<Retention>,
+}
+
+/// When a snapshot schedule snapshots: every some hours, or every some days.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Cycle {
+    pub(crate) hourly_schedule: Option<HourlyCycle>,
+    pub(crate) daily_schedule: Option<DailyCycle>,
+}
+
+/// A cycle of hours.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HourlyCycle {
+    pub(crate) hours_in_cycle: Option<i64>,
+}
+
+/// A cycle of days.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DailyCycle {
+    pub(crate) days_in_cycle: Option<i64>,
+}
+
+/// How long a snapshot schedule keeps each snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Retention {
+    pub(crate) max_retention_days: Option<i64>,
+}
+
 /// A page of a list of Compute Engine's addresses of every region, by region.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -377,6 +471,47 @@ mod tests {
             Some("203.0.113.7")
         );
         assert!(page.items["zones/europe-west1-b"].instances.is_empty());
+    }
+
+    // As Compute Engine's references of `resourcePolicies.aggregatedList` and
+    // `disks.aggregatedList` state them: a snapshot schedule, and a disk it is attached to.
+    #[test]
+    fn snapshot_schedules_and_disks_read_from_aggregated_lists() {
+        let policies = r#"{"kind": "compute#resourcePolicyAggregatedList", "items": {
+            "regions/us-central1": {"resourcePolicies": [{"kind": "compute#resourcePolicy", "id": "1",
+                "name": "home-forge", "description": "locket home", "status": "READY",
+                "region": "https://www.googleapis.com/compute/v1/projects/acme/regions/us-central1",
+                "selfLink": "https://www.googleapis.com/compute/v1/projects/acme/regions/us-central1/resourcePolicies/home-forge",
+                "snapshotSchedulePolicy": {
+                    "schedule": {"hourlySchedule": {"hoursInCycle": 4, "startTime": "00:00", "duration": "PT14400S"}},
+                    "retentionPolicy": {"maxRetentionDays": 14, "onSourceDiskDelete": "APPLY_RETENTION_POLICY"},
+                    "snapshotProperties": {"labels": {"locket": "home"}, "storageLocations": ["us"]}}}]},
+            "regions/europe-west1": {"warning": {"code": "NO_RESULTS_ON_PAGE", "message": "none"}}}}"#;
+        let page: AggregatedPolicies = serde_json::from_str(policies).expect("a page");
+        let policy = &page.items["regions/us-central1"].resource_policies[0];
+        assert_eq!(policy.description.as_deref(), Some("locket home"));
+        let held = policy.snapshot_schedule_policy.as_ref();
+        let cycle = held.and_then(|held| held.schedule.as_ref());
+        let hourly = cycle.and_then(|cycle| cycle.hourly_schedule.as_ref());
+        assert_eq!(hourly.and_then(|hourly| hourly.hours_in_cycle), Some(4));
+        let kept = held.and_then(|held| held.retention_policy.as_ref());
+        assert_eq!(kept.and_then(|kept| kept.max_retention_days), Some(14));
+        assert!(
+            page.items["regions/europe-west1"]
+                .resource_policies
+                .is_empty()
+        );
+        let disks = r#"{"kind": "compute#diskAggregatedList", "items": {
+            "zones/us-central1-a": {"disks": [{"kind": "compute#disk", "id": "2", "name": "home-forge",
+                "sizeGb": "100", "status": "READY",
+                "zone": "https://www.googleapis.com/compute/v1/projects/acme/zones/us-central1-a",
+                "resourcePolicies": ["https://www.googleapis.com/compute/v1/projects/acme/regions/us-central1/resourcePolicies/home-forge"]}]}}}"#;
+        let page: AggregatedDisks = serde_json::from_str(disks).expect("a page");
+        let disk = &page.items["zones/us-central1-a"].disks[0];
+        assert_eq!(
+            disk.resource_policies,
+            std::slice::from_ref(&policy.self_link)
+        );
     }
 
     // Recorded from Compute Engine's reference of `zoneOperations.wait`.

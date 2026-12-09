@@ -154,6 +154,16 @@ impl Component {
         self.shared.log.by(author)
     }
 
+    /// Closes this host's store, as the host stops: Raft shuts down and the store is closed;
+    /// the component answers no further request of its own store.
+    pub async fn close(&self) {
+        let server = lock(&self.shared.server).take();
+        self.shared.local.send_replace(Weak::new());
+        if let Some(server) = server {
+            server.close().await;
+        }
+    }
+
     /// Brings the component to `declaration`: its store hosts, its topics, its deliveries.
     pub fn apply(&self, declaration: &Arc<Declaration>) {
         if declaration.serial == 1 {

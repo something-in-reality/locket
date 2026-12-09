@@ -266,6 +266,21 @@ impl Port {
         self.id
     }
 
+    /// Leaves the network: what arrives at the endpoint is dropped, and what is in flight to it
+    /// or from it ends, as a partition ends it.
+    pub(crate) fn close(&self) {
+        let mut links = lock(&self.network.0.links);
+        links.handlers.remove(&self.id);
+        let id = self.id;
+        links.cuts.retain(|&(a, b), cut| {
+            let held = a != id && b != id;
+            if !held {
+                cut.cancel();
+            }
+            held
+        });
+    }
+
     /// Hands `handler` what arrives at the endpoint.
     pub(crate) fn serve(&self, handler: Arc<dyn Handler>) {
         lock(&self.network.0.links)

@@ -360,14 +360,18 @@ impl Locket {
     }
 }
 
-/// Reads a host's `machine`: one provider, and its settings.
+/// Reads a host's `machine`: one provider, and its table of settings, kept as the text of the
+/// table in the order the file states its entries.
 fn machine<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Machine>, D::Error> {
-    let stated = BTreeMap::<Name, BTreeMap<String, String>>::deserialize(deserializer)?;
+    let stated = IndexMap::<Name, toml::Table>::deserialize(deserializer)?;
     let mut providers = stated.into_iter();
     let (Some((provider, settings)), None) = (providers.next(), providers.next()) else {
         return Err(de::Error::custom("expected one vendor and its settings"));
     };
-    Ok(Some(Machine { provider, settings }))
+    Ok(Some(Machine {
+        provider,
+        settings: toml::Value::Table(settings).to_string(),
+    }))
 }
 
 #[cfg(test)]
@@ -493,18 +497,46 @@ mod tests {
         }
     }
 
+    /// Returns `locket.toml` of the host `exeter`, whose `machine` is `machine`.
+    fn machined(machine: &str) -> String {
+        format!(
+            "[locket]\nname = \"home\"\n[hosts.exeter]\nplatform = \"aarch64-linux\"\n\
+             roles = []\nmodules = []\nusers = []\nmachine = {machine}"
+        )
+    }
+
+    // A machine's table is kept as the file states it, in its order and whatever its values,
+    // for its vendor alone to read.
     #[test]
-    fn a_machine_setting_that_is_no_string_is_refused() {
-        for setting in ["disk = 10", "snapshots = { every = \"1d\" }"] {
-            let text = format!(
-                "[locket]\nname = \"home\"\n[hosts.exeter]\nplatform = \"aarch64-linux\"\n\
-                 roles = []\nmodules = []\nusers = []\n\
-                 machine = {{ google-cloud = {{ {setting} }} }}"
-            );
+    fn a_machine_s_table_is_kept_as_its_file_states_it() {
+        let text = machined(
+            "{ google-cloud = { zone = \"us-central1-a\", disk = \"50GiB\", \
+             snapshots = { every = \"1d\", keep = \"14d\" }, cores = 4 } }",
+        );
+        let files = Files::parse([(Files::LOCKET, text.as_str())], []).expect("the files");
+        let machine = files.locket(None).expect("the locket").hosts["exeter"]
+            .machine
+            .clone()
+            .expect("a machine");
+        assert_eq!(machine.provider, name("google-cloud"));
+        expect_test::expect![[r#"{ zone = "us-central1-a", disk = "50GiB", snapshots = { every = "1d", keep = "14d" }, cores = 4 }"#]]
+            .assert_eq(&machine.settings);
+    }
+
+    // A machine is one vendor and its table: none, several, or a vendor's value that is no
+    // table is refused.
+    #[test]
+    fn a_machine_is_one_vendor_and_its_table() {
+        for machine in [
+            "{}",
+            "{ google-cloud = {}, hypervisor = {} }",
+            "{ google-cloud = \"us-central1-a\" }",
+        ] {
+            let text = machined(machine);
             let refused = Files::parse([(Files::LOCKET, text.as_str())], []);
             assert!(
                 matches!(&refused, Err(Error::Value { key, .. }) if key.starts_with("hosts.exeter")),
-                "{refused:?}"
+                "{machine}: {refused:?}"
             );
         }
     }

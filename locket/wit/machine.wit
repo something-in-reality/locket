@@ -34,8 +34,11 @@ interface types {
         /// The host's platform.
         platform: platform,
 
-        /// The provider's settings for it, as `locket.toml` states them, by name.
-        settings: list<tuple<string, string>>,
+        /// The provider's settings for it: the table `locket.toml` states under the provider's
+        /// name, as a TOML inline table, `{ zone = "us-central1-a", machine-type = "c4a-standard-1" }`.
+        /// The provider alone reads it, in its own grammar. Of a machine the account holds, the
+        /// provider writes in the same grammar what the account holds of it.
+        settings: string,
 
         /// The file name of the image its disk is made from, in the provider's `images`
         /// directory: NixOS, the kernel and the components of its release.

@@ -238,12 +238,17 @@ impl Cloudflare {
     }
 }
 
-/// A Google Cloud project: its instances, firewall rules, addresses, images and buckets by name,
-/// its objects by bucket and name, the uploads in progress, and each upload completed; and the
-/// rows its billing export answers a query with, and each query it was sent.
+/// A Google Cloud project: its instances, their disks, its resource policies, firewall rules,
+/// addresses, images and buckets by name, its objects by bucket and name, the uploads in
+/// progress, and each upload completed; each request of Compute Engine's API it was sent, by its
+/// path below the project; and the rows its billing export answers a query with, and each query
+/// it was sent.
 #[derive(Debug, Default)]
 pub(crate) struct Google {
     pub(crate) instances: BTreeMap<String, Value>,
+    pub(crate) disks: BTreeMap<String, Value>,
+    pub(crate) policies: BTreeMap<String, Value>,
+    pub(crate) requests: Vec<(Method, String)>,
     pub(crate) firewalls: BTreeMap<String, Value>,
     pub(crate) addresses: BTreeMap<String, Value>,
     pub(crate) reserved: u8,
@@ -288,6 +293,12 @@ fn last(link: &str) -> &str {
     link.rsplit('/').next().unwrap_or(link)
 }
 
+/// Returns a resource policy's path below its project, `regions/<region>/resourcePolicies/<name>`,
+/// from a link to it.
+fn policy_path(link: &str) -> &str {
+    link.find("regions/").map_or(link, |start| &link[start..])
+}
+
 /// Returns Google's answer that `what` is absent.
 pub(crate) fn absent(what: &str) -> http::Response<Bytes> {
     answer(
@@ -324,6 +335,7 @@ impl Google {
 
     /// Answers a request of Compute Engine's API of `path`, under the project.
     fn compute(&mut self, method: &Method, path: &str, body: Value) -> http::Response<Bytes> {
+        self.requests.push((method.clone(), path.to_owned()));
         let segments: Vec<&str> = path.split('/').collect();
         let items = |values: &BTreeMap<String, Value>| json!({ "items": values.values().collect::<Vec<_>>() });
         let link = format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}");
@@ -339,11 +351,20 @@ impl Google {
                     "{link}/{}",
                     instance["machineType"].as_str().unwrap_or_default()
                 ));
+                let mut made = Vec::new();
                 if let Some(disks) = instance["disks"].as_array_mut() {
                     for disk in disks {
                         let size = disk["initializeParams"]["diskSizeGb"].as_str();
                         let size = size.unwrap_or("10").to_owned();
+                        let named = disk["initializeParams"]["diskName"].as_str();
+                        let named = named.unwrap_or_default().to_owned();
+                        let source = format!("{link}/zones/{zone}/disks/{named}");
                         disk["diskSizeGb"] = json!(size);
+                        disk["source"] = json!(source);
+                        made.push(json!({
+                            "name": named, "zone": format!("{link}/zones/{zone}"),
+                            "sizeGb": size, "selfLink": source, "resourcePolicies": [],
+                        }));
                     }
                 }
                 instance["networkInterfaces"][0]["networkIP"] = json!("10.128.0.2");
@@ -366,7 +387,114 @@ impl Google {
                     );
                 }
                 self.instances.insert(name, instance);
+                for disk in made {
+                    let named = disk["name"].as_str().unwrap_or_default().to_owned();
+                    self.disks.insert(named, disk);
+                }
                 done()
+            }
+            (Method::GET, ["aggregated", "disks"]) => aggregated(&self.disks, "zone", "disks"),
+            (Method::GET, ["zones", _, "disks", name]) => match self.disks.get(*name) {
+                Some(disk) => answer(StatusCode::OK, disk),
+                None => absent(name),
+            },
+            (Method::POST, ["zones", _, "disks", name, "resize"]) => {
+                let size = body["sizeGb"].clone();
+                let Some(disk) = self.disks.get_mut(*name) else {
+                    return absent(name);
+                };
+                disk["sizeGb"] = size.clone();
+                let source = disk["selfLink"].clone();
+                let attached = self
+                    .instances
+                    .values_mut()
+                    .filter_map(|instance| instance["disks"].as_array_mut())
+                    .flatten()
+                    .filter(|attached| attached["source"] == source);
+                for attached in attached {
+                    attached["diskSizeGb"] = size.clone();
+                }
+                done()
+            }
+            (Method::POST, ["zones", _, "disks", name, change]) => {
+                let Some(disk) = self.disks.get_mut(*name) else {
+                    return absent(name);
+                };
+                let named: Vec<String> = body["resourcePolicies"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|policy| Some(policy_path(policy.as_str()?).to_owned()))
+                    .collect();
+                let held = disk["resourcePolicies"].as_array_mut();
+                let Some(held) = held else {
+                    return absent(name);
+                };
+                match *change {
+                    "addResourcePolicies" => {
+                        held.extend(named.iter().map(|path| json!(format!("{link}/{path}"))));
+                    }
+                    "removeResourcePolicies" => held.retain(|policy| {
+                        let path = policy_path(policy.as_str().unwrap_or_default());
+                        !named.iter().any(|named| named == path)
+                    }),
+                    _ => return absent(change),
+                }
+                done()
+            }
+            (Method::GET, ["aggregated", "resourcePolicies"]) => {
+                aggregated(&self.policies, "region", "resourcePolicies")
+            }
+            (Method::POST, ["regions", region, "resourcePolicies"]) => {
+                let mut policy = body;
+                let name = policy["name"].as_str().unwrap_or_default().to_owned();
+                policy["region"] = json!(format!("{link}/regions/{region}"));
+                policy["selfLink"] =
+                    json!(format!("{link}/regions/{region}/resourcePolicies/{name}"));
+                policy["status"] = json!("READY");
+                self.policies.insert(name, policy);
+                done()
+            }
+            (Method::GET, ["regions", _, "resourcePolicies", name]) => {
+                match self.policies.get(*name) {
+                    Some(policy) => answer(StatusCode::OK, policy),
+                    None => absent(name),
+                }
+            }
+            (Method::PATCH, ["regions", _, "resourcePolicies", name]) => {
+                let Some(policy) = self.policies.get_mut(*name) else {
+                    return absent(name);
+                };
+                let changed = &body["snapshotSchedulePolicy"];
+                for field in ["schedule", "retentionPolicy"] {
+                    if !changed[field].is_null() {
+                        policy["snapshotSchedulePolicy"][field] = changed[field].clone();
+                    }
+                }
+                done()
+            }
+            (Method::DELETE, ["regions", region, "resourcePolicies", name]) => {
+                let path = format!("regions/{region}/resourcePolicies/{name}");
+                let user = self.disks.values().find(|disk| {
+                    let policies = disk["resourcePolicies"].as_array().into_iter().flatten();
+                    policies
+                        .filter_map(Value::as_str)
+                        .any(|policy| policy_path(policy) == path)
+                });
+                if let Some(user) = user {
+                    let message = format!(
+                        "The resource_policy resource '{path}' is already being used by '{}'",
+                        user["selfLink"].as_str().unwrap_or_default()
+                    );
+                    return answer(
+                        StatusCode::BAD_REQUEST,
+                        &json!({ "error": { "code": 400, "message": message } }),
+                    );
+                }
+                match self.policies.remove(*name) {
+                    Some(_) => done(),
+                    None => absent(name),
+                }
             }
             (Method::GET, ["aggregated", "addresses"]) => {
                 aggregated(&self.addresses, "region", "addresses")
@@ -395,11 +523,20 @@ impl Google {
                 Some(instance) => answer(StatusCode::OK, instance),
                 None => absent(name),
             },
-            (Method::DELETE, ["zones", _, "instances", name]) => match self.instances.remove(*name)
-            {
-                Some(_) => done(),
-                None => absent(name),
-            },
+            (Method::DELETE, ["zones", _, "instances", name]) => {
+                let Some(instance) = self.instances.remove(*name) else {
+                    return absent(name);
+                };
+                let attached = instance["disks"].as_array().cloned().unwrap_or_default();
+                let deleted = attached
+                    .iter()
+                    .filter(|attached| attached["autoDelete"] == json!(true))
+                    .filter_map(|attached| Some(last(attached["source"].as_str()?).to_owned()));
+                for disk in deleted.collect::<Vec<_>>() {
+                    self.disks.remove(&disk);
+                }
+                done()
+            }
             (Method::GET, ["global", "images"]) => answer(StatusCode::OK, &items(&self.images)),
             (Method::POST, ["global", "images"]) => {
                 let mut image = body;

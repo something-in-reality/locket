@@ -467,10 +467,10 @@ command makes the first host and changes the hundredth setting.
   source exists; a host with no system runs its image. After the build it names all of it.
 - Nothing is kept, handed over or published before consent.
 - A deploy: state the declaration; evaluate; show the declaration's changes, every grant and
-  each provider's plan; on consent, apply the plans; hand each new host the declaration and
-  publish it; publish the derivations and wait for what is unbuilt; sign and publish the
-  declaration naming what was built; follow `locket:switch` and `locket:status` until every
-  host runs it. A failed build changes no host. A declaration equal to the one running is not
+  each provider's plan; on consent, apply the plans; hand the declaration to each host that
+  has not answered that it keeps it, and publish it; publish the derivations and wait for what is
+  unbuilt; sign and publish the declaration naming what was built; follow `locket:switch` and
+  `locket:status` until every host runs it, or nothing has moved for ten minutes. A failed build changes no host. A declaration equal to the one running is not
   signed again. A locket's first declaration is serial 1.
 - A component of the release is installed with the command and the image, with its
   `world.wit` and `component.toml`, and is never built by a deploy.
@@ -529,8 +529,8 @@ grant before a person consents. One written against WASI 0.3 alone runs unchange
   on a host or copied between hosts. A host proves itself with its endpoint's key, and the
   operator with the locket's.
 - The image is NixOS, the kernel and the components of its release. A provider stamps a host's
-  credential into the machine it makes. A new host waits for a declaration, is handed the signed
-  one by the command that made it, and starts what it states from its own store.
+  credential into the machine it makes. A host that keeps no declaration waits for one, is
+  handed the signed one by the next deploy, and starts what it states from its own store.
 - A machine whose host has published its status is not replaced. A machine keeps its address
   when it is made again.
 - A module says what a machine is and stays nix. Ordinary software a module installs (Stalwart,

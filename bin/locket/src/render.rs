@@ -269,10 +269,16 @@ fn component_changes(old: &Component, new: &Component) -> Vec<&'static str> {
     ])
 }
 
-/// Returns what a new host is: its platform, and what makes its machine.
+/// Returns what a new host is: its platform, and what makes its machine with the settings the
+/// file states for it.
 fn host_summary(host: &Host) -> String {
     match &host.machine {
-        Some(machine) => format!("{}, made by `{}`", host.platform.as_str(), machine.provider),
+        Some(machine) => format!(
+            "{}, made by `{}` {}",
+            host.platform.as_str(),
+            machine.provider,
+            machine.settings
+        ),
         None => host.platform.as_str().to_owned(),
     }
 }
@@ -678,7 +684,7 @@ mod tests {
         next.serial = 2;
         let machine = Machine {
             provider: Name::from_static("google-cloud"),
-            settings: BTreeMap::new(),
+            settings: r#"{ zone = "europe-west4-a", disk = "50GiB" }"#.into(),
         };
         next.hosts.insert(
             Name::from_static("rome"),
@@ -706,7 +712,7 @@ mod tests {
             &changes(Some(&first), &next),
             expect![[r#"
                 ~ host exeter: network
-                + host rome: aarch64-linux, made by `google-cloud`
+                + host rome: aarch64-linux, made by `google-cloud` { zone = "europe-west4-a", disk = "50GiB" }
                 - component log
                 ~ component site: hosts, memory
                 ~ edges: exeter
@@ -774,7 +780,9 @@ mod tests {
         let forge = |zone: &str| machine::Machine {
             host: "forge".into(),
             platform: machine::Platform::Aarch64Linux,
-            settings: vec![("zone".into(), zone.into())],
+            settings: format!(
+                r#"{{ zone = "{zone}", snapshots = {{ every = "1d", keep = "14d" }} }}"#
+            ),
             image: "aarch64-linux.raw.zst".into(),
             credential: Vec::new(),
             addresses: Vec::new(),
@@ -809,7 +817,7 @@ mod tests {
                 + cloudflare: example.org A 192.0.2.1
                 ~ cloudflare: example.org A 192.0.2.2 -> example.org A 192.0.2.3
                 + cloudflare: www.example.org -> edge, once it is made
-                ± google-cloud: forge aarch64-linux zone=us-central1-a tcp 22 -> forge aarch64-linux zone=us-central1-b tcp 22
+                ± google-cloud: forge aarch64-linux { zone = "us-central1-a", snapshots = { every = "1d", keep = "14d" } } tcp 22 -> forge aarch64-linux { zone = "us-central1-b", snapshots = { every = "1d", keep = "14d" } } tcp 22
                 ✓ cloudflare: made example.org A 192.0.2.1
                 ✗ cloudflare: failed: answered 403
                 + build system of exeter: /nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system.drv on x86_64-linux

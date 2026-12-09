@@ -2068,8 +2068,11 @@ version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
+ "bytesize",
+ "expect-test",
  "flate2",
  "http",
+ "jiff 1.1.0",
  "locket",
  "locket-provider",
  "ring",
@@ -2347,11 +2350,13 @@ dependencies = [
 name = "hypervisor"
 version = "1.0.0"
 dependencies = [
+ "bytesize",
  "futures",
  "locket",
  "locket-provider",
  "serde",
  "serde_json",
+ "serde_with",
  "wasip3",
  "wit-bindgen",
 ]
@@ -3190,6 +3195,7 @@ dependencies = [
  "iroh-blobs",
  "log 1.0.0",
  "net",
+ "rand",
  "runtime",
  "schema",
  "serde",
@@ -3330,7 +3336,9 @@ dependencies = [
  "gpt",
  "locket",
  "ruzstd",
+ "serde",
  "serde_json",
+ "toml",
  "wasip3",
 ]
 
@@ -6085,6 +6093,7 @@ dependencies = [
  "anstream",
  "anyhow",
  "base64 0.23.1",
+ "blake3",
  "blob",
  "bytes",
  "expect-test",

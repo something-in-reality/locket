@@ -351,7 +351,7 @@ pub fn declare(
                 .push(machine::Machine {
                     host: name.to_string(),
                     platform: host.platform.into(),
-                    settings: made.settings.clone().into_iter().collect(),
+                    settings: made.settings.clone(),
                     image: image(host.platform),
                     credential: exists.credentials.get(name).cloned().unwrap_or_default(),
                     addresses: Vec::new(),

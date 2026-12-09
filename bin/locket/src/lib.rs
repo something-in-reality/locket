@@ -21,10 +21,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use identity::{Locket, RelayUrl, Root, Seed};
-use kernel::Directories;
+use kernel::{Clock, Directories};
 use schema::Name;
 use schema::declaration::Component;
 
@@ -152,6 +153,8 @@ pub struct Command {
     /// The machine the command runs on, which a deploy brings in where it is a Mac the files name
     /// as a host.
     pub machine: Machine,
+    /// The clock of the command and its kernel, on which a deploy's waits are measured.
+    pub clock: Arc<dyn Clock>,
 }
 
 impl fmt::Debug for Command {

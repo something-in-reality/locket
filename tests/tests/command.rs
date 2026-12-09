@@ -34,7 +34,6 @@ use manifest::SecretFile;
 use runtime::Command as Program;
 use schema::Event as _;
 use schema::declaration::{Declaration, Setting, Signed};
-use schema::nix::StorePath;
 use serde_json::{Value, json};
 
 use crate::vendors::{Cloudflare, Google, PROJECT, SERVICE_ACCOUNT_KEY};
@@ -288,6 +287,7 @@ impl Test {
                 async move { Ok(test.operator(components, directories).await) }.boxed()
             }),
             machine: self.machine.clone(),
+            clock: Arc::new(kernel::test::Paused::new(kernel::test::EPOCH)),
         }
     }
 
@@ -321,7 +321,7 @@ impl Test {
 
     /// Returns each declaration published, as `exeter`'s kernel reads them.
     async fn published(&self) -> Vec<Declaration> {
-        let log = self.locket.host(EXETER).log();
+        let log = self.locket.host(EXETER).log().clone();
         let events = log.range(&Signed::TOPIC, Offset::from(0), 4096).await;
         let events = events.expect("the log answers");
         let declaration = |event: &log::Event| {
@@ -658,11 +658,16 @@ async fn a_sealed_file_a_mac_reads_is_a_setting_of_secrets_on_the_mac_sealed_to_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_deploy_on_a_mac_the_files_name_builds_its_system_there_writes_its_credential_activates_it_and_converges()
+async fn a_deploy_on_a_mac_the_files_name_brings_it_in_there_and_publishes_its_system_for_a_builder_as_any_other()
  {
     let body =
         "platform = \"aarch64-darwin\"\nroles = [\"store\", \"builder\"]\nmodules = []\nusers = []";
-    let mut test = built(&[MAC], &["deploy", "nix-darwin"], &locket(&[(MAC, body)])).await;
+    let mut test = built(
+        &[MAC],
+        &["deploy", "nix", "nix-darwin"],
+        &locket(&[(MAC, body)]),
+    )
+    .await;
     let none = json!({ "services": [], "users": {} });
     test.evaluate(MAC, configuration(MAC, "aarch64-darwin", json!({}), none));
     type Run = (Vec<String>, Vec<u8>);
@@ -690,7 +695,11 @@ async fn a_deploy_on_a_mac_the_files_name_builds_its_system_there_writes_its_cre
         proc: Arc::new(programs),
     };
     let (exit, shown) = test.consent("state").await;
-    assert_eq!(exit.expect("the deploy runs"), Exit::Converged, "{shown}");
+    assert_eq!(exit.expect("the deploy runs"), Exit::Failed, "{shown}");
+    assert!(
+        shown.contains("build system of mac: failed on mac: "),
+        "the Mac's own builder takes its system, which the stand-in fails: {shown}"
+    );
     let brought: String = shown
         .lines()
         .filter(|line| {
@@ -730,9 +739,6 @@ async fn a_deploy_on_a_mac_the_files_name_builds_its_system_there_writes_its_cre
     let fed: Vec<&[u8]> = ran.iter().map(|(_, stdin)| stdin.as_slice()).collect();
     assert_eq!(fed, [&[][..], &credential[..], &[], &[]]);
     let declaration = test.locket.host(MAC).declaration().expect("a declaration");
-    assert_eq!(declaration.serial, 2);
-    assert_eq!(
-        declaration.hosts[MAC].system,
-        Some(StorePath(DARWIN.to_owned()))
-    );
+    assert_eq!(declaration.serial, 1);
+    assert_eq!(declaration.hosts[MAC].system, None);
 }

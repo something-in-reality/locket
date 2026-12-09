@@ -209,6 +209,14 @@ impl Server {
         self.inner.handle(from, request).await
     }
 
+    /// Stops the server's part in the log: Raft shuts down, and the store closes once the
+    /// server and what its clients hold of it are dropped.
+    pub async fn close(&self) {
+        if let Err(error) = self.inner.raft.shutdown().await {
+            tracing::warn!(host = %self.inner.member.host, error = %error, "Raft did not shut down");
+        }
+    }
+
     /// Returns what the server holds, which its host's clients reach it by.
     pub(crate) fn downgrade(&self) -> Weak<Inner> {
         Arc::downgrade(&self.inner)

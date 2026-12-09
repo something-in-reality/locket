@@ -379,12 +379,11 @@ fn ports(f: &mut fmt::Formatter<'_>, protocol: &str, ports: &[u16]) -> fmt::Resu
 }
 
 impl fmt::Display for machine::Machine {
-    /// Writes the host, its platform, its settings, its ports and its addresses:
-    /// `forge aarch64-linux zone=us-central1-a tcp 22,443 at 203.0.113.7`. Its credential is never
-    /// written.
+    /// Writes the host, its platform, its settings as their table, its ports and its addresses:
+    /// `forge aarch64-linux { zone = "us-central1-a" } tcp 22,443 at 203.0.113.7`. Its credential
+    /// is never written.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.host, self.platform)?;
-        settings(f, &self.settings)?;
+        write!(f, "{} {} {}", self.host, self.platform, self.settings)?;
         ports(f, "tcp", &self.ports.tcp)?;
         ports(f, "udp", &self.ports.udp)?;
         if !self.addresses.is_empty() {
@@ -490,7 +489,7 @@ mod tests {
         let machine = machine::Machine {
             host: "forge".into(),
             platform: machine::Platform::Aarch64Linux,
-            settings: vec![("zone".into(), "us-central1-a".into())],
+            settings: r#"{ zone = "us-central1-a", disk = "50GiB" }"#.into(),
             image: "aarch64-linux.raw.zst".into(),
             credential: b"credential".to_vec(),
             addresses: vec!["203.0.113.7".into()],
@@ -516,7 +515,7 @@ mod tests {
             machine::Change::Replace(machine::Update {
                 from: machine.clone(),
                 to: machine::Machine {
-                    settings: vec![("zone".into(), "us-central1-b".into())],
+                    settings: r#"{ zone = "us-central1-b", disk = "50GiB" }"#.into(),
                     addresses: Vec::new(),
                     ..machine
                 },
@@ -533,8 +532,8 @@ mod tests {
             + example.org MX 10 mail.example.org
             ~ www.example.org A 192.0.2.1 -> www.example.org A 192.0.2.2
             - backups location=EU
-            + forge aarch64-linux zone=us-central1-a tcp 22,443 udp 41641 at 203.0.113.7
-            ± forge aarch64-linux zone=us-central1-a tcp 22,443 udp 41641 at 203.0.113.7 -> forge aarch64-linux zone=us-central1-b tcp 22,443 udp 41641
+            + forge aarch64-linux { zone = "us-central1-a", disk = "50GiB" } tcp 22,443 udp 41641 at 203.0.113.7
+            ± forge aarch64-linux { zone = "us-central1-a", disk = "50GiB" } tcp 22,443 udp 41641 at 203.0.113.7 -> forge aarch64-linux { zone = "us-central1-b", disk = "50GiB" } tcp 22,443 udp 41641
             ~ setting ssl "off" -> setting ssl "strict"
             failed: api.example.org answered 403: no"#]]
         .assert_eq(&lines.join("\n"));

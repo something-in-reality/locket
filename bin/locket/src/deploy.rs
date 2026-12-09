@@ -15,14 +15,17 @@
 //!    declaration names of each host; each provider's plan; all shown with the notes of the
 //!    files, every grant and what is to build, and whether this machine is a Mac to bring in
 //!    ([`darwin`](crate::darwin)). `diff` stops here.
-//! 4. On consent: this Mac is brought in, its system built here; each plan is applied, then that
-//!    declaration is kept, handed to each new host and published, where it differs from the one
-//!    running.
-//! 5. `build`: what is unbuilt is published and waited for. A failed build ends the deploy, and
-//!    no host changes.
-//! 6. The declaration of everything built, and of the Mac brought in, is signed at the next
-//!    serial and published, where it differs; then each host is followed until it runs it
-//!    ([`follow`](crate::follow)).
+//! 4. On consent: this Mac is brought in, its system built and activated here; each plan is
+//!    applied; the newest declaration, that one where it differs from the one running and else
+//!    the one running, is handed to each of its hosts that has not answered that it keeps it, a
+//!    machine this deploy made waited for, any other tried once; then a declaration that differs
+//!    is kept and published. A host the handover does not reach takes it from the log.
+//! 5. `build`: what is unbuilt is published and waited for, the system of a Mac brought in among
+//!    it, which its own builder realises from what its store holds. A failed build ends the
+//!    deploy, and no host changes; a build no builder moves for [`QUIET`] ends it unfinished, as
+//!    following does.
+//! 6. The declaration of everything built is signed at the next serial and published, where it
+//!    differs; then each host is followed until it runs it ([`follow`](crate::follow)).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal as _, Write};
@@ -32,7 +35,9 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use identity::{Credential, Id, Locket, Names, Root, Seed};
-use kernel::{Directories, Kernel};
+use std::sync::Arc;
+
+use kernel::{Clock, Directories, Kernel};
 use log::{Offset, Put, When};
 use manifest::{Declared, Exists, Stated};
 use schema::declaration::{Component, Declaration, Signed};
@@ -151,6 +156,9 @@ pub(crate) struct Started {
     pub(crate) kernel: Kernel,
     /// The declaration running; `None` before the locket's first deploy.
     pub(crate) running: Option<Running>,
+    /// Each host that answered which declaration it keeps, with that declaration's serial; `None`
+    /// where it keeps none the locket's key signed.
+    pub(crate) kept: BTreeMap<Name, Option<u64>>,
 }
 
 impl Command {
@@ -181,15 +189,26 @@ impl Command {
             release,
             directories,
             operator,
+            clock,
             ..
         } = self;
-        let kernel = start(&root, &opened, operator, directories, &release, components).await?;
-        let running = running(&kernel, &opened.locket, &opened.seed(&root).id()).await?;
+        let kernel = start(
+            &root,
+            &opened,
+            operator,
+            directories,
+            &release,
+            clock,
+            components,
+        )
+        .await?;
+        let (running, kept) = running(&kernel, &opened.locket, &opened.seed(&root).id()).await?;
         Ok(Started {
             root,
             opened,
             kernel,
             running,
+            kept,
         })
     }
 
@@ -238,11 +257,13 @@ impl Command {
         let (stated, exists, first) = self.before(&opened)?;
         let command = first.command.clone();
         let machine = self.machine.clone();
+        let clock = Arc::clone(&self.clock);
         let Started {
             root,
             opened,
             kernel,
             running,
+            kept,
         } = self.start(opened, first.command).await?;
         Deploy {
             root: &root,
@@ -252,22 +273,24 @@ impl Command {
             command: &command,
             kernel: &kernel,
             machine: &machine,
+            clock: &*clock,
             out,
         }
-        .run(options, running)
+        .run(options, running, &kept)
         .await
     }
 }
 
 /// Starts the operator's kernel of `opened`'s locket, made by `operator` under `root` in
 /// `directories`, its state that of the locket's name, with the components of `release` in its
-/// store, running `components`.
+/// store, reading `clock`, running `components`.
 pub(crate) async fn start(
     root: &Seed<Root>,
     opened: &Opened,
     operator: Operator,
     directories: Directories,
     release: &Release,
+    clock: Arc<dyn Clock>,
     components: BTreeMap<Name, Component>,
 ) -> Result<Kernel> {
     let name = opened.locket.name.clone();
@@ -281,15 +304,16 @@ pub(crate) async fn start(
         .context("failed to bind the endpoint")?;
     builder
         .release(&release.components)
+        .clock(clock)
         .start()
         .await
         .context("failed to start the kernel")
 }
 
-/// Returns the declaration the hosts run: each host of `locket` is asked, at once, for the one it
-/// keeps, and the newest the locket whose id is `id` signed is handed to `kernel`; then the
-/// log's newest, or else the one the kernel keeps. `None` where the kernel keeps none: the
-/// locket's first deploy.
+/// Returns the declaration the hosts run, and the serial of the one each host that answers keeps:
+/// each host of `locket` is asked, at once, for the one it keeps, and the newest the locket whose
+/// id is `id` signed is handed to `kernel`; then the running one is the log's newest, or else the
+/// one the kernel keeps. `None` where the kernel keeps none: the locket's first deploy.
 ///
 /// # Errors
 ///
@@ -299,18 +323,30 @@ pub(crate) async fn running(
     kernel: &Kernel,
     locket: &manifest::Locket,
     id: &Id<Locket>,
-) -> Result<Option<Running>> {
+) -> Result<(Option<Running>, BTreeMap<Name, Option<u64>>)> {
     let component = Name::from_static(native::KERNEL);
     let asked = locket.hosts.keys().map(|host| {
         let component = &component;
         async move {
             let asked = kernel.request(Some(host), component, Kept);
             let answered = tokio::time::timeout(ASKED, asked).await;
-            answered.ok()?.ok()?.value
+            Some((host.clone(), answered.ok()?.ok()?.value))
         }
     });
-    let answers = futures::future::join_all(asked).await;
-    if let Some((signed, declaration)) = kept(answers.into_iter().flatten(), id) {
+    let answers: Vec<(Name, Option<Signed>)> = futures::future::join_all(asked)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+    let serials = answers
+        .iter()
+        .map(|(host, signed)| {
+            let serial = signed.as_ref().and_then(|signed| signed.open(id).ok());
+            (host.clone(), serial.map(|declaration| declaration.serial))
+        })
+        .collect();
+    let answered = answers.into_iter().filter_map(|(_, signed)| signed);
+    if let Some((signed, declaration)) = kept(answered, id) {
         let held = kernel.declaration().map(|held| held.serial);
         if held.is_none_or(|held| held < declaration.serial) {
             kernel
@@ -319,13 +355,13 @@ pub(crate) async fn running(
         }
     }
     let Some(kept) = kernel.declaration() else {
-        return Ok(None);
+        return Ok((None, serials));
     };
     let log = kernel.log();
     let published = send::reached(REACH, || newest::<Signed>(log, ""))
         .await
         .map_err(Refusal::Unreachable)?;
-    Ok(Some(match published {
+    let running = match published {
         Some((event, signed)) => Running {
             declaration: signed.open(id).unwrap_or_else(|_| (*kept).clone()),
             offset: Some(event.offset),
@@ -334,7 +370,8 @@ pub(crate) async fn running(
             declaration: (*kept).clone(),
             offset: None,
         },
-    }))
+    };
+    Ok((Some(running), serials))
 }
 
 /// Returns the newest of `answers` the locket whose id is `id` signed, with what it declares.
@@ -564,19 +601,13 @@ fn same(a: &Declaration, b: &Declaration) -> bool {
     } == *b
 }
 
-/// Returns the hosts of `declaration` that `running` lacks, or lists with another key: those the
-/// declaration is handed to.
-fn new_hosts(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Name> {
-    let known = |name: &Name, id: Id<identity::Host>| {
-        running
-            .and_then(|running| running.hosts.get(name))
-            .is_some_and(|held| held.id == id)
-    };
-    let new = declaration
-        .hosts
-        .iter()
-        .filter(|(name, host)| !known(name, host.id));
-    new.map(|(name, _)| name.clone()).collect()
+/// Returns the hosts of `declaration` that have not answered, in `kept`, that they keep its
+/// serial: those it is handed to. A host that keeps none, keeps an older one, did not answer, or
+/// whose machine was made since it was asked is among them.
+fn behind(declaration: &Declaration, kept: &BTreeMap<Name, Option<u64>>) -> Vec<Name> {
+    let current = |host: &Name| kept.get(host).copied().flatten() == Some(declaration.serial);
+    let hosts = declaration.hosts.keys();
+    hosts.filter(|host| !current(host)).cloned().collect()
 }
 
 /// Each provider's answer to one request, by the provider.
@@ -595,6 +626,8 @@ struct Deploy<'a> {
     kernel: &'a Kernel,
     /// The machine the command runs on.
     machine: &'a Machine,
+    /// The clock the waits are measured on.
+    clock: &'a dyn Clock,
     out: &'a mut (dyn Write + Send),
 }
 
@@ -760,15 +793,29 @@ impl Deploy<'_> {
         Ok(runs)
     }
 
-    /// Hands each host `new` names the signed declaration `signed`, at once; returns whether
-    /// each took it.
-    async fn hand(&mut self, new: Vec<Name>, signed: &Signed) -> Result<bool> {
+    /// Hands each of `hosts` the signed declaration `signed`, at once; returns whether each of
+    /// them whose machine this deploy made, which `making` names, took it.
+    ///
+    /// A host whose machine this deploy made is tried until [`QUIET`] has passed: its machine
+    /// starts as the deploy goes on. Any other is tried once, for [`ASKED`]; one that cannot be
+    /// reached takes the declaration from the log.
+    async fn hand(
+        &mut self,
+        hosts: &[Name],
+        making: &BTreeSet<Name>,
+        signed: &Signed,
+    ) -> Result<bool> {
         let component = Name::from_static(native::KERNEL);
         let kernel = self.kernel;
-        let handed = new.iter().map(|host| {
+        let handed = hosts.iter().map(|host| {
             let request = Declare(signed.clone());
             let component = &component;
             async move {
+                if !making.contains(host) {
+                    let once = kernel.request(Some(host), component, request);
+                    let _reached = tokio::time::timeout(ASKED, once).await;
+                    return (host, Ok(()));
+                }
                 let handed = send::request(kernel, Some(host), component, &request, QUIET).await;
                 (host, handed)
             }
@@ -803,7 +850,12 @@ impl Deploy<'_> {
     }
 
     /// Runs the deploy from the declaration `running`, which the hosts run.
-    async fn run(mut self, options: Options, running: Option<Running>) -> Result<Exit> {
+    async fn run(
+        mut self,
+        options: Options,
+        running: Option<Running>,
+        kept: &BTreeMap<Name, Option<u64>>,
+    ) -> Result<Exit> {
         let serial = running
             .as_ref()
             .map_or(1, |running| running.declaration.serial + 1);
@@ -847,12 +899,9 @@ impl Deploy<'_> {
         let unbuilt: Vec<(String, deploy::Derivation)> = derivations
             .into_iter()
             .filter(|(_, derivation)| !built(&runs, &derivation.path))
-            .filter(|(_, derivation)| {
-                (brought.as_ref()).is_none_or(|(_, system)| system.path != derivation.path)
-            })
             .collect();
         let machines = self.machines(&declared).await;
-        let made: BTreeSet<Name> = machines
+        let making: BTreeSet<Name> = machines
             .values()
             .filter_map(|plan| plan.as_ref().ok())
             .flatten()
@@ -865,7 +914,7 @@ impl Deploy<'_> {
             })
             .collect();
         let (mut addresses, unlisted) = self.listed(machines.keys()).await;
-        let addressed = manifest::records(files, locket, stated, &evaluated, &addresses, &made)
+        let addressed = manifest::records(files, locket, stated, &evaluated, &addresses, &making)
             .map_err(Refusal::Manifest)?;
         let records = self.records(&addressed).await;
         let accounts = accounts::Plans::read(kernel, self.command, &files.accounts).await;
@@ -898,17 +947,15 @@ impl Deploy<'_> {
         {
             return Err(Refusal::Cancelled.into());
         }
-        let mut activated = BTreeMap::new();
         if let Some((host, derivation)) = &brought {
             self.show([darwin::bringing(host)])?;
             let credential = (self.exists.credentials.get(host))
                 .expect("the key derives the credential of each host of the files");
             let system = darwin::bring_in(&*machine.proc, derivation, credential).await;
             self.show([darwin::brought(host, &system)])?;
-            let Ok(system) = system else {
+            if system.is_err() {
                 return Ok(Exit::Failed);
-            };
-            activated.insert(host.clone(), system);
+            }
         }
         let (made, outcomes) = self
             .apply(&machines, |changes| machine::Apply { changes })
@@ -953,13 +1000,16 @@ impl Deploy<'_> {
         if !made {
             return Ok(Exit::Failed);
         }
-        let mut unfinished = false;
-        let new = new_hosts(held, &declared.declaration);
+        let handed = match &running {
+            Some(running) if !changed => &running.declaration,
+            _ => &declared.declaration,
+        };
+        let signed = Signed::sign(handed, &seed);
+        let behind = behind(handed, kept);
+        let unfinished = !self.hand(&behind, &making, &signed).await?;
         let mut current = match running {
             Some(running) if !changed => running,
             running => {
-                let signed = Signed::sign(&declared.declaration, &seed);
-                unfinished |= !self.hand(new, &signed).await?;
                 let after = running.and_then(|running| running.offset);
                 self.publish(&declared.declaration, after).await?
             }
@@ -980,9 +1030,7 @@ impl Deploy<'_> {
         }
         let after = Exists {
             serial: current.declaration.serial + 1,
-            systems: (built_systems(opened, &evaluated, &runs).into_iter())
-                .chain(activated)
-                .collect(),
+            systems: built_systems(opened, &evaluated, &runs),
             ..with_apps(before.clone(), &evaluated, &runs)
         };
         check(opened, &evaluated, &after)?;
@@ -990,7 +1038,7 @@ impl Deploy<'_> {
         if !same(&current.declaration, &last.declaration) {
             current = self.publish(&last.declaration, current.offset).await?;
         }
-        let exit = follow::follow(kernel.log(), &current.declaration, self.out).await?;
+        let exit = follow::follow(kernel.log(), &current.declaration, self.clock, self.out).await?;
         Ok(match exit {
             Exit::Converged if unfinished => Exit::Unfinished,
             exit => exit,
@@ -1004,7 +1052,7 @@ impl Deploy<'_> {
         unbuilt: &[(String, deploy::Derivation)],
     ) -> Result<Result<BTreeMap<String, Run>, Exit>> {
         let mut shown: BTreeMap<String, Line> = BTreeMap::new();
-        let mut moved = tokio::time::Instant::now();
+        let mut moved = self.clock.monotonic();
         loop {
             let runs = self.runs(unbuilt).await?;
             let mut done = 0;
@@ -1030,13 +1078,13 @@ impl Deploy<'_> {
                 if shown.get(&derivation.path) != Some(&line) {
                     self.show([line.clone()])?;
                     shown.insert(derivation.path.clone(), line);
-                    moved = tokio::time::Instant::now();
+                    moved = self.clock.monotonic();
                 }
             }
             if done == unbuilt.len() {
                 return Ok(Ok(runs));
             }
-            if moved.elapsed() > QUIET {
+            if self.clock.monotonic().saturating_sub(moved) > QUIET {
                 return Ok(Err(Exit::Unfinished));
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -1188,15 +1236,21 @@ mod tests {
         }
     }
 
-    // The declaration is handed to each host the running one lacks or lists with another key;
-    // to every host on a locket's first deploy.
+    // The declaration is handed to each of its hosts but those that answered that they keep its
+    // serial: one that keeps none or an older one, and one that did not answer, as a machine made
+    // since the hosts were asked.
     #[test]
-    fn a_declaration_is_handed_to_each_new_host() {
-        let running = declaration(&[("laptop", 1), ("exeter", 2), ("york", 3)]);
-        let next = declaration(&[("laptop", 1), ("exeter", 2), ("york", 4), ("wells", 5)]);
-        assert_eq!(new_hosts(Some(&running), &next), ["wells", "york"]);
+    fn a_declaration_is_handed_to_each_host_that_has_not_answered_that_it_keeps_it() {
+        let mut next = declaration(&[("exeter", 1), ("laptop", 2), ("wells", 3), ("york", 4)]);
+        next.serial = 3;
+        let kept = BTreeMap::from([
+            (Name::from_static("exeter"), Some(3)),
+            (Name::from_static("laptop"), Some(2)),
+            (Name::from_static("wells"), None),
+        ]);
+        assert_eq!(behind(&next, &kept), ["laptop", "wells", "york"]);
         assert_eq!(
-            new_hosts(None, &next),
+            behind(&next, &BTreeMap::new()),
             ["exeter", "laptop", "wells", "york"]
         );
     }

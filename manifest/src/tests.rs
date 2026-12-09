@@ -537,6 +537,7 @@ fn a_machine_is_held_by_its_vendor_s_provider_with_the_host_s_firewall() {
     assert_eq!(held[0].image, "x86_64-linux.raw.zst");
     assert_eq!(held[0].ports.tcp, [25, 80, 443]);
     assert_eq!(held[0].credential, existing.credentials[&name("exeter")]);
+    assert_eq!(held[0].settings, r#"{ zone = "australia-southeast1-b" }"#);
     let mut text = LOCKET.replace("google-cloud", "hypervisor-cloud");
     text.push('\n');
     let files = stating(&text);

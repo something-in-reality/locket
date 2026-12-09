@@ -64,7 +64,9 @@ mod own;
 pub mod test;
 mod wire;
 
-pub use runtime::{Clock, Command, Directories, Message, Pipe, Proc, Process, SystemProc};
+pub use runtime::{
+    Clock, Command, Directories, Message, Pipe, Proc, Process, SystemClock, SystemProc,
+};
 
 /// What a kernel fails to start at.
 #[derive(Debug, thiserror::Error)]
@@ -137,12 +139,11 @@ pub struct Kernel {
     runtime: runtime::Running,
     /// The log, as the kernel's principal reaches it.
     log: log::Log,
-    /// `log` and `blob`, as the test locket reaches them.
-    #[cfg_attr(
-        not(feature = "test-utils"),
-        allow(dead_code, reason = "the test locket reaches them")
-    )]
+    /// `log`, whose store closes as the kernel stops, and `blob`, as the test locket reaches
+    /// them.
     natives: (log::Component, blob::Component),
+    /// The endpoint it reaches the other kernels on.
+    endpoint: net::Endpoint,
     /// The kernel's own tasks with the log, aborted once the last clone is dropped.
     _tasks: Arc<Vec<AbortOnDropHandle<()>>>,
 }
@@ -184,6 +185,14 @@ impl Kernel {
             components: components.into_iter().collect(),
         };
         Builder::new(who, endpoint, directories)
+    }
+
+    /// Stops the kernel, as its machine powered off: its endpoint leaves the network and what
+    /// is in flight to or from it ends with an error, and its log's store closes. It runs
+    /// nothing once this and its clones are dropped; its directories stay.
+    pub async fn stop(self) {
+        self.endpoint.close().await;
+        self.natives.0.close().await;
     }
 
     /// Returns the kernel's endpoint id.
@@ -247,7 +256,7 @@ impl Builder {
             directories,
             release: None,
             proc: Arc::new(SystemProc),
-            clock: Arc::new(runtime::SystemClock::new()),
+            clock: Arc::new(SystemClock::new()),
             room: None,
             collect: blob::COLLECT,
             natives: Vec::new(),
@@ -340,6 +349,7 @@ impl Builder {
             stderr,
         } = self;
         let state = directories.state.clone();
+        let closing = endpoint.clone();
         let blob_slot = Arc::new(OnceLock::new());
         let wire = wire::Wire {
             endpoint: endpoint.clone(),
@@ -446,6 +456,7 @@ impl Builder {
             runtime,
             log: kernel_log,
             natives: (log, blob),
+            endpoint: closing,
             _tasks: Arc::new(tasks.into_iter().map(AbortOnDropHandle::new).collect()),
         })
     }

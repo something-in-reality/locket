@@ -7,16 +7,26 @@
 //! `blob` and `ssh`: `log`'s store under the host's state, `blob`'s in memory holding the
 //! components of WebAssembly as the release, `ssh` running the fake programs. Each host but an
 //! undeclared one is handed the signed declaration.
+//!
+//! A host is a machine: it stops, as one powered off, and starts again from its directories as
+//! at boot; it is lost, and made again empty; a new one joins, as a machine a provider makes
+//! ([`Hosts`]). A schedule of faults over the network and the machines, drawn from the seed,
+//! runs while a test does ([`Faults`]). A run is determined by its seed as far as the test locket
+//! controls it: the network's drops and delays, the faults, the programs, the vendors, and the
+//! clock the components read.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
-use identity::{Credential, EndpointId, Locket as Level, Names, Root, Seed};
+use futures::future::BoxFuture;
+use identity::{Credential, EndpointId, Locket as Level, Names, RelayUrl, Root, Seed};
 use net::{Loopback, Network};
+use rand::rngs::StdRng;
+use rand::{RngExt as _, SeedableRng as _};
 use runtime::{Command, Compiled, Handler, Native};
 pub use runtime::{Output, Paused, Programs, Vendor};
 use schema::blob::Object;
@@ -24,6 +34,7 @@ use schema::declaration::{Component, Declaration, Grants, Host, Platform, Signed
 use schema::interface::HTTP_HANDLER;
 use schema::kernel::State;
 use schema::{Hash, Keep, Name, Topic, native};
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::{Directories, Kernel};
 
@@ -42,6 +53,10 @@ type Make = Arc<dyn Fn(&str, runtime::Builder) -> runtime::Builder + Send + Sync
 
 /// An edit of a component's declaration.
 type Edit = Box<dyn FnOnce(&mut Component) + Send>;
+
+/// A fake program whose state is each host's: from the host, the command and the whole of its
+/// standard input, its output.
+type HostProgram = Arc<dyn Fn(&str, Command, Vec<u8>) -> BoxFuture<'static, Output> + Send + Sync>;
 
 /// Builds a [`Locket`].
 #[must_use]
@@ -65,7 +80,7 @@ pub struct Builder {
     /// each reaches.
     networks: BTreeMap<Name, BTreeMap<String, BTreeMap<u16, u16>>>,
     /// The locket's relay, which each host's credential names.
-    relay: Option<identity::RelayUrl>,
+    relay: Option<RelayUrl>,
     /// The topics the test states beside locket's own, and what each keeps.
     topics: BTreeMap<Topic, Keep>,
     /// The stand-in for each vendor's host a component's `wasi:http/client` reaches.
@@ -74,6 +89,14 @@ pub struct Builder {
     free: BTreeMap<Name, u64>,
     /// How often each host's collector sweeps.
     collect: Duration,
+    /// The hosts, as machines, once the locket is built.
+    machines: Hosts,
+    /// The programs whose state is each host's, by name.
+    host_programs: Vec<(String, HostProgram)>,
+    /// The paths every host's image holds, made under its root as it starts.
+    paths: Vec<String>,
+    /// The files every host's image holds, each written under its root as it starts.
+    files: Vec<(String, Vec<u8>)>,
 }
 
 impl fmt::Debug for Builder {
@@ -204,6 +227,34 @@ impl Builder {
         self
     }
 
+    /// Runs `program` for the program `name` on every host, given the host it runs on: a program
+    /// whose state is each host's own, as a machine's `systemctl` is. It is found before a program
+    /// [`Builder::program`] runs of the same name.
+    pub fn host_program<F, R>(mut self, name: &str, program: F) -> Builder
+    where
+        F: Fn(&str, Command, Vec<u8>) -> R + Send + Sync + 'static,
+        R: Future<Output = Output> + Send + 'static,
+    {
+        let program: HostProgram =
+            Arc::new(move |host, command, stdin| Box::pin(program(host, command, stdin)));
+        self.host_programs.push((name.to_owned(), program));
+        self
+    }
+
+    /// Makes `paths`, each an absolute path of a host, under every host's root as it starts: the
+    /// directories its image holds, which a component's `filesystem` grant may name.
+    pub fn paths(mut self, paths: &[&str]) -> Builder {
+        self.paths.extend(paths.iter().map(|&path| path.to_owned()));
+        self
+    }
+
+    /// Writes `contents` as the file `path`, an absolute path of a host, under every host's root
+    /// as it starts: a file its image holds, as `/proc/sys/kernel/random/boot_id`.
+    pub fn file(mut self, path: &str, contents: &[u8]) -> Builder {
+        self.files.push((path.to_owned(), contents.to_vec()));
+        self
+    }
+
     /// Joins the kernels by iroh endpoints on loopback in place of the network in memory.
     pub fn iroh(mut self) -> Builder {
         self.iroh = true;
@@ -286,6 +337,12 @@ impl Builder {
         self
     }
 
+    /// Returns the locket's hosts as machines, which act once [`Builder::build`] has built it: a
+    /// vendor's stand-in that makes a machine holds them, and joins its host.
+    pub fn hosts(&self) -> Hosts {
+        self.machines.clone()
+    }
+
     /// Sweeps each host's collector each `every`, in place of [`blob::COLLECT`].
     pub fn collect(mut self, every: Duration) -> Builder {
         self.collect = every;
@@ -359,73 +416,63 @@ impl Builder {
                 native.grants = grants;
             }
         }
-        let mut kernels = BTreeMap::new();
+        let mut boots = BTreeMap::new();
         for name in &self.hosts {
-            let names = Names {
-                locket: NAME,
-                host: name.clone(),
-            };
-            let credential = Credential::new(&root, names, self.relay.clone());
+            let natives: Vec<Make> = self
+                .natives
+                .iter()
+                .filter(|(native, _)| declaration.components[native].runs_on(name))
+                .map(|(_, make)| make.clone())
+                .collect();
+            let free = self.free.get(name).copied().unwrap_or(u64::MAX);
+            boots.insert(name.clone(), Boot { free, natives });
+        }
+        let machines = Arc::new(Machines {
+            directory: directory.path().to_owned(),
+            root,
+            relay: self.relay,
+            network,
+            loopback: self.iroh.then_some(loopback),
+            release,
+            programs: self.programs,
+            host_programs: self.host_programs,
+            paths: self.paths,
+            files: self.files,
+            vendors: self.vendors,
+            seed: self.seed,
+            collect: self.collect,
+            boots: Mutex::new(boots),
+            running: Mutex::new(BTreeMap::new()),
+            granted: Mutex::new(BTreeMap::new()),
+        });
+        for name in &self.hosts {
+            let id = machines.credential(name).seed().id();
             let host = Host {
-                id: credential.seed().id(),
+                id,
                 platform: Platform::X86_64Linux,
                 system: None,
                 machine: None,
                 network: self.networks.get(name).cloned().unwrap_or_default(),
             };
             declaration.hosts.insert(name.clone(), host);
-            let directories = directories(directory.path(), name);
-            granted(&declaration, name, &directories.root);
-            let endpoint = if self.iroh {
-                let key = credential.seed().endpoint_key();
-                let endpoint = net::Endpoint::builder(key).loopback(&loopback).bind();
-                endpoint.await.expect("the endpoint binds")
-            } else {
-                network.endpoint(EndpointId::from(credential.seed().id()))
-            };
-            let free = self.free.get(name).copied().unwrap_or(u64::MAX);
-            let mut kernel = Kernel::host(credential, endpoint, directories)
-                .release(&release)
-                .proc(self.programs.clone())
-                .clock(Paused::new(EPOCH))
-                .room(blob::Room::Memory(free))
-                .vendors(self.vendors.clone())
-                .stderr();
-            kernel.collect = self.collect;
-            kernel.seed = Some(self.seed);
-            for (native, make) in &self.natives {
-                if declaration.components[native].runs_on(name) {
-                    let (make, host) = (make.clone(), name.to_string());
-                    kernel
-                        .natives
-                        .push(Box::new(move |builder| make(&host, builder)));
-                }
-            }
-            let kernel = kernel
-                .start()
-                .await
-                .unwrap_or_else(|error| panic!("`{name}` does not start: {error}"));
-            kernels.insert(name.clone(), kernel);
         }
+        for name in &self.hosts {
+            machines.grant(&declaration, name);
+            machines.start(name).await;
+        }
+        drop(self.machines.0.set(machines));
         let locket = Locket {
-            network,
-            loopback: self.iroh.then_some(loopback),
-            root,
-            hosts: kernels,
+            hosts: self.machines,
             declaration,
             compiled,
-            programs: self.programs,
-            vendors: self.vendors,
-            seed: self.seed,
-            release,
             directory,
         };
         let signed = locket.sign(&locket.declaration);
-        for (name, kernel) in &locket.hosts {
+        for name in &self.hosts {
             if self.undeclared.contains(name) {
                 continue;
             }
-            if let Err(error) = kernel.declare(signed.clone()) {
+            if let Err(error) = locket.host(name).declare(signed.clone()) {
                 panic!("`{name}` refused the declaration: {error}");
             }
         }
@@ -433,19 +480,382 @@ impl Builder {
     }
 }
 
-/// Makes each path the `filesystem` grant of a component on the host `host` names, under the
-/// host's `root`, as the kernel maps a granted path.
+/// What starts a host's kernel again: its store's room and the native components the test
+/// supplies it.
+struct Boot {
+    /// The bytes free on its store; unbounded where `u64::MAX`.
+    free: u64,
+    /// What makes each native component the test supplies the host.
+    natives: Vec<Make>,
+}
+
+/// The hosts of a test locket as machines: what starts each, and the kernel of each that runs.
+struct Machines {
+    directory: PathBuf,
+    root: Seed<Root>,
+    relay: Option<RelayUrl>,
+    network: Network,
+    loopback: Option<Loopback>,
+    release: PathBuf,
+    programs: Programs,
+    host_programs: Vec<(String, HostProgram)>,
+    paths: Vec<String>,
+    files: Vec<(String, Vec<u8>)>,
+    vendors: BTreeMap<String, Vendor>,
+    seed: u64,
+    collect: Duration,
+    boots: Mutex<BTreeMap<Name, Boot>>,
+    running: Mutex<BTreeMap<Name, Kernel>>,
+    /// The paths each host's components are granted, made again where the host is lost.
+    granted: Mutex<BTreeMap<Name, Vec<String>>>,
+}
+
+impl Machines {
+    /// Returns the credential of the host `name`, which the locket's key derives.
+    fn credential(&self, name: &Name) -> Credential<identity::Host> {
+        let names = Names {
+            locket: NAME,
+            host: name.clone(),
+        };
+        Credential::new(&self.root, names, self.relay.clone())
+    }
+
+    /// Makes each path a `filesystem` grant of a component `declaration` places on the host
+    /// `name` names, under its root, and keeps them to make again.
+    fn grant(&self, declaration: &Declaration, name: &Name) {
+        let placed = declaration.components.values();
+        let placed = placed.filter(|component| component.runs_on(name));
+        let paths: Vec<String> = placed
+            .flat_map(|component| component.grants.filesystem.keys().cloned())
+            .collect();
+        let root = directories(&self.directory, name).root;
+        made(&root, &paths);
+        lock(&self.granted).insert(name.clone(), paths);
+    }
+
+    /// Starts the kernel of the host `name` from its directories, as at boot: it runs the
+    /// declaration it kept.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the host has no boot, is running, or does not start.
+    async fn start(&self, name: &Name) {
+        assert!(
+            !lock(&self.running).contains_key(name),
+            "`{name}` is running"
+        );
+        let (free, natives) = {
+            let boots = lock(&self.boots);
+            let boot = boots
+                .get(name)
+                .unwrap_or_else(|| panic!("no host `{name}`"));
+            (boot.free, boot.natives.clone())
+        };
+        let credential = self.credential(name);
+        let endpoint = match &self.loopback {
+            Some(loopback) => {
+                let key = credential.seed().endpoint_key();
+                let endpoint = net::Endpoint::builder(key).loopback(loopback).bind();
+                endpoint.await.expect("the endpoint binds")
+            }
+            None => self
+                .network
+                .endpoint(EndpointId::from(credential.seed().id())),
+        };
+        let directories = directories(&self.directory, name);
+        made(&directories.root, &self.paths);
+        for (path, contents) in &self.files {
+            let file = directories.root.join(path.trim_start_matches('/'));
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent).expect("the file's directory is made");
+            }
+            std::fs::write(&file, contents).expect("the image's file is written");
+        }
+        let own = Programs::default();
+        for (program, run) in &self.host_programs {
+            let (run, host) = (run.clone(), name.to_string());
+            own.insert(program, move |command, stdin| run(&host, command, stdin));
+        }
+        let programs = HostPrograms {
+            own,
+            shared: self.programs.clone(),
+        };
+        let mut kernel = Kernel::host(credential, endpoint, directories)
+            .release(&self.release)
+            .proc(programs)
+            .clock(Paused::new(EPOCH))
+            .room(blob::Room::Memory(free))
+            .vendors(self.vendors.clone())
+            .stderr();
+        kernel.collect = self.collect;
+        kernel.seed = Some(self.seed);
+        for make in natives {
+            let host = name.to_string();
+            kernel
+                .natives
+                .push(Box::new(move |builder| make(&host, builder)));
+        }
+        let kernel = kernel
+            .start()
+            .await
+            .unwrap_or_else(|error| panic!("`{name}` does not start: {error}"));
+        lock(&self.running).insert(name.clone(), kernel);
+    }
+
+    /// Stops the kernel of the host `name`, as its machine powered off; returns whether it ran.
+    async fn stop(&self, name: &Name) -> bool {
+        let kernel = lock(&self.running).remove(name);
+        match kernel {
+            Some(kernel) => {
+                kernel.stop().await;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Returns the kernel of the host `name`, where it runs.
+    fn kernel(&self, name: &str) -> Option<Kernel> {
+        lock(&self.running).get(name).cloned()
+    }
+}
+
+/// A host's programs: those whose state is its own, then the locket's.
+struct HostPrograms {
+    own: Programs,
+    shared: Programs,
+}
+
+impl runtime::Proc for HostPrograms {
+    fn spawn(&self, command: Command) -> std::io::Result<runtime::Process> {
+        match self.own.spawn(command.clone()) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.shared.spawn(command)
+            }
+            spawned => spawned,
+        }
+    }
+}
+
+/// Makes each of `paths`, an absolute path of a host, under its `root`.
 ///
 /// # Panics
 ///
 /// Panics where a directory is not made.
-fn granted(declaration: &Declaration, host: &str, root: &Path) {
-    let placed = declaration.components.values();
-    let placed = placed.filter(|component| component.runs_on(host));
-    for path in placed.flat_map(|component| component.grants.filesystem.keys()) {
+fn made(root: &Path, paths: &[String]) {
+    for path in paths {
         let path = root.join(path.trim_start_matches('/'));
         std::fs::create_dir_all(&path)
             .unwrap_or_else(|error| panic!("`{}` is not made: {error}", path.display()));
+    }
+}
+
+/// Returns the guard of `mutex`, whose state every holder leaves whole.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The hosts of a test locket, as machines that stop, start, are lost and join. A handle taken
+/// from the [`Builder`] acts once the locket is built; clones share the hosts.
+#[derive(Clone, Default)]
+pub struct Hosts(Arc<OnceLock<Arc<Machines>>>);
+
+impl fmt::Debug for Hosts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let running = self
+            .0
+            .get()
+            .map(|machines| lock(&machines.running).keys().cloned().collect::<Vec<_>>());
+        f.debug_struct("Hosts")
+            .field("running", &running)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Hosts {
+    /// Returns the machines.
+    ///
+    /// # Panics
+    ///
+    /// Panics before the locket is built.
+    fn machines(&self) -> &Arc<Machines> {
+        self.0.get().expect("the locket is built")
+    }
+
+    /// Stops the host `name`'s kernel, as its machine powered off: its endpoint leaves the
+    /// network, what is in flight to or from it ends with an error, and its log's store closes.
+    /// Its directories stay. Returns whether it ran.
+    pub async fn stop(&self, name: &str) -> bool {
+        self.machines().stop(&self::name(name)).await
+    }
+
+    /// Starts the host `name`'s kernel from its directories, as at boot: it runs the
+    /// declaration it kept, and reaches the log once the store hosts answer.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the locket has no such host, or it runs.
+    pub async fn start(&self, name: &str) {
+        self.machines().start(&self::name(name)).await;
+    }
+
+    /// Stops the host `name`, empties its directories, and starts it again: a machine made
+    /// again, which waits for a declaration.
+    ///
+    /// # Panics
+    ///
+    /// Panics as [`Hosts::start`] does, or where a directory is not removed.
+    pub async fn lose(&self, name: &str) {
+        let machines = self.machines();
+        let name = self::name(name);
+        machines.stop(&name).await;
+        let directories = directories(&machines.directory, &name);
+        for path in [&directories.root, &directories.state] {
+            std::fs::remove_dir_all(path).expect("the host's directory is removed");
+        }
+        let directories = self::directories(&machines.directory, &name);
+        let granted = lock(&machines.granted)
+            .get(&name)
+            .cloned()
+            .unwrap_or_default();
+        made(&directories.root, &granted);
+        machines.start(&name).await;
+    }
+
+    /// Starts the host `name`, which no declaration names yet, with its credential, as a machine
+    /// a provider makes: it waits for a declaration. A host that runs already is left as it is.
+    pub async fn join(&self, name: &str) {
+        let machines = self.machines();
+        let name = self::name(name);
+        if lock(&machines.running).contains_key(&name) {
+            return;
+        }
+        lock(&machines.boots).entry(name.clone()).or_insert(Boot {
+            free: u64::MAX,
+            natives: Vec::new(),
+        });
+        machines.start(&name).await;
+    }
+
+    /// Returns the kernel of the host `name`, where it runs.
+    pub fn kernel(&self, name: &str) -> Option<Kernel> {
+        self.machines().kernel(name)
+    }
+
+    /// Returns the endpoint id of the host `name`, which its credential derives.
+    pub fn id(&self, name: &str) -> EndpointId {
+        let credential = self.machines().credential(&self::name(name));
+        EndpointId::from(credential.seed().id())
+    }
+
+    /// Returns the directories of the host `name`, as [`Locket::directories`] does.
+    pub fn directories(&self, name: &str) -> Directories {
+        directories(&self.machines().directory, name)
+    }
+
+    /// Returns the hosts whose kernels run, by name.
+    pub fn running(&self) -> BTreeSet<Name> {
+        lock(&self.machines().running).keys().cloned().collect()
+    }
+}
+
+/// What a schedule of faults did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fault {
+    /// Two hosts partitioned from each other.
+    Partition(Name, Name),
+    /// Two hosts' partition healed.
+    Heal(Name, Name),
+    /// A host stopped.
+    Stop(Name),
+    /// A host started again.
+    Start(Name),
+}
+
+/// A schedule of faults over some of a locket's hosts, drawn from its seed, running until
+/// [`Faults::end`]: every 200 ms to 2 s of tokio's time, one of a partition of two hosts, the
+/// heal of one, the stop of a host while none is stopped, or its start.
+pub struct Faults {
+    hosts: Hosts,
+    names: Vec<Name>,
+    applied: Arc<Mutex<Vec<Fault>>>,
+    _schedule: AbortOnDropHandle<()>,
+}
+
+impl fmt::Debug for Faults {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Faults")
+            .field("applied", &*lock(&self.applied))
+            .finish_non_exhaustive()
+    }
+}
+
+impl Faults {
+    /// Ends the schedule: heals every partition between its hosts and starts each it stopped.
+    /// Returns what it did, in order.
+    pub async fn end(self) -> Vec<Fault> {
+        let Faults {
+            hosts,
+            names,
+            applied,
+            _schedule,
+        } = self;
+        drop(_schedule);
+        let network = &hosts.machines().network;
+        for a in &names {
+            for b in &names {
+                network.heal(hosts.id(a), hosts.id(b));
+            }
+        }
+        let running = hosts.running();
+        for name in names.iter().filter(|name| !running.contains(*name)) {
+            hosts.start(name).await;
+        }
+
+        lock(&applied).clone()
+    }
+}
+
+/// Runs the schedule of faults over `names` of `hosts`, drawn from `seed`, recording each in
+/// `applied`.
+async fn schedule(hosts: Hosts, names: Vec<Name>, seed: u64, applied: Arc<Mutex<Vec<Fault>>>) {
+    let mut random = StdRng::seed_from_u64(seed ^ 0x6661_756c_7473);
+    let mut partitioned: Vec<(Name, Name)> = Vec::new();
+    let mut stopped: Option<Name> = None;
+    loop {
+        let wait = random.random_range(200..2_000);
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        let fault = match random.random_range(0..4) {
+            0 if names.len() > 1 => {
+                let a = random.random_range(0..names.len());
+                let b = (a + random.random_range(1..names.len())) % names.len();
+                let (a, b) = (names[a].clone(), names[b].clone());
+                hosts
+                    .machines()
+                    .network
+                    .partition(hosts.id(&a), hosts.id(&b));
+                partitioned.push((a.clone(), b.clone()));
+                Fault::Partition(a, b)
+            }
+            1 if !partitioned.is_empty() => {
+                let (a, b) = partitioned.remove(random.random_range(0..partitioned.len()));
+                hosts.machines().network.heal(hosts.id(&a), hosts.id(&b));
+                Fault::Heal(a, b)
+            }
+            2 if stopped.is_none() => {
+                let host = names[random.random_range(0..names.len())].clone();
+                hosts.stop(&host).await;
+                stopped = Some(host.clone());
+                Fault::Stop(host)
+            }
+            3 if stopped.is_some() => {
+                let host = stopped.take().expect("a host is stopped");
+                hosts.start(&host).await;
+                Fault::Start(host)
+            }
+            _ => continue,
+        };
+        lock(&applied).push(fault);
     }
 }
 
@@ -491,26 +901,17 @@ fn component(source: Source, world: World, hosts: &[&str]) -> Component {
 
 /// Hosts, in one process.
 pub struct Locket {
-    network: Network,
-    /// The endpoints on loopback the kernels are on, where they are on iroh.
-    loopback: Option<Loopback>,
-    root: Seed<Root>,
-    hosts: BTreeMap<Name, Kernel>,
+    hosts: Hosts,
     declaration: Declaration,
     /// The components compiled, held while the locket runs them.
     compiled: Vec<Compiled>,
-    programs: Programs,
-    vendors: BTreeMap<String, Vendor>,
-    seed: u64,
-    /// The release the hosts hold: the components of WebAssembly.
-    release: PathBuf,
     directory: tempfile::TempDir,
 }
 
 impl fmt::Debug for Locket {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Locket")
-            .field("hosts", &self.hosts.keys().collect::<Vec<_>>())
+            .field("hosts", &self.hosts)
             .field("components", &self.compiled.len())
             .field("directory", &self.directory.path())
             .finish_non_exhaustive()
@@ -537,6 +938,10 @@ impl Locket {
             vendors: BTreeMap::new(),
             free: BTreeMap::new(),
             collect: blob::COLLECT,
+            machines: Hosts::default(),
+            host_programs: Vec::new(),
+            paths: Vec::new(),
+            files: Vec::new(),
         }
     }
 
@@ -544,29 +949,83 @@ impl Locket {
     ///
     /// # Panics
     ///
-    /// Panics where the locket has no such host.
-    pub fn host(&self, name: &str) -> &Kernel {
+    /// Panics where the host's kernel does not run.
+    pub fn host(&self, name: &str) -> Kernel {
         self.hosts
-            .get(name)
-            .unwrap_or_else(|| panic!("no host `{name}`"))
+            .kernel(name)
+            .unwrap_or_else(|| panic!("no host `{name}` runs"))
     }
 
     /// Returns `blob` of the host `name`.
     ///
     /// # Panics
     ///
-    /// Panics where the locket has no such host.
-    pub fn blob(&self, name: &str) -> &blob::Component {
-        &self.host(name).natives.1
+    /// Panics where the host's kernel does not run.
+    pub fn blob(&self, name: &str) -> blob::Component {
+        self.host(name).natives.1
     }
 
     /// Returns `log` of the host `name`, as the kernel holds it.
     ///
     /// # Panics
     ///
-    /// Panics where the locket has no such host.
-    pub fn log(&self, name: &str) -> &log::Component {
-        &self.host(name).natives.0
+    /// Panics where the host's kernel does not run.
+    pub fn log(&self, name: &str) -> log::Component {
+        self.host(name).natives.0
+    }
+
+    /// Returns the hosts, as machines that stop, start, are lost and join.
+    pub fn hosts(&self) -> &Hosts {
+        &self.hosts
+    }
+
+    /// Stops the host `name`, as [`Hosts::stop`] does.
+    pub async fn stop(&self, name: &str) -> bool {
+        self.hosts.stop(name).await
+    }
+
+    /// Starts the host `name` from its directories, as [`Hosts::start`] does.
+    pub async fn start(&self, name: &str) {
+        self.hosts.start(name).await;
+    }
+
+    /// Makes the host `name` again, empty, as [`Hosts::lose`] does.
+    pub async fn lose(&self, name: &str) {
+        self.hosts.lose(name).await;
+    }
+
+    /// Starts the new host `name`, waiting for a declaration, as [`Hosts::join`] does.
+    pub async fn join(&self, name: &str) {
+        self.hosts.join(name).await;
+    }
+
+    /// Runs a schedule of faults over the hosts `names`, drawn from the locket's seed, until
+    /// [`Faults::end`].
+    ///
+    /// # Panics
+    ///
+    /// Panics where a host is no [`Name`].
+    pub fn faults(&self, names: &[&str]) -> Faults {
+        let names: Vec<Name> = names.iter().map(|&host| name(host)).collect();
+        let applied = Arc::default();
+        let seed = self.hosts.machines().seed;
+        let schedule = schedule(
+            self.hosts.clone(),
+            names.clone(),
+            seed,
+            Arc::clone(&applied),
+        );
+        Faults {
+            hosts: self.hosts.clone(),
+            names,
+            applied,
+            _schedule: AbortOnDropHandle::new(tokio::spawn(schedule)),
+        }
+    }
+
+    /// Returns the seed every key and all randomness of the locket derive from.
+    pub fn seed(&self) -> u64 {
+        self.hosts.machines().seed
     }
 
     /// Returns the builder of an operator's kernel of the locket, running `components`, its
@@ -582,36 +1041,37 @@ impl Locket {
         components: impl IntoIterator<Item = (Name, Component)>,
         directories: Directories,
     ) -> crate::Builder {
-        let key: Seed<Level> = self.root.child(&NAME);
-        let endpoint = match &self.loopback {
+        let machines = self.hosts.machines();
+        let key: Seed<Level> = machines.root.child(&NAME);
+        let endpoint = match &machines.loopback {
             Some(loopback) => {
                 let endpoint = net::Endpoint::builder(key.endpoint_key()).loopback(loopback);
                 endpoint.bind().await.expect("the endpoint binds")
             }
-            None => self.network.endpoint(EndpointId::from(key.id())),
+            None => machines.network.endpoint(EndpointId::from(key.id())),
         };
         for path in [&directories.root, &directories.state] {
             std::fs::create_dir_all(path).expect("the operator's directories are created");
         }
         let mut builder = Kernel::operator(NAME, key, components, endpoint, directories)
-            .release(&self.release)
-            .proc(self.programs.clone())
+            .release(&machines.release)
+            .proc(machines.programs.clone())
             .clock(Paused::new(EPOCH))
             .room(blob::Room::Memory(u64::MAX))
-            .vendors(self.vendors.clone())
+            .vendors(machines.vendors.clone())
             .stderr();
-        builder.seed = Some(self.seed);
+        builder.seed = Some(machines.seed);
         builder
     }
 
     /// Returns the root seed every key of the locket derives from.
     pub fn root(&self) -> &Seed<Root> {
-        &self.root
+        &self.hosts.machines().root
     }
 
     /// Returns the network in memory between the kernels.
     pub fn network(&self) -> &Network {
-        &self.network
+        &self.hosts.machines().network
     }
 
     /// Returns the declaration the locket was built with.
@@ -627,18 +1087,19 @@ impl Locket {
 
     /// Returns `declaration` signed by the locket's key.
     pub fn sign(&self, declaration: &Declaration) -> Signed {
-        let key: Seed<Level> = self.root.child(&NAME);
+        let key: Seed<Level> = self.root().child(&NAME);
         Signed::sign(declaration, &key)
     }
 
-    /// Hands each host `declaration`, signed.
+    /// Hands each host that runs `declaration`, signed.
     ///
     /// # Panics
     ///
     /// Panics where a host refuses it.
     pub fn declare(&self, declaration: &Declaration) {
         let signed = self.sign(declaration);
-        for (name, kernel) in &self.hosts {
+        let running = lock(&self.hosts.machines().running).clone();
+        for (name, kernel) in &running {
             if let Err(error) = kernel.declare(signed.clone()) {
                 panic!("`{name}` refused the declaration: {error}");
             }
@@ -682,7 +1143,7 @@ impl Locket {
         response.expect("a started kernel runs")
     }
 
-    /// Waits until every component of every host runs.
+    /// Waits until every component of every host that runs runs.
     ///
     /// # Panics
     ///
@@ -690,7 +1151,8 @@ impl Locket {
     pub async fn running(&self) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
-            let statuses: Vec<_> = self.hosts.values().map(Kernel::status).collect();
+            let running = lock(&self.hosts.machines().running).clone();
+            let statuses: Vec<_> = running.values().map(Kernel::status).collect();
             let waiting: Vec<_> = statuses
                 .iter()
                 .flat_map(|status| {

@@ -18,3 +18,6 @@ ruzstd.workspace = true
 gpt.workspace = true
 fatfs.workspace = true
 serde_json.workspace = true
+serde.workspace = true
+# A machine's settings: a TOML inline table.
+toml.workspace = true

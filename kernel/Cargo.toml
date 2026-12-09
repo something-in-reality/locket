@@ -29,6 +29,7 @@ test-utils = [
   "dep:http",
   "dep:tempfile",
   "dep:wasmtime-wasi-http",
+  "dep:rand",
 ]
 
 [dependencies]
@@ -42,6 +43,8 @@ ssh.workspace = true
 # The ALPN of the protocol of the host's blob store.
 iroh-blobs.workspace = true
 futures.workspace = true
+# The test locket's schedule of faults, drawn from its seed.
+rand = { workspace = true, optional = true }
 bytes.workspace = true
 serde.workspace = true
 # A native component's link, and native code's call of an export.

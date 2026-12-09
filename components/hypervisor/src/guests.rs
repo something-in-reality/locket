@@ -63,6 +63,7 @@ impl Guests {
     async fn make(&self, machine: Machine) -> Result<Machine> {
         let host = machine.host.clone();
         guest::name(&host)?;
+        guest::settings(&machine)?;
         if exists(&self.guests, &format!("{host}/{DISK}")).await? {
             return Err(Error::Reject(format!("guest `{host}` has a disk")));
         }

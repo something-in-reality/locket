@@ -55,6 +55,16 @@ impl Endpoint {
         Endpoint(Kind::Memory(port))
     }
 
+    /// Closes the endpoint, as a machine powered off: it leaves the network, and what is in
+    /// flight to it or from it ends with an error. A clone is closed with it.
+    pub async fn close(&self) {
+        match &self.0 {
+            Kind::Iroh(iroh) => iroh.close().await,
+            #[cfg(feature = "test-utils")]
+            Kind::Memory(port) => port.close(),
+        }
+    }
+
     /// Returns the endpoint's id.
     #[must_use]
     pub fn id(&self) -> EndpointId {

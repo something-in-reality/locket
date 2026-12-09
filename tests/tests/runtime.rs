@@ -657,7 +657,7 @@ async fn operator(
 
 /// Waits until an event of `topic`, as `one`'s kernel reads it, holds a value as `holds` states.
 async fn published(locket: &Locket, topic: &Topic, holds: impl Fn(&[u8]) -> bool) {
-    let log = locket.host("one").log();
+    let log = locket.host("one").log().clone();
     loop {
         let events = log.range(topic, Offset::from(0), 4096).await;
         let mut values = events

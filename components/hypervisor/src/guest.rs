@@ -1,14 +1,16 @@
-//! A Mac's guests in the directory the provider is granted: what the provider made each as, which
-//! of them the locket made, and the plan.
+//! A Mac's guests in the directory the provider is granted: a guest's settings, what the provider
+//! made each as, which of them the locket made, and the plan.
 //!
 //! A guest's own directory, `<host>/`, holds its disk, [`DISK`], which the Mac's hypervisor boots
 //! once it exists, and [`MADE`], what the provider made it as, which marks it as the locket's. A
 //! disk is written beside its place, as [`PART`], and renamed there once whole, so the hypervisor
 //! never boots part of one.
 
+use bytesize::ByteSize;
 use locket::schema::provider::machine::{Change, Machine, Platform, Ports};
-use locket::schema::{Error, Result};
+use locket::schema::{Error, Name, Result};
 use serde::{Deserialize, Serialize};
+use serde_with::{DisplayFromStr, serde_as};
 
 /// The file of a guest's disk in its directory.
 pub(crate) const DISK: &str = "disk.raw";
@@ -19,13 +21,62 @@ pub(crate) const PART: &str = "disk.raw.part";
 /// The file of what the provider made a guest as, in its directory.
 pub(crate) const MADE: &str = "locket.json";
 
+/// A guest's settings: the table `locket.toml` states under `hypervisor`, its Mac, its memory,
+/// the size its disk grows to, and whether it runs virtual machines of its own. A field it does
+/// not know is refused.
+///
+/// ```toml
+/// machine = { hypervisor = { host = "laptop", memory = "12GiB", disk = "200GiB" } }
+/// ```
+#[serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub(crate) struct Settings {
+    /// The Mac it runs on, a host of the locket.
+    pub(crate) host: Name,
+    /// Its memory, at least [`Settings::MINIMUM_MEMORY`].
+    #[serde_as(as = "DisplayFromStr")]
+    pub(crate) memory: ByteSize,
+    /// The size its disk grows to.
+    #[serde_as(as = "DisplayFromStr")]
+    pub(crate) disk: ByteSize,
+    /// Whether it runs virtual machines of its own; `false` where it is not stated.
+    #[serde(default)]
+    pub(crate) nested_virtualization: bool,
+}
+
+impl Settings {
+    /// The least memory the Mac's hypervisor starts a guest with.
+    pub(crate) const MINIMUM_MEMORY: ByteSize = ByteSize::gib(2);
+}
+
+/// Returns `machine`'s settings.
+///
+/// # Errors
+///
+/// [`Error::Reject`] where its table is out of the grammar of [`Settings`], or states memory
+/// below [`Settings::MINIMUM_MEMORY`].
+pub(crate) fn settings(machine: &Machine) -> Result<Settings> {
+    let settings: Settings = provider::settings(machine)?;
+    if settings.memory < Settings::MINIMUM_MEMORY {
+        return Err(Error::Reject(format!(
+            "guest `{}` states memory {}, below the {} a guest starts with",
+            machine.host,
+            settings.memory,
+            Settings::MINIMUM_MEMORY
+        )));
+    }
+    Ok(settings)
+}
+
 /// What the provider made a guest as.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Made {
     /// The mark of the locket that made it.
     pub(crate) mark: String,
     pub(crate) platform: Platform,
-    pub(crate) settings: Vec<(String, String)>,
+    /// Its table of settings, as it was stated.
+    pub(crate) settings: String,
     /// The file name of the image its disk was made from.
     pub(crate) image: String,
     pub(crate) ports: Ports,
@@ -90,11 +141,13 @@ pub(crate) fn name(host: &str) -> Result<()> {
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] for a stated guest of a platform other than `aarch64-linux`, or one whose
-/// directory is held without the locket's mark.
+/// [`Error::Reject`] for a stated guest whose settings are out of their grammar ([`settings`]),
+/// of a platform other than `aarch64-linux`, or whose directory is held without the locket's
+/// mark.
 pub(crate) fn plan(stated: Vec<Machine>, found: &[Found], mark: &str) -> Result<Vec<Change>> {
     for machine in &stated {
         name(&machine.host)?;
+        settings(machine)?;
         if machine.platform != Platform::Aarch64Linux {
             return Err(Error::Reject(format!(
                 "guest `{}` is `{}`, and a Mac's guests are `aarch64-linux`",
@@ -131,11 +184,14 @@ pub(crate) fn held(found: &[Found], mark: &str) -> Vec<Machine> {
 mod tests {
     use super::*;
 
+    /// The settings of the guests of the tests.
+    const SETTINGS: &str = r#"{ host = "laptop", memory = "8GiB", disk = "64GiB" }"#;
+
     fn machine(host: &str, platform: Platform) -> Machine {
         Machine {
             host: host.into(),
             platform,
-            settings: vec![("memory".into(), "8GiB".into())],
+            settings: SETTINGS.into(),
             image: "aarch64-linux.raw.zst".into(),
             credential: b"credential".to_vec(),
             addresses: Vec::new(),
@@ -166,7 +222,7 @@ mod tests {
             found("work", Some("locket work"), true),
         ];
         let mut dev = machine("dev", Platform::Aarch64Linux);
-        dev.settings.clear();
+        dev.settings = r#"{ host = "laptop", memory = "16GiB", disk = "64GiB" }"#.into();
         let new = machine("new", Platform::Aarch64Linux);
         let half = machine("half", Platform::Aarch64Linux);
         let mut old = machine("old", Platform::Aarch64Linux);
@@ -206,6 +262,36 @@ mod tests {
             "locket home",
         );
         assert!(matches!(refused, Err(Error::Reject(_))));
+    }
+
+    // A guest's table states its Mac, its memory of at least the minimum, and its disk, sizes
+    // with their units, and nothing else; a guest out of the grammar is refused by the plan.
+    #[test]
+    fn a_guest_s_table_is_read_in_its_grammar() {
+        let stated = machine("dev", Platform::Aarch64Linux);
+        let read = settings(&stated).expect("the settings");
+        assert_eq!(read.host, Name::from_static("laptop"));
+        assert_eq!(
+            (read.memory, read.disk),
+            (ByteSize::gib(8), ByteSize::gib(64))
+        );
+        assert!(!read.nested_virtualization);
+        for refused in [
+            r#"{ host = "laptop", memory = "8GiB" }"#,
+            r#"{ host = "laptop", memory = "8GiB", disk = "64GiB", cpus = 4 }"#,
+            r#"{ host = "laptop", memory = "1GiB", disk = "64GiB" }"#,
+            r#"{ host = "laptop", memory = "eight", disk = "64GiB" }"#,
+            r#"{ host = "Laptop!", memory = "8GiB", disk = "64GiB" }"#,
+        ] {
+            let machine = Machine {
+                settings: refused.into(),
+                ..stated.clone()
+            };
+            let read = settings(&machine);
+            assert!(matches!(read, Err(Error::Reject(_))), "{refused}: {read:?}");
+            let planned = plan(vec![machine], &[], "locket home");
+            assert!(matches!(planned, Err(Error::Reject(_))), "{refused}");
+        }
     }
 
     #[test]

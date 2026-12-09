@@ -7,7 +7,10 @@
 //! it ([`Credential::DARWIN_PATH`]), sets the system profile and activates the system
 //! ([`commands`]), each program run through the machine's [`Proc`]. The activation loads the
 //! launchd daemon `locket`, which starts the kernel with the credential; the declaration is handed
-//! to it as to any new host, and `nix-darwin` on it publishes that it runs the system.
+//! to it as to any host that keeps none. The host's system is no build of the deploy's: its
+//! derivation is published as every other is, and a builder of its platform, the Mac's own once
+//! it runs, realises it from what its store holds and records the run; `nix-darwin` on it then
+//! publishes that it runs the system.
 
 use std::collections::BTreeSet;
 use std::fmt;

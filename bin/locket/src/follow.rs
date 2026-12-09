@@ -7,6 +7,7 @@ use std::io::Write;
 use std::time::Duration;
 
 use anyhow::Result;
+use kernel::Clock;
 use schema::Name;
 use schema::declaration::{Declaration, Host};
 use schema::kernel::{State, Status};
@@ -122,7 +123,8 @@ pub(crate) async fn observe(
 }
 
 /// Follows the hosts of `declaration` on the log until each runs it or has failed, writing each
-/// host's progress to `out` as it changes; unfinished once [`QUIET`] passes with no host moving.
+/// host's progress to `out` as it changes; unfinished once [`QUIET`] passes on `clock` with no
+/// host moving.
 ///
 /// # Errors
 ///
@@ -130,10 +132,11 @@ pub(crate) async fn observe(
 pub(crate) async fn follow(
     log: &log::Log,
     declaration: &Declaration,
+    clock: &dyn Clock,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
     let mut shown: BTreeMap<Name, Line> = BTreeMap::new();
-    let mut moved = tokio::time::Instant::now();
+    let mut moved = clock.monotonic();
     loop {
         if let Ok(observed) = observe(log, declaration).await {
             let progress = progress(declaration, &observed);
@@ -141,14 +144,14 @@ pub(crate) async fn follow(
                 if shown.get(host) != Some(line) {
                     writeln!(out, "{line}")?;
                     shown.insert(host.clone(), line.clone());
-                    moved = tokio::time::Instant::now();
+                    moved = clock.monotonic();
                 }
             }
             if let Some(exit) = verdict(&progress) {
                 return Ok(exit);
             }
         }
-        if moved.elapsed() > QUIET {
+        if clock.monotonic().saturating_sub(moved) > QUIET {
             return Ok(Exit::Unfinished);
         }
         tokio::time::sleep(POLL).await;

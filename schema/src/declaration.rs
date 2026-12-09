@@ -194,8 +194,9 @@ impl FromStr for Platform {
 pub struct Machine {
     /// The component: `google-cloud`, `hypervisor`.
     pub provider: Name,
-    /// The provider's settings for the machine, as `locket.toml` states them.
-    pub settings: BTreeMap<String, String>,
+    /// The provider's settings for the machine: the table `locket.toml` states under the
+    /// provider's name, as a TOML inline table, which the provider alone reads.
+    pub settings: String,
 }
 
 /// A component: what a kernel runs, where, and what it may reach.
@@ -1268,10 +1269,10 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Signed f080ca28107b4521
-            Declaration 51f00571a03e8a4e
-            Host f5360d2dacf1d73c
+            Declaration 716448ea484615db
+            Host 0952a7fb5cef25e5
             Platform 91d79741f9eda383
-            Machine 0ecc51d4445973ab
+            Machine dec114d174b077ec
             Component 3c2bb0222486214f
             Source 096cf8ae1557bbd5
             World 8f906a1f47187c91

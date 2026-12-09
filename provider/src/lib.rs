@@ -11,9 +11,11 @@
 //! A provider marks what it makes with the locket's [`mark`], and changes or deletes nothing that
 //! lacks it. A plan is a pure function of what is stated and what was read: [`diff`] of what is
 //! stated and what the account holds that the provider marked, refused by [`unmarked`] where the
-//! account holds, unmarked, a thing of a stated resource's name. A resource's settings are pairs
-//! of a name and a value: [`setting`] reads one, [`known`] checks their names, and [`holds`]
-//! compares what is held with what is stated.
+//! account holds, unmarked, a thing of a stated resource's name. A bucket's settings are pairs of
+//! a name and a value: [`setting`] reads one, [`known`] checks their names, and [`holds`]
+//! compares what is held with what is stated. A machine's settings are a TOML inline table in
+//! its vendor's grammar: [`settings`] reads them as the vendor's type, and [`written`] writes
+//! that type as a table again.
 //!
 //! A provider sends a vendor's API its requests through `locket::http`. [`image`] reads a
 //! machine's image, decompressed, from the directory the setting [`image::IMAGES`] names, and
@@ -22,6 +24,8 @@
 
 use locket::schema::provider::{account as accounts, bucket, dns, machine};
 use locket::schema::{Error, Result};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 pub mod account;
 pub mod disk;
@@ -215,6 +219,66 @@ pub fn known(settings: &[(String, String)], names: &[&str], what: &str) -> Resul
     }
 }
 
+/// Returns the settings of `machine`, the TOML inline table its `settings` holds, read as its
+/// vendor's grammar `T`.
+///
+/// # Errors
+///
+/// [`Error::Reject`] naming the machine and what the grammar refuses: text that is no TOML
+/// inline table, a field `T` does not know, or a value it does not parse.
+///
+/// # Examples
+///
+/// ```
+/// use locket::schema::provider::machine::{Machine, Platform, Ports};
+///
+/// #[derive(serde::Deserialize)]
+/// #[serde(deny_unknown_fields)]
+/// struct Settings {
+///     zone: String,
+/// }
+///
+/// let mut forge = Machine {
+///     host: "forge".into(),
+///     platform: Platform::Aarch64Linux,
+///     settings: r#"{ zone = "us-central1-a" }"#.into(),
+///     image: "aarch64-linux.raw.zst".into(),
+///     credential: Vec::new(),
+///     addresses: Vec::new(),
+///     ports: Ports { tcp: Vec::new(), udp: Vec::new() },
+/// };
+/// let settings: Settings = locket_provider::settings(&forge)?;
+/// assert_eq!(settings.zone, "us-central1-a");
+/// forge.settings = r#"{ zone = "us-central1-a", cores = 4 }"#.into();
+/// assert!(locket_provider::settings::<Settings>(&forge).is_err());
+/// # Ok::<(), locket::schema::Error>(())
+/// ```
+pub fn settings<T: DeserializeOwned>(machine: &machine::Machine) -> Result<T> {
+    let refused = |error: toml::de::Error| {
+        Error::Reject(format!(
+            "invalid settings of machine `{}`: {}",
+            machine.host,
+            error.message()
+        ))
+    };
+    let table = toml::de::ValueDeserializer::parse(&machine.settings).map_err(refused)?;
+    T::deserialize(table).map_err(refused)
+}
+
+/// Returns `settings` as a machine's `settings` holds them: a TOML inline table of its fields, in
+/// their order.
+///
+/// # Panics
+///
+/// Panics where `T` is no struct of TOML's values, which a vendor's settings are.
+pub fn written<T: Serialize>(settings: &T) -> String {
+    let mut table = String::new();
+    settings
+        .serialize(toml::ser::ValueSerializer::new(&mut table))
+        .expect("a vendor's settings are a struct of TOML's values");
+    table
+}
+
 /// Returns the mark of what a provider makes for the locket `locket`: `locket <name>`.
 pub fn mark(locket: &str) -> String {
     format!("locket {locket}")
@@ -370,6 +434,57 @@ mod tests {
             known(&held, &["a"], "bucket `x`"),
             Err(Error::Reject(_))
         ));
+    }
+
+    /// A vendor's grammar of the tests.
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields, rename_all = "kebab-case")]
+    struct Grammar {
+        zone: String,
+        machine_type: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        disk: Option<String>,
+    }
+
+    // A machine's settings are read in its vendor's grammar, which refuses a field it does not
+    // know and text that is no table; they are written as a table of the fields stated, in order,
+    // which reads as them again.
+    #[test]
+    fn a_machine_s_settings_are_read_in_its_vendor_s_grammar_and_written_as_a_table() {
+        let machine = |settings: &str| machine::Machine {
+            host: "forge".into(),
+            platform: machine::Platform::Aarch64Linux,
+            settings: settings.into(),
+            image: "aarch64-linux.raw.zst".into(),
+            credential: Vec::new(),
+            addresses: Vec::new(),
+            ports: machine::Ports {
+                tcp: Vec::new(),
+                udp: Vec::new(),
+            },
+        };
+        let stated = machine(r#"{ machine-type = "e2-micro", zone = "us-central1-a" }"#);
+        let read: Grammar = super::settings(&stated).expect("the settings");
+        let written = written(&read);
+        assert_eq!(
+            written,
+            r#"{ zone = "us-central1-a", machine-type = "e2-micro" }"#
+        );
+        assert_eq!(super::settings::<Grammar>(&machine(&written)), Ok(read));
+        for refused in [
+            r#"{ zone = "a", machine-type = "b", cores = 4 }"#,
+            r#"{ zone = "a" }"#,
+            r#"zone = "a""#,
+            "",
+        ] {
+            assert!(
+                matches!(
+                    super::settings::<Grammar>(&machine(refused)),
+                    Err(Error::Reject(_))
+                ),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

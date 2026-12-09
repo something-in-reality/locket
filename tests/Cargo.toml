@@ -40,6 +40,7 @@ reverse-proxy.workspace = true
 hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util.workspace = true
 proxy-header.workspace = true
+blake3.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
 rcgen = { workspace = true, features = ["x509-parser"] }

@@ -159,7 +159,14 @@ fn text(path: &Path) -> Result<String> {
 fn entries(path: &Path) -> Result<Vec<(String, PathBuf)>> {
     let listed = match std::fs::read_dir(path) {
         Ok(listed) => listed,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(Vec::new());
+        }
         Err(error) => {
             return Err(error).with_context(|| format!("failed to read `{}`", path.display()));
         }

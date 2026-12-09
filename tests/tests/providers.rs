@@ -247,15 +247,13 @@ fn records() -> Vec<Record> {
     ]
 }
 
-/// Returns the machine of the host `host`, its credential `credential`.
-fn machine(host: &str, settings: &[(&str, &str)], credential: &[u8]) -> Machine {
+/// Returns the machine of the host `host`, its settings the table `settings` and its credential
+/// `credential`.
+fn machine(host: &str, settings: &str, credential: &[u8]) -> Machine {
     Machine {
         host: host.into(),
         platform: machine::Platform::Aarch64Linux,
-        settings: settings
-            .iter()
-            .map(|&(name, value)| (name.to_owned(), value.to_owned()))
-            .collect(),
+        settings: settings.into(),
         image: IMAGE.into(),
         credential: credential.to_vec(),
         addresses: Vec::new(),
@@ -561,11 +559,7 @@ async fn a_vendor_s_rate_limit_is_retry_and_a_refused_request_is_reject_with_the
 #[tokio::test(flavor = "multi_thread")]
 async fn google_cloud_makes_a_machine_with_its_host_s_credential_on_a_volume_of_its_own() {
     let test = built(&[GOOGLE_CLOUD]).await;
-    let settings = [
-        ("zone", "us-central1-a"),
-        ("machine-type", "c4a-standard-1"),
-    ];
-    let forge = machine("forge", &settings, b"the credential of forge");
+    let forge = machine("forge", FORGE, CREDENTIAL);
     let plan = test
         .ask(
             GOOGLE_CLOUD,
@@ -634,7 +628,8 @@ async fn google_cloud_makes_a_machine_with_its_host_s_credential_on_a_volume_of_
 async fn hypervisor_makes_a_guest_with_its_host_s_credential_on_its_esp_and_deletes_it_once_undeclared()
  {
     let test = built(&[HYPERVISOR]).await;
-    let dev = machine("dev", &[], b"the credential of dev");
+    let settings = r#"{ host = "laptop", memory = "8GiB", disk = "64GiB" }"#;
+    let dev = machine("dev", settings, b"the credential of dev");
     let plan = test
         .ask(
             HYPERVISOR,
@@ -930,23 +925,207 @@ async fn google_cloud_answers_a_project_s_cost_from_the_billing_export_its_file_
     assert_eq!(test.google().queries.len(), 1);
 }
 
+/// The settings of the machine `forge` Google Cloud makes in the tests.
+const FORGE: &str = r#"{ zone = "us-central1-a", machine-type = "c4a-standard-1" }"#;
+
+/// The settings of `forge` with its boot disk snapshotted daily, each snapshot kept 14 days.
+const SNAPSHOTTED: &str = r#"{ zone = "us-central1-a", machine-type = "c4a-standard-1", snapshots = { every = "1d", keep = "14d" } }"#;
+
+/// The credential of `forge`.
+const CREDENTIAL: &[u8] = b"the credential of forge";
+
 /// Returns the machine `forge` Google Cloud makes in the tests.
 fn forge() -> Machine {
-    let settings = [
-        ("zone", "us-central1-a"),
-        ("machine-type", "c4a-standard-1"),
-    ];
-    machine("forge", &settings, b"the credential of forge")
+    machine("forge", FORGE, CREDENTIAL)
 }
 
 /// Has Google Cloud make `forge`, and returns it as made.
 async fn make_forge(test: &Test) -> Machine {
-    let changes = vec![machine::Change::Create(forge())];
+    make(test, forge()).await
+}
+
+/// Has Google Cloud make `stated`, and returns it as made.
+async fn make(test: &Test, stated: Machine) -> Machine {
+    let changes = vec![machine::Change::Create(stated)];
     let outcomes = test.ask(GOOGLE_CLOUD, machine::Apply { changes }).await;
     match outcomes.as_deref() {
         Ok([machine::Outcome::Made(made)]) => made.clone(),
         _ => panic!("one machine is made: {outcomes:?}"),
     }
+}
+
+/// Returns each line of `changes`, as a plan writes it.
+fn lines(changes: &[machine::Change]) -> String {
+    let lines: Vec<String> = changes.iter().map(ToString::to_string).collect();
+    lines.join("\n")
+}
+
+/// Returns the plan of Google Cloud's machines that makes the project hold `stated`.
+async fn plan_machines(test: &Test, stated: Machine) -> Vec<machine::Change> {
+    let plan = machine::Plan {
+        machines: vec![stated],
+    };
+    test.ask(GOOGLE_CLOUD, plan).await.expect("a plan")
+}
+
+/// Returns each request of Compute Engine's API the project was sent that is no read.
+fn compute_writes(test: &Test) -> Vec<(Method, String)> {
+    let google = test.google();
+    let writes = google
+        .requests
+        .iter()
+        .filter(|(method, _)| method != Method::GET);
+    writes.cloned().collect()
+}
+
+/// Returns where in the project's requests `method` of `path` was first sent.
+fn sent(test: &Test, method: &Method, path: &str) -> usize {
+    let google = test.google();
+    let mut requests = google.requests.iter();
+    let found = requests.position(|(sent, at)| sent == method && at == path);
+    found.unwrap_or_else(|| panic!("{method} {path} is sent: {:?}", google.requests))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_s_snapshot_schedule_is_made_after_its_instance_marked_and_attached_to_its_boot_disk()
+ {
+    let test = built(&[GOOGLE_CLOUD]).await;
+    let forge = machine("forge", SNAPSHOTTED, CREDENTIAL);
+    let plan = plan_machines(&test, forge.clone()).await;
+    expect![[r#"+ forge aarch64-linux { zone = "us-central1-a", machine-type = "c4a-standard-1", snapshots = { every = "1d", keep = "14d" } } tcp 22,443"#]]
+    .assert_eq(&lines(&plan));
+    let made = make(&test, forge.clone()).await;
+    expect![[r#"{ zone = "us-central1-a", machine-type = "c4a-standard-1", disk = "10 GiB", snapshots = { every = "1d", keep = "14d" } }"#]]
+    .assert_eq(&made.settings);
+    {
+        let google = test.google();
+        let policy = &google.policies["test-forge"];
+        assert_eq!(policy["description"], MARK);
+        assert!(
+            policy["region"]
+                .as_str()
+                .is_some_and(|region| region.ends_with("/regions/us-central1")),
+            "{policy}"
+        );
+        let schedule = &policy["snapshotSchedulePolicy"];
+        assert_eq!(schedule["schedule"]["dailySchedule"]["daysInCycle"], 1);
+        assert_eq!(schedule["retentionPolicy"]["maxRetentionDays"], 14);
+        let labels = &schedule["snapshotProperties"]["labels"];
+        assert_eq!(
+            (&labels["locket"], &labels["locket-host"]),
+            (&json!("test"), &json!("forge"))
+        );
+        let disk = &google.disks["test-forge"];
+        assert_eq!(disk["resourcePolicies"], json!([policy["selfLink"]]));
+    }
+    let instance = sent(&test, &Method::POST, "zones/us-central1-a/instances");
+    let schedule = sent(&test, &Method::POST, "regions/us-central1/resourcePolicies");
+    let attached = sent(
+        &test,
+        &Method::POST,
+        "zones/us-central1-a/disks/test-forge/addResourcePolicies",
+    );
+    assert!(instance < schedule && schedule < attached);
+    assert_eq!(plan_machines(&test, forge).await, Vec::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_snapshot_schedule_is_an_update_in_place_and_replaces_no_machine() {
+    let test = built(&[GOOGLE_CLOUD]).await;
+    make(&test, machine("forge", SNAPSHOTTED, CREDENTIAL)).await;
+    let hourly = r#"{ zone = "us-central1-a", machine-type = "c4a-standard-1", snapshots = { every = "4h", keep = "7d" } }"#;
+    let hourly = machine("forge", hourly, CREDENTIAL);
+    let plan = plan_machines(&test, hourly.clone()).await;
+    expect![[r#"~ forge aarch64-linux { zone = "us-central1-a", machine-type = "c4a-standard-1", disk = "10 GiB", snapshots = { every = "1d", keep = "14d" } } tcp 22,443 at 203.0.113.7, 10.128.0.2 -> forge aarch64-linux { zone = "us-central1-a", machine-type = "c4a-standard-1", snapshots = { every = "4h", keep = "7d" } } tcp 22,443"#]]
+    .assert_eq(&lines(&plan));
+    test.google().requests.clear();
+    let outcomes = test
+        .ask(GOOGLE_CLOUD, machine::Apply { changes: plan })
+        .await;
+    assert!(
+        matches!(outcomes.as_deref(), Ok([machine::Outcome::Made(_)])),
+        "{outcomes:?}"
+    );
+    let written: Vec<(Method, String)> = [
+        (
+            Method::PATCH,
+            "regions/us-central1/resourcePolicies/test-forge",
+        ),
+        (Method::PATCH, "global/firewalls/test-forge"),
+    ]
+    .map(|(method, path)| (method, path.to_owned()))
+    .into();
+    assert_eq!(compute_writes(&test), written);
+    {
+        let google = test.google();
+        let schedule = &google.policies["test-forge"]["snapshotSchedulePolicy"];
+        assert_eq!(schedule["schedule"]["hourlySchedule"]["hoursInCycle"], 4);
+        assert_eq!(schedule["retentionPolicy"]["maxRetentionDays"], 7);
+    }
+    assert_eq!(plan_machines(&test, hourly).await, Vec::new());
+    let unsnapshotted = machine("forge", FORGE, CREDENTIAL);
+    let plan = plan_machines(&test, unsnapshotted.clone()).await;
+    assert!(
+        matches!(plan.as_slice(), [machine::Change::Update(_)]),
+        "{plan:?}"
+    );
+    test.google().requests.clear();
+    test.ask(GOOGLE_CLOUD, machine::Apply { changes: plan })
+        .await
+        .expect("an apply");
+    let written: Vec<(Method, String)> = [
+        (
+            Method::POST,
+            "zones/us-central1-a/disks/test-forge/removeResourcePolicies",
+        ),
+        (
+            Method::DELETE,
+            "regions/us-central1/resourcePolicies/test-forge",
+        ),
+        (Method::PATCH, "global/firewalls/test-forge"),
+    ]
+    .map(|(method, path)| (method, path.to_owned()))
+    .into();
+    assert_eq!(compute_writes(&test), written);
+    assert!(test.google().policies.is_empty());
+    assert_eq!(plan_machines(&test, unsnapshotted).await, Vec::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_s_snapshot_schedule_is_deleted_after_its_instance() {
+    let test = built(&[GOOGLE_CLOUD]).await;
+    make(&test, machine("forge", SNAPSHOTTED, CREDENTIAL)).await;
+    let plan = test
+        .ask(
+            GOOGLE_CLOUD,
+            machine::Plan {
+                machines: Vec::new(),
+            },
+        )
+        .await
+        .expect("a plan");
+    assert!(
+        matches!(plan.as_slice(), [machine::Change::Delete(held)] if held.host == "forge"),
+        "{plan:?}"
+    );
+    let outcomes = test
+        .ask(GOOGLE_CLOUD, machine::Apply { changes: plan })
+        .await;
+    assert_eq!(outcomes, Ok(vec![machine::Outcome::Deleted]));
+    let instance = sent(
+        &test,
+        &Method::DELETE,
+        "zones/us-central1-a/instances/test-forge",
+    );
+    let schedule = sent(
+        &test,
+        &Method::DELETE,
+        "regions/us-central1/resourcePolicies/test-forge",
+    );
+    assert!(instance < schedule);
+    let google = test.google();
+    assert!(google.instances.is_empty() && google.disks.is_empty());
+    assert!(google.policies.is_empty() && google.addresses.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1013,11 +1192,8 @@ async fn a_machine_moved_to_another_zone_of_its_region_is_deleted_then_made_and_
     let held = make_forge(&test).await;
     let moved = machine(
         "forge",
-        &[
-            ("zone", "us-central1-b"),
-            ("machine-type", "c4a-standard-1"),
-        ],
-        b"the credential of forge",
+        r#"{ zone = "us-central1-b", machine-type = "c4a-standard-1" }"#,
+        CREDENTIAL,
     );
     let plan = test
         .ask(

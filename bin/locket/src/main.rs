@@ -7,12 +7,13 @@
 use std::io::{IsTerminal as _, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use anstyle::{AnsiColor, Style};
 use anyhow::{Context as _, Result, anyhow};
 use clap::{Args, Parser, Subcommand};
 use futures::FutureExt as _;
-use kernel::{Directories, Kernel};
+use kernel::{Directories, Kernel, SystemClock};
 use locket_cli::files::{self, Directory};
 use locket_cli::new::{self, New};
 use locket_cli::status::{Moment, Query, Shown};
@@ -353,6 +354,7 @@ fn command(directory: &Path, locket: Option<Name>) -> Result<Command> {
         },
         operator,
         machine: Machine::this(),
+        clock: Arc::new(SystemClock::new()),
     })
 }
 

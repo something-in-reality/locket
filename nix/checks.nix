@@ -275,6 +275,17 @@
           got = exeter.locket.persistence.cache;
         }
         {
+          rule = "a host with users keeps hjem's manifest as its own state, cache";
+          held =
+            lib.elem "/var/lib/hjem" exeter.locket.persistence.kept
+            && lib.elem "/var/lib/hjem" exeter.locket.persistence.cache
+            && !lib.elem "/var/lib/hjem" arm.locket.persistence.kept;
+          got = {
+            exeter = exeter.locket.persistence.kept;
+            arm = arm.locket.persistence.kept;
+          };
+        }
+        {
           rule = "a user reads each file of their directory of sealed files, and a file's path below their home links to their copy";
           held =
             exeter.systemd.tmpfiles.settings.locket-secrets."/run/secrets/alice"."a+".argument

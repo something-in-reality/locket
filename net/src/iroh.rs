@@ -175,6 +175,15 @@ impl Iroh {
         self.endpoint.id()
     }
 
+    /// Closes the endpoint: its router stops accepting, and its connections close.
+    pub(crate) async fn close(&self) {
+        let router = lock(&self.router).take();
+        if let Some(router) = router {
+            drop(router.shutdown().await);
+        }
+        self.endpoint.close().await;
+    }
+
     /// Hands `handler` each message, and each stream of its protocols from a member.
     pub(crate) fn serve(&self, handler: Arc<dyn Handler>) {
         let mut router =
