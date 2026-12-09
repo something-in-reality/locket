@@ -6,8 +6,9 @@ stateless function behind typed interfaces, reaching only what its world imports
 each import to the export the declaration derives. What happened is in one log, and all state is a
 fold of it.
 
-The interfaces are the WIT under `locket/wit`. The contract's Rust is the crate `locket`, whose
-rustdoc is the reference. This file is the design.
+The interfaces are the WIT under `locket/wit`. What is signed, logged or sent is the crate
+`schema`. A component is written against the crate `locket`. Their rustdoc is the reference, and
+this file is the design.
 
 ## Rules of the design
 
@@ -41,8 +42,13 @@ rustdoc is the reference. This file is the design.
 | Package manager | nix, with its binary cache |
 | Daemons | Controllers, which converge on the log |
 | Drivers | Providers, `proc`, `nixos` |
-| Network edge and login | `reverse-proxy`, `authentication` |
+| Network edge | `reverse-proxy` |
 | Root of trust | The one key |
+| Root user | The operator, who holds the key |
+
+Three things are written. Locket itself is the kernel on every host and the components of its
+release: one version, not configured. A module is a person's nix configuration of a host, and
+evaluates with nix's own tools. An app is a person's WebAssembly component, written against WASI.
 
 One loop runs the system: the locket's files are evaluated, what they need is built, the
 declaration is signed and published, every kernel and controller converges on it, and what
@@ -106,9 +112,11 @@ Use these words and no others for these things.
 |---|---|
 | host | A machine |
 | store host | A host that keeps the log and the blobs it names |
+| role | What a host is to the locket: `store`, `builder`, `edge` |
 | module | Nix configuration that says what a host is |
 | kernel | The one native program on a host |
 | component | A named thing the kernel runs, defined by its world |
+| app | A component a person writes, placed by `locket.toml` |
 | world | A component's WIT file: the interfaces it imports and exports |
 | package, interface | A named, versioned set of interfaces; a set of typed functions |
 | route | An import bound to the export that serves it |
@@ -119,66 +127,145 @@ Use these words and no others for these things.
 | producer, reader, consumer | Publishes a topic; reads and watches it; takes each event once |
 | blob | Content named by its BLAKE3 hash |
 | container, object | A named set of objects; a name in it, bound to a blob |
-| principal | Who makes a request: a component on a host, a person, or nobody |
-| token | A person's signed proof of their address (PASETO) |
+| principal | Who makes a request: a component on a host, the operator, or nobody |
+| operator | Whoever holds the locket's key, and runs the `locket` command |
 | controller | A component that watches state and reconciles toward it |
-| provider, resource | A component for one vendor account; a thing it manages |
+| provider, resource | A component for one vendor; a thing it manages |
+| account | One account of a vendor, stated under `accounts/<vendor>/` |
 | declaration | The whole system as stated, signed by the locket's key |
 | key | The one secret a person holds; every other key derives from it by name |
+| chain | Several lockets under one key, one file each in `chain/` |
 
-## The tree
+## The locket's files
+
+A locket is a directory, and a standard flake.
 
 | Path | Holds |
 |---|---|
-| `locket/` | The contract: its WIT under `wit/`, with WASI's packages pinned under `wit/deps`; `Declaration`, `Principal`, the events of locket's topics, the requests native components send each other; and, for a component, typed topics over `locket:keyvalue` and `locket:messaging` |
-| `manifest/` | `locket.toml` as types |
-| `identity/` | The key and what derives from it: seeds, credentials, sealing, signatures, tokens |
-| `kernel/` | The kernel as a library: wasmtime, WASI under grants, the link, the wire, admission, `proc`, and the test locket behind `test-utils` |
-| `log/` | The log: its store on fjall, replication on openraft, delivery, and `locket:keyvalue` and `locket:messaging` over them |
-| `blob/` | The blob store on iroh-blobs, and `locket:blobstore` over it |
-| `ssh/` | The remote shell: the client session, and `sshd` per request on a host's endpoint |
-| `provider/` | What the provider components share: the plan's diff, JSON over `wasi:http`, the image |
-| `nix-store/` | What the nix components share: running nix through `proc`, and the reconcile step |
-| `components/<name>/` | One WebAssembly component: `world.wit`, `src/lib.rs` |
-| `examples/<name>/` | The verification tool: a prover, a site, a notifier |
-| `bin/locket/` | The `locket` command: the kernel of the host it runs on, with a person in front |
-| `tests/` | A whole locket in one process |
-| `nix/` | The dev shell, the packages, the image, the modules, and the build scripts |
-| `proofs/` | The tests that prove a mechanism before the tree depends on it, removed once ported |
+| `locket.toml` | The locket: its name, its hosts, its apps |
+| `chain/<name>.toml` | A locket of a chain, in place of `locket.toml`, named by its stem |
+| `flake.nix`, `flake.lock` | Nix's own: the inputs, and locket's function of this directory as the outputs |
+| `modules/<module>/<part>/` | Nix configuration of a host: `default.nix` (`{ nixos?; darwin?; }`), `secrets/`, `home/` |
+| `users/<user>/` | A user: `default.nix`, `secrets/`, `home/` |
+| `accounts/<vendor>/` | A vendor's accounts: `<account>.toml`, `token.secret` |
+
+| Table | Key | States |
+|---|---|---|
+| `[locket]` | `name` | The locket's name, by which its key derives |
+| | `relay` | The name its relay is served at; optional |
+| `[hosts.<host>]` | `platform` | Nix's system |
+| | `machine` | What makes it, `{ <vendor> = { … } }`; absent for a machine a person brings |
+| | `roles` | Of `store`, `builder` and `edge` |
+| | `modules` | The parts it is, each `<module>/<part>` |
+| | `users` | The users it has |
+| `[apps.<app>]` | `source` | A flake address |
+| | `hosts` | Where it runs |
+| | `names` | The names it serves |
+
+- `locket.toml` states what locket runs; a module states what a host is. A vendor's name appears
+  only under `accounts/` and in a host's `machine`.
+- A role places locket's components: `store` the log's store, in the order the file states its
+  hosts; `builder` `nix`; `edge` `reverse-proxy` and the relay. A component of locket states
+  where it runs and its settings in its own `component.toml`. No file of the locket names a
+  component of locket.
+- A module says three things to locket, and is plain nix beside them:
+  - `locket.network."<name>" = { ports = { "<port>" = <port on its host>; }; records = [ { type; value; } ]; }`:
+    a name the edge serves by forwarding each port, and the DNS records the name carries.
+  - `locket.secrets.users.<name>` (`true` or `{ path; }`) and
+    `locket.secrets.services.<unit>.<name> = true`: a sealed file the host's users, or a unit,
+    read.
+  - `locket.persistence`: the paths it keeps as state or as cache.
+- A sealed file lies beside its owner: `users/<user>/secrets/<name>.secret`,
+  `modules/<module>/<part>/secrets/<name>.secret`, `accounts/<vendor>/token.secret`. It is sealed
+  under the locket's key by `locket seal PATH`, and there is no other kind of secret. A host is
+  sealed a secret where its modules or users read it.
+- `accounts/<vendor>/<account>.toml` states the account's own settings and nothing of a name. A
+  name's records go to the zone that is its longest suffix. A locket has no domain of its own.
+- The flake's outputs are nix's standard ones, `nixosConfigurations` and `darwinConfigurations`,
+  which locket's function derives from `locket.toml`. Nix's tools build a host's system with no
+  command of locket's, and `deploy` evaluates the same outputs.
+- An app follows its source's branch unless the address pins a revision. `diff` shows a revision
+  that moved, and the declaration records the content built.
+- A name is written once: on an app, or in a module's `locket.network`. A name written twice is
+  refused. A fact lives with its thing, a name is checked both ways, and nothing is defaulted.
+- A chain's lockets share `modules/`, `users/` and `accounts/`. Each is deployed by its own
+  command, and a command names a locket where a host's name is not unique (`[LOCKET/]HOST`).
+
+## The tree
+
+| Path | Holds | Depends on, of the tree |
+|---|---|---|
+| `identity/` | The key and what derives from it: names, seeds, ids, credentials, sealing, signatures | Nothing |
+| `schema/` | What is signed, logged or sent: `Declaration` and its decisions, `Principal`, the events of locket's topics, the worlds of the native components | `identity` |
+| `locket/` | What a component is written against: the WIT under `wit/`, with WASI's packages pinned under `wit/deps`, its bindings, typed topics over `locket:keyvalue` and `locket:messaging`, settings | `schema` |
+| `net/` | Hosts joined: an iroh endpoint from a credential, a message with its streams, a protocol's streams, and the network in memory behind `test-utils` | `identity` |
+| `runtime/` | Components run: wasmtime, WASI and `proc` under grants, the link, delivery, admission by the declaration | `identity`, `schema` |
+| `log/` | The log: its store on fjall, replication on openraft, delivery, and `locket:keyvalue` and `locket:messaging` over them | `schema` |
+| `blob/` | The blob store on iroh-blobs, and `locket:blobstore` over it | `schema` |
+| `ssh/` | The remote shell: the client session, and `sshd` per request | `identity`, `schema` |
+| `kernel/` | The one native program: the runtime, the network and the native components joined; `locket-kernel`; the test locket behind `test-utils` | All of the above but `locket` |
+| `manifest/` | The locket's files as types, and the declaration they state | `identity`, `schema` |
+| `provider/` | What the provider components share: the plan's diff, JSON over `wasi:http`, the image | `locket` |
+| `nix-store/` | What the nix components share: running nix through `proc`, and the reconcile step | `locket` |
+| `components/<name>/` | One WebAssembly component: `world.wit`, `component.toml`, `src/lib.rs` | `locket`, `provider`, `nix-store` |
+| `examples/<name>/` | The verification tool: a prover, a site, a notifier | `locket` |
+| `bin/locket/` | The `locket` command: the operator in front of a kernel of its own | `kernel`, `manifest` |
+| `tests/` | A whole locket in one process | Any |
+| `nix/` | The dev shell, the packages, the image, the modules, the flake's function, and the build scripts | |
+| `proofs/` | The tests that prove a mechanism before the tree depends on it, removed once ported | |
 
 `/home/dyl/code/locket` is the live tree: the system that runs today. Its `CLAUDE.md` states
-what it does. Where it has working code for a mechanism this design keeps (the log on fjall with
+what it does. Its command, its `locket.toml` and its modules' options are the baseline of what a
+person writes. Where it has working code for a mechanism this design keeps (the log on fjall with
 its protocol, iroh-blobs, the remote shell, the switch with its trial, vendor APIs, ACME, the
 image, the modules, the endpoint's relays, the refusals of a deploy), port that code. Take its
 mechanisms; take no crate layout from it.
 
-## The contract
+## Crates
+
+- A crate is one thing that stands alone, and the table above is every dependency it may have on
+  the tree. `kernel`, the command and `tests` alone join crates. The gate holds each crate to its
+  row.
+- What a crate needs of the rest it states as a trait of its own, in the terms of what it does:
+  the log's `Peers` reaches the log on another host. `kernel` implements each.
+- A component, native or WebAssembly, is its world, and its crate holds all of its own logic. It
+  implements each interface it exports as the trait generated from the WIT: `wit-bindgen`'s in a
+  component, wasmtime's `bindgen!` in a native crate. No type of an interface is written by hand.
+- A native component is laid out as wasmtime's own WASI crates are: its context, and
+  `add_to_linker` over any store that views it. It depends on wasmtime, and not on `runtime`.
+- `kernel` holds no logic of a component's. It constructs each, implements the traits they state,
+  and links them.
+- A crate's public items are the ones its `lib.rs` names. Its modules are private. A caller that
+  needs more shows the interface is wrong, and the interface is redesigned.
+- A type is in `schema` only where it is signed, logged, or sent between two crates or two hosts.
+- An interface with no WIT is not an interface: the requests of `kernel`, `log` and `ssh` are
+  WIT under `locket/wit` like any other.
+
+## Interfaces
 
 - A world is WIT as WASI writes it: kebab-case names, `namespace:package@version`, small
-  interfaces, shared types through `use`, a `///` on every item. Bindings are `wit-bindgen`'s in
-  a component and wasmtime's `bindgen!` in the kernel. `wasm-tools` validates every package, and
-  a built component's imports and exports are its world's.
+  interfaces, shared types through `use`, a `///` on every item. `wasm-tools` validates every
+  package, and a built component's imports and exports are its world's.
 - A route binds an import to the component that exports its interface. A component calls only
   what its world imports, and the kernel links each import when it loads the component. There is
   no authorization step. A request from another host is admitted where the declaration derives
-  the same route (`Declaration::admits`).
+  the same route (`Declaration::admits`). A request from the operator is admitted.
 - Where several components export one interface, the declaration says which a request reaches: a
   website by its name, a consumer by its topic, a provider by its resource.
 - A grant scopes an import that names what it reaches as it runs: a directory, a port, a host, a
-  program, a topic, a container. An import with no grant reaches nothing. A directory's grant may name the setting that holds
-  its path. A container's grant
-  is its topic's: one a component reads it may read, and one it writes it may read and produce.
+  program, a topic, a container. An import with no grant reaches nothing. A directory's grant may
+  name the setting that holds its path, and a port's the setting that holds its number. A
+  container's grant is its topic's: one a component reads it may read, and one it writes it may
+  read and produce.
 - An interface one WebAssembly component exports to another passes values and `stream<u8>`, a
   stream with its end as `tuple<stream<u8>, future<result<_, error>>>`, and no `resource`. Each
   of its functions returns `result<_, error>`, `error` being `retry(string)` or `reject(string)`
   of `locket:component/types`. A request the kernel cannot deliver is answered `retry`.
-- An event's value is bytes. Each of locket's topics holds postcard of one Rust type of `locket`.
+- An event's value is bytes. Each of locket's topics holds postcard of one Rust type of `schema`.
   A topic's name carries its major version, a changed shape is a new name, and a test beside each
   type pins its structural hash.
-- A principal is `component(placement)`, `person(string)` or `anonymous`. The kernel names it for
-  every request and admits by it. `log` stamps each event with it. A website reads a person from
-  the header `locket-principal`. A person reaches a component only through its names, where its
-  `access` lists them.
+- A principal is `component(placement)`, `operator` or `anonymous`. The kernel names it for
+  every request and admits by it. `log` stamps each event with it.
 
 ## The kernel
 
@@ -188,6 +275,9 @@ Its promises: a component reaches nothing outside its world; every request has a
 cannot be forged; a component that fails is restarted; the host runs exactly what the newest
 signed declaration states.
 
+- It is three crates' work. `net` joins it to the other kernels. `runtime` runs components and
+  delivers requests. `kernel` joins the two to the native components, and is the program:
+  `locket-kernel` on a host, and a library in the command.
 - It applies the newest declaration whose signature the locket's key made and whose serial is
   above the one it holds, from the log or handed to it by any peer. It keeps that declaration
   on disk, so a host starts without the log.
@@ -198,8 +288,8 @@ signed declaration states.
   the streams between the two instances, on one host or across two.
 - A component is loaded from the host's blob store by hash; a blob it lacks is pulled from the
   store hosts. The components of its own release are in the store from the start.
-- It names every principal: a peer is the host whose key the declaration lists; a person is
-  the address a token of the declaration's issuer proves.
+- It names every principal: a peer is the host whose key the declaration lists, or the operator,
+  whose key is the locket's.
 - It is itself a component, `kernel`, native and on every host, with a world like any other: it
   reads `locket:declaration`, publishes `locket:status` (what it runs, at each change and on a
   timer) and `locket:diagnostic` (its components' standard error), and handles a declaration
@@ -212,9 +302,14 @@ signed declaration states.
 - Between kernels, on one iroh endpoint whose key is the host's, there are two protocols: the
   request and iroh-blobs for content between stores. A request is one bidirectional QUIC stream
   carrying the sender, the target, the interface, the function and the values, and each
-  `stream` among the values is a QUIC stream of its own. Each protocol is admitted from the
-  declaration. Values cross as postcard, laid out by the function's type. A partition, a trap or
-  a stopped kernel ends a request and its streams with an error.
+  `stream` among the values is a QUIC stream of its own. Values cross as postcard, laid out by
+  the function's type. A partition, a trap or a stopped kernel ends a request and its streams
+  with an error.
+- An endpoint binds one UDP port, which the edge's firewall admits. Its relays are iroh's and,
+  beside them, the locket's where it states one.
+- An endpoint is a member where the newest declaration lists its key, or its key is the
+  locket's. iroh-blobs' protocol and the locket's relay admit members alone. A request is
+  admitted by its route, and a declaration by its signature, from anyone.
 - WIT is the boundary between a component and its kernel. iroh is the boundary between two
   kernels. Neither appears in the other.
 
@@ -226,19 +321,17 @@ signed declaration states.
 | `log` | Every host | Native | Keeps the ordered record of events, on the store hosts |
 | `blob` | Every host | Native | Holds the host's blobs; on a store host, keeps those the log names |
 | `proc` | Every host | Native | Runs the programs a component's grant names |
-| `ssh` | Every host | Native | Gives a shell to the host you deploy from |
+| `ssh` | Every host | Native | Gives the operator a shell |
 | `nix-cache` | Every host | WebAssembly | Serves nix's binary cache from a container and a topic |
 | `nix` | Builders | WebAssembly | Realises the derivations `deploy` publishes |
 | `nixos`, `nix-darwin` | Every host | WebAssembly | Switches the host to its declared system |
-| `secrets` | Every NixOS host | WebAssembly | Places the host's opened secrets for its services |
-| `reverse-proxy` | The edge | WebAssembly | TLS, certificates, routing by name |
-| `authentication` | Placed | WebAssembly | Proves a person holds an address; issues their token |
-| `resend` | Placed | WebAssembly | Sends each message published to `locket:mail` |
-| `cloudflare` | Where you deploy from | WebAssembly | Publishes names |
-| `google-cloud` | Where you deploy from | WebAssembly | Makes machines and buckets |
+| `secrets` | Every host | WebAssembly | Places the host's opened secrets for its services and users |
+| `reverse-proxy` | The edge, and each host that serves a module's name | WebAssembly | TLS, certificates, routing by name, forwarding a port |
+| `cloudflare` | The command | WebAssembly | Publishes names |
+| `google-cloud` | The command | WebAssembly | Makes machines and buckets |
 | `hypervisor` | A Mac | WebAssembly | Makes and deletes guests |
-| `deploy` | Where you deploy from | WebAssembly | Evaluates the files; publishes the derivations |
-| `locket` | Where you deploy from | Native | The command's own requests |
+| `deploy` | The command | WebAssembly | Evaluates the files; publishes the derivations |
+| `locket` | The command | Native | The command's own requests |
 
 ### `log`
 
@@ -276,11 +369,11 @@ fills its disk.
 - Every host holds a store (iroh-blobs), and `blob` serves `locket:blobstore` on it. A container
   is a topic, and an object an event of it that names a blob and its size. Writing an object
   adds its content to the host's store and publishes the event; reading one streams the blob,
-  pulled from the host of the event's author or a store host where this host lacks it.
+  pulled from the kernel of the event's author or a store host where this host lacks it.
 - An object's name carries its media type, as a file's does.
 - Every host keeps what it wrote or read for a day. A store host keeps, beside that, what the
   log names: the objects of every container the declaration grants, and the components of the
-  newest declaration. It follows those containers and fetches each named blob from the host of
+  newest declaration. It follows those containers and fetches each named blob from the kernel of
   the event's author as the event arrives. Before each sweep it reads what is named from `log`,
   and iroh-blobs' collector deletes the rest.
 - Blobs move by pull, on iroh-blobs' own protocol.
@@ -303,23 +396,24 @@ is atomic, tried, and reverts itself; a failure is an event.
   filesystem is booted into. It publishes each stage and the outcome on `locket:switch`.
   `nix-darwin` does the same with no trial.
 
-### `reverse-proxy`, `authentication`, `secrets`
+### `reverse-proxy`, `secrets`
 
-Promises: every name is HTTPS with a certificate nobody asked for; one sign-in serves every
-name; an app never sees a credential; a secret reaches the one host that needs it.
+Promises: every name is HTTPS with a certificate nobody asked for; only the edge is reachable
+from the internet; a secret reaches the one host that needs it.
 
-- `reverse-proxy` holds ports 80 and 443. It terminates TLS, obtains certificates by ACME
-  (events on `locket:certificate`), and hands each request to its imported
-  `wasi:http/handler`, which the kernel links to the component the request's name belongs to.
-  A name ordinary software serves is passed through by its ClientHello's name to that
-  software's port on the same host.
-- `authentication` mails a sign-in link that carries a token signed with its key, by publishing
-  to `locket:mail`, and records the link's one use as an event. On the link it gives the person
-  their token. The kernel verifies a token, admits by the component's `access`, and sets the
-  header `locket-principal`.
+- `reverse-proxy` on the edge holds ports 80 and 443, and each port a module's `locket.network`
+  states. It terminates TLS for an app's name, obtains certificates by ACME (events on
+  `locket:certificate`), and hands each request to its imported `wasi:http/handler`, which the
+  kernel links to the app the request's name belongs to.
+- A name a module serves is forwarded: by its port, or by its ClientHello's name where several
+  names share the port, to the port the module states on the host that serves it, behind a PROXY
+  protocol header that carries the peer's address. To another host it is a request whose streams
+  are the connection's, which that host's `reverse-proxy` handles.
+- No host but the edge admits a port from the internet. What a host's software sends is its own.
+- The edge's module installs iroh's relay server at the locket's `relay`, forwarded by name. It
+  admits members alone, which it asks of `reverse-proxy`.
 - `secrets` writes the settings sealed to its host, which the kernel opens, into a memory
-  filesystem the host's services read.
-- The edge's module installs iroh's relay server, passed through by name.
+  filesystem the host's services and users read.
 
 ### Providers, `deploy`, and the command
 
@@ -328,22 +422,24 @@ touches only what it made; a deploy refuses before anything changes, or converge
 command makes the first host and changes the hundredth setting.
 
 - A provider exports a resource's interface (`locket:machine`, `locket:dns`, `locket:bucket`):
-  plan, then apply. It is granted its API host and its token, and nothing else. It marks what
-  it makes and changes nothing it did not mark.
+  plan, then apply. A vendor is one implementation of an interface. It is granted its API host
+  and its token, and nothing else. It marks what it makes and changes nothing it did not mark.
 - `deploy` evaluates the locket's files through `proc` (`nix`) and returns what nix states of
   them: each host's system derivation and what its modules require of the accounts, and each
   built component's derivation, world and `component.toml`. It copies the derivations to the
   cache and publishes them. Its inputs are its world, its grants and its settings.
-- The `locket` command runs the kernel of the host it is run on, a host of `locket.toml` like
-  any other. It alone reads the key: it derives that host's credential, signs the declaration
-  and publishes it. `deploy` and the providers are placed on that host, and their secrets are
-  sealed to it. A host runs its kernel as a service or in the command, never both.
+- The `locket` command is run by the operator, on any machine. It runs a kernel of its own in
+  its process, which is no host and is in no declaration: its endpoint's key is the locket's,
+  which every host holds, so every host admits it. That kernel runs `deploy`, the provider of
+  each account under `accounts/`, and `nix-cache` on a loopback port it chooses, from the release
+  the command is installed with. The command alone reads the key, and alone opens an account's
+  token, which reaches no host.
+- A host runs `locket-kernel` as a service. A Mac is brought in by `deploy` run on it.
 - A declaration is a function of the locket's files and what exists, and a deploy states it
   each time what exists changes. Before the build it names every host with its key and the
   system already built for it, the components of the release, and the built components whose
   source exists; a host with no system runs its image. After the build it names all of it.
-- The command starts its own kernel on the declaration it states, which runs `deploy` and the
-  providers. Nothing is kept, handed over or published before consent.
+- Nothing is kept, handed over or published before consent.
 - A deploy: state the declaration; evaluate; show the declaration's changes, every grant and
   each provider's plan; on consent, apply the plans; hand each new host the declaration and
   publish it; publish the derivations and wait for what is unbuilt; sign and publish the
@@ -355,28 +451,24 @@ command makes the first host and changes the hundredth setting.
 - The commands: `deploy`, `diff`, `status`, `logs`, `ssh`, `new`, `seal`, `key`, `update`,
   `cost`. `status` and `logs` read the log. `ssh` is russh in the command speaking to one
   OpenSSH `sshd -i` per request, whose streams are its standard input and output, with keys the
-  host's seed derives and no client file.
+  host's seed derives and no client file. `cost` asks each provider that answers it.
 
 ## The declaration
 
 `locket.toml` and the worlds, evaluated and built: its serial; hosts with their keys, platforms,
 systems (a store path the cache holds) and machines; the store hosts, in order; components with
-their source (a blob, or native), world, hosts, names, access, settings and grants; topics with
-what each keeps; and the component that issues tokens. The native components are placed by no
-file: each runs on every host, and the command's on the hosts of `deploy`. Their worlds and
-grants are the contract's.
+their source (a blob, or native), world, hosts, names, settings and grants; and topics with what
+each keeps. The native components are placed by no file: each runs on every host. Their worlds
+and grants are `schema`'s.
 
 - Everything the declaration names exists when it is published.
 - A setting is a value, or bytes sealed to each host that runs the component. A sealed setting
-  is one file of the locket, `secrets/<component>/<secret>.secret`, sealed under the locket's
-  key; each deploy seals it to each host of the component. The kernel's settings (the locket,
-  its id, the host, the component's key) and the command's (the locket's directory, the
-  release's images) are stated by no file.
+  is one file of the locket, sealed under the locket's key; each deploy seals it to each host
+  that reads it. The kernel's settings (the locket, its id, the host, the component's key) and
+  the command's (the locket's directory, the release's images) are stated by no file.
 - A name derives its DNS record, its certificate and its route. A port a component listens on
   for any address derives its firewall rule; one it listens on for the loopback alone derives
   none. The names point at the hosts of the components that import `wasi:http/handler`.
-- In the locket's files, a fact lives with its thing, a name is checked both ways, and nothing is
-  defaulted.
 
 | Topic | Key | Holds | Keeps | Producer |
 |---|---|---|---|---|
@@ -390,30 +482,31 @@ grants are the contract's.
 | `locket:status` | A host | What its kernel runs | The newest of each key | `kernel` |
 | `locket:diagnostic` | none | A line a component wrote to standard error | A period | `kernel` |
 | `locket:certificate` | A host and a name | A certificate chain | The newest of each key | `reverse-proxy` |
-| `locket:mail` | none | A message to send | A period | `authentication` |
 | `locket:position` | Consumer, topic | The offset a consumer has handled | The newest of each key | `log` |
 | `locket:dead-letter` | Consumer, topic, offset | Why an event was passed over | A period | `log` |
 
 ## Apps
 
-An app is a component in a repository of its own, written by `locket new app`: a `world.wit`, a
-`component.toml` and a `src/lib.rs`. Its requirements are its world and, in `component.toml`, the
-grants its imports need, its memory, and the topics it produces with what each keeps. A builder
-builds it, and the locket's `locket.toml` places it: its source, hosts, names, access and
-settings. Locket's own components state theirs the same way. The plan of a deploy shows every
+An app is a component in a repository of its own, written by `locket new app`: a flake with a
+`world.wit` and a `src/lib.rs`. Its requirements are its world and, in an optional
+`component.toml`, the grants its imports need, its memory, and the topics it produces with what
+each keeps. The locket's `locket.toml` places it: its source, hosts and names. A builder builds
+it. Locket's own components state theirs in the same files. The plan of a deploy shows every
 grant before a person consents. One written against WASI 0.3 alone runs unchanged; the crate
 `locket` adds typed topics.
 
 ## Machines and identity
 
 - Every key derives from the one key by name: root, locket, host, component. None is generated
-  on a host or copied between hosts. A host proves itself with its endpoint's key and uses no
-  token.
+  on a host or copied between hosts. A host proves itself with its endpoint's key, and the
+  operator with the locket's.
 - The image is NixOS, the kernel and the components of its release. A provider stamps a host's
   credential into the machine it makes. A new host waits for a declaration, is handed the signed
-  one by the host that made it, and starts what it states from its own store.
+  one by the command that made it, and starts what it states from its own store.
+- A machine whose host has published its status is not replaced. A machine keeps its address
+  when it is made again.
 - A module says what a machine is and stays nix. Ordinary software a module installs (Stalwart,
-  iroh's relay) is reached through `proc`, a socket grant, or pass-through by name.
+  iroh's relay) is reached through `proc`, a socket grant, or the edge's forwarding.
 - A module declares the paths it keeps as state or as cache. Creating a host restores its state.
 
 ## Writing code
@@ -421,17 +514,21 @@ grant before a person consents. One written against WASI 0.3 alone runs unchange
 - Design first: a crate's public items and its module layout are settled before its bodies.
 - Deep modules behind small interfaces. One path: find the model that dissolves an edge case
   rather than handling it. Derive rather than store.
+- Rust's standard idioms and the Rust API Guidelines. A value has a type and is not a string. A
+  foundational crate's own type is used and not wrapped. A constructor is the one way a value is
+  made. An option is refined before another is added.
 - Use the ecosystem's current, idiomatic crate as its maintainers intend. Do not hand-roll what
   exists. Where the live tree has working code for the mechanism, port it.
 - Where the design does not cover a case, stop and report the case. Do not write the branch
   that handles it.
 - A component is found by what its world exports or imports, or by what the declaration states
   of it. No code names another component. A `match` on a `Principal` decides nothing outside
-  `Declaration` and the kernel's admission.
-- A component's logic is plain functions over the contract's types, with unit tests beside
-  them; its `lib.rs` holds its bindings and the glue to WASI.
+  `Declaration` and the runtime's admission.
+- A component's logic is plain functions over `schema`'s and its interfaces' types, with unit
+  tests beside them; its `lib.rs` holds its bindings and the glue to WASI.
 - A decision taken before anything changes is a pure function of what was observed. It refuses
-  with a typed variant, and is tested as a unit.
+  with a typed variant, and is tested as a unit. `manifest` is pure: the files as values in, the
+  declaration out.
 - Types parse rather than validate, through the standard traits (`FromStr`, `Display`, `From`,
   `TryFrom`). Configuration is TOML; values on the wire and at rest are postcard; JSON is where
   nix or a vendor speaks it.
@@ -443,7 +540,7 @@ grant before a person consents. One written against WASI 0.3 alone runs unchange
   Transience is `is_transient()` and `error`'s `retry`; nothing else decides a retry. `anyhow`
   is for `bin/locket` alone.
 - The command exits 0 converged, 1 failed, 2 usage, 75 unfinished, 130 interrupted.
-- No `unsafe` is written; a component's module of generated bindings alone allows it. No
+- No `unsafe` is written; a module of generated bindings alone allows it. No
   `unwrap` outside tests; `expect` only with the invariant that makes it hold.
 - Every public item is documented. Warnings are errors at the gate.
 - Tests are in-process: unit tests on logic, and the test locket in `tests/` for anything that
@@ -451,6 +548,8 @@ grant before a person consents. One written against WASI 0.3 alone runs unchange
   that rule as a clause. An error is asserted by its variant, never its text. What a person
   reads is an `expect!` snapshot. A decision is tested by replaying a log. No shell suites, no
   virtual machines.
+- The test locket is a simulation: its hosts, its network in memory, its clock, its programs and
+  its vendors all derive from one seed, and a run is replayed from it.
 
 ## Building
 
@@ -460,14 +559,14 @@ One process type-checks the tree, and nothing else runs cargo while code is writ
   the paths. It is the only build command an agent runs. Write a whole batch, then call it once;
   do not call it per edit.
 - Agents do not run `cargo`, `nix build`, tests, or any `git` command that writes. The
-  coordinator commits, and runs `nix/gate` (the components for `wasm32-wasip3`, clippy, every
-  test) at the end of a batch. A proof's agent runs its own tests, through `nix/cg`, under
-  `proofs/` alone.
+  coordinator commits, and runs `nix/gate` (the components for `wasm32-wasip3`, each crate's
+  dependencies against the tree's table, clippy, every test) at the end of a batch. A proof's
+  agent runs its own tests, through `nix/cg`, under `proofs/` alone.
 - The tree may be red between batches. Another agent's crate failing is not yours to fix:
   report it.
 - An agent writes only under the paths its brief names. It may add a line to the root
-  `Cargo.toml`'s dependencies. Where the contract in `locket/` is wrong or lacks something, make
-  the smallest change that is right, in the contract's own style, and list it in the report: the
-  coordinator reviews every change there.
+  `Cargo.toml`'s dependencies. Where `schema` or the WIT is wrong or lacks something, make the
+  smallest change that is right, in its own style, and list it in the report: the coordinator
+  reviews every change there.
 - The journal of the build is `~/notes/transcripts/003-locket/claude/003.md`. Each agent's brief
   and its report are a file under `claude/agents/` beside it.
