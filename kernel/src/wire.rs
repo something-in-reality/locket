@@ -14,9 +14,9 @@ use bytes::Bytes;
 use futures::future::{BoxFuture, Shared};
 use futures::{FutureExt as _, StreamExt as _, stream};
 use identity::{Credential, EndpointId, Host};
-use iroh::RelayMode;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
+use iroh::{RelayConfig, RelayMode};
 use locket::{Error, Name, Result};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -172,8 +172,8 @@ impl fmt::Debug for Iroh {
 }
 
 impl Iroh {
-    /// Binds the endpoint of the host of `credential`: under its endpoint key, on the relay it
-    /// carries alone, or on iroh's default relays where it carries none.
+    /// Binds the endpoint of the host of `credential`: under its endpoint key, on iroh's default
+    /// relays and the relay it carries, if any.
     ///
     /// # Errors
     ///
@@ -586,13 +586,16 @@ fn unreachable(peer: EndpointId, error: &dyn fmt::Display) -> Error {
     Error::Retry(format!("`{}` is unreachable: {error}", peer.fmt_short()))
 }
 
-/// Returns the relays of the endpoint of the host of `credential`: the relay it carries alone, or
-/// iroh's default relays where it carries none.
+/// Returns the relays of the endpoint of the host of `credential`: iroh's default relays, and the
+/// relay it carries beside them.
 fn relays(credential: &Credential<Host>) -> RelayMode {
-    match credential.relay() {
-        Some(relay) => RelayMode::custom([relay.clone()]),
-        None => iroh::endpoint::default_relay_mode(),
-    }
+    let default = iroh::endpoint::default_relay_mode();
+    let Some(relay) = credential.relay() else {
+        return default;
+    };
+    let relays = default.relay_map();
+    relays.insert(relay.clone(), Arc::new(RelayConfig::from(relay.clone())));
+    RelayMode::Custom(relays)
 }
 
 #[cfg(test)]
@@ -601,10 +604,10 @@ mod tests {
 
     use super::*;
 
-    // A credential that carries the locket's relay binds on it alone; one that carries none, on
-    // iroh's default relays.
+    // A credential that carries the locket's relay binds on it and iroh's default relays; one
+    // that carries none, on iroh's default relays alone.
     #[test]
-    fn an_endpoint_uses_the_relay_its_credential_carries_or_iroh_s_defaults() {
+    fn an_endpoint_uses_iroh_s_default_relays_and_the_relay_its_credential_carries() {
         let root = Seed::<Root>::generate();
         let names = Names {
             locket: Name::from_static("home"),
@@ -612,10 +615,15 @@ mod tests {
         };
         let relay: iroh::RelayUrl = "https://relay.example.org".parse().expect("a relay's URL");
         let carried = Credential::new(&root, names.clone(), Some(relay.clone()));
-        let mode = relays(&carried);
-        assert_eq!(mode, RelayMode::custom([relay.clone()]));
-        assert_eq!(mode.relay_map().urls::<Vec<_>>(), [relay]);
-        let default = Credential::new(&root, names, None);
-        assert_eq!(relays(&default), iroh::endpoint::default_relay_mode());
+        let default = iroh::endpoint::default_relay_mode().relay_map();
+        let mut expected: Vec<iroh::RelayUrl> = default.urls();
+        expected.push(relay);
+        expected.sort();
+        let mut urls: Vec<iroh::RelayUrl> = relays(&carried).relay_map().urls();
+        urls.sort();
+        assert_eq!(urls, expected);
+        assert!(!default.is_empty());
+        let none = Credential::new(&root, names, None);
+        assert_eq!(relays(&none), iroh::endpoint::default_relay_mode());
     }
 }

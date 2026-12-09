@@ -1,5 +1,7 @@
 //! [`Error`], why the locket's files do not evaluate, or their derivations are not published.
 
+use locket::deploy::{SecretFile, SecretName};
+
 /// Why the locket's files do not evaluate, or their derivations are not published.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -47,6 +49,27 @@ pub enum Error {
     /// it is built on watches `locket:derivation@1`.
     #[error("no builder runs on the platform `{0}` is built on")]
     NoBuilder(locket::Name),
+    /// A host's service reads a secret no module of the host holds.
+    #[error(
+        "`{host}` reads the secret `{secret}`, which no module it takes holds: seal \
+         `modules/<module>/<part>/secrets/{secret}.secret`"
+    )]
+    Unsealed {
+        /// The host.
+        host: locket::Name,
+        /// The secret.
+        secret: SecretName,
+    },
+    /// A host reads a secret several files it may read it from hold.
+    #[error("`{host}` reads the secret `{secret}`, which each of {} holds", .files.iter().map(|file| format!("`{file}`")).collect::<Vec<_>>().join(", "))]
+    SealedTwice {
+        /// The host.
+        host: locket::Name,
+        /// The secret.
+        secret: SecretName,
+        /// The files that hold it.
+        files: Vec<SecretFile>,
+    },
 }
 
 impl From<nix_store::Error> for Error {

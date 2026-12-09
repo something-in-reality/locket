@@ -4,15 +4,17 @@
 #   target/wasm32-wasip3/release as their release build names them, where the tests load them
 #   from; then the formatting, clippy with warnings denied, and the workspace's tests.
 # - `evaluation`: lib/evaluate.nix over the fixture locket in fixture/, whose module `base` admits
-#   TCP port 22, and whose input `site` provides the component `site`. Each component of the
-#   release is its directory of locket's source, holding its `world.wit` and `component.toml`; a
-#   host of each platform evaluates to its system's derivation, a NixOS host's firewall admitting
-#   its module's port and its components' listening ports; and `site` evaluates to its derivation.
+#   TCP port 22 and reads secrets, and whose input `site` provides the component `site`. Each
+#   component of the release is its directory of locket's source, holding its `world.wit` and
+#   `component.toml`; a host of each platform evaluates to its system's derivation, a NixOS host's
+#   firewall admitting its module's port and its components' listening ports, with the secrets its
+#   module states; and `site` evaluates to its derivation.
 # - `modules`: locket's modules of a NixOS host and a Mac with the user `alice`. Each host's users
 #   are its accounts; a NixOS host keeps each path its modules state from the pool, a unit's state
-#   directory among them, its own state and the kernel's as cache; a user's copy of a secret is
-#   placed each time `secrets` writes it; and a unit that reads a secret starts once it is written
-#   and restarts each time it changes.
+#   directory among them, its own state and the kernel's as cache; a user reads their secrets, each
+#   linked below their home each time it is written; a unit that reads a secret starts once it is
+#   written and restarts each time it changes; and what the host reads is each name its services
+#   read once, and each user's names.
 #
 # Each holds once it evaluates, and builds nothing but an empty file.
 { self, ... }:
@@ -79,14 +81,28 @@
         };
       };
 
-      # What a host whose firewall admits the TCP ports `tcp` requires of the accounts.
+      # What a host whose firewall admits the TCP ports `tcp` requires: of a NixOS host of the
+      # fixture's module `base`, also the secrets it reads.
       requires = tcp: {
         names = [ ];
         records = [ ];
         buckets = { };
         inherit tcp;
         udp = [ ];
+        secrets = {
+          services = [ ];
+          users = { };
+        };
       };
+      based =
+        tcp:
+        requires tcp
+        // {
+          secrets = {
+            services = [ "resend-key" ];
+            users.alice = [ "token" ];
+          };
+        };
 
       # Whether `path` is the derivation of a system named by `pattern`.
       system = pattern: path: builtins.match "/nix/store/[0-9a-z]{32}-${pattern}\\.drv" path != null;
@@ -111,8 +127,12 @@
               locket.secrets.token.path = ".config/token";
               systemd.services.site = {
                 serviceConfig.StateDirectory = "site";
-                secrets = [ "token" ];
+                secrets = {
+                  token = true;
+                  dkim = true;
+                };
               };
+              systemd.services.mail.secrets.dkim = true;
             }
           ];
         }).config;
@@ -176,20 +196,33 @@
           got = nixos.locket.persistence.cache;
         }
         {
-          rule = "a user's copy of a secret is placed, and linked, each time `secrets` writes it";
+          rule = "a user reads each file of their directory of secrets, and their secret is linked below their home each time it is written";
           held =
-            copy.unitConfig.ConditionPathExists == "/run/secrets/token"
-            && nixos.systemd.paths.locket-secret-alice-token.pathConfig.PathChanged == "/run/secrets/token"
-            && lib.hasInfix "/run/secrets/token /run/secrets/alice/token" copy.script
+            nixos.systemd.tmpfiles.settings.locket-secrets."/run/secrets/alice"."a+".argument
+            == "u:alice:rx,d:u:alice:r"
+            && copy.unitConfig.ConditionPathExists == "/run/secrets/alice/token"
+            && nixos.systemd.paths.locket-secret-alice-token.pathConfig.PathChanged == "/run/secrets/alice/token"
             && lib.hasInfix "ln -sfn /run/secrets/alice/token /home/alice/.config/token" copy.script;
-          got = copy.script;
+          got = {
+            inherit (copy) script;
+            tmpfiles = nixos.systemd.tmpfiles.settings.locket-secrets;
+          };
         }
         {
           rule = "a unit that reads a secret loads it as a credential, starts once it is written and restarts each time it changes";
           held =
-            reader.serviceConfig.LoadCredential == [ "token:/run/secrets/token" ]
-            && reader.unitConfig.ConditionPathExists == [ "/run/secrets/token" ]
-            && restart.PathChanged == [ "/run/secrets/token" ]
+            reader.serviceConfig.LoadCredential == [
+              "dkim:/run/secrets/dkim"
+              "token:/run/secrets/token"
+            ]
+            && reader.unitConfig.ConditionPathExists == [
+              "/run/secrets/dkim"
+              "/run/secrets/token"
+            ]
+            && restart.PathChanged == [
+              "/run/secrets/dkim"
+              "/run/secrets/token"
+            ]
             && restart.Unit == "locket-restart@site.service"
             &&
               lib.hasSuffix "systemctl restart %i.service"
@@ -198,6 +231,17 @@
             inherit (reader) serviceConfig unitConfig;
             inherit restart;
           };
+        }
+        {
+          rule = "what the host reads is each name its services read once, and the names each user reads";
+          held = nixos.locket.opened == {
+            services = [
+              "dkim"
+              "token"
+            ];
+            users.alice = [ "token" ];
+          };
+          got = nixos.locket.opened;
         }
       ];
 
@@ -213,11 +257,11 @@
           got = directories;
         }
         {
-          rule = "a NixOS host's system admits its module's port and its components' listening ports";
+          rule = "a NixOS host's system admits its module's port and its components' listening ports, and states the records it publishes and the secrets it reads";
           held =
             system "nixos-system-exeter-.+" evaluated.hosts.exeter.system
             &&
-              evaluated.hosts.exeter.requirements == requires [
+              evaluated.hosts.exeter.requirements == based [
                 22
                 443
               ];
@@ -227,7 +271,7 @@
           rule = "a host of each platform evaluates to its system";
           held =
             system "nixos-system-arm-.+" evaluated.hosts.arm.system
-            && evaluated.hosts.arm.requirements == requires [ 22 ]
+            && evaluated.hosts.arm.requirements == based [ 22 ]
             && system "darwin-system-.+" evaluated.hosts.mac.system
             && evaluated.hosts.mac.requirements == requires [ ];
           got = {

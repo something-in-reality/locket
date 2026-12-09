@@ -1,8 +1,9 @@
 # locket.requires: what a host requires of the accounts beside its machine, which its modules
-# state; and locket.requirements, what `deploy` reads of it: its names, records and buckets, and
-# the ports its firewall admits from anywhere, `tcp` and `udp`, each range of `networking.firewall`
-# as its ports, in order. A system with no `networking.firewall` admits none. Definitions from several
-# modules merge.
+# state; and locket.requirements, what `deploy` reads of it: its names, records and buckets, the
+# ports its firewall admits from anywhere, `tcp` and `udp`, each range of `networking.firewall` as
+# its ports, in order, and `secrets`, the secrets it reads (`locket.opened`, secrets.nix). A system
+# with no `networking.firewall` admits none, and one with no `locket.opened` reads none.
+# Definitions from several modules merge.
 {
   config,
   lib,
@@ -97,6 +98,11 @@ in
       buckets = lib.mapAttrs (_: bucket: { inherit (bucket) provider settings; }) cfg.buckets;
       tcp = if admits then ported firewall.allowedTCPPorts firewall.allowedTCPPortRanges else [ ];
       udp = if admits then ported firewall.allowedUDPPorts firewall.allowedUDPPortRanges else [ ];
+      secrets =
+        config.locket.opened or {
+          services = [ ];
+          users = { };
+        };
     };
   };
 }

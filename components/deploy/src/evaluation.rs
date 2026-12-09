@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use locket::declaration::{Platform, Use, World};
-use locket::deploy::{Component, Evaluated, Host, Requirements};
+use locket::deploy::{Component, Evaluated, Host, Note, Requirements, SecretFile};
 use locket::nix::{Derivation, StorePath};
 use locket::provider::{Bucket, Kind, Ports, Record};
 use locket::{Event as _, Name};
@@ -21,6 +21,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::Error;
+use crate::secrets::{self, Opened};
 
 /// The directory of the store, which the component's grant reads.
 pub const STORE: &str = "/nix/store";
@@ -281,6 +282,7 @@ struct Required {
     buckets: BTreeMap<String, RequiredBucket>,
     tcp: Vec<u16>,
     udp: Vec<u16>,
+    secrets: Opened,
 }
 
 /// A record a host's modules state.
@@ -302,9 +304,16 @@ struct RequiredBucket {
 }
 
 impl Required {
-    /// Returns what the host requires of the accounts.
-    fn requirements(self) -> Result<Requirements, Error> {
-        let records = self
+    /// Returns what the host `host`, which takes the modules `modules`, requires, each secret it
+    /// reads with the file of `files` that holds it; and the notes of the secrets its users read
+    /// that no file holds.
+    fn requirements(
+        self,
+        host: &Name,
+        modules: &[String],
+        files: &BTreeSet<SecretFile>,
+    ) -> Result<(Requirements, Vec<Note>), Error> {
+        let records: Vec<Record> = self
             .records
             .into_iter()
             .map(|record| {
@@ -319,6 +328,7 @@ impl Required {
                 })
             })
             .collect::<Result<_, Error>>()?;
+        let (secrets, notes) = secrets::read(host, modules, &self.secrets, files)?;
         let mut buckets: BTreeMap<String, Vec<Bucket>> = BTreeMap::new();
         for (name, bucket) in self.buckets {
             let stated = Bucket {
@@ -331,28 +341,35 @@ impl Required {
             tcp: self.tcp,
             udp: self.udp,
         };
-        Ok(Requirements {
+        let requirements = Requirements {
             names: self.names,
             records,
             buckets,
             ports,
-        })
+            secrets,
+        };
+        Ok((requirements, notes))
     }
 }
 
 /// Returns what the locket's files evaluate to: each host of `arguments` with the system
-/// [`DERIVATIONS`] printed in `json` and what its modules require, and each component of
-/// `stated` with what it holds of it and its derivation, where `arguments` has the component
-/// built.
+/// [`DERIVATIONS`] printed in `json` and what its modules require, each secret it reads
+/// with the file of `files`, the locket's sealed files, that holds it; each component of `stated`
+/// with what it holds of it and its derivation, where `arguments` has the component built; and
+/// the notes of the evaluation, each file no host reads and no component of `manifest` states
+/// among them.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Invalid`] where nix printed what does not parse, or lacks a host or a
-/// component of `arguments`.
+/// component of `arguments`, and [`Error::Unsealed`] and [`Error::SealedTwice`] for a sealed
+/// secret a host reads that no file, or two files, it may be read from hold.
 pub fn evaluated(
+    manifest: &Manifest,
     arguments: &Arguments<'_>,
     json: &[u8],
     mut stated: BTreeMap<Name, Stated>,
+    files: &BTreeSet<SecretFile>,
 ) -> Result<Evaluated, Error> {
     let mut printed: Printed = parse("evaluation of the derivations", json)?;
     let lacks = |name: &str| Error::Invalid {
@@ -373,12 +390,20 @@ pub fn evaluated(
             requirements,
         } = printed.hosts.remove(name).ok_or_else(|| lacks(name))?;
         let system = derivation(system, host.platform)?;
+        let (requirements, notes) = requirements.requirements(name, host.modules, files)?;
+        evaluated.notes.extend(notes);
         let host = Host {
             system,
-            requirements: requirements.requirements()?,
+            requirements,
         };
         evaluated.hosts.insert(name.clone(), host);
     }
+    let read = evaluated
+        .hosts
+        .values()
+        .flat_map(|host| &host.requirements.secrets);
+    let unread = secrets::unread(manifest, files, read);
+    evaluated.notes.extend(unread);
     for (&name, component) in &arguments.components {
         let path = printed.components.remove(name).ok_or_else(|| lacks(name))?;
         let Stated { world, text, .. } = stated.remove(name).ok_or_else(|| lacks(name))?;
@@ -412,6 +437,7 @@ fn parse<T: DeserializeOwned>(what: &'static str, json: &[u8]) -> Result<T, Erro
 #[cfg(test)]
 mod tests {
     use expect_test::expect;
+    use locket::deploy::Secret;
 
     use super::*;
 
@@ -574,6 +600,10 @@ mod tests {
                     "buckets": { "backup": { "provider": "google-cloud", "settings": { "class": "cold" } } },
                     "tcp": [25, 80, 443],
                     "udp": [],
+                    "secrets": {
+                        "services": ["resend-key"],
+                        "users": { "dyl": ["git-token"] },
+                    },
                 },
             } },
             "components": {
@@ -581,7 +611,12 @@ mod tests {
             },
         });
         let json = serde_json::to_vec(&json).expect("JSON");
-        let evaluation = evaluated(&arguments, &json, components()).expect("the evaluation");
+        let resend: SecretFile = "modules/base/mail/secrets/resend-key.secret"
+            .parse()
+            .expect("a file");
+        let files = BTreeSet::from([resend.clone()]);
+        let evaluation =
+            evaluated(&manifest, &arguments, &json, components(), &files).expect("the evaluation");
         let exeter = &evaluation.hosts["exeter"];
         let system = "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-nixos-system-exeter.drv";
         assert_eq!(
@@ -598,6 +633,11 @@ mod tests {
                 kind: Kind::Mx,
                 value: "10 mail.example.org".into(),
             }],
+            secrets: vec![Secret {
+                name: "resend-key".parse().expect("a name"),
+                user: None,
+                file: resend.clone(),
+            }],
             buckets: BTreeMap::from([(
                 "google-cloud".to_owned(),
                 vec![Bucket {
@@ -611,6 +651,12 @@ mod tests {
             },
         };
         assert_eq!(exeter.requirements, requirements);
+        let unsealed = Note::Unsealed {
+            host: Name::from_static("exeter"),
+            user: "dyl".parse().expect("a user"),
+            secret: "git-token".parse().expect("a name"),
+        };
+        assert_eq!(evaluation.notes, [unsealed]);
         assert_eq!(evaluation.hosts.keys().collect::<Vec<_>>(), ["exeter"]);
         let site = &evaluation.components["site"];
         assert_eq!(
@@ -627,7 +673,7 @@ mod tests {
         let lacking = serde_json::to_vec(&serde_json::json!({ "hosts": {}, "components": {} }))
             .expect("JSON");
         assert!(matches!(
-            evaluated(&arguments, &lacking, components()),
+            evaluated(&manifest, &arguments, &lacking, components(), &files),
             Err(Error::Invalid { .. })
         ));
     }

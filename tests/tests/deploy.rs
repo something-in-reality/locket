@@ -264,7 +264,7 @@ impl StandIn {
                 printed(serde_json::json!({
                     "hosts": { "exeter": {
                         "system": SYSTEM,
-                        "requirements": { "names": [], "records": [], "buckets": {}, "tcp": [22], "udp": [] },
+                        "requirements": { "names": [], "records": [], "buckets": {}, "tcp": [22], "udp": [], "secrets": { "services": [], "users": {} } },
                     } },
                     "components": PLACED.iter().map(|&name| (name, derivation(name))).collect::<serde_json::Value>(),
                 }))
@@ -483,6 +483,7 @@ async fn a_locket_s_files_evaluate_to_each_host_s_system_and_requirements_and_ea
             .iter()
             .map(|&name| (Name::from_static(name), component(name)))
             .collect(),
+        notes: Vec::new(),
     };
     assert_eq!(sorted(evaluated), sorted(expected));
     let applied = stand_in

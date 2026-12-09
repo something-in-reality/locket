@@ -197,14 +197,11 @@ impl Cloudflare {
     }
 }
 
-/// A Google Cloud project: its instances, disks, resource policies, firewall rules, images and
-/// buckets by name, its objects by bucket and name, the uploads in progress, and each upload
-/// completed. An instance's disks are made with it and deleted with it.
+/// A Google Cloud project: its instances, firewall rules, images and buckets by name, its objects
+/// by bucket and name, the uploads in progress, and each upload completed.
 #[derive(Debug, Default)]
 pub(crate) struct Google {
     pub(crate) instances: BTreeMap<String, Value>,
-    pub(crate) disks: BTreeMap<String, Value>,
-    pub(crate) policies: BTreeMap<String, Value>,
     pub(crate) firewalls: BTreeMap<String, Value>,
     pub(crate) images: BTreeMap<String, Value>,
     pub(crate) buckets: BTreeMap<String, Value>,
@@ -225,7 +222,7 @@ pub(crate) fn done() -> http::Response<Bytes> {
 }
 
 /// Returns Compute Engine's aggregated list of `values`, each under the scope its link `scope`
-/// names (`zone` or `region`), as `kind`.
+/// names (`zone`), as `kind`.
 fn aggregated(values: &BTreeMap<String, Value>, scope: &str, kind: &str) -> http::Response<Bytes> {
     let mut scopes: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for value in values.values() {
@@ -297,16 +294,8 @@ impl Google {
                 ));
                 if let Some(disks) = instance["disks"].as_array_mut() {
                     for disk in disks {
-                        let made = &disk["initializeParams"];
-                        let size = made["diskSizeGb"].as_str().unwrap_or("10").to_owned();
-                        let name = made["diskName"].as_str().unwrap_or_default().to_owned();
-                        let made = json!({
-                            "name": name,
-                            "zone": format!("{link}/zones/{zone}"),
-                            "sizeGb": size,
-                            "resourcePolicies": [],
-                        });
-                        self.disks.insert(name, made);
+                        let size = disk["initializeParams"]["diskSizeGb"].as_str();
+                        let size = size.unwrap_or("10").to_owned();
                         disk["diskSizeGb"] = json!(size);
                     }
                 }
@@ -321,95 +310,9 @@ impl Google {
             },
             (Method::DELETE, ["zones", _, "instances", name]) => match self.instances.remove(*name)
             {
-                Some(instance) => {
-                    let disks = instance["disks"].as_array().cloned().unwrap_or_default();
-                    for disk in disks {
-                        let name = disk["initializeParams"]["diskName"].as_str();
-                        self.disks.remove(name.unwrap_or_default());
-                    }
-                    done()
-                }
+                Some(_) => done(),
                 None => absent(name),
             },
-            (Method::GET, ["aggregated", "disks"]) => aggregated(&self.disks, "zone", "disks"),
-            (Method::GET, ["zones", _, "disks", name]) => match self.disks.get(*name) {
-                Some(disk) => answer(StatusCode::OK, disk),
-                None => absent(name),
-            },
-            (Method::POST, ["zones", _, "disks", name, change]) => {
-                let Some(disk) = self.disks.get_mut(*name) else {
-                    return absent(name);
-                };
-                let named = body["resourcePolicies"].as_array().cloned();
-                let named: Vec<String> = named
-                    .unwrap_or_default()
-                    .iter()
-                    .filter_map(|policy| Some(last(policy.as_str()?).to_owned()))
-                    .collect();
-                let held = disk["resourcePolicies"].as_array().cloned();
-                let mut held: Vec<Value> = held.unwrap_or_default();
-                match *change {
-                    "addResourcePolicies" => {
-                        let region = |name: &str| {
-                            let policy = self.policies.get(name)?;
-                            Some(policy["region"].as_str()?.to_owned())
-                        };
-                        for name in &named {
-                            let Some(region) = region(name) else {
-                                return absent(name);
-                            };
-                            held.push(json!(format!("{region}/resourcePolicies/{name}")));
-                        }
-                    }
-                    "removeResourcePolicies" => held.retain(|policy| {
-                        !named
-                            .iter()
-                            .any(|name| policy.as_str().map(last) == Some(name))
-                    }),
-                    _ => return absent(path),
-                }
-                disk["resourcePolicies"] = json!(held);
-                done()
-            }
-            (Method::GET, ["aggregated", "resourcePolicies"]) => {
-                aggregated(&self.policies, "region", "resourcePolicies")
-            }
-            (Method::POST, ["regions", region, "resourcePolicies"]) => {
-                let mut policy = body;
-                let name = policy["name"].as_str().unwrap_or_default().to_owned();
-                policy["region"] = json!(format!("{link}/regions/{region}"));
-                self.policies.insert(name, policy);
-                done()
-            }
-            (Method::GET, ["regions", _, "resourcePolicies", name]) => {
-                match self.policies.get(*name) {
-                    Some(policy) => answer(StatusCode::OK, policy),
-                    None => absent(name),
-                }
-            }
-            (Method::PATCH, ["regions", _, "resourcePolicies", name]) => {
-                let Some(policy) = self.policies.get_mut(*name) else {
-                    return absent(name);
-                };
-                policy["snapshotSchedulePolicy"] = body["snapshotSchedulePolicy"].clone();
-                done()
-            }
-            (Method::DELETE, ["regions", _, "resourcePolicies", name]) => {
-                let used = self.disks.values().any(|disk| {
-                    let held = disk["resourcePolicies"].as_array();
-                    let held = held.map(Vec::as_slice).unwrap_or_default();
-                    held.iter()
-                        .any(|policy| policy.as_str().map(last) == Some(*name))
-                });
-                if used {
-                    let refused = json!({ "error": { "code": 400, "message": format!("The resource_policy resource '{name}' is already being used") } });
-                    return answer(StatusCode::BAD_REQUEST, &refused);
-                }
-                match self.policies.remove(*name) {
-                    Some(_) => done(),
-                    None => absent(name),
-                }
-            }
             (Method::GET, ["global", "images"]) => answer(StatusCode::OK, &items(&self.images)),
             (Method::POST, ["global", "images"]) => {
                 let mut image = body;

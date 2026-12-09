@@ -72,6 +72,19 @@ interface deploy {
         value: string,
     }
 
+    /// A secret a host reads.
+    record secret {
+        /// Its name.
+        name: string,
+
+        /// The user who reads it; none for one the host's services read.
+        user: option<string>,
+
+        /// The file of the locket's directory that holds it, sealed:
+        /// `modules/<module>/<part>/secrets/<name>.secret` or `users/<user>/secrets/<name>.secret`.
+        file: string,
+    }
+
     /// A bucket of object storage.
     record bucket {
         /// Its name in the account.
@@ -90,7 +103,8 @@ interface deploy {
         platform: platform,
     }
 
-    /// What a host's modules require of the accounts, beside its machine.
+    /// What a host's modules require beside its machine: of the accounts, and of the locket's
+    /// secrets.
     record requirements {
         /// The DNS names that resolve to the host's addresses.
         names: list<string>,
@@ -104,6 +118,9 @@ interface deploy {
         /// The ports its firewall admits from anywhere: those its modules open, and each its
         /// components' grants listen on.
         ports: ports,
+
+        /// The secrets its services and its users read.
+        secrets: list<secret>,
     }
 
     /// A host locket switches, as its modules evaluate.
@@ -111,7 +128,7 @@ interface deploy {
         /// The derivation of its system.
         system: derivation,
 
-        /// What its modules require of the accounts.
+        /// What its modules require.
         requirements: requirements,
     }
 
@@ -138,6 +155,28 @@ interface deploy {
         requirements: string,
     }
 
+    /// A user of a host who reads a secret `locket.secrets` names, which no file the host reads
+    /// holds.
+    record unsealed {
+        /// The host.
+        host: string,
+
+        /// The user.
+        user: string,
+
+        /// The secret.
+        secret: string,
+    }
+
+    /// What a person reads of an evaluation of the files, which changes nothing.
+    variant note {
+        /// A user reads a secret no file holds.
+        unsealed(unsealed),
+
+        /// No host reads the secret of this file of the locket's directory.
+        unread(string),
+    }
+
     /// What nix states of the locket's files.
     record evaluated {
         /// Each host with modules, by name.
@@ -145,6 +184,9 @@ interface deploy {
 
         /// Each WebAssembly component `locket.toml` places, by name.
         components: list<tuple<string, component>>,
+
+        /// What a person reads of the files.
+        notes: list<note>,
     }
 
     /// Evaluates the locket's files.

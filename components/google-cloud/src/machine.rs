@@ -1,14 +1,13 @@
 //! A host's machine as a Compute Engine instance: its settings, the names and labels of what
 //! makes it, the instance it is held as, its creation's body, and the plan.
 //!
-//! A machine's settings are its `zone`, its `machine-type`, the size of its boot disk in GiB,
-//! `disk`, which is its image's where none is stated, and its boot disk's snapshot schedule,
-//! `snapshots.every` and `snapshots.keep` ([`snapshots`](crate::snapshots)), where it is
-//! snapshotted. Its instance is `<locket>-<host>`, labelled with the locket, the host and the
-//! platform, and holds the file name of its image in its metadata. Its ports are admitted from
-//! anywhere by the firewall rule `<locket>-<host>`, which targets the instance's tag of that name
-//! and carries the locket's mark as its description. A change of zone or platform makes a new
-//! instance; its machine type, a larger disk, its schedule and its ports change in place.
+//! A machine's settings are its `zone`, its `machine-type`, and the size of its boot disk in GiB,
+//! `disk`, which is its image's where none is stated. Its instance is `<locket>-<host>`, labelled
+//! with the locket, the host and the platform, and holds the file name of its image in its
+//! metadata. Its ports are admitted from anywhere by the firewall rule `<locket>-<host>`, which
+//! targets the instance's tag of that name and carries the locket's mark as its description. A
+//! change of zone or platform makes a new instance; its machine type, a larger disk and its ports
+//! change in place.
 
 use std::collections::BTreeMap;
 
@@ -17,8 +16,7 @@ use locket::provider::{Change, Machine, Ports};
 use locket::{Error, Hash, Result};
 use serde_json::{Value, json};
 
-use crate::snapshots::{self, EVERY, KEEP, Schedule};
-use crate::wire::{Disk, Firewall, Instance, MetadataItem, ResourcePolicy};
+use crate::wire::{Firewall, Instance, MetadataItem};
 
 /// The setting of the zone a machine is in.
 pub(crate) const ZONE: &str = "zone";
@@ -100,16 +98,15 @@ pub(crate) fn last(link: &str) -> &str {
     link.rsplit('/').next().unwrap_or(link)
 }
 
-/// Checks `machine`'s settings and returns its snapshot schedule: its zone and machine type are
-/// stated, its disk is a number of GiB, its schedule is one ([`Schedule::stated`]), it states no
-/// other, and Compute Engine runs its platform.
+/// Checks `machine`'s settings: its zone and machine type are stated, its disk is a number of
+/// GiB, it states no other, and Compute Engine runs its platform.
 ///
 /// # Errors
 ///
 /// [`Error::Reject`] naming what is not.
-pub(crate) fn stated(machine: &Machine) -> Result<Option<Schedule>> {
+pub(crate) fn stated(machine: &Machine) -> Result<()> {
     let what = format!("machine `{}`", machine.host);
-    let known = [ZONE, MACHINE_TYPE, DISK, EVERY, KEEP];
+    let known = [ZONE, MACHINE_TYPE, DISK];
     provider::known(&machine.settings, &known, &what)?;
     for setting in [ZONE, MACHINE_TYPE] {
         if !machine.settings.contains_key(setting) {
@@ -124,7 +121,7 @@ pub(crate) fn stated(machine: &Machine) -> Result<Option<Schedule>> {
         )));
     }
     architecture(machine.platform)?;
-    Schedule::stated(&machine.settings, &what)
+    Ok(())
 }
 
 /// Returns `ports`, each protocol's sorted and without repeats.
@@ -195,15 +192,8 @@ pub(crate) fn marked(firewall: &Firewall, locket: &str) -> bool {
 }
 
 /// Returns the machine `instance` is, where the locket `locket` made it, with the ports the
-/// locket's rule of `firewalls` admits it and the schedule its boot disk, of `disks`, is under, of
-/// `policies`.
-pub(crate) fn held(
-    instance: &Instance,
-    locket: &str,
-    firewalls: &[Firewall],
-    disks: &[Disk],
-    policies: &[ResourcePolicy],
-) -> Option<Machine> {
+/// locket's rule of `firewalls` admits it.
+pub(crate) fn held(instance: &Instance, locket: &str, firewalls: &[Firewall]) -> Option<Machine> {
     if !ours(instance, locket) {
         return None;
     }
@@ -230,10 +220,6 @@ pub(crate) fn held(
     let boot = instance.disks.iter().find(|disk| disk.boot);
     if let Some(size) = boot.and_then(|disk| disk.disk_size_gb.clone()) {
         settings.insert(DISK.to_owned(), size);
-    }
-    let zone = last(&instance.zone);
-    if let Some(schedule) = snapshots::held(&instance.name, zone, locket, disks, policies) {
-        settings.extend(schedule.settings());
     }
     let firewall = firewalls
         .iter()
@@ -270,24 +256,19 @@ pub(crate) fn addresses(instance: &Instance) -> Vec<String> {
     external.chain(internal).collect()
 }
 
-/// Returns the changes that make a project, whose instances, firewall rules, disks and resource
-/// policies are `instances`, `firewalls`, `disks` and `policies`, hold `stated`, for the locket
-/// `locket`.
+/// Returns the changes that make a project, whose instances and firewall rules are `instances`
+/// and `firewalls`, hold `stated`, for the locket `locket`.
 ///
-/// A held machine agrees with a stated one where it holds each stated setting but the schedule,
-/// its ports, and the same schedule, or none where none is stated.
+/// A held machine agrees with a stated one where it holds each stated setting and its ports.
 ///
 /// # Errors
 ///
 /// [`Error::Reject`] where a stated machine's settings are not a machine's ([`stated`]), or the
-/// project holds an instance, a firewall rule or a resource policy of its name that the locket
-/// did not make.
+/// project holds an instance or a firewall rule of its name that the locket did not make.
 pub(crate) fn plan(
     stated: Vec<Machine>,
     instances: &[Instance],
     firewalls: &[Firewall],
-    disks: &[Disk],
-    policies: &[ResourcePolicy],
     locket: &str,
 ) -> Result<Vec<Change<Machine>>> {
     for machine in &stated {
@@ -301,27 +282,15 @@ pub(crate) fn plan(
         {
             return Some(format!("instance `{name}`"));
         }
-        if firewalls
+        firewalls
             .iter()
             .any(|held| held.name == name && !marked(held, locket))
-        {
-            return Some(format!("firewall rule `{name}`"));
-        }
-        policies
-            .iter()
-            .any(|held| held.name == name && !snapshots::marked(held, locket))
-            .then(|| format!("resource policy `{name}`"))
+            .then(|| format!("firewall rule `{name}`"))
     })?;
     let held = instances
         .iter()
-        .filter_map(|instance| held(instance, locket, firewalls, disks, policies))
+        .filter_map(|instance| held(instance, locket, firewalls))
         .collect();
-    let unscheduled = |settings: &BTreeMap<String, String>| {
-        let mut settings = settings.clone();
-        settings.retain(|setting, _| ![EVERY, KEEP].contains(&setting.as_str()));
-        settings
-    };
-    let schedule = |machine: &Machine| Schedule::stated(&machine.settings, "").ok().flatten();
     Ok(provider::diff(
         stated,
         held,
@@ -333,9 +302,8 @@ pub(crate) fn plan(
             )
         },
         |held, stated| {
-            provider::holds(&held.settings, &unscheduled(&stated.settings))
+            provider::holds(&held.settings, &stated.settings)
                 && sorted(&held.ports) == sorted(&stated.ports)
-                && schedule(held) == schedule(stated)
         },
     ))
 }
@@ -468,7 +436,7 @@ mod tests {
         assert_eq!(body["disks"][1]["initializeParams"]["diskSizeGb"], "4");
         let instance = listed(&body, "us-central1-a", "203.0.113.7");
         let firewalls = [rule(&firewall(&forge, "home").expect("a firewall rule"))];
-        let held = held(&instance, "home", &firewalls, &[], &[]).expect("the locket's instance");
+        let held = held(&instance, "home", &firewalls).expect("the locket's instance");
         assert_eq!(held.addresses, ["203.0.113.7", "10.128.0.2"]);
         assert_eq!(held.credential, b"");
         assert_eq!(
@@ -490,9 +458,9 @@ mod tests {
             },
             expected
         );
-        assert_eq!(super::held(&instance, "work", &firewalls, &[], &[]), None);
+        assert_eq!(super::held(&instance, "work", &firewalls), None);
         assert_eq!(
-            super::held(&instance, "home", &[], &[], &[]).map(|held| held.ports),
+            super::held(&instance, "home", &[]).map(|held| held.ports),
             Some(Ports::default())
         );
         let closed = Machine {
@@ -528,10 +496,8 @@ mod tests {
         let firewalls = [rule(
             &firewall(&held_forge, "home").expect("a firewall rule"),
         )];
-        let planned =
-            |stated: Machine| plan(vec![stated], &instances, &firewalls, &[], &[], "home");
-        let as_held =
-            held(&instances[0], "home", &firewalls, &[], &[]).expect("the locket's instance");
+        let planned = |stated: Machine| plan(vec![stated], &instances, &firewalls, "home");
+        let as_held = held(&instances[0], "home", &firewalls).expect("the locket's instance");
         assert_eq!(planned(machine("forge", &settings)), Ok(Vec::new()));
         let opened = Machine {
             ports: Ports {
@@ -597,101 +563,13 @@ mod tests {
         let body = insert(&forge, "home", "acme", "home-abab", "home-forge-volume");
         let mut theirs = listed(&body, "us-central1-a", "203.0.113.7");
         theirs.labels.clear();
-        let refused = plan(vec![forge.clone()], &[theirs], &[], &[], &[], "home");
+        let refused = plan(vec![forge.clone()], &[theirs], &[], "home");
         assert!(matches!(refused, Err(Error::Reject(_))));
         let mut rule = rule(&firewall(&forge, "home").expect("a firewall rule"));
         rule.description = None;
         assert!(matches!(
-            plan(vec![forge.clone()], &[], &[rule], &[], &[], "home"),
+            plan(vec![forge], &[], &[rule], "home"),
             Err(Error::Reject(_))
-        ));
-        let mut policy = snapshots::policy("home-forge", "forge", "home", daily());
-        policy["region"] = json!("regions/us-central1");
-        policy["description"] = json!("someone's");
-        let policy: ResourcePolicy = serde_json::from_value(policy).expect("a policy");
-        assert!(matches!(
-            plan(vec![forge], &[], &[], &[], &[policy], "home"),
-            Err(Error::Reject(_))
-        ));
-    }
-
-    /// A schedule of a snapshot a day, each kept 14 days.
-    fn daily() -> Schedule {
-        Schedule {
-            hours: 24,
-            days: 14,
-        }
-    }
-
-    // A machine whose boot disk is under the locket's policy holds its schedule: a stated schedule
-    // agrees with it whichever way its periods are written, and one stated anew or no longer
-    // stated changes it in place.
-    #[test]
-    fn a_plan_holds_a_machine_s_schedule_and_changes_it_in_place() {
-        let settings = [
-            ("zone", "us-central1-a"),
-            ("machine-type", "c4a-standard-4"),
-        ];
-        let plain = machine("forge", &settings);
-        let scheduled = |every: &str, keep: &str| {
-            let mut stated = plain.clone();
-            stated.settings.insert(EVERY.into(), every.into());
-            stated.settings.insert(KEEP.into(), keep.into());
-            stated
-        };
-        let body = insert(&plain, "home", "acme", "home-abab", "home-forge-volume");
-        let instances = [listed(&body, "us-central1-a", "203.0.113.7")];
-        let firewalls = [rule(&firewall(&plain, "home").expect("a firewall rule"))];
-        let link = "https://www.googleapis.com/compute/v1/projects/acme/regions/us-central1/resourcePolicies/home-forge";
-        let disk = Disk {
-            name: "home-forge".into(),
-            zone: "https://www.googleapis.com/compute/v1/projects/acme/zones/us-central1-a".into(),
-            resource_policies: vec![link.into()],
-        };
-        let mut policy = snapshots::policy("home-forge", "forge", "home", daily());
-        policy["region"] =
-            json!("https://www.googleapis.com/compute/v1/projects/acme/regions/us-central1");
-        let policies: [ResourcePolicy; 1] = [serde_json::from_value(policy).expect("a policy")];
-        let planned = |stated: Machine, disks: &[Disk]| {
-            plan(
-                vec![stated],
-                &instances,
-                &firewalls,
-                disks,
-                &policies,
-                "home",
-            )
-        };
-        let disks = [disk.clone()];
-        let held = held(&instances[0], "home", &firewalls, &disks, &policies);
-        let held = held.expect("the locket's instance");
-        assert_eq!(held.settings[EVERY], "1d");
-        assert_eq!(held.settings[KEEP], "14d");
-        assert_eq!(planned(scheduled("1d", "14d"), &disks), Ok(Vec::new()));
-        assert_eq!(planned(scheduled("24h", "14 days"), &disks), Ok(Vec::new()));
-        let weekly = scheduled("1d", "7d");
-        assert_eq!(
-            planned(weekly.clone(), &disks),
-            Ok(vec![Change::Update {
-                from: held.clone(),
-                to: weekly
-            }])
-        );
-        assert_eq!(
-            planned(plain.clone(), &disks),
-            Ok(vec![Change::Update {
-                from: held,
-                to: plain.clone()
-            }])
-        );
-        let detached = [Disk {
-            resource_policies: Vec::new(),
-            ..disk
-        }];
-        assert_eq!(planned(plain.clone(), &detached), Ok(Vec::new()));
-        assert!(matches!(
-            planned(scheduled("1d", "14d"), &detached).as_deref(),
-            Ok([Change::Update { .. }])
         ));
     }
 

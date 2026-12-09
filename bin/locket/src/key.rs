@@ -1,6 +1,9 @@
-//! `locket key new` and `locket key words`: the key, the root seed, in the file at `$LOCKET_KEY`
-//! or `~/.config/locket/key`. `locket key credential` writes a host's credential, which the key
-//! derives, for a machine that exists: one no provider makes and stamps.
+//! The key, the root seed, in the file at `$LOCKET_KEY` or `~/.config/locket/key`: `locket key new`
+//! makes it; `locket key export` prints it as 24 words, for a copy on paper, and `locket key
+//! import` restores it from them. The words are printed to a terminal alone and read from one
+//! without echo, so they reach no log, pipe or file; a key is never replaced. `locket key
+//! credential` writes a host's credential, which the key derives, for a machine that exists: one
+//! no provider makes and stamps.
 
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -8,6 +11,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use identity::{Credential, Names, Root, Seed};
 use locket::Name;
+use zeroize::Zeroizing;
 
 use crate::files::Files;
 use crate::render;
@@ -74,19 +78,65 @@ pub fn credential(root: &Seed<Root>, files: &Files, host: &Name, path: &Path) ->
         .with_context(|| format!("failed to write the credential `{}`", path.display()))
 }
 
-/// Prints the key's words to standard output, which is a terminal.
+/// Prints the words of the key to standard output, which is a terminal, as rows of numbered
+/// words, and its id to standard error.
 ///
 /// # Errors
 ///
 /// Returns an error where standard output is no terminal, or the key does not read.
-pub fn words() -> Result<()> {
-    let mut out = io::stdout().lock();
-    if !out.is_terminal() {
+pub fn export() -> Result<()> {
+    let out = io::stdout();
+    let terminal = out.is_terminal().then(|| out.lock());
+    words(&path()?, terminal)
+}
+
+/// Restores the key from the words typed at the terminal, where no key is.
+///
+/// # Errors
+///
+/// Returns an error where standard input is no terminal, a key is at the key's path, the words
+/// are no key, or the file does not write.
+pub fn import() -> Result<()> {
+    let terminal = io::stdin()
+        .is_terminal()
+        .then(|| rpassword::ConfigBuilder::new().build());
+    restore(&path()?, terminal)
+}
+
+/// Writes the words of the key at `path` to `out`, which is a terminal, as rows of numbered words.
+fn words(path: &Path, out: Option<impl io::Write>) -> Result<()> {
+    let Some(mut out) = out else {
         bail!("the key's words print to a terminal alone");
-    }
-    let root = read()?;
-    out.write_all(render::words(&root.words()).as_bytes())?;
+    };
+    let key = Seed::<Root>::read(path)
+        .with_context(|| format!("failed to read the key `{}`", path.display()))?;
+    out.write_all(render::words(&key.words()).as_bytes())?;
     out.flush()?;
+    eprintln!("id {}", key.id());
+    Ok(())
+}
+
+/// Writes the key at `path` from the words read from `terminal`, without echo, making the
+/// directories above it; a key already there is refused before the words are asked for.
+fn restore(path: &Path, terminal: Option<rpassword::Config>) -> Result<()> {
+    let Some(terminal) = terminal else {
+        bail!("the key's words are read at a terminal alone");
+    };
+    let held = path
+        .try_exists()
+        .with_context(|| format!("failed to read `{}`", path.display()))?;
+    if held {
+        bail!("a key is at `{}` already", path.display());
+    }
+    let typed = Zeroizing::new(rpassword::prompt_password_with_config(
+        "the key's 24 words: ",
+        terminal,
+    )?);
+    let key = Seed::<Root>::from_words(&typed).context("failed to read the words")?;
+    key.write_new(path)
+        .with_context(|| format!("failed to write the key `{}`", path.display()))?;
+    eprintln!("restored the key {}", path.display());
+    eprintln!("id {}", key.id());
     Ok(())
 }
 
@@ -95,6 +145,16 @@ mod tests {
     use identity::Host;
 
     use super::*;
+
+    /// A terminal that types `line`.
+    fn typing(line: &str) -> Option<rpassword::Config> {
+        Some(
+            rpassword::ConfigBuilder::new()
+                .input_data(format!("{line}\n"))
+                .output_discard()
+                .build(),
+        )
+    }
 
     // A host's credential is the one the key derives on the locket's relay, written once: a file
     // at the path, or a host `locket.toml` does not state, is refused.
@@ -124,5 +184,49 @@ mod tests {
         let york = Name::from_static("york");
         assert!(credential(&root, &files, &york, &other).is_err());
         assert!(!other.exists());
+    }
+
+    // The words printed, numbers removed, restore the key, in directories made for it.
+    #[test]
+    fn the_words_printed_restore_the_key() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let path = directory.path().join("key");
+        let key = Seed::<Root>::create_new(&path).expect("a key");
+        let mut printed = Vec::new();
+        words(&path, Some(&mut printed)).expect("the words");
+        let typed: Vec<&str> = std::str::from_utf8(&printed)
+            .expect("text")
+            .split_whitespace()
+            .filter(|word| word.parse::<usize>().is_err())
+            .collect();
+        let restored = directory.path().join("config/locket/key");
+        restore(&restored, typing(&typed.join(" "))).expect("the key");
+        let read = Seed::<Root>::read(&restored).expect("the key restored");
+        assert_eq!(read.id(), key.id());
+    }
+
+    // Words print to a terminal alone and are read from one alone; a key already at the path is
+    // refused before the words are asked for, and left as it is; words that are no key write
+    // nothing.
+    #[test]
+    fn import_never_replaces_a_key_and_words_reach_no_pipe() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let path = directory.path().join("key");
+        let held = Seed::<Root>::create_new(&path).expect("a key");
+        assert!(words(&path, None::<Vec<u8>>).is_err());
+        let absent = directory.path().join("absent");
+        assert!(restore(&absent, None).is_err());
+        let other = Seed::<Root>::generate();
+        assert!(restore(&path, typing(&other.words())).is_err());
+        assert_eq!(Seed::<Root>::read(&path).expect("the key").id(), held.id());
+        let refused = restore(&absent, typing("abandon abandon")).expect_err("two words");
+        assert!(
+            matches!(
+                refused.downcast_ref::<identity::Error>(),
+                Some(identity::Error::Words(_))
+            ),
+            "{refused:?}"
+        );
+        assert!(!absent.exists());
     }
 }

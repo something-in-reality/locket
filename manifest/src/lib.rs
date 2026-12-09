@@ -8,7 +8,7 @@
 //! name = "home"
 //! stores = ["exeter"]             # the store hosts, in order: the first leads the log
 //! issuer = "authentication"       # optional: the component whose tokens name people
-//! relay = "https://relay.example.org"  # optional: the relay every host's endpoint uses
+//! relay = "https://relay.example.org"  # optional: a relay every host's endpoint uses beside iroh's
 //!
 //! [hosts.exeter]
 //! platform = "aarch64-linux"
@@ -24,13 +24,13 @@
 //! names = ["example.org"]
 //! access = ["public"]             # `public`, an address, or `@` and a domain
 //! settings = { greeting = "hello" }
-//! secrets = ["token", { name = "key", hosts = ["exeter"] }]  # sealed in the locket's files
-//! derived = ["password"]          # derived from the key, sealed as a secret is
+//! secrets = ["token"]             # each sealed in `secrets/<component>/<secret>.secret`
 //! ```
 //!
-//! A secret is sealed to each host of its component, or to the hosts it states. A machine's
-//! settings are strings, and a table among them states its keys as TOML's dotted keys do:
-//! `snapshots = { every = "1d" }` is the setting `snapshots.every`.
+//! A component's secret is sealed to each host of the component. A secret a host's modules read
+//! is no component's: the module states it, and [`declare`] makes it a setting of the component
+//! on that host that exports `locket:secrets/opener` ([`opener`]). A machine's settings are
+//! strings.
 //!
 //! `component.toml`, the component's, beside its `world.wit`, states what it requires: its memory,
 //! the grants its imports need, and each topic it produces with what the topic keeps.
@@ -76,7 +76,8 @@ use locket::declaration::{
     self, Access, Declaration, Grants, HostId, Issuer, Machine, Platform, Problem, Setting,
     Sockets, Source, World,
 };
-use locket::interface::{DEPLOY, HTTP_HANDLER};
+use locket::deploy::SecretName;
+use locket::interface::{DEPLOY, HTTP_HANDLER, OPENER};
 use locket::{Keep, Name, Topic, native, nix, setting};
 use serde::Deserialize;
 use serde::de::{self, DeserializeOwned, Deserializer};
@@ -94,8 +95,8 @@ pub struct Manifest {
     /// The component whose tokens name people; `None` for a locket no person signs in to.
     #[serde(default)]
     pub issuer: Option<Name>,
-    /// The relay every host's endpoint uses, carried in each credential the command derives;
-    /// `None` for iroh's default relays.
+    /// The relay every host's endpoint uses beside iroh's default relays, carried in each
+    /// credential the command derives; `None` for iroh's default relays alone.
     #[serde_as(as = "Option<DisplayFromStr>")]
     #[serde(default)]
     pub relay: Option<RelayUrl>,
@@ -145,74 +146,10 @@ pub struct Component {
     /// Its settings, each a value.
     #[serde(default)]
     pub settings: BTreeMap<String, String>,
-    /// Its secrets: settings sealed in the locket's files, each sealed to the hosts it reaches.
+    /// Its secrets: settings sealed in the locket's files, `secrets/<component>/<secret>.secret`,
+    /// each sealed to each host of the component.
     #[serde(default)]
-    pub secrets: Vec<Secret>,
-    /// Its derived secrets: settings the `locket` command derives from the key by the
-    /// component's name and the secret's, each sealed to the hosts it reaches.
-    #[serde(default)]
-    pub derived: Vec<Secret>,
-}
-
-/// A secret of a component: the setting it is, and the hosts it is sealed to.
-///
-/// `locket.toml` states it as its name, `"token"`, sealed to each host of its component, or as a
-/// table, `{ name = "token", hosts = ["exeter"] }`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Secret {
-    /// The setting's name.
-    pub name: String,
-    /// The hosts it is sealed to; `None` for each host of its component.
-    pub hosts: Option<Vec<Name>>,
-}
-
-impl From<&str> for Secret {
-    /// Returns the secret `name`, sealed to each host of its component.
-    fn from(name: &str) -> Secret {
-        Secret {
-            name: name.to_owned(),
-            hosts: None,
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for Secret {
-    /// Reads a secret as its name, or as a table of its name and hosts.
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Secret, D::Error> {
-        /// A secret as a table states it.
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Stated {
-            name: String,
-            hosts: Vec<Name>,
-        }
-
-        /// Reads a secret's name or its table.
-        struct Visitor;
-
-        impl<'de> de::Visitor<'de> for Visitor {
-            type Value = Secret;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a secret's name, or a table of its `name` and `hosts`")
-            }
-
-            fn visit_str<E: de::Error>(self, name: &str) -> Result<Secret, E> {
-                Ok(Secret::from(name))
-            }
-
-            fn visit_map<M: de::MapAccess<'de>>(self, map: M) -> Result<Secret, M::Error> {
-                let Stated { name, hosts } =
-                    Stated::deserialize(de::value::MapAccessDeserializer::new(map))?;
-                Ok(Secret {
-                    name,
-                    hosts: Some(hosts),
-                })
-            }
-        }
-
-        deserializer.deserialize_any(Visitor)
-    }
+    pub secrets: Vec<SecretName>,
 }
 
 /// A component's `component.toml`: what it requires.
@@ -284,8 +221,9 @@ pub struct Stated {
     pub requirements: Requirements,
 }
 
-/// The locket's sealed secrets: by component and secret, the secret sealed to each host, by the
-/// host's name, as [`Setting::Sealed`] holds it.
+/// The locket's sealed settings: by component and setting, the value sealed to each host, by the
+/// host's name, as [`Setting::Sealed`] holds it. They are the secrets of each component, and the
+/// secrets each host's modules read as the settings of the host's opener ([`opener`]).
 pub type Sealed = BTreeMap<(Name, String), BTreeMap<Name, Vec<u8>>>;
 
 /// What a deploy builds before it declares, and the names it shows.
@@ -351,8 +289,8 @@ pub enum Error {
     /// A topic is stated twice: by two components, or by a component and locket itself.
     #[error("the topic `{0}` is stated twice")]
     StatedTwice(Topic),
-    /// A component states one setting twice: as two of a value, a secret and a derived secret,
-    /// or as one of them twice.
+    /// A component states one setting twice: as a value and a secret, as one of them twice, or as
+    /// one of them and a secret of its host that it places.
     #[error("`{component}` states the setting `{setting}` twice")]
     SettingTwice {
         /// The component.
@@ -360,15 +298,16 @@ pub enum Error {
         /// The setting.
         setting: String,
     },
-    /// A component's secret is sealed to a host it does not run on.
-    #[error("`{component}`'s secret `{secret}` is sealed to `{host}`, which it does not run on")]
-    Unplaced {
-        /// The component.
-        component: Name,
-        /// The secret.
-        secret: String,
+    /// A host's modules read secrets, and no component on it exports `locket:secrets/opener`.
+    #[error("`{0}` reads secrets, and no component on it exports `{OPENER}`")]
+    Unopened(Name),
+    /// Several components on a host export `locket:secrets/opener`.
+    #[error("`{host}` runs several components that export `{OPENER}`: {}", .components.join(", "))]
+    Openers {
         /// The host.
         host: Name,
+        /// The components.
+        components: Vec<Name>,
     },
     /// A component states, as a setting or a secret, a setting the kernel or the `locket` command
     /// gives ([`locket::setting`]).
@@ -637,16 +576,15 @@ impl Build {
 /// component is granted, and its `memory` is 0: it holds the kernel's.
 /// The declaration's topics are [`locket::keep`] and every topic a component states.
 /// `components` holds what each component's source states, by name; `sealed` holds the locket's
-/// sealed secrets.
+/// sealed settings: each component's secrets, and each opener's.
 ///
 /// # Errors
 ///
 /// Returns [`Error::NoStores`] where `stores` is empty, [`Error::Native`] for a native component
 /// the files place, [`Error::Unstated`] for a component `components` lacks,
 /// [`Error::StatedTwice`] for a topic stated twice, [`Error::SettingTwice`] for a setting a
-/// component states twice, [`Error::Unplaced`] and [`Error::Unsealed`] for a secret sealed to a
-/// host its component does not run on or not sealed to a host it reaches, [`Error::Reserved`]
-/// for a setting or secret locket sets, [`Error::Unset`] for a
+/// component states twice, [`Error::Unsealed`] for a secret not sealed to a host of its
+/// component, [`Error::Reserved`] for a setting or secret locket sets, [`Error::Unset`] for a
 /// grant of a setting's directory that is not set, [`Error::Unkeyed`] for a host `built` has no
 /// key of, [`Error::UnknownIssuer`] for an issuer that is no component, and [`Error::Problem`]
 /// for the first of the declaration's [`problems`](Declaration::problems).
@@ -768,16 +706,43 @@ impl Host {
     }
 }
 
-impl Component {
-    /// Returns the hosts `secret`, a secret of this component, is sealed to: those it states, or
-    /// else each host the component runs on.
-    pub fn sealed_to<'a>(&'a self, secret: &'a Secret) -> &'a [Name] {
-        secret.hosts.as_deref().unwrap_or(&self.hosts)
+/// Returns the opener of the host `host`: the component of `locket.toml` on it whose world, as
+/// `components` holds it, exports `locket:secrets/opener`.
+///
+/// # Errors
+///
+/// Returns [`Error::Unopened`] where there is none, and [`Error::Openers`] where there are
+/// several.
+pub fn opener<'a>(
+    manifest: &'a Manifest,
+    components: &BTreeMap<Name, Stated>,
+    host: &Name,
+) -> Result<&'a Name, Error> {
+    let exports = |name: &Name| {
+        let world = components.get(name).map(|stated| &stated.world);
+        world.is_some_and(|world| world.exports.iter().any(|export| export == OPENER))
+    };
+    let openers: Vec<&Name> = manifest
+        .components
+        .iter()
+        .filter(|(name, component)| component.hosts.contains(host) && exports(name))
+        .map(|(name, _)| name)
+        .collect();
+    match openers[..] {
+        [opener] => Ok(opener),
+        [] => Err(Error::Unopened(host.clone())),
+        _ => Err(Error::Openers {
+            host: host.clone(),
+            components: openers.into_iter().cloned().collect(),
+        }),
     }
+}
 
+impl Component {
     /// Returns the component `name` as the declaration states it, with what its source states,
-    /// each secret and derived secret sealed to the hosts it reaches, and each setting of the
-    /// `locket` command its grants name; its source is native until its WebAssembly is set.
+    /// each of its sealed settings in `sealed`, which holds each of its secrets for each host it
+    /// runs on, and each setting of the `locket` command its grants name; its source is native
+    /// until its WebAssembly is set.
     fn declare(
         &self,
         name: &Name,
@@ -790,33 +755,34 @@ impl Component {
             .iter()
             .map(|(setting, value)| (setting.clone(), Setting::Value(value.clone())))
             .collect();
-        for secret in self.secrets.iter().chain(&self.derived) {
-            let sealings = sealed.get(&(name.clone(), secret.name.clone()));
-            let mut to = BTreeMap::new();
-            for host in self.sealed_to(secret) {
-                if !self.hosts.contains(host) {
-                    return Err(Error::Unplaced {
+        for (at, secret) in self.secrets.iter().enumerate() {
+            if self.secrets[..at].contains(secret) {
+                return Err(Error::SettingTwice {
+                    component: name.clone(),
+                    setting: secret.to_string(),
+                });
+            }
+            let sealings = sealed.get(&(name.clone(), secret.to_string()));
+            for host in &self.hosts {
+                if !sealings.is_some_and(|sealings| sealings.contains_key(host)) {
+                    return Err(Error::Unsealed {
                         component: name.clone(),
-                        secret: secret.name.clone(),
+                        secret: secret.to_string(),
                         host: host.clone(),
                     });
                 }
-                let bytes = sealings
-                    .and_then(|sealings| sealings.get(host))
-                    .ok_or_else(|| Error::Unsealed {
-                        component: name.clone(),
-                        secret: secret.name.clone(),
-                        host: host.clone(),
-                    })?;
-                to.insert(host.clone(), bytes.clone());
             }
+        }
+        let own = sealed.range((name.clone(), String::new())..);
+        let own = own.take_while(|((component, _), _)| component == name);
+        for ((_, setting), to) in own {
             if settings
-                .insert(secret.name.clone(), Setting::Sealed(to))
+                .insert(setting.clone(), Setting::Sealed(to.clone()))
                 .is_some()
             {
                 return Err(Error::SettingTwice {
                     component: name.clone(),
-                    setting: secret.name.clone(),
+                    setting: setting.clone(),
                 });
             }
         }
@@ -899,41 +865,14 @@ fn memory<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     Ok(size.as_u64())
 }
 
-/// Reads a host's `machine`: one provider, and its settings, each table among them read as its
-/// dotted keys.
+/// Reads a host's `machine`: one provider, and its settings.
 fn machine<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Machine>, D::Error> {
-    let stated = BTreeMap::<Name, toml::Table>::deserialize(deserializer)?;
+    let stated = BTreeMap::<Name, BTreeMap<String, String>>::deserialize(deserializer)?;
     let mut providers = stated.into_iter();
-    let (Some((provider, table)), None) = (providers.next(), providers.next()) else {
+    let (Some((provider, settings)), None) = (providers.next(), providers.next()) else {
         return Err(de::Error::custom("expected one provider and its settings"));
     };
-    let mut settings = BTreeMap::new();
-    dotted("", table, &mut settings).map_err(de::Error::custom)?;
     Ok(Some(Machine { provider, settings }))
-}
-
-/// Adds each string of `table` to `settings` by its dotted key below `prefix`.
-fn dotted(
-    prefix: &str,
-    table: toml::Table,
-    settings: &mut BTreeMap<String, String>,
-) -> Result<(), String> {
-    for (key, value) in table {
-        let key = format!("{prefix}{key}");
-        match value {
-            toml::Value::String(value) => {
-                settings.insert(key, value);
-            }
-            toml::Value::Table(table) => dotted(&format!("{key}."), table, settings)?,
-            other => {
-                let kind = other.type_str();
-                return Err(format!(
-                    "expected `{key}` a string or a table, found {kind}"
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Reads a component's `topics`: each topic it produces, and what the topic keeps.
@@ -977,7 +916,6 @@ mod tests {
         [hosts.exeter.machine.google-cloud]
         zone = "australia-southeast1-b"
         type = "c4a-standard-1"
-        snapshots = { every = "1d", keep = "14d" }
 
         [hosts.laptop]
         platform = "aarch64-darwin"
@@ -1033,6 +971,10 @@ mod tests {
         text.parse().expect("a topic")
     }
 
+    fn secret(text: &str) -> SecretName {
+        text.parse().expect("a secret's name")
+    }
+
     fn id(byte: u8) -> HostId {
         SecretKey::from_bytes(&[byte; 32]).public().into()
     }
@@ -1066,7 +1008,6 @@ mod tests {
             access: Vec::new(),
             settings: BTreeMap::new(),
             secrets: Vec::new(),
-            derived: Vec::new(),
         };
         manifest.components.insert(name("notes"), notes);
         let requirements = "memory = \"1 MiB\"".parse().expect("a component's file");
@@ -1130,8 +1071,6 @@ mod tests {
             settings: [
                 ("zone".into(), "australia-southeast1-b".into()),
                 ("type".into(), "c4a-standard-1".into()),
-                ("snapshots.every".into(), "1d".into()),
-                ("snapshots.keep".into(), "14d".into()),
             ]
             .into(),
         };
@@ -1155,45 +1094,43 @@ mod tests {
             names: vec!["example.org".into()],
             access: vec![Access::Public],
             settings: [("greeting".into(), "hello".into())].into(),
-            secrets: vec!["token".into()],
-            derived: Vec::new(),
+            secrets: vec![secret("token")],
         };
         assert_eq!(manifest.components, BTreeMap::from([(name("site"), site)]));
     }
 
+    // A component's secret is its name; a table, a key the file does not know, is refused, and so
+    // is a name that is no secret's.
     #[test]
-    fn a_secret_is_its_name_or_a_table_of_its_name_and_hosts() {
-        let text = "name = \"home\"\nstores = []\n[components.a]\nhosts = [\"exeter\", \"york\"]\n\
-                    secrets = [\"token\", { name = \"key\", hosts = [\"exeter\"] }]\n\
-                    derived = [\"password\"]";
-        let manifest: Manifest = text.parse().expect("the locket's file");
-        let a = &manifest.components[&name("a")];
-        let key = Secret {
-            name: "key".into(),
-            hosts: Some(vec![name("exeter")]),
-        };
-        assert_eq!(a.secrets, [Secret::from("token"), key.clone()]);
-        assert_eq!(a.derived, [Secret::from("password")]);
-        assert_eq!(a.sealed_to(&a.secrets[0]), [name("exeter"), name("york")]);
-        assert_eq!(a.sealed_to(&key), [name("exeter")]);
-        let unknown = "name = \"home\"\nstores = []\n[components.a]\nhosts = []\n\
-                       secrets = [{ name = \"key\", host = \"exeter\" }]";
-        let refused = unknown.parse::<Manifest>();
-        assert!(
-            matches!(&refused, Err(Error::Value { key, .. }) if key.starts_with("components.a.secrets")),
-            "{refused:?}"
-        );
+    fn a_component_s_secret_is_its_name() {
+        for refused in [
+            "secrets = [{ name = \"key\", hosts = [\"exeter\"] }]",
+            "secrets = [\"Key\"]",
+            "derived = [\"password\"]",
+        ] {
+            let text =
+                format!("name = \"home\"\nstores = []\n[components.a]\nhosts = []\n{refused}");
+            let refused = text.parse::<Manifest>();
+            assert!(
+                matches!(&refused, Err(Error::Value { key, .. }) if key.starts_with("components.a")),
+                "{refused:?}"
+            );
+        }
     }
 
     #[test]
-    fn a_machine_setting_neither_a_string_nor_a_table_is_refused() {
-        let text = "name = \"home\"\nstores = []\n[hosts.exeter]\nplatform = \"aarch64-linux\"\n\
-                    machine = { google-cloud = { disk = 10 } }";
-        let refused = text.parse::<Manifest>();
-        assert!(
-            matches!(&refused, Err(Error::Value { key, .. }) if key.starts_with("hosts.exeter")),
-            "{refused:?}"
-        );
+    fn a_machine_setting_that_is_no_string_is_refused() {
+        for setting in ["disk = 10", "snapshots = { every = \"1d\" }"] {
+            let text = format!(
+                "name = \"home\"\nstores = []\n[hosts.exeter]\nplatform = \"aarch64-linux\"\n\
+                 machine = {{ google-cloud = {{ {setting} }} }}"
+            );
+            let refused = text.parse::<Manifest>();
+            assert!(
+                matches!(&refused, Err(Error::Value { key, .. }) if key.starts_with("hosts.exeter")),
+                "{refused:?}"
+            );
+        }
     }
 
     #[test]
@@ -1459,7 +1396,7 @@ mod tests {
     }
 
     #[test]
-    fn a_setting_stated_as_two_of_a_value_a_secret_and_a_derived_secret_is_refused() {
+    fn a_setting_stated_as_a_value_and_a_secret_or_as_a_secret_twice_is_refused() {
         let twice = Error::SettingTwice {
             component: name("site"),
             setting: "token".into(),
@@ -1468,40 +1405,46 @@ mod tests {
         let site = valued.components.get_mut("site").expect("site");
         site.settings.insert("token".into(), "plain".into());
         assert_eq!(refusal(&valued, &stated(), &sealed(), &built()), twice);
-        let mut derived = manifest();
-        let site = derived.components.get_mut("site").expect("site");
-        site.derived.push("token".into());
-        assert_eq!(refusal(&derived, &stated(), &sealed(), &built()), twice);
+        let mut again = manifest();
+        let site = again.components.get_mut("site").expect("site");
+        site.secrets.push(secret("token"));
+        assert_eq!(refusal(&again, &stated(), &sealed(), &built()), twice);
     }
 
-    // A secret that states its hosts is sealed to those alone, and to none its component does not
-    // run on; a derived secret is sealed as a secret is.
+    // A host's secret is a setting of the component on the host that exports
+    // `locket:secrets/opener`, sealed to that host alone; a host with none, or with two, is
+    // refused.
     #[test]
-    fn a_secret_is_sealed_to_the_hosts_it_states_of_its_component() {
+    fn a_host_s_secret_is_a_setting_of_its_opener_sealed_to_it_alone() {
         let mut files = manifest();
         let site = files.components.get_mut("site").expect("site");
         site.hosts.push(name("laptop"));
-        site.secrets = vec![Secret {
-            name: "token".into(),
-            hosts: Some(vec![name("exeter")]),
-        }];
-        site.derived.push("password".into());
+        site.secrets.clear();
+        let mut components = stated();
+        let world = &mut components.get_mut("site").expect("site").world;
+        world.exports.push(OPENER.into());
+        assert_eq!(
+            opener(&files, &components, &name("exeter")),
+            Ok(&name("site"))
+        );
         let mut secrets = sealed();
-        let password = BTreeMap::from([(name("exeter"), vec![8]), (name("laptop"), vec![9])]);
+        let password = BTreeMap::from([(name("laptop"), vec![9])]);
         secrets.insert((name("site"), "password".into()), password.clone());
-        let declared = declare(&files, &stated(), &secrets, &built()).expect("the declaration");
+        let declared = declare(&files, &components, &secrets, &built()).expect("the declaration");
         let settings = &declared.components["site"].settings;
-        let token = BTreeMap::from([(name("exeter"), vec![7])]);
-        assert_eq!(settings["token"], Setting::Sealed(token));
         assert_eq!(settings["password"], Setting::Sealed(password));
-        let site = files.components.get_mut("site").expect("site");
-        site.secrets[0].hosts = Some(vec![name("york")]);
-        let unplaced = Error::Unplaced {
-            component: name("site"),
-            secret: "token".into(),
-            host: name("york"),
+        notes(&mut files, &mut components, &mut built());
+        assert_eq!(
+            opener(&files, &components, &name("york")),
+            Err(Error::Unopened(name("york")))
+        );
+        let world = &mut components.get_mut("notes").expect("notes").world;
+        world.exports.push(OPENER.into());
+        let openers = Error::Openers {
+            host: name("exeter"),
+            components: vec![name("notes"), name("site")],
         };
-        assert_eq!(refusal(&files, &stated(), &secrets, &built()), unplaced);
+        assert_eq!(opener(&files, &components, &name("exeter")), Err(openers));
     }
 
     #[test]
@@ -1516,7 +1459,7 @@ mod tests {
         assert_eq!(refusal(&files, &stated(), &sealed(), &built()), reserved);
         let mut files = manifest();
         let site = files.components.get_mut("site").expect("site");
-        site.secrets.push(setting::KEY.into());
+        site.secrets.push(secret(setting::KEY));
         let mut secrets = sealed();
         let key = BTreeMap::from([(name("exeter"), vec![8])]);
         secrets.insert((name("site"), setting::KEY.into()), key);
@@ -1686,10 +1629,10 @@ mod tests {
                 component: name("site"),
                 setting: "host".into(),
             },
-            Error::Unplaced {
-                component: name("site"),
-                secret: "token".into(),
-                host: name("york"),
+            Error::Unopened(name("york")),
+            Error::Openers {
+                host: name("exeter"),
+                components: vec![name("notes"), name("secrets")],
             },
             Error::Unsealed {
                 component: name("site"),
@@ -1722,7 +1665,8 @@ mod tests {
             the topic `site:visit@1` is stated twice
             `site` states the setting `token` twice
             `site` states `host`, which locket sets
-            `site`'s secret `token` is sealed to `york`, which it does not run on
+            `york` reads secrets, and no component on it exports `locket:secrets/opener@1.0.0`
+            `exeter` runs several components that export `locket:secrets/opener@1.0.0`: notes, secrets
             `site`'s secret `token` is not sealed to `exeter`
             `laptop` has no key
             `hypervisor`'s grant names `guests`, which is not set

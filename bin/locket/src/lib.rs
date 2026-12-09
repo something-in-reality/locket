@@ -16,7 +16,7 @@
 //! [`Command::deploy`] is the deploy: a sequence of decisions over what was observed, each
 //! refusing with a [`Refusal`] before anything outside the locket changes ([`deploy`]).
 //! [`Command::status`] and [`Command::logs`] read the log, [`Command::ssh`] opens a shell on a
-//! host, and [`files::seal`] seals a component's secret into the locket's directory. What a person
+//! host, and [`files::seal`] seals a secret at its path in the locket's directory. What a person
 //! reads is [`render`]'s.
 
 use std::fmt;

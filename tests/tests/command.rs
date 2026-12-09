@@ -50,13 +50,14 @@ const EXETER: &str = "exeter";
 const GUEST: &str = "guest";
 
 /// The components of the release.
-const RELEASE: [&str; 6] = [
+const RELEASE: [&str; 7] = [
     "cloudflare",
     "deploy",
     "google-cloud",
     "hypervisor",
     "nix",
     "reverse-proxy",
+    "secrets",
 ];
 
 /// The directory of the store that holds the release's source, as the stand-in names it.
@@ -165,6 +166,8 @@ fn stated(name: &str, to: &Path) {
 struct Evaluation {
     /// The system of `exeter`, where it has modules.
     system: Option<&'static str>,
+    /// What `exeter`'s modules read, as `locket.opened` states it; none where `None`.
+    secrets: Option<serde_json::Value>,
 }
 
 /// Returns the stand-in `nix` of `laptop`: it names each component of the release's directory in
@@ -192,8 +195,11 @@ fn evaluating(
                     .collect(),
             )
         } else if applies("derivations") {
-            let system = evaluation.lock().expect("the evaluation").system;
-            let required = serde_json::json!({ "names": [], "records": [], "buckets": {}, "tcp": [], "udp": [] });
+            let evaluation = evaluation.lock().expect("the evaluation");
+            let system = evaluation.system;
+            let none = serde_json::json!({ "services": [], "users": {} });
+            let secrets = evaluation.secrets.clone().unwrap_or(none);
+            let required = serde_json::json!({ "names": [], "records": [], "buckets": {}, "tcp": [], "udp": [], "secrets": secrets });
             let hosts = system.map_or_else(
                 || serde_json::json!({}),
                 |system| serde_json::json!({ EXETER: { "system": system, "requirements": required } }),
@@ -661,7 +667,10 @@ async fn a_sealed_setting_reaches_only_the_host_that_runs_its_component() {
     ))
     .await;
     let files = Files::read(&test.files()).expect("the locket");
-    files::seal(&test.key(), &files, &name("deploy"), "token", b"hunter2").expect("sealed");
+    let token = "secrets/deploy/token.secret"
+        .parse()
+        .expect("a secret's file");
+    files::seal(&test.key(), &files, &token, b"hunter2").expect("sealed");
     assert_eq!(test.converge().await, Exit::Converged);
     let declaration = test.published().await;
     let Setting::Sealed(sealed) = &declaration.components["deploy"].settings["token"] else {
@@ -676,6 +685,59 @@ async fn a_sealed_setting_reaches_only_the_host_that_runs_its_component() {
     };
     assert_eq!(opened(LAPTOP).expect("it opens on its host"), b"hunter2");
     assert!(opened(EXETER).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_a_host_s_service_or_user_reads_is_a_setting_of_the_host_s_opener_sealed_to_that_host()
+ {
+    let opener = "\n[components.secrets]\nhosts = [\"exeter\"]\n";
+    let test = built(&format!("{}{opener}", builder(false))).await;
+    std::fs::create_dir_all(test.locket.directories(EXETER).root.join("run/secrets"))
+        .expect("the directory `secrets` is granted");
+    assert_eq!(test.converge().await, Exit::Converged);
+    let files = Files::read(&test.files()).expect("the locket");
+    let resend = "modules/base/mail/secrets/resend-key.secret"
+        .parse()
+        .expect("a secret's file");
+    files::seal(&test.key(), &files, &resend, b"re_789").expect("sealed");
+    let netrc = "users/dyl/secrets/netrc.secret"
+        .parse()
+        .expect("a secret's file");
+    files::seal(&test.key(), &files, &netrc, b"machine example.org").expect("sealed");
+    test.write(&format!("{}{opener}", builder(true)));
+    {
+        let mut evaluation = test.evaluation.lock().expect("the evaluation");
+        evaluation.system = Some(SYSTEM);
+        let users = serde_json::json!({ "dyl": ["netrc"] });
+        evaluation.secrets =
+            Some(serde_json::json!({ "services": ["resend-key"], "users": users }));
+    }
+    let (exit, _) = test
+        .deploy(Options {
+            diff: false,
+            yes: true,
+        })
+        .await;
+    assert_eq!(
+        exit.expect("the deploy runs"),
+        Exit::Failed,
+        "the build fails"
+    );
+    let declaration = test.published().await;
+    let settings = &declaration.components["secrets"].settings;
+    let opened = |place: &str| {
+        let Setting::Sealed(sealed) = &settings[place] else {
+            panic!("the setting is sealed");
+        };
+        assert_eq!(sealed.keys().collect::<Vec<_>>(), [EXETER]);
+        let sealed = Sealed::decode(&sealed[EXETER]).expect("sealed");
+        let opened = test
+            .host(EXETER)
+            .open(&[b"secrets".as_slice(), place.as_bytes()], &sealed);
+        opened.expect("it opens on its host").to_vec()
+    };
+    assert_eq!(opened("resend-key"), b"re_789");
+    assert_eq!(opened("dyl/netrc"), b"machine example.org");
 }
 
 #[tokio::test(flavor = "multi_thread")]

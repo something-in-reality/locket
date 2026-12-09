@@ -11,8 +11,9 @@
 //!    published serial plus one, the command's kernel runs it without keeping it, so `deploy` and
 //!    the providers answer; nothing is handed to anyone.
 //! 3. `evaluate`: what nix states of the files. The declaration again, now with each built
-//!    component whose WebAssembly a build already made, and each provider's plan, are shown with
-//!    every grant and what is to build. `diff` stops here.
+//!    component whose WebAssembly a build already made and each secret each host reads, sealed to
+//!    it as a setting of its opener ([`Files::opened`]), and each provider's plan, are shown with
+//!    the evaluation's notes, every grant and what is to build. `diff` stops here.
 //! 4. On consent: each plan is applied, then that declaration is kept, handed to each new host and
 //!    published, where it differs from the one running.
 //! 5. `build`: what is unbuilt is published and waited for. A failed build ends the deploy, and
@@ -160,7 +161,7 @@ impl Command {
             machine,
         } = self;
         let opened = open(&root, &directory, &release, &machine)?;
-        let mut first = declare(&opened, &opened.stated, &opened.built)?;
+        let mut first = declare(&opened, &opened.stated, &opened.sealed, &opened.built)?;
         let started = start(&root, &opened, machine, &release).await?;
         let locket = opened.files.locket(&root);
         let running = running(&started, &locket.id().into()).await?;
@@ -227,6 +228,9 @@ impl Deploy<'_> {
                 retry => anyhow!(retry).context("`deploy` does not answer"),
             })?;
         let stated = stated(self.opened, &evaluated)?;
+        let mut sealed = self.opened.sealed.clone();
+        let files = &self.opened.files;
+        sealed.extend(files.opened(self.root, &stated, &evaluated)?);
         let held = running.as_ref().map(|running| &running.declaration);
         let mut runs = BTreeMap::new();
         if running.is_some() {
@@ -236,7 +240,7 @@ impl Deploy<'_> {
             serial: first.serial,
             ..existing(self.opened, held_systems(held), &evaluated, &runs)
         };
-        let declared = declare(self.opened, &stated, &built)?;
+        let declared = declare(self.opened, &stated, &sealed, &built)?;
         let unbuilt: Vec<(String, Derivation)> = derivations(&evaluated)
             .into_iter()
             .filter(|(_, derivation)| !built_run(&runs, &derivation.path))
@@ -258,6 +262,7 @@ impl Deploy<'_> {
         let records = Self::plans(started, DNS, records(&evaluated, &declared, &addressed)?).await;
         let buckets = Self::plans(started, BUCKET, buckets).await;
         let changed = !held.is_some_and(|held| same(held, &declared));
+        self.show(evaluated.notes.iter().map(render::note))?;
         self.show(render::changes(held, &declared))?;
         self.show(render::grants(held, &declared))?;
         let mut planned = !addressed.pending.is_empty();
@@ -397,7 +402,7 @@ impl Deploy<'_> {
             ..existing(self.opened, systems, &evaluated, &runs)
         };
         check(&self.opened.files, &evaluated, &built)?;
-        let last = declare(self.opened, &stated, &built)?;
+        let last = declare(self.opened, &stated, &sealed, &built)?;
         if !same(&current.declaration, &last) {
             let signed = self.locket.sign(&last);
             kernel
@@ -750,14 +755,15 @@ async fn running(started: &Started, locket: &LocketId) -> Result<Option<Running>
     }))
 }
 
-/// Returns the declaration the files state with what `built` holds of what exists.
+/// Returns the declaration the files state with what `built` holds of what exists, and the sealed
+/// settings `sealed`.
 fn declare(
     opened: &Opened,
     stated: &BTreeMap<Name, Stated>,
+    sealed: &manifest::Sealed,
     built: &Built,
 ) -> Result<Declaration, Refusal> {
-    manifest::declare(&opened.files.manifest, stated, &opened.sealed, built)
-        .map_err(Refusal::Manifest)
+    manifest::declare(&opened.files.manifest, stated, sealed, built).map_err(Refusal::Manifest)
 }
 
 /// Returns what each component states: the release's of its own, and what `evaluated` holds of
@@ -1139,7 +1145,7 @@ mod tests {
         };
         Evaluated {
             hosts: BTreeMap::from([(Name::from_static("exeter"), exeter)]),
-            components: BTreeMap::new(),
+            ..Evaluated::default()
         }
     }
 

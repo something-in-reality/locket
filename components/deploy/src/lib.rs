@@ -7,8 +7,8 @@
 //! `evaluate` reads `locket.toml`, has nix name each WebAssembly component's directory in the
 //! store ([`evaluation::COMPONENTS`]), reads each directory's world ([`world`]) and
 //! `component.toml`, and has nix evaluate each host's system and each component's derivation
-//! ([`evaluation::DERIVATIONS`]). Nothing it reads is outside the locket's directory and the
-//! store.
+//! ([`evaluation::DERIVATIONS`]). It lists the locket's sealed files, and returns each secret a
+//! host reads with the file that holds it ([`secrets`]), and the notes of the evaluation. Nothing it reads is outside the locket's directory and the store.
 //!
 //! `build` copies the closure of each derivation not yet published to the cache in one `nix copy`,
 //! then publishes each on `locket:derivation@1`, conditional on its path holding no event. A
@@ -18,13 +18,14 @@
 
 mod error;
 pub mod evaluation;
+pub mod secrets;
 pub mod world;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bindings::exports::locket::deploy::deploy as wit;
 use locket::declaration::{Platform, World};
-use locket::deploy::{Component, Evaluated, Host, Requirements};
+use locket::deploy::{Component, Evaluated, Host, Note, Requirements, Secret, SecretFile};
 use locket::guest::component::types;
 use locket::guest::filesystem::{directory, failed};
 use locket::guest::{Topic, setting};
@@ -76,7 +77,61 @@ async fn evaluate() -> Result<Evaluated, Error> {
     }
     let arguments = evaluation::derivations(&manifest, &stated)?;
     let printed = eval(&granted, evaluation::DERIVATIONS, &arguments).await?;
-    evaluation::evaluated(&arguments, &printed, stated)
+    let files = sealed(&directory(&granted)?).await?;
+    evaluation::evaluated(&manifest, &arguments, &printed, stated, &files)
+}
+
+/// Returns the sealed files of the locket whose directory is `locket`: each
+/// `modules/<module>/<part>/secrets/<name>.secret`, `users/<user>/secrets/<name>.secret` and
+/// `secrets/<component>/<name>.secret` that is a [`SecretFile`].
+async fn sealed(locket: &Descriptor) -> Result<BTreeSet<SecretFile>, Error> {
+    const ANY: &str = "*";
+    let patterns: [&[&str]; 3] = [
+        &["modules", ANY, ANY, SecretFile::SECRETS],
+        &["users", ANY, SecretFile::SECRETS],
+        &[SecretFile::SECRETS, ANY],
+    ];
+    let mut files = BTreeSet::new();
+    for pattern in patterns {
+        let mut pending: Vec<(String, &[&str])> = vec![(String::new(), pattern)];
+        while let Some((path, rest)) = pending.pop() {
+            let below = if path.is_empty() {
+                None
+            } else {
+                match open(locket, &path).await? {
+                    Some(below) => Some(below),
+                    None => continue,
+                }
+            };
+            let listed = below.as_ref().unwrap_or(locket);
+            let at = |name: &str| {
+                if path.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{path}/{name}")
+                }
+            };
+            match rest {
+                [] => {
+                    for (name, kind) in entries(listed).await? {
+                        let file = matches!(kind, DescriptorType::RegularFile)
+                            .then(|| at(&name).parse::<SecretFile>().ok())
+                            .flatten();
+                        files.extend(file);
+                    }
+                }
+                [ANY, rest @ ..] => {
+                    for (name, kind) in entries(listed).await? {
+                        if matches!(kind, DescriptorType::Directory) {
+                            pending.push((at(&name), rest));
+                        }
+                    }
+                }
+                [named, rest @ ..] => pending.push((at(named), rest)),
+            }
+        }
+    }
+    Ok(files)
 }
 
 /// Runs nix to apply the function `function` of the flake in `directory` to `arguments`, and
@@ -314,6 +369,29 @@ impl From<Record> for wit::Record {
     }
 }
 
+impl From<Secret> for wit::Secret {
+    fn from(secret: Secret) -> wit::Secret {
+        wit::Secret {
+            name: secret.name.to_string(),
+            user: secret.user.map(|user| user.to_string()),
+            file: secret.file.to_string(),
+        }
+    }
+}
+
+impl From<Note> for wit::Note {
+    fn from(note: Note) -> wit::Note {
+        match note {
+            Note::Unsealed { host, user, secret } => wit::Note::Unsealed(wit::Unsealed {
+                host: host.into(),
+                user: user.to_string(),
+                secret: secret.to_string(),
+            }),
+            Note::Unread(file) => wit::Note::Unread(file.to_string()),
+        }
+    }
+}
+
 impl From<Bucket> for wit::Bucket {
     fn from(bucket: Bucket) -> wit::Bucket {
         wit::Bucket {
@@ -351,6 +429,11 @@ impl From<Requirements> for wit::Requirements {
                 })
                 .collect(),
             ports: requirements.ports.into(),
+            secrets: requirements
+                .secrets
+                .into_iter()
+                .map(wit::Secret::from)
+                .collect(),
         }
     }
 }
@@ -396,6 +479,7 @@ impl From<Evaluated> for wit::Evaluated {
                 .into_iter()
                 .map(|(name, component)| (name.into(), component.into()))
                 .collect(),
+            notes: evaluated.notes.into_iter().map(wit::Note::from).collect(),
         }
     }
 }

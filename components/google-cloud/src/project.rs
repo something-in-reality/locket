@@ -12,9 +12,8 @@ use wasip3::filesystem::types::Descriptor;
 use crate::archive::Archive;
 use crate::client::{Client, STORAGE, Upload};
 use crate::machine::{DISK, HOST, LOCKET, MACHINE_TYPE, ZONE};
-use crate::snapshots::Schedule;
 use crate::wire::Key;
-use crate::{bucket, machine, snapshots, wire};
+use crate::{bucket, machine, wire};
 
 /// The size of an upload's chunk.
 const CHUNK: usize = 32 * Upload::QUANTUM;
@@ -275,113 +274,21 @@ impl Project {
         self.client.remove(&format!("{STORAGE}b/{staging}")).await
     }
 
-    /// Returns the URL of the resource policies of the region of `zone`.
-    fn policies(&self, zone: &str) -> String {
-        let region = machine::region(zone);
-        self.client
-            .compute(&format!("regions/{region}/resourcePolicies"))
-    }
-
-    /// Returns the URL of the resource policy that snapshots the boot disk of `host` in `zone`.
-    fn policy(&self, host: &str, zone: &str) -> String {
-        let name = machine::instance(&self.locket, host);
-        format!("{}/{name}", self.policies(zone))
-    }
-
-    /// Returns the URL of the boot disk of `host` in `zone`.
-    fn disk(&self, host: &str, zone: &str) -> String {
-        let name = machine::instance(&self.locket, host);
-        self.client.compute(&format!("zones/{zone}/disks/{name}"))
-    }
-
-    /// Returns the resource policy that snapshots the boot disk of `host` in `zone`, where the
-    /// locket made it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Reject`] where the project holds a policy of its name the locket did not make.
-    async fn held_policy(&self, host: &str, zone: &str) -> Result<Option<wire::ResourcePolicy>> {
-        let policy: Option<wire::ResourcePolicy> =
-            self.client.find(&self.policy(host, zone)).await?;
-        match policy {
-            Some(policy) if !snapshots::marked(&policy, &self.locket) => {
-                Err(Error::Reject(format!(
-                    "resource policy `{}` was not made by this locket",
-                    policy.name
-                )))
-            }
-            policy => Ok(policy),
-        }
-    }
-
-    /// Makes the boot disk of `host` in `zone` snapshotted on `schedule`, or not at all where it
-    /// is `None`: makes or changes its resource policy and puts the disk under it, or takes the
-    /// disk from under it and deletes it.
-    async fn snapshot(&self, host: &str, zone: &str, schedule: Option<Schedule>) -> Result<()> {
-        let name = machine::instance(&self.locket, host);
-        let url = self.policy(host, zone);
-        let held = self.held_policy(host, zone).await?;
-        let disk = self.disk(host, zone);
-        let attached = self
-            .client
-            .find::<wire::Disk>(&disk)
-            .await?
-            .map(|found| snapshots::attached(&found, &name));
-        let link = json!({ "resourcePolicies": [url] });
-        match schedule {
-            Some(schedule) => {
-                let policy = snapshots::policy(&name, host, &self.locket, schedule);
-                let policies = self.policies(zone);
-                match &held {
-                    None => {
-                        self.client
-                            .operate(Method::POST, &policies, Some(&policy))
-                            .await?;
-                    }
-                    Some(held) if Schedule::of(held) != Some(schedule) => {
-                        self.client
-                            .operate(Method::PATCH, &url, Some(&policy))
-                            .await?;
-                    }
-                    Some(_) => {}
-                }
-                if attached == Some(false) {
-                    let add = format!("{disk}/addResourcePolicies");
-                    self.client.operate(Method::POST, &add, Some(&link)).await?;
-                }
-            }
-            None => {
-                if attached == Some(true) {
-                    let remove = format!("{disk}/removeResourcePolicies");
-                    self.client
-                        .operate(Method::POST, &remove, Some(&link))
-                        .await?;
-                }
-                if held.is_some() {
-                    self.client.delete(&url).await?;
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Makes `machine`, and returns it as the project holds it.
     async fn make(&self, machine: Machine) -> Result<Machine> {
-        let schedule = machine::stated(&machine)?;
+        machine::stated(&machine)?;
         self.unstage(&machine.host).await?;
         let made = self.insert(&machine, &self.staging(&machine.host)).await;
         let unstaged = self.unstage(&machine.host).await;
         let instance = made?;
         unstaged?;
-        let zone = &machine.settings[ZONE];
-        self.snapshot(&machine.host, zone, schedule).await?;
         self.held(&instance).await
     }
 
     /// Changes the machine `from` to `to`: its machine type, with the instance stopped, the
-    /// size of its boot disk, which only grows, its snapshot schedule, and its ports.
+    /// size of its boot disk, which only grows, and its ports.
     async fn change(&self, from: Machine, to: Machine) -> Result<Machine> {
-        let schedule = machine::stated(&to)?;
+        machine::stated(&to)?;
         let host = &to.host;
         let zone = &to.settings[ZONE];
         let name = machine::instance(&self.locket, host);
@@ -429,26 +336,15 @@ impl Project {
                 .operate(Method::POST, &resize, Some(&size))
                 .await?;
         }
-        self.snapshot(host, zone, schedule).await?;
         self.open(&to).await?;
         self.held(&self.client.instance(zone, &name).await?).await
     }
 
-    /// Returns the machine `instance` is, with the ports its firewall rule admits and the schedule
-    /// its boot disk is under.
+    /// Returns the machine `instance` is, with the ports its firewall rule admits.
     async fn held(&self, instance: &wire::Instance) -> Result<Machine> {
         let host = instance.labels.get(HOST).map_or("", String::as_str);
-        let zone = machine::last(&instance.zone);
         let rule = self.rule(host).await?;
-        let disk: Option<wire::Disk> = self.client.find(&self.disk(host, zone)).await?;
-        let policy = self.held_policy(host, zone).await?;
-        let held = machine::held(
-            instance,
-            &self.locket,
-            rule.as_slice(),
-            disk.as_slice(),
-            policy.as_slice(),
-        );
+        let held = machine::held(instance, &self.locket, rule.as_slice());
         held.ok_or_else(|| {
             Error::Reject(format!(
                 "instance `{}` was not made by this locket",
@@ -468,11 +364,9 @@ impl Project {
     pub(crate) async fn machines(&self) -> Result<Vec<Machine>> {
         let instances = self.client.instances().await?;
         let firewalls = self.client.firewalls().await?;
-        let disks = self.client.disks().await?;
-        let policies = self.client.policies().await?;
-        let held = instances.iter().filter_map(|instance| {
-            machine::held(instance, &self.locket, &firewalls, &disks, &policies)
-        });
+        let held = instances
+            .iter()
+            .filter_map(|instance| machine::held(instance, &self.locket, &firewalls));
         Ok(held.collect())
     }
 }
@@ -481,16 +375,7 @@ impl Account<Machine> for Project {
     async fn plan(&self, stated: Vec<Machine>) -> Result<Vec<Change<Machine>>> {
         let instances = self.client.instances().await?;
         let firewalls = self.client.firewalls().await?;
-        let disks = self.client.disks().await?;
-        let policies = self.client.policies().await?;
-        machine::plan(
-            stated,
-            &instances,
-            &firewalls,
-            &disks,
-            &policies,
-            &self.locket,
-        )
+        machine::plan(stated, &instances, &firewalls, &self.locket)
     }
 
     async fn apply(&self, change: Change<Machine>) -> Result<Outcome<Machine>> {
@@ -512,7 +397,6 @@ impl Account<Machine> for Project {
                 if self.rule(&machine.host).await?.is_some() {
                     self.client.delete(&self.firewall(&machine.host)).await?;
                 }
-                self.snapshot(&machine.host, zone, None).await?;
                 Ok(Outcome::Deleted)
             }
         }

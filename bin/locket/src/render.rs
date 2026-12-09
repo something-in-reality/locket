@@ -8,6 +8,7 @@ use std::fmt;
 
 use anstyle::{AnsiColor, Style};
 use locket::declaration::{Component, Declaration, Grants, Host, Mode, Source};
+use locket::deploy::Note;
 use locket::kernel::{Diagnostic, State, Status};
 use locket::nix::{Derivation, Stage, Switch};
 use locket::provider::{Change, Outcome};
@@ -35,6 +36,8 @@ pub enum Mark {
     Failed,
     /// `○`, dimmed: does not answer.
     Silent,
+    /// `!`, yellow: a note, which changes nothing.
+    Note,
 }
 
 impl Mark {
@@ -50,6 +53,7 @@ impl Mark {
             Mark::Working => ('…', Style::new().dimmed()),
             Mark::Failed => ('✗', red.on_default()),
             Mark::Silent => ('○', Style::new().dimmed()),
+            Mark::Note => ('!', yellow.on_default()),
         }
     }
 }
@@ -372,6 +376,11 @@ pub fn outcome<R: fmt::Display>(provider: &str, outcome: &Outcome<R>) -> Line {
         Outcome::Failed(_) => Mark::Failed,
     };
     Line::new(mark, format!("{provider}: {outcome}"))
+}
+
+/// Returns the line of `note`, a note of the evaluation of the files.
+pub fn note(note: &Note) -> Line {
+    Line::new(Mark::Note, note.to_string())
 }
 
 /// Returns a line for each derivation of `unbuilt` the deploy builds, by what it is the

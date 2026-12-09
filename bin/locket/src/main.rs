@@ -18,6 +18,7 @@ use identity::{Credential, Host};
 use kernel::proc::System;
 use kernel::wire::Iroh;
 use kernel::{Directories, Kernel};
+use locket::deploy::SecretFile;
 use locket::{Name, Report, native};
 use locket_cli::files::{self, Files};
 use locket_cli::{Command, Exit, Machine, Options, Release, host, key, new, update};
@@ -83,17 +84,22 @@ enum Verb {
         #[arg(last = true)]
         command: Vec<String>,
     },
-    /// Seals a component's secret into the locket's directory, read from the terminal or from
-    /// standard input.
+    /// Seals a secret at its path in the locket's directory: typed at the terminal without echo,
+    /// or else standard input to its end; or, with `--from`, the file sealed at another path.
     Seal {
         #[command(flatten)]
         locket: Locket,
-        /// The component, as `locket.toml` names it.
-        component: Name,
-        /// The secret, as the component's `secrets` name it.
-        secret: String,
+        /// The secret's path, ending in `.secret`: a module's
+        /// `modules/<module>/<part>/secrets/<name>.secret`, a user's
+        /// `users/<user>/secrets/<name>.secret`, or a component's
+        /// `secrets/<component>/<name>.secret`.
+        path: SecretFile,
+        /// Seals the file sealed at OLD, a path in the locket's directory, as PATH, and removes
+        /// OLD.
+        #[arg(long, value_name = "OLD")]
+        from: Option<PathBuf>,
     },
-    /// Makes the key, or shows its words.
+    /// Makes the key, prints it as words or restores it from them.
     Key {
         #[command(subcommand)]
         command: KeyVerb,
@@ -125,8 +131,10 @@ struct Locket {
 enum KeyVerb {
     /// Makes a new key, where none is.
     New,
-    /// Prints the key as 24 words, to a terminal.
-    Words,
+    /// Prints the key's 24 words at the terminal.
+    Export,
+    /// Writes the key, where none is, from its 24 words typed at the terminal.
+    Import,
     /// Writes a host's credential to a new file, for a machine no provider makes.
     Credential {
         #[command(flatten)]
@@ -204,26 +212,31 @@ async fn run(verb: Verb) -> Result<Exit> {
             let code = command(&locket)?.ssh(host, user, &argv).await?;
             std::process::exit(code.into());
         }
-        Verb::Seal {
-            locket,
-            component,
-            secret,
-        } => {
+        Verb::Seal { locket, path, from } => {
             let files = Files::read(&directory(&locket)?)?;
-            let value = read_secret(&format!("{component}'s {secret}: "))?;
-            files::seal(&key::read()?, &files, &component, &secret, &value)?;
-            anstream::eprintln!(
-                "sealed `{}`",
-                files::secret(component.as_str(), &secret).display()
-            );
+            let root = key::read()?;
+            match from {
+                Some(from) => {
+                    files::moved(&root, &files, &from, &path)?;
+                    anstream::eprintln!("sealed `{path}` from `{}`", from.display());
+                }
+                None => {
+                    let value = read_secret(&format!("secret for {path}: "))?;
+                    files::seal(&root, &files, &path, &value)?;
+                    anstream::eprintln!("sealed `{path}`");
+                }
+            }
             Ok(Exit::Converged)
         }
         Verb::Key {
             command: KeyVerb::New,
         } => key::new().map(|()| Exit::Converged),
         Verb::Key {
-            command: KeyVerb::Words,
-        } => key::words().map(|()| Exit::Converged),
+            command: KeyVerb::Export,
+        } => key::export().map(|()| Exit::Converged),
+        Verb::Key {
+            command: KeyVerb::Import,
+        } => key::import().map(|()| Exit::Converged),
         Verb::Key {
             command: KeyVerb::Credential { locket, host, path },
         } => {
@@ -319,12 +332,12 @@ fn state() -> Result<PathBuf> {
 
 /// Returns a secret: typed at the terminal after `prompt`, without echo, or else standard input
 /// to its end.
-fn read_secret(prompt: &str) -> Result<Vec<u8>> {
+fn read_secret(prompt: &str) -> Result<zeroize::Zeroizing<Vec<u8>>> {
     if std::io::stdin().is_terminal() {
         let line = rpassword::prompt_password(prompt).context("failed to read the secret")?;
-        return Ok(line.into_bytes());
+        return Ok(zeroize::Zeroizing::new(line.into_bytes()));
     }
-    let mut value = Vec::new();
+    let mut value = zeroize::Zeroizing::new(Vec::new());
     std::io::stdin()
         .read_to_end(&mut value)
         .context("failed to read the secret")?;

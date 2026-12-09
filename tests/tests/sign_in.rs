@@ -320,20 +320,28 @@ impl Test {
         session(&headers).expect("the link gives a token")
     }
 
-    /// Returns each file of the directory `secrets` is granted on `host`, and its content: none
-    /// before the directory is made.
+    /// Returns each file of the directory `secrets` is granted on `host`, in it or below it, by
+    /// its path there, and its content: none before the directory is made.
     async fn placed(&self, host: &str) -> BTreeMap<String, String> {
-        let Ok(entries) = std::fs::read_dir(self.secrets(host)) else {
-            return BTreeMap::new();
-        };
-        entries
-            .map(|entry| {
+        let mut placed = BTreeMap::new();
+        let mut pending = vec![(String::new(), self.secrets(host))];
+        while let Some((prefix, directory)) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(&directory) else {
+                continue;
+            };
+            for entry in entries {
                 let entry = entry.expect("an entry");
                 let name = entry.file_name().into_string().expect("a UTF-8 name");
-                let content = std::fs::read_to_string(entry.path()).expect("the file reads");
-                (name, content)
-            })
-            .collect()
+                let path = format!("{prefix}{name}");
+                if entry.file_type().expect("its type").is_dir() {
+                    pending.push((format!("{path}/"), entry.path()));
+                } else {
+                    let content = std::fs::read_to_string(entry.path()).expect("the file reads");
+                    placed.insert(path, content);
+                }
+            }
+        }
+        placed
     }
 }
 
@@ -474,10 +482,11 @@ async fn resend_sends_each_message_of_locket_mail_once_to_the_vendor_and_a_messa
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn secrets_writes_each_setting_as_a_file_a_sealed_one_opened_and_removes_the_file_of_a_setting_the_next_declaration_lacks()
+async fn secrets_writes_each_setting_as_a_file_at_its_path_a_sealed_one_opened_and_removes_the_file_of_a_setting_the_next_declaration_lacks()
  {
     let mut test = built().await;
     let sealed = kernel::setting::seal(&test.host(EDGE), "secrets", "token", "re_123");
+    let netrc = kernel::setting::seal(&test.host(EDGE), "secrets", "dyl/netrc", "machine a");
     test.declare(|declaration| {
         let secrets = declaration
             .components
@@ -489,10 +498,15 @@ async fn secrets_writes_each_setting_as_a_file_a_sealed_one_opened_and_removes_t
                 "token".to_owned(),
                 Setting::Sealed(BTreeMap::from([(Name::from_static(EDGE), sealed)])),
             ),
+            (
+                "dyl/netrc".to_owned(),
+                Setting::Sealed(BTreeMap::from([(Name::from_static(EDGE), netrc)])),
+            ),
         ]);
     });
     test.publish(&test.signed()).await;
     let expected = BTreeMap::from([
+        ("dyl/netrc".to_owned(), "machine a".to_owned()),
         ("greeting".to_owned(), "hello".to_owned()),
         ("token".to_owned(), "re_123".to_owned()),
     ]);
@@ -503,6 +517,7 @@ async fn secrets_writes_each_setting_as_a_file_a_sealed_one_opened_and_removes_t
             .get_mut("secrets")
             .expect("`secrets` is placed");
         secrets.settings.remove("greeting");
+        secrets.settings.remove("dyl/netrc");
     });
     test.publish(&test.signed()).await;
     let expected = BTreeMap::from([("token".to_owned(), "re_123".to_owned())]);
