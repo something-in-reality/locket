@@ -83,6 +83,10 @@ in
     };
   };
 
+  # The host's own firewall admits its endpoint's port, so a peer reaches the endpoint directly
+  # wherever the network before the host admits it.
+  networking.firewall.allowedUDPPorts = [ config.locket.port ];
+
   locket.persistence.cache = [ "/var/lib/locket" ];
 
   systemd.tmpfiles.settings.locket."/run/secrets".d = {
