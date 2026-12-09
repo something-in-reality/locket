@@ -15,9 +15,7 @@ workspace = true
 test-utils = []
 
 [dependencies]
-runtime.workspace = true
 schema.workspace = true
-log.workspace = true
 bytes.workspace = true
 futures.workspace = true
 thiserror.workspace = true

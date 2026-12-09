@@ -1,7 +1,8 @@
 //! The Google Cloud project, as one request reaches it: its machines and its buckets.
 
 use http::Method;
-use locket::schema::provider::{Bucket, Change, Machine, Outcome};
+use locket::schema::provider::bucket::{self as buckets, Bucket};
+use locket::schema::provider::machine::{self as machines, Machine};
 use locket::schema::{Error, Result};
 use provider::Account;
 use provider::image::{self, File, Image};
@@ -11,7 +12,7 @@ use wasip3::filesystem::types::Descriptor;
 
 use crate::archive::Archive;
 use crate::client::{Client, STORAGE, Upload};
-use crate::machine::{DISK, HOST, LOCKET, MACHINE_TYPE, ZONE};
+use crate::machine::{DISK, HOST, LOCKET, MACHINE_TYPE, Settings, ZONE};
 use crate::wire::Key;
 use crate::{bucket, machine, wire};
 
@@ -176,7 +177,7 @@ impl Project {
     /// Makes the instance of `machine` through the bucket `staging`, and returns it as the
     /// project holds it.
     async fn insert(&self, machine: &Machine, staging: &str) -> Result<wire::Instance> {
-        let zone = &machine.settings[ZONE];
+        let zone = machine::stated(machine)?.zone;
         let bucket = json!({
             "name": staging,
             "location": machine::region(zone),
@@ -201,7 +202,7 @@ impl Project {
         let labels = json!({ LOCKET: self.locket, HOST: machine.host });
         self.import(&volume, staging, VOLUME, labels, None).await?;
         let instance =
-            machine::insert(machine, &self.locket, self.client.project(), &boot, &volume);
+            machine::insert(machine, &self.locket, self.client.project(), &boot, &volume)?;
         let instances = self.client.compute(&format!("zones/{zone}/instances"));
         self.client
             .operate(Method::POST, &instances, Some(&instance))
@@ -288,17 +289,16 @@ impl Project {
     /// Changes the machine `from` to `to`: its machine type, with the instance stopped, the
     /// size of its boot disk, which only grows, and its ports.
     async fn change(&self, from: Machine, to: Machine) -> Result<Machine> {
-        machine::stated(&to)?;
+        let Settings {
+            zone,
+            machine_type,
+            disk,
+        } = machine::stated(&to)?;
         let host = &to.host;
-        let zone = &to.settings[ZONE];
         let name = machine::instance(&self.locket, host);
-        let size = |machine: &Machine| {
-            machine
-                .settings
-                .get(DISK)
-                .and_then(|disk| disk.parse::<u64>().ok())
-        };
-        let grown = match (size(&from), size(&to)) {
+        let held =
+            provider::setting(&from.settings, DISK).and_then(|disk| disk.parse::<u64>().ok());
+        let grown = match (held, disk) {
             (Some(held), Some(stated)) if stated < held => {
                 return Err(Error::Reject(format!(
                     "the disk of machine `{host}` is {held} GiB, and a disk does not shrink"
@@ -310,8 +310,7 @@ impl Project {
         let instance = self
             .client
             .compute(&format!("zones/{zone}/instances/{name}"));
-        let machine_type = &to.settings[MACHINE_TYPE];
-        if from.settings.get(MACHINE_TYPE) != Some(machine_type) {
+        if provider::setting(&from.settings, MACHINE_TYPE) != Some(machine_type) {
             let set = json!({ "machineType": format!("zones/{zone}/machineTypes/{machine_type}") });
             self.client
                 .operate(Method::POST, &format!("{instance}/stop"), None)
@@ -372,18 +371,20 @@ impl Project {
 }
 
 impl Account<Machine> for Project {
-    async fn plan(&self, stated: Vec<Machine>) -> Result<Vec<Change<Machine>>> {
+    async fn plan(&self, stated: Vec<Machine>) -> Result<Vec<machines::Change>> {
         let instances = self.client.instances().await?;
         let firewalls = self.client.firewalls().await?;
         machine::plan(stated, &instances, &firewalls, &self.locket)
     }
 
-    async fn apply(&self, change: Change<Machine>) -> Result<Outcome<Machine>> {
+    async fn apply(&self, change: machines::Change) -> Result<machines::Outcome> {
+        use machines::{Change, Outcome, Update};
+
         match change {
             Change::Create(machine) => Ok(Outcome::Made(self.make(machine).await?)),
-            Change::Update { from, to } => Ok(Outcome::Made(self.change(from, to).await?)),
+            Change::Update(Update { from, to }) => Ok(Outcome::Made(self.change(from, to).await?)),
             Change::Delete(machine) => {
-                let zone = machine.settings.get(ZONE).ok_or_else(|| {
+                let zone = provider::setting(&machine.settings, ZONE).ok_or_else(|| {
                     Error::Reject(format!("machine `{}` states no `{ZONE}`", machine.host))
                 })?;
                 let name = machine::instance(&self.locket, &machine.host);
@@ -404,7 +405,7 @@ impl Account<Machine> for Project {
 }
 
 impl Account<Bucket> for Project {
-    async fn plan(&self, stated: Vec<Bucket>) -> Result<Vec<Change<Bucket>>> {
+    async fn plan(&self, stated: Vec<Bucket>) -> Result<Vec<buckets::Change>> {
         let stated = stated
             .iter()
             .map(bucket::stated)
@@ -412,7 +413,9 @@ impl Account<Bucket> for Project {
         bucket::plan(stated, &self.client.buckets().await?, &self.locket)
     }
 
-    async fn apply(&self, change: Change<Bucket>) -> Result<Outcome<Bucket>> {
+    async fn apply(&self, change: buckets::Change) -> Result<buckets::Outcome> {
+        use buckets::{Change, Outcome, Update};
+
         let unheld =
             |name: &str| Error::Reject(format!("bucket `{name}` was not made by this locket"));
         match change {
@@ -425,9 +428,10 @@ impl Account<Bucket> for Project {
                     .map(Outcome::Made)
                     .ok_or_else(|| unheld(&made.name))
             }
-            Change::Update { from, to } => {
+            Change::Update(Update { from, to }) => {
                 let to = bucket::stated(&to)?;
-                if from.settings.get(bucket::LOCATION) != to.settings.get(bucket::LOCATION) {
+                let location = provider::setting(&to.settings, bucket::LOCATION);
+                if provider::setting(&from.settings, bucket::LOCATION) != location {
                     return Err(Error::Reject(format!(
                         "bucket `{}` keeps the location it was made in",
                         to.name
@@ -438,7 +442,8 @@ impl Account<Bucket> for Project {
                 found
                     .and_then(|found| bucket::held(&found, &self.locket))
                     .ok_or_else(|| unheld(&to.name))?;
-                let class = json!({ "storageClass": to.settings[bucket::STORAGE_CLASS] });
+                let class = provider::setting(&to.settings, bucket::STORAGE_CLASS);
+                let class = json!({ "storageClass": class });
                 let made: wire::Bucket =
                     self.client.call(Method::PATCH, &url, Some(&class)).await?;
                 bucket::held(&made, &self.locket)

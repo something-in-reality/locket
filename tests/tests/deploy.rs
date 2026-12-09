@@ -1,78 +1,50 @@
 //! `deploy` on the test locket, each test named as the rule it states.
 //!
-//! One host, `exeter`, the store host, runs `log`, `blob`, `deploy` and the test's own component,
-//! which imports `locket:deploy/deploy` as the command does. `deploy` reads the locket's files
-//! from [`LOCKET`], and the directories nix names from the host's store, where the test writes a
-//! copy of this tree's components. It runs against the test locket's stand-in program `nix`,
-//! which answers each evaluation as nix's would, and hands each `nix copy` to the real `nix` of the
-//! dev shell, its store a directory of its own, publishing to the real `nix-cache` on a free port
-//! of loopback. Each component is declared with the memory and grants its `component.toml`
-//! states; the components are built first, by `nix/gate`, and read from
-//! `target/wasm32-wasip3/release`.
+//! `deploy` runs in the test locket's operator kernel, as it runs in the command's, with the
+//! settings the command gives it: the locket's directory and the cache's port. One host,
+//! `exeter`, is the store host. `deploy` runs against the test locket's stand-in program `nix`,
+//! which prints each configuration as nix's would, or fails as nix does, and hands each
+//! `nix copy` to the real `nix` of the dev shell, its store a directory of its own, publishing to
+//! the real `nix-cache` on a free port of loopback in the same kernel. Each component is stated
+//! with the memory and grants its `component.toml` states; the components are built first, by
+//! `nix/gate`, and read from `target/wasm32-wasip3/release`.
 
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Debug;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
-use common::{Probe, TEST, copy, free, granted, requirements, source, until, wasm, within, worlds};
+use common::{ask, free, name, requirements, source, until, wasm, within, worlds};
 use futures::future::BoxFuture;
-use kernel::Function;
+use kernel::Kernel;
 use kernel::test::{Locket, Output};
+use log::Offset;
 use nix_store::cache::PORT;
 use nix_store::proc::nix;
-use runtime::proc::Command;
-use schema::Name;
-use schema::declaration::{Platform, Setting, Use, World};
-use schema::deploy::{Component, Evaluated, Host, Requirements};
-use schema::interface::DEPLOY;
-use schema::nix::{Derivation, Narinfo, StorePath};
-use schema::provider::Ports;
+use runtime::Command;
+use schema::blob::Object;
+use schema::declaration::{Component, Setting, Source, World};
+use schema::deploy::{Build, Derivation, Evaluate, Evaluated, Forward, Host, Network, Secrets};
+use schema::nix::{Narinfo, StorePath};
+use schema::provider::dns::{Kind, Record};
+use schema::provider::machine::{Platform, Ports};
 use schema::setting::DIRECTORY;
-use schema::{Error, Event as _};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use schema::{Error, Event as _, Hash};
+use serde_json::{Value, json};
 use wit_parser::{Resolve, WorldItem, WorldKey};
 
-/// The host: the store host, and the one `deploy` runs on.
+/// The store host.
 const HOST: &str = "exeter";
 
 /// The component under test.
-const DEPLOY_COMPONENT: &str = "deploy";
+const DEPLOY: &str = "deploy";
 
 /// The cache's component.
 const CACHE: &str = "nix-cache";
 
 /// The locket's directory, which `deploy`'s grant reads.
 const LOCKET: &str = "/locket";
-
-/// The locket's `locket.toml`: a Linux host with modules, which builds, and a Mac with none.
-const LOCKET_TOML: &str = r#"
-name = "home"
-stores = ["exeter"]
-
-[hosts.exeter]
-platform = "x86_64-linux"
-modules = ["base"]
-
-[hosts.laptop]
-platform = "aarch64-darwin"
-
-[components.nix]
-hosts = ["exeter"]
-
-[components.nix-cache]
-hosts = ["exeter", "laptop"]
-settings = { port = "5000" }
-"#;
-
-/// The components `locket.toml` places, each from this tree's `components/`.
-const PLACED: [&str; 2] = ["nix", "nix-cache"];
-
-/// The directory of the store that holds the release's source, as nix names it.
-const SOURCE: &str = "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-source";
 
 /// The derivation of `exeter`'s system, as the stand-in prints it.
 const SYSTEM: &str = "/nix/store/1c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-nixos-system-exeter.drv";
@@ -92,23 +64,6 @@ in rec {
   c = link "c" "${b}";
 }
 "#;
-
-/// Returns the text of the `component.toml` of the component `name`.
-fn component_toml(name: &str) -> String {
-    let path = source(name).join(manifest::Requirements::FILE);
-    std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()))
-}
-
-/// Returns the directory nix names of the placed component `name`.
-fn directory(name: &str) -> String {
-    format!("{SOURCE}/components/{name}")
-}
-
-/// Returns the derivation the stand-in prints of the placed component `name`.
-fn derivation(name: &str) -> String {
-    format!("/nix/store/2c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-{name}.drv")
-}
 
 /// How a run of the real nix ended.
 #[derive(Debug)]
@@ -198,30 +153,28 @@ impl Nix {
     }
 }
 
-/// The test locket's stand-in `nix`: it records each command, answers each evaluation as nix's
-/// would, or fails it as nix does, and hands each copy to the real nix.
+/// What the stand-in prints of `nixosConfigurations`.
+#[derive(Debug, Clone)]
+enum Configurations {
+    /// The configurations, by name.
+    Printed(Value),
+    /// nix's error, of which this is the message.
+    Fails(String),
+}
+
+/// The test locket's stand-in `nix`: it records each command, prints the configurations of the
+/// locket's flake or fails as nix does, and hands each copy to the real nix.
 #[derive(Debug, Clone, Default)]
 struct StandIn {
     commands: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
-/// What the stand-in prints of the function `components` of the locket's flake.
-#[derive(Debug, Clone)]
-enum Components {
-    /// Each placed component, in [`SOURCE`].
-    Placed,
-    /// The directory named, for each placed component.
-    At(String),
-    /// nix's error, of which this is the message.
-    Fails(String),
-}
-
 impl StandIn {
-    /// Returns the program: it prints `components` of the function `components`, and hands each
-    /// copy to `copier`.
+    /// Returns the program: it prints `configurations` of `nixosConfigurations`, none of
+    /// `darwinConfigurations`, and hands each copy to `copier`.
     fn program(
         &self,
-        components: Components,
+        configurations: Configurations,
         copier: Option<Arc<Nix>>,
     ) -> impl Fn(Command, Vec<u8>) -> BoxFuture<'static, Output> + Send + Sync + 'static {
         let commands = Arc::clone(&self.commands);
@@ -231,26 +184,16 @@ impl StandIn {
                 .lock()
                 .expect("the commands")
                 .push(arguments.clone());
-            let applies = |function: &str| {
-                arguments
-                    .iter()
-                    .any(|argument| argument.starts_with(&format!("locket: locket.{function} ")))
-            };
-            let printed = |json: serde_json::Value| Output {
+            let names = |output: &str| arguments.iter().any(|a| a.ends_with(&format!("#{output}")));
+            let printed = |json: Value| Output {
                 stdout: json.to_string().into(),
                 ..Output::default()
             };
-            let output = if applies("components") {
-                match &components {
-                    Components::Placed => {
-                        printed(PLACED.iter().map(|&name| (name, directory(name))).collect())
-                    }
-                    Components::At(path) => {
-                        printed(PLACED.iter().map(|&name| (name, path.clone())).collect())
-                    }
-                    Components::Fails(message) => {
-                        let error =
-                            serde_json::json!({ "action": "msg", "level": 0, "msg": message });
+            let output = if names("nixosConfigurations") {
+                match &configurations {
+                    Configurations::Printed(json) => printed(json.clone()),
+                    Configurations::Fails(message) => {
+                        let error = json!({ "action": "msg", "level": 0, "msg": message });
                         Output {
                             stderr: format!("@nix {error}").into(),
                             status: 1,
@@ -258,14 +201,8 @@ impl StandIn {
                         }
                     }
                 }
-            } else if applies("derivations") {
-                printed(serde_json::json!({
-                    "hosts": { "exeter": {
-                        "system": SYSTEM,
-                        "requirements": { "names": [], "records": [], "buckets": {}, "tcp": [22], "udp": [], "secrets": { "services": [], "users": {} } },
-                    } },
-                    "components": PLACED.iter().map(|&name| (name, derivation(name))).collect::<serde_json::Value>(),
-                }))
+            } else if names("darwinConfigurations") {
+                printed(json!({}))
             } else {
                 Output::default()
             };
@@ -288,136 +225,33 @@ impl StandIn {
         }
     }
 
-    /// Returns each command that applies the function `function`, or names the subcommand
-    /// `function`.
-    fn count(&self, function: &str) -> usize {
+    /// Returns how many commands name the subcommand `subcommand`.
+    fn count(&self, subcommand: &str) -> usize {
         let commands = self.commands.lock().expect("the commands");
-        let named = |arguments: &&Vec<String>| {
-            arguments.iter().any(|argument| {
-                argument == function || argument.starts_with(&format!("locket: locket.{function} "))
-            })
-        };
+        let named = |arguments: &&Vec<String>| arguments.iter().any(|a| a == subcommand);
         commands.iter().filter(named).count()
     }
-
-    /// Returns the arguments of the first command that applies `function`.
-    fn applied(&self, function: &str) -> Option<String> {
-        let commands = self.commands.lock().expect("the commands");
-        let prefix = format!("locket: locket.{function} ");
-        commands
-            .iter()
-            .flatten()
-            .find(|argument| argument.starts_with(&prefix))
-            .cloned()
-    }
 }
 
-/// A test locket running `deploy`, and `nix-cache` where a test copies.
-type Test = common::Test;
-
-/// Returns the running test locket with `deploy` against `program`, and `nix-cache` where
-/// `cache`, each as its `component.toml` states, with the locket's files in [`LOCKET`] and the
-/// placed components in the store.
-async fn built<F>(program: F, cache: bool) -> Test
-where
-    F: Fn(Command, Vec<u8>) -> BoxFuture<'static, Output> + Send + Sync + 'static,
-{
-    let temporary = tempfile::tempdir().expect("a temporary directory");
-    let world = World {
-        imports: vec![DEPLOY.into()],
-        exports: Vec::new(),
-    };
-    let granted = granted(&[
-        (Derivation::TOPIC, &[Use::Read]),
-        (Narinfo::TOPIC, &[Use::Read]),
-    ]);
-    let port = free();
-    let builder = Locket::builder().seed(17).host(HOST).stores(&[HOST]);
-    let mut builder = builder
-        .native(&[HOST], world, |_, _| Probe)
-        .edit(TEST, |test| test.grants.topics = granted)
-        .program("nix", program);
-    let mut names = vec![DEPLOY_COMPONENT];
-    if cache {
-        names.push(CACHE);
-    }
-    for name in names {
-        let requirements = requirements(&source(name));
-        for (topic, &keep) in &requirements.topics {
-            builder = builder.topic(topic, keep);
-        }
-        let mut values = BTreeMap::from([(PORT.to_owned(), port.to_string())]);
-        if name == DEPLOY_COMPONENT {
-            values.insert(DIRECTORY.to_owned(), LOCKET.to_owned());
-        }
-        let grants = requirements
-            .grants(&name.parse().expect("a name"), &values)
-            .unwrap_or_else(|error| panic!("`{name}`: {error}"));
-        builder = builder
-            .component(name, wasm(name), &[HOST])
-            .edit(name, move |component| {
-                component.memory = requirements.memory;
-                component.grants = grants;
-                component.settings = values
-                    .into_iter()
-                    .map(|(name, value)| (name, Setting::Value(value)))
-                    .collect();
-            });
-    }
-    let locket = builder.build().await;
-    let root = locket.directories(HOST).root;
-    let files = root.join(LOCKET.trim_start_matches('/'));
-    std::fs::create_dir_all(&files).expect("the locket's directory is created");
-    std::fs::write(files.join(manifest::Manifest::FILE), LOCKET_TOML)
-        .expect("locket.toml is written");
-    for name in PLACED {
-        let placed = root.join(directory(name).trim_start_matches('/'));
-        std::fs::create_dir_all(&placed).expect("the component's directory is created");
-        for file in ["world.wit", manifest::Requirements::FILE] {
-            std::fs::copy(source(name).join(file), placed.join(file)).expect("the file is copied");
-        }
-        copy(&source(name).join("deps"), &placed.join("deps"));
-    }
-    within(120, locket.running()).await;
-    Test::new(locket, temporary, ())
-}
-
-impl Test {
-    /// Sends `deploy` the request `function` with `params`, and returns its answer.
-    async fn ask<P: Serialize, R: DeserializeOwned>(
-        &self,
-        function: &str,
-        params: &P,
-    ) -> Result<R, Error> {
-        let function = Function {
-            component: DEPLOY_COMPONENT,
-            interface: DEPLOY,
-            name: function,
-        };
-        let response = self
-            .locket
-            .host(HOST)
-            .call::<_, Result<R, Error>>(TEST, function, None, params);
-        let response = within(600, response).await;
-        let response = response.unwrap_or_else(|error| panic!("`deploy` does not answer: {error}"));
-        response.value
-    }
-
-    /// Returns what the locket's files evaluate to.
-    async fn evaluate(&self) -> Result<Evaluated, Error> {
-        self.ask("evaluate", &()).await
-    }
-
-    /// Has `deploy` copy and publish `derivations`.
-    async fn build(&self, derivations: &[Derivation]) -> Result<(), Error> {
-        self.ask("build", &(derivations,)).await
-    }
-
-    /// Returns whether `locket:narinfo@1` holds the narinfo of `path`.
-    async fn cached(&self, path: &StorePath) -> bool {
-        let narinfo = self.newest(&Narinfo::TOPIC, path.hash_part()).await;
-        narinfo.is_some()
-    }
+/// Returns `exeter`'s configuration as nix prints it: its system, a name it serves with a record,
+/// the ports its firewall admits, and the sealed files it reads.
+fn exeter() -> Value {
+    json!({
+        "exeter": {
+            "system": SYSTEM,
+            "platform": "x86_64-linux",
+            "requirements": {
+                "network": {
+                    "mail.example.org": {
+                        "ports": { "25": 2525 },
+                        "records": [{ "type": "MX", "value": "10 mail.example.org" }],
+                    },
+                },
+                "firewall": { "tcp": [80, 443], "udp": [7842] },
+                "secrets": { "services": ["resend-key"], "users": { "dyl": ["netrc"] } },
+            },
+        },
+    })
 }
 
 /// Returns the interfaces `world.wit` of the component `name` imports and exports, as
@@ -438,98 +272,189 @@ fn world(name: &str) -> World {
     }
 }
 
-/// Returns `evaluated` with each world's interfaces in order.
-fn sorted(mut evaluated: Evaluated) -> Evaluated {
-    for component in evaluated.components.values_mut() {
-        component.world.imports.sort();
-        component.world.exports.sort();
+/// Returns the component `name` as the command states it in its kernel: its blob, its world,
+/// and the memory and grants its `component.toml` states, with its settings and `given`.
+fn stated(name: &str, given: &BTreeMap<String, String>) -> Component {
+    let requirements = requirements(&source(name));
+    let mut values = requirements.settings.clone();
+    values.extend(given.clone());
+    let grants = requirements
+        .grants(&self::name(name), &values)
+        .unwrap_or_else(|error| panic!("`{name}`: {error}"));
+    let bytes = std::fs::read(wasm(name)).expect("the WebAssembly");
+    Component {
+        source: Source::Blob(Object {
+            hash: Hash::of(&bytes),
+            size: bytes.len() as u64,
+        }),
+        world: world(name),
+        hosts: Vec::new(),
+        names: Vec::new(),
+        settings: values
+            .into_iter()
+            .map(|(setting, value)| (setting, Setting::Value(value)))
+            .collect(),
+        grants,
+        memory: requirements.memory,
     }
-    evaluated
+}
+
+/// A test locket, and the operator's kernel running `deploy` and, where a test copies,
+/// `nix-cache`.
+struct Test {
+    _locket: Locket,
+    operator: Kernel,
+    _directory: tempfile::TempDir,
+}
+
+/// Returns the test locket with `exeter`, the store host, and the operator's kernel running
+/// `deploy` against `program`, and `nix-cache` where `cache`, with the locket's directory under
+/// its root and handed the declaration.
+async fn built<F>(program: F, cache: bool) -> Test
+where
+    F: Fn(Command, Vec<u8>) -> BoxFuture<'static, Output> + Send + Sync + 'static,
+{
+    let mut builder = Locket::builder()
+        .seed(17)
+        .host(HOST)
+        .stores(&[HOST])
+        .program("nix", program);
+    let mut names = vec![DEPLOY];
+    if cache {
+        names.push(CACHE);
+    }
+    for name in &names {
+        builder = builder.component(name, wasm(name), &[]);
+    }
+    let locket = builder.build().await;
+    within(120, locket.running()).await;
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let directories = kernel::Directories {
+        root: directory.path().join("root"),
+        state: directory.path().join("state"),
+    };
+    for path in ["locket", "nix/store"] {
+        std::fs::create_dir_all(directories.root.join(path)).expect("the directory");
+    }
+    let given = BTreeMap::from([
+        (PORT.to_owned(), free().to_string()),
+        (DIRECTORY.to_owned(), LOCKET.to_owned()),
+    ]);
+    let components = names
+        .iter()
+        .map(|component| (name(component), stated(component, &given)));
+    let operator = locket.operator(components, directories).await;
+    let operator = operator
+        .start()
+        .await
+        .expect("the operator's kernel starts");
+    operator
+        .declare(locket.sign(locket.declaration()))
+        .expect("the operator's kernel takes the declaration");
+    Test {
+        _locket: locket,
+        operator,
+        _directory: directory,
+    }
+}
+
+impl Test {
+    /// Has `deploy` evaluate the configurations `hosts`.
+    async fn evaluate(&self, hosts: &[&str]) -> Result<Evaluated, Error> {
+        let evaluate = Evaluate {
+            hosts: hosts.iter().map(|&host| host.to_owned()).collect(),
+            apps: Vec::new(),
+        };
+        ask(&self.operator, None, &name(DEPLOY), evaluate).await
+    }
+
+    /// Has `deploy` copy and publish `derivations`.
+    async fn build(&self, derivations: &[Derivation]) -> Result<(), Error> {
+        let build = Build {
+            derivations: derivations.to_vec(),
+        };
+        ask(&self.operator, None, &name(DEPLOY), build).await
+    }
+
+    /// Returns whether `locket:narinfo@1` holds the narinfo of `path`.
+    async fn cached(&self, path: &StorePath) -> bool {
+        let log = self.operator.log();
+        let topic = Narinfo::TOPIC;
+        let event = until(|| log.get(&topic, path.hash_part())).await;
+        event.is_some_and(|event| event.value.is_some())
+    }
+
+    /// Returns every event of `locket:derivation@1`, in order.
+    async fn derivations(&self) -> Vec<log::Event> {
+        let log = self.operator.log();
+        let topic = schema::nix::Derivation::TOPIC;
+        until(|| log.range(&topic, Offset::from(0), 4096)).await
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_locket_s_files_evaluate_to_each_host_s_system_and_requirements_and_each_component_s_world_and_requirements_and_a_component_of_the_release_has_no_derivation()
- {
+async fn a_configuration_evaluates_to_its_system_its_names_its_firewall_and_what_it_reads() {
     let stand_in = StandIn::default();
-    let test = built(stand_in.program(Components::Placed, None), false).await;
-    let evaluated = test.evaluate().await.expect("the files evaluate");
-    let linux = |path: &str| Derivation {
-        path: StorePath(path.into()),
-        platform: Platform::X86_64Linux,
-    };
-    let required = Requirements {
-        ports: Ports {
-            tcp: vec![22],
-            udp: Vec::new(),
+    let test = built(
+        stand_in.program(Configurations::Printed(exeter()), None),
+        false,
+    )
+    .await;
+    let evaluated = test.evaluate(&[HOST]).await.expect("the files evaluate");
+    let host = Host {
+        system: Derivation {
+            path: SYSTEM.into(),
+            platform: Platform::X8664Linux,
         },
-        ..Requirements::default()
-    };
-    let exeter = Host {
-        system: linux(SYSTEM),
-        requirements: required,
-    };
-    let component = |name: &str| Component {
-        derivation: None,
-        world: world(name),
-        requirements: component_toml(name),
+        network: vec![Network {
+            name: "mail.example.org".into(),
+            ports: vec![Forward { port: 25, to: 2525 }],
+            records: vec![Record {
+                name: "mail.example.org".into(),
+                kind: Kind::Mx,
+                value: "10 mail.example.org".into(),
+            }],
+        }],
+        firewall: Ports {
+            tcp: vec![80, 443],
+            udp: vec![7842],
+        },
+        secrets: Secrets {
+            services: vec!["resend-key".into()],
+            users: vec![("dyl".into(), vec!["netrc".into()])],
+        },
     };
     let expected = Evaluated {
-        hosts: BTreeMap::from([(Name::from_static(HOST), exeter)]),
-        components: PLACED
-            .iter()
-            .map(|&name| (Name::from_static(name), component(name)))
-            .collect(),
-        notes: Vec::new(),
+        hosts: vec![(HOST.into(), host)],
+        apps: Vec::new(),
     };
-    assert_eq!(sorted(evaluated), sorted(expected));
-    let applied = stand_in
-        .applied("derivations")
-        .expect("the derivations are evaluated");
-    let settings = BTreeMap::from([(PORT.to_owned(), "5000".to_owned())]);
-    let sockets = requirements(&source(CACHE)).sockets(&Name::from_static(CACHE), &settings);
-    let listen = sockets.expect("the cache's sockets").listen;
-    let stated = format!(
-        r#"\"listen\":{}"#,
-        serde_json::to_string(&listen).expect("JSON")
-    );
-    assert!(applied.contains(&stated), "{applied}");
-    assert_eq!(
-        (stand_in.count("components"), stand_in.count("derivations")),
-        (1, 1)
-    );
+    assert_eq!(evaluated, expected);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_file_nix_refuses_to_evaluate_is_rejected_with_nix_s_last_lines() {
+async fn a_configuration_the_flake_lacks_is_rejected() {
+    let stand_in = StandIn::default();
+    let test = built(
+        stand_in.program(Configurations::Printed(exeter()), None),
+        false,
+    )
+    .await;
+    assert!(matches!(
+        test.evaluate(&[HOST, "york"]).await,
+        Err(Error::Reject(_))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flake_nix_refuses_to_evaluate_is_rejected_with_nix_s_last_lines() {
     let stand_in = StandIn::default();
     let message = "error: undefined variable 'nixosSystem'";
-    let test = built(
-        stand_in.program(Components::Fails(message.into()), None),
-        false,
-    )
-    .await;
-    assert_eq!(test.evaluate().await, Err(Error::Reject(message.into())));
+    let configurations = Configurations::Fails(message.into());
+    let test = built(stand_in.program(configurations, None), false).await;
     assert_eq!(
-        (stand_in.count("components"), stand_in.count("derivations")),
-        (1, 0)
+        test.evaluate(&[HOST]).await,
+        Err(Error::Reject(message.into()))
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_directory_outside_the_store_is_never_read() {
-    let stand_in = StandIn::default();
-    let test = built(stand_in.program(Components::At(LOCKET.into()), None), false).await;
-    assert!(matches!(test.evaluate().await, Err(Error::Reject(_))));
-    let escaping = StandIn::default();
-    let test = built(
-        escaping.program(Components::At(format!("{SOURCE}/../../..{LOCKET}")), None),
-        false,
-    )
-    .await;
-    assert!(matches!(test.evaluate().await, Err(Error::Reject(_))));
-    for stand_in in [stand_in, escaping] {
-        assert_eq!(stand_in.count("derivations"), 0);
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -541,39 +466,32 @@ async fn build_copies_each_derivation_s_closure_to_the_cache_and_publishes_each_
         source.instantiate("c").await,
     );
     let stand_in = StandIn::default();
+    let configurations = Configurations::Printed(exeter());
     let test = built(
-        stand_in.program(Components::Placed, Some(Arc::clone(&source))),
+        stand_in.program(configurations, Some(Arc::clone(&source))),
         true,
     )
     .await;
     let linux = |path: &StorePath| Derivation {
-        path: path.clone(),
-        platform: Platform::X86_64Linux,
+        path: path.to_string(),
+        platform: Platform::X8664Linux,
     };
     let derivations = [linux(&c), linux(&b)];
     until(|| test.build(&derivations)).await;
     for path in [&a, &b, &c] {
         assert!(test.cached(path).await, "the cache holds `{path}`");
     }
-    let published = test.events(&Derivation::TOPIC).await;
-    let keys: Vec<String> = published.iter().map(|event| event.key.clone()).collect();
-    assert_eq!(keys.len(), 2, "{keys:?}");
-    assert_eq!(
-        BTreeSet::from_iter(keys),
-        BTreeSet::from([b.to_string(), c.to_string()])
-    );
-    for event in &published {
-        let value = event.value.as_deref().expect("a derivation");
-        let derivation: Derivation = schema::decode(value).expect("a derivation event");
-        assert!(derivations.contains(&derivation), "{derivation:?}");
-    }
+    let published = test.derivations().await;
+    let keys: BTreeSet<String> = published.iter().map(|event| event.key.clone()).collect();
+    assert_eq!(published.len(), 2, "{keys:?}");
+    assert_eq!(keys, BTreeSet::from([b.to_string(), c.to_string()]));
     assert_eq!(stand_in.count("copy"), 1);
     assert_eq!(test.build(&derivations).await, Ok(()));
-    assert_eq!(test.events(&Derivation::TOPIC).await.len(), 2);
+    assert_eq!(test.derivations().await.len(), 2);
     assert_eq!(stand_in.count("copy"), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_built_component_imports_and_exports_exactly_what_its_world_wit_states() {
-    worlds(&[(DEPLOY_COMPONENT, source(DEPLOY_COMPONENT))]).await;
+    worlds(&[(DEPLOY, source(DEPLOY))]).await;
 }

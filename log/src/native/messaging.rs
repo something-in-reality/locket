@@ -1,29 +1,35 @@
 //! `locket:messaging` over the log, as bindgen links it for one importer: a message sent on a
 //! topic is an event appended to it with the empty key, and a message handed to a consumer is an
-//! event, its key, offset, author, host and time its metadata ([`received`]).
+//! event, its key, offset, author, author's host and time its metadata ([`received`]).
 
-use runtime::bindings::messaging::types::{self, Metadata};
-use runtime::bindings::{Client, Message};
+use super::bindings::locket::messaging::types::{self, Metadata};
+use super::{Client, Message};
 use schema::Topic;
 use schema::declaration::Use;
 use wasmtime::component::{Accessor, Resource};
 
 use super::bindings::locket::messaging::producer;
-use super::{Access, Served, View};
+use super::{Context, Served, View};
 use crate::{Error, Event, Put};
 
 /// What a function of `locket:messaging` answers: a value, or the package's `error`.
 type Answer<T> = wasmtime::Result<Result<T, types::Error>>;
 
-/// Returns `event`, whose value is `data`, as a message received on its topic.
+/// Returns `event`, whose value is `data`, as a message received on its topic: its author is
+/// the component that appended it, and its host the component's, or the principal where it is
+/// no component.
 pub(crate) fn received(event: &Event, data: Vec<u8>) -> Message {
-    let metadata = vec![
+    let placement = event.author.placement();
+    let author = placement.map_or_else(|| event.author.to_string(), |at| at.component.to_string());
+    let mut metadata = vec![
         ("key".to_owned(), event.key.clone()),
         ("offset".to_owned(), event.offset.to_string()),
-        ("author".to_owned(), event.author.clone()),
-        ("host".to_owned(), event.host.clone()),
+        ("author".to_owned(), author),
         ("time".to_owned(), event.time.to_string()),
     ];
+    if let Some(placement) = placement {
+        metadata.push(("host".to_owned(), placement.host.to_string()));
+    }
     Message {
         topic: Some(event.topic.to_string()),
         data,
@@ -146,7 +152,7 @@ impl<T> producer::HostWithStore<T> for Served {
 }
 
 /// Appends `data` to `topic` as the importer's.
-async fn publish(access: &Access, topic: &str, data: Vec<u8>) -> Result<(), types::Error> {
+async fn publish(access: &Context, topic: &str, data: Vec<u8>) -> Result<(), types::Error> {
     let denied = || types::Error::PermissionDenied(format!("`{topic}` is not granted"));
     let Ok(topic) = topic.parse::<Topic>() else {
         return Err(types::Error::Other(format!("invalid topic `{topic}`")));

@@ -1,8 +1,7 @@
-//! [`Error`], why the locket's files do not evaluate, or their derivations are not published.
+//! [`Error`], why the locket's files or an app do not evaluate, or their derivations are not
+//! published.
 
-use locket::schema::deploy::{SecretFile, SecretName};
-
-/// Why the locket's files do not evaluate, or their derivations are not published.
+/// Why the locket's files or an app do not evaluate, or their derivations are not published.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// A request of locket failed: a program did not start, or the log or a file did not answer.
@@ -14,22 +13,10 @@ pub enum Error {
     /// A file the evaluation reads is absent.
     #[error("`{0}` is missing")]
     Missing(String),
-    /// `locket.toml` is refused.
-    #[error("invalid `locket.toml`")]
-    Manifest(#[source] manifest::Error),
-    /// A component's `component.toml` is refused.
-    #[error("invalid `component.toml` of `{component}`")]
-    Requirements {
-        /// The component.
-        component: String,
-        /// Why it is refused.
-        #[source]
-        source: manifest::Error,
-    },
-    /// A component's world does not resolve.
+    /// An app's world does not resolve.
     #[error("the world of `{component}` does not resolve: {message}")]
     World {
-        /// The component.
+        /// The app.
         component: String,
         /// What `wit-parser` reports.
         message: String,
@@ -45,31 +32,9 @@ pub enum Error {
         /// The value.
         value: String,
     },
-    /// A host's system, or a component, has no builder: no component on a host of the platform
-    /// it is built on watches `locket:derivation@1`.
-    #[error("no builder runs on the platform `{0}` is built on")]
-    NoBuilder(locket::schema::Name),
-    /// A host's service reads a secret no module of the host holds.
-    #[error(
-        "`{host}` reads the secret `{secret}`, which no module it takes holds: seal \
-         `modules/<module>/<part>/secrets/{secret}.secret`"
-    )]
-    Unsealed {
-        /// The host.
-        host: locket::schema::Name,
-        /// The secret.
-        secret: SecretName,
-    },
-    /// A host reads a secret several files it may read it from hold.
-    #[error("`{host}` reads the secret `{secret}`, which each of {} holds", .files.iter().map(|file| format!("`{file}`")).collect::<Vec<_>>().join(", "))]
-    SealedTwice {
-        /// The host.
-        host: locket::schema::Name,
-        /// The secret.
-        secret: SecretName,
-        /// The files that hold it.
-        files: Vec<SecretFile>,
-    },
+    /// The locket's flake states no configuration of a host asked for.
+    #[error("the locket's flake has no configuration `{0}`")]
+    Unconfigured(String),
 }
 
 impl From<nix_store::Error> for Error {

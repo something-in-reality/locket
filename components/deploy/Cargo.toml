@@ -15,7 +15,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 locket = { workspace = true, features = ["filesystem"] }
-manifest.workspace = true
 nix-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true

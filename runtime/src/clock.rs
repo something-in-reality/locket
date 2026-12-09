@@ -30,26 +30,26 @@ impl<C: Clock + ?Sized> Clock for Arc<C> {
 
 /// The host's clocks.
 #[derive(Debug, Clone, Copy)]
-pub struct System {
+pub struct SystemClock {
     start: Instant,
 }
 
-impl System {
+impl SystemClock {
     /// Returns the host's clocks, the monotonic one beginning now.
-    pub fn new() -> System {
-        System {
+    pub fn new() -> SystemClock {
+        SystemClock {
             start: Instant::now(),
         }
     }
 }
 
-impl Default for System {
-    fn default() -> System {
-        System::new()
+impl Default for SystemClock {
+    fn default() -> SystemClock {
+        SystemClock::new()
     }
 }
 
-impl Clock for System {
+impl Clock for SystemClock {
     fn now(&self) -> Duration {
         SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)

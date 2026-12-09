@@ -4,8 +4,8 @@
 #
 # locket.secrets.services.<unit>.<name> = true: the sealed file
 # `modules/<module>/<part>/secrets/<name>.secret` of a part the host is, which the systemd service
-# <unit> reads as its credential <name> (`LoadCredential=`). The unit is one a module defines, and
-# the name is no user's. The service starts once each of its files is written
+# <unit> reads as its credential <name> (`LoadCredential=`). The name is no user's. The service
+# starts once each of its files is written
 # (`ConditionPathExists=`), and the path unit `locket-secrets-<unit>` restarts it, through
 # `locket-restart@<unit>`, each time one is written: the first write starts it, a later one
 # restarts it with the new value.
@@ -13,16 +13,11 @@
 # locket.secrets.users.<name> = true | { path; }: the sealed file each of the host's users reads:
 # the user's own `users/<user>/secrets/<name>.secret`, or else a part's of that name. The default
 # ACL tmpfiles sets on /run/secrets/<user> gives the user each file written there to read. With a
-# path, hjem links that path below the user's home to the user's copy.
+# path, that path below the user's home links to the user's copy (users.nix).
 #
 # locket.requirements.secrets: what the host reads, as `deploy` reads it: the names its units
 # read, each once, and the names each user reads, by user.
-{
-  config,
-  lib,
-  options,
-  ...
-}:
+{ config, lib, ... }:
 let
   inherit (lib) mkOption types;
   cfg = config.locket.secrets;
@@ -33,15 +28,6 @@ let
 
   # The names the host's units read, each once.
   services = lib.sort lib.lessThan (lib.unique (lib.concatLists (lib.attrValues readers)));
-
-  # Whether a module other than this one defines the unit `unit`, under the conditions that hold.
-  defined =
-    unit:
-    lib.any (
-      definition:
-      definition.file != toString ./secrets.nix
-      && lib.any (value: value ? ${unit}) (lib.dischargeProperties definition.value)
-    ) options.systemd.services.definitionsWithLocations;
 
   # A path below a home: relative, of plain components, without `.`, `..` or empty ones.
   relative =
@@ -60,9 +46,6 @@ let
     // {
       description = "relative path of plain components";
     };
-
-  # The users' files that are linked below their homes, by name.
-  linked = lib.filterAttrs (_: secret: secret.path != null) cfg.users;
 in
 {
   options.locket.secrets = {
@@ -108,12 +91,7 @@ in
   };
 
   config = {
-    assertions =
-      map (unit: {
-        assertion = defined unit;
-        message = "unit `${unit}` of `locket.secrets.services` is defined by no module";
-      }) (lib.attrNames readers)
-      ++ map (name: {
+    assertions = map (name: {
         assertion = !lib.elem name config.locket.users;
         message = "secret `${name}` of `locket.secrets.services` is named as the user `${name}`, whose secrets are at `${directory}/${name}`";
       }) services;
@@ -159,11 +137,5 @@ in
         }
       ) config.locket.users
     );
-
-    hjem.users = lib.genAttrs config.locket.users (user: {
-      files = lib.mapAttrs' (
-        name: secret: lib.nameValuePair secret.path { source = "${directory}/${user}/${name}"; }
-      ) linked;
-    });
   };
 }

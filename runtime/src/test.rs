@@ -13,11 +13,12 @@ use futures::future::BoxFuture;
 use schema::Hash;
 use schema::declaration::World;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use wasmtime::component::types::ComponentExtern;
 
 use crate::inner::lock;
 use crate::proc::{Command, Process};
 pub use crate::web::Vendor;
-use crate::{Clock, Proc, runtime};
+use crate::{Clock, Proc, link, runtime};
 
 /// A clock of tokio's time, paused in a test: the wall clock begins at `epoch`.
 #[derive(Debug, Clone, Copy)]
@@ -131,18 +132,16 @@ impl Compiled {
         runtime::compile(hash, wasm).await.map(Compiled)
     }
 
-    /// Returns the component's world: the interfaces it imports and exports.
+    /// Returns the component's world: the interfaces it imports and exports, but those of types
+    /// alone.
     pub fn world(&self) -> World {
         let (ty, engine) = (self.0.component_type(), runtime::engine());
+        let named = |(name, item): (&str, ComponentExtern<'_>)| {
+            (!link::types_only(&item.ty, engine)).then(|| name.to_owned())
+        };
         World {
-            imports: ty
-                .imports(engine)
-                .map(|(name, _)| name.to_owned())
-                .collect(),
-            exports: ty
-                .exports(engine)
-                .map(|(name, _)| name.to_owned())
-                .collect(),
+            imports: ty.imports(engine).filter_map(named).collect(),
+            exports: ty.exports(engine).filter_map(named).collect(),
         }
     }
 }

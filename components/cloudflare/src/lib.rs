@@ -10,10 +10,10 @@
 //! ones a plan holds, and a stated record whose type and name a record without it holds is
 //! refused.
 
-use bindings::exports::locket::dns::provider as wit;
+use bindings::exports::locket::dns::provider::Guest;
 use locket::component::types;
 use locket::schema::Result;
-use locket::schema::provider::{Change, Kind, Outcome, Record};
+use locket::schema::provider::dns::{Change, Outcome, Record};
 use locket::setting;
 use provider::Account as _;
 
@@ -33,22 +33,13 @@ pub const TOKEN: &str = "token";
 /// The component: it exports `locket:dns/provider`.
 struct Component;
 
-impl wit::Guest for Component {
-    async fn plan(
-        records: Vec<wit::Record>,
-    ) -> std::result::Result<Vec<wit::Change>, types::Error> {
-        let changes = account()?
-            .plan(records.into_iter().map(Record::from).collect())
-            .await?;
-        Ok(changes.into_iter().map(wit::Change::from).collect())
+impl Guest for Component {
+    async fn plan(records: Vec<Record>) -> std::result::Result<Vec<Change>, types::Error> {
+        Ok(account()?.plan(records).await?)
     }
 
-    async fn apply(
-        changes: Vec<wit::Change>,
-    ) -> std::result::Result<Vec<wit::Outcome>, types::Error> {
-        let changes = changes.into_iter().map(Change::from).collect();
-        let outcomes = provider::apply(&account()?, changes).await?;
-        Ok(outcomes.into_iter().map(wit::Outcome::from).collect())
+    async fn apply(changes: Vec<Change>) -> std::result::Result<Vec<Outcome>, types::Error> {
+        Ok(provider::apply(&account()?, changes).await?)
     }
 }
 
@@ -58,94 +49,6 @@ fn account() -> Result<Cloudflare> {
         setting(TOKEN)?,
         &setting::<String>(locket::schema::setting::LOCKET)?,
     ))
-}
-
-impl From<wit::Kind> for Kind {
-    fn from(kind: wit::Kind) -> Kind {
-        match kind {
-            wit::Kind::A => Kind::A,
-            wit::Kind::Aaaa => Kind::Aaaa,
-            wit::Kind::Caa => Kind::Caa,
-            wit::Kind::Cname => Kind::Cname,
-            wit::Kind::Mx => Kind::Mx,
-            wit::Kind::Ns => Kind::Ns,
-            wit::Kind::Srv => Kind::Srv,
-            wit::Kind::Tlsa => Kind::Tlsa,
-            wit::Kind::Txt => Kind::Txt,
-        }
-    }
-}
-
-impl From<Kind> for wit::Kind {
-    fn from(kind: Kind) -> wit::Kind {
-        match kind {
-            Kind::A => wit::Kind::A,
-            Kind::Aaaa => wit::Kind::Aaaa,
-            Kind::Caa => wit::Kind::Caa,
-            Kind::Cname => wit::Kind::Cname,
-            Kind::Mx => wit::Kind::Mx,
-            Kind::Ns => wit::Kind::Ns,
-            Kind::Srv => wit::Kind::Srv,
-            Kind::Tlsa => wit::Kind::Tlsa,
-            Kind::Txt => wit::Kind::Txt,
-        }
-    }
-}
-
-impl From<wit::Record> for Record {
-    fn from(record: wit::Record) -> Record {
-        Record {
-            name: record.name,
-            kind: record.kind.into(),
-            value: record.value,
-        }
-    }
-}
-
-impl From<Record> for wit::Record {
-    fn from(record: Record) -> wit::Record {
-        wit::Record {
-            name: record.name,
-            kind: record.kind.into(),
-            value: record.value,
-        }
-    }
-}
-
-impl From<wit::Change> for Change<Record> {
-    fn from(change: wit::Change) -> Change<Record> {
-        match change {
-            wit::Change::Create(record) => Change::Create(record.into()),
-            wit::Change::Update(wit::Update { from, to }) => Change::Update {
-                from: from.into(),
-                to: to.into(),
-            },
-            wit::Change::Delete(record) => Change::Delete(record.into()),
-        }
-    }
-}
-
-impl From<Change<Record>> for wit::Change {
-    fn from(change: Change<Record>) -> wit::Change {
-        match change {
-            Change::Create(record) => wit::Change::Create(record.into()),
-            Change::Update { from, to } => wit::Change::Update(wit::Update {
-                from: from.into(),
-                to: to.into(),
-            }),
-            Change::Delete(record) => wit::Change::Delete(record.into()),
-        }
-    }
-}
-
-impl From<Outcome<Record>> for wit::Outcome {
-    fn from(outcome: Outcome<Record>) -> wit::Outcome {
-        match outcome {
-            Outcome::Made(record) => wit::Outcome::Made(record.into()),
-            Outcome::Deleted => wit::Outcome::Deleted,
-            Outcome::Failed(reason) => wit::Outcome::Failed(reason),
-        }
-    }
 }
 
 /// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Component`].
@@ -159,6 +62,7 @@ mod bindings {
         world: "locket:cloudflare-component/cloudflare",
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
+            "locket:dns/types@1.0.0": ::locket::schema::provider::dns,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:http/types@0.3.2": ::wasip3::http::types,
             "wasi:http/client@0.3.2": ::wasip3::http::client,

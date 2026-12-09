@@ -29,7 +29,7 @@ use crate::machine::{MAX_KEY, Machine, blocking};
 use crate::network::Network;
 use crate::wire::{AppendReply, Operation, Request, Rpc, Transport};
 use crate::{Admit, Peers};
-use schema::{Keep, Topic};
+use schema::{Keep, Principal, Topic};
 
 /// The interval of the leader's heartbeats, in milliseconds.
 const HEARTBEAT: u64 = 250;
@@ -204,9 +204,9 @@ impl Server {
             .map_err(Error::from)
     }
 
-    /// Answers `request`, which the log on `host` sent.
-    pub async fn handle(&self, host: &str, request: Vec<u8>) -> Vec<u8> {
-        self.inner.handle(host, request).await
+    /// Answers `request`, which `from` sent: the `log` of a host, or the operator.
+    pub async fn handle(&self, from: &Principal, request: Vec<u8>) -> Vec<u8> {
+        self.inner.handle(from, request).await
     }
 
     /// Returns what the server holds, which its host's clients reach it by.
@@ -214,10 +214,10 @@ impl Server {
         Arc::downgrade(&self.inner)
     }
 
-    /// Returns this host's own client, which reaches this server without `Peers`.
+    /// Returns the log as `author`, of this host, reaches it: this server without `Peers`.
     #[must_use]
-    pub fn log(&self) -> Log {
-        Log::local(&self.inner)
+    pub fn log(&self, author: Principal) -> Log {
+        Log::local(&self.inner, author)
     }
 }
 
@@ -466,40 +466,43 @@ impl Inner {
         }
     }
 
-    /// Answers `request`, which the log on `host` sent.
-    pub(crate) async fn handle(&self, host: &str, request: Vec<u8>) -> Vec<u8> {
+    /// Answers `request`, which `from` sent: the `log` of a host, or the operator.
+    pub(crate) async fn handle(&self, from: &Principal, request: Vec<u8>) -> Vec<u8> {
         match decode::<Request>(&request) {
             Err(error) => {
                 let refused = Failure::Refused(format!("malformed request: {error}"));
                 encode(&Err::<(), _>(refused))
             }
-            Ok(Request::Raft { to, rpc }) => self.rpc(host, &to, *rpc).await,
+            Ok(Request::Raft { to, rpc }) => self.rpc(from, &to, *rpc).await,
             Ok(Request::Identify) => {
-                let identified = self.store_host(host).map(|()| self.member.store);
+                let identified = self.store_host(from).map(|()| self.member.store);
                 encode(&identified)
             }
-            Ok(Request::Log { author, operation }) => {
-                self.operate(host, &author, operation, true).await
+            Ok(Request::Log { author, operation }) if from.vouches(&author) => {
+                self.operate(&author, operation, true).await
             }
-            Ok(Request::Forward {
-                host: origin,
-                author,
-                operation,
-            }) => match self.store_host(host) {
-                Ok(()) => self.operate(&origin, &author, operation, false).await,
+            Ok(Request::Log { author, .. }) => {
+                let refused = Failure::Refused(format!("{from} may not ask as {author}"));
+                encode(&Err::<(), _>(refused))
+            }
+            Ok(Request::Forward { author, operation }) => match self.store_host(from) {
+                Ok(()) => self.operate(&author, operation, false).await,
                 Err(refused) => encode(&Err::<(), _>(refused)),
             },
         }
     }
 
-    /// Returns whether `host` is a store host: a member configured, or the host of a store Raft
+    /// Returns whether `from` is a store host's: a member configured, or the host of a store Raft
     /// holds.
     ///
     /// # Errors
     ///
-    /// [`Failure::Unavailable`] while this store has no members configured, as `host` may yet be
-    /// one; [`Failure::Refused`] if the members configured and those Raft holds exclude `host`.
-    fn store_host(&self, host: &str) -> Result<(), Failure> {
+    /// [`Failure::Unavailable`] while this store has no members configured, as `from` may yet be
+    /// one's; [`Failure::Refused`] if the members configured and those Raft holds exclude it.
+    fn store_host(&self, from: &Principal) -> Result<(), Failure> {
+        let Some(host) = from.placement().map(|placement| placement.host.as_str()) else {
+            return Err(Failure::Refused(format!("{from} is no store host")));
+        };
         let held = self
             .raft
             .voter_ids()
@@ -516,9 +519,9 @@ impl Inner {
         Err(Failure::Refused(format!("`{host}` is not a store host")))
     }
 
-    /// Answers a Raft RPC to the store `to` from the store host `host`.
-    async fn rpc(&self, host: &str, to: &Member, rpc: Rpc) -> Vec<u8> {
-        if let Err(refused) = self.store_host(host) {
+    /// Answers a Raft RPC to the store `to` from the store host `from` is of.
+    async fn rpc(&self, from: &Principal, to: &Member, rpc: Rpc) -> Vec<u8> {
+        if let Err(refused) = self.store_host(from) {
             return encode(&Err::<(), _>(refused));
         }
         if *to != self.member {
@@ -571,30 +574,24 @@ impl Inner {
         installed.map_err(|error| Failure::store(&error))
     }
 
-    /// Answers `operation`, which `author` on `host` asked: as the leader, or, where `forward`
-    /// and another store leads, with the leader's answer.
+    /// Answers `operation`, which `author` asked: as the leader, or, where `forward` and another
+    /// store leads, with the leader's answer.
     ///
     /// A store that knows no leader first waits for one, for at most [`DEADLINE`]: a store
     /// configured a moment before has not yet elected one, and one not yet configured may be.
-    async fn operate(
-        &self,
-        host: &str,
-        author: &str,
-        operation: Operation,
-        forward: bool,
-    ) -> Vec<u8> {
+    async fn operate(&self, author: &Principal, operation: Operation, forward: bool) -> Vec<u8> {
         let leader = self.leader().await;
         if forward
             && let Some(leader) = leader
             && leader != self.member
         {
-            return self.forward(&leader.host, host, author, operation).await;
+            return self.forward(&leader.host, author, operation).await;
         }
         match operation {
-            Operation::Append(puts) => encode(&self.append(host, author, puts).await),
+            Operation::Append(puts) => encode(&self.append(author, puts).await),
             Operation::Get { topic, key } => {
                 let read = move |machine: &Machine, topic: &Topic| machine.get(topic, &key);
-                encode(&self.read(host, author, topic, read).await)
+                encode(&self.read(author, topic, read).await)
             }
             Operation::Keys {
                 topic,
@@ -604,28 +601,23 @@ impl Inner {
                 let read = move |machine: &Machine, topic: &Topic| {
                     machine.keys(topic, after.as_deref(), limit)
                 };
-                encode(&self.read(host, author, topic, read).await)
+                encode(&self.read(author, topic, read).await)
             }
             Operation::Range { topic, from, limit } => {
                 let read =
                     move |machine: &Machine, topic: &Topic| machine.range(topic, from, limit);
-                encode(&self.read(host, author, topic, read).await)
+                encode(&self.read(author, topic, read).await)
             }
-            Operation::Next { topic, from } => encode(&self.next(host, author, topic, from).await),
+            Operation::Next { topic, from } => encode(&self.next(author, topic, from).await),
         }
     }
 
-    /// Appends `puts` as `author`'s on `host`, stamped with this leader's time.
-    async fn append(
-        &self,
-        host: &str,
-        author: &str,
-        puts: Vec<Put>,
-    ) -> Result<Range<Offset>, Failure> {
+    /// Appends `puts` as `author`'s, stamped with this leader's time.
+    async fn append(&self, author: &Principal, puts: Vec<Put>) -> Result<Range<Offset>, Failure> {
         for put in &puts {
-            if !self.admit.appends(host, author, &put.topic) {
+            if !self.admit.appends(author, &put.topic) {
                 let topic = &put.topic;
-                let reason = format!("`{author}` on `{host}` does not append to `{topic}`");
+                let reason = format!("{author} does not append to `{topic}`");
                 return Err(Failure::Refused(reason));
             }
             let length = put.key.len();
@@ -635,8 +627,7 @@ impl Inner {
             }
         }
         let command = Command::Append {
-            host: host.to_owned(),
-            author: author.to_owned(),
+            author: author.clone(),
             time: (self.now)(),
             puts,
         };
@@ -654,31 +645,29 @@ impl Inner {
         }
     }
 
-    /// Returns what `read` reads of `topic` once the read is linearizable, where `author` on
-    /// `host` reads it.
+    /// Returns what `read` reads of `topic` once the read is linearizable, where `author` reads
+    /// it.
     async fn read<T: Send + 'static>(
         &self,
-        host: &str,
-        author: &str,
+        author: &Principal,
         topic: Topic,
         read: impl FnOnce(&Machine, &Topic) -> io::Result<T> + Send + 'static,
     ) -> Result<T, Failure> {
-        self.reads(host, author, &topic)?;
+        self.reads(author, &topic)?;
         self.linearize().await?;
         let machine = self.machine.clone();
         Ok(blocking(move || read(&machine, &topic)).await?)
     }
 
     /// Returns the first event of `topic` at or after `from`, waiting for it for at most
-    /// [`WAIT`], where `author` on `host` reads it.
+    /// [`WAIT`], where `author` reads it.
     async fn next(
         &self,
-        host: &str,
-        author: &str,
+        author: &Principal,
         topic: Topic,
         from: Offset,
     ) -> Result<Option<Event>, Failure> {
-        self.reads(host, author, &topic)?;
+        self.reads(author, &topic)?;
         self.linearize().await?;
         let deadline = tokio::time::Instant::now() + WAIT;
         let mut end = self.machine.end();
@@ -697,18 +686,10 @@ impl Inner {
         }
     }
 
-    /// Sends `operation`, which `author` on `host` asked, to the leader on `leader`, and returns
-    /// its answer.
-    async fn forward(
-        &self,
-        leader: &str,
-        host: &str,
-        author: &str,
-        operation: Operation,
-    ) -> Vec<u8> {
+    /// Sends `operation`, which `author` asked, to the leader on `leader`, and returns its answer.
+    async fn forward(&self, leader: &str, author: &Principal, operation: Operation) -> Vec<u8> {
         let request = Request::Forward {
-            host: host.to_owned(),
-            author: author.to_owned(),
+            author: author.clone(),
             operation,
         };
         match self.peers.send(leader, encode(&request)).await {
@@ -737,12 +718,12 @@ impl Inner {
         leader(&metrics.await.ok()?)
     }
 
-    /// Returns whether `author` on `host` reads `topic`.
-    fn reads(&self, host: &str, author: &str, topic: &Topic) -> Result<(), Failure> {
-        if self.admit.reads(host, author, topic) {
+    /// Returns whether `author` reads `topic`.
+    fn reads(&self, author: &Principal, topic: &Topic) -> Result<(), Failure> {
+        if self.admit.reads(author, topic) {
             return Ok(());
         }
-        let reason = format!("`{author}` on `{host}` does not read `{topic}`");
+        let reason = format!("{author} does not read `{topic}`");
         Err(Failure::Refused(reason))
     }
 }

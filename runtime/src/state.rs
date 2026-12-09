@@ -13,7 +13,7 @@ use http::Extensions;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use schema::declaration::{Component, Declaration, Grants, Mode, Sockets, Source};
-use schema::{Name, Placement};
+use schema::{Name, Principal};
 use tokio::io::AsyncWrite;
 use wasmtime::component::{Linker, ResourceTable};
 use wasmtime::{ResourceLimiter, bail, format_err};
@@ -64,8 +64,8 @@ pub(crate) enum Error {
 /// A component that imports an interface of a native component, as the native links it: the
 /// component, its linker, and the slots of its instances' state.
 pub struct Importer<'a> {
-    /// The component, on this host.
-    pub placement: &'a Placement,
+    /// The principal the component acts as.
+    pub principal: &'a Principal,
     /// The component as the declaration states it: its world and its grants.
     pub component: &'a Component,
     /// The linker of its imports.
@@ -76,7 +76,7 @@ pub struct Importer<'a> {
 impl fmt::Debug for Importer<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Importer")
-            .field("placement", &self.placement)
+            .field("principal", &self.principal)
             .finish_non_exhaustive()
     }
 }
@@ -98,6 +98,12 @@ impl fmt::Debug for State {
 }
 
 impl State {
+    /// Returns the instance's resource table: where native code that calls an export pushes the
+    /// resources it hands the instance ([`Kernel::export`](crate::Kernel::export)).
+    pub fn table(&mut self) -> &mut ResourceTable {
+        &mut self.table
+    }
+
     /// Returns the instance's resource table, and the value of type `X` a native component put in
     /// its slot as it linked the instance's component ([`Importer::slot`]): the projection a
     /// native's bindings' `add_to_linker` is given.
@@ -178,7 +184,7 @@ impl State {
                 inner: Arc::downgrade(inner),
                 component: name.clone(),
             },
-            config: crate::setting::variables(&inner.credential, declaration, name, component)?,
+            config: crate::setting::variables(&inner.identity, declaration, name, component)?,
             slots,
             memory: Memory {
                 limit: usize::try_from(component.memory).unwrap_or(usize::MAX),
@@ -223,9 +229,10 @@ impl WasiHttpView for State {
 }
 
 /// Returns the linker of the imports of `component`, the component `name` of `declaration` on
-/// `inner`'s host, and the slots its natives put: each import in its world or of a package served
-/// with no grant, a `wasi:` interface but `wasi:http/handler` the kernel's, one a native component
-/// exports linked by that component, and any other linked to its route.
+/// `inner`'s host, and the slots its natives put: an interface of types alone linked empty, each
+/// other import in its world or of a package served with no grant, a `wasi:` interface but
+/// `wasi:http/handler` the kernel's, one a native component exports linked by that component, and
+/// any other linked to its route.
 ///
 /// # Errors
 ///
@@ -247,7 +254,11 @@ pub(crate) fn linker(
         .get(name)
         .ok_or_else(|| format_err!("no component `{name}`"))?;
     let mut natives = BTreeSet::new();
-    for (import, _) in component.component_type().imports(engine) {
+    for (import, item) in component.component_type().imports(engine) {
+        if link::types_only(&item.ty, engine) {
+            linker.instance(import)?;
+            continue;
+        }
         let listed = stated.world.imports.iter().any(|listed| listed == import);
         if !(names::ungranted(import) || listed) {
             bail!("`{import}` is not in its world");
@@ -273,10 +284,7 @@ pub(crate) fn linker(
             _ => link::link(&mut linker, component, import, inner.route(name, import))?,
         }
     }
-    let placement = Placement {
-        component: name.clone(),
-        host: inner.host.clone(),
-    };
+    let principal = inner.identity.principal(name);
     let mut slots = Extensions::new();
     for native in natives {
         let native = inner
@@ -284,7 +292,7 @@ pub(crate) fn linker(
             .get(native)
             .ok_or_else(|| format_err!("the native component `{native}` is not in this kernel"))?;
         native.link(&mut Importer {
-            placement: &placement,
+            principal: &principal,
             component: stated,
             linker: &mut linker,
             slots: &mut slots,

@@ -119,6 +119,16 @@ impl Principal {
             Principal::Operator | Principal::Anonymous => None,
         }
     }
+
+    /// Returns whether a request from this principal may act as `author`: a component's for
+    /// any component of its own host, the operator's for the operator.
+    pub fn vouches(&self, author: &Principal) -> bool {
+        match (self, author) {
+            (Principal::Component(from), Principal::Component(author)) => from.host == author.host,
+            (Principal::Operator, Principal::Operator) => true,
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for Principal {
@@ -304,6 +314,9 @@ pub fn backoff(first: Duration, longest: Duration, failures: u32) -> Duration {
 pub const fn schema_hash<T: Schema + ?Sized>() -> [u8; 8] {
     postcard_schema::key::Key::for_path::<T>("").to_bytes()
 }
+
+#[cfg(test)]
+mod requests;
 
 #[cfg(test)]
 mod tests {

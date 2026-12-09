@@ -6,9 +6,7 @@
 //! names. Its location is fixed when it is made. It is labelled with the locket, and a staging
 //! bucket, which is also labelled with a host, is none of the locket's buckets.
 
-use std::collections::BTreeMap;
-
-use locket::schema::provider::{Bucket, Change};
+use locket::schema::provider::bucket::{Bucket, Change};
 use locket::schema::{Error, Result};
 use serde_json::{Value, json};
 
@@ -25,7 +23,7 @@ pub(crate) const STORAGE_CLASS: &str = "storage-class";
 const STANDARD: &str = "STANDARD";
 
 /// Returns `bucket` with its storage class at its default where it states none, and its
-/// settings in upper case, as Cloud Storage writes them.
+/// settings in upper case, as Cloud Storage writes them, in the order of their names.
 ///
 /// # Errors
 ///
@@ -33,21 +31,22 @@ const STANDARD: &str = "STANDARD";
 pub(crate) fn stated(bucket: &Bucket) -> Result<Bucket> {
     let what = format!("bucket `{}`", bucket.name);
     provider::known(&bucket.settings, &[LOCATION, STORAGE_CLASS], &what)?;
-    if !bucket.settings.contains_key(LOCATION) {
-        return Err(Error::Reject(format!("{what} states no `{LOCATION}`")));
-    }
-    let mut settings: BTreeMap<String, String> = bucket
-        .settings
-        .iter()
-        .map(|(name, value)| (name.clone(), value.to_ascii_uppercase()))
-        .collect();
-    settings
-        .entry(STORAGE_CLASS.into())
-        .or_insert_with(|| STANDARD.into());
+    let location = provider::setting(&bucket.settings, LOCATION)
+        .ok_or_else(|| Error::Reject(format!("{what} states no `{LOCATION}`")))?;
+    let class = provider::setting(&bucket.settings, STORAGE_CLASS).unwrap_or(STANDARD);
     Ok(Bucket {
         name: bucket.name.clone(),
-        settings,
+        settings: settings(location, class),
     })
+}
+
+/// Returns the settings of a bucket in `location` whose storage class is `class`, in upper
+/// case.
+fn settings(location: &str, class: &str) -> Vec<(String, String)> {
+    vec![
+        (LOCATION.into(), location.to_ascii_uppercase()),
+        (STORAGE_CLASS.into(), class.to_ascii_uppercase()),
+    ]
 }
 
 /// Returns the bucket `held` is, where the locket `locket` made it.
@@ -56,10 +55,7 @@ pub(crate) fn held(held: &wire::Bucket, locket: &str) -> Option<Bucket> {
         && !held.labels.contains_key(HOST);
     ours.then(|| Bucket {
         name: held.name.clone(),
-        settings: BTreeMap::from([
-            (LOCATION.into(), held.location.to_ascii_uppercase()),
-            (STORAGE_CLASS.into(), held.storage_class.clone()),
-        ]),
+        settings: settings(&held.location, &held.storage_class),
     })
 }
 
@@ -74,7 +70,7 @@ pub(crate) fn plan(
     stated: Vec<Bucket>,
     buckets: &[wire::Bucket],
     locket: &str,
-) -> Result<Vec<Change<Bucket>>> {
+) -> Result<Vec<Change>> {
     provider::unmarked(&stated, |bucket| {
         let unmarked = buckets
             .iter()
@@ -98,8 +94,8 @@ pub(crate) fn plan(
 pub(crate) fn insert(bucket: &Bucket, locket: &str) -> Value {
     json!({
         "name": bucket.name,
-        "location": bucket.settings[LOCATION],
-        "storageClass": bucket.settings[STORAGE_CLASS],
+        "location": provider::setting(&bucket.settings, LOCATION),
+        "storageClass": provider::setting(&bucket.settings, STORAGE_CLASS),
         "labels": { LOCKET: locket },
         "iamConfiguration": {
             "uniformBucketLevelAccess": { "enabled": true },
@@ -110,6 +106,8 @@ pub(crate) fn insert(bucket: &Bucket, locket: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use locket::schema::provider::bucket::Update;
+
     use super::*;
 
     fn bucket(name: &str, settings: &[(&str, &str)]) -> Bucket {
@@ -161,10 +159,10 @@ mod tests {
         .expect("a bucket");
         assert_eq!(
             plan(vec![nearline.clone()], &buckets, "home"),
-            Ok(vec![Change::Update {
+            Ok(vec![Change::Update(Update {
                 from: held.clone(),
                 to: nearline
-            }])
+            })])
         );
         assert_eq!(
             plan(Vec::new(), &buckets, "home"),

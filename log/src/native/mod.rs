@@ -1,48 +1,72 @@
-//! `log` as the native component of the kernel on every host: the client everywhere, the store
-//! on the store hosts, `locket:keyvalue` and `locket:messaging` for each component that imports
-//! them, and delivery to watchers and consumers.
+//! [`Component`], `log` as a native component of a kernel: the client everywhere, the store on the
+//! store hosts, `locket:keyvalue` and `locket:messaging` for each importer ([`add_to_linker`]),
+//! and delivery to watchers and consumers.
 //!
 //! The store hosts are the declaration's `stores`; a host among them opens its [`Server`] and
-//! applies the declaration's members and topics to it. The host's one [`Log`] follows the
-//! declaration: its store hosts, and its own server where it has one. Every request between
-//! hosts, a client's and Raft's alike, is a [`schema::log::Request`] from `log` to `log`, through
-//! the kernel, which admits it from a host's `log` alone. A store host admits an append or a read
-//! by the author's grant, where the author is the component the requesting host's `log` names
-//! and the host the request came from.
+//! applies the declaration's members and topics to it. The kernel's log follows the declaration:
+//! its store hosts, and its own server where it has one. Every request between kernels, a
+//! client's and Raft's alike, is a [`schema::log::Request`] from `log` to `log`, carried by
+//! [`Peers`]; the kernel that delivers it names who sent it ([`Component::handle`]). A store host
+//! admits an append or a read by the author's grant in the declaration.
 //!
-//! A bucket is a topic. An import is linked with what its importer's grant states, and every use
-//! of a topic outside it is `access-denied`, or `permission-denied` for a message; every event an
-//! import appends is its importer's.
+//! A bucket is a topic. An importer's [`Context`] holds its principal and its grant, and every
+//! use of a topic outside the grant is `access-denied`, or `permission-denied` for a message;
+//! every event an import appends is its importer's.
 
 mod bindings;
 mod delivery;
-mod keyvalue;
+pub(crate) mod keyvalue;
 mod messaging;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use futures::future::BoxFuture;
-use futures::stream::BoxStream;
-use runtime::{Handler, Importer, Kernel, Message, Native, State};
 use schema::declaration::{Declaration, Use};
 use schema::native::LOG;
 use schema::{Name, Placement, Principal, Topic};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
-use wasmtime::component::{HasData, ResourceTable};
+use wasmtime::component::{Accessor, HasData, Instance, Linker, ResourceTable};
 
 use crate::server::{DEADLINE, Inner};
-use crate::{Admit, Configuration, Log, Peers, Put, Server};
+use crate::{Admit, Configuration, Event, Log, Offset, Peers, Put, Server};
+
+use bindings::exports::locket::keyvalue::watcher;
+use bindings::exports::locket::messaging::incoming_handler;
 
 /// The most keys `list-keys` answers, and the most events one read of a topic takes.
 const PAGE: usize = 256;
 
-/// The native component `log` on one host. Clones share the component.
+/// How `log` reaches the instances of its kernel: it tells a watcher each change of its topics,
+/// and hands a consumer each event of its topic. The kernel implements it, calling each export
+/// with [`tell`] and [`hand`].
+pub trait Instances: Send + Sync + 'static {
+    /// Tells the watcher `watcher` of this kernel that `event`'s key holds its value, or, where
+    /// it has none, was removed.
+    ///
+    /// # Errors
+    ///
+    /// [`schema::Error::Retry`] where the instance is not running, traps or ends first.
+    fn tell(&self, watcher: &Name, event: Event) -> BoxFuture<'static, schema::Result<()>>;
+
+    /// Hands the consumer `consumer` of this kernel `event`, which holds a value: `Ok(Err(why))`
+    /// where its handler fails it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Instances::tell`].
+    fn hand(
+        &self,
+        consumer: &Name,
+        event: Event,
+    ) -> BoxFuture<'static, schema::Result<Result<(), String>>>;
+}
+
+/// The native component `log` of one kernel. Clones share the component.
 #[derive(Clone)]
 pub struct Component {
     shared: Arc<Shared>,
@@ -53,10 +77,12 @@ pub struct Component {
 
 /// What the component holds, and its tasks reach.
 struct Shared {
-    host: String,
+    /// The host of its kernel; `None` for the operator's.
+    host: Option<Name>,
     dir: PathBuf,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
-    kernel: Kernel,
+    peers: Arc<dyn PeersDyn>,
+    instances: Arc<dyn Instances>,
     declaration: watch::Sender<Option<Arc<Declaration>>>,
     /// The store hosts, as the newest declaration lists them.
     stores: watch::Sender<Configuration>,
@@ -64,31 +90,45 @@ struct Shared {
     first: AtomicBool,
     /// This host's server, while it is open.
     local: watch::Sender<Weak<Inner>>,
-    /// The log as this host reaches it, following `stores` and `local`.
+    /// The log as `log` reaches it, following `stores` and `local`.
     log: Log,
     server: Mutex<Option<Arc<Server>>>,
     deliveries: Mutex<delivery::Deliveries>,
 }
 
 impl Component {
-    /// Returns `log` on the host of `kernel`, which opens the store under `dir` where this host
-    /// is a store host of the declaration it is told, and is the client everywhere; stamps events
+    /// Returns `log` of the kernel of `host`, `None` for the operator's, which reaches the other
+    /// kernels' through `peers` and this kernel's instances through `instances`; opens the store
+    /// under `dir` where the declaration it is told names this host a store host; stamps events
     /// with the time `now` returns, in milliseconds since the Unix epoch.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside a tokio runtime.
     pub fn new(
-        kernel: Kernel,
+        host: Option<Name>,
         dir: PathBuf,
         now: impl Fn() -> u64 + Send + Sync + 'static,
+        peers: impl Peers,
+        instances: impl Instances,
     ) -> Component {
-        let host = kernel.host_name().to_string();
         let stores = watch::Sender::new(Configuration::default());
         let local = watch::Sender::new(Weak::new());
-        let wire = Arc::new(Wire(kernel.clone()));
-        let log = Log::following(&host, stores.subscribe(), wire, local.subscribe());
+        let peers: Arc<dyn PeersDyn> = Arc::new(peers);
+        let author = own(host.as_ref());
+        let log = Log::following(
+            author,
+            host.as_ref().map(Name::as_str),
+            stores.subscribe(),
+            Arc::new(Wire(peers.clone())),
+            local.subscribe(),
+        );
         let shared = Arc::new(Shared {
             host,
             dir,
             now: Arc::new(now),
-            kernel,
+            peers,
+            instances: Arc::new(instances),
             declaration: watch::Sender::new(None),
             stores,
             first: AtomicBool::new(false),
@@ -107,41 +147,15 @@ impl Component {
         }
     }
 
-    /// Returns this host's client of the log, which follows each declaration the component is
-    /// told: its store hosts, and this host's own store where it is one.
+    /// Returns the log as `author` of this kernel reaches it, following each declaration the
+    /// component is told: its store hosts, and this host's own store where it is one.
     #[must_use]
-    pub fn log(&self) -> Log {
-        self.shared.log.clone()
-    }
-}
-
-impl fmt::Debug for Component {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Component")
-            .field("host", &self.shared.host)
-            .field("dir", &self.shared.dir)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Native for Component {
-    const NAME: &'static str = LOG;
-
-    fn link(&self, importer: &mut Importer<'_>) -> wasmtime::Result<()> {
-        importer.slot(Access {
-            author: importer.placement.component.to_string(),
-            grants: Arc::new(importer.component.grants.topics.clone()),
-            log: self.shared.log.clone(),
-        });
-        let linker = &mut *importer.linker;
-        runtime::bindings::keyvalue::store::add_to_linker::<State, Served>(linker, view)?;
-        bindings::locket::keyvalue::atomics::add_to_linker::<State, Served>(linker, view)?;
-        bindings::locket::keyvalue::batch::add_to_linker::<State, Served>(linker, view)?;
-        runtime::bindings::messaging::types::add_to_linker::<State, Served>(linker, view)?;
-        bindings::locket::messaging::producer::add_to_linker::<State, Served>(linker, view)
+    pub fn log(&self, author: Principal) -> Log {
+        self.shared.log.by(author)
     }
 
-    fn apply(&self, declaration: &Arc<Declaration>) {
+    /// Brings the component to `declaration`: its store hosts, its topics, its deliveries.
+    pub fn apply(&self, declaration: &Arc<Declaration>) {
         if declaration.serial == 1 {
             self.shared.first.store(true, Ordering::Relaxed);
         }
@@ -158,33 +172,119 @@ impl Native for Component {
             .send_replace(Some(declaration.clone()));
     }
 
-    fn events(&self) -> Option<Arc<dyn runtime::Events>> {
-        Some(Arc::new(Events {
-            log: self.shared.log.clone(),
-        }))
+    /// Returns the context of an importer that acts as `author`, granted `grants`: what
+    /// [`add_to_linker`]'s host functions reach.
+    #[must_use]
+    pub fn context(&self, author: Principal, grants: BTreeMap<Topic, BTreeSet<Use>>) -> Context {
+        Context {
+            grants: Arc::new(grants),
+            log: self.shared.log.by(author),
+        }
+    }
+
+    /// Answers `request`, which `from` sent, with this host's store: the `log` of a host, or the
+    /// operator, as the kernel that delivered it names them.
+    ///
+    /// # Errors
+    ///
+    /// [`schema::Error::Retry`] where this host keeps no store now.
+    pub async fn handle(&self, from: &Principal, request: Vec<u8>) -> schema::Result<Vec<u8>> {
+        let store = self.shared.store().await;
+        let store = store.ok_or_else(|| schema::Error::Retry("no store here".into()))?;
+        Ok(store.handle(from, request).await)
     }
 }
 
-impl Handler for Component {
-    type Request = schema::log::Request;
-
-    /// Answers a request of the `log` of another host, or of this one, with this host's store.
-    fn handle(
-        &self,
-        principal: Principal,
-        request: Message<schema::log::Request>,
-    ) -> BoxFuture<'static, schema::Result<Message<Vec<u8>>>> {
-        let shared = self.shared.clone();
-        Box::pin(async move {
-            let placement = principal
-                .placement()
-                .expect("the kernel admits a request from a component alone");
-            let schema::log::Request(request) = request.value;
-            let store = shared.store().await;
-            let store = store.ok_or_else(|| schema::Error::Retry("no store here".into()))?;
-            Ok(Message::from(store.handle(&placement.host, request).await))
-        })
+impl fmt::Debug for Component {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Component")
+            .field("host", &self.shared.host)
+            .field("dir", &self.shared.dir)
+            .finish_non_exhaustive()
     }
+}
+
+/// Returns `log`'s own principal on the kernel of `host`: the component `log` there, or the
+/// operator.
+fn own(host: Option<&Name>) -> Principal {
+    host.map_or(Principal::Operator, |host| {
+        Principal::Component(Placement {
+            component: Name::from_static(LOG),
+            host: host.clone(),
+        })
+    })
+}
+
+/// Defines `locket:keyvalue`'s `store`, `atomics` and `batch`, and `locket:messaging`'s `types`
+/// and `producer`, in `linker`, over the [`View`] `get` returns of an importer's store.
+///
+/// # Errors
+///
+/// Returns wasmtime's error where `linker` defines an interface already.
+pub fn add_to_linker<T: Send + 'static>(
+    linker: &mut Linker<T>,
+    get: fn(&mut T) -> View<'_>,
+) -> wasmtime::Result<()> {
+    use bindings::locket::keyvalue::{atomics, batch, store};
+    use bindings::locket::messaging::{producer, types};
+    store::add_to_linker::<T, Served>(linker, get)?;
+    atomics::add_to_linker::<T, Served>(linker, get)?;
+    batch::add_to_linker::<T, Served>(linker, get)?;
+    types::add_to_linker::<T, Served>(linker, get)?;
+    producer::add_to_linker::<T, Served>(linker, get)
+}
+
+/// Tells the watcher `instance`, in the store of `accessor`, `event`: its export
+/// `locket:keyvalue/watcher`'s `on-set` with the event's value, or `on-delete` where it has none,
+/// with a bucket of the event's topic pushed to the store's `table`.
+///
+/// # Errors
+///
+/// Returns the trap, or the error of an instance that exports no watcher.
+pub async fn tell<T: Send + 'static>(
+    accessor: &Accessor<T>,
+    instance: Instance,
+    table: fn(&mut T) -> &mut ResourceTable,
+    event: Event,
+) -> wasmtime::Result<()> {
+    let watcher = accessor.with(|mut store| {
+        let pre = instance.instance_pre(&store);
+        watcher::GuestIndices::new(&pre)?.load(&mut store, &instance)
+    })?;
+    let bucket = Bucket { topic: event.topic };
+    let bucket = accessor.with(|mut store| table(store.get()).push(bucket))?;
+    match event.value {
+        Some(value) => {
+            watcher
+                .call_on_set(accessor, bucket, event.key, value)
+                .await
+        }
+        None => watcher.call_on_delete(accessor, bucket, event.key).await,
+    }
+}
+
+/// Hands the consumer `instance`, in the store of `accessor`, `event` as a message received on
+/// its topic: its export `locket:messaging/incoming-handler`'s `handle`, with the message pushed
+/// to the store's `table`. Returns `Err(why)` where the handler fails it.
+///
+/// # Errors
+///
+/// Returns the trap, or the error of an instance that exports no handler.
+pub async fn hand<T: Send + 'static>(
+    accessor: &Accessor<T>,
+    instance: Instance,
+    table: fn(&mut T) -> &mut ResourceTable,
+    event: Event,
+) -> wasmtime::Result<Result<(), String>> {
+    let handler = accessor.with(|mut store| {
+        let pre = instance.instance_pre(&store);
+        incoming_handler::GuestIndices::new(&pre)?.load(&mut store, &instance)
+    })?;
+    let data = event.value.clone().unwrap_or_default();
+    let message = messaging::received(&event, data);
+    let message = accessor.with(|mut store| table(store.get()).push(message))?;
+    let handled = handler.call_handle(accessor, message).await?;
+    Ok(handled.map_err(|error| format!("{error:?}")))
 }
 
 /// Brings the component to each declaration `declaration` holds, one at a time, while it is
@@ -213,18 +313,25 @@ impl Shared {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        let server = if stores.contains(&self.host) {
-            self.open().await
-        } else {
-            lock(&self.server).take();
-            None
+        let host = self
+            .host
+            .as_ref()
+            .filter(|host| stores.contains(&host.to_string()));
+        let server = match host {
+            Some(host) => self.open(host).await,
+            None => {
+                lock(&self.server).take();
+                None
+            }
         };
         self.local.send_replace(
             server
                 .as_ref()
                 .map_or_else(Weak::new, |server| server.downgrade()),
         );
-        lock(&self.deliveries).bring(declaration, &self.host, &self.kernel, &self.log);
+        if let Some(host) = &self.host {
+            lock(&self.deliveries).bring(declaration, host, &self.instances, &self.log);
+        }
         let Some(server) = server else { return };
         let configuration = Configuration {
             members: stores,
@@ -234,7 +341,7 @@ impl Shared {
         if let Err(error) = server.configure(configuration).await
             && !error.is_transient()
         {
-            tracing::warn!(host = %self.host, error = %error, "failed to configure log");
+            tracing::warn!(host = ?self.host, error = %error, "failed to configure log");
         }
     }
 
@@ -242,8 +349,10 @@ impl Shared {
     /// declaration names this host a store host.
     async fn store(&self) -> Option<Arc<Inner>> {
         let declaration = self.declaration.borrow().clone();
-        let named = declaration
-            .is_some_and(|declaration| declaration.stores().contains(&self.host.as_str()));
+        let named = declaration.is_some_and(|declaration| {
+            let host = self.host.as_ref().map(Name::as_str);
+            host.is_some_and(|host| declaration.stores().contains(&host))
+        });
         let mut local = self.local.subscribe();
         if named {
             let opened = local.wait_for(|store| store.strong_count() > 0);
@@ -252,16 +361,16 @@ impl Shared {
         local.borrow().upgrade()
     }
 
-    /// Returns the store of this host, opened where it is not.
-    async fn open(&self) -> Option<Arc<Server>> {
+    /// Returns the store of `host`, this one, opened where it is not.
+    async fn open(&self, host: &Name) -> Option<Arc<Server>> {
         let held = lock(&self.server).clone();
         if held.is_some() {
             return held;
         }
         let now = self.now.clone();
         let admit = Admitted(self.declaration.subscribe());
-        let wire = Wire(self.kernel.clone());
-        let opened = Server::open(&self.dir, &self.host, wire, admit, move || now());
+        let wire = Wire(self.peers.clone());
+        let opened = Server::open(&self.dir, host.as_str(), wire, admit, move || now());
         match opened.await {
             Ok(server) => {
                 let server = Arc::new(server);
@@ -269,29 +378,39 @@ impl Shared {
                 Some(server)
             }
             Err(error) => {
-                tracing::warn!(host = %self.host, error = %error, "failed to open log store");
+                tracing::warn!(%host, error = %error, "failed to open log store");
                 None
             }
         }
     }
 }
 
-/// The kernel, as the log on one host reaches the log on another.
-struct Wire(Kernel);
+/// [`Peers`] as the component holds them, whatever their type.
+trait PeersDyn: Send + Sync + 'static {
+    /// As [`Peers::request`].
+    fn request<'a>(
+        &'a self,
+        host: &'a str,
+        request: Vec<u8>,
+    ) -> BoxFuture<'a, std::io::Result<Vec<u8>>>;
+}
+
+impl<P: Peers> PeersDyn for P {
+    fn request<'a>(
+        &'a self,
+        host: &'a str,
+        request: Vec<u8>,
+    ) -> BoxFuture<'a, std::io::Result<Vec<u8>>> {
+        Box::pin(Peers::request(self, host, request))
+    }
+}
+
+/// The peers, as the log's client and server reach the log on another host.
+struct Wire(Arc<dyn PeersDyn>);
 
 impl Peers for Wire {
-    fn request(
-        &self,
-        host: &str,
-        request: Vec<u8>,
-    ) -> impl Future<Output = io::Result<Vec<u8>>> + Send {
-        let (kernel, host) = (self.0.clone(), host.parse::<Name>());
-        async move {
-            let host = host.map_err(io::Error::other)?;
-            let request = schema::log::Request(request);
-            let answer = kernel.request(LOG, Some(&host), request).await;
-            Ok(answer.map_err(io::Error::other)?.value)
-        }
+    async fn request(&self, host: &str, request: Vec<u8>) -> std::io::Result<Vec<u8>> {
+        self.0.request(host, request).await
     }
 }
 
@@ -299,44 +418,46 @@ impl Peers for Wire {
 struct Admitted(watch::Receiver<Option<Arc<Declaration>>>);
 
 impl Admitted {
-    /// Returns whether `author` on `host` is granted `topic` in one of the ways `uses` names.
-    fn uses(&self, host: &str, author: &str, topic: &Topic, uses: &[Use]) -> bool {
+    /// Returns whether `author` is granted `topic` in one of the ways `uses` names.
+    fn uses(&self, author: &Principal, topic: &Topic, uses: &[Use]) -> bool {
         let declaration = self.0.borrow();
         let Some(declaration) = declaration.as_ref() else {
             return false;
         };
-        let (Ok(component), Ok(host)) = (author.parse(), host.parse()) else {
-            return false;
-        };
-        let placement = Placement { component, host };
         uses.iter()
-            .any(|&how| declaration.uses(&placement, topic, how))
+            .any(|&how| declaration.grants(author, topic, how))
     }
 }
 
 impl Admit for Admitted {
-    fn appends(&self, host: &str, author: &str, topic: &Topic) -> bool {
-        self.uses(host, author, topic, &[Use::Produce])
+    fn appends(&self, author: &Principal, topic: &Topic) -> bool {
+        self.uses(author, topic, &[Use::Produce])
     }
 
     /// Returns whether the author uses the topic at all: an append reads what it is conditional
     /// on, and each use is held to its grant where the author's import is linked.
-    fn reads(&self, host: &str, author: &str, topic: &Topic) -> bool {
+    fn reads(&self, author: &Principal, topic: &Topic) -> bool {
         let uses = [Use::Read, Use::Watch, Use::Consume, Use::Produce];
-        self.uses(host, author, topic, &uses)
+        self.uses(author, topic, &uses)
     }
 }
 
-/// What an importer's host functions reach: the importer, its grant, and the log. `log` puts it
-/// in the importer's slot as it links.
+/// What an importer's host functions reach: its grant, and the log as it reaches it.
 #[derive(Clone)]
-pub(crate) struct Access {
-    author: String,
+pub struct Context {
     grants: Arc<BTreeMap<Topic, BTreeSet<Use>>>,
     log: Log,
 }
 
-impl Access {
+impl fmt::Debug for Context {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Context")
+            .field("author", self.log.author())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Context {
     /// Returns whether the grant lets the importer use `topic` so.
     fn uses(&self, topic: &Topic, how: Use) -> bool {
         let uses = self.grants.get(topic);
@@ -344,82 +465,78 @@ impl Access {
     }
 
     /// Appends `puts` as the importer's.
-    async fn append(&self, puts: Vec<Put>) -> crate::Result<std::ops::Range<crate::Offset>> {
-        self.log.append(&self.author, puts).await
+    async fn append(&self, puts: Vec<Put>) -> crate::Result<std::ops::Range<Offset>> {
+        self.log.append(puts).await
     }
 
     /// Returns the newest event of `key` on `topic`, as the importer reads it.
-    async fn newest(&self, topic: &Topic, key: &str) -> crate::Result<Option<crate::Event>> {
-        self.log.get(&self.author, topic, key).await
+    async fn newest(&self, topic: &Topic, key: &str) -> crate::Result<Option<Event>> {
+        self.log.get(topic, key).await
     }
 }
 
-/// `locket:keyvalue` and `locket:messaging` as bindgen links them: over an importer's
-/// [`View`].
-pub(crate) struct Served;
+/// `locket:keyvalue` and `locket:messaging` as bindgen links them: over an importer's [`View`].
+struct Served;
 
 impl HasData for Served {
     type Data<'a> = View<'a>;
 }
 
-/// What a host function of `log` reaches in an importer's state: its resources, and what `log`
-/// holds for it.
-pub(crate) struct View<'a> {
+/// What a host function of `log` reaches in an importer's store: its resources, and its
+/// [`Context`].
+#[derive(Debug)]
+pub struct View<'a> {
     table: &'a mut ResourceTable,
-    access: &'a Access,
+    access: &'a Context,
 }
 
-/// Returns the view of `state`, an importer's.
-fn view(state: &mut State) -> View<'_> {
-    let (table, access) = state.slot::<Access>();
-    View { table, access }
+impl<'a> View<'a> {
+    /// Returns the view of an importer's store whose resources are `table`, and whose context
+    /// is `context`.
+    pub fn new(table: &'a mut ResourceTable, context: &'a Context) -> View<'a> {
+        View {
+            table,
+            access: context,
+        }
+    }
 }
 
-/// The topics as the kernel and the other native components of this host use them.
-struct Events {
-    log: Log,
+/// `locket:keyvalue/store`'s `bucket`: the topic it is.
+#[allow(
+    unreachable_pub,
+    reason = "bindgen re-exports the resource types it is given"
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bucket {
+    /// The topic.
+    pub(crate) topic: Topic,
 }
 
-impl runtime::Events for Events {
-    fn set(
-        &self,
-        author: &str,
-        topic: &Topic,
-        key: &str,
-        value: Option<Vec<u8>>,
-    ) -> BoxFuture<'static, schema::Result<()>> {
-        let (log, author) = (self.log.clone(), author.to_owned());
-        let put = Put {
-            topic: topic.clone(),
-            key: key.to_owned(),
-            value,
-            when: None,
-        };
-        Box::pin(async move {
-            log.append(&author, vec![put])
-                .await
-                .map(drop)
-                .map_err(schema::Error::from)
-        })
-    }
+/// `locket:messaging/types`'s `client`: a connection to the log, the one service a client
+/// connects to whatever its name.
+#[allow(
+    unreachable_pub,
+    reason = "bindgen re-exports the resource types it is given"
+)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Client;
 
-    fn get(
-        &self,
-        author: &str,
-        topic: &Topic,
-        key: &str,
-    ) -> BoxFuture<'static, schema::Result<Option<Vec<u8>>>> {
-        let (log, topic) = (self.log.clone(), topic.clone());
-        let (author, key) = (author.to_owned(), key.to_owned());
-        Box::pin(async move {
-            let newest = log.get(&author, &topic, &key).await;
-            Ok(newest?.and_then(|event| event.value))
-        })
-    }
-
-    fn watch(&self, author: &str, topic: &Topic) -> BoxStream<'static, (String, Option<Vec<u8>>)> {
-        delivery::stream(self.log.clone(), author, topic.clone())
-    }
+/// `locket:messaging/types`'s `message`: the topic it was received on, its data, and what
+/// describes it.
+#[allow(
+    unreachable_pub,
+    reason = "bindgen re-exports the resource types it is given"
+)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Message {
+    /// The topic it was received on.
+    pub(crate) topic: Option<String>,
+    /// Its data.
+    pub(crate) data: Vec<u8>,
+    /// Its media type.
+    pub(crate) content_type: Option<String>,
+    /// What describes it, each a key and a value.
+    pub(crate) metadata: Option<Vec<(String, String)>>,
 }
 
 /// Returns the guard of `mutex`, whose state every holder leaves whole.

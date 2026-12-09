@@ -1,4 +1,8 @@
 memory = "64 MiB"
+runs = ["builder"]
+
+[settings]
+port = "5000"
 
 [grants]
 filesystem = { "/nix/store" = "read" }

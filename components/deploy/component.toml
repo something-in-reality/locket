@@ -1,4 +1,5 @@
 memory = "128 MiB"
+runs = ["command"]
 
 [grants]
 filesystem = { "/nix/store" = "read", "directory" = "read" }

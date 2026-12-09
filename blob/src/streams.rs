@@ -2,8 +2,7 @@
 //! it ended, over tokio's I/O: [`ReadProducer`] writes what an [`AsyncRead`] yields into a stream a
 //! guest reads, and reports how it ended; [`Received`] hands on the value a guest writes into a
 //! future; [`content`] is a guest's bytes, which end only where its future says they are whole.
-//! A guest's bytes are written into an `AsyncWrite` by the kernel's
-//! [`WriteConsumer`](runtime::pipe::WriteConsumer).
+//! A guest's bytes are written into an `AsyncWrite` by [`WriteConsumer`].
 
 use std::io;
 use std::pin::Pin;
@@ -11,12 +10,12 @@ use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use futures::{Stream, StreamExt as _};
-use tokio::io::{AsyncRead, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::oneshot;
 use tokio_util::io::ReaderStream;
 use wasmtime::StoreContextMut;
 use wasmtime::component::{
-    Destination, FutureConsumer, Lift, Source, StreamProducer, StreamResult,
+    Destination, FutureConsumer, Lift, Source, StreamConsumer, StreamProducer, StreamResult,
 };
 
 /// The bytes a read into a guest's buffer, a write from it, or a chunk of content takes at most.
@@ -153,6 +152,79 @@ impl<D, T: Lift + Send + 'static> FutureConsumer<D> for Received<T> {
             drop(sender.send(value));
         }
         Poll::Ready(Ok(()))
+    }
+}
+
+/// A stream's consumer that writes what the writer writes into `W`, flushing after each write.
+/// The writer is dropped, and so closed, once the stream ends.
+pub(crate) struct WriteConsumer<W> {
+    writer: Pin<Box<W>>,
+    flushing: bool,
+}
+
+impl<W> WriteConsumer<W> {
+    /// Returns the consumer that writes into `writer`.
+    pub(crate) fn new(writer: W) -> Self {
+        WriteConsumer {
+            writer: Box::pin(writer),
+            flushing: false,
+        }
+    }
+}
+
+impl<W: AsyncWrite + Send + 'static> WriteConsumer<W> {
+    /// Flushes what was written; a writer that fails drops the stream.
+    fn poll_flush(
+        &mut self,
+        cx: &mut Context<'_>,
+        finish: bool,
+    ) -> Poll<wasmtime::Result<StreamResult>> {
+        match self.writer.as_mut().poll_flush(cx) {
+            Poll::Ready(Ok(())) => {
+                self.flushing = false;
+                Poll::Ready(Ok(StreamResult::Completed))
+            }
+            Poll::Ready(Err(_)) => Poll::Ready(Ok(StreamResult::Dropped)),
+            Poll::Pending if finish => {
+                self.flushing = false;
+                Poll::Ready(Ok(StreamResult::Cancelled))
+            }
+            Poll::Pending => {
+                self.flushing = true;
+                Poll::Pending
+            }
+        }
+    }
+}
+
+impl<D, W: AsyncWrite + Send + 'static> StreamConsumer<D> for WriteConsumer<W> {
+    type Item = u8;
+
+    fn poll_consume(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        store: StoreContextMut<'_, D>,
+        source: Source<'_, u8>,
+        finish: bool,
+    ) -> Poll<wasmtime::Result<StreamResult>> {
+        if self.flushing {
+            return self.poll_flush(cx, finish);
+        }
+        let mut source = source.as_direct(store);
+        let bytes = source.remaining()?;
+        // A zero-length write asks for readiness, which `AsyncWrite` cannot report: it is ready.
+        if bytes.is_empty() {
+            return Poll::Ready(Ok(StreamResult::Completed));
+        }
+        match self.writer.as_mut().poll_write(cx, bytes) {
+            Poll::Ready(Ok(0) | Err(_)) => Poll::Ready(Ok(StreamResult::Dropped)),
+            Poll::Ready(Ok(written)) => {
+                source.mark_read(written);
+                self.poll_flush(cx, finish)
+            }
+            Poll::Pending if finish => Poll::Ready(Ok(StreamResult::Cancelled)),
+            Poll::Pending => Poll::Pending,
+        }
     }
 }
 

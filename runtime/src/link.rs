@@ -2,11 +2,12 @@
 //! type alone as a host function that hands the request to a [`Target`]; and its export's side,
 //! which calls the function the target names in the exporter's store.
 //!
-//! A request crosses as a [`Message`](crate::Message): its values as postcard ([`codec`]), and a [`Pipe`](crate::Pipe) for
-//! each `stream<u8>` among them, which carries the stream's end where the value pairs the stream
-//! with its `future<result<_, error>>`. The same message carries the response back. A function of
-//! a linked interface answers `result<_, error>`, where `error` is `locket:component/types`'s: a
-//! request the target does not answer is answered with its [`Error`].
+//! A request crosses as a [`Message`](crate::Message): its values as postcard ([`codec`]), and a
+//! [`Pipe`](crate::Pipe) for each `stream<u8>` among them, which carries the stream's end where
+//! the value pairs the stream with its `future<result<_, error>>`. A function of a linked
+//! interface answers `result<_, error>`, where `error` is `locket:component/types`'s: the response
+//! carries its `ok` back as a message, and its `error`, or the [`Error`] of a request the target
+//! does not answer, as the request's error.
 
 use std::sync::Arc;
 
@@ -66,6 +67,17 @@ pub(crate) fn link<T: Send + 'static>(
         })?;
     }
     Ok(())
+}
+
+/// Returns whether `item` is an interface of types alone: one with no function, which reaches
+/// nothing and is linked as an empty instance.
+pub(crate) fn types_only(item: &ComponentItem, engine: &Engine) -> bool {
+    match item {
+        ComponentItem::ComponentInstance(instance) => instance
+            .exports(engine)
+            .all(|(_, export)| matches!(export.ty, ComponentItem::Type(_))),
+        _ => false,
+    }
 }
 
 /// Returns the names of the functions of `interface`, whose type is `item`.
@@ -137,7 +149,10 @@ async fn request<T: Send + 'static>(
             Ok(())
         })
     })?;
-    let types: Vec<Type> = ty.results().collect();
+    let Some(Type::Result(answer)) = ty.results().next() else {
+        bail!("a linked function answers one `result`");
+    };
+    let types: Vec<Type> = answer.ok().into_iter().collect();
     let error = match target.call(function, request).await {
         Ok(response) => {
             let mut pipes = response.streams.into_iter();
@@ -151,9 +166,8 @@ async fn request<T: Send + 'static>(
             });
             match decoded {
                 Ok(values) => {
-                    for (result, value) in results.iter_mut().zip(values) {
-                        *result = value;
-                    }
+                    let ok = values.into_iter().next().map(Box::new);
+                    results[0] = Val::Result(Ok(ok));
                     return Ok(());
                 }
                 Err(error) => Error::Reject(format!("the response does not decode: {error}")),
@@ -176,12 +190,12 @@ fn refused(error: Error) -> Val {
 }
 
 /// Calls `func`, an export of the store of `accessor`, with the values of `request`, and returns
-/// the message of its results.
+/// the message of the `ok` of its `result<_, error>`, or its `error`.
 ///
 /// # Errors
 ///
-/// Returns the trap where the call traps. A request whose values do not decode is answered with
-/// [`Error::Reject`].
+/// Returns the trap where the call traps. A request whose values do not decode, or to a function
+/// that answers other than one `result<_, error>`, is answered with [`Error::Reject`].
 pub(crate) async fn serve<T: Send + 'static>(
     accessor: &Accessor<T>,
     func: Func,
@@ -205,13 +219,23 @@ pub(crate) async fn serve<T: Send + 'static>(
             return Ok(Err(error));
         }
     };
-    let mut results = vec![Val::Bool(false); ty.results().len()];
-    func.call_concurrent(accessor, &params, &mut results)
-        .await?;
-    let types: Vec<Type> = ty.results().collect();
+    let results: Vec<Type> = ty.results().collect();
+    let [Type::Result(answer)] = results.as_slice() else {
+        let refused = Error::Reject("the function answers other than one `result`".into());
+        return Ok(Err(refused));
+    };
+    let mut values = vec![Val::Bool(false)];
+    func.call_concurrent(accessor, &params, &mut values).await?;
+    let ok = match values.pop() {
+        Some(Val::Result(Ok(ok))) => ok,
+        Some(Val::Result(Err(error))) => return Ok(Err(failed(error.as_deref()))),
+        _ => bail!("a function's `result` is no result"),
+    };
+    let types: Vec<Type> = answer.ok().into_iter().collect();
+    let values: Vec<Val> = ok.map(|ok| *ok).into_iter().collect();
     let mut response = Message::from(Vec::new());
     accessor.with(|mut store| {
-        codec::encode(&results, &types, &mut response.value, &mut |stream, end| {
+        codec::encode(&values, &types, &mut response.value, &mut |stream, end| {
             response
                 .streams
                 .push(pipe::out_of(&mut store, stream, end)?);
@@ -219,6 +243,24 @@ pub(crate) async fn serve<T: Send + 'static>(
         })
     })?;
     Ok(Ok(response))
+}
+
+/// Returns the [`Error`] the `error` of a function's `result` is: `retry` or `reject`, with its
+/// reason.
+fn failed(error: Option<&Val>) -> Error {
+    match error {
+        Some(Val::Variant(case, Some(reason))) => {
+            let reason = match &**reason {
+                Val::String(reason) => reason.clone(),
+                other => format!("{other:?}"),
+            };
+            match case.as_str() {
+                "retry" => Error::Retry(reason),
+                _ => Error::Reject(reason),
+            }
+        }
+        other => Error::Reject(format!("the function failed: {other:?}")),
+    }
 }
 
 #[cfg(test)]

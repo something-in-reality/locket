@@ -7,10 +7,10 @@ use std::convert::Infallible;
 use std::sync::Weak;
 use std::time::Duration;
 
-use log::{Event, Log, Offset};
 use schema::blob::Object;
 use schema::declaration::Declaration;
-use schema::{Hash, Report, Topic, native};
+use schema::log::{Event, Offset};
+use schema::{Hash, Report, Topic};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
@@ -42,20 +42,21 @@ pub(crate) fn followed(declaration: &Declaration, host: &str) -> BTreeSet<Topic>
 /// Returns [`Error::Undeclared`] where the kernel holds no declaration, and the log's error
 /// where it does not answer or refuses `blob` a container.
 async fn kept(shared: &Shared) -> Result<HashSet<Hash>, Error> {
-    let declaration = shared.kernel.declaration().ok_or(Error::Undeclared)?;
-    if !declaration
-        .stores()
-        .contains(&shared.kernel.host_name().as_str())
-    {
+    let declaration = shared.declaration().ok_or(Error::Undeclared)?;
+    let Some(host) = shared
+        .host
+        .as_ref()
+        .filter(|host| declaration.stores().contains(&host.as_str()))
+    else {
         return Ok(HashSet::new());
-    }
+    };
     let mut kept: HashSet<Hash> = declaration
         .blobs()
         .into_iter()
         .map(|object| object.hash)
         .collect();
-    for topic in followed(&declaration, shared.kernel.host_name()) {
-        let events = history(&shared.log, &topic).await?;
+    for topic in followed(&declaration, host) {
+        let events = history(shared, &topic).await?;
         kept.extend(bound(events).into_values().map(|object| object.hash));
     }
     Ok(kept)
@@ -123,13 +124,13 @@ async fn pull(shared: Weak<Shared>, topic: Topic) {
 /// Returns the first error of the log or of a pull.
 async fn pass(shared: &Shared, topic: &Topic, failures: &mut u32) -> Result<Infallible, Error> {
     let mut from = Offset::default();
-    for event in history(&shared.log, topic).await? {
+    for event in history(shared, topic).await? {
         hold(shared, &event).await?;
         from = event.offset.next();
     }
     *failures = 0;
     loop {
-        let event = shared.log.next(native::BLOB, topic, from).await?;
+        let event = shared.next(topic, from).await?;
         hold(shared, &event).await?;
         from = event.offset.next();
     }
@@ -145,21 +146,21 @@ async fn hold(shared: &Shared, event: &Event) -> Result<(), Error> {
     if shared.store.holds(object.hash).await? {
         return Ok(());
     }
-    if shared.kernel.declaration().is_none() {
+    if shared.declaration().is_none() {
         return Err(Error::Undeclared);
     }
-    let providers = shared.providers(Some(&event.host));
+    let providers = shared.providers(Some(&event.author));
     shared.store.fetch(object.hash, &providers).await
 }
 
 /// Returns every event `topic` keeps, read as `blob`.
-async fn history(log: &Log, topic: &Topic) -> Result<Vec<Event>, Error> {
+async fn history(shared: &Shared, topic: &Topic) -> Result<Vec<Event>, Error> {
     let mut events: Vec<Event> = Vec::new();
     loop {
         let from = events
             .last()
             .map_or_else(Offset::default, |event| event.offset.next());
-        let page = log.range(native::BLOB, topic, from, PAGE).await?;
+        let page = shared.range(topic, from, PAGE).await?;
         let done = page.len() < PAGE;
         events.extend(page);
         if done {
@@ -192,8 +193,10 @@ mod tests {
             offset: offset.into(),
             key: key.to_owned(),
             value,
-            host: host.to_owned(),
-            author: "app".to_owned(),
+            author: schema::Principal::Component(schema::Placement {
+                component: schema::Name::from_static("app"),
+                host: host.parse().expect("a host's name"),
+            }),
             time: 0,
         }
     }

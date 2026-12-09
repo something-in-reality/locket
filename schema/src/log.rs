@@ -7,6 +7,9 @@
 //!
 //! `log` runs on every host: a client everywhere, and the store on the store hosts. Its own
 //! traffic between hosts is a [`Request`].
+//!
+//! What the log holds and is asked to append is [`Event`] and [`Put`], at an [`Offset`]: the log
+//! hands them to the kernel and to `blob`.
 
 use std::fmt;
 use std::str::FromStr;
@@ -15,7 +18,88 @@ use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
 use crate::interface::LOG;
-use crate::{Error, Event, Name, Result, Topic, native};
+use crate::{Error, Name, Principal, Result, Topic, native};
+
+/// A position in the log: one sequence across every topic, from zero. A topic's offsets
+/// therefore have gaps.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct Offset(u64);
+
+impl Offset {
+    /// Returns the offset after this one.
+    ///
+    /// # Panics
+    ///
+    /// Panics past 2^64 events.
+    #[must_use]
+    pub fn next(self) -> Offset {
+        Offset(
+            self.0
+                .checked_add(1)
+                .expect("the log holds fewer than 2^64 events"),
+        )
+    }
+}
+
+impl From<u64> for Offset {
+    fn from(offset: u64) -> Self {
+        Offset(offset)
+    }
+}
+
+impl From<Offset> for u64 {
+    fn from(offset: Offset) -> Self {
+        offset.0
+    }
+}
+
+impl fmt::Display for Offset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+/// One record of the log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Event {
+    /// The topic it is on.
+    pub topic: Topic,
+    /// Its position in the log.
+    pub offset: Offset,
+    /// The key it is the value of: the empty key for an event published with none.
+    pub key: String,
+    /// The value; `None` removes the key.
+    pub value: Option<Vec<u8>>,
+    /// Who appended it, as the kernel names them.
+    pub author: Principal,
+    /// The log's time in milliseconds since the Unix epoch, never less than the event before.
+    pub time: u64,
+}
+
+/// One event to append.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Put {
+    /// The topic to append to.
+    pub topic: Topic,
+    /// The key the event is the value of: the empty key for an event published with none.
+    pub key: String,
+    /// The value; `None` removes the key.
+    pub value: Option<Vec<u8>>,
+    /// What the key's newest event must be for the batch to be appended.
+    pub when: Option<When>,
+}
+
+/// What a conditional event requires of its key's newest event, as the log stood before its
+/// batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum When {
+    /// The key holds no event, or its newest removes it.
+    Absent,
+    /// The key's newest event is at this offset.
+    At(Offset),
+}
 
 /// A request of `log` on one host to `log` on another: the crate `log`'s own wire value, which
 /// this crate does not read. Gets the crate `log`'s answer, likewise.
@@ -39,7 +123,7 @@ pub struct Position {
     pub offset: u64,
 }
 
-impl Event for Position {
+impl crate::Event for Position {
     const TOPIC: Topic = Topic::from_static("locket:position@1");
     type Key = PositionKey;
 
@@ -99,7 +183,7 @@ pub struct DeadLetter {
     pub reason: String,
 }
 
-impl Event for DeadLetter {
+impl crate::Event for DeadLetter {
     const TOPIC: Topic = Topic::from_static("locket:dead-letter@1");
     type Key = DeadLetterKey;
 

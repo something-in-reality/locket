@@ -17,15 +17,16 @@ use crate::error::Result;
 ///
 /// # Examples
 ///
-/// ```
+/// ```no_run
 /// use identity::{Root, Seed};
 ///
+/// # fn run(spawn: impl ssh::Spawn) -> Result<(), Box<dyn std::error::Error>> {
 /// let root = Seed::<Root>::generate();
 /// let host = root.child(&"dev".parse()?).child(&"dev-3".parse()?);
 /// let keys = ssh::Keys::from(&host);
-/// let directory = tempfile::tempdir()?.path().join("ssh");
-/// let server = ssh::Server::new(directory, &keys, runtime::proc::System)?;
-/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// let server = ssh::Server::new("/var/lib/locket/ssh", &keys, spawn)?;
+/// # Ok(())
+/// # }
 /// ```
 pub struct Keys {
     host: PrivateKey,

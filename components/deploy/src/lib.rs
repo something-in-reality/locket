@@ -1,14 +1,18 @@
-//! `deploy`: evaluates the locket's files through nix, and publishes what they need built.
+//! `deploy`: evaluates the locket's flake and its apps' flakes through nix, and publishes what they
+//! need built.
 //!
 //! It exports `locket:deploy/deploy`. Its setting [`DIRECTORY`], which the `locket` command gives,
-//! names the locket's directory, which its grant reads: `locket.toml`, and the flake whose output
-//! `locket` the evaluation applies. Its setting [`PORT`] is the port of the host's cache.
+//! names the locket's directory, which its grant reads: a standard flake, whose outputs
+//! `nixosConfigurations` and `darwinConfigurations` hold each host's configuration. Its setting
+//! [`PORT`] is the port of the cache it publishes to.
 //!
-//! `evaluate` reads `locket.toml`, has nix name each WebAssembly component's directory in the
-//! store ([`evaluation::COMPONENTS`]), reads each directory's world ([`world`]) and
-//! `component.toml`, and has nix evaluate each host's system and each component's derivation
-//! ([`evaluation::DERIVATIONS`]). It lists the locket's sealed files, and returns each secret a
-//! host reads with the file that holds it ([`secrets`]), and the notes of the evaluation. Nothing it reads is outside the locket's directory and the store.
+//! `evaluate` has nix print, of each configuration asked for, its system's derivation, its
+//! platform and what its modules ask of locket ([`evaluation::configurations`]). Of each app, it
+//! locks the app's flake to the revision its address names now ([`evaluation::metadata`]), reads
+//! the locked source's world ([`world`]) and `component.toml` from the store, and has nix
+//! evaluate its component's derivation on the platform asked for
+//! ([`evaluation::derivation`]). Nothing it reads is outside the locket's directory and the
+//! store.
 //!
 //! `build` copies the closure of each derivation not yet published to the cache in one `nix copy`,
 //! then publishes each on `locket:derivation@1`, conditional on its path holding no event. A
@@ -18,44 +22,47 @@
 
 mod error;
 pub mod evaluation;
-pub mod secrets;
 pub mod world;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use bindings::exports::locket::deploy::deploy as wit;
 use locket::component::types;
 use locket::filesystem::{directory, failed};
-use locket::schema::declaration::{Platform, World};
-use locket::schema::deploy::{Component, Evaluated, Host, Note, Requirements, Secret, SecretFile};
-use locket::schema::nix::Derivation;
-use locket::schema::provider::{Bucket, Kind, Ports, Record};
+use locket::schema::declaration::Platform;
+use locket::schema::deploy::{App, Derivation, Evaluated, Host, Source};
+use locket::schema::nix;
 use locket::schema::setting::DIRECTORY;
 use locket::{Topic, setting};
-use manifest::Manifest;
 use nix_store::cache::PORT;
-use nix_store::{Cache, file, proc};
-use serde::Serialize;
+use nix_store::{Cache, proc};
 use wasip3::filesystem::types::{
     Descriptor, DescriptorFlags, DescriptorType, ErrorCode, OpenFlags, PathFlags,
 };
 
 pub use error::Error;
 
-use crate::evaluation::{STORE, Stated};
+use crate::evaluation::{OUTPUTS, STORE};
 use crate::world::{DEPS, Files};
+
+/// The file of an app's flake that states what it requires.
+const COMPONENT: &str = "component.toml";
 
 /// The component: it exports `locket:deploy/deploy`.
 struct Deploy;
 
 impl wit::Guest for Deploy {
-    async fn evaluate() -> Result<wit::Evaluated, types::Error> {
-        let evaluated = evaluate().await.map_err(locket::schema::Error::from)?;
-        Ok(evaluated.into())
+    async fn evaluate(
+        hosts: Vec<String>,
+        apps: Vec<(String, Source)>,
+    ) -> Result<Evaluated, types::Error> {
+        Ok(evaluate(hosts, apps)
+            .await
+            .map_err(locket::schema::Error::from)?)
     }
 
-    async fn build(derivations: Vec<wit::Derivation>) -> Result<(), types::Error> {
-        let derivations = derivations.into_iter().map(Derivation::try_from);
+    async fn build(derivations: Vec<Derivation>) -> Result<(), types::Error> {
+        let derivations = derivations.into_iter().map(nix::Derivation::try_from);
         let derivations = derivations.collect::<locket::schema::Result<Vec<_>>>()?;
         Ok(build(derivations)
             .await
@@ -63,110 +70,65 @@ impl wit::Guest for Deploy {
     }
 }
 
-/// Evaluates the locket's files.
-async fn evaluate() -> Result<Evaluated, Error> {
+/// Evaluates the configurations `names` of the locket's flake, and the apps `apps`.
+async fn evaluate(names: Vec<String>, apps: Vec<(String, Source)>) -> Result<Evaluated, Error> {
     let granted: String = setting(DIRECTORY)?;
-    let manifest = file::read(&granted, Manifest::FILE).await?;
-    let manifest = text(manifest, || format!("{granted}/{}", Manifest::FILE))?;
-    let manifest: Manifest = manifest.parse().map_err(Error::Manifest)?;
-    let sources = evaluation::sources(&manifest);
-    let printed = eval(&granted, evaluation::COMPONENTS, &sources).await?;
+    let mut hosts: BTreeMap<String, Host> = BTreeMap::new();
+    for output in OUTPUTS {
+        let command = proc::nix(evaluation::configurations(&granted, output, &names));
+        hosts.extend(evaluation::hosts(&proc::output(command).await?)?);
+    }
+    let mut evaluated = Evaluated {
+        hosts: Vec::with_capacity(names.len()),
+        apps: Vec::with_capacity(apps.len()),
+    };
+    for name in names {
+        let host = hosts
+            .remove(&name)
+            .ok_or_else(|| Error::Unconfigured(name.clone()))?;
+        evaluated.hosts.push((name, host));
+    }
     let store = directory(STORE)?;
-    let mut stated = BTreeMap::new();
-    for (name, path) in evaluation::directories(&printed)? {
-        let read = state(&store, &name, &path).await?;
-        stated.insert(name, read);
+    for (name, source) in apps {
+        let app = app(&store, &name, &source).await?;
+        evaluated.apps.push((name, app));
     }
-    let arguments = evaluation::derivations(&manifest, &stated)?;
-    let printed = eval(&granted, evaluation::DERIVATIONS, &arguments).await?;
-    let files = sealed(&directory(&granted)?).await?;
-    evaluation::evaluated(&manifest, &arguments, &printed, stated, &files)
+    Ok(evaluated)
 }
 
-/// Returns the sealed files of the locket whose directory is `locket`: each
-/// `modules/<module>/<part>/secrets/<name>.secret`, `users/<user>/secrets/<name>.secret` and
-/// `secrets/<component>/<name>.secret` that is a [`SecretFile`].
-async fn sealed(locket: &Descriptor) -> Result<BTreeSet<SecretFile>, Error> {
-    const ANY: &str = "*";
-    let patterns: [&[&str]; 3] = [
-        &["modules", ANY, ANY, SecretFile::SECRETS],
-        &["users", ANY, SecretFile::SECRETS],
-        &[SecretFile::SECRETS, ANY],
-    ];
-    let mut files = BTreeSet::new();
-    for pattern in patterns {
-        let mut pending: Vec<(String, &[&str])> = vec![(String::new(), pattern)];
-        while let Some((path, rest)) = pending.pop() {
-            let below = if path.is_empty() {
-                None
-            } else {
-                match open(locket, &path).await? {
-                    Some(below) => Some(below),
-                    None => continue,
-                }
-            };
-            let listed = below.as_ref().unwrap_or(locket);
-            let at = |name: &str| {
-                if path.is_empty() {
-                    name.to_owned()
-                } else {
-                    format!("{path}/{name}")
-                }
-            };
-            match rest {
-                [] => {
-                    for (name, kind) in entries(listed).await? {
-                        let file = matches!(kind, DescriptorType::RegularFile)
-                            .then(|| at(&name).parse::<SecretFile>().ok())
-                            .flatten();
-                        files.extend(file);
-                    }
-                }
-                [ANY, rest @ ..] => {
-                    for (name, kind) in entries(listed).await? {
-                        if matches!(kind, DescriptorType::Directory) {
-                            pending.push((at(&name), rest));
-                        }
-                    }
-                }
-                [named, rest @ ..] => pending.push((at(named), rest)),
-            }
-        }
-    }
-    Ok(files)
-}
-
-/// Runs nix to apply the function `function` of the flake in `directory` to `arguments`, and
-/// returns what it prints.
-async fn eval(
-    directory: &str,
-    function: &str,
-    arguments: &impl Serialize,
-) -> Result<Vec<u8>, Error> {
-    let command = proc::nix(evaluation::command(directory, function, arguments));
-    Ok(proc::output(command).await?)
-}
-
-/// Returns what the directory `path` of the store states of the component `name`.
-async fn state(store: &Descriptor, name: &str, path: &str) -> Result<Stated, Error> {
-    let at = |file: &str| format!("{STORE}/{path}/{file}");
-    let directory = open(store, path)
+/// Returns the app `name`, its flake at `source.address` locked to the revision it names now and
+/// evaluated on `source.platform`.
+async fn app(store: &Descriptor, name: &str, source: &Source) -> Result<App, Error> {
+    let metadata = proc::output(proc::nix(evaluation::metadata(&source.address))).await?;
+    let locked = evaluation::locked(&metadata)?;
+    let platform = Platform::from(source.platform);
+    let command = proc::nix(evaluation::derivation(&locked.locked_url, platform));
+    let path = proc::output(command).await?;
+    let path = String::from_utf8(path).map_err(|error| Error::Invalid {
+        what: "derivation",
+        value: String::from_utf8_lossy(error.as_bytes()).into_owned(),
+    })?;
+    let relative = evaluation::relative(&locked.path)?;
+    let directory = open(store, relative)
         .await?
-        .ok_or_else(|| Error::Missing(format!("{STORE}/{path}")))?;
+        .ok_or_else(|| Error::Missing(locked.path.clone()))?;
     let world = world::world(&wit_files(&directory).await?).map_err(|message| Error::World {
         component: name.to_owned(),
         message,
     })?;
-    let requirements = read(&directory, manifest::Requirements::FILE).await?;
-    let text = text(requirements, || at(manifest::Requirements::FILE))?;
-    let requirements = text.parse().map_err(|source| Error::Requirements {
-        component: name.to_owned(),
-        source,
-    })?;
-    Ok(Stated {
-        world,
+    let requirements = read(&directory, COMPONENT).await?;
+    let requirements = requirements
+        .map(|bytes| text(Some(bytes), || format!("{}/{COMPONENT}", locked.path)))
+        .transpose()?;
+    Ok(App {
+        locked: locked.locked_url,
+        derivation: Derivation {
+            path: path.trim().to_owned(),
+            platform: source.platform,
+        },
+        imports: world.imports,
+        exports: world.exports,
         requirements,
-        text,
     })
 }
 
@@ -283,9 +245,9 @@ async fn wit_files(directory: &Descriptor) -> Result<Files, Error> {
 
 /// Copies the closure of each of `derivations` not yet published to the host's cache, then
 /// publishes each on `locket:derivation@1` where its path holds no event.
-async fn build(derivations: Vec<Derivation>) -> Result<(), Error> {
+async fn build(derivations: Vec<nix::Derivation>) -> Result<(), Error> {
     let cache: Cache = setting(PORT)?;
-    let topic = Topic::<Derivation>::open().await?;
+    let topic = Topic::<nix::Derivation>::open().await?;
     let mut unpublished = Vec::new();
     for derivation in derivations {
         let cas = topic.cas(&derivation.path).await?;
@@ -305,187 +267,6 @@ async fn build(derivations: Vec<Derivation>) -> Result<(), Error> {
     Ok(())
 }
 
-impl TryFrom<wit::Derivation> for Derivation {
-    type Error = locket::schema::Error;
-
-    fn try_from(derivation: wit::Derivation) -> locket::schema::Result<Derivation> {
-        Ok(Derivation {
-            path: derivation.path.parse()?,
-            platform: derivation.platform.into(),
-        })
-    }
-}
-
-impl From<Derivation> for wit::Derivation {
-    fn from(derivation: Derivation) -> wit::Derivation {
-        wit::Derivation {
-            path: derivation.path.0,
-            platform: derivation.platform.into(),
-        }
-    }
-}
-
-impl From<wit::Platform> for Platform {
-    fn from(platform: wit::Platform) -> Platform {
-        match platform {
-            wit::Platform::Aarch64Linux => Platform::Aarch64Linux,
-            wit::Platform::X8664Linux => Platform::X86_64Linux,
-            wit::Platform::Aarch64Darwin => Platform::Aarch64Darwin,
-        }
-    }
-}
-
-impl From<Platform> for wit::Platform {
-    fn from(platform: Platform) -> wit::Platform {
-        match platform {
-            Platform::Aarch64Linux => wit::Platform::Aarch64Linux,
-            Platform::X86_64Linux => wit::Platform::X8664Linux,
-            Platform::Aarch64Darwin => wit::Platform::Aarch64Darwin,
-        }
-    }
-}
-
-impl From<Kind> for wit::Kind {
-    fn from(kind: Kind) -> wit::Kind {
-        match kind {
-            Kind::A => wit::Kind::A,
-            Kind::Aaaa => wit::Kind::Aaaa,
-            Kind::Caa => wit::Kind::Caa,
-            Kind::Cname => wit::Kind::Cname,
-            Kind::Mx => wit::Kind::Mx,
-            Kind::Ns => wit::Kind::Ns,
-            Kind::Srv => wit::Kind::Srv,
-            Kind::Tlsa => wit::Kind::Tlsa,
-            Kind::Txt => wit::Kind::Txt,
-        }
-    }
-}
-
-impl From<Record> for wit::Record {
-    fn from(record: Record) -> wit::Record {
-        wit::Record {
-            name: record.name,
-            kind: record.kind.into(),
-            value: record.value,
-        }
-    }
-}
-
-impl From<Secret> for wit::Secret {
-    fn from(secret: Secret) -> wit::Secret {
-        wit::Secret {
-            name: secret.name.to_string(),
-            user: secret.user.map(|user| user.to_string()),
-            file: secret.file.to_string(),
-        }
-    }
-}
-
-impl From<Note> for wit::Note {
-    fn from(note: Note) -> wit::Note {
-        match note {
-            Note::Unsealed { host, user, secret } => wit::Note::Unsealed(wit::Unsealed {
-                host: host.into(),
-                user: user.to_string(),
-                secret: secret.to_string(),
-            }),
-            Note::Unread(file) => wit::Note::Unread(file.to_string()),
-        }
-    }
-}
-
-impl From<Bucket> for wit::Bucket {
-    fn from(bucket: Bucket) -> wit::Bucket {
-        wit::Bucket {
-            name: bucket.name,
-            settings: bucket.settings.into_iter().collect(),
-        }
-    }
-}
-
-impl From<Ports> for wit::Ports {
-    fn from(ports: Ports) -> wit::Ports {
-        wit::Ports {
-            tcp: ports.tcp,
-            udp: ports.udp,
-        }
-    }
-}
-
-impl From<Requirements> for wit::Requirements {
-    fn from(requirements: Requirements) -> wit::Requirements {
-        let buckets = requirements.buckets.into_iter();
-        wit::Requirements {
-            names: requirements.names,
-            records: requirements
-                .records
-                .into_iter()
-                .map(wit::Record::from)
-                .collect(),
-            buckets: buckets
-                .map(|(provider, buckets)| {
-                    (
-                        provider,
-                        buckets.into_iter().map(wit::Bucket::from).collect(),
-                    )
-                })
-                .collect(),
-            ports: requirements.ports.into(),
-            secrets: requirements
-                .secrets
-                .into_iter()
-                .map(wit::Secret::from)
-                .collect(),
-        }
-    }
-}
-
-impl From<Host> for wit::Host {
-    fn from(host: Host) -> wit::Host {
-        wit::Host {
-            system: host.system.into(),
-            requirements: host.requirements.into(),
-        }
-    }
-}
-
-impl From<World> for wit::World {
-    fn from(world: World) -> wit::World {
-        wit::World {
-            imports: world.imports,
-            exports: world.exports,
-        }
-    }
-}
-
-impl From<Component> for wit::Component {
-    fn from(component: Component) -> wit::Component {
-        wit::Component {
-            derivation: component.derivation.map(wit::Derivation::from),
-            world: component.world.into(),
-            requirements: component.requirements,
-        }
-    }
-}
-
-impl From<Evaluated> for wit::Evaluated {
-    fn from(evaluated: Evaluated) -> wit::Evaluated {
-        wit::Evaluated {
-            hosts: evaluated
-                .hosts
-                .into_iter()
-                .map(|(name, host)| (name.into(), host.into()))
-                .collect(),
-            components: evaluated
-                .components
-                .into_iter()
-                .map(|(name, component)| (name.into(), component.into()))
-                .collect(),
-            notes: evaluated.notes.into_iter().map(wit::Note::from).collect(),
-        }
-    }
-}
-
 /// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Deploy`].
 mod bindings {
     #![allow(unsafe_code)]
@@ -497,6 +278,9 @@ mod bindings {
         world: "locket:deploy-component/deploy",
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
+            "locket:machine/types@1.0.0": ::locket::schema::provider::machine,
+            "locket:dns/types@1.0.0": ::locket::schema::provider::dns,
+            "locket:deploy/types@1.0.0": ::locket::schema::deploy,
             "locket:keyvalue/store@0.1.0": ::locket::keyvalue::store,
             "locket:keyvalue/atomics@0.1.0": ::locket::keyvalue::atomics,
             "locket:proc/proc@1.0.0": ::locket::proc::proc,

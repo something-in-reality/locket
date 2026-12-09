@@ -2,8 +2,9 @@
 //!
 //! It exports `locket:machine/provider` and `locket:bucket/provider`. It reaches Google's APIs
 //! through `wasi:http/client`, granted [`HOSTS`] alone, as the service account whose JSON key its
-//! setting [`SERVICE_ACCOUNT`] holds, with Compute Admin and Storage Admin in the project its
-//! setting [`PROJECT`] names; it takes the account's access token for each request. A machine's
+//! setting [`TOKEN`] holds, with Compute Admin and Storage Admin in its account's project; it
+//! takes the account's access token for each request. Its account is its one setting whose name
+//! ends [`ACCOUNT`], `<project>.toml`, which holds the account's file and names the project. A machine's
 //! image is a file of the directory its setting [`IMAGES`](provider::image::IMAGES) names, which
 //! its `wasi:filesystem` grant reads.
 //!
@@ -18,11 +19,12 @@
 //! [mark](provider::mark): what carries it is what a plan holds, and a stated name the project
 //! holds without it is refused.
 
-use bindings::exports::locket::{bucket::provider as buckets, machine::provider as machines};
+use bindings::exports::locket::bucket::provider::Guest as Buckets;
+use bindings::exports::locket::machine::provider::Guest as Machines;
 use locket::component::types;
-use locket::schema::Result;
-use locket::schema::declaration::Platform;
-use locket::schema::provider::{Bucket, Change, Machine, Outcome, Ports};
+use locket::config::store;
+use locket::schema::provider::{bucket as buckets, machine as machines};
+use locket::schema::{Error, Result};
 use locket::setting;
 use provider::Account;
 use provider::image::IMAGES;
@@ -44,197 +46,105 @@ pub const HOSTS: [&str; 3] = [
     "storage.googleapis.com",
 ];
 
-/// The setting that holds the project's id.
-pub const PROJECT: &str = "project";
-
 /// The setting that holds the service account's key.
-pub const SERVICE_ACCOUNT: &str = "service-account";
+pub const TOKEN: &str = "token";
+
+/// The end of the name of an account's setting, `<project>.toml`, which holds its file.
+pub const ACCOUNT: &str = ".toml";
 
 /// The component: it exports `locket:machine/provider` and `locket:bucket/provider`.
 struct Component;
 
-impl machines::Guest for Component {
+impl Machines for Component {
     async fn plan(
         stated: Vec<machines::Machine>,
     ) -> std::result::Result<Vec<machines::Change>, types::Error> {
-        let stated: Vec<Machine> = stated.into_iter().map(Machine::from).collect();
-        let changes = Account::<Machine>::plan(&project()?, stated).await?;
-        Ok(changes.into_iter().map(machines::Change::from).collect())
+        Ok(Account::<machines::Machine>::plan(&project()?, stated).await?)
     }
 
     async fn apply(
         changes: Vec<machines::Change>,
     ) -> std::result::Result<Vec<machines::Outcome>, types::Error> {
-        let changes: Vec<Change<Machine>> = changes.into_iter().map(Change::from).collect();
-        let outcomes = provider::apply(&project()?, changes).await?;
-        Ok(outcomes.into_iter().map(machines::Outcome::from).collect())
+        Ok(provider::apply::<machines::Machine>(&project()?, changes).await?)
     }
 
     async fn machines() -> std::result::Result<Vec<machines::Machine>, types::Error> {
-        let held = project()?.machines().await?;
-        Ok(held.into_iter().map(machines::Machine::from).collect())
+        Ok(project()?.machines().await?)
     }
 }
 
-impl buckets::Guest for Component {
+impl Buckets for Component {
     async fn plan(
         stated: Vec<buckets::Bucket>,
     ) -> std::result::Result<Vec<buckets::Change>, types::Error> {
-        let stated: Vec<Bucket> = stated.into_iter().map(Bucket::from).collect();
-        let changes = Account::<Bucket>::plan(&project()?, stated).await?;
-        Ok(changes.into_iter().map(buckets::Change::from).collect())
+        Ok(Account::<buckets::Bucket>::plan(&project()?, stated).await?)
     }
 
     async fn apply(
         changes: Vec<buckets::Change>,
     ) -> std::result::Result<Vec<buckets::Outcome>, types::Error> {
-        let changes: Vec<Change<Bucket>> = changes.into_iter().map(Change::from).collect();
-        let outcomes = provider::apply(&project()?, changes).await?;
-        Ok(outcomes.into_iter().map(buckets::Outcome::from).collect())
+        Ok(provider::apply::<buckets::Bucket>(&project()?, changes).await?)
     }
 }
 
 /// Returns the project the settings name.
 fn project() -> Result<Project> {
-    let key = auth::key(&setting::<String>(SERVICE_ACCOUNT)?)?;
+    let key = auth::key(&setting::<String>(TOKEN)?)?;
     let locket = setting(locket::schema::setting::LOCKET)?;
     Ok(Project::new(
-        setting(PROJECT)?,
+        account(store::get_all()?)?,
         key,
         locket,
         setting(IMAGES)?,
     ))
 }
 
-impl From<machines::Machine> for Machine {
-    fn from(machine: machines::Machine) -> Machine {
-        Machine {
-            host: machine.host,
-            platform: match machine.platform {
-                machines::Platform::Aarch64Linux => Platform::Aarch64Linux,
-                machines::Platform::X8664Linux => Platform::X86_64Linux,
-                machines::Platform::Aarch64Darwin => Platform::Aarch64Darwin,
-            },
-            settings: machine.settings.into_iter().collect(),
-            image: machine.image,
-            credential: machine.credential,
-            addresses: machine.addresses,
-            ports: Ports {
-                tcp: machine.ports.tcp,
-                udp: machine.ports.udp,
-            },
-        }
+/// Returns the id of the project of `settings`: the stem of the name of its one account's
+/// setting, `<project>.toml`.
+///
+/// # Errors
+///
+/// [`Error::Reject`] where the settings hold no account, or more than one.
+fn account(settings: Vec<(String, String)>) -> Result<String> {
+    let mut accounts = settings
+        .into_iter()
+        .filter_map(|(name, _)| Some(name.strip_suffix(ACCOUNT)?.to_owned()));
+    match (accounts.next(), accounts.next()) {
+        (Some(project), None) => Ok(project),
+        (None, _) => Err(Error::Reject("no account of google cloud".into())),
+        (Some(_), Some(_)) => Err(Error::Reject(
+            "more than one account of google cloud".into(),
+        )),
     }
 }
 
-impl From<Machine> for machines::Machine {
-    fn from(machine: Machine) -> machines::Machine {
-        machines::Machine {
-            host: machine.host,
-            platform: match machine.platform {
-                Platform::Aarch64Linux => machines::Platform::Aarch64Linux,
-                Platform::X86_64Linux => machines::Platform::X8664Linux,
-                Platform::Aarch64Darwin => machines::Platform::Aarch64Darwin,
-            },
-            settings: machine.settings.into_iter().collect(),
-            image: machine.image,
-            credential: machine.credential,
-            addresses: machine.addresses,
-            ports: machines::Ports {
-                tcp: machine.ports.tcp,
-                udp: machine.ports.udp,
-            },
-        }
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl From<machines::Change> for Change<Machine> {
-    fn from(change: machines::Change) -> Change<Machine> {
-        match change {
-            machines::Change::Create(machine) => Change::Create(machine.into()),
-            machines::Change::Update(machines::Update { from, to }) => Change::Update {
-                from: from.into(),
-                to: to.into(),
-            },
-            machines::Change::Delete(machine) => Change::Delete(machine.into()),
-        }
+    /// Returns settings of the names `names`.
+    fn settings(names: &[&str]) -> Vec<(String, String)> {
+        names
+            .iter()
+            .map(|&name| (name.into(), String::new()))
+            .collect()
     }
-}
 
-impl From<Change<Machine>> for machines::Change {
-    fn from(change: Change<Machine>) -> machines::Change {
-        match change {
-            Change::Create(machine) => machines::Change::Create(machine.into()),
-            Change::Update { from, to } => machines::Change::Update(machines::Update {
-                from: from.into(),
-                to: to.into(),
-            }),
-            Change::Delete(machine) => machines::Change::Delete(machine.into()),
-        }
-    }
-}
-
-impl From<Outcome<Machine>> for machines::Outcome {
-    fn from(outcome: Outcome<Machine>) -> machines::Outcome {
-        match outcome {
-            Outcome::Made(machine) => machines::Outcome::Made(machine.into()),
-            Outcome::Deleted => machines::Outcome::Deleted,
-            Outcome::Failed(reason) => machines::Outcome::Failed(reason),
-        }
-    }
-}
-
-impl From<buckets::Bucket> for Bucket {
-    fn from(bucket: buckets::Bucket) -> Bucket {
-        Bucket {
-            name: bucket.name,
-            settings: bucket.settings.into_iter().collect(),
-        }
-    }
-}
-
-impl From<Bucket> for buckets::Bucket {
-    fn from(bucket: Bucket) -> buckets::Bucket {
-        buckets::Bucket {
-            name: bucket.name,
-            settings: bucket.settings.into_iter().collect(),
-        }
-    }
-}
-
-impl From<buckets::Change> for Change<Bucket> {
-    fn from(change: buckets::Change) -> Change<Bucket> {
-        match change {
-            buckets::Change::Create(bucket) => Change::Create(bucket.into()),
-            buckets::Change::Update(buckets::Update { from, to }) => Change::Update {
-                from: from.into(),
-                to: to.into(),
-            },
-            buckets::Change::Delete(bucket) => Change::Delete(bucket.into()),
-        }
-    }
-}
-
-impl From<Change<Bucket>> for buckets::Change {
-    fn from(change: Change<Bucket>) -> buckets::Change {
-        match change {
-            Change::Create(bucket) => buckets::Change::Create(bucket.into()),
-            Change::Update { from, to } => buckets::Change::Update(buckets::Update {
-                from: from.into(),
-                to: to.into(),
-            }),
-            Change::Delete(bucket) => buckets::Change::Delete(bucket.into()),
-        }
-    }
-}
-
-impl From<Outcome<Bucket>> for buckets::Outcome {
-    fn from(outcome: Outcome<Bucket>) -> buckets::Outcome {
-        match outcome {
-            Outcome::Made(bucket) => buckets::Outcome::Made(bucket.into()),
-            Outcome::Deleted => buckets::Outcome::Deleted,
-            Outcome::Failed(reason) => buckets::Outcome::Failed(reason),
-        }
+    // The project is the stem of the one setting of an account; none, or several, is refused.
+    #[test]
+    fn the_project_is_the_one_account() {
+        assert_eq!(
+            account(settings(&["token", "acme-prod.toml", "locket"])),
+            Ok("acme-prod".into())
+        );
+        assert!(matches!(
+            account(settings(&["token"])),
+            Err(Error::Reject(_))
+        ));
+        assert!(matches!(
+            account(settings(&["a.toml", "b.toml"])),
+            Err(Error::Reject(_))
+        ));
     }
 }
 
@@ -249,6 +159,8 @@ mod bindings {
         world: "locket:google-cloud-component/google-cloud",
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
+            "locket:machine/types@1.0.0": ::locket::schema::provider::machine,
+            "locket:bucket/types@1.0.0": ::locket::schema::provider::bucket,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,

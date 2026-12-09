@@ -75,9 +75,9 @@ impl fmt::Debug for Process {
 /// The host's programs, through `tokio::process`. A program is killed once its status is
 /// dropped.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct System;
+pub struct SystemProc;
 
-impl Proc for System {
+impl Proc for SystemProc {
     fn spawn(&self, command: Command) -> io::Result<Process> {
         let mut process = tokio::process::Command::new(&command.program);
         process

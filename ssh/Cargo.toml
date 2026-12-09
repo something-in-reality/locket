@@ -16,11 +16,10 @@ fs-err.workspace = true
 futures.workspace = true
 # The SSH keys a host's seed derives.
 identity.workspace = true
-# The native component a host's kernel runs, the request a session sends, and `sshd` run
-# through `proc`.
-runtime.workspace = true
-# The request of the remote shell, and the names of `ssh` and the command.
+# The request of the remote shell, and how a session's stream ends.
 schema.workspace = true
+# A session's stream.
+bytes.workspace = true
 # The SSH client: a session over a stream to a host's sshd.
 russh.workspace = true
 # The process's effective user, which decides whom sshd logs in; the terminal a session attaches.
@@ -42,10 +41,8 @@ tokio = { workspace = true, features = [
 # A `Pipe` as a reader, and a reader as a `Pipe`.
 tokio-util.workspace = true
 tracing.workspace = true
-# The linker in `runtime::Native`'s signature.
 zeroize.workspace = true
 
 [dev-dependencies]
-runtime = { workspace = true, features = ["test-utils"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "io-std", "test-util"] }

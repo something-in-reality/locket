@@ -1,0 +1,23 @@
+package locket:kernel@1.0.0;
+
+/// The kernel's own requests: a declaration handed over, and the one it keeps. Native in every
+/// kernel.
+interface kernel {
+    use locket:component/types@1.0.0.{error};
+
+    /// A declaration as published.
+    record signed {
+        /// The encoding of the declaration.
+        declaration: list<u8>,
+
+        /// The locket's key's signature of `declaration`.
+        signature: list<u8>,
+    }
+
+    /// Applies `signed` where the locket's key signed it and its serial is above the one the
+    /// kernel keeps, and keeps it. The one kept, handed again, changes nothing.
+    declare: async func(signed: signed) -> result<_, error>;
+
+    /// Returns the signed declaration the kernel keeps, or none.
+    declared: async func() -> result<option<signed>, error>;
+}

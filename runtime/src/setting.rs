@@ -1,16 +1,17 @@
 //! A component's settings, as its `wasi:config/store` carries them.
 //!
 //! A [`Setting::Sealed`] holds, for each host the setting reaches, the value sealed to that host's
-//! seed ([`Setting::seal`]), bound to the component's name and the setting's; on a host it does not
-//! reach, the component lacks the setting. Beside its own, a
-//! component reads [`schema::setting::LOCKET`], [`schema::setting::LOCKET_ID`],
+//! seed ([`Setting::seal`]), bound to the component's name and the setting's; on a kernel it does
+//! not reach, the component lacks the setting. Beside its own, a component reads
+//! [`schema::setting::LOCKET`] and [`schema::setting::LOCKET_ID`]; on a host's kernel also
 //! [`schema::setting::HOST`] and, where it is granted `key`, [`schema::setting::KEY`]: the seed
 //! its host derives for it.
 
-use identity::{Credential, Host};
 use schema::Name;
 use schema::declaration::{Component, Declaration, Setting};
 use wasmtime_wasi_config::WasiConfigVariables;
+
+use crate::inner::Identity;
 
 /// Why a component's settings are not given.
 #[derive(Debug, thiserror::Error)]
@@ -24,25 +25,32 @@ pub(crate) enum Error {
     },
 }
 
-/// Returns the settings of the component `name`, as `component` states them, on the host of
-/// `credential`: each value, and each sealed setting that reaches the host, opened.
+/// Returns the settings of the component `name`, as `component` states them, on the kernel
+/// `identity` is: each value, and on a host each sealed setting that reaches the host, opened.
 ///
 /// # Errors
 ///
 /// Returns why a sealed setting does not open.
 pub(crate) fn variables(
-    credential: &Credential<Host>,
+    identity: &Identity,
     declaration: &Declaration,
     name: &Name,
     component: &Component,
 ) -> Result<WasiConfigVariables, Error> {
-    let host = &credential.names().host;
+    let credential = match identity {
+        Identity::Host(credential) => Some(credential),
+        Identity::Operator { .. } => None,
+    };
     let mut variables = WasiConfigVariables::new();
     for (setting, value) in &component.settings {
         let value = match value {
             Setting::Value(value) => value.clone(),
             Setting::Sealed(sealed) => {
-                let Some(sealed) = sealed.get(host) else {
+                let reached = credential.and_then(|credential| {
+                    let sealed = sealed.get(&credential.names().host)?;
+                    Some((credential, sealed))
+                });
+                let Some((credential, sealed)) = reached else {
                     continue;
                 };
                 Setting::open(credential.seed(), name, setting, sealed).map_err(|source| {
@@ -56,11 +64,13 @@ pub(crate) fn variables(
         variables.insert(setting.as_str(), value);
     }
     variables.insert(schema::setting::LOCKET, declaration.locket.as_str());
-    variables.insert(schema::setting::LOCKET_ID, credential.locket().to_string());
-    variables.insert(schema::setting::HOST, host.as_str());
-    if component.grants.key {
-        let key = credential.seed().component(name).to_hex();
-        variables.insert(schema::setting::KEY, key.as_str());
+    variables.insert(schema::setting::LOCKET_ID, identity.locket().to_string());
+    if let Some(credential) = credential {
+        variables.insert(schema::setting::HOST, credential.names().host.as_str());
+        if component.grants.key {
+            let key = credential.seed().component(name).to_hex();
+            variables.insert(schema::setting::KEY, key.as_str());
+        }
     }
     Ok(variables)
 }

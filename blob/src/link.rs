@@ -1,14 +1,14 @@
 //! `locket:blobstore` as bindgen links it for one importer: `types`, `container` and `blobstore`
 //! over the importer's [`Objects`].
 
-use runtime::State;
-use runtime::pipe::WriteConsumer;
 use schema::declaration::Mode;
-use wasmtime::component::{Accessor, FutureReader, HasData, Resource, ResourceTable, StreamReader};
+use wasmtime::component::{
+    Accessor, FutureReader, HasData, Linker, Resource, ResourceTable, StreamReader,
+};
 
-use crate::Error;
 use crate::objects::Objects;
-use crate::streams::{self, CHUNK, End, ReadProducer, Received};
+use crate::streams::{self, CHUNK, End, ReadProducer, Received, WriteConsumer};
+use crate::{Context, Error};
 
 #[allow(
     unreachable_pub,
@@ -51,21 +51,19 @@ fn answer<T>(answer: Result<T, Error>) -> Answer<T> {
     Ok(answer.map_err(|error| schema::Report::new(error).to_string()))
 }
 
-/// Puts `objects` in the importer's slot, and defines `locket:blobstore`'s three interfaces in
-/// its linker over them.
+/// Defines `locket:blobstore`'s three interfaces in `linker`, over the [`View`] `get` returns of
+/// an importer's store.
 ///
 /// # Errors
 ///
 /// Returns wasmtime's error where an interface is defined already.
-pub(crate) fn define(
-    importer: &mut runtime::Importer<'_>,
-    objects: Objects,
+pub fn add_to_linker<T: Send + 'static>(
+    linker: &mut Linker<T>,
+    get: fn(&mut T) -> View<'_>,
 ) -> wasmtime::Result<()> {
-    importer.slot(objects);
-    let linker = &mut *importer.linker;
-    types::add_to_linker::<State, Served>(linker, view)?;
-    container::add_to_linker::<State, Served>(linker, view)?;
-    blobstore::add_to_linker::<State, Served>(linker, view)
+    types::add_to_linker::<T, Served>(linker, get)?;
+    container::add_to_linker::<T, Served>(linker, get)?;
+    blobstore::add_to_linker::<T, Served>(linker, get)
 }
 
 /// `locket:blobstore` as bindgen links it: over an importer's [`View`].
@@ -75,17 +73,23 @@ impl HasData for Served {
     type Data<'a> = View<'a>;
 }
 
-/// What a host function of `blob` reaches in an importer's state: its resources, and its
-/// objects.
-struct View<'a> {
+/// What a host function of `blob` reaches in an importer's store: its resources, and its
+/// [`Context`].
+#[derive(Debug)]
+pub struct View<'a> {
     table: &'a mut ResourceTable,
     objects: &'a Objects,
 }
 
-/// Returns the view of `state`, an importer's.
-fn view(state: &mut State) -> View<'_> {
-    let (table, objects) = state.slot::<Objects>();
-    View { table, objects }
+impl<'a> View<'a> {
+    /// Returns the view of an importer's store whose resources are `table`, and whose context
+    /// is `context`.
+    pub fn new(table: &'a mut ResourceTable, context: &'a Context) -> View<'a> {
+        View {
+            table,
+            objects: &context.0,
+        }
+    }
 }
 
 /// Returns the importer's objects and the name of `container`, which the instance holds.

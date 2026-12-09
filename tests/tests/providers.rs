@@ -1,7 +1,6 @@
 //! The providers on the test locket, each test named as the rule it states.
 //!
-//! One host, `operator`, runs the providers a test names and the test's own component, which
-//! imports `locket:machine`, `locket:dns` and `locket:bucket` as the command does, and sends each
+//! The operator's kernel runs the providers a test names, as the command's does, and sends each
 //! plan and apply. Each vendor is a stand-in: [`Cloudflare`] and [`Google`] answer their APIs
 //! from an account in memory, and the Mac's directory of guests is a directory of the host. Each
 //! component is declared with the memory and grants its `component.toml` states, and the
@@ -14,17 +13,16 @@ use std::sync::{Arc, Mutex};
 
 use expect_test::expect;
 use http::{Method, StatusCode};
-use kernel::Function;
+use kernel::Kernel;
 use kernel::test::Locket;
-use schema::Error;
-use schema::declaration::{Platform, Setting, World};
-use schema::interface::{BUCKET, DNS, MACHINE};
-use schema::provider::{Change, Kind, Machine, Outcome, Ports, Record};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use schema::declaration::Setting;
+use schema::native::Request;
+use schema::provider::dns::{self, Kind, Record};
+use schema::provider::machine::{self, Machine, Ports};
+use schema::{Error, Name};
 use serde_json::json;
 
-use common::{Probe, TEST, requirements, source, wasm, within, worlds};
+use common::{ask, requirements, source, wasm, worlds};
 
 use crate::vendors::{
     ADDRESS, Cloudflare, DISK, Google, PROJECT, SERVICE_ACCOUNT_KEY, credential, disk, esp, frame,
@@ -33,7 +31,7 @@ use crate::vendors::{
 mod common;
 mod vendors;
 
-/// The host the providers run on.
+/// The directories of the operator's kernel, which runs the providers.
 const OPERATOR: &str = "operator";
 
 /// The provider of DNS records.
@@ -60,24 +58,17 @@ const IMAGE: &str = "aarch64-linux.raw.zst";
 /// A test locket running providers, and their vendors' accounts.
 struct Test {
     locket: Locket,
+    operator: Kernel,
     cloudflare: Arc<Mutex<Cloudflare>>,
     google: Arc<Mutex<Google>>,
 }
 
-/// Returns the running test locket with the providers `names` on [`OPERATOR`], and the image
-/// written in [`IMAGES`].
+/// Returns the test locket and its operator's kernel, which runs the providers `names`, with the
+/// image written in [`IMAGES`].
 async fn built(names: &[&str]) -> Test {
     let cloudflare = Arc::new(Mutex::new(Cloudflare::default()));
     let google = Arc::new(Mutex::new(Google::default()));
-    let world = World {
-        imports: vec![MACHINE.into(), DNS.into(), BUCKET.into()],
-        exports: Vec::new(),
-    };
-    let mut builder =
-        Locket::builder()
-            .seed(16)
-            .host(OPERATOR)
-            .native(&[OPERATOR], world, |_, _| Probe);
+    let mut builder = Locket::builder().seed(16);
     for host in requirements(&source(CLOUDFLARE)).grants.http {
         let account = cloudflare.clone();
         builder = builder.vendor(&host, move |request| {
@@ -104,12 +95,13 @@ async fn built(names: &[&str]) -> Test {
         "private_key": SERVICE_ACCOUNT_KEY,
         "token_uri": "https://oauth2.googleapis.com/token",
     });
+    let account = format!("{PROJECT}.toml");
     for &name in names {
         let settings: BTreeMap<String, String> = match name {
             CLOUDFLARE => vec![("token", "cloudflare-token".to_owned())],
             GOOGLE_CLOUD => vec![
-                ("project", PROJECT.to_owned()),
-                ("service-account", key.to_string()),
+                (account.as_str(), String::new()),
+                ("token", key.to_string()),
                 (provider::image::IMAGES, IMAGES.to_owned()),
             ],
             _ => vec![
@@ -125,7 +117,7 @@ async fn built(names: &[&str]) -> Test {
             .grants(&name.parse().expect("a name"), &settings)
             .unwrap_or_else(|error| panic!("`{name}`: {error}"));
         builder = builder
-            .component(name, wasm(name), &[OPERATOR])
+            .component(name, wasm(name), &[])
             .edit(name, move |component| {
                 component.memory = requirements.memory;
                 component.grants = grants;
@@ -136,63 +128,47 @@ async fn built(names: &[&str]) -> Test {
             });
     }
     let locket = builder.build().await;
-    within(120, locket.running()).await;
-    let images = locket
-        .directories(OPERATOR)
-        .root
-        .join(IMAGES.trim_start_matches('/'));
+    let directories = locket.directories(OPERATOR);
+    let images = directories.root.join(IMAGES.trim_start_matches('/'));
     std::fs::create_dir_all(&images).expect("the directory of images");
     std::fs::write(images.join(IMAGE), frame(&disk())).expect("the image");
+    let components: Vec<(Name, schema::declaration::Component)> = names
+        .iter()
+        .map(|&name| {
+            let name: Name = name.parse().expect("a name");
+            let component = locket.declaration().components[&name].clone();
+            (name, component)
+        })
+        .collect();
+    let granted = components
+        .iter()
+        .flat_map(|(_, component)| component.grants.filesystem.keys());
+    for path in granted {
+        let path = directories.root.join(path.trim_start_matches('/'));
+        std::fs::create_dir_all(path).expect("a granted directory");
+    }
+    let operator = locket.operator(components, directories).await;
+    let operator = operator
+        .start()
+        .await
+        .expect("the operator's kernel starts");
     Test {
         locket,
+        operator,
         cloudflare,
         google,
     }
 }
 
 impl Test {
-    /// Sends `function` of `interface` of `component` its parameters `params`, and returns its
-    /// answer.
-    async fn ask<P: Serialize, R: DeserializeOwned>(
+    /// Sends `request` to the provider `component`, from the operator, and returns its answer.
+    async fn ask<R: Request + Clone>(
         &self,
         component: &str,
-        interface: &str,
-        function: &str,
-        params: &P,
-    ) -> Result<R, Error> {
-        let function = Function {
-            component,
-            interface,
-            name: function,
-        };
-        let response = self
-            .locket
-            .host(OPERATOR)
-            .call::<_, Result<R, Error>>(TEST, function, None, params);
-        let response = within(600, response).await;
-        let response =
-            response.unwrap_or_else(|error| panic!("`{component}` does not answer: {error}"));
-        response.value
-    }
-
-    /// Returns `component`'s plan of `stated`, of `interface`.
-    async fn plan<R: Serialize + DeserializeOwned>(
-        &self,
-        component: &str,
-        interface: &str,
-        stated: &[R],
-    ) -> Result<Vec<Change<R>>, Error> {
-        self.ask(component, interface, "plan", &(stated,)).await
-    }
-
-    /// Returns the outcomes of `component`'s apply of `changes`, of `interface`.
-    async fn apply<R: Serialize + DeserializeOwned>(
-        &self,
-        component: &str,
-        interface: &str,
-        changes: &[Change<R>],
-    ) -> Result<Vec<Outcome<R>>, Error> {
-        self.ask(component, interface, "apply", &(changes,)).await
+        request: R,
+    ) -> Result<R::Response, Error> {
+        let component: Name = component.parse().expect("a component's name");
+        ask(&self.operator, None, &component, request).await
     }
 
     /// Returns the Cloudflare account.
@@ -228,7 +204,7 @@ fn records() -> Vec<Record> {
 fn machine(host: &str, settings: &[(&str, &str)], credential: &[u8]) -> Machine {
     Machine {
         host: host.into(),
-        platform: Platform::Aarch64Linux,
+        platform: machine::Platform::Aarch64Linux,
         settings: settings
             .iter()
             .map(|&(name, value)| (name.to_owned(), value.to_owned()))
@@ -247,14 +223,19 @@ fn machine(host: &str, settings: &[(&str, &str)], credential: &[u8]) -> Machine 
 async fn a_plan_of_an_empty_account_lists_everything_declared_as_to_make_and_changes_nothing() {
     let test = built(&[CLOUDFLARE]).await;
     let plan = test
-        .plan(CLOUDFLARE, DNS, &records())
+        .ask(
+            CLOUDFLARE,
+            dns::Plan {
+                records: records().to_vec(),
+            },
+        )
         .await
         .expect("a plan");
     assert_eq!(
         plan,
         records()
             .into_iter()
-            .map(Change::Create)
+            .map(dns::Change::Create)
             .collect::<Vec<_>>()
     );
     let lines: Vec<String> = plan.iter().map(ToString::to_string).collect();
@@ -271,13 +252,29 @@ async fn a_plan_of_an_empty_account_lists_everything_declared_as_to_make_and_cha
 async fn apply_makes_exactly_the_plan_s_changes_marked_and_a_second_plan_is_empty() {
     let test = built(&[CLOUDFLARE]).await;
     let plan = test
-        .plan(CLOUDFLARE, DNS, &records())
+        .ask(
+            CLOUDFLARE,
+            dns::Plan {
+                records: records().to_vec(),
+            },
+        )
         .await
         .expect("a plan");
-    let outcomes = test.apply(CLOUDFLARE, DNS, &plan).await.expect("an apply");
+    let outcomes = test
+        .ask(
+            CLOUDFLARE,
+            dns::Apply {
+                changes: plan.to_vec(),
+            },
+        )
+        .await
+        .expect("an apply");
     assert_eq!(
         outcomes,
-        records().into_iter().map(Outcome::Made).collect::<Vec<_>>()
+        records()
+            .into_iter()
+            .map(dns::Outcome::Made)
+            .collect::<Vec<_>>()
     );
     let writes = test.cloudflare().writes();
     assert_eq!(
@@ -290,7 +287,16 @@ async fn apply_makes_exactly_the_plan_s_changes_marked_and_a_second_plan_is_empt
         held.iter().all(|record| record["comment"] == MARK),
         "{held:?}"
     );
-    assert_eq!(test.plan(CLOUDFLARE, DNS, &records()).await, Ok(Vec::new()));
+    assert_eq!(
+        test.ask(
+            CLOUDFLARE,
+            dns::Plan {
+                records: records().to_vec()
+            }
+        )
+        .await,
+        Ok(Vec::new())
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -306,25 +312,47 @@ async fn a_thing_the_provider_did_not_mark_is_never_changed_or_deleted_and_a_dec
         Some("locket elsewhere"),
     );
     let held = test.cloudflare().records.clone();
-    let refused = test.plan(CLOUDFLARE, DNS, &records()).await;
+    let refused = test
+        .ask(
+            CLOUDFLARE,
+            dns::Plan {
+                records: records().to_vec(),
+            },
+        )
+        .await;
     assert!(matches!(refused, Err(Error::Reject(_))), "{refused:?}");
     let mail = [record("mail.example.org", Kind::A, "192.0.2.2")];
-    let plan = test.plan(CLOUDFLARE, DNS, &mail).await;
-    assert_eq!(plan, Ok(vec![Change::Create(mail[0].clone())]));
+    let plan = test
+        .ask(
+            CLOUDFLARE,
+            dns::Plan {
+                records: mail.to_vec(),
+            },
+        )
+        .await;
+    assert_eq!(plan, Ok(vec![dns::Change::Create(mail[0].clone())]));
     let other = record("other.example.org", Kind::A, "198.51.100.8");
     let forged = [
-        Change::Update {
+        dns::Change::Update(dns::Update {
             from: other.clone(),
             to: record("other.example.org", Kind::A, "192.0.2.9"),
-        },
-        Change::Delete(other),
-        Change::Delete(record("www.example.org", Kind::A, "198.51.100.7")),
+        }),
+        dns::Change::Delete(other),
+        dns::Change::Delete(record("www.example.org", Kind::A, "198.51.100.7")),
     ];
     let outcomes = test
-        .apply(CLOUDFLARE, DNS, &forged)
+        .ask(
+            CLOUDFLARE,
+            dns::Apply {
+                changes: forged.to_vec(),
+            },
+        )
         .await
         .expect("an apply");
-    assert!(matches!(outcomes[0], Outcome::Failed(_)), "{outcomes:?}");
+    assert!(
+        matches!(outcomes[0], dns::Outcome::Failed(_)),
+        "{outcomes:?}"
+    );
     assert_eq!(test.cloudflare().writes(), []);
     assert_eq!(test.cloudflare().records, held);
 }
@@ -333,20 +361,59 @@ async fn a_thing_the_provider_did_not_mark_is_never_changed_or_deleted_and_a_dec
 async fn a_thing_marked_and_no_longer_declared_is_planned_as_a_deletion() {
     let test = built(&[CLOUDFLARE]).await;
     let plan = test
-        .plan(CLOUDFLARE, DNS, &records())
+        .ask(
+            CLOUDFLARE,
+            dns::Plan {
+                records: records().to_vec(),
+            },
+        )
         .await
         .expect("a plan");
-    test.apply(CLOUDFLARE, DNS, &plan).await.expect("an apply");
+    test.ask(
+        CLOUDFLARE,
+        dns::Apply {
+            changes: plan.to_vec(),
+        },
+    )
+    .await
+    .expect("an apply");
     let kept = &records()[..1];
-    let plan = test.plan(CLOUDFLARE, DNS, kept).await.expect("a plan");
-    let deleted: Vec<Change<Record>> = records()[1..].iter().cloned().map(Change::Delete).collect();
+    let plan = test
+        .ask(
+            CLOUDFLARE,
+            dns::Plan {
+                records: (kept).to_vec(),
+            },
+        )
+        .await
+        .expect("a plan");
+    let deleted: Vec<dns::Change> = records()[1..]
+        .iter()
+        .cloned()
+        .map(dns::Change::Delete)
+        .collect();
     assert_eq!(plan, deleted);
     assert_eq!(
-        test.apply(CLOUDFLARE, DNS, &plan).await,
-        Ok(vec![Outcome::Deleted, Outcome::Deleted])
+        test.ask(
+            CLOUDFLARE,
+            dns::Apply {
+                changes: plan.to_vec()
+            }
+        )
+        .await,
+        Ok(vec![dns::Outcome::Deleted, dns::Outcome::Deleted])
     );
     assert_eq!(test.cloudflare().records.len(), 1);
-    assert_eq!(test.plan(CLOUDFLARE, DNS, kept).await, Ok(Vec::new()));
+    assert_eq!(
+        test.ask(
+            CLOUDFLARE,
+            dns::Plan {
+                records: (kept).to_vec()
+            }
+        )
+        .await,
+        Ok(Vec::new())
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -362,23 +429,55 @@ async fn a_record_is_written_to_the_zone_whose_name_is_its_longest_suffix_and_on
         record("example.com", Kind::Mx, "10 mail.example.com"),
         record("a.dev.example.org", Kind::A, "192.0.2.2"),
     ];
-    let plan = test.plan(CLOUDFLARE, DNS, &stated).await.expect("a plan");
-    let outcomes = test.apply(CLOUDFLARE, DNS, &plan).await.expect("an apply");
+    let plan = test
+        .ask(
+            CLOUDFLARE,
+            dns::Plan {
+                records: stated.to_vec(),
+            },
+        )
+        .await
+        .expect("a plan");
+    let outcomes = test
+        .ask(
+            CLOUDFLARE,
+            dns::Apply {
+                changes: plan.to_vec(),
+            },
+        )
+        .await
+        .expect("an apply");
     assert_eq!(
         outcomes,
         stated
             .iter()
             .cloned()
-            .map(Outcome::Made)
+            .map(dns::Outcome::Made)
             .collect::<Vec<_>>()
     );
     let written: Vec<(Method, String)> = ["z1", "z2", "z3"]
         .map(|zone| (Method::POST, format!("zones/{zone}/dns_records")))
         .into();
     assert_eq!(test.cloudflare().writes(), written);
-    assert_eq!(test.plan(CLOUDFLARE, DNS, &stated).await, Ok(Vec::new()));
+    assert_eq!(
+        test.ask(
+            CLOUDFLARE,
+            dns::Plan {
+                records: stated.to_vec()
+            }
+        )
+        .await,
+        Ok(Vec::new())
+    );
     let elsewhere = [record("www.example.net", Kind::A, "192.0.2.3")];
-    let refused = test.plan(CLOUDFLARE, DNS, &elsewhere).await;
+    let refused = test
+        .ask(
+            CLOUDFLARE,
+            dns::Plan {
+                records: elsewhere.to_vec(),
+            },
+        )
+        .await;
     assert!(matches!(refused, Err(Error::Reject(_))), "{refused:?}");
 }
 
@@ -387,11 +486,25 @@ async fn a_vendor_s_rate_limit_is_retry_and_a_refused_request_is_reject_with_the
     let test = built(&[CLOUDFLARE]).await;
     let limited = json!({ "success": false, "errors": [{ "code": 971, "message": "Please wait and consider throttling your request speed" }] });
     test.cloudflare().answer = Some((StatusCode::TOO_MANY_REQUESTS, limited));
-    let retried = test.plan(CLOUDFLARE, DNS, &records()).await;
+    let retried = test
+        .ask(
+            CLOUDFLARE,
+            dns::Plan {
+                records: records().to_vec(),
+            },
+        )
+        .await;
     assert!(matches!(retried, Err(Error::Retry(_))), "{retried:?}");
     let refused = json!({ "success": false, "errors": [{ "code": 9109, "message": "Invalid access token" }] });
     test.cloudflare().answer = Some((StatusCode::FORBIDDEN, refused));
-    let rejected = test.plan(CLOUDFLARE, DNS, &records()).await;
+    let rejected = test
+        .ask(
+            CLOUDFLARE,
+            dns::Plan {
+                records: records().to_vec(),
+            },
+        )
+        .await;
     assert!(
         matches!(&rejected, Err(Error::Reject(reason)) if reason.contains("9109: Invalid access token")),
         "{rejected:?}"
@@ -407,13 +520,23 @@ async fn google_cloud_makes_a_machine_with_its_host_s_credential_on_a_volume_of_
     ];
     let forge = machine("forge", &settings, b"the credential of forge");
     let plan = test
-        .plan(GOOGLE_CLOUD, MACHINE, std::slice::from_ref(&forge))
+        .ask(
+            GOOGLE_CLOUD,
+            machine::Plan {
+                machines: (std::slice::from_ref(&forge)).to_vec(),
+            },
+        )
         .await;
-    assert_eq!(plan, Ok(vec![Change::Create(forge.clone())]));
+    assert_eq!(plan, Ok(vec![machine::Change::Create(forge.clone())]));
     let outcomes = test
-        .apply(GOOGLE_CLOUD, MACHINE, &[Change::Create(forge.clone())])
+        .ask(
+            GOOGLE_CLOUD,
+            machine::Apply {
+                changes: [machine::Change::Create(forge.clone())].to_vec(),
+            },
+        )
         .await;
-    let Ok([Outcome::Made(made)]) = outcomes.as_deref() else {
+    let Ok([machine::Outcome::Made(made)]) = outcomes.as_deref() else {
         panic!("one machine is made: {outcomes:?}");
     };
     assert_eq!(
@@ -449,8 +572,13 @@ async fn google_cloud_makes_a_machine_with_its_host_s_credential_on_a_volume_of_
         "the staging bucket is deleted"
     );
     assert_eq!(
-        test.plan(GOOGLE_CLOUD, MACHINE, std::slice::from_ref(&forge))
-            .await,
+        test.ask(
+            GOOGLE_CLOUD,
+            machine::Plan {
+                machines: (std::slice::from_ref(&forge)).to_vec()
+            }
+        )
+        .await,
         Ok(Vec::new())
     );
 }
@@ -461,17 +589,27 @@ async fn hypervisor_makes_a_guest_with_its_host_s_credential_on_its_esp_and_dele
     let test = built(&[HYPERVISOR]).await;
     let dev = machine("dev", &[], b"the credential of dev");
     let plan = test
-        .plan(HYPERVISOR, MACHINE, std::slice::from_ref(&dev))
+        .ask(
+            HYPERVISOR,
+            machine::Plan {
+                machines: (std::slice::from_ref(&dev)).to_vec(),
+            },
+        )
         .await;
-    assert_eq!(plan, Ok(vec![Change::Create(dev.clone())]));
+    assert_eq!(plan, Ok(vec![machine::Change::Create(dev.clone())]));
     let outcomes = test
-        .apply(HYPERVISOR, MACHINE, &[Change::Create(dev.clone())])
+        .ask(
+            HYPERVISOR,
+            machine::Apply {
+                changes: [machine::Change::Create(dev.clone())].to_vec(),
+            },
+        )
         .await;
     let made = Machine {
         credential: Vec::new(),
         ..dev.clone()
     };
-    assert_eq!(outcomes, Ok(vec![Outcome::Made(made.clone())]));
+    assert_eq!(outcomes, Ok(vec![machine::Outcome::Made(made.clone())]));
     let guest = test
         .locket
         .directories(OPERATOR)
@@ -490,16 +628,33 @@ async fn hypervisor_makes_a_guest_with_its_host_s_credential_on_its_esp_and_dele
         "{marked}"
     );
     assert_eq!(
-        test.plan(HYPERVISOR, MACHINE, std::slice::from_ref(&dev))
-            .await,
+        test.ask(
+            HYPERVISOR,
+            machine::Plan {
+                machines: (std::slice::from_ref(&dev)).to_vec()
+            }
+        )
+        .await,
         Ok(Vec::new())
     );
-    let plan = test.plan::<Machine>(HYPERVISOR, MACHINE, &[]).await;
-    assert_eq!(plan, Ok(vec![Change::Delete(made.clone())]));
-    let outcomes = test
-        .apply(HYPERVISOR, MACHINE, &[Change::Delete(made)])
+    let plan = test
+        .ask(
+            HYPERVISOR,
+            machine::Plan {
+                machines: [].to_vec(),
+            },
+        )
         .await;
-    assert_eq!(outcomes, Ok(vec![Outcome::Deleted]));
+    assert_eq!(plan, Ok(vec![machine::Change::Delete(made.clone())]));
+    let outcomes = test
+        .ask(
+            HYPERVISOR,
+            machine::Apply {
+                changes: [machine::Change::Delete(made)].to_vec(),
+            },
+        )
+        .await;
+    assert_eq!(outcomes, Ok(vec![machine::Outcome::Deleted]));
     assert!(!guest.exists(), "the guest's directory is deleted");
 }
 

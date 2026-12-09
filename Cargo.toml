@@ -64,6 +64,8 @@ postcard = { version = "1", default-features = false, features = ["alloc"] }
 postcard-schema = { version = "0.2.6", features = ["derive", "use-std"] }
 # `locket.toml` and a component's settings.
 toml = "1.2.1"
+# A map in the order its entries are stated: a locket's hosts.
+indexmap = { version = "2", features = ["serde"] }
 # The key of a refused value of `locket.toml`.
 serde_path_to_error = "0.1.20"
 # A component's `memory`, as `64 MiB`.

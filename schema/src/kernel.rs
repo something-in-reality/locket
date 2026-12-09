@@ -1,7 +1,8 @@
 //! What a kernel handles and publishes.
 //!
 //! The kernel is the native component [`native::KERNEL`](crate::native::KERNEL), on every host. It
-//! handles [`Declare`], which hands it a signed declaration; it publishes [`Status`], what it
+//! handles [`Declare`], which hands it a signed declaration, and [`Declared`], which asks for the
+//! one it keeps; it publishes [`Status`], what it
 //! runs, at each change and on a timer, and [`Diagnostic`], each line its components write to
 //! standard error.
 
@@ -20,10 +21,23 @@ use crate::{Event, Name, Topic};
 pub struct Declare(pub Signed);
 
 impl Request for Declare {
-    const INTERFACE: &'static str = "locket:kernel/kernel@1.0.0";
+    const INTERFACE: &'static str = KERNEL;
     const FUNCTION: &'static str = "declare";
     type Response = ();
 }
+
+/// Asks the kernel for the signed declaration it keeps. Gets it, or `None` where it keeps none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Declared;
+
+impl Request for Declared {
+    const INTERFACE: &'static str = KERNEL;
+    const FUNCTION: &'static str = "declared";
+    type Response = Option<Signed>;
+}
+
+/// `locket:kernel/kernel`: a declaration handed over, and the one kept.
+const KERNEL: &str = "locket:kernel/kernel@1.0.0";
 
 /// What a host's kernel runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
@@ -52,7 +66,7 @@ impl Event for Status {
 pub enum State {
     /// It serves requests.
     Running,
-    /// It is not loaded yet, and why: its blob is awaited.
+    /// It is not loaded yet, and why.
     Waiting(String),
     /// It trapped or failed to load, and is restarted with backoff.
     Restarting(String),
@@ -86,10 +100,11 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Declare 8fd021b5b77504b6
+            Declared ae7e02864c3264af
             Status 19631431df8dbee9
             State 3c56316c0d52db97
             Diagnostic 468167a47749db33
         "#]]
-        .assert_eq(&schemas!(Declare, Status, State, Diagnostic));
+        .assert_eq(&schemas!(Declare, Declared, Status, State, Diagnostic));
     }
 }

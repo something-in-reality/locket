@@ -1,12 +1,7 @@
 package locket:dns@1.0.0;
 
-/// The DNS records of the locket's names, which a provider publishes in its account: plan, then
-/// apply.
-///
-/// A provider changes only what it made for this locket.
-interface provider {
-    use locket:component/types@1.0.0.{error};
-
+/// The values of `provider`: a DNS record, and a change to an account's records and its outcome.
+interface types {
     /// The type of a DNS record.
     enum kind {
         /// `A`.
@@ -82,6 +77,15 @@ interface provider {
         /// The change failed, and why.
         failed(string),
     }
+}
+
+/// The DNS records of the locket's names, which a provider publishes in its account: plan, then
+/// apply.
+///
+/// A provider changes only what it made for this locket.
+interface provider {
+    use locket:component/types@1.0.0.{error};
+    use types.{%record, change, outcome};
 
     /// Reads what the account holds and returns the changes that make it hold `records`: every
     /// record stated, and none the provider made for this locket that is not. Returns none where

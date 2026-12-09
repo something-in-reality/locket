@@ -7,15 +7,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use anstyle::{AnsiColor, Style};
+use manifest::{Note, Pending};
 use schema::declaration::{Component, Declaration, Grants, Host, Mode, Source};
-use schema::deploy::Note;
+use schema::deploy::Derivation;
 use schema::kernel::{Diagnostic, State, Status};
-use schema::nix::{Derivation, Stage, Switch};
-use schema::provider::{Change, Outcome};
+use schema::nix::{Stage, Switch};
+use schema::provider::{dns, machine};
 use schema::{Keep, Name};
 use zeroize::Zeroizing;
-
-use crate::records::Pending;
 
 /// What a line says of its subject.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,20 +330,64 @@ fn reached(grants: &Grants) -> String {
     }
 }
 
+/// A change of a provider's plan, or the outcome of one, as a line shows it.
+pub trait Planned {
+    /// Returns what the line says of the resource.
+    fn mark(&self) -> Mark;
+    /// Returns the resource, or what became of it.
+    fn subject(&self) -> String;
+}
+
+/// Implements [`Planned`] for a package's `change` and `outcome`.
+macro_rules! planned {
+    ($package:ident) => {
+        impl Planned for $package::Change {
+            fn mark(&self) -> Mark {
+                match self {
+                    $package::Change::Create(_) => Mark::New,
+                    $package::Change::Update(_) => Mark::Change,
+                    $package::Change::Delete(_) => Mark::Remove,
+                }
+            }
+
+            fn subject(&self) -> String {
+                match self {
+                    $package::Change::Create(resource) | $package::Change::Delete(resource) => {
+                        resource.to_string()
+                    }
+                    $package::Change::Update(update) => {
+                        format!("{} -> {}", update.from, update.to)
+                    }
+                }
+            }
+        }
+
+        impl Planned for $package::Outcome {
+            fn mark(&self) -> Mark {
+                match self {
+                    $package::Outcome::Made(_) | $package::Outcome::Deleted => Mark::Done,
+                    $package::Outcome::Failed(_) => Mark::Failed,
+                }
+            }
+
+            fn subject(&self) -> String {
+                self.to_string()
+            }
+        }
+    };
+}
+
+planned!(machine);
+planned!(dns);
+
 /// Returns a line for each change of the plan of `provider`, or one that it changes nothing.
-pub fn plan<R: fmt::Display>(provider: &str, changes: &[Change<R>]) -> Vec<Line> {
+pub fn plan<C: Planned>(provider: &str, changes: &[C]) -> Vec<Line> {
     if changes.is_empty() {
         return vec![Line::new(Mark::Same, format!("{provider}: no change"))];
     }
     changes
         .iter()
-        .map(|change| match change {
-            Change::Create(resource) => Line::new(Mark::New, format!("{provider}: {resource}")),
-            Change::Update { from, to } => {
-                Line::new(Mark::Change, format!("{provider}: {from} -> {to}"))
-            }
-            Change::Delete(resource) => Line::new(Mark::Remove, format!("{provider}: {resource}")),
-        })
+        .map(|change| Line::new(change.mark(), format!("{provider}: {}", change.subject())))
         .collect()
 }
 
@@ -361,15 +404,11 @@ pub fn pending(provider: &str, pending: &Pending) -> Line {
 }
 
 /// Returns the line of the outcome of a change `provider` made.
-pub fn outcome<R: fmt::Display>(provider: &str, outcome: &Outcome<R>) -> Line {
-    let mark = match outcome {
-        Outcome::Made(_) | Outcome::Deleted => Mark::Done,
-        Outcome::Failed(_) => Mark::Failed,
-    };
-    Line::new(mark, format!("{provider}: {outcome}"))
+pub fn outcome<O: Planned>(provider: &str, outcome: &O) -> Line {
+    Line::new(outcome.mark(), format!("{provider}: {}", outcome.subject()))
 }
 
-/// Returns the line of `note`, a note of the evaluation of the files.
+/// Returns the line of `note`, a note of the files.
 pub fn note(note: &Note) -> Line {
     Line::new(Mark::Note, note.to_string())
 }
@@ -380,11 +419,7 @@ pub fn builds(unbuilt: &[(String, Derivation)]) -> Vec<Line> {
     let line = |(of, derivation): &(String, Derivation)| {
         Line::new(
             Mark::New,
-            format!(
-                "build {of}: {} on {}",
-                derivation.path,
-                derivation.platform.as_str()
-            ),
+            format!("build {of}: {} on {}", derivation.path, derivation.platform),
         )
     };
     unbuilt.iter().map(line).collect()
@@ -407,16 +442,24 @@ pub(crate) fn switch(switch: &Switch) -> (Mark, String) {
 }
 
 /// Returns what each host of `declaration` runs: its kernel's status, or silence, beside its
-/// newest switch; then each component of its that does not run.
+/// newest switch; then each component of its that does not run; and, where `long`, the system
+/// the declaration names of it.
 pub fn status(
     declaration: &Declaration,
     statuses: &BTreeMap<Name, Status>,
     switches: &BTreeMap<Name, Switch>,
+    long: bool,
 ) -> Vec<Line> {
     let mut lines = Vec::new();
-    for name in declaration.hosts.keys() {
+    for (name, host) in &declaration.hosts {
+        let system = host
+            .system
+            .as_ref()
+            .filter(|_| long)
+            .map(|system| Line::new(Mark::Same, format!("{name}: system {system}")));
         let Some(status) = statuses.get(name) else {
             lines.push(Line::new(Mark::Silent, format!("{name}: silent")));
+            lines.extend(system);
             continue;
         };
         let mut mark = Mark::Done;
@@ -462,16 +505,15 @@ pub fn status(
         }
         lines.push(Line::new(mark, text));
         lines.extend(below);
+        lines.extend(system);
     }
     lines
 }
 
-/// Returns a line a component wrote to standard error, after its host and component.
-pub fn diagnostic(diagnostic: &Diagnostic) -> String {
-    format!(
-        "{}/{}: {}",
-        diagnostic.host, diagnostic.component, diagnostic.line
-    )
+/// Returns a line a component wrote to standard error, which the log took at `time`: the time to
+/// the second, the component and the line.
+pub fn diagnostic(time: jiff::Timestamp, diagnostic: &Diagnostic) -> String {
+    format!("{time:.0} {}: {}", diagnostic.component, diagnostic.line)
 }
 
 /// The words of a key on each line of [`words`].
@@ -503,7 +545,6 @@ mod tests {
     use schema::blob::Object;
     use schema::declaration::{Machine, Platform, Use, World};
     use schema::nix::StorePath;
-    use schema::provider::Record;
 
     use super::*;
 
@@ -648,34 +689,47 @@ mod tests {
     // A plan is a line for each change, or one that the provider changes nothing.
     #[test]
     fn a_plan_is_a_line_for_each_change() {
-        let record = Record {
+        let record = |value: &str| dns::Record {
             name: "example.org".into(),
-            kind: schema::provider::Kind::A,
-            value: "192.0.2.1".into(),
+            kind: dns::Kind::A,
+            value: value.into(),
         };
-        let mut lines = plan("cloudflare", &[Change::Create(record.clone())]);
+        let mut lines = plan(
+            "cloudflare",
+            &[
+                dns::Change::Create(record("192.0.2.1")),
+                dns::Change::Update(dns::Update {
+                    from: record("192.0.2.2"),
+                    to: record("192.0.2.3"),
+                }),
+            ],
+        );
         lines.push(pending(
             "cloudflare",
             &Pending {
                 name: "www.example.org".into(),
-                host: "edge".into(),
+                host: Name::from_static("edge"),
             },
         ));
-        lines.extend(plan::<Record>("google-cloud", &[]));
-        lines.push(outcome("cloudflare", &Outcome::Made(record)));
-        lines.push(outcome::<Record>(
+        lines.extend(plan::<machine::Change>("google-cloud", &[]));
+        lines.push(outcome(
             "cloudflare",
-            &Outcome::Failed("answered 403".into()),
+            &dns::Outcome::Made(record("192.0.2.1")),
+        ));
+        lines.push(outcome(
+            "cloudflare",
+            &dns::Outcome::Failed("answered 403".into()),
         ));
         let derivation = Derivation {
-            path: StorePath("/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system.drv".into()),
-            platform: Platform::X86_64Linux,
+            path: "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system.drv".into(),
+            platform: machine::Platform::X8664Linux,
         };
         lines.extend(builds(&[("system of exeter".into(), derivation)]));
         check(
             &lines,
             expect![[r#"
                 + cloudflare: example.org A 192.0.2.1
+                ~ cloudflare: example.org A 192.0.2.2 -> example.org A 192.0.2.3
                 + cloudflare: www.example.org -> edge, once it is made
                 = google-cloud: no change
                 ✓ cloudflare: made example.org A 192.0.2.1
@@ -713,20 +767,30 @@ mod tests {
                 ),
             ]),
         };
+        let system = StorePath("/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system".into());
         let switch = Switch {
             host: Name::from_static("exeter"),
-            system: StorePath("/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system".into()),
+            system: system.clone(),
             stage: Stage::Done(Ok(())),
         };
+        let exeter = declaration.hosts.get_mut("exeter").expect("exeter");
+        exeter.system = Some(system);
+        let statuses = BTreeMap::from([(Name::from_static("exeter"), status)]);
+        let switches = BTreeMap::from([(Name::from_static("exeter"), switch)]);
         check(
-            &super::status(
-                &declaration,
-                &BTreeMap::from([(Name::from_static("exeter"), status)]),
-                &BTreeMap::from([(Name::from_static("exeter"), switch)]),
-            ),
+            &super::status(&declaration, &statuses, &switches, false),
             expect![[r#"
                 ✗ exeter: 1.0.0, serial 1, 1 of 2 components running, system /nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system
                 ✗ exeter: `site` is restarting: trapped
+                ○ rome: silent
+            "#]],
+        );
+        check(
+            &super::status(&declaration, &statuses, &switches, true),
+            expect![[r#"
+                ✗ exeter: 1.0.0, serial 1, 1 of 2 components running, system /nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system
+                ✗ exeter: `site` is restarting: trapped
+                = exeter: system /nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system
                 ○ rome: silent
             "#]],
         );

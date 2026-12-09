@@ -6,10 +6,7 @@
 //! disk is written beside its place, as [`PART`], and renamed there once whole, so the hypervisor
 //! never boots part of one.
 
-use std::collections::BTreeMap;
-
-use locket::schema::declaration::Platform;
-use locket::schema::provider::{Change, Machine, Ports};
+use locket::schema::provider::machine::{Change, Machine, Platform, Ports};
 use locket::schema::{Error, Result};
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +25,7 @@ pub(crate) struct Made {
     /// The mark of the locket that made it.
     pub(crate) mark: String,
     pub(crate) platform: Platform,
-    pub(crate) settings: BTreeMap<String, String>,
+    pub(crate) settings: Vec<(String, String)>,
     /// The file name of the image its disk was made from.
     pub(crate) image: String,
     pub(crate) ports: Ports,
@@ -95,18 +92,13 @@ pub(crate) fn name(host: &str) -> Result<()> {
 ///
 /// [`Error::Reject`] for a stated guest of a platform other than `aarch64-linux`, or one whose
 /// directory is held without the locket's mark.
-pub(crate) fn plan(
-    stated: Vec<Machine>,
-    found: &[Found],
-    mark: &str,
-) -> Result<Vec<Change<Machine>>> {
+pub(crate) fn plan(stated: Vec<Machine>, found: &[Found], mark: &str) -> Result<Vec<Change>> {
     for machine in &stated {
         name(&machine.host)?;
         if machine.platform != Platform::Aarch64Linux {
             return Err(Error::Reject(format!(
                 "guest `{}` is `{}`, and a Mac's guests are `aarch64-linux`",
-                machine.host,
-                machine.platform.as_str()
+                machine.host, machine.platform
             )));
         }
     }
@@ -143,7 +135,7 @@ mod tests {
         Machine {
             host: host.into(),
             platform,
-            settings: BTreeMap::from([("memory".into(), "8GiB".into())]),
+            settings: vec![("memory".into(), "8GiB".into())],
             image: "aarch64-linux.raw.zst".into(),
             credential: b"credential".to_vec(),
             addresses: Vec::new(),
@@ -203,7 +195,7 @@ mod tests {
             assert!(matches!(refused, Err(Error::Reject(_))));
         }
         let refused = plan(
-            vec![machine("pc", Platform::X86_64Linux)],
+            vec![machine("pc", Platform::X8664Linux)],
             &[],
             "locket home",
         );

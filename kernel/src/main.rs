@@ -90,7 +90,7 @@ async fn run(arguments: Arguments) -> Result<(), Failure> {
         root: "/".into(),
         state: arguments.state,
     };
-    let kernel = Kernel::builder(credential, endpoint, directories)
+    let kernel = Kernel::host(credential, endpoint, directories)
         .release(release)
         .start()
         .await

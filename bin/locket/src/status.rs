@@ -1,84 +1,210 @@
-//! What the log holds, as a person reads it: `status`, what each host runs; `logs`, the lines its
-//! components wrote to standard error; and `ssh`, a shell on a host.
+//! What the log holds, as a person reads it: `status`, what each host runs; `logs`, the lines
+//! its components wrote to standard error; and `ssh`, a shell on a host.
 
-use std::io::Write;
+use std::collections::BTreeMap;
+use std::io::{self, Write};
+use std::str::FromStr;
+use std::time::Duration;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
+use futures::{StreamExt as _, TryStreamExt as _};
+use jiff::{SignedDuration, Timestamp};
+use kernel::{Message, Pipe};
 use log::Offset;
-use schema::Event as _;
+use schema::declaration::Declaration;
 use schema::kernel::Diagnostic;
+use schema::ssh::Open;
+use schema::{Event as _, Name, native};
+use tokio_util::io::{ReaderStream, StreamReader};
 
+use crate::deploy::{Refusal, Started};
 use crate::follow::{self, Observed};
-use crate::{Command, Exit, Refusal, deploy, render};
+use crate::{Command, Exit, render};
 
 /// The most events one read of `locket:diagnostic@1` takes.
 const PAGE: usize = 256;
 
+/// How often `status --watch` reads the log again.
+const POLL: Duration = Duration::from_secs(1);
+
+/// The bytes the session's input holds before its writer waits.
+const BUFFER: usize = 64 * 1024;
+
+/// How `status` shows what the hosts run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Shown {
+    /// Adds each host's system beneath it.
+    pub long: bool,
+    /// Shows the hosts again as what the log holds changes, until interrupted.
+    pub watch: bool,
+}
+
+/// A time `--since` or `--until` names: a timestamp, or a span before now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moment {
+    /// A timestamp, as RFC 3339 writes it.
+    At(Timestamp),
+    /// A span before now, as `1h` or `30m`.
+    Ago(SignedDuration),
+}
+
+impl Moment {
+    /// Returns the time the moment names, `now` being now.
+    fn at(self, now: Timestamp) -> Timestamp {
+        match self {
+            Moment::At(time) => time,
+            Moment::Ago(span) => now.saturating_sub(span).unwrap_or(Timestamp::MIN),
+        }
+    }
+}
+
+impl FromStr for Moment {
+    type Err = anyhow::Error;
+
+    /// Parses an RFC 3339 timestamp, or a span before now in hours, minutes and seconds.
+    fn from_str(text: &str) -> Result<Moment> {
+        if let Ok(time) = text.parse() {
+            return Ok(Moment::At(time));
+        }
+        match text.parse::<SignedDuration>() {
+            Ok(span) if span.is_positive() => Ok(Moment::Ago(span)),
+            _ => Err(anyhow!(
+                "invalid time `{text}`: neither an RFC 3339 timestamp nor a span such as `1h`"
+            )),
+        }
+    }
+}
+
+/// Which lines `logs` prints: a host's, of one component or every component, between two times.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Query {
+    /// The host.
+    pub host: Name,
+    /// The component; every component where `None`.
+    pub component: Option<Name>,
+    /// The earliest line's time.
+    pub since: Option<Moment>,
+    /// The latest line's time.
+    pub until: Option<Moment>,
+    /// Whether to keep printing lines as the log takes them, until interrupted.
+    pub follow: bool,
+}
+
+impl Query {
+    /// Returns whether the line `diagnostic`, which the log took at `time`, is one the query
+    /// selects, `now` being now.
+    fn selects(&self, diagnostic: &Diagnostic, time: Timestamp, now: Timestamp) -> bool {
+        diagnostic.host == self.host
+            && self
+                .component
+                .as_ref()
+                .is_none_or(|component| *component == diagnostic.component)
+            && self.since.is_none_or(|since| time >= since.at(now))
+            && self.until.is_none_or(|until| time <= until.at(now))
+    }
+}
+
+/// Returns the line of `event` of `locket:diagnostic@1` where `query` selects it, `now` being
+/// now: its time to the second, its component and the line.
+fn line(query: &Query, event: &log::Event, now: Timestamp) -> Option<String> {
+    let diagnostic = schema::decode::<Diagnostic>(event.value.as_deref()?).ok()?;
+    let millisecond = i64::try_from(event.time).ok()?;
+    let time = Timestamp::from_millisecond(millisecond).ok()?;
+    query
+        .selects(&diagnostic, time, now)
+        .then(|| render::diagnostic(time, &diagnostic))
+}
+
 impl Command {
-    /// Writes to `out` what each host of the declaration published runs, beside its switch.
-    /// Exits converged where each runs it, failed where one failed, and unfinished otherwise.
+    /// Starts the operator's kernel with no component, and returns it with the declaration
+    /// running.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refusal::Undeclared`] where no declaration is published, and the errors of the
+    /// files and the kernel.
+    async fn published(self) -> Result<(Started, Declaration)> {
+        let opened = self.open()?;
+        let started = self.start(opened, BTreeMap::new()).await?;
+        let running = started.running.as_ref().ok_or(Refusal::Undeclared)?;
+        let declaration = running.declaration.clone();
+        Ok((started, declaration))
+    }
+
+    /// Writes to `out` what each host of the declaration running runs, beside its switch; with
+    /// [`Shown::watch`], again each time it changes. Exits converged where each runs it, failed
+    /// where one failed, and unfinished otherwise.
     ///
     /// # Errors
     ///
     /// Returns [`Refusal::Undeclared`] where no declaration is published,
     /// [`Refusal::Unreachable`] where the log does not answer, and the errors of the files, the
     /// kernel and `out`.
-    pub async fn status(self, out: &mut (dyn Write + Send)) -> Result<Exit> {
-        let deploy::Published {
-            started,
-            declaration,
-            ..
-        } = deploy::published(self).await?;
-        let observed: Observed = follow::observe(&started.log(), &declaration)
-            .await
-            .map_err(Refusal::Unreachable)?;
-        for line in render::status(&declaration, &observed.statuses, &observed.switches) {
-            writeln!(out, "{line}")?;
+    pub async fn status(self, shown: Shown, out: &mut (dyn Write + Send)) -> Result<Exit> {
+        let (started, declaration) = self.published().await?;
+        let mut last = None;
+        loop {
+            let observed: Observed = follow::observe(started.kernel.log(), &declaration)
+                .await
+                .map_err(Refusal::Unreachable)?;
+            let lines = render::status(
+                &declaration,
+                &observed.statuses,
+                &observed.switches,
+                shown.long,
+            );
+            if last.as_ref() != Some(&lines) {
+                if last.is_some() {
+                    writeln!(out)?;
+                }
+                for line in &lines {
+                    writeln!(out, "{line}")?;
+                }
+                last = Some(lines);
+            }
+            if !shown.watch {
+                let progress = follow::progress(&declaration, &observed);
+                return Ok(follow::verdict(&progress).unwrap_or(Exit::Unfinished));
+            }
+            tokio::time::sleep(POLL).await;
         }
-        let progress = follow::progress(&declaration, &observed);
-        Ok(follow::verdict(&progress).unwrap_or(Exit::Unfinished))
     }
 
-    /// Writes to `out` each line the log holds that a component wrote to standard error: those
-    /// of `host`, and of `component`, where given.
+    /// Writes to `out` each line the log holds that `query` selects; with [`Query::follow`],
+    /// then each as the log takes it, until interrupted.
     ///
     /// # Errors
     ///
     /// As [`Command::status`].
-    pub async fn logs(
-        self,
-        host: Option<&str>,
-        component: Option<&str>,
-        out: &mut (dyn Write + Send),
-    ) -> Result<Exit> {
-        let deploy::Published { started, .. } = deploy::published(self).await?;
-        let diagnostics = Diagnostic::TOPIC;
+    pub async fn logs(self, query: &Query, out: &mut (dyn Write + Send)) -> Result<Exit> {
+        let (started, _) = self.published().await?;
+        let log = started.kernel.log();
+        let now = Timestamp::now();
         let mut from = Offset::from(0);
         loop {
-            let events = started
-                .log()
-                .range(schema::native::LOCKET, &diagnostics, from, PAGE)
-                .await;
-            let events = events.map_err(Refusal::Unreachable)?;
+            let events = log
+                .range(&Diagnostic::TOPIC, from, PAGE)
+                .await
+                .map_err(Refusal::Unreachable)?;
             let Some(last) = events.last() else {
-                return Ok(Exit::Converged);
+                break;
             };
             from = last.offset.next();
-            for event in &events {
-                let Some(diagnostic) = event
-                    .value
-                    .as_deref()
-                    .and_then(|value| schema::decode::<Diagnostic>(value).ok())
-                else {
-                    continue;
-                };
-                let shown = host.is_none_or(|host| diagnostic.host == host)
-                    && component.is_none_or(|component| diagnostic.component == component);
-                if shown {
-                    writeln!(out, "{}", render::diagnostic(&diagnostic))?;
-                }
+            for line in events.iter().filter_map(|event| line(query, event, now)) {
+                writeln!(out, "{line}")?;
             }
         }
+        if !query.follow {
+            return Ok(Exit::Converged);
+        }
+        let mut events = std::pin::pin!(log.follow(&Diagnostic::TOPIC, from));
+        while let Some(event) = events.next().await {
+            let event = event.map_err(Refusal::Unreachable)?;
+            if let Some(line) = line(query, &event, Timestamp::now()) {
+                writeln!(out, "{line}")?;
+            }
+        }
+        Ok(Exit::Converged)
     }
 
     /// Opens a shell, or runs `argv`, on the host `host` as `user`, and returns its exit code.
@@ -86,18 +212,93 @@ impl Command {
     /// # Errors
     ///
     /// Returns the errors of the files, the kernel and the session.
-    pub async fn ssh(self, host: &str, user: &str, argv: &[String]) -> Result<u8> {
-        let deploy::Published {
-            locket, started, ..
-        } = deploy::published(self).await?;
-        let name: schema::Name = host
-            .parse()
-            .with_context(|| format!("invalid host `{host}`"))?;
-        let keys = ssh::Keys::from(&locket.child(&name));
-        let stream = started.ssh(host).await?;
+    pub async fn ssh(self, host: &Name, user: &str, argv: &[String]) -> Result<u8> {
+        let (started, _) = self.published().await?;
+        let keys = ssh::Keys::from(&started.opened.seed(&started.root).child(host));
+        let (input, writer) = tokio::io::simplex(BUFFER);
+        let input: Pipe = Box::pin(
+            ReaderStream::new(input).map_err(|error| schema::Error::Retry(error.to_string())),
+        );
+        let message = Message {
+            value: Open,
+            streams: vec![input],
+        };
+        let response = started
+            .kernel
+            .request::<Open>(Some(host), &Name::from_static(native::SSH), message)
+            .await
+            .map_err(|error| anyhow!(error).context(format!("failed to reach `{host}`")))?;
+        let output = response
+            .streams
+            .into_iter()
+            .next()
+            .context("the session has no output")?;
+        let output = StreamReader::new(output.map_err(io::Error::other));
+        let stream = tokio::io::join(output, writer);
         let session = ssh::Session::connect(stream, &keys, user).await?;
         let exit = session.attach(argv).await?;
         session.close().await?;
         Ok(exit.code())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use expect_test::expect;
+    use schema::Principal;
+
+    use super::*;
+
+    // A moment is a timestamp or a positive span before now.
+    #[test]
+    fn a_moment_is_a_timestamp_or_a_span_before_now() {
+        let now: Timestamp = "2026-12-03T10:00:00Z".parse().expect("a timestamp");
+        let at = |text: &str| text.parse::<Moment>().expect(text).at(now);
+        assert_eq!(
+            at("2026-12-03T09:00:00Z"),
+            now - SignedDuration::from_hours(1)
+        );
+        assert_eq!(at("1h"), now - SignedDuration::from_hours(1));
+        assert_eq!(at("1h 30m"), now - SignedDuration::from_mins(90));
+        for refused in ["", "-1h", "0s", "yesterday"] {
+            assert!(refused.parse::<Moment>().is_err(), "{refused}");
+        }
+    }
+
+    // A query selects its host's lines, of its component, between its times; each is a line of
+    // its time, its component and what the component wrote.
+    #[test]
+    fn a_query_selects_a_host_s_lines_of_a_component_between_two_times() {
+        let now: Timestamp = "2026-12-03T10:00:00Z".parse().expect("a timestamp");
+        let event = |host: &str, component: &str, time: &str| {
+            let diagnostic = Diagnostic {
+                host: host.parse().expect("a name"),
+                component: component.parse().expect("a name"),
+                line: "failed to fold the log".into(),
+            };
+            let time: Timestamp = time.parse().expect("a time");
+            log::Event {
+                topic: Diagnostic::TOPIC,
+                offset: Offset::from(1),
+                key: String::new(),
+                value: Some(schema::encode(&diagnostic)),
+                author: Principal::Anonymous,
+                time: u64::try_from(time.as_millisecond()).expect("after the epoch"),
+            }
+        };
+        let query = Query {
+            host: Name::from_static("exeter"),
+            component: Some(Name::from_static("log")),
+            since: Some(Moment::Ago(SignedDuration::from_hours(1))),
+            until: None,
+            follow: false,
+        };
+        let selected = |event: log::Event| line(&query, &event, now);
+        assert!(selected(event("york", "log", "2026-12-03T09:30:00Z")).is_none());
+        assert!(selected(event("exeter", "blob", "2026-12-03T09:30:00Z")).is_none());
+        assert!(selected(event("exeter", "log", "2026-12-03T08:30:00Z")).is_none());
+        let shown = selected(event("exeter", "log", "2026-12-03T09:30:00.5Z"));
+        expect![[r#"Some("2026-12-03T09:30:00Z log: failed to fold the log")"#]]
+            .assert_eq(&format!("{shown:?}"));
     }
 }

@@ -510,8 +510,6 @@ dependencies = [
  "futures",
  "iroh",
  "iroh-blobs",
- "log 1.0.0",
- "runtime",
  "rustix",
  "schema",
  "thiserror 2.0.21",
@@ -1346,7 +1344,6 @@ version = "1.0.0"
 dependencies = [
  "expect-test",
  "locket",
- "locket-manifest",
  "nix-store",
  "serde",
  "serde_json",
@@ -3180,8 +3177,10 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "wasmtime",
  "wasmtime-wasi-http",
 ]
 
@@ -3267,18 +3266,19 @@ dependencies = [
  "futures",
  "identity",
  "iroh-base",
+ "jiff 1.1.0",
  "kernel",
  "locket-manifest",
  "log 1.0.0",
  "net",
  "rpassword",
  "schema",
- "serde",
  "serde_json",
  "ssh",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
  "wit-parser 0.264.0",
  "zeroize",
@@ -3290,7 +3290,8 @@ version = "1.0.0"
 dependencies = [
  "bytesize",
  "expect-test",
- "iroh-base",
+ "identity",
+ "indexmap 2.14.2",
  "schema",
  "serde",
  "serde_path_to_error",
@@ -3327,7 +3328,6 @@ dependencies = [
  "log 1.0.0",
  "openraft",
  "postcard",
- "runtime",
  "schema",
  "serde",
  "tempfile",
@@ -4916,7 +4916,6 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "identity",
  "instant-acme",
  "locket",
  "p256",
@@ -5297,6 +5296,8 @@ dependencies = [
  "serde_with",
  "thiserror 2.0.21",
  "trybuild",
+ "wit-bindgen",
+ "wit-parser 0.264.0",
 ]
 
 [[package]]
@@ -5778,10 +5779,10 @@ checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 name = "ssh"
 version = "1.0.0"
 dependencies = [
+ "bytes",
  "fs-err",
  "futures",
  "identity",
- "runtime",
  "russh",
  "rustix",
  "schema",
@@ -6057,6 +6058,7 @@ dependencies = [
  "locket-provider",
  "log 1.0.0",
  "nix-store",
+ "postcard-schema",
  "rcgen",
  "reverse-proxy",
  "ring",

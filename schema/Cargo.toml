@@ -22,9 +22,13 @@ blake3.workspace = true
 jiff.workspace = true
 # `Topic` through its `Display` and `FromStr`, and a grant's words in `component.toml`.
 serde_with.workspace = true
+# The values of the providers' and `deploy`'s interfaces, generated from their WIT.
+wit-bindgen.workspace = true
 
 [dev-dependencies]
 expect-test.workspace = true
 hex.workspace = true
 proptest.workspace = true
 trybuild.workspace = true
+# The WIT each request is checked against.
+wit-parser.workspace = true

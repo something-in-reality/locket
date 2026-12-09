@@ -1,0 +1,21 @@
+# The tree's crates, each by its directory, and the directories of the crates of the tree it may
+# depend on, as a library or to build: `CLAUDE.md`'s "The tree". `nix/tree` refuses an arrow cargo's
+# metadata holds that this file does not. A directory ending in `/*` states each crate under it.
+# `tests` joins any crate.
+
+identity = []
+schema = ["identity"]
+locket = ["schema"]
+net = ["identity"]
+runtime = ["identity", "schema"]
+log = ["schema"]
+blob = ["schema"]
+ssh = ["identity", "schema"]
+kernel = ["identity", "schema", "net", "runtime", "log", "blob", "ssh"]
+manifest = ["identity", "schema"]
+provider = ["locket"]
+nix-store = ["locket"]
+"components/*" = ["locket", "provider", "nix-store"]
+"examples/*" = ["locket", "examples/verify"]
+"bin/locket" = ["identity", "schema", "net", "log", "ssh", "kernel", "manifest"]
+tests = ["*"]

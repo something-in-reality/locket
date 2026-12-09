@@ -1,0 +1,145 @@
+//! Why the files state no declaration.
+
+use schema::declaration::Problem;
+use schema::{Name, Topic};
+
+use crate::{SecretFile, SecretName};
+
+/// Why the files state no declaration, or what they state cannot be done.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    /// A file is not TOML.
+    #[error("invalid TOML in `{file}` at line {line}: {message}")]
+    Syntax {
+        /// The file.
+        file: String,
+        /// The line, from 1, the parse stopped at.
+        line: usize,
+        /// What the parse refused.
+        message: String,
+    },
+    /// A key holds what its grammar refuses, or a file holds a key it does not know.
+    #[error("invalid `{key}` in `{file}`: {message}")]
+    Value {
+        /// The file.
+        file: String,
+        /// The key, as `hosts.exeter.platform`; the file's name for its top level.
+        key: String,
+        /// What the grammar expects, and what the key holds.
+        message: String,
+    },
+    /// A word is not of its grammar.
+    #[error("{0}")]
+    Grammar(String),
+    /// A path of the files is of no file of the locket.
+    #[error("`{0}` is no file of a locket")]
+    Unknown(String),
+    /// The directory states both `locket.toml` and a chain, or neither.
+    #[error("expected `locket.toml` or a chain of `chain/<name>.toml`")]
+    Lockets,
+    /// `locket.toml` states no name, or a chain's file states one.
+    #[error(
+        "`{0}` names a locket the wrong way: `locket.toml` states its name, a chain's file is named by its stem"
+    )]
+    Named(String),
+    /// The files state no locket of the name.
+    #[error("no locket `{0}`")]
+    NoLocket(Name),
+    /// The files state several lockets, and none is named.
+    #[error("several lockets: {}", .0.iter().map(Name::as_str).collect::<Vec<_>>().join(", "))]
+    Several(Vec<Name>),
+    /// The locket states no store host.
+    #[error("no host is a store host")]
+    NoStores,
+    /// A host's platform has no builder, so its system is not built.
+    #[error("`{0}`'s platform has no builder")]
+    Unbuildable(Name),
+    /// The locket has apps, and no builder.
+    #[error("no host is a builder, so no app is built")]
+    NoBuilder,
+    /// An app is named as a component of locket's release, or as a native one.
+    #[error("`{0}` is a component of locket, which an app is not named as")]
+    Reserved(Name),
+    /// An app's `component.toml` states where it runs, which `locket.toml` states of an app.
+    #[error("`{0}`'s `component.toml` states `runs`, which `locket.toml` states of an app")]
+    Runs(Name),
+    /// A name is served twice: by two apps, two modules, or an app and a module.
+    #[error("the name `{0}` is served twice")]
+    ServedTwice(String),
+    /// A topic is stated twice: by two components, or by a component and locket itself.
+    #[error("the topic `{0}` is stated twice")]
+    StatedTwice(Topic),
+    /// A component's grant names a setting that holds no value.
+    #[error("`{component}`'s grant names `{setting}`, which is not set")]
+    Unset {
+        /// The component.
+        component: Name,
+        /// The setting.
+        setting: String,
+    },
+    /// A component's `sockets` grant names a setting that holds no port.
+    #[error("`{component}`'s grant names `{setting}`, which holds `{value}`, not a port")]
+    Port {
+        /// The component.
+        component: Name,
+        /// The setting.
+        setting: String,
+        /// What it holds.
+        value: String,
+    },
+    /// A component states a setting the kernel or the `locket` command gives.
+    #[error("`{component}` states `{setting}`, which locket sets")]
+    Settled {
+        /// The component.
+        component: Name,
+        /// The setting.
+        setting: String,
+    },
+    /// A unit of a host reads a sealed file no part of the host holds.
+    #[error(
+        "`{host}` reads `{secret}`, which no part of it holds: seal `modules/<module>/<part>/secrets/{secret}.secret`"
+    )]
+    Unsealed {
+        /// The host.
+        host: Name,
+        /// The secret.
+        secret: SecretName,
+    },
+    /// A host reads a secret several of the files it may be read from hold.
+    #[error("`{host}` reads `{secret}`, which several files hold: {}", .files.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))]
+    SealedTwice {
+        /// The host.
+        host: Name,
+        /// The secret.
+        secret: SecretName,
+        /// The files.
+        files: Vec<SecretFile>,
+    },
+    /// A host reads sealed files, and no component on it places them.
+    #[error("`{0}` reads sealed files, and no component on it places them")]
+    Unopened(Name),
+    /// A host has no credential in what exists.
+    #[error("`{0}` has no key")]
+    Unkeyed(Name),
+    /// A host's machine is made by a vendor no component provides: none runs where the files
+    /// state an account of it.
+    #[error(
+        "`{host}`'s machine is made by `{vendor}`, which no account under `accounts/{vendor}/` provides"
+    )]
+    Unprovided {
+        /// The host.
+        host: Name,
+        /// The vendor.
+        vendor: Name,
+    },
+    /// A DNS name's records go to no zone: no account of a vendor that publishes names is a
+    /// suffix of it.
+    #[error("no zone holds `{0}`: state its zone under `accounts/<vendor>/`")]
+    Unzoned(String),
+    /// A name points at no host with a public address, and at none this deploy makes.
+    #[error("`{0}` points at no host with a public address")]
+    Unaddressed(String),
+    /// The declaration has a problem.
+    #[error(transparent)]
+    Problem(Problem),
+}

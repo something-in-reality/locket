@@ -18,7 +18,7 @@ use common::{Probe, TEST, granted, once, place, source, within, worlds};
 use identity::{Root, Seed};
 use kernel::test::{Locket, Output};
 use nix_store::cache::PORT;
-use runtime::proc::Command;
+use runtime::Command;
 use schema::Event as _;
 use schema::declaration::{Signed, Use, World};
 use schema::nix::{Stage, StorePath, Switch};

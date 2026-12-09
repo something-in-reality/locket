@@ -6,19 +6,15 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use futures::future::BoxFuture;
 use futures::{StreamExt as _, TryStreamExt as _, stream};
-use runtime::proc::{Command, Process};
-use runtime::{Handler, Message, Native, Pipe, Proc};
-use schema::ssh::Session;
-use schema::{Principal, native};
+use schema::Principal;
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio_util::io::{ReaderStream, StreamReader};
 use tracing::debug;
 
 use crate::error::Result;
 use crate::keys::Keys;
-use crate::{OPENSSH, program, write};
+use crate::{Child, OPENSSH, Pipe, Spawn, program, write};
 
 /// The host key's file in the server's directory.
 const HOST_KEY: &str = "ssh_host_ed25519_key";
@@ -29,9 +25,9 @@ const AUTHORIZED_KEYS: &str = "authorized_keys";
 /// sshd's configuration file in the server's directory.
 const CONFIG: &str = "sshd_config";
 
-/// The native component `ssh`: it answers each [`schema::ssh::Session`] with one `sshd -i`, run
-/// through a [`Proc`], whose standard input is the request's stream and whose standard output is
-/// the response's.
+/// The native component `ssh`: it answers each [`schema::ssh::Open`] with one `sshd -i`, run
+/// through a [`Spawn`], whose standard input is the request's stream and whose standard output is
+/// the response's ([`Server::open`]).
 ///
 /// [`Server::new`] writes the host key, the authorized user key and `sshd_config` into one
 /// directory; sshd reads nothing under `/etc/ssh` and authenticates by the user key alone.
@@ -43,26 +39,21 @@ const CONFIG: &str = "sshd_config";
 ///
 /// # Examples
 ///
-/// A host's kernel serving ssh:
+/// A host's server, its sshd run as the operating system runs a program:
 ///
 /// ```no_run
 /// use identity::{Credential, Host};
-/// use runtime::{Directories, Kernel, Wire};
 ///
-/// # fn serve(credential: Credential<Host>, wire: impl Wire, directories: Directories)
-/// # -> Result<(), Box<dyn std::error::Error>> {
+/// # fn serve(credential: Credential<Host>, spawn: impl ssh::Spawn) -> ssh::Result<()> {
 /// let keys = ssh::Keys::from(credential.seed());
-/// let server = ssh::Server::new("/var/lib/locket/ssh", &keys, runtime::proc::System)?;
-/// let running = Kernel::host(credential, wire, directories)
-///     .handler(server)
-///     .start()?;
+/// let server = ssh::Server::new("/var/lib/locket/ssh", &keys, spawn)?;
 /// # Ok(())
 /// # }
 /// ```
 #[derive(Clone)]
 pub struct Server {
     config: Arc<Path>,
-    proc: Arc<dyn Proc>,
+    spawn: Arc<dyn Spawn>,
 }
 
 impl std::fmt::Debug for Server {
@@ -75,14 +66,14 @@ impl std::fmt::Debug for Server {
 
 impl Server {
     /// Writes the host key, the authorized user key and `sshd_config` into `directory`, mode
-    /// 0755, and returns the server that reads them and runs sshd through `proc`.
+    /// 0755, and returns the server that reads them and runs sshd through `spawn`.
     ///
     /// sshd admits each user by the user key, and root where this process runs as root.
     ///
     /// # Errors
     ///
     /// [`Error::Write`](crate::Error::Write) and [`Error::Key`](crate::Error::Key).
-    pub fn new(directory: impl Into<PathBuf>, keys: &Keys, proc: impl Proc) -> Result<Server> {
+    pub fn new(directory: impl Into<PathBuf>, keys: &Keys, spawn: impl Spawn) -> Result<Server> {
         let directory = directory.into();
         fs_err::create_dir_all(&directory)?;
         fs_err::set_permissions(&directory, Permissions::from_mode(0o755))?;
@@ -105,49 +96,38 @@ impl Server {
         )?;
         Ok(Server {
             config: Arc::from(directory.join(CONFIG)),
-            proc: Arc::new(proc),
+            spawn: Arc::new(spawn),
         })
     }
 
-    /// Returns the `sshd -i` command that serves one connection on its standard streams with this
-    /// server's configuration, logging to standard error.
-    pub fn sshd(&self) -> Command {
-        Command {
-            program: program("sshd").display().to_string(),
-            arguments: vec![
-                "-i".to_owned(),
-                "-e".to_owned(),
-                "-f".to_owned(),
-                self.config.display().to_string(),
-            ],
-            environment: Vec::new(),
-            directory: None,
-        }
+    /// Returns the arguments of the `sshd -i` that serves one connection on its standard streams
+    /// with this server's configuration, logging to standard error; the program is [`sshd`].
+    ///
+    /// [`sshd`]: crate::sshd
+    pub fn arguments(&self) -> Vec<String> {
+        vec![
+            "-i".to_owned(),
+            "-e".to_owned(),
+            "-f".to_owned(),
+            self.config.display().to_string(),
+        ]
     }
 
-    /// Starts `sshd -i` for `request`, which `principal` sent, and returns the response whose
-    /// stream is sshd's standard output, ended with an error where sshd exits other than with
-    /// status 0.
+    /// Starts `sshd -i` for a session `principal` opened, fed `input`, and returns sshd's
+    /// standard output, ended with an error where sshd exits other than with status 0.
     ///
     /// # Errors
     ///
-    /// [`schema::Error::Reject`] where `request` carries no stream, and
     /// [`schema::Error::Retry`] where sshd does not start.
-    fn serve(
-        &self,
-        principal: Principal,
-        request: Message<Session>,
-    ) -> schema::Result<Message<()>> {
-        let Some(input) = request.streams.into_iter().next() else {
-            return Err(schema::Error::Reject("a session carries a stream".into()));
-        };
-        let Process {
+    pub fn open(&self, principal: &Principal, input: Pipe) -> schema::Result<Pipe> {
+        let Child {
             mut stdin,
             stdout,
             stderr,
             status,
-        } = (self.proc.spawn(self.sshd()))
+        } = (self.spawn.spawn(&program("sshd"), &self.arguments()))
             .map_err(|error| schema::Error::Retry(format!("sshd failed to start: {error}")))?;
+        let principal = principal.clone();
         tokio::spawn(async move {
             // An input that ends with an error closes sshd's standard input as its end does.
             let mut input = StreamReader::new(input.map_err(io::Error::other));
@@ -165,28 +145,7 @@ impl Server {
             schema::Error::Retry(format!("sshd's output failed to read: {error}"))
         });
         let end = stream::once(async move { exited(status.await).map(Err) });
-        let pipe: Pipe = Box::pin(output.chain(end.filter_map(std::future::ready)));
-        Ok(Message {
-            value: (),
-            streams: vec![pipe],
-        })
-    }
-}
-
-impl Native for Server {
-    const NAME: &'static str = native::SSH;
-}
-
-impl Handler for Server {
-    type Request = Session;
-
-    fn handle(
-        &self,
-        principal: Principal,
-        request: Message<Session>,
-    ) -> BoxFuture<'static, schema::Result<Message<()>>> {
-        let server = self.clone();
-        Box::pin(async move { server.serve(principal, request) })
+        Ok(Box::pin(output.chain(end.filter_map(std::future::ready))))
     }
 }
 

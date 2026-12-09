@@ -1,6 +1,6 @@
 [package]
 name = "locket-cli"
-description = "The `locket` command: the kernel of the host it runs on, with a person in front"
+description = "The `locket` command: the operator's kernel, with a person in front"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -22,7 +22,7 @@ identity.workspace = true
 schema.workspace = true
 kernel.workspace = true
 manifest.workspace = true
-# The command's endpoint, which its kernel is built on.
+# The operator's endpoint, which its kernel is built on.
 net.workspace = true
 log.workspace = true
 ssh.workspace = true
@@ -32,13 +32,16 @@ clap.workspace = true
 anstream = { workspace = true, features = ["auto"] }
 anstyle.workspace = true
 futures.workspace = true
+# The times `logs` selects by.
+jiff.workspace = true
 rpassword.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 wit-parser.workspace = true
 zeroize.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "signal", "time"] }
+# A shell session's streams as the kernel's pipes.
+tokio-util.workspace = true
 
 [dev-dependencies]
 # A host's id in the declarations of the tests.

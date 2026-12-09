@@ -1,210 +1,116 @@
 //! The `locket` command on the test locket, each test named as the rule it states.
 //!
-//! The command runs in process as its library, on `laptop`: its kernel joins the test locket's
-//! network in memory, with its state, the locket's files, the images and the guests' directory
-//! under a directory of its own. `exeter`, the store host, and `guest`, which `hypervisor` makes,
-//! are kernels of the test locket that wait for a declaration; each runs `log`, `blob` and `ssh`.
-//! The release is [`RELEASE`], built first by `nix/gate` and read from
-//! `target/wasm32-wasip3/release`, beside their `world.wit`, `deps/` and `component.toml`.
-//! `deploy` runs against the stand-in program `nix`, which names each component's directory in
-//! the store, where the test writes a copy of its source, and evaluates each host's system as the
-//! test sets it; `nix` on `exeter` runs against a stand-in whose every build fails. The vendors
-//! `cloudflare` and `google-cloud` reach from `laptop` are the stand-ins of [`vendors`].
+//! The command runs in process as its library. Its kernel is the test locket's operator: on the
+//! locket's network in memory, under its key, with its programs and vendors; its root, its state,
+//! its release and the locket's files are under a directory of the test's own. The hosts the
+//! files state are kernels of the test locket that wait for a declaration, each running the
+//! native components. The release is a few of the tree's components, built first by `nix/gate`
+//! and read from `target/wasm32-wasip3/release`, beside their `world.wit`, `deps/` and
+//! `component.toml`. The program `nix` of every kernel is one stand-in: it evaluates each host's
+//! configuration as the test sets it, copies nothing, and fails every build as nix does. The
+//! vendors `cloudflare` and `google-cloud` reach are the stand-ins of [`vendors`].
 
 mod common;
+mod vendors;
 
 use std::collections::BTreeMap;
-use std::io::Cursor;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{copy, name, source, topic, wasm, within};
+use common::{copy, name, source, wasm, within};
 use expect_test::expect;
 use futures::FutureExt as _;
-use identity::{Credential, EndpointId, Host, Names, Root, Seed};
-use kernel::test::{Locket, Output, Programs};
-use kernel::{Directories, Kernel};
-use locket_cli::files::{self, Files};
-use locket_cli::{Command, Exit, Machine, Options, Refusal, Release};
-use log::{Offset, Put};
-use runtime::proc::Command as Program;
-use schema::Name;
+use identity::{Root, Seed};
+use kernel::Directories;
+use kernel::test::{Locket, Output};
+use locket_cli::files;
+use locket_cli::status::Shown;
+use locket_cli::{Command, Exit, Options, Refusal, Release};
+use log::Offset;
+use manifest::SecretFile;
+use runtime::Command as Program;
+use schema::Event as _;
 use schema::declaration::{Declaration, Setting, Signed};
-use schema::kernel::{Diagnostic, Status};
-use schema::{Event as _, native};
+use serde_json::{Value, json};
 
-use crate::vendors::{
-    ADDRESS, Cloudflare, Google, PROJECT, SERVICE_ACCOUNT_KEY, credential, disk, esp, frame,
-};
+use crate::vendors::{Cloudflare, Google, PROJECT, SERVICE_ACCOUNT_KEY};
 
-mod vendors;
-
-/// The host the command runs on.
-const LAPTOP: &str = "laptop";
-
-/// The store host.
+/// The store host, which builds.
 const EXETER: &str = "exeter";
 
-/// The host `hypervisor` makes.
-const GUEST: &str = "guest";
+/// The locket's name, as the test locket's keys derive by it.
+const LOCKET: &str = "test";
 
-/// The components of the release.
-const RELEASE: [&str; 7] = [
-    "cloudflare",
-    "deploy",
-    "google-cloud",
-    "hypervisor",
-    "nix",
-    "reverse-proxy",
-    "secrets",
-];
-
-/// The directory of the store that holds the release's source, as the stand-in names it.
-const SOURCE: &str = "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-source";
-
-/// The derivation of `exeter`'s system, as the stand-in evaluates it.
-const SYSTEM: &str = "/nix/store/1c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-nixos-system-exeter.drv";
-
-/// A locket of `laptop` and `exeter`, `deploy` on `laptop`.
-const LOCKET: &str = r#"
-name = "test"
-stores = ["exeter"]
-
-[hosts.laptop]
-platform = "x86_64-linux"
-
-[hosts.exeter]
-platform = "x86_64-linux"
-
-[components.deploy]
-hosts = ["laptop"]
-settings = { port = "5000" }
-"#;
-
-/// [`LOCKET`] with `guest`, whose machine `hypervisor` makes on `laptop`.
-const MACHINES: &str = r#"
-name = "test"
-stores = ["exeter"]
-
-[hosts.laptop]
-platform = "x86_64-linux"
-
-[hosts.exeter]
-platform = "x86_64-linux"
-
-[hosts.guest]
-platform = "aarch64-linux"
-machine = { hypervisor = {} }
-
-[components.deploy]
-hosts = ["laptop"]
-settings = { port = "5000" }
-
-[components.hypervisor]
-hosts = ["laptop"]
-settings = { guests = "/guests" }
-"#;
-
-/// [`LOCKET`] with the name `www.example.org` of `reverse-proxy`, on `edge`, whose machine
-/// `google-cloud` makes, and `cloudflare`, which publishes the name's record.
-fn names() -> String {
-    let account = serde_json::json!({
-        "type": "service_account",
-        "client_email": format!("locket@{PROJECT}.iam.gserviceaccount.com"),
-        "private_key": SERVICE_ACCOUNT_KEY,
-        "token_uri": "https://oauth2.googleapis.com/token",
-    });
-    format!(
-        r#"{LOCKET}
-[hosts.edge]
-platform = "aarch64-linux"
-machine = {{ google-cloud = {{ zone = "us-central1-a", machine-type = "c4a-standard-1" }} }}
-
-[components.reverse-proxy]
-hosts = ["edge"]
-names = ["www.example.org"]
-
-[components.cloudflare]
-hosts = ["laptop"]
-settings = {{ token = "cloudflare-token" }}
-
-[components.google-cloud]
-hosts = ["laptop"]
-settings = {{ project = "{PROJECT}", service-account = '''{account}''' }}
-"#
-    )
+/// The derivation of a host's system, as the stand-in evaluates it.
+fn system(host: &str) -> String {
+    format!("/nix/store/1c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-nixos-system-{host}.drv")
 }
 
-/// [`LOCKET`] with `nix`, a builder, on `exeter`; with `exeter`'s modules where `modules`.
-fn builder(modules: bool) -> String {
-    let modules = if modules {
-        "modules = [\"base\"]\n"
-    } else {
-        ""
-    };
-    format!(
-        "name = \"test\"\nstores = [\"exeter\"]\n\n[hosts.laptop]\nplatform = \"x86_64-linux\"\n\n\
-         [hosts.exeter]\nplatform = \"x86_64-linux\"\n{modules}\n\
-         [components.deploy]\nhosts = [\"laptop\"]\nsettings = {{ port = \"5000\" }}\n\n\
-         [components.nix]\nhosts = [\"exeter\"]\nsettings = {{ port = \"5000\" }}\n"
-    )
-}
-
-/// Writes the files of the component `name`'s source, `world.wit`, `deps/` and
-/// `component.toml`, into `to`.
-fn stated(name: &str, to: &Path) {
-    std::fs::create_dir_all(to).expect("the directory is created");
-    for file in ["world.wit", manifest::Requirements::FILE] {
-        std::fs::copy(source(name).join(file), to.join(file)).expect("the file is copied");
+/// Returns `locket.toml` of the locket [`LOCKET`] with `hosts`, each `[hosts.<host>]` table's
+/// body by its name.
+fn locket(hosts: &[(&str, &str)]) -> String {
+    let mut text = format!("[locket]\nname = \"{LOCKET}\"\n");
+    for (host, body) in hosts {
+        text.push_str(&format!("\n[hosts.{host}]\n{body}\n"));
     }
-    copy(&source(name).join("deps"), &to.join("deps"));
+    text
 }
 
-/// What the stand-in `nix` of `laptop` evaluates.
-#[derive(Debug, Default)]
-struct Evaluation {
-    /// The system of `exeter`, where it has modules.
-    system: Option<&'static str>,
-    /// What `exeter`'s modules read, as `locket.opened` states it; none where `None`.
-    secrets: Option<serde_json::Value>,
+/// The body of `exeter`: the store host, which builds, of the modules `modules` and users
+/// `users`.
+fn exeter(modules: &str, users: &str) -> String {
+    format!(
+        "platform = \"x86_64-linux\"\nroles = [\"store\", \"builder\"]\n\
+         modules = [{modules}]\nusers = [{users}]"
+    )
 }
 
-/// Returns the stand-in `nix` of `laptop`: it names each component of the release's directory in
-/// [`SOURCE`], evaluates `exeter`'s system as `evaluation` holds it, and copies nothing.
-fn evaluating(
-    evaluation: Arc<Mutex<Evaluation>>,
+/// Returns what nix prints of a configuration of the system [`system`] of `host` on
+/// `platform`, which states `network` and reads `secrets`.
+fn configuration(host: &str, platform: &str, network: Value, secrets: Value) -> Value {
+    json!({
+        "system": system(host),
+        "platform": platform,
+        "requirements": {
+            "network": network,
+            "firewall": { "tcp": [], "udp": [] },
+            "secrets": secrets,
+        },
+    })
+}
+
+/// What the stand-in evaluates: each configuration of `nixosConfigurations`, by name.
+type Evaluation = Arc<Mutex<BTreeMap<String, Value>>>;
+
+/// Returns the stand-in `nix`: it prints `evaluation` of `nixosConfigurations` and nothing of
+/// `darwinConfigurations`, fails each build as nix does, and answers anything else with nothing.
+fn nix(
+    evaluation: Evaluation,
 ) -> impl Fn(Program, Vec<u8>) -> std::future::Ready<Output> + Send + Sync + 'static {
     move |command: Program, _| {
-        let applies = |function: &str| {
-            let prefix = format!("locket: locket.{function} ");
-            command
-                .arguments
-                .iter()
-                .any(|argument| argument.starts_with(&prefix))
-        };
-        let printed = |json: serde_json::Value| Output {
+        let arguments = &command.arguments;
+        let names = |output: &str| arguments.iter().any(|a| a.ends_with(&format!("#{output}")));
+        let printed = |json: Value| Output {
             stdout: json.to_string().into(),
             ..Output::default()
         };
-        let output = if applies("components") {
-            printed(
-                RELEASE
-                    .iter()
-                    .map(|&name| (name, format!("{SOURCE}/components/{name}")))
-                    .collect(),
-            )
-        } else if applies("derivations") {
+        let output = if names("nixosConfigurations") {
             let evaluation = evaluation.lock().expect("the evaluation");
-            let system = evaluation.system;
-            let none = serde_json::json!({ "services": [], "users": {} });
-            let secrets = evaluation.secrets.clone().unwrap_or(none);
-            let required = serde_json::json!({ "names": [], "records": [], "buckets": {}, "tcp": [], "udp": [], "secrets": secrets });
-            let hosts = system.map_or_else(
-                || serde_json::json!({}),
-                |system| serde_json::json!({ EXETER: { "system": system, "requirements": required } }),
+            printed(Value::Object(evaluation.clone().into_iter().collect()))
+        } else if names("darwinConfigurations") {
+            printed(json!({}))
+        } else if arguments.iter().any(|argument| argument == "build") {
+            let message = format!(
+                "error: builder for '{}' failed with exit code 1",
+                system(EXETER)
             );
-            printed(serde_json::json!({ "hosts": hosts, "components": {} }))
+            let error = json!({ "action": "msg", "level": 0, "msg": message });
+            Output {
+                stderr: format!("@nix {error}").into(),
+                status: 1,
+                ..Output::default()
+            }
         } else {
             Output::default()
         };
@@ -212,88 +118,87 @@ fn evaluating(
     }
 }
 
-/// Returns the stand-in `nix` of the test locket's hosts: each build fails as nix's does.
-fn failing(command: Program, _: Vec<u8>) -> std::future::Ready<Output> {
-    let building = command.arguments.iter().any(|argument| argument == "build");
-    std::future::ready(if building {
-        let message = format!("error: builder for '{SYSTEM}' failed with exit code 1");
-        let error = serde_json::json!({ "action": "msg", "level": 0, "msg": message });
-        Output {
-            stderr: format!("@nix {error}").into(),
-            status: 1,
-            ..Output::default()
-        }
-    } else {
-        Output::default()
-    })
-}
-
-/// A test locket, and the command's machine beside it.
+/// A test locket, and the command's directory beside it.
 struct Test {
-    locket: Locket,
-    evaluation: Arc<Mutex<Evaluation>>,
-    programs: Programs,
+    locket: Arc<Locket>,
+    evaluation: Evaluation,
     cloudflare: Arc<Mutex<Cloudflare>>,
-    google: Arc<Mutex<Google>>,
     directory: tempfile::TempDir,
 }
 
-/// Returns the test locket of `exeter` and `guest`, each waiting for a declaration, and
-/// `laptop`'s directory with the release, the locket's `files` and the image of `aarch64-linux`.
-async fn built(files: &str) -> Test {
-    let directory = tempfile::tempdir().expect("a temporary directory");
-    let mut builder = Locket::builder().seed(18);
-    for host in [EXETER, GUEST] {
+/// Returns the test locket of `hosts`, each waiting for a declaration, with the components
+/// `release` as the command's release and every host's, and `files` as `locket.toml`; each host
+/// evaluates as `nix` evaluates it with no name and no secret.
+async fn built(hosts: &[&str], release: &[&str], files: &str) -> Test {
+    let evaluation: Evaluation = Arc::default();
+    let cloudflare = Arc::new(Mutex::new(Cloudflare::default()));
+    let google = Arc::new(Mutex::new(Google::default()));
+    let mut builder = Locket::builder()
+        .seed(18)
+        .program("nix", nix(evaluation.clone()));
+    for host in hosts {
         builder = builder.undeclared(host);
     }
-    builder = builder.program("nix", failing);
-    for name in RELEASE {
+    for name in release {
         builder = builder.component(name, wasm(name), &[]);
     }
-    let locket = builder.build().await;
-    std::fs::create_dir_all(locket.directories(EXETER).root.join("nix/store"))
-        .expect("the store directory");
-    let evaluation = Arc::new(Mutex::new(Evaluation::default()));
-    let programs = Programs::default();
-    programs.insert("nix", evaluating(evaluation.clone()));
+    let account = cloudflare.clone();
+    builder = builder.vendor("api.cloudflare.com", move |request| {
+        let answer = account.lock().expect("the account").answer(&request);
+        async move { answer }
+    });
+    for host in [
+        "oauth2.googleapis.com",
+        "compute.googleapis.com",
+        "storage.googleapis.com",
+    ] {
+        let project = google.clone();
+        builder = builder.vendor(host, move |request| {
+            let answer = project.lock().expect("the project").answer(&request);
+            async move { answer }
+        });
+    }
+    let locket = Arc::new(builder.build().await);
     let test = Test {
         locket,
         evaluation,
-        programs,
-        cloudflare: Arc::default(),
-        google: Arc::default(),
-        directory,
+        cloudflare,
+        directory: tempfile::tempdir().expect("a temporary directory"),
     };
-    for name in RELEASE {
-        let release = test.release().components.join(name);
-        stated(name, &release);
-        std::fs::copy(wasm(name), release.join(locket_cli::release::WASM))
-            .expect("the WebAssembly");
-        stated(
-            name,
-            &test
-                .root()
-                .join(format!("{SOURCE}/components/{name}").trim_start_matches('/')),
-        );
+    for host in hosts {
+        let none = json!({ "services": [], "users": {} });
+        test.evaluate(host, configuration(host, "x86_64-linux", json!({}), none));
+        let root = test.locket.directories(host).root;
+        for directory in ["run/secrets", "nix/store"] {
+            std::fs::create_dir_all(root.join(directory)).expect("the host's directory");
+        }
     }
-    for directory in ["locket", "images", "guests"] {
+    for name in release {
+        let to = test.release().components.join(name);
+        std::fs::create_dir_all(&to).expect("the component's directory");
+        for file in ["world.wit", manifest::Component::FILE] {
+            std::fs::copy(source(name).join(file), to.join(file)).expect("the file is copied");
+        }
+        copy(&source(name).join("deps"), &to.join("deps"));
+        std::fs::copy(wasm(name), to.join(locket_cli::release::WASM)).expect("the WebAssembly");
+    }
+    for directory in ["locket", "images", "nix/store"] {
         std::fs::create_dir_all(test.root().join(directory)).expect("the directory");
     }
-    std::fs::write(
-        test.release()
-            .images
-            .join(Release::image(schema::declaration::Platform::Aarch64Linux)),
-        frame(&disk()),
-    )
-    .expect("the image");
-    test.write(files);
+    test.write("locket.toml", files);
     test
 }
 
 impl Test {
-    /// Returns `laptop`'s root: a path a grant names is under it.
+    /// Has the stand-in print `configuration` of the configuration `host`.
+    fn evaluate(&self, host: &str, configuration: Value) {
+        let mut evaluation = self.evaluation.lock().expect("the evaluation");
+        evaluation.insert(host.to_owned(), configuration);
+    }
+
+    /// Returns the command's root: a path a grant names is under it.
     fn root(&self) -> PathBuf {
-        self.directory.path().join(LAPTOP).join("root")
+        self.directory.path().join("root")
     }
 
     /// Returns the locket's directory.
@@ -309,9 +214,16 @@ impl Test {
         }
     }
 
-    /// Returns `laptop`'s state directory.
-    fn state(&self) -> PathBuf {
-        self.directory.path().join(LAPTOP).join("state")
+    /// Returns the state directory `state` of the command's kernels.
+    fn state(&self, state: &str) -> PathBuf {
+        self.directory.path().join(state)
+    }
+
+    /// Writes `text` as the file `path` of the locket's directory.
+    fn write(&self, path: &str, text: &str) {
+        let file = self.files().join(path);
+        std::fs::create_dir_all(file.parent().expect("a directory")).expect("the directory");
+        std::fs::write(file, text).expect("the file");
     }
 
     /// Returns the key: the test locket's root seed.
@@ -319,171 +231,92 @@ impl Test {
         Seed::<Root>::from_words(&self.locket.root().words()).expect("a seed")
     }
 
-    /// Returns the seed of the host `host`.
-    fn host(&self, host: &str) -> Seed<Host> {
-        self.key().child(&kernel::test::NAME).child(&name(host))
-    }
-
-    /// Writes `text` as the locket's `locket.toml`.
-    fn write(&self, text: &str) {
-        std::fs::write(self.files().join(manifest::Manifest::FILE), text).expect("locket.toml");
-    }
-
-    /// Returns the command on `laptop`, its kernel on the test locket's network.
-    fn command(&self) -> Command {
-        let network = self.locket.network().clone();
-        let mut vendors: BTreeMap<String, kernel::test::Vendor> = BTreeMap::new();
-        let account = self.cloudflare.clone();
-        let cloudflare: kernel::test::Vendor = Arc::new(move |request| {
-            let answer = account
-                .lock()
-                .expect("the account is whole")
-                .answer(&request);
-            async move { answer }.boxed()
-        });
-        vendors.insert("api.cloudflare.com".to_owned(), cloudflare);
-        for host in [
-            "oauth2.googleapis.com",
-            "compute.googleapis.com",
-            "storage.googleapis.com",
-        ] {
-            let project = self.google.clone();
-            let vendor: kernel::test::Vendor = Arc::new(move |request| {
-                let answer = project
-                    .lock()
-                    .expect("the project is whole")
-                    .answer(&request);
-                async move { answer }.boxed()
-            });
-            vendors.insert(host.to_owned(), vendor);
-        }
-        let directories = Directories {
-            root: self.root(),
-            state: self.state(),
-        };
-        let programs = self.programs.clone();
-        let kernel = move |credential: Credential<Host>, directories: Directories| {
-            async move {
-                let endpoint = network.endpoint(EndpointId::from(credential.seed().id()));
-                Ok(Kernel::builder(credential, endpoint, directories)
-                    .proc(programs)
-                    .room(blob::Room::Memory(u64::MAX))
-                    .vendors(vendors)
-                    .stderr())
-            }
-            .boxed()
-        };
+    /// Returns the command of the locket `locket`, its kernels' state in `state`.
+    fn command(&self, locket: Option<&str>, state: &str) -> Command {
+        let test = Arc::clone(&self.locket);
         Command {
             root: self.key(),
             directory: self.files(),
+            locket: locket.map(name),
             release: self.release(),
-            machine: Machine {
-                directories,
-                kernel: Box::new(kernel),
+            directories: Directories {
+                root: self.root(),
+                state: self.state(state),
             },
+            operator: Box::new(move |_, _, _, components, directories| {
+                async move { Ok(test.operator(components, directories).await) }.boxed()
+            }),
         }
     }
 
-    /// Runs `deploy` with `options`, and returns how it ended and what it wrote, without colour.
-    async fn deploy(&self, options: Options) -> (anyhow::Result<Exit>, String) {
+    /// Runs `deploy` of `command` with `options`, and returns how it ended and what it wrote,
+    /// without colour.
+    async fn deploy(&self, command: Command, options: Options) -> (anyhow::Result<Exit>, String) {
         let mut out = Vec::new();
-        let exit = within(600, self.command().deploy(options, &mut out)).await;
+        let exit = within(90, command.deploy(options, &mut out)).await;
         let out = anstream::adapter::strip_str(&String::from_utf8_lossy(&out)).to_string();
         println!("{out}");
         (exit, out)
     }
 
-    /// Runs `deploy` with consent, and returns how it ended.
-    async fn converge(&self) -> Exit {
-        let (exit, _) = self
-            .deploy(Options {
-                diff: false,
-                yes: true,
-            })
-            .await;
-        exit.expect("the deploy runs")
-    }
-
-    /// Returns the log, as `exeter` reaches it.
-    fn log(&self) -> log::Log {
-        self.locket.host(EXETER).log()
-    }
-
-    /// Returns each event of `topic`, as `exeter`'s kernel reads it.
-    async fn events(&self, topic: &str) -> Vec<log::Event> {
-        let events = self
-            .log()
-            .range(native::KERNEL, &self::topic(topic), Offset::from(0), 4096)
-            .await;
-        events.expect("the log answers")
-    }
-
-    /// Returns the declaration published.
-    async fn published(&self) -> Declaration {
-        let events = self.events(&Signed::TOPIC).await;
-        let value = events
-            .last()
-            .and_then(|event| event.value.clone())
-            .expect("a declaration is published");
-        let signed: Signed = schema::decode(&value).expect("a signed declaration");
-        schema::decode(&signed.declaration).expect("a declaration")
-    }
-
-    /// Returns the status `host` published.
-    async fn status(&self, host: &str) -> Option<Status> {
-        let event = self
-            .log()
-            .get(native::KERNEL, &Status::TOPIC, host)
-            .await
-            .expect("the log answers");
-        schema::decode(event?.value.as_deref()?).ok()
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_deploy_of_a_locket_s_files_converges_with_every_host_running_the_declaration_s_serial() {
-    let test = built(LOCKET).await;
-    assert_eq!(test.converge().await, Exit::Converged);
-    let declaration = test.published().await;
-    assert_eq!(declaration.serial, 1);
-    for host in [LAPTOP, EXETER] {
-        let status = test
-            .status(host)
-            .await
-            .expect("the host publishes its status");
-        assert_eq!(status.serial, Some(1), "{host}");
-    }
-    assert_eq!(
-        test.locket
-            .host(EXETER)
-            .declaration()
-            .map(|held| held.serial),
-        Some(1)
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn diff_shows_the_changes_every_grant_and_each_provider_s_plan_and_changes_nothing() {
-    let test = built(MACHINES).await;
-    let (exit, shown) = test
-        .deploy(Options {
+    /// Runs `diff` of the one locket, its kernel's state in `state`.
+    async fn diff(&self, state: &str) -> (anyhow::Result<Exit>, String) {
+        let options = Options {
             diff: true,
             yes: false,
-        })
-        .await;
+        };
+        self.deploy(self.command(None, state), options).await
+    }
+
+    /// Runs `deploy --yes` of the one locket, its kernel's state in `state`.
+    async fn consent(&self, state: &str) -> (anyhow::Result<Exit>, String) {
+        let options = Options {
+            diff: false,
+            yes: true,
+        };
+        self.deploy(self.command(None, state), options).await
+    }
+
+    /// Returns each declaration published, as `exeter`'s kernel reads them.
+    async fn published(&self) -> Vec<Declaration> {
+        let log = self.locket.host(EXETER).log();
+        let events = log.range(&Signed::TOPIC, Offset::from(0), 4096).await;
+        let events = events.expect("the log answers");
+        let declaration = |event: &log::Event| {
+            let signed: Signed = schema::decode(event.value.as_deref()?).ok()?;
+            schema::decode(&signed.declaration).ok()
+        };
+        events.iter().filter_map(declaration).collect()
+    }
+
+    /// Returns the serial of the declaration `host`'s kernel applies.
+    fn serial(&self, host: &str) -> Option<u64> {
+        self.locket.host(host).declaration().map(|held| held.serial)
+    }
+}
+
+/// Returns `error`'s refusal.
+fn refusal(error: anyhow::Error) -> Refusal {
+    error.downcast::<Refusal>().expect("a refusal")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn diff_of_a_first_deploy_shows_the_declaration_and_what_is_built_and_changes_nothing() {
+    let test = built(
+        &[EXETER],
+        &["deploy"],
+        &locket(&[(EXETER, &exeter("", ""))]),
+    )
+    .await;
+    let (exit, shown) = test.diff("state").await;
     assert_eq!(exit.expect("the diff runs"), Exit::Converged);
     expect![[r#"
         + host exeter: x86_64-linux
-        + host guest: aarch64-linux, made by `hypervisor`
-        + host laptop: x86_64-linux
-        + component blob: on exeter, guest, laptop
-        + component deploy: on laptop
-        + component hypervisor: on laptop
-        + component kernel: on exeter, guest, laptop
-        + component locket: on laptop
-        + component log: on exeter, guest, laptop
-        + component proc: on exeter, guest, laptop
-        + component ssh: on exeter, guest, laptop
+        + component blob: on exeter
+        + component kernel: on exeter
+        + component log: on exeter
+        + component proc: on exeter
+        + component ssh: on exeter
         + topic locket:certificate@1: keeps the newest of each key
         + topic locket:component@1: keeps the newest of each key
         + topic locket:dead-letter@1: keeps 30 days
@@ -496,249 +329,100 @@ async fn diff_shows_the_changes_every_grant_and_each_provider_s_plan_and_changes
         + topic locket:run@1: keeps 30 days
         + topic locket:status@1: keeps the newest of each key
         + topic locket:switch@1: keeps 30 days
-        + deploy reaches filesystem /locket read, /nix/store read; proc nix; topics locket:derivation@1 produce+read
-        + hypervisor reaches filesystem /guests write, /images read
-        + hypervisor: guest aarch64-linux
+        + build system of exeter: /nix/store/1c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-nixos-system-exeter.drv on x86_64-linux
     "#]]
     .assert_eq(&shown);
-    assert!(test.locket.host(EXETER).declaration().is_none());
-    assert!(test.locket.host(GUEST).declaration().is_none());
-    assert_eq!(
-        std::fs::read_dir(test.root().join("guests"))
-            .expect("the guests")
-            .count(),
-        0
+    assert_eq!(test.serial(EXETER), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_of_the_files_is_shown_before_the_operator_s_kernel_starts() {
+    let unstored = exeter("", "").replace("\"store\", ", "");
+    let test = built(&[EXETER], &["deploy"], &locket(&[(EXETER, &unstored)])).await;
+    let (exit, _) = test.consent("state").await;
+    let refusal = refusal(exit.expect_err("a refusal"));
+    assert!(
+        matches!(refusal, Refusal::Manifest(manifest::Error::NoStores)),
+        "{refusal:?}"
     );
     assert!(
-        !test.state().join("kernel/declaration").exists(),
-        "the command's kernel keeps nothing"
+        !test.state("state").exists(),
+        "the operator's kernel never started"
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn without_consent_nothing_outside_the_locket_changes() {
-    let test = built(MACHINES).await;
-    let (exit, _) = test
-        .deploy(Options {
-            diff: false,
-            yes: false,
-        })
-        .await;
-    let refusal = exit
-        .expect_err("no consent")
-        .downcast::<Refusal>()
-        .expect("a refusal");
+    let test = built(
+        &[EXETER],
+        &["deploy"],
+        &locket(&[(EXETER, &exeter("", ""))]),
+    )
+    .await;
+    let options = Options {
+        diff: false,
+        yes: false,
+    };
+    let (exit, _) = test.deploy(test.command(None, "state"), options).await;
+    let refusal = refusal(exit.expect_err("no consent"));
     assert!(
         matches!(refusal, Refusal::Unasked | Refusal::Cancelled),
         "{refusal:?}"
     );
-    assert_eq!(
-        std::fs::read_dir(test.root().join("guests"))
-            .expect("the guests")
-            .count(),
-        0
-    );
-    assert!(test.locket.host(EXETER).declaration().is_none());
-    assert!(!test.state().join("kernel/declaration").exists());
+    assert_eq!(test.serial(EXETER), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_build_that_fails_changes_no_host_shows_nix_s_last_lines_and_exits_1() {
-    let test = built(&builder(false)).await;
-    assert_eq!(test.converge().await, Exit::Converged);
-    test.write(&builder(true));
-    test.evaluation.lock().expect("the evaluation").system = Some(SYSTEM);
-    let (exit, shown) = test
-        .deploy(Options {
-            diff: false,
-            yes: true,
-        })
-        .await;
+async fn a_first_deploy_hands_its_hosts_serial_1_and_a_failed_build_changes_no_host() {
+    let test = built(
+        &[EXETER],
+        &["deploy", "nix"],
+        &locket(&[(EXETER, &exeter("", ""))]),
+    )
+    .await;
+    let (exit, shown) = test.consent("state").await;
     assert_eq!(exit.expect("the deploy runs"), Exit::Failed);
     let reason = format!(
-        "build system of exeter: failed on exeter: error: builder for '{SYSTEM}' failed with exit code 1"
+        "build system of exeter: failed on exeter: error: builder for '{}' failed with exit code 1",
+        system(EXETER)
     );
     assert!(shown.contains(&reason), "{shown}");
+    let published = test.published().await;
     assert_eq!(
-        test.events(&Signed::TOPIC).await.len(),
-        1,
-        "no declaration is published"
+        published.iter().map(|held| held.serial).collect::<Vec<_>>(),
+        [1]
     );
-    assert_eq!(
-        test.locket
-            .host(EXETER)
-            .declaration()
-            .map(|held| held.serial),
-        Some(1)
-    );
-    assert_eq!(
-        test.status(EXETER).await.and_then(|status| status.serial),
-        Some(1)
-    );
+    assert_eq!(published[0].hosts[EXETER].system, None);
+    assert_eq!(test.serial(EXETER), Some(1));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_manifest_refusal_is_shown_as_its_message_before_anything_runs() {
-    let test = built(&format!(
-        "{LOCKET}\n[components.log]\nhosts = [\"exeter\"]\n"
-    ))
+async fn a_deploy_from_a_second_state_directory_learns_the_declaration_from_a_host() {
+    let test = built(
+        &[EXETER],
+        &["deploy", "nix"],
+        &locket(&[(EXETER, &exeter("", ""))]),
+    )
     .await;
-    let (exit, _) = test
-        .deploy(Options {
-            diff: false,
-            yes: true,
-        })
-        .await;
-    let error = exit.expect_err("a refusal");
-    assert_eq!(
-        error.to_string(),
-        "`log` is a native component, which the files do not place"
-    );
-    let refusal = error.downcast::<Refusal>().expect("a refusal");
-    assert!(
-        matches!(refusal, Refusal::Manifest(manifest::Error::Native(_))),
-        "{refusal:?}"
-    );
-    assert!(
-        !test.state().join(native::KERNEL).exists(),
-        "the command's kernel never started"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_new_host_is_made_by_its_provider_with_its_credential_handed_the_declaration_and_runs_it()
-{
-    let test = built(MACHINES).await;
-    assert_eq!(test.converge().await, Exit::Converged);
-    let disk = std::fs::read(test.root().join("guests").join(GUEST).join("disk.raw"))
-        .expect("the guest's disk");
-    let names = Names {
-        locket: kernel::test::NAME,
-        host: name(GUEST),
-    };
-    let made = Credential::new(&test.key(), names, None);
-    assert_eq!(credential(Cursor::new(esp(disk))), made.to_bytes().to_vec());
-    assert_eq!(
-        test.locket
-            .host(GUEST)
-            .declaration()
-            .map(|held| held.serial),
-        Some(1)
-    );
-    let status = test
-        .status(GUEST)
-        .await
-        .expect("the guest publishes its status");
-    assert_eq!(status.serial, Some(1));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_second_deploy_of_unchanged_files_changes_nothing_and_exits_0() {
-    let test = built(LOCKET).await;
-    assert_eq!(test.converge().await, Exit::Converged);
-    assert_eq!(test.converge().await, Exit::Converged);
-    assert_eq!(test.events(&Signed::TOPIC).await.len(), 1);
-    assert_eq!(test.published().await.serial, 1);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_sealed_setting_reaches_only_the_host_that_runs_its_component() {
-    let test = built(&LOCKET.replace(
-        "settings = { port = \"5000\" }",
-        "settings = { port = \"5000\" }\nsecrets = [\"token\"]",
-    ))
-    .await;
-    let files = Files::read(&test.files()).expect("the locket");
-    let token = "secrets/deploy/token.secret"
-        .parse()
-        .expect("a secret's file");
-    files::seal(&test.key(), &files, &token, b"hunter2").expect("sealed");
-    assert_eq!(test.converge().await, Exit::Converged);
-    let declaration = test.published().await;
-    let Setting::Sealed(sealed) = &declaration.components["deploy"].settings["token"] else {
-        panic!("the setting is sealed");
-    };
-    assert_eq!(sealed.keys().collect::<Vec<_>>(), [LAPTOP]);
-    let opened = |host: &str| Setting::open(&test.host(host), "deploy", "token", &sealed[LAPTOP]);
-    assert_eq!(opened(LAPTOP).expect("it opens on its host"), "hunter2");
-    assert!(opened(EXETER).is_err());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_secret_a_host_s_service_or_user_reads_is_a_setting_of_the_host_s_opener_sealed_to_that_host()
- {
-    let opener = "\n[components.secrets]\nhosts = [\"exeter\"]\n";
-    let test = built(&format!("{}{opener}", builder(false))).await;
-    std::fs::create_dir_all(test.locket.directories(EXETER).root.join("run/secrets"))
-        .expect("the directory `secrets` is granted");
-    assert_eq!(test.converge().await, Exit::Converged);
-    let files = Files::read(&test.files()).expect("the locket");
-    let resend = "modules/base/mail/secrets/resend-key.secret"
-        .parse()
-        .expect("a secret's file");
-    files::seal(&test.key(), &files, &resend, b"re_789").expect("sealed");
-    let netrc = "users/dyl/secrets/netrc.secret"
-        .parse()
-        .expect("a secret's file");
-    files::seal(&test.key(), &files, &netrc, b"machine example.org").expect("sealed");
-    test.write(&format!("{}{opener}", builder(true)));
-    {
-        let mut evaluation = test.evaluation.lock().expect("the evaluation");
-        evaluation.system = Some(SYSTEM);
-        let users = serde_json::json!({ "dyl": ["netrc"] });
-        evaluation.secrets =
-            Some(serde_json::json!({ "services": ["resend-key"], "users": users }));
-    }
-    let (exit, _) = test
-        .deploy(Options {
-            diff: false,
-            yes: true,
-        })
-        .await;
-    assert_eq!(
-        exit.expect("the deploy runs"),
-        Exit::Failed,
-        "the build fails"
-    );
-    let declaration = test.published().await;
-    let settings = &declaration.components["secrets"].settings;
-    let opened = |place: &str| {
-        let Setting::Sealed(sealed) = &settings[place] else {
-            panic!("the setting is sealed");
-        };
-        assert_eq!(sealed.keys().collect::<Vec<_>>(), [EXETER]);
-        let opened = Setting::open(&test.host(EXETER), "secrets", place, &sealed[EXETER]);
-        opened.expect("it opens on its host")
-    };
-    assert_eq!(opened("resend-key"), "re_789");
-    assert_eq!(opened("dyl/netrc"), "machine example.org");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn status_and_logs_print_what_the_log_holds() {
-    let test = built(LOCKET).await;
-    assert_eq!(test.converge().await, Exit::Converged);
-    let diagnostic = Diagnostic {
-        host: Name::from_static(EXETER),
-        component: Name::from_static("log"),
-        line: "a line".into(),
-    };
-    let put = Put {
-        topic: Diagnostic::TOPIC,
-        key: String::new(),
-        value: Some(schema::encode(&diagnostic)),
-        when: None,
-    };
-    test.log()
-        .append(native::KERNEL, vec![put])
-        .await
-        .expect("the diagnostic is published");
+    let (exit, _) = test.consent("first").await;
+    assert_eq!(exit.expect("the deploy runs"), Exit::Failed);
+    let (exit, shown) = test.diff("second").await;
+    assert_eq!(exit.expect("the diff runs"), Exit::Converged);
+    expect![[r#"
+        = 1 host unchanged
+        = 6 components unchanged
+        = 12 topics unchanged
+        = nix reaches filesystem /nix/store read; proc nix; topics locket:declaration@1 read, locket:derivation@1 watch, locket:run@1 produce+read; containers locket:component@1 write
+        + build system of exeter: /nix/store/1c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-nixos-system-exeter.drv on x86_64-linux
+    "#]]
+    .assert_eq(&shown);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let shown = loop {
         let mut out = Vec::new();
-        let exit = within(120, test.command().status(&mut out))
-            .await
-            .expect("the status reads");
+        let status = test
+            .command(None, "third")
+            .status(Shown::default(), &mut out);
+        let exit = within(30, status).await.expect("the status reads");
         let shown = anstream::adapter::strip_str(&String::from_utf8_lossy(&out)).to_string();
         if exit == Exit::Converged {
             break shown;
@@ -747,77 +431,147 @@ async fn status_and_logs_print_what_the_log_holds() {
         tokio::time::sleep(Duration::from_millis(250)).await;
     };
     expect![[r#"
-        ✓ exeter: <version>, serial 1, 5 of 5 components running
-        ✓ laptop: <version>, serial 1, 7 of 7 components running
+        ✓ exeter: <version>, serial 1, 6 of 6 components running
     "#]]
     .assert_eq(&shown.replace(identity::VERSION, "<version>"));
-    let mut out = Vec::new();
-    let exit = within(120, test.command().logs(Some(EXETER), None, &mut out))
-        .await
-        .expect("the logs read");
-    assert_eq!(exit, Exit::Converged);
-    expect![[r#"
-        exeter/log: a line
-    "#]]
-    .assert_eq(&String::from_utf8_lossy(&out));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_name_s_record_points_at_its_host_s_address_once_the_deploy_has_made_the_host() {
-    let test = built(&names()).await;
+async fn a_chain_s_command_acts_on_the_locket_it_names() {
+    let test = built(&[EXETER], &["deploy"], "").await;
+    std::fs::remove_file(test.files().join("locket.toml")).expect("removed");
+    test.write(
+        "chain/one.toml",
+        &format!("[hosts.exeter]\n{}", exeter("", "")),
+    );
+    test.write(
+        "chain/two.toml",
+        &format!("[hosts.york]\n{}", exeter("", "")),
+    );
+    test.evaluate(
+        "york",
+        configuration(
+            "york",
+            "x86_64-linux",
+            json!({}),
+            json!({ "services": [], "users": {} }),
+        ),
+    );
+    let (exit, _) = test.diff("state").await;
+    let refusal = refusal(exit.expect_err("several lockets"));
+    assert!(
+        matches!(refusal, Refusal::Manifest(manifest::Error::Several(_))),
+        "{refusal:?}"
+    );
+    let options = Options {
+        diff: true,
+        yes: false,
+    };
     let (exit, shown) = test
-        .deploy(Options {
-            diff: true,
-            yes: false,
-        })
+        .deploy(test.command(Some("one"), "state"), options)
         .await;
+    assert_eq!(exit.expect("the diff runs"), Exit::Converged);
+    assert!(shown.contains("+ host exeter: x86_64-linux\n"), "{shown}");
+    assert!(!shown.contains("york"), "{shown}");
+    assert!(test.state("state").join("one").is_dir());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sealed_file_a_host_reads_is_a_setting_of_its_placer_sealed_to_that_host_alone() {
+    let test = built(
+        &[EXETER],
+        &["deploy", "nix", "secrets"],
+        &locket(&[(EXETER, &exeter("\"base\"", "\"dyl\""))]),
+    )
+    .await;
+    let key = test.key();
+    let resend: SecretFile = "modules/base/mail/secrets/resend-key.secret"
+        .parse()
+        .expect("a sealed file");
+    files::seal(&key, &test.files(), &resend, b"re_789").expect("sealed");
+    let netrc: SecretFile = "users/dyl/secrets/netrc.secret"
+        .parse()
+        .expect("a sealed file");
+    files::seal(&key, &test.files(), &netrc, b"machine example.org").expect("sealed");
+    let secrets = json!({ "services": ["resend-key"], "users": { "dyl": ["netrc"] } });
+    test.evaluate(
+        EXETER,
+        configuration(EXETER, "x86_64-linux", json!({}), secrets),
+    );
+    let (exit, _) = test.consent("state").await;
+    assert_eq!(
+        exit.expect("the deploy runs"),
+        Exit::Failed,
+        "the build fails"
+    );
+    let published = test.published().await;
+    let settings = &published[0].components["secrets"].settings;
+    let host = key.child(&name(LOCKET)).child(&name(EXETER));
+    let other = key.child(&name(LOCKET)).child(&name("york"));
+    let opened = |setting: &str| {
+        let Setting::Sealed(sealed) = &settings[setting] else {
+            panic!("the setting is sealed");
+        };
+        assert_eq!(sealed.keys().collect::<Vec<_>>(), [EXETER]);
+        let bytes = &sealed[EXETER];
+        assert!(Setting::open(&other, "secrets", setting, bytes).is_err());
+        Setting::open(&host, "secrets", setting, bytes).expect("it opens on its host")
+    };
+    assert_eq!(opened("resend-key"), "re_789");
+    assert_eq!(opened("dyl/netrc"), "machine example.org");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_s_record_waits_for_the_machine_its_provider_makes() {
+    let edge = "platform = \"x86_64-linux\"\nroles = [\"edge\"]\nmodules = []\nusers = []\n\
+                machine = { google-cloud = { zone = \"us-central1-a\", machine-type = \"c4a-standard-1\" } }";
+    let test = built(
+        &[EXETER, "edge"],
+        &["deploy", "cloudflare", "google-cloud"],
+        &locket(&[(EXETER, &exeter("", "")), ("edge", edge)]),
+    )
+    .await;
+    let network = json!({ "www.example.org": { "ports": { "443": 8443 }, "records": [] } });
+    let none = json!({ "services": [], "users": {} });
+    test.evaluate("edge", configuration("edge", "x86_64-linux", network, none));
+    let account = json!({
+        "type": "service_account",
+        "client_email": format!("locket@{PROJECT}.iam.gserviceaccount.com"),
+        "private_key": SERVICE_ACCOUNT_KEY,
+        "token_uri": "https://oauth2.googleapis.com/token",
+    });
+    test.write(&format!("accounts/google-cloud/{PROJECT}.toml"), "");
+    test.write("accounts/cloudflare/example.org.toml", "");
+    let key = test.key();
+    let token = |vendor: &str| -> SecretFile {
+        format!("accounts/{vendor}/token.secret")
+            .parse()
+            .expect("a sealed file")
+    };
+    files::seal(
+        &key,
+        &test.files(),
+        &token("google-cloud"),
+        account.to_string().as_bytes(),
+    )
+    .expect("sealed");
+    files::seal(
+        &key,
+        &test.files(),
+        &token("cloudflare"),
+        b"cloudflare-token",
+    )
+    .expect("sealed");
+    let (exit, shown) = test.diff("state").await;
     assert_eq!(exit.expect("the diff runs"), Exit::Converged);
     assert!(
         shown.contains("+ cloudflare: www.example.org -> edge, once it is made\n"),
         "{shown}"
     );
     assert!(
-        shown.contains("+ google-cloud: edge aarch64-linux"),
+        shown.contains("+ google-cloud: edge x86_64-linux"),
         "{shown}"
     );
-    assert!(
-        test.cloudflare
-            .lock()
-            .expect("the account")
-            .records
-            .is_empty()
-    );
-    let command = test.command();
-    let deploy = tokio::spawn(async move {
-        let mut out = Vec::new();
-        command
-            .deploy(
-                Options {
-                    diff: false,
-                    yes: true,
-                },
-                &mut out,
-            )
-            .await
-            .map(|_| ())
-    });
-    let record = within(120, async {
-        loop {
-            let records = test.cloudflare.lock().expect("the account").records.clone();
-            if let Some(record) = records
-                .into_iter()
-                .find(|record| record["name"] == "www.example.org")
-            {
-                return record;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
-    deploy.abort();
-    assert_eq!(
-        (record["type"].as_str(), record["content"].as_str()),
-        (Some("A"), Some(ADDRESS))
-    );
-    assert_eq!(test.google.lock().expect("the project").instances.len(), 1);
+    let cloudflare = test.cloudflare.lock().expect("the account");
+    assert!(cloudflare.records.is_empty());
 }

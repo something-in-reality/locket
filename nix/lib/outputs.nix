@@ -13,10 +13,10 @@
 # A host's system is nixpkgs' `nixosSystem` or nix-darwin's `darwinSystem`, by its platform's
 # class, of: locket's module of the class (`nixosModules.default`, `darwinModules.default`); the
 # module of a locket's host (modules/locket.nix), with its name, platform, roles and users as the
-# file states them, and the ports its vendor's firewall admits; the module of the class of each
-# part its `modules` names, and of each of its users' part, `users/<user>`; and each file of those
-# parts' `home/`, placed in the home of each of its users, and of a user's `home/`, placed in that
-# user's. Every module takes `inputs`, the flake's inputs.
+# file states them, and the ports its vendor's firewall admits; where it has users, the module of
+# its users (modules/users.nix); the module of the class of each part its `modules` names, and of
+# each of its users' part, `users/<user>`; and each file of those parts' `home/`, placed in the
+# home of each of its users, and of a user's `home/`, placed in that user's. Every module takes `inputs`, the flake's inputs.
 #
 # `deploy` reads of each configuration `config.system.build.toplevel.drvPath`, the host's system,
 # and `config.locket.requirements`, what it asks of locket.
@@ -208,7 +208,7 @@ let
       specialArgs = { inherit inputs; };
       modules = [
         self."${class}Modules".default
-        (import ../modules/locket.nix { inherit self class; })
+        (import ../modules/locket.nix { inherit class; })
         (lib.setDefaultModuleLocation file {
           nixpkgs.hostPlatform = host.platform;
           networking.hostName = name;
@@ -217,6 +217,7 @@ let
         })
         (lib.setDefaultModuleLocation file (firewall composed host))
       ]
+      ++ lib.optional (host.users != [ ]) (import ../modules/users.nix { inherit self class; })
       ++ map (part class) (taken ++ users)
       ++ lib.concatMap (
         relative: lib.concatMap (file: map (user: placed user file) host.users) (home relative)

@@ -1,11 +1,12 @@
-//! The native component `blob`: the host's store of blobs on iroh-blobs, which the kernel loads
-//! components from ([`runtime::Store`]), served to components through `locket:blobstore`.
+//! The native component `blob`: the host's store of blobs on iroh-blobs, from which a kernel
+//! loads its components ([`Component::read`]), served to components through `locket:blobstore`
+//! ([`add_to_linker`]).
 //!
 //! A container is a topic of the log, and an object an event of it: the key is the object's name,
 //! the value the postcard of an [`Object`](schema::blob::Object), the blob the name is bound to.
 //! Writing an object adds its content to the host's store as it streams and, where it ends whole
 //! and its future resolves `ok`, appends the event with the writer as its author. Reading one
-//! streams the blob, pulled first from the host of the event's author and then from the store
+//! streams the blob, pulled first from the kernel of the event's author and then from the store
 //! hosts where this host lacks it. Removing, copying and moving objects append events and move no
 //! bytes. An object's media type is its name's, as a file's is.
 //!
@@ -14,35 +15,26 @@
 //! Every host holds what it wrote, read or pulled for a day, and the components of its kernel's
 //! release. A store host keeps, beside that, the blobs the newest objects of every container the
 //! declaration grants name, and the newest declaration's components: it follows each container
-//! and pulls each blob an event names from the host of the event's author. Before each sweep of
+//! and pulls each blob an event names from the kernel of the event's author. Before each sweep of
 //! iroh-blobs' collector it reads what the log names, and the collector deletes the rest.
 //!
-//! # Examples
-//!
-//! A host's `blob`, its store on disk:
-//!
-//! ```no_run
-//! # async fn run(builder: runtime::Builder, log: log::Log) -> std::io::Result<()> {
-//! let room = blob::Room::Disk("/var/lib/locket/blob".into());
-//! let clock = runtime::clock::System::new();
-//! let blob = blob::Component::open(builder.kernel(), log, room, clock, blob::COLLECT).await?;
-//! let running = builder.native(blob.clone()).store(blob).start()?;
-//! # Ok(())
-//! # }
-//! ```
+//! What `blob` needs of the rest it states: the log ([`Log`]), a stream of iroh-blobs' protocol to
+//! another kernel ([`Network`]), and the time ([`Clock`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::io;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use log::Log;
-use runtime::{Clock, Importer, Kernel, Native};
-use schema::declaration::Declaration;
-use schema::{Hash, Name, Topic, native};
+use schema::declaration::{Declaration, Mode};
+use schema::log::{Event, Offset, Put};
+use schema::{Hash, Name, Placement, Principal, Topic, native};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -50,6 +42,7 @@ use objects::Objects;
 use store::Store;
 
 pub use error::Error;
+pub use link::{View, add_to_linker};
 pub use store::{COLLECT, Room};
 
 mod error;
@@ -59,7 +52,99 @@ mod objects;
 mod store;
 mod streams;
 
-/// The native component `blob` on one host. Clones share the component.
+/// The log, as `blob` reads and appends a container's events, each as `author`.
+pub trait Log: Send + Sync + 'static {
+    /// Returns the newest event of `key` on `topic`, or `None` where it holds none.
+    ///
+    /// # Errors
+    ///
+    /// [`schema::Error::Retry`] where the log does not answer now, [`schema::Error::Reject`]
+    /// where it refuses `author`.
+    fn get(
+        &self,
+        author: &Principal,
+        topic: &Topic,
+        key: &str,
+    ) -> BoxFuture<'static, schema::Result<Option<Event>>>;
+
+    /// Returns up to `limit` keys of `topic` that hold a value, after `after` where given.
+    ///
+    /// # Errors
+    ///
+    /// As [`Log::get`].
+    fn keys(
+        &self,
+        author: &Principal,
+        topic: &Topic,
+        after: Option<&str>,
+        limit: usize,
+    ) -> BoxFuture<'static, schema::Result<Vec<String>>>;
+
+    /// Returns up to `limit` events of `topic` from `from`, in order.
+    ///
+    /// # Errors
+    ///
+    /// As [`Log::get`].
+    fn range(
+        &self,
+        author: &Principal,
+        topic: &Topic,
+        from: Offset,
+        limit: usize,
+    ) -> BoxFuture<'static, schema::Result<Vec<Event>>>;
+
+    /// Waits for the first event of `topic` at or after `from`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Log::get`].
+    fn next(
+        &self,
+        author: &Principal,
+        topic: &Topic,
+        from: Offset,
+    ) -> BoxFuture<'static, schema::Result<Event>>;
+
+    /// Appends `puts`, every one or none; a put with a condition appends only while it holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Log::get`], and [`schema::Error::Reject`] where a condition does not hold.
+    fn append(&self, author: &Principal, puts: Vec<Put>) -> BoxFuture<'static, schema::Result<()>>;
+}
+
+/// How `blob` reaches another kernel's store.
+pub trait Network: Send + Sync + 'static {
+    /// Opens a stream of iroh-blobs' protocol to the store of the kernel `kernel` acts from: a
+    /// component's host's, or the operator's.
+    ///
+    /// # Errors
+    ///
+    /// The error of a kernel not reached.
+    fn open(&self, kernel: &Principal) -> BoxFuture<'static, io::Result<Stream>>;
+}
+
+/// The time a store holds what it writes and reads by.
+pub trait Clock: Send + Sync + 'static {
+    /// Returns the time since the Unix epoch.
+    fn now(&self) -> Duration;
+}
+
+/// A stream of bytes each way between two stores.
+pub struct Stream {
+    /// What this side writes. Dropping it ends what the peer reads.
+    pub send: Pin<Box<dyn AsyncWrite + Send + Sync>>,
+    /// What the peer writes.
+    pub recv: Pin<Box<dyn AsyncRead + Send + Sync>>,
+}
+
+impl fmt::Debug for Stream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Stream").finish_non_exhaustive()
+    }
+}
+
+/// The native component `blob` of one kernel. Clones share the component.
 #[derive(Debug, Clone)]
 pub struct Component {
     shared: Arc<Shared>,
@@ -69,34 +154,95 @@ pub struct Component {
 }
 
 /// What a [`Component`], its tasks and the objects of each of its importers share.
-#[derive(Debug)]
 pub(crate) struct Shared {
-    /// The kernel it runs in.
-    pub(crate) kernel: Kernel,
-    /// The log, as this host reaches it.
-    pub(crate) log: Log,
+    /// The host of its kernel; `None` for the operator's.
+    pub(crate) host: Option<Name>,
+    /// `blob`'s own principal: `blob` of the host, or the operator.
+    pub(crate) own: Principal,
+    /// The log.
+    log: Arc<dyn Log>,
     /// The host's store.
     pub(crate) store: Store,
+    /// The declaration the kernel applies.
+    declaration: watch::Sender<Option<Arc<Declaration>>>,
     /// The containers this host follows: every one the declaration grants on a store host, and
     /// none elsewhere.
     followed: watch::Sender<BTreeSet<Topic>>,
 }
 
+impl fmt::Debug for Shared {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Shared")
+            .field("own", &self.own)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Shared {
-    /// Returns the hosts to pull a blob from: the host `first` where named, then each store host
-    /// of the newest declaration.
-    pub(crate) fn providers(&self, first: Option<&str>) -> Vec<Name> {
-        let declaration = self.kernel.declaration();
-        declaration.map_or_else(Vec::new, |declaration| {
-            objects::providers(&declaration, first)
-        })
+    /// Returns the declaration the kernel applies.
+    pub(crate) fn declaration(&self) -> Option<Arc<Declaration>> {
+        self.declaration.borrow().clone()
+    }
+
+    /// Returns the kernels to pull a blob from: that of `first` where named, then each store
+    /// host's of the newest declaration.
+    pub(crate) fn providers(&self, first: Option<&Principal>) -> Vec<Principal> {
+        let declaration = self.declaration();
+        objects::providers(declaration.as_deref(), first)
+    }
+
+    /// Returns the newest event of `key` on `topic`, as `author` reads it.
+    pub(crate) async fn get(
+        &self,
+        author: &Principal,
+        topic: &Topic,
+        key: &str,
+    ) -> Result<Option<Event>, Error> {
+        self.log.get(author, topic, key).await.map_err(Error::Log)
+    }
+
+    /// Returns up to `limit` keys of `topic` that hold a value, after `after`, as `author` reads
+    /// them.
+    pub(crate) async fn keys(
+        &self,
+        author: &Principal,
+        topic: &Topic,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>, Error> {
+        let keys = self.log.keys(author, topic, after, limit);
+        keys.await.map_err(Error::Log)
+    }
+
+    /// Returns up to `limit` events of `topic` from `from`, as `blob` reads them.
+    pub(crate) async fn range(
+        &self,
+        topic: &Topic,
+        from: Offset,
+        limit: usize,
+    ) -> Result<Vec<Event>, Error> {
+        let range = self.log.range(&self.own, topic, from, limit);
+        range.await.map_err(Error::Log)
+    }
+
+    /// Waits for the first event of `topic` at or after `from`, as `blob` reads it.
+    pub(crate) async fn next(&self, topic: &Topic, from: Offset) -> Result<Event, Error> {
+        self.log
+            .next(&self.own, topic, from)
+            .await
+            .map_err(Error::Log)
+    }
+
+    /// Appends `puts` as `author`'s.
+    pub(crate) async fn append(&self, author: &Principal, puts: Vec<Put>) -> Result<(), Error> {
+        self.log.append(author, puts).await.map_err(Error::Log)
     }
 }
 
 impl Component {
-    /// Opens `blob` on the host of `kernel`, whose objects are events of `log`: its store in
-    /// `room`, holding what it writes and reads for a day by `clock`'s time, swept each
-    /// `collect` ([`COLLECT`] on a host).
+    /// Opens `blob` of the kernel of `host`, `None` for the operator's: its store in `room`,
+    /// pulling through `network`, its objects events of `log`, holding what it writes and reads
+    /// for a day by `clock`'s time, swept each `collect` ([`COLLECT`] on a host).
     ///
     /// # Errors
     ///
@@ -106,17 +252,28 @@ impl Component {
     ///
     /// Panics outside a tokio runtime.
     pub async fn open(
-        kernel: Kernel,
-        log: Log,
+        host: Option<Name>,
+        log: impl Log,
+        network: impl Network,
         room: Room,
         clock: impl Clock,
         collect: Duration,
     ) -> io::Result<Component> {
-        let (store, asked) = Store::open(room, kernel.clone(), Arc::new(clock), collect).await?;
+        let own = host.as_ref().map_or(Principal::Operator, |host| {
+            Principal::Component(Placement {
+                component: Name::from_static(native::BLOB),
+                host: host.clone(),
+            })
+        });
+        let network: Arc<dyn Network> = Arc::new(network);
+        let clock: Arc<dyn Clock> = Arc::new(clock);
+        let (store, asked) = Store::open(room, own.clone(), network, clock, collect).await?;
         let shared = Arc::new(Shared {
-            kernel,
-            log,
+            host,
+            own,
+            log: Arc::new(log),
             store,
+            declaration: watch::Sender::new(None),
             followed: watch::Sender::new(BTreeSet::new()),
         });
         let weak = Arc::downgrade(&shared);
@@ -130,6 +287,34 @@ impl Component {
         })
     }
 
+    /// Brings the component to `declaration`: the store hosts it pulls from, and the containers
+    /// it follows on a store host.
+    pub fn apply(&self, declaration: &Arc<Declaration>) {
+        let followed = match &self.shared.host {
+            Some(host) => keep::followed(declaration, host),
+            None => BTreeSet::new(),
+        };
+        self.shared
+            .declaration
+            .send_replace(Some(declaration.clone()));
+        self.shared.followed.send_if_modified(|held| {
+            let changed = *held != followed;
+            *held = followed;
+            changed
+        });
+    }
+
+    /// Returns the context of an importer that acts as `author`, granted `containers`: what
+    /// [`add_to_linker`]'s host functions reach.
+    #[must_use]
+    pub fn context(&self, author: Principal, containers: BTreeMap<Topic, Mode>) -> Context {
+        Context(Objects {
+            shared: self.shared.clone(),
+            author,
+            grants: Arc::new(containers),
+        })
+    }
+
     /// Adds each component of the release in `dir`, `<name>/component.wasm`, held in place of an
     /// earlier release's.
     ///
@@ -138,6 +323,22 @@ impl Component {
     /// Returns the error of a file that does not read, or of the store.
     pub async fn release(&self, dir: &Path) -> io::Result<()> {
         self.shared.store.release(dir).await
+    }
+
+    /// Returns the bytes of the blob `hash`: the host's, or pulled from a store host where this
+    /// host lacks it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Error`] states; [`Error::Unheld`] where no store host serves it.
+    pub async fn read(&self, hash: Hash) -> Result<Bytes, Error> {
+        let providers = self.shared.providers(None);
+        self.shared.store.bytes(hash, &providers).await
+    }
+
+    /// Serves `stream`, one request of iroh-blobs' protocol from another kernel's store.
+    pub async fn serve(&self, stream: Stream) {
+        self.shared.store.serve(stream).await;
     }
 
     /// Returns whether the host's store holds the blob `hash` whole.
@@ -167,40 +368,13 @@ impl Component {
     }
 }
 
-impl Native for Component {
-    const NAME: &'static str = native::BLOB;
+/// What an importer's host functions reach: the containers its grant states, read and written as
+/// its principal.
+#[derive(Clone)]
+pub struct Context(pub(crate) Objects);
 
-    fn link(&self, importer: &mut Importer<'_>) -> wasmtime::Result<()> {
-        let objects = Objects {
-            shared: self.shared.clone(),
-            author: importer.placement.component.to_string(),
-            grants: Arc::new(importer.component.grants.containers.clone()),
-        };
-        link::define(importer, objects)
-    }
-
-    fn apply(&self, declaration: &Arc<Declaration>) {
-        let followed = keep::followed(declaration, self.shared.kernel.host_name());
-        self.shared.followed.send_if_modified(|held| {
-            let changed = *held != followed;
-            *held = followed;
-            changed
-        });
-    }
-}
-
-impl runtime::Store for Component {
-    fn read(&self, hash: Hash) -> BoxFuture<'static, schema::Result<Bytes>> {
-        let shared = self.shared.clone();
-        Box::pin(async move {
-            let declaration = shared.kernel.declaration().ok_or(Error::Undeclared)?;
-            let providers = objects::providers(&declaration, None);
-            Ok(shared.store.bytes(hash, &providers).await?)
-        })
-    }
-
-    fn serve(&self, stream: runtime::Stream) -> BoxFuture<'static, ()> {
-        let shared = self.shared.clone();
-        Box::pin(async move { shared.store.serve(stream).await })
+impl fmt::Debug for Context {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Context").field(&self.0.author).finish()
     }
 }

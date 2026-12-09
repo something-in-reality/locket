@@ -2,7 +2,7 @@
 //! [`KEY`](locket::schema::setting::KEY): each name's certificate's, and each ACME directory's
 //! account's.
 
-use identity::{Component, Seed};
+use locket::schema::identity::{Component, Seed};
 use p256::ecdsa::SigningKey;
 use p256::pkcs8::EncodePrivateKey as _;
 use rustls::pki_types::PrivatePkcs8KeyDer;

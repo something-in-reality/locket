@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use locket::schema::provider::{Change, Kind, Record};
+use locket::schema::provider::dns::{Change, Kind, Record};
 use locket::schema::{Error, Result};
 
 use crate::wire::{Data, DnsRecord, WriteRecord, Zone};
@@ -360,7 +360,7 @@ pub(crate) fn plan(
     zones: &[Zone],
     records: &[DnsRecord],
     mark: &str,
-) -> Result<Vec<Change<Record>>> {
+) -> Result<Vec<Change>> {
     let mut canonical_records: Vec<Record> = Vec::with_capacity(stated.len());
     for record in stated {
         let record = canonical(record)?;
@@ -390,6 +390,8 @@ pub(crate) fn plan(
 
 #[cfg(test)]
 mod tests {
+    use locket::schema::provider::dns::Update;
+
     use super::*;
 
     fn record(name: &str, kind: Kind, value: &str) -> Record {
@@ -575,10 +577,10 @@ mod tests {
         assert_eq!(
             plan(&stated, &zones, &records, "locket home"),
             Ok(vec![
-                Change::Update {
+                Change::Update(Update {
                     from: record("www.example.org", Kind::A, "192.0.2.1"),
                     to: record("www.example.org", Kind::A, "192.0.2.2"),
-                },
+                }),
                 Change::Create(record("new.example.org", Kind::A, "192.0.2.3")),
                 Change::Delete(record("old.example.org", Kind::Txt, "gone")),
             ])

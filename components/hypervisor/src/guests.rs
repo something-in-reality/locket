@@ -5,7 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use locket::filesystem::failed;
-use locket::schema::provider::{Change, Machine, Outcome};
+use locket::schema::provider::machine::{Change, Machine, Outcome};
 use locket::schema::{Error, Result};
 use provider::disk::Stamp;
 use provider::{Account, image};
@@ -126,16 +126,16 @@ impl Guests {
 }
 
 impl Account<Machine> for Guests {
-    async fn plan(&self, stated: Vec<Machine>) -> Result<Vec<Change<Machine>>> {
+    async fn plan(&self, stated: Vec<Machine>) -> Result<Vec<Change>> {
         guest::plan(stated, &self.found().await?, &self.mark)
     }
 
-    async fn apply(&self, change: Change<Machine>) -> Result<Outcome<Machine>> {
+    async fn apply(&self, change: Change) -> Result<Outcome> {
         match change {
             Change::Create(machine) => Ok(Outcome::Made(self.make(machine).await?)),
-            Change::Update { to, .. } => Err(Error::Reject(format!(
+            Change::Update(update) => Err(Error::Reject(format!(
                 "guest `{}` is made once, and its Mac's system changes it",
-                to.host
+                update.to.host
             ))),
             Change::Delete(machine) => {
                 self.delete(&machine.host).await?;

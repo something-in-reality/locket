@@ -1,17 +1,13 @@
-//! The requests the command sends as the native component `locket`, and what it reads of the log.
+//! The requests the operator's kernel sends, and what it reads of the log.
 //!
-//! A request to a component of WebAssembly is answered `result<_, error>`; one to a native
-//! component is answered its response alone. A request answered [`Error::Retry`] is sent again
-//! with backoff until [`ASK`] has passed: the instance that handles it may still be starting.
+//! A request answered [`Error::Retry`] is sent again with backoff until its time has passed: the
+//! instance that handles it may still be starting.
 
 use std::time::Duration;
 
-use kernel::{Function, Kernel};
-use schema::kernel::Declare;
-use schema::native;
+use kernel::Kernel;
+use schema::native::Request;
 use schema::{Error, Event, Name, Result};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 /// How long a request answered `retry` is sent again for.
 pub(crate) const ASK: Duration = Duration::from_secs(120);
@@ -42,63 +38,63 @@ where
     }
 }
 
-/// Returns the answer of the component `component` of WebAssembly to the function `function`
-/// of its export `interface`, with `params`.
-pub(crate) async fn call<P, R>(
+/// Returns the response of the component `component` of the kernel of `host`, or of `kernel`
+/// itself where `host` is `None`, to `request`, sent again while it is answered `retry` until
+/// `within` has passed.
+pub(crate) async fn request<R: Request + Clone>(
     kernel: &Kernel,
-    component: &str,
-    interface: &str,
-    function: &str,
-    params: &P,
-) -> Result<R>
-where
-    P: Serialize,
-    R: DeserializeOwned,
-{
-    let function = Function {
-        component,
-        interface,
-        name: function,
-    };
-    retried(ASK, || async move {
-        let answer = kernel
-            .call::<&P, Result<R>>(native::LOCKET, function, None, params)
-            .await?;
-        answer.value
-    })
-    .await
-}
-
-/// Hands the kernel of `host` the signed declaration `signed`, trying again until `within` has
-/// passed.
-pub(crate) async fn declare(
-    kernel: &Kernel,
-    host: &str,
-    signed: &schema::declaration::Signed,
+    host: Option<&Name>,
+    component: &Name,
+    request: &R,
     within: Duration,
-) -> Result<()> {
-    let host: Name = host.parse()?;
+) -> Result<R::Response> {
     retried(within, || async {
-        let declare = Declare(signed.clone());
-        let answer = kernel.request(native::LOCKET, Some(&host), declare).await;
-        answer.map(drop)
+        let response = kernel.request(host, component, request.clone()).await?;
+        Ok(response.value)
     })
     .await
 }
 
-/// Returns the newest event of `key` on the topic of `T`, as `locket` reads it: `None` where the
-/// key holds none.
+/// Returns the newest event of `key` on the topic of `T`, as the kernel's principal reads it:
+/// `None` where the key holds none, or a value that is no `T`.
 ///
 /// # Errors
 ///
-/// Returns the log's error, and [`Error::Reject`] for a value that is no `T`.
+/// Returns the log's error.
 pub(crate) async fn newest<T: Event>(
     log: &log::Log,
     key: &str,
 ) -> std::result::Result<Option<(log::Event, T)>, log::Error> {
-    let event = log.get(native::LOCKET, &T::TOPIC, key).await?;
+    let event = log.get(&T::TOPIC, key).await?;
     Ok(event.and_then(|event| {
         let value = schema::decode::<T>(event.value.as_deref()?).ok()?;
         Some((event, value))
     }))
+}
+
+/// Returns what `read` returns once it is not a transient error of the log, reading again until
+/// `within` has passed.
+///
+/// # Errors
+///
+/// Returns the log's error that is not transient, or the last one past `within`.
+pub(crate) async fn reached<T, F>(
+    within: Duration,
+    mut read: impl FnMut() -> F,
+) -> std::result::Result<T, log::Error>
+where
+    F: Future<Output = std::result::Result<T, log::Error>>,
+{
+    let deadline = tokio::time::Instant::now() + within;
+    let mut failures = 0;
+    loop {
+        match read().await {
+            Err(error) if error.is_transient() && tokio::time::Instant::now() < deadline => {
+                tracing::debug!("reading again: {error}");
+                failures += 1;
+                tokio::time::sleep(schema::backoff(FIRST, LONGEST, failures)).await;
+            }
+            read => return read,
+        }
+    }
 }

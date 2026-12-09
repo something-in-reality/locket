@@ -11,7 +11,7 @@ use openraft::type_config::alias::{
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use schema::{Keep, Topic};
+use schema::{Keep, Principal, Topic};
 
 use crate::event::{Offset, Put};
 use crate::machine::{Machine, SnapshotFile};
@@ -63,10 +63,8 @@ pub(crate) enum Command {
     /// Appends `puts`, every one or none, at consecutive offsets, each stamped with `time` or the
     /// log's time where that is later.
     Append {
-        /// The host the author appended from.
-        host: String,
-        /// Who appended.
-        author: String,
+        /// Who appended, as the kernel names them.
+        author: Principal,
         /// The time the leader chose as it proposed the entry.
         time: u64,
         /// The events.
@@ -92,9 +90,9 @@ pub(crate) enum Command {
 impl fmt::Display for Command {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Command::Append {
-                host, author, puts, ..
-            } => write!(f, "append of {} events by {author} on {host}", puts.len()),
+            Command::Append { author, puts, .. } => {
+                write!(f, "append of {} events by {author}", puts.len())
+            }
             Command::Keep { topic, keep } => write!(f, "{topic} keeps {keep:?}"),
             Command::Expire { topic, before } => write!(f, "expiry of {topic} before {before}"),
         }

@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use locket::schema::provider::{Change, Outcome, Record};
+use locket::schema::provider::dns::{Change, Outcome, Record, Update};
 use locket::schema::{Error, Result};
 use provider::Account;
 
@@ -65,14 +65,14 @@ impl Cloudflare {
 }
 
 /// Returns the outcome of a record Cloudflare answers it holds.
-fn made(record: &DnsRecord) -> Result<Outcome<Record>> {
+fn made(record: &DnsRecord) -> Result<Outcome> {
     dns::held(record)
         .map(Outcome::Made)
         .ok_or_else(|| Error::Reject(format!("unreadable record `{}` answered", record.name)))
 }
 
 impl Account<Record> for Cloudflare {
-    async fn plan(&self, stated: Vec<Record>) -> Result<Vec<Change<Record>>> {
+    async fn plan(&self, stated: Vec<Record>) -> Result<Vec<Change>> {
         let zones = self.zones().await?;
         let mut records = Vec::new();
         for zone in &zones {
@@ -81,7 +81,7 @@ impl Account<Record> for Cloudflare {
         dns::plan(&stated, &zones, &records, &self.mark)
     }
 
-    async fn apply(&self, change: Change<Record>) -> Result<Outcome<Record>> {
+    async fn apply(&self, change: Change) -> Result<Outcome> {
         match change {
             Change::Create(record) => {
                 let record = dns::canonical(&record)?;
@@ -89,7 +89,7 @@ impl Account<Record> for Cloudflare {
                 let write = dns::write(&record, &self.mark)?;
                 made(&self.client.create_record(&zone.id, &write).await?)
             }
-            Change::Update { from, to } => {
+            Change::Update(Update { from, to }) => {
                 let (from, to) = (dns::canonical(&from)?, dns::canonical(&to)?);
                 let zone = self.zone(&from.name).await?;
                 let id = self.take(&zone, &from).await?.ok_or_else(|| {

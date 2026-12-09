@@ -17,10 +17,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use identity::{Credential, EndpointId, Locket as Level, Names, Root, Seed};
 use net::{Loopback, Network};
-use runtime::proc::Command;
-use runtime::test::Compiled;
-pub use runtime::test::{Output, Paused, Programs, Vendor};
-use runtime::{Handler, Native};
+use runtime::{Command, Compiled, Handler, Native};
+pub use runtime::{Output, Paused, Programs, Vendor};
 use schema::blob::Object;
 use schema::declaration::{Component, Declaration, Grants, Host, Platform, Signed, Source, World};
 use schema::interface::HTTP_HANDLER;
@@ -344,7 +342,7 @@ impl Builder {
                 network.endpoint(EndpointId::from(credential.seed().id()))
             };
             let free = self.free.get(name).copied().unwrap_or(u64::MAX);
-            let mut kernel = Kernel::builder(credential, endpoint, directories)
+            let mut kernel = Kernel::host(credential, endpoint, directories)
                 .release(&release)
                 .proc(self.programs.clone())
                 .clock(Paused::new(EPOCH))
@@ -369,10 +367,15 @@ impl Builder {
         }
         let locket = Locket {
             network,
+            loopback: self.iroh.then_some(loopback),
             root,
             hosts: kernels,
             declaration,
             compiled,
+            programs: self.programs,
+            vendors: self.vendors,
+            seed: self.seed,
+            release,
             directory,
         };
         let signed = locket.sign(&locket.declaration);
@@ -447,11 +450,18 @@ fn component(source: Source, world: World, hosts: &[&str]) -> Component {
 /// Hosts, in one process.
 pub struct Locket {
     network: Network,
+    /// The endpoints on loopback the kernels are on, where they are on iroh.
+    loopback: Option<Loopback>,
     root: Seed<Root>,
     hosts: BTreeMap<Name, Kernel>,
     declaration: Declaration,
     /// The components compiled, held while the locket runs them.
     compiled: Vec<Compiled>,
+    programs: Programs,
+    vendors: BTreeMap<String, Vendor>,
+    seed: u64,
+    /// The release the hosts hold: the components of WebAssembly.
+    release: PathBuf,
     directory: tempfile::TempDir,
 }
 
@@ -502,7 +512,7 @@ impl Locket {
     ///
     /// Panics where the locket has no such host.
     pub fn blob(&self, name: &str) -> &blob::Component {
-        &self.host(name).blob
+        &self.host(name).natives.1
     }
 
     /// Returns `log` of the host `name`, as the kernel holds it.
@@ -510,8 +520,43 @@ impl Locket {
     /// # Panics
     ///
     /// Panics where the locket has no such host.
-    pub fn log(&self, name: &str) -> &log::native::Component {
-        &self.host(name).log
+    pub fn log(&self, name: &str) -> &log::Component {
+        &self.host(name).natives.0
+    }
+
+    /// Returns the builder of an operator's kernel of the locket, running `components`, its
+    /// files in `directories`: on the locket's network, under the locket's key, with the
+    /// locket's programs, clock, vendors and release, its `blob` store in memory, its
+    /// components' standard error written at once.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the endpoint does not bind on loopback.
+    pub async fn operator(
+        &self,
+        components: impl IntoIterator<Item = (Name, Component)>,
+        directories: Directories,
+    ) -> crate::Builder {
+        let key: Seed<Level> = self.root.child(&NAME);
+        let endpoint = match &self.loopback {
+            Some(loopback) => {
+                let endpoint = net::Endpoint::builder(key.endpoint_key()).loopback(loopback);
+                endpoint.bind().await.expect("the endpoint binds")
+            }
+            None => self.network.endpoint(EndpointId::from(key.id())),
+        };
+        for path in [&directories.root, &directories.state] {
+            std::fs::create_dir_all(path).expect("the operator's directories are created");
+        }
+        let mut builder = Kernel::operator(NAME, key, components, endpoint, directories)
+            .release(&self.release)
+            .proc(self.programs.clone())
+            .clock(Paused::new(EPOCH))
+            .room(blob::Room::Memory(u64::MAX))
+            .vendors(self.vendors.clone())
+            .stderr();
+        builder.seed = Some(self.seed);
+        builder
     }
 
     /// Returns the root seed every key of the locket derives from.

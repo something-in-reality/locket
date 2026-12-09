@@ -3,14 +3,14 @@
 //! while the key's newest event is the one its CAS read, and `increment` holds postcard of an
 //! `s64`.
 
-use runtime::bindings::Bucket;
-use runtime::bindings::keyvalue::store::{self, KeyResponse};
+use super::Bucket;
+use super::bindings::locket::keyvalue::store::{self, KeyResponse};
 use schema::Topic;
 use schema::declaration::Use;
 use wasmtime::component::{Accessor, Resource};
 
 use super::bindings::locket::keyvalue::{atomics, batch};
-use super::{Access, PAGE, Served, View};
+use super::{Context, PAGE, Served, View};
 use crate::{Error, Event, Put, When};
 
 /// A CAS: its key, the key's topic, and the key's newest event as it was read.
@@ -109,10 +109,7 @@ impl<T> store::HostBucketWithStore<T> for Served {
             Ok(reached) => reached,
             Err(error) => return Ok(Err(error)),
         };
-        let keys = access
-            .log
-            .keys(&access.author, &topic, cursor.as_deref(), PAGE)
-            .await;
+        let keys = access.log.keys(&topic, cursor.as_deref(), PAGE).await;
         Ok(keys.map_err(refused).map(|keys| KeyResponse {
             cursor: keys.last().filter(|_| keys.len() == PAGE).cloned(),
             keys,
@@ -247,7 +244,7 @@ fn reach<T>(
     accessor: &Accessor<T, Served>,
     bucket: &Resource<Bucket>,
     how: Use,
-) -> wasmtime::Result<Result<(Access, Topic), store::Error>> {
+) -> wasmtime::Result<Result<(Context, Topic), store::Error>> {
     let (access, topic) = accessor.with(|mut access| -> wasmtime::Result<_> {
         let view = access.get();
         Ok((view.access.clone(), view.table.get(bucket)?.topic.clone()))
@@ -283,7 +280,7 @@ fn put(topic: &Topic, key: String, value: Option<Vec<u8>>, when: Option<When>) -
 }
 
 /// Returns the value of `key` as `access` reads it.
-async fn value(access: &Access, topic: &Topic, key: &str) -> Result<Option<Vec<u8>>, Error> {
+async fn value(access: &Context, topic: &Topic, key: &str) -> Result<Option<Vec<u8>>, Error> {
     Ok(access
         .newest(topic, key)
         .await?
@@ -291,7 +288,7 @@ async fn value(access: &Access, topic: &Topic, key: &str) -> Result<Option<Vec<u
 }
 
 /// Appends the removal of each of `keys` that holds a value.
-async fn remove(access: &Access, topic: &Topic, keys: Vec<String>) -> Result<(), Error> {
+async fn remove(access: &Context, topic: &Topic, keys: Vec<String>) -> Result<(), Error> {
     let mut puts = Vec::new();
     for key in keys {
         if value(access, topic, &key).await?.is_some() {
@@ -307,7 +304,7 @@ async fn remove(access: &Access, topic: &Topic, keys: Vec<String>) -> Result<(),
 /// Appends the sum of `key`'s value and `delta`, conditional on the value read, until the
 /// condition holds, and returns the sum.
 async fn increment(
-    access: &Access,
+    access: &Context,
     topic: &Topic,
     key: String,
     delta: i64,
@@ -343,7 +340,7 @@ enum Swapped {
 }
 
 /// Appends `value` at the CAS's key, conditional on the event it read.
-async fn swap(access: &Access, cas: Cas, value: Vec<u8>) -> Result<(), Swapped> {
+async fn swap(access: &Context, cas: Cas, value: Vec<u8>) -> Result<(), Swapped> {
     let Cas { topic, key, read } = cas;
     if !access.uses(&topic, Use::Produce) {
         return Err(Swapped::Store(store::Error::AccessDenied));

@@ -13,14 +13,13 @@ use serde::de::DeserializeOwned;
 
 use crate::declaration::{Grants, Mode, Signed, Use, World};
 use crate::interface::{
-    BLOBSTORE, BLOBSTORE_CONTAINER, BLOBSTORE_TYPES, BUCKET, COMPONENT_TYPES, DEPLOY, DNS,
-    KEYVALUE_ATOMICS, KEYVALUE_BATCH, KEYVALUE_STORE, KEYVALUE_WATCHER, MACHINE,
-    MESSAGING_INCOMING_HANDLER, MESSAGING_PRODUCER, MESSAGING_TYPES,
+    BLOBSTORE, BLOBSTORE_CONTAINER, BLOBSTORE_TYPES, KEYVALUE_ATOMICS, KEYVALUE_BATCH,
+    KEYVALUE_STORE, KEYVALUE_WATCHER, MESSAGING_INCOMING_HANDLER, MESSAGING_PRODUCER,
+    MESSAGING_TYPES,
 };
 use crate::kernel::{Declare, Diagnostic, Status};
 use crate::log::{DeadLetter, Position};
-use crate::nix::{Run, Switch};
-use crate::ssh::Session;
+use crate::ssh::Open;
 use crate::{Event, Name, Topic};
 
 /// The kernel, on every host.
@@ -38,9 +37,6 @@ pub const PROC: &str = "proc";
 
 /// The remote shell, on every host.
 pub const SSH: &str = "ssh";
-
-/// The command's own requests, on the host it runs on.
-pub const LOCKET: &str = "locket";
 
 /// A request a native component sends another, and the type of its response: the call of one
 /// function of an interface.
@@ -60,10 +56,10 @@ pub trait Request: Serialize + DeserializeOwned + Schema + Send + 'static {
 ///
 /// The kernel reads `locket:declaration` and publishes `locket:status` and `locket:diagnostic`.
 /// `log` keeps `locket:position` and publishes `locket:dead-letter`. `blob` reads each of
-/// `containers`. The command publishes `locket:declaration` and reads the topics it renders.
+/// `containers`.
 pub fn components<'a>(
     containers: impl IntoIterator<Item = &'a Topic>,
-) -> [(Name, World, Grants); 6] {
+) -> [(Name, World, Grants); 5] {
     use Use::{Produce, Read};
     let read = containers
         .into_iter()
@@ -97,17 +93,6 @@ pub fn components<'a>(
         ),
         (Name::from_static(PROC), proc(), Grants::default()),
         (Name::from_static(SSH), ssh(), Grants::default()),
-        (
-            Name::from_static(LOCKET),
-            locket(),
-            topics(&[
-                (Signed::TOPIC, &[Read, Produce]),
-                (Status::TOPIC, &[Read]),
-                (Diagnostic::TOPIC, &[Read]),
-                (Run::TOPIC, &[Read]),
-                (Switch::TOPIC, &[Read]),
-            ]),
-        ),
     ]
 }
 
@@ -129,12 +114,11 @@ fn topics(uses: &[(Topic, &[Use])]) -> Grants {
 }
 
 /// Returns the kernel's world: it reads `locket:declaration`, publishes `locket:status` and
-/// `locket:diagnostic`, handles and sends [`Declare`], and serves the types every interface
-/// between components shares.
+/// `locket:diagnostic`, and handles and sends [`Declare`].
 pub fn kernel() -> World {
     world(
         &[KEYVALUE_STORE, MESSAGING_PRODUCER, Declare::INTERFACE],
-        &[COMPONENT_TYPES, Declare::INTERFACE],
+        &[Declare::INTERFACE],
     )
 }
 
@@ -169,27 +153,9 @@ pub fn proc() -> World {
     world(&[], &[crate::interface::PROC])
 }
 
-/// Returns `ssh`'s world: it handles [`Session`].
+/// Returns `ssh`'s world: it handles [`Open`].
 pub fn ssh() -> World {
-    world(&[], &[Session::INTERFACE])
-}
-
-/// Returns the command's world: it sends to `deploy`, the providers, `ssh` and the kernels,
-/// publishes the declaration, and reads the topics it renders.
-pub fn locket() -> World {
-    world(
-        &[
-            DEPLOY,
-            MACHINE,
-            DNS,
-            BUCKET,
-            Session::INTERFACE,
-            Declare::INTERFACE,
-            KEYVALUE_STORE,
-            MESSAGING_PRODUCER,
-        ],
-        &[],
-    )
+    world(&[], &[Open::INTERFACE])
 }
 
 /// Returns the world that imports `imports` and exports `exports`.
@@ -211,6 +177,7 @@ mod tests {
     use crate::Hash;
     use crate::blob::Object;
     use crate::declaration::{Component, Declaration, Host, Platform, Source};
+    use crate::interface::{BUCKET, DEPLOY, DNS, MACHINE};
     use crate::{Placement, Principal};
 
     fn name(text: &str) -> Name {
@@ -235,12 +202,7 @@ mod tests {
         let mut components: BTreeMap<Name, Component> = components([&crate::blob::COMPONENT])
             .into_iter()
             .map(|(native, world, grants)| {
-                let hosts = if native == LOCKET {
-                    &every[..1]
-                } else {
-                    &every[..]
-                };
-                (native, component(Source::Native, world, grants, hosts))
+                (native, component(Source::Native, world, grants, &every))
             })
             .collect();
         let wasm = Source::Blob(Object {
@@ -248,13 +210,9 @@ mod tests {
             size: 0,
         });
         let wasm_components: [(&str, &[&str], &[&str]); 3] = [
-            (
-                "deploy",
-                &[COMPONENT_TYPES, crate::interface::PROC],
-                &[DEPLOY],
-            ),
-            ("cloudflare", &[COMPONENT_TYPES], &[DNS, BUCKET]),
-            ("google-cloud", &[COMPONENT_TYPES], &[MACHINE, BUCKET]),
+            ("deploy", &[crate::interface::PROC], &[DEPLOY]),
+            ("cloudflare", &[], &[DNS, BUCKET]),
+            ("google-cloud", &[], &[MACHINE, BUCKET]),
         ];
         for (wasm_component, imports, exports) in wasm_components {
             let world = world(imports, exports);
@@ -297,7 +255,8 @@ mod tests {
         assert!(declaration.uses(&placed(LOG, "york"), &Position::TOPIC, Use::Produce));
         assert!(declaration.uses(&placed(BLOB, "york"), &crate::blob::COMPONENT, Use::Read));
         assert!(!declaration.uses(&placed(BLOB, "york"), &crate::blob::COMPONENT, Use::Produce));
-        assert!(declaration.uses(&placed(LOCKET, "exeter"), &Signed::TOPIC, Use::Produce));
-        assert!(!declaration.uses(&placed(LOCKET, "york"), &Signed::TOPIC, Use::Produce));
+        let operator = Principal::Operator;
+        assert!(declaration.grants(&operator, &Signed::TOPIC, Use::Produce));
+        assert!(!declaration.grants(&Principal::Anonymous, &Signed::TOPIC, Use::Read));
     }
 }

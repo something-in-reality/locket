@@ -33,12 +33,11 @@ use iroh_blobs::util::{
     AsyncReadRecvStream, AsyncReadRecvStreamExtra, AsyncWriteSendStream, AsyncWriteSendStreamExtra,
 };
 use iroh_blobs::{Hash, HashAndFormat};
-use runtime::{Clock, Kernel, Stream as Wired};
-use schema::Name;
+use schema::Principal;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::Error;
+use crate::{Clock, Error, Network, Stream as Wired};
 
 /// How long a blob written or read is held: a day.
 const HELD: Duration = Duration::from_hours(24);
@@ -69,12 +68,14 @@ pub enum Room {
 }
 
 /// A host's blob store: iroh-blobs' own, which pulls what it lacks from the stores of other
-/// hosts through `kernel`.
+/// kernels through `network`.
 #[derive(Clone)]
 pub(crate) struct Store {
     blobs: iroh_blobs::api::Store,
     room: Room,
-    kernel: Kernel,
+    /// `blob`'s own principal, whose kernel is this one.
+    own: Principal,
+    network: Arc<dyn Network>,
     clock: Arc<dyn Clock>,
     /// The collector's runs begun.
     #[cfg(feature = "test-utils")]
@@ -90,15 +91,17 @@ impl std::fmt::Debug for Store {
 }
 
 impl Store {
-    /// Opens or creates the store in `room`, which pulls through `kernel`, holds by `clock`'s
-    /// time, and sweeps each `every`; returns it, and the questions its collector asks.
+    /// Opens or creates the store in `room` of the kernel `own` is of, which pulls through
+    /// `network`, holds by `clock`'s time, and sweeps each `every`; returns it, and the questions
+    /// its collector asks.
     ///
     /// # Errors
     ///
     /// Returns iroh-blobs' error where the store on disk does not open.
     pub(crate) async fn open(
         room: Room,
-        kernel: Kernel,
+        own: Principal,
+        network: Arc<dyn Network>,
         clock: Arc<dyn Clock>,
         every: Duration,
     ) -> io::Result<(Store, mpsc::Receiver<Protect>)> {
@@ -124,7 +127,8 @@ impl Store {
         let store = Store {
             blobs,
             room,
-            kernel,
+            own,
+            network,
             clock,
             #[cfg(feature = "test-utils")]
             runs: counted,
@@ -178,7 +182,7 @@ impl Store {
     pub(crate) async fn bytes(
         &self,
         hash: schema::Hash,
-        providers: &[Name],
+        providers: &[Principal],
     ) -> Result<Bytes, Error> {
         self.fetch(hash, providers).await?;
         let bytes = self.blobs.get_bytes(iroh(hash)).await;
@@ -194,7 +198,7 @@ impl Store {
     pub(crate) async fn reader(
         &self,
         hash: schema::Hash,
-        providers: &[Name],
+        providers: &[Principal],
         (start, length): (u64, u64),
     ) -> Result<impl AsyncRead + Send + 'static + use<>, Error> {
         self.fetch(hash, providers).await?;
@@ -241,12 +245,18 @@ impl Store {
     ///
     /// Returns [`Error::Unheld`] where no provider but this host is named, the disk lacks room,
     /// or no provider serves the blob, and [`Error::Store`] where the store fails.
-    pub(crate) async fn fetch(&self, hash: schema::Hash, providers: &[Name]) -> Result<(), Error> {
+    pub(crate) async fn fetch(
+        &self,
+        hash: schema::Hash,
+        providers: &[Principal],
+    ) -> Result<(), Error> {
         let hash = iroh(hash);
         let _held = self.temporary(hash).await?;
-        let own = self.kernel.host_name();
         let mut reasons = Vec::new();
-        for provider in providers.iter().filter(|provider| *provider != own) {
+        let others = providers
+            .iter()
+            .filter(|provider| !self.own.vouches(provider));
+        for provider in others {
             if self.complete(hash).await? {
                 break;
             }
@@ -270,12 +280,12 @@ impl Store {
 
     /// Pulls what the store lacks of the blob `hash` from `provider`, once its verified size
     /// fits on the disk.
-    async fn pull(&self, hash: Hash, provider: &Name) -> Result<(), Error> {
+    async fn pull(&self, hash: Hash, provider: &Principal) -> Result<(), Error> {
         let sizes = GetRequest::new(
             hash,
             ChunkRangesSeq::from_ranges([ChunkRanges::last_chunk()]),
         );
-        let stream = self.kernel.blobs(provider).await?;
+        let stream = self.network.open(provider).await.map_err(Error::Network)?;
         let got = self
             .blobs
             .remote()
@@ -287,7 +297,7 @@ impl Store {
         let local = self.blobs.remote().local(hash).await;
         let local = local.map_err(|error| Error::Store(error.into()))?;
         fits(size.saturating_sub(local.local_bytes()), self.available()?)?;
-        let stream = self.kernel.blobs(provider).await?;
+        let stream = self.network.open(provider).await.map_err(Error::Network)?;
         let got = self.blobs.remote().fetch(pair(stream), hash).complete();
         got.await.map_err(|error| Error::Pull(error.into()))?;
         Ok(())

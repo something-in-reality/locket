@@ -12,14 +12,9 @@
 #   store holds the components of its release from the start and its closure no image.
 # - `launcher`, on a Mac: the program launchd runs as the daemons `locket` and `locket-activate`.
 #
-# The flake's `components.<name>`, for each component of the release, is its directory of the
-# flake's source, which holds its `world.wit`, its `deps/` and its `component.toml`: what a locket's
-# evaluation reads of it (lib/evaluate.nix).
-#
 # `workspace`, a module argument of each system, holds what checks.nix and dev.nix build with.
 {
   inputs,
-  self,
   lib,
   ...
 }:
@@ -49,8 +44,6 @@ let
   );
 in
 {
-  flake.components = lib.genAttrs componentNames (name: "${self}/components/${name}");
-
   perSystem =
     {
       lib,

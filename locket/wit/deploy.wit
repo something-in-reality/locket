@@ -1,98 +1,9 @@
 package locket:deploy@1.0.0;
 
-/// Evaluates the locket's files through nix, and publishes what they need built.
-///
-/// Its types are laid out as the providers' of the same names, `locket:machine/provider`'s
-/// `platform` and `ports`, `locket:dns/provider`'s `kind` and `record`, and
-/// `locket:bucket/provider`'s `bucket`, and stated here so a component that exports this
-/// interface imports no provider's.
-interface deploy {
-    use locket:component/types@1.0.0.{error};
-
-    /// The platform of a host, in nix's names.
-    enum platform {
-        /// `aarch64-linux`.
-        aarch64-linux,
-
-        /// `x86_64-linux`.
-        x86-64-linux,
-
-        /// `aarch64-darwin`.
-        aarch64-darwin,
-    }
-
-    /// The ports a machine admits from anywhere, by protocol.
-    record ports {
-        /// The TCP ports.
-        tcp: list<u16>,
-
-        /// The UDP ports.
-        udp: list<u16>,
-    }
-
-    /// The type of a DNS record.
-    enum kind {
-        /// `A`.
-        a,
-
-        /// `AAAA`.
-        aaaa,
-
-        /// `CAA`.
-        caa,
-
-        /// `CNAME`.
-        cname,
-
-        /// `MX`.
-        mx,
-
-        /// `NS`.
-        ns,
-
-        /// `SRV`.
-        srv,
-
-        /// `TLSA`.
-        tlsa,
-
-        /// `TXT`.
-        txt,
-    }
-
-    /// A DNS record.
-    record %record {
-        /// The record's owner name, with no trailing dot: `mail.example.com`.
-        name: string,
-
-        /// Its type.
-        kind: kind,
-
-        /// Its data in the type's presentation format (RFC 1035 section 5.1).
-        value: string,
-    }
-
-    /// A secret a host reads.
-    record secret {
-        /// Its name.
-        name: string,
-
-        /// The user who reads it; none for one the host's services read.
-        user: option<string>,
-
-        /// The file of the locket's directory that holds it, sealed:
-        /// `modules/<module>/<part>/secrets/<name>.secret` or `users/<user>/secrets/<name>.secret`.
-        file: string,
-    }
-
-    /// A bucket of object storage.
-    record bucket {
-        /// Its name in the account.
-        name: string,
-
-        /// The provider's settings for it, as its module states them, by name.
-        settings: list<tuple<string, string>>,
-    }
+/// The values of `deploy`: what nix states of a locket's hosts and of its apps.
+interface types {
+    use locket:machine/types@1.0.0.{platform, ports};
+    use locket:dns/types@1.0.0.{%record};
 
     /// A derivation to realise.
     record derivation {
@@ -103,94 +14,96 @@ interface deploy {
         platform: platform,
     }
 
-    /// What a host's modules require beside its machine: of the accounts, and of the locket's
-    /// secrets.
-    record requirements {
-        /// The DNS names that resolve to the host's addresses.
-        names: list<string>,
+    /// A port the edge serves a name on, forwarded to a port of the host whose module states it.
+    record forward {
+        /// The port the edge serves.
+        port: u16,
 
-        /// The DNS records it needs beside those.
-        records: list<%record>,
-
-        /// The buckets it writes, by the component that provides each.
-        buckets: list<tuple<string, list<bucket>>>,
-
-        /// The ports its firewall admits from anywhere: those its modules open, and each its
-        /// components' grants listen on.
-        ports: ports,
-
-        /// The secrets its services and its users read.
-        secrets: list<secret>,
+        /// The port of the host it is forwarded to.
+        to: u16,
     }
 
-    /// A host locket switches, as its modules evaluate.
+    /// A name a host's modules state: `locket.network`.
+    record network {
+        /// The name, with no trailing dot: `mail.example.com`.
+        name: string,
+
+        /// The ports the edge serves it on; none for a name with records alone.
+        ports: list<forward>,
+
+        /// The DNS records it carries, each of the name.
+        records: list<%record>,
+    }
+
+    /// The sealed files a host reads: `locket.secrets`.
+    record secrets {
+        /// The names its units read.
+        services: list<string>,
+
+        /// The names each of its users reads, by user.
+        users: list<tuple<string, list<string>>>,
+    }
+
+    /// A host, as its configuration evaluates.
     record host {
         /// The derivation of its system.
         system: derivation,
 
-        /// What its modules require.
-        requirements: requirements,
+        /// The names its modules state.
+        network: list<network>,
+
+        /// The ports its machine's firewall admits from anywhere.
+        firewall: ports,
+
+        /// The sealed files it reads.
+        secrets: secrets,
     }
 
-    /// A component's world: the interfaces it imports and exports, each as WIT names it, with
-    /// its version: `wasi:http/handler@0.3.2`.
-    record %world {
-        /// The interfaces it imports.
+    /// An app to evaluate: its flake, and the platform it is built on.
+    record source {
+        /// Its flake's address: `github:owner/repository`, or one that pins a revision.
+        address: string,
+
+        /// The platform a builder builds it on.
+        platform: platform,
+    }
+
+    /// An app, as its flake evaluates.
+    record app {
+        /// Its flake's address, locked to the revision evaluated: nix's `lockedUrl`.
+        locked: string,
+
+        /// The derivation whose output holds its `component.wasm`.
+        derivation: derivation,
+
+        /// The interfaces its world imports, each as WIT names it, with its version.
         imports: list<string>,
 
-        /// The interfaces it exports.
+        /// The interfaces its world exports.
         exports: list<string>,
+
+        /// The text of its `component.toml`; none where its flake has none.
+        requirements: option<string>,
     }
 
-    /// A WebAssembly component, as the flake that provides it states it.
-    record component {
-        /// The derivation whose output holds its `component.wasm`; none for a component of the
-        /// release, which is never built by a deploy.
-        derivation: option<derivation>,
-
-        /// Its world, as its `world.wit` and `deps/` resolve.
-        %world: %world,
-
-        /// The text of its `component.toml`: what it requires.
-        requirements: string,
-    }
-
-    /// A user of a host who reads a secret `locket.secrets` names, which no file the host reads
-    /// holds.
-    record unsealed {
-        /// The host.
-        host: string,
-
-        /// The user.
-        user: string,
-
-        /// The secret.
-        secret: string,
-    }
-
-    /// What a person reads of an evaluation of the files, which changes nothing.
-    variant note {
-        /// A user reads a secret no file holds.
-        unsealed(unsealed),
-
-        /// No host reads the secret of this file of the locket's directory.
-        unread(string),
-    }
-
-    /// What nix states of the locket's files.
+    /// What nix states of the hosts and the apps asked of it.
     record evaluated {
-        /// Each host with modules, by name.
+        /// Each host, by the name of its configuration.
         hosts: list<tuple<string, host>>,
 
-        /// Each WebAssembly component `locket.toml` places, by name.
-        components: list<tuple<string, component>>,
-
-        /// What a person reads of the files.
-        notes: list<note>,
+        /// Each app, by its name.
+        apps: list<tuple<string, app>>,
     }
+}
 
-    /// Evaluates the locket's files.
-    evaluate: async func() -> result<evaluated, error>;
+/// Evaluates the locket's files through nix, and publishes what they need built.
+interface deploy {
+    use locket:component/types@1.0.0.{error};
+    use types.{derivation, evaluated, source};
+
+    /// Evaluates the configurations `hosts` of the locket's flake, each by its name in
+    /// `nixosConfigurations` or `darwinConfigurations`, and each app of `apps`, by its name.
+    evaluate: async func(hosts: list<string>, apps: list<tuple<string, source>>) -> result<evaluated, error>;
 
     /// Copies each derivation's closure to the cache and publishes it on `locket:derivation`,
     /// once each.

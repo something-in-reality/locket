@@ -1,198 +1,284 @@
-//! The values of the providers' interfaces, as a native component sends and reads them.
+//! The values of the providers' interfaces, generated from their WIT, and the request of each of
+//! their functions.
 //!
-//! `locket:machine/provider`, `locket:dns/provider` and `locket:bucket/provider` each plan: read a
-//! vendor's account and return the [`Change`]s that make it hold what is stated. Each then
-//! applies: makes the changes a plan returned and answers an [`Outcome`] for each.
-//! `locket:machine/provider` also lists the machines it made, as the account holds them, with
-//! the addresses the account assigned them. Each type here
-//! is laid out as its WIT type is, so its postcard is the value the kernel carries; a
-//! `list<tuple<string, string>>` is a map.
+//! `locket:machine/provider` ([`machine`]), `locket:dns/provider` ([`dns`]) and
+//! `locket:bucket/provider` ([`bucket`]) each plan: read a vendor's account and return the changes
+//! that make it hold what is stated. Each then applies: makes the changes a plan returned and
+//! answers an outcome for each. `locket:machine/provider` also lists the machines it made, as the
+//! account holds them, with the addresses the account assigned them.
 //!
-//! Each writes itself as a person reads it in a plan: a [`Change`] as `+`, `~` or `-` and its
-//! resource. A machine's credential is never written.
+//! Each package's values are its interface `types`, which its `provider` uses: wit-bindgen
+//! generates them here once, serde-derived, and a component that exports the interface takes
+//! them through its bindings' `with`. A value's postcard is the value the kernel carries.
+//!
+//! Each writes itself as a person reads it in a plan: a change as `+`, `~` or `-` and its
+//! resource.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Deserialize, Serialize};
-
 use crate::Error;
-use crate::declaration::Platform;
+use crate::declaration;
+use crate::native::Request;
 
-/// One change to an account: `change` of a provider's interface.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Change<R> {
-    /// Makes a resource the account lacks.
-    Create(R),
-    /// Changes a resource the account holds.
-    Update {
-        /// The resource as the account holds it.
-        from: R,
-        /// The resource as stated.
-        to: R,
-    },
-    /// Removes a resource the provider made that is not stated.
-    Delete(R),
+/// wit-bindgen's types of the interfaces `types` of `locket:machine`, `locket:dns`,
+/// `locket:bucket` and `locket:deploy`.
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    unsafe_code,
+    clippy::all,
+    clippy::pedantic,
+    reason = "wit-bindgen generates the items and documents what the WIT documents"
+)]
+pub(crate) mod bindings {
+    wit_bindgen::generate!({
+        inline: r#"
+            package locket:schema;
+
+            world values {
+                import locket:machine/types@1.0.0;
+                import locket:dns/types@1.0.0;
+                import locket:bucket/types@1.0.0;
+                import locket:deploy/types@1.0.0;
+            }
+        "#,
+        path: [
+            "../locket/wit/component.wit",
+            "../locket/wit/machine.wit",
+            "../locket/wit/dns.wit",
+            "../locket/wit/bucket.wit",
+            "../locket/wit/deploy.wit",
+        ],
+        additional_derives: [
+            serde::Serialize,
+            serde::Deserialize,
+            postcard_schema::Schema,
+            PartialEq,
+            Eq,
+            PartialOrd,
+            Ord,
+            Hash,
+        ],
+        generate_all,
+        generate_unused_types: true,
+    });
 }
 
-/// The outcome of one change: `outcome` of a provider's interface.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Outcome<R> {
-    /// The resource as the account now holds it.
-    Made(R),
-    /// The resource is removed.
-    Deleted,
-    /// The change failed, and why.
-    Failed(String),
+/// `locket:machine/provider`: the machines hosts run on.
+pub mod machine {
+    pub use super::bindings::locket::machine::types::{
+        Change, Machine, Outcome, Platform, Ports, Update,
+    };
+
+    use super::Request;
+
+    /// The interface, as a world names it.
+    pub const INTERFACE: &str = "locket:machine/provider@1.0.0";
+
+    /// `plan`: the changes that make the account hold `machines`.
+    #[derive(
+        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
+    )]
+    pub struct Plan {
+        /// The machines stated.
+        pub machines: Vec<Machine>,
+    }
+
+    impl Request for Plan {
+        const INTERFACE: &'static str = INTERFACE;
+        const FUNCTION: &'static str = "plan";
+        type Response = Vec<Change>;
+    }
+
+    /// `apply`: makes the changes a plan returned.
+    #[derive(
+        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
+    )]
+    pub struct Apply {
+        /// The changes, in order.
+        pub changes: Vec<Change>,
+    }
+
+    impl Request for Apply {
+        const INTERFACE: &'static str = INTERFACE;
+        const FUNCTION: &'static str = "apply";
+        type Response = Vec<Outcome>;
+    }
+
+    /// `machines`: each machine the provider made for this locket, as the account holds it.
+    #[derive(
+        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
+    )]
+    pub struct Machines;
+
+    impl Request for Machines {
+        const INTERFACE: &'static str = INTERFACE;
+        const FUNCTION: &'static str = "machines";
+        type Response = Vec<Machine>;
+    }
 }
 
-/// A host's machine: `locket:machine/provider`'s `machine`.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Machine {
-    /// The host's name.
-    pub host: String,
-    /// The host's platform.
-    pub platform: Platform,
-    /// The provider's settings for it, as `locket.toml` states them, by name.
-    pub settings: BTreeMap<String, String>,
-    /// The file name of the image its disk is made from, in the provider's `images` directory.
-    pub image: String,
-    /// The host's credential, which leaves the process that makes the machine only inside the
-    /// machine; empty in what an account holds.
-    pub credential: Vec<u8>,
-    /// The addresses the account assigned it; empty in what is stated.
-    pub addresses: Vec<String>,
-    /// The ports its firewall admits from anywhere.
-    pub ports: Ports,
+/// `locket:dns/provider`: the DNS records of the locket's names.
+pub mod dns {
+    pub use super::bindings::locket::dns::types::{Change, Kind, Outcome, Record, Update};
+
+    use super::Request;
+
+    /// The interface, as a world names it.
+    pub const INTERFACE: &str = "locket:dns/provider@1.0.0";
+
+    /// `plan`: the changes that make the account hold `records`.
+    #[derive(
+        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
+    )]
+    pub struct Plan {
+        /// The records stated.
+        pub records: Vec<Record>,
+    }
+
+    impl Request for Plan {
+        const INTERFACE: &'static str = INTERFACE;
+        const FUNCTION: &'static str = "plan";
+        type Response = Vec<Change>;
+    }
+
+    /// `apply`: makes the changes a plan returned.
+    #[derive(
+        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
+    )]
+    pub struct Apply {
+        /// The changes, in order.
+        pub changes: Vec<Change>,
+    }
+
+    impl Request for Apply {
+        const INTERFACE: &'static str = INTERFACE;
+        const FUNCTION: &'static str = "apply";
+        type Response = Vec<Outcome>;
+    }
 }
 
-/// The ports a machine admits from anywhere, by protocol.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Ports {
-    /// The TCP ports.
-    pub tcp: Vec<u16>,
-    /// The UDP ports.
-    pub udp: Vec<u16>,
+/// `locket:bucket/provider`: the buckets of object storage.
+pub mod bucket {
+    pub use super::bindings::locket::bucket::types::{Bucket, Change, Outcome, Update};
+
+    use super::Request;
+
+    /// The interface, as a world names it.
+    pub const INTERFACE: &str = "locket:bucket/provider@1.0.0";
+
+    /// `plan`: the changes that make the account hold `buckets`.
+    #[derive(
+        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
+    )]
+    pub struct Plan {
+        /// The buckets stated.
+        pub buckets: Vec<Bucket>,
+    }
+
+    impl Request for Plan {
+        const INTERFACE: &'static str = INTERFACE;
+        const FUNCTION: &'static str = "plan";
+        type Response = Vec<Change>;
+    }
+
+    /// `apply`: makes the changes a plan returned.
+    #[derive(
+        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
+    )]
+    pub struct Apply {
+        /// The changes, in order.
+        pub changes: Vec<Change>,
+    }
+
+    impl Request for Apply {
+        const INTERFACE: &'static str = INTERFACE;
+        const FUNCTION: &'static str = "apply";
+        type Response = Vec<Outcome>;
+    }
 }
 
-/// The type of a DNS record: `locket:dns/provider`'s `kind`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum Kind {
-    /// `A`.
-    A,
-    /// `AAAA`.
-    Aaaa,
-    /// `CAA`.
-    Caa,
-    /// `CNAME`.
-    Cname,
-    /// `MX`.
-    Mx,
-    /// `NS`.
-    Ns,
-    /// `SRV`.
-    Srv,
-    /// `TLSA`.
-    Tlsa,
-    /// `TXT`.
-    Txt,
+impl From<declaration::Platform> for machine::Platform {
+    /// Returns the platform as the interfaces carry it.
+    fn from(platform: declaration::Platform) -> machine::Platform {
+        match platform {
+            declaration::Platform::Aarch64Linux => machine::Platform::Aarch64Linux,
+            declaration::Platform::X86_64Linux => machine::Platform::X8664Linux,
+            declaration::Platform::Aarch64Darwin => machine::Platform::Aarch64Darwin,
+        }
+    }
 }
 
-/// A DNS record: `locket:dns/provider`'s `record`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct Record {
-    /// The record's owner name, with no trailing dot: `mail.example.org`.
-    pub name: String,
-    /// Its type.
-    pub kind: Kind,
-    /// Its data in the type's presentation format (RFC 1035 section 5.1).
-    pub value: String,
+impl From<machine::Platform> for declaration::Platform {
+    /// Returns the platform as the declaration states it.
+    fn from(platform: machine::Platform) -> declaration::Platform {
+        match platform {
+            machine::Platform::Aarch64Linux => declaration::Platform::Aarch64Linux,
+            machine::Platform::X8664Linux => declaration::Platform::X86_64Linux,
+            machine::Platform::Aarch64Darwin => declaration::Platform::Aarch64Darwin,
+        }
+    }
 }
 
-/// A bucket of object storage: `locket:bucket/provider`'s `bucket`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Bucket {
-    /// Its name in the account.
-    pub name: String,
-    /// The provider's settings for it, by name.
-    pub settings: BTreeMap<String, String>,
+impl fmt::Display for machine::Platform {
+    /// Writes the platform's name in nix: `aarch64-linux`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&declaration::Platform::from(*self), f)
+    }
 }
 
-impl Kind {
+impl dns::Kind {
     /// Each type, in the order of its WIT `enum`.
-    pub const ALL: [Kind; 9] = [
-        Kind::A,
-        Kind::Aaaa,
-        Kind::Caa,
-        Kind::Cname,
-        Kind::Mx,
-        Kind::Ns,
-        Kind::Srv,
-        Kind::Tlsa,
-        Kind::Txt,
+    pub const ALL: [dns::Kind; 9] = [
+        dns::Kind::A,
+        dns::Kind::Aaaa,
+        dns::Kind::Caa,
+        dns::Kind::Cname,
+        dns::Kind::Mx,
+        dns::Kind::Ns,
+        dns::Kind::Srv,
+        dns::Kind::Tlsa,
+        dns::Kind::Txt,
     ];
 
     /// Returns the type's name: `A`, `AAAA`, `MX`.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Kind::A => "A",
-            Kind::Aaaa => "AAAA",
-            Kind::Caa => "CAA",
-            Kind::Cname => "CNAME",
-            Kind::Mx => "MX",
-            Kind::Ns => "NS",
-            Kind::Srv => "SRV",
-            Kind::Tlsa => "TLSA",
-            Kind::Txt => "TXT",
+            dns::Kind::A => "A",
+            dns::Kind::Aaaa => "AAAA",
+            dns::Kind::Caa => "CAA",
+            dns::Kind::Cname => "CNAME",
+            dns::Kind::Mx => "MX",
+            dns::Kind::Ns => "NS",
+            dns::Kind::Srv => "SRV",
+            dns::Kind::Tlsa => "TLSA",
+            dns::Kind::Txt => "TXT",
         }
     }
 }
 
-impl fmt::Display for Kind {
+impl fmt::Display for dns::Kind {
     /// Writes the type's name.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
 }
 
-impl FromStr for Kind {
+impl FromStr for dns::Kind {
     type Err = Error;
 
-    /// Parses a type's name, as [`Kind::as_str`] writes it.
-    fn from_str(s: &str) -> Result<Kind, Error> {
-        Kind::ALL
+    /// Parses a type's name, as [`dns::Kind::as_str`] writes it.
+    fn from_str(s: &str) -> Result<dns::Kind, Error> {
+        dns::Kind::ALL
             .into_iter()
             .find(|kind| kind.as_str() == s)
             .ok_or_else(|| Error::Reject(format!("unknown record type `{s}`")))
     }
 }
 
-impl<R: fmt::Display> fmt::Display for Change<R> {
-    /// Writes `+` and the resource made, `~` and the resource as held and as stated, or `-` and
-    /// the resource removed.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Change::Create(resource) => write!(f, "+ {resource}"),
-            Change::Update { from, to } => write!(f, "~ {from} -> {to}"),
-            Change::Delete(resource) => write!(f, "- {resource}"),
-        }
-    }
-}
-
-impl<R: fmt::Display> fmt::Display for Outcome<R> {
-    /// Writes `made` and the resource, `deleted`, or `failed` and why.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Outcome::Made(resource) => write!(f, "made {resource}"),
-            Outcome::Deleted => f.write_str("deleted"),
-            Outcome::Failed(reason) => write!(f, "failed: {reason}"),
-        }
-    }
-}
-
 /// Writes each of `settings` as ` <name>=<value>`.
-fn settings(f: &mut fmt::Formatter<'_>, settings: &BTreeMap<String, String>) -> fmt::Result {
+fn settings(f: &mut fmt::Formatter<'_>, settings: &[(String, String)]) -> fmt::Result {
     settings
         .iter()
         .try_for_each(|(name, value)| write!(f, " {name}={value}"))
@@ -207,11 +293,12 @@ fn ports(f: &mut fmt::Formatter<'_>, protocol: &str, ports: &[u16]) -> fmt::Resu
     write!(f, " {protocol} {}", ports.join(","))
 }
 
-impl fmt::Display for Machine {
+impl fmt::Display for machine::Machine {
     /// Writes the host, its platform, its settings, its ports and its addresses:
-    /// `forge aarch64-linux zone=us-central1-a tcp 22,443 at 203.0.113.7`.
+    /// `forge aarch64-linux zone=us-central1-a tcp 22,443 at 203.0.113.7`. Its credential is never
+    /// written.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.host, self.platform.as_str())?;
+        write!(f, "{} {}", self.host, self.platform)?;
         settings(f, &self.settings)?;
         ports(f, "tcp", &self.ports.tcp)?;
         ports(f, "udp", &self.ports.udp)?;
@@ -222,28 +309,14 @@ impl fmt::Display for Machine {
     }
 }
 
-impl fmt::Debug for Machine {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Machine")
-            .field("host", &self.host)
-            .field("platform", &self.platform)
-            .field("settings", &self.settings)
-            .field("image", &self.image)
-            .field("credential", &self.credential.len())
-            .field("addresses", &self.addresses)
-            .field("ports", &self.ports)
-            .finish()
-    }
-}
-
-impl fmt::Display for Record {
+impl fmt::Display for dns::Record {
     /// Writes the record as a zone file's line without its TTL: `example.org MX 10 mail.example.org`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {} {}", self.name, self.kind, self.value)
     }
 }
 
-impl fmt::Display for Bucket {
+impl fmt::Display for bucket::Bucket {
     /// Writes the bucket's name and its settings: `backups location=EU`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.name)?;
@@ -251,14 +324,48 @@ impl fmt::Display for Bucket {
     }
 }
 
+/// Implements `Display` for a package's `change` and `outcome`.
+macro_rules! written {
+    ($package:ident) => {
+        impl fmt::Display for $package::Change {
+            /// Writes `+` and the resource made, `~` and the resource as held and as stated, or
+            /// `-` and the resource removed.
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match self {
+                    $package::Change::Create(resource) => write!(f, "+ {resource}"),
+                    $package::Change::Update(update) => {
+                        write!(f, "~ {} -> {}", update.from, update.to)
+                    }
+                    $package::Change::Delete(resource) => write!(f, "- {resource}"),
+                }
+            }
+        }
+
+        impl fmt::Display for $package::Outcome {
+            /// Writes `made` and the resource, `deleted`, or `failed` and why.
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match self {
+                    $package::Outcome::Made(resource) => write!(f, "made {resource}"),
+                    $package::Outcome::Deleted => f.write_str("deleted"),
+                    $package::Outcome::Failed(reason) => write!(f, "failed: {reason}"),
+                }
+            }
+        }
+    };
+}
+
+written!(machine);
+written!(dns);
+written!(bucket);
+
 #[cfg(test)]
 mod tests {
     use expect_test::expect;
 
     use super::*;
 
-    fn record(name: &str, kind: Kind, value: &str) -> Record {
-        Record {
+    fn record(name: &str, kind: dns::Kind, value: &str) -> dns::Record {
+        dns::Record {
             name: name.into(),
             kind,
             value: value.into(),
@@ -267,40 +374,41 @@ mod tests {
 
     #[test]
     fn a_kind_is_written_and_parsed() {
-        for kind in Kind::ALL {
-            assert_eq!(kind.as_str().parse::<Kind>(), Ok(kind));
+        for kind in dns::Kind::ALL {
+            assert_eq!(kind.as_str().parse::<dns::Kind>(), Ok(kind));
         }
-        assert!(matches!("PTR".parse::<Kind>(), Err(Error::Reject(_))));
+        assert!(matches!("PTR".parse::<dns::Kind>(), Err(Error::Reject(_))));
     }
 
     #[test]
     fn a_plan_is_written_as_a_person_reads_it() {
-        let machine = Machine {
+        let machine = machine::Machine {
             host: "forge".into(),
-            platform: Platform::Aarch64Linux,
-            settings: BTreeMap::from([("zone".into(), "us-central1-a".into())]),
+            platform: machine::Platform::Aarch64Linux,
+            settings: vec![("zone".into(), "us-central1-a".into())],
             image: "aarch64-linux.raw.zst".into(),
             credential: b"credential".to_vec(),
             addresses: vec!["203.0.113.7".into()],
-            ports: Ports {
+            ports: machine::Ports {
                 tcp: vec![22, 443],
                 udp: vec![41641],
             },
         };
-        let bucket = Bucket {
+        let backups = bucket::Bucket {
             name: "backups".into(),
-            settings: BTreeMap::from([("location".into(), "EU".into())]),
+            settings: vec![("location".into(), "EU".into())],
         };
         let lines = [
-            Change::Create(record("example.org", Kind::Mx, "10 mail.example.org")).to_string(),
-            Change::Update {
-                from: record("www.example.org", Kind::A, "192.0.2.1"),
-                to: record("www.example.org", Kind::A, "192.0.2.2"),
-            }
+            dns::Change::Create(record("example.org", dns::Kind::Mx, "10 mail.example.org"))
+                .to_string(),
+            dns::Change::Update(dns::Update {
+                from: record("www.example.org", dns::Kind::A, "192.0.2.1"),
+                to: record("www.example.org", dns::Kind::A, "192.0.2.2"),
+            })
             .to_string(),
-            Change::Delete(bucket).to_string(),
-            Change::Create(machine).to_string(),
-            Outcome::<Record>::Failed("api.example.org answered 403: no".into()).to_string(),
+            bucket::Change::Delete(backups).to_string(),
+            machine::Change::Create(machine).to_string(),
+            dns::Outcome::Failed("api.example.org answered 403: no".into()).to_string(),
         ];
         expect![[r#"
             + example.org MX 10 mail.example.org
@@ -315,18 +423,15 @@ mod tests {
     // an update's `from` before its `to`.
     #[test]
     fn a_change_is_laid_out_as_its_wit_variant() {
-        let from = record("a.example.org", Kind::A, "192.0.2.1");
-        let to = record("a.example.org", Kind::A, "192.0.2.2");
-        let update = Change::Update {
+        let from = record("a.example.org", dns::Kind::A, "192.0.2.1");
+        let to = record("a.example.org", dns::Kind::A, "192.0.2.2");
+        let update = dns::Change::Update(dns::Update {
             from: from.clone(),
             to: to.clone(),
-        };
+        });
         let mut expected = vec![1];
         expected.extend(crate::encode(&from));
         expected.extend(crate::encode(&to));
         assert_eq!(crate::encode(&update), expected);
-        let settings = BTreeMap::from([("a".to_owned(), "b".to_owned())]);
-        let pairs = vec![("a".to_owned(), "b".to_owned())];
-        assert_eq!(crate::encode(&settings), crate::encode(&pairs));
     }
 }

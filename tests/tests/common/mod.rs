@@ -10,12 +10,11 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use kernel::Native;
 use kernel::test::{Builder, Locket};
 use log::{Offset, Put};
-use manifest::Requirements;
+use manifest::Component;
 use schema::declaration::{Declaration, Setting, Signed, Use};
-use schema::{Event as _, Name, Topic};
+use schema::{Event as _, Name, Placement, Principal, Topic};
 use wit_parser::{Resolve, WorldItem, WorldKey};
 
 /// The test's own component.
@@ -25,7 +24,7 @@ pub(crate) const TEST: &str = "test";
 /// the requests the tests make.
 pub(crate) struct Probe;
 
-impl Native for Probe {
+impl runtime::Native for Probe {
     const NAME: &'static str = TEST;
 }
 
@@ -34,6 +33,26 @@ pub(crate) async fn within<T>(seconds: u64, future: impl Future<Output = T>) -> 
     tokio::time::timeout(Duration::from_secs(seconds), future)
         .await
         .expect("in time")
+}
+
+/// Returns the response of the component `component` of `kernel`, or of the kernel of `host`, to
+/// `request`, sent again while it is answered `retry`, as its instance may still be starting, for
+/// a minute and a half.
+pub(crate) async fn ask<R: schema::native::Request + Clone>(
+    kernel: &kernel::Kernel,
+    host: Option<&Name>,
+    component: &Name,
+    request: R,
+) -> Result<R::Response, schema::Error> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+    loop {
+        match kernel.request(host, component, request.clone()).await {
+            Err(schema::Error::Retry(_)) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            answered => return answered.map(|response| response.value),
+        }
+    }
 }
 
 /// Returns what `attempt` returns once it is `Ok`, trying again for a minute.
@@ -119,17 +138,17 @@ pub(crate) fn wasm(name: &str) -> PathBuf {
 }
 
 /// Returns what the `component.toml` in `directory` states.
-pub(crate) fn requirements(directory: &Path) -> Requirements {
-    let path = directory.join(Requirements::FILE);
+pub(crate) fn requirements(directory: &Path) -> Component {
+    let path = directory.join(Component::FILE);
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()));
-    text.parse::<Requirements>()
+    text.parse::<Component>()
         .unwrap_or_else(|error| panic!("`{}`: {error}", directory.display()))
 }
 
 /// Returns `builder` with the built component `name` on `hosts`, declared with the memory,
-/// grants and topics the `component.toml` in `directory` states and the values `settings`, which
-/// the settings its grants name are read from.
+/// grants, topics and settings the `component.toml` in `directory` states, each setting `settings`
+/// holds a value of replaced by it; the settings its grants name are read from those.
 ///
 /// # Panics
 ///
@@ -142,10 +161,12 @@ pub(crate) fn place(
     settings: &[(&str, &str)],
 ) -> Builder {
     let requirements = requirements(directory);
-    let values: BTreeMap<String, String> = settings
-        .iter()
-        .map(|&(setting, value)| (setting.to_owned(), value.to_owned()))
-        .collect();
+    let mut values: BTreeMap<String, String> = requirements.settings.clone();
+    values.extend(
+        settings
+            .iter()
+            .map(|&(setting, value)| (setting.to_owned(), value.to_owned())),
+    );
     let grants = requirements
         .grants(&self::name(name), &values)
         .unwrap_or_else(|error| panic!("`{name}`: {error}"));
@@ -196,8 +217,13 @@ pub(crate) fn stated(directory: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
         .select_world(&[package], None)
         .expect("the package states one world");
     let world = &resolve.worlds[world];
-    let interface = |(key, item): (&WorldKey, &WorldItem)| {
-        matches!(item, WorldItem::Interface { .. }).then(|| resolve.name_world_key(key))
+    // An interface with no function is types alone: the kernel links it empty, and it is no part
+    // of the world.
+    let interface = |(key, item): (&WorldKey, &WorldItem)| match item {
+        WorldItem::Interface { id, .. } if !resolve.interfaces[*id].functions.is_empty() => {
+            Some(resolve.name_world_key(key))
+        }
+        _ => None,
     };
     let unserved = |interface: &String| !served(interface);
     let imports = world
@@ -262,24 +288,31 @@ impl<S> Test<S> {
         }
     }
 
-    /// Returns the log, as the first host of the test's own component reaches it.
+    /// Returns the log, as the test's own component reaches it on the first of its hosts.
     pub(crate) fn log(&self) -> log::Log {
         let hosts = &self.declaration.components[TEST].hosts;
         let host = hosts.first().expect("the test's own component is placed");
-        self.locket.host(host).log()
+        let placement = Placement {
+            component: name(TEST),
+            host: host.clone(),
+        };
+        self.locket
+            .host(host)
+            .log()
+            .by(Principal::Component(placement))
     }
 
     /// Returns the value of the newest event of `key` on `topic`; `None` where it holds none.
     pub(crate) async fn newest(&self, topic: &str, key: &str) -> Option<Vec<u8>> {
         let (log, topic) = (self.log(), self::topic(topic));
-        let event = until(|| log.get(TEST, &topic, key)).await;
+        let event = until(|| log.get(&topic, key)).await;
         event.and_then(|event| event.value)
     }
 
     /// Returns every event of `topic`, in order.
     pub(crate) async fn events(&self, topic: &str) -> Vec<log::Event> {
         let (log, topic) = (self.log(), self::topic(topic));
-        until(|| log.range(TEST, &topic, Offset::from(0), 4096)).await
+        until(|| log.range(&topic, Offset::from(0), 4096)).await
     }
 
     /// Appends `value` at `key` of `topic`, as the test's own component.
@@ -291,7 +324,7 @@ impl<S> Test<S> {
             value: value.clone(),
             when: None,
         };
-        until(|| log.append(TEST, vec![put()])).await;
+        until(|| log.append(vec![put()])).await;
     }
 
     /// Hands every host the declaration `edit` makes of the last one, its serial one above.

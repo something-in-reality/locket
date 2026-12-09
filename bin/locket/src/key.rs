@@ -1,9 +1,8 @@
-//! The key, the root seed, in the file at `$LOCKET_KEY` or `~/.config/locket/key`: `locket key new`
-//! makes it; `locket key export` prints it as 24 words, for a copy on paper, and `locket key
+//! The key, the root seed, in the file at `$LOCKET_KEY` or `~/.config/locket/key`: `locket key export` prints it as 24 words, for a copy on paper, and `locket key
 //! import` restores it from them. The words are printed to a terminal alone and read from one
-//! without echo, so they reach no log, pipe or file; a key is never replaced. `locket key
-//! credential` writes a host's credential, which the key derives, for a machine that exists: one
-//! no provider makes and stamps.
+//! without echo, so they reach no log, pipe or file; a key is never replaced. `locket new` makes
+//! the key where there is none ([`ensure`]). `locket key credential` writes a host's credential,
+//! which the key derives, for a machine that exists: one no provider makes and stamps.
 
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -13,7 +12,6 @@ use identity::{Credential, Names, Root, Seed};
 use schema::Name;
 use zeroize::Zeroizing;
 
-use crate::files::Files;
 use crate::render;
 
 /// The variable that names the key's file.
@@ -43,37 +41,49 @@ pub fn read() -> Result<Seed<Root>> {
         .with_context(|| format!("failed to read the key `{}`", path.display()))
 }
 
-/// Makes a new key in a new file, and prints its path and id.
+/// Makes the key in a new file where there is none, and prints its path and id; leaves one
+/// there as it is.
 ///
 /// # Errors
 ///
-/// Returns an error where a file is at the path already, or the file does not write.
-pub fn new() -> Result<()> {
+/// Returns an error where the path does not read, or the file does not write.
+pub fn ensure() -> Result<()> {
     let path = path()?;
+    let held = path
+        .try_exists()
+        .with_context(|| format!("failed to read `{}`", path.display()))?;
+    if held {
+        return Ok(());
+    }
     let root = Seed::<Root>::create_new(&path)
         .with_context(|| format!("failed to make the key `{}`", path.display()))?;
-    println!("made the key {}", path.display());
-    println!("id {}", root.id());
+    eprintln!("made the key {}", path.display());
+    eprintln!("id {}", root.id());
     Ok(())
 }
 
-/// Writes the credential of the host `host` of the locket `files`, which `root` derives, to a new
-/// file at `path`, readable by its owner alone: on the locket's relay, as a provider stamps it in
-/// a machine it makes. A person installs it where the host's module reads it.
+/// Writes the credential of the host `host` of the locket `locket`, which `root` derives, to a
+/// new file at `path`, readable by its owner alone: on the locket's relay, as a provider stamps it
+/// in a machine it makes. A person installs it where the host's module reads it.
 ///
 /// # Errors
 ///
-/// Returns an error where `locket.toml` states no host `host`, and an I/O error, of kind
+/// Returns an error where the locket states no host `host`, and an I/O error, of kind
 /// [`AlreadyExists`](io::ErrorKind::AlreadyExists) where a file is at `path`.
-pub fn credential(root: &Seed<Root>, files: &Files, host: &Name, path: &Path) -> Result<()> {
-    if !files.manifest.hosts.contains_key(host) {
-        bail!("`{host}` is no host of `{}`", manifest::Manifest::FILE);
+pub fn credential(
+    root: &Seed<Root>,
+    locket: &manifest::Locket,
+    host: &Name,
+    path: &Path,
+) -> Result<()> {
+    if !locket.hosts.contains_key(host) {
+        bail!("`{host}` is no host of the locket `{}`", locket.name);
     }
     let names = Names {
-        locket: files.manifest.name.clone(),
+        locket: locket.name.clone(),
         host: host.clone(),
     };
-    let credential = Credential::new(root, names, files.manifest.relay.clone());
+    let credential = Credential::new(root, names, locket.relay.clone());
     identity::file::create_new(path, 0o600, |file| file.write_all(&credential.to_bytes()))
         .with_context(|| format!("failed to write the credential `{}`", path.display()))
 }
@@ -161,28 +171,31 @@ mod tests {
     #[test]
     fn a_host_s_credential_is_written_once_and_only_for_a_host_of_the_locket() {
         let directory = tempfile::tempdir().expect("a directory");
-        let text = "name = \"home\"\nstores = [\"exeter\"]\nrelay = \"https://relay.example.org\"\n\
-                    [hosts.exeter]\nplatform = \"x86_64-linux\"\n\
-                    [hosts.laptop]\nplatform = \"aarch64-darwin\"\n";
-        std::fs::write(directory.path().join(manifest::Manifest::FILE), text).expect("locket.toml");
-        let files = Files::read(directory.path()).expect("the locket");
+        let text = "[locket]\nname = \"home\"\nrelay = \"relay.example.org\"\n\
+                    [hosts.exeter]\nplatform = \"x86_64-linux\"\nroles = [\"store\"]\n\
+                    modules = []\nusers = []\n\
+                    [hosts.laptop]\nplatform = \"aarch64-darwin\"\nroles = []\n\
+                    modules = []\nusers = []\n";
+        let files =
+            manifest::Files::parse([(manifest::Files::LOCKET, text)], []).expect("the locket");
+        let locket = files.locket(None).expect("the locket");
         let root = Seed::<Root>::generate();
         let path = directory.path().join("laptop/locket");
         let laptop = Name::from_static("laptop");
-        credential(&root, &files, &laptop, &path).expect("the credential is written");
+        credential(&root, locket, &laptop, &path).expect("the credential is written");
         let written = Credential::<Host>::read(&path).expect("a credential");
         let names = Names {
             locket: Name::from_static("home"),
             host: laptop.clone(),
         };
-        let derived = Credential::new(&root, names, files.manifest.relay.clone());
+        let derived = Credential::new(&root, names, locket.relay.clone());
         assert_eq!(written.to_bytes(), derived.to_bytes());
-        let again = credential(&root, &files, &laptop, &path).expect_err("a file is there");
+        let again = credential(&root, locket, &laptop, &path).expect_err("a file is there");
         let kind = again.downcast_ref::<io::Error>().map(io::Error::kind);
         assert_eq!(kind, Some(io::ErrorKind::AlreadyExists), "{again:#}");
         let other = directory.path().join("york");
         let york = Name::from_static("york");
-        assert!(credential(&root, &files, &york, &other).is_err());
+        assert!(credential(&root, locket, &york, &other).is_err());
         assert!(!other.exists());
     }
 

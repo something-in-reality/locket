@@ -1,11 +1,17 @@
 //! The kernel: the one native program on a host, and a library in the command.
 //!
 //! A kernel is the [`runtime`] joined to the other kernels by a [`net::Endpoint`], and to the
-//! native components every host runs: `log`, its store under the kernel's state; `blob`, the
-//! host's store, which holds the components of the kernel's release; and `ssh`, whose sshd the
-//! kernel's programs run, with the keys the host's seed derives. [`Builder::start`] is the one
-//! way a kernel is made: `locket-kernel` on a host, the command, and the test locket each start
-//! theirs so, with what differs between their machines.
+//! native components: `log`, its store under the kernel's state; `blob`, the kernel's store,
+//! which holds the components of its release; and, on a host, `ssh`, whose sshd the kernel's
+//! programs run, with the keys the host's seed derives. [`Builder::start`] is the one way a
+//! kernel is made: `locket-kernel` on a host, the operator's in the command, and the test
+//! locket's each start theirs so, with what differs between their machines.
+//!
+//! A host's kernel ([`Kernel::host`]) runs what the declaration places on its host, and
+//! publishes its status and its components' diagnostics. The operator's ([`Kernel::operator`])
+//! runs the components it is built with, acting as the operator, and writes its components'
+//! standard error to this process's. Each applies the newest signed declaration, handed to it or
+//! published on `locket:declaration`, and keeps it on disk.
 //!
 //! # Examples
 //!
@@ -29,7 +35,7 @@
 //!     root: "/".into(),
 //!     state: "/var/lib/locket".into(),
 //! };
-//! let kernel = Kernel::builder(credential, endpoint, directories)
+//! let kernel = Kernel::host(credential, endpoint, directories)
 //!     .release(release)
 //!     .start()
 //!     .await?;
@@ -37,26 +43,28 @@
 //! # }
 //! ```
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use identity::{Credential, EndpointId, Host};
-use schema::declaration::{Declaration, Signed};
-use schema::kernel::Status;
+use identity::{Credential, EndpointId, Host, Locket, Seed};
+use schema::declaration::{Component, Declaration, Signed};
+use schema::kernel::{Diagnostic, Status};
 use schema::native::{self, Request};
 use schema::{Name, Result};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::mpsc;
+use tokio_util::task::AbortOnDropHandle;
 
+mod join;
+mod own;
 #[cfg(feature = "test-utils")]
 pub mod test;
 mod wire;
 
-pub use runtime::{Clock, Directories, Function, Message, Native, Proc};
+pub use runtime::{Clock, Command, Directories, Message, Pipe, Proc, Process};
 
 /// What a kernel fails to start at.
 #[derive(Debug, thiserror::Error)]
@@ -78,32 +86,43 @@ pub enum Error {
 /// Adds a native component to the runtime's builder, made with the runtime's kernel.
 type Make = Box<dyn FnOnce(runtime::Builder) -> runtime::Builder + Send>;
 
-/// The builder of a host's [`Kernel`].
+/// Who a kernel is.
+enum Who {
+    /// The kernel of the host whose credential this is.
+    Host(Credential<Host>),
+    /// The operator's kernel of the locket `name`, running `components`.
+    Operator {
+        name: Name,
+        seed: Seed<Locket>,
+        components: BTreeMap<Name, Component>,
+    },
+}
+
+/// The builder of a [`Kernel`].
 #[must_use]
 pub struct Builder {
-    credential: Credential<Host>,
+    who: Who,
     endpoint: net::Endpoint,
     directories: Directories,
     release: Option<PathBuf>,
     proc: Arc<dyn Proc>,
     clock: Arc<dyn Clock>,
-    natives: Vec<Make>,
     /// Where `blob` keeps its store: on disk under the kernel's state where `None`.
     room: Option<blob::Room>,
     /// How often `blob`'s collector sweeps.
     collect: Duration,
-    #[cfg(feature = "test-utils")]
+    /// The native components a test supplies.
+    natives: Vec<Make>,
     seed: Option<u64>,
     #[cfg(feature = "test-utils")]
-    vendors: Option<std::collections::BTreeMap<String, runtime::test::Vendor>>,
-    #[cfg(feature = "test-utils")]
+    vendors: Option<BTreeMap<String, runtime::Vendor>>,
+    /// Whether each diagnostic is also written to this process's standard error.
     stderr: bool,
 }
 
 impl fmt::Debug for Builder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Builder")
-            .field("host", &self.credential.names().host)
             .field("endpoint", &self.endpoint)
             .field("directories", &self.directories)
             .field("release", &self.release)
@@ -111,14 +130,21 @@ impl fmt::Debug for Builder {
     }
 }
 
-/// A host's kernel, running. Clones share the kernel: it stops each component it runs once the
-/// last is dropped.
+/// A kernel, running. Clones share the kernel: it stops each component it runs once the last is
+/// dropped.
 #[derive(Clone)]
 pub struct Kernel {
     runtime: runtime::Running,
-    log: log::native::Component,
-    #[cfg(feature = "test-utils")]
-    blob: blob::Component,
+    /// The log, as the kernel's principal reaches it.
+    log: log::Log,
+    /// `log` and `blob`, as the test locket reaches them.
+    #[cfg_attr(
+        not(feature = "test-utils"),
+        allow(dead_code, reason = "the test locket reaches them")
+    )]
+    natives: (log::Component, blob::Component),
+    /// The kernel's own tasks with the log, aborted once the last clone is dropped.
+    _tasks: Arc<Vec<AbortOnDropHandle<()>>>,
 }
 
 impl fmt::Debug for Kernel {
@@ -131,29 +157,33 @@ impl fmt::Debug for Kernel {
 
 impl Kernel {
     /// Returns the builder of the kernel of the host `credential` is of, which reaches the other
-    /// kernels through `endpoint` and keeps its files in `directories`.
-    pub fn builder(
+    /// kernels through `endpoint` and keeps its files in `directories`. It runs what the
+    /// declaration places on its host; it and its components act as themselves there.
+    pub fn host(
         credential: Credential<Host>,
         endpoint: net::Endpoint,
         directories: Directories,
     ) -> Builder {
-        Builder {
-            credential,
-            endpoint,
-            directories,
-            release: None,
-            proc: Arc::new(runtime::proc::System),
-            clock: Arc::new(runtime::clock::System::new()),
-            natives: Vec::new(),
-            room: None,
-            collect: blob::COLLECT,
-            #[cfg(feature = "test-utils")]
-            seed: None,
-            #[cfg(feature = "test-utils")]
-            vendors: None,
-            #[cfg(feature = "test-utils")]
-            stderr: false,
-        }
+        Builder::new(Who::Host(credential), endpoint, directories)
+    }
+
+    /// Returns the builder of the operator's kernel of the locket `name`, whose key is
+    /// `locket`, which runs `components`, each with its settings as values, whatever the
+    /// declaration states; it and they act as the operator. `endpoint` is bound under the
+    /// locket's key.
+    pub fn operator(
+        name: Name,
+        locket: Seed<Locket>,
+        components: impl IntoIterator<Item = (Name, Component)>,
+        endpoint: net::Endpoint,
+        directories: Directories,
+    ) -> Builder {
+        let who = Who::Operator {
+            name,
+            seed: locket,
+            components: components.into_iter().collect(),
+        };
+        Builder::new(who, endpoint, directories)
     }
 
     /// Returns the kernel's endpoint id.
@@ -172,16 +202,6 @@ impl Kernel {
         self.runtime.declare(signed)
     }
 
-    /// Applies `signed` as [`Kernel::declare`] does, without keeping it: the kernel runs it
-    /// until another is applied.
-    ///
-    /// # Errors
-    ///
-    /// As [`Kernel::declare`].
-    pub fn apply(&self, signed: Signed) -> Result<()> {
-        self.runtime.apply(signed)
-    }
-
     /// Returns the declaration the kernel applies, or `None` before it has one.
     pub fn declaration(&self) -> Option<Arc<Declaration>> {
         self.runtime.declaration()
@@ -192,64 +212,54 @@ impl Kernel {
         self.runtime.status()
     }
 
-    /// Sends `request` from the component `sender` of this host to the component the declaration
-    /// routes `sender`'s import of the request's interface to: on `host`, or on the host the
-    /// declaration chooses. Returns the response.
+    /// Returns the log, as the kernel's principal reaches it.
+    pub fn log(&self) -> &log::Log {
+        &self.log
+    }
+
+    /// Delivers `request` to `component`: of this kernel where `host` is `None`, or of the
+    /// kernel of `host`. Returns the response: the `ok` of the function's `result<_, error>`.
     ///
     /// # Errors
     ///
-    /// Returns [`schema::Error::Retry`] where the kernel holds no declaration or the target is
-    /// unreachable, and [`schema::Error::Reject`] where no route binds the import, the target
-    /// refuses the request, or the response is not of its type.
+    /// Returns the function's `error`; [`schema::Error::Retry`] where the target is unreachable,
+    /// and [`schema::Error::Reject`] where the request is not admitted, or the response is not
+    /// of its type.
     pub async fn request<R: Request>(
         &self,
-        sender: &str,
         host: Option<&Name>,
+        component: &Name,
         request: impl Into<Message<R>>,
     ) -> Result<Message<R::Response>> {
-        self.runtime.request(sender, host, request).await
-    }
-
-    /// Calls `function` with `params` from the component `sender` of this host: on `host`, or on
-    /// the host the declaration chooses. Returns its results, a `result<_, error>` where the
-    /// function answers one.
-    ///
-    /// # Errors
-    ///
-    /// As [`Kernel::request`], and [`schema::Error::Reject`] where the declaration states no
-    /// component `function.component`.
-    pub async fn call<P: Serialize, R: DeserializeOwned>(
-        &self,
-        sender: &str,
-        function: Function<'_>,
-        host: Option<&Name>,
-        params: impl Into<Message<P>>,
-    ) -> Result<Message<R>> {
-        self.runtime.call(sender, function, host, params).await
-    }
-
-    /// Opens a session with the sshd of the host `host`, sent as the component `locket`: the
-    /// request's stream and the response's, as one stream.
-    ///
-    /// # Errors
-    ///
-    /// [`ssh::Error::Open`] where the request is refused or not answered.
-    pub async fn ssh(
-        &self,
-        host: &str,
-    ) -> ssh::Result<impl AsyncRead + AsyncWrite + Unpin + Send + 'static + use<>> {
-        ssh::open(&self.runtime, host).await
-    }
-
-    /// Returns the log, as this host reaches it.
-    pub fn log(&self) -> log::Log {
-        self.log.log()
+        let sender = Name::from_static(native::KERNEL);
+        self.runtime
+            .request(&sender, host, component, request)
+            .await
     }
 }
 
 impl Builder {
+    /// Returns the builder of the kernel `who` is, with the defaults of a host.
+    fn new(who: Who, endpoint: net::Endpoint, directories: Directories) -> Builder {
+        Builder {
+            who,
+            endpoint,
+            directories,
+            release: None,
+            proc: Arc::new(runtime::SystemProc),
+            clock: Arc::new(runtime::SystemClock::new()),
+            room: None,
+            collect: blob::COLLECT,
+            natives: Vec::new(),
+            seed: None,
+            #[cfg(feature = "test-utils")]
+            vendors: None,
+            stderr: false,
+        }
+    }
+
     /// Holds the components of the release in `directory`, each `<name>/component.wasm`, in the
-    /// host's store from the start.
+    /// kernel's store from the start.
     pub fn release(self, directory: impl Into<PathBuf>) -> Builder {
         Builder {
             release: Some(directory.into()),
@@ -273,13 +283,6 @@ impl Builder {
         }
     }
 
-    /// Runs `native` as the native component it names.
-    pub fn native<N: Native>(mut self, native: N) -> Builder {
-        self.natives
-            .push(Box::new(move |builder| builder.native(native)));
-        self
-    }
-
     /// Keeps `blob`'s store in `room`, in place of on disk under the kernel's state.
     #[cfg(feature = "test-utils")]
     pub fn room(self, room: blob::Room) -> Builder {
@@ -293,10 +296,7 @@ impl Builder {
     /// process: one to a host of `vendors` by its stand-in, and any other refused, in place of
     /// the internet.
     #[cfg(feature = "test-utils")]
-    pub fn vendors(
-        self,
-        vendors: std::collections::BTreeMap<String, runtime::test::Vendor>,
-    ) -> Builder {
+    pub fn vendors(self, vendors: BTreeMap<String, runtime::Vendor>) -> Builder {
         Builder {
             vendors: Some(vendors),
             ..self
@@ -313,8 +313,8 @@ impl Builder {
         }
     }
 
-    /// Starts the kernel: opens `log`, `blob` with the release, and `ssh`, answers its endpoint,
-    /// and applies the declaration it keeps.
+    /// Starts the kernel: opens `log`, `blob` with the release, and on a host `ssh`; answers its
+    /// endpoint; applies the declaration it keeps; and runs what it places.
     ///
     /// # Errors
     ///
@@ -325,63 +325,128 @@ impl Builder {
     /// Panics outside a tokio runtime.
     pub async fn start(self) -> std::result::Result<Kernel, Error> {
         let Builder {
-            credential,
+            who,
             endpoint,
             directories,
             release,
             proc,
             clock,
-            natives,
             room,
             collect,
-            #[cfg(feature = "test-utils")]
+            natives,
             seed,
             #[cfg(feature = "test-utils")]
             vendors,
-            #[cfg(feature = "test-utils")]
             stderr,
         } = self;
-        let keys = ssh::Keys::from(credential.seed());
         let state = directories.state.clone();
-        let builder = runtime::Kernel::host(credential, wire::Wire(endpoint), directories)
-            .proc(proc.clone())
-            .clock(clock.clone());
+        let blob_slot = Arc::new(OnceLock::new());
+        let wire = wire::Wire {
+            endpoint: endpoint.clone(),
+            blob: blob_slot.clone(),
+        };
+        let (builder, host, keys) = match who {
+            Who::Host(credential) => {
+                let keys = ssh::Keys::from(credential.seed());
+                let host = credential.names().host.clone();
+                let builder = runtime::Kernel::host(credential, wire, directories);
+                (builder, Some(host), Some(keys))
+            }
+            Who::Operator {
+                name,
+                seed,
+                components,
+            } => {
+                let builder = runtime::Kernel::operator(name, seed, components, wire, directories);
+                (builder, None, None)
+            }
+        };
+        let builder = builder.proc(proc.clone()).clock(clock.clone());
         let handle = builder.kernel();
-        let log = log::native::Component::new(handle.clone(), state.join(native::LOG), now);
+        let log = log::Component::new(
+            host.clone(),
+            state.join(native::LOG),
+            now,
+            join::Peers(handle.clone()),
+            join::Instances(handle.clone()),
+        );
         let room = room.unwrap_or_else(|| blob::Room::Disk(state.join(native::BLOB)));
-        let blob = blob::Component::open(handle, log.log(), room, clock, collect)
-            .await
-            .map_err(Error::Blob)?;
+        let pull = wire::Pull {
+            runtime: handle.clone(),
+            endpoint,
+        };
+        let topics = join::Topics(log.clone());
+        let blob = blob::Component::open(
+            host.clone(),
+            topics,
+            pull,
+            room,
+            join::Clock(clock),
+            collect,
+        )
+        .await
+        .map_err(Error::Blob)?;
         if let Some(release) = &release {
             blob.release(release).await.map_err(Error::Release)?;
         }
-        let ssh = ssh::Server::new(state.join(native::SSH), &keys, proc).map_err(Error::Ssh)?;
+        drop(blob_slot.set(blob.clone()));
         let mut builder = builder
-            .handler(log.clone())
-            .native(blob.clone())
-            .store(blob.clone())
-            .handler(ssh);
+            .handler(join::LogNative(log.clone()))
+            .native(join::BlobNative(blob.clone()))
+            .store(join::BlobNative(blob.clone()));
+        if let Some(keys) = &keys {
+            let server = ssh::Server::new(state.join(native::SSH), keys, join::Programs(proc));
+            builder = builder.handler(join::SshNative(server.map_err(Error::Ssh)?));
+        }
         for make in natives {
             builder = make(builder);
         }
-        #[cfg(feature = "test-utils")]
-        {
-            if let Some(seed) = seed {
-                builder = builder.seed(seed);
-            }
-            if let Some(vendors) = vendors {
-                builder = builder.vendors(vendors);
-            }
-            if stderr {
-                builder = builder.stderr();
-            }
+        if let Some(seed) = seed {
+            builder = builder.seed(seed);
         }
+        #[cfg(feature = "test-utils")]
+        if let Some(vendors) = vendors {
+            builder = builder.vendors(vendors);
+        }
+        let (lines, published) = mpsc::unbounded_channel();
+        let echoed = stderr || host.is_none();
+        builder = builder.diagnostics(move |diagnostic: Diagnostic| {
+            if echoed {
+                let Diagnostic {
+                    host,
+                    component,
+                    line,
+                } = &diagnostic;
+                eprintln!("{host}/{component}: {line}");
+            }
+            drop(lines.send(diagnostic));
+        });
+        let (told_log, told_blob) = (log.clone(), blob.clone());
+        builder = builder.applies(move |declaration| {
+            told_log.apply(declaration);
+            told_blob.apply(declaration);
+        });
         let runtime = builder.start().map_err(Error::State)?;
+        let own = runtime
+            .principal(&Name::from_static(native::KERNEL))
+            .expect("a kernel started runs");
+        let kernel_log = log.log(own);
+        let mut tasks = vec![tokio::spawn(own::read(handle.clone(), kernel_log.clone()))];
+        if host.is_some() {
+            tasks.push(tokio::spawn(own::publish_status(
+                handle,
+                kernel_log.clone(),
+            )));
+            tasks.push(tokio::spawn(own::publish_diagnostics(
+                published,
+                kernel_log.clone(),
+            )));
+        }
         Ok(Kernel {
             runtime,
-            log,
-            #[cfg(feature = "test-utils")]
-            blob,
+            log: kernel_log,
+            natives: (log, blob),
+            _tasks: Arc::new(tasks.into_iter().map(AbortOnDropHandle::new).collect()),
         })
     }
 }

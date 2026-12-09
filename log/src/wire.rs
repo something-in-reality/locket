@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::Peers;
 use crate::consensus::{LogId, Member, SnapshotMeta, Types, Vote};
 use crate::event::{Offset, Put};
-use schema::Topic;
+use schema::{Principal, Topic};
 
 /// A request to the log on a store host.
 #[derive(Debug, Serialize, Deserialize)]
@@ -26,20 +26,19 @@ pub(crate) enum Request {
     },
     /// Answered with the `u128` id of the store on the host.
     Identify,
-    /// An operation of the log, from any host, on behalf of `author`.
+    /// An operation of the log, from any kernel, on behalf of `author`, whom the kernel that
+    /// sent it vouches for.
     Log {
         /// Who asks, as the kernel names them.
-        author: String,
+        author: Principal,
         /// What they ask.
         operation: Operation,
     },
-    /// An operation a store host that does not lead forwards to the leader, as `author` on
-    /// `host` asked it; answered as [`Request::Log`] is.
+    /// An operation a store host that does not lead forwards to the leader, as `author` asked
+    /// it; answered as [`Request::Log`] is.
     Forward {
-        /// The host the operation came from.
-        host: String,
         /// Who asks, as the kernel names them.
-        author: String,
+        author: Principal,
         /// What they ask.
         operation: Operation,
     },

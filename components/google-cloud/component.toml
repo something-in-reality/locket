@@ -1,4 +1,5 @@
 memory = "256 MiB"
+runs = ["account"]
 
 [grants]
 http = ["oauth2.googleapis.com", "compute.googleapis.com", "storage.googleapis.com"]

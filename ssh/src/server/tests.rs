@@ -1,7 +1,15 @@
 use identity::{Root, Seed};
-use runtime::test::Programs;
 
 use super::*;
+
+/// Runs no program.
+struct Spawned;
+
+impl Spawn for Spawned {
+    fn spawn(&self, _: &Path, _: &[String]) -> io::Result<Child> {
+        Err(io::Error::from(io::ErrorKind::NotFound))
+    }
+}
 
 // The configuration names the server's own files, root, publickey alone, and the client's
 // `COLORTERM`.
@@ -52,7 +60,7 @@ fn new_writes_the_files_sshd_reads() {
     let keys = keys();
     let state = tempfile::tempdir().expect("a directory");
     let directory = state.path().join("ssh");
-    Server::new(&directory, &keys, Programs::default()).expect("a server");
+    Server::new(&directory, &keys, Spawned).expect("a server");
     let mode = |name: &str| {
         let metadata = std::fs::metadata(directory.join(name)).expect("a file");
         metadata.permissions().mode() & 0o777
@@ -66,7 +74,7 @@ fn new_writes_the_files_sshd_reads() {
         authorized,
         format!("{}\n", keys.user_public().expect("a line"))
     );
-    Server::new(&directory, &keys, Programs::default()).expect("the same files again");
+    Server::new(&directory, &keys, Spawned).expect("the same files again");
 }
 
 // A server runs locket's sshd by its path in inetd mode on the directory's `sshd_config`.
@@ -74,9 +82,8 @@ fn new_writes_the_files_sshd_reads() {
 fn sshd_reads_the_directorys_config() {
     let state = tempfile::tempdir().expect("a directory");
     let directory = state.path().join("ssh");
-    let server = Server::new(&directory, &keys(), Programs::default()).expect("a server");
-    let sshd = server.sshd();
-    assert_eq!(Path::new(&sshd.program), program("sshd"));
+    let server = Server::new(&directory, &keys(), Spawned).expect("a server");
+    assert_eq!(crate::sshd(), program("sshd"));
     let config = directory.join(CONFIG).display().to_string();
-    assert_eq!(sshd.arguments, ["-i", "-e", "-f", config.as_str()]);
+    assert_eq!(server.arguments(), ["-i", "-e", "-f", config.as_str()]);
 }

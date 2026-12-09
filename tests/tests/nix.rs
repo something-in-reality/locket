@@ -22,7 +22,7 @@ use log::Offset;
 use nix_store::Cache;
 use nix_store::cache::PORT;
 use nix_store::proc::nix;
-use runtime::proc::Command;
+use runtime::Command;
 use schema::blob::{COMPONENT, Object};
 use schema::declaration::{Platform, Setting, Signed, Use, World};
 use schema::nix::{Derivation, NAR, Narinfo as Published, Run, State, StorePath};

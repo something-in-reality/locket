@@ -17,9 +17,11 @@ manifest.workspace = true
 kernel = { workspace = true, features = ["test-utils"] }
 # The runtime's own tests: a native component's link, the programs, the requests of `wasi:http`.
 runtime = { workspace = true, features = ["test-utils"] }
+# A test request's structural hash.
+postcard-schema.workspace = true
 wasmtime.workspace = true
 tokio-util.workspace = true
-log = { workspace = true, features = ["native"] }
+log.workspace = true
 blob = { workspace = true, features = ["test-utils"] }
 verify.workspace = true
 nix-store.workspace = true

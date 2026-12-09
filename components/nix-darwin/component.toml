@@ -1,4 +1,8 @@
 memory = "64 MiB"
+runs = ["darwin"]
+
+[settings]
+port = "5000"
 
 [grants]
 filesystem = { "/var/log/locket" = "read" }

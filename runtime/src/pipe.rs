@@ -216,7 +216,7 @@ impl<D> FutureConsumer<D> for End {
 
 /// A stream's consumer that writes what the writer writes into `W`, flushing after each write.
 /// The writer is dropped, and so closed, once the stream ends.
-pub struct WriteConsumer<W> {
+pub(crate) struct WriteConsumer<W> {
     writer: Pin<Box<W>>,
     flushing: bool,
 }
@@ -231,7 +231,7 @@ impl<W> std::fmt::Debug for WriteConsumer<W> {
 
 impl<W> WriteConsumer<W> {
     /// Returns the consumer that writes into `writer`.
-    pub fn new(writer: W) -> Self {
+    pub(crate) fn new(writer: W) -> Self {
         WriteConsumer {
             writer: Box::pin(writer),
             flushing: false,

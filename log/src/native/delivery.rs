@@ -1,6 +1,6 @@
 //! Delivery: each watcher of this host told the newest events of its topics, each consumer whose
-//! first host this is handed each event of its topic once, and the topics as a stream of their
-//! newest values for the kernel.
+//! first host this is handed each event of its topic once, each through this kernel's
+//! [`Instances`](super::Instances).
 //!
 //! A topic is read from its first event, page by page, then by waiting for the next. What is read
 //! for a watcher waits in a [`Feed`] until the watcher is told it, and a newer event of its key
@@ -11,17 +11,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures::stream::BoxStream;
-use runtime::Kernel;
 use schema::declaration::{Declaration, Use};
 use schema::log::{DeadLetter, Position, PositionKey};
 use schema::native::LOG;
-use schema::{Event as _, Name, Topic};
+use schema::{Event as _, Name, Placement, Principal, Topic};
 use tokio::sync::Notify;
 use tokio_util::task::AbortOnDropHandle;
 
-use super::messaging::received;
-use super::{PAGE, lock};
+use super::{Instances, PAGE, lock};
 use crate::{Error, Event, Log, Offset, Put, When};
 
 /// The times a consumer's handler fails an event before it is passed over.
@@ -82,12 +79,6 @@ impl Feed {
         }
     }
 
-    /// Marks that nothing more is read.
-    fn end(&self) {
-        lock(&self.pending).ended = true;
-        self.ready.notify_one();
-    }
-
     /// Returns the oldest event waiting, once one is; `None` once none waits and nothing more is
     /// read.
     async fn pop(&self) -> Option<Event> {
@@ -110,13 +101,13 @@ impl Feed {
     }
 }
 
-/// Feeds `feed` each event of `topic` from the first, as `author` reads it. Returns where the
-/// log refuses the reading.
-async fn tail(log: Log, author: String, topic: Topic, feed: Arc<Feed>) {
+/// Feeds `feed` each event of `topic` from the first, as `log`'s author reads it. Returns where
+/// the log refuses the reading.
+async fn tail(log: Log, topic: Topic, feed: Arc<Feed>) {
     let mut from = Offset::default();
     let mut failed = 0;
     loop {
-        match read(&log, &author, &topic, from).await {
+        match read(&log, &topic, from).await {
             Ok(events) => {
                 failed = 0;
                 for event in events {
@@ -131,35 +122,12 @@ async fn tail(log: Log, author: String, topic: Topic, feed: Arc<Feed>) {
 }
 
 /// Returns the events of `topic` from `from`: a page of them, or the next once there is one.
-async fn read(log: &Log, author: &str, topic: &Topic, from: Offset) -> crate::Result<Vec<Event>> {
-    let page = log.range(author, topic, from, PAGE).await?;
+async fn read(log: &Log, topic: &Topic, from: Offset) -> crate::Result<Vec<Event>> {
+    let page = log.range(topic, from, PAGE).await?;
     if !page.is_empty() {
         return Ok(page);
     }
-    Ok(vec![log.next(author, topic, from).await?])
-}
-
-/// Returns each key's newest value of `topic`, first as it stands and then as it changes, as
-/// `author` reads it; ends where the log refuses the reading.
-pub(super) fn stream(
-    log: Log,
-    author: &str,
-    topic: Topic,
-) -> BoxStream<'static, (String, Option<Vec<u8>>)> {
-    let feed = Arc::new(Feed::default());
-    let fed = feed.clone();
-    let author = author.to_owned();
-    let tailing = Task::new(tokio::spawn(async move {
-        tail(log, author, topic, fed.clone()).await;
-        fed.end();
-    }));
-    Box::pin(futures::stream::unfold(
-        (feed, tailing),
-        |(feed, tailing)| async move {
-            let event = feed.pop().await?;
-            Some(((event.key, event.value), (feed, tailing)))
-        },
-    ))
+    Ok(vec![log.next(topic, from).await?])
 }
 
 /// A delivery this host makes.
@@ -179,12 +147,13 @@ enum Delivery {
 pub(super) struct Deliveries(BTreeMap<Delivery, Task>);
 
 impl Deliveries {
-    /// Makes the deliveries `declaration` states for `host`, and only those.
+    /// Makes the deliveries `declaration` states for `host`, and only those, through
+    /// `instances` and `log`.
     pub(super) fn bring(
         &mut self,
         declaration: &Declaration,
-        host: &str,
-        kernel: &Kernel,
+        host: &Name,
+        instances: &Arc<dyn Instances>,
         log: &Log,
     ) {
         let wanted = wanted(declaration, host);
@@ -193,13 +162,21 @@ impl Deliveries {
             if self.0.contains_key(&delivery) {
                 continue;
             }
-            let (kernel, log) = (kernel.clone(), log.clone());
+            let instances = instances.clone();
+            let of = |component: &Name| {
+                log.by(Principal::Component(Placement {
+                    component: component.clone(),
+                    host: host.clone(),
+                }))
+            };
             let task = match delivery.clone() {
                 Delivery::Watcher { component, grants } => {
-                    tokio::spawn(watcher(kernel, log, component, grants))
+                    let log = of(&component);
+                    tokio::spawn(watcher(instances, log, component, grants))
                 }
                 Delivery::Consumer { component, topic } => {
-                    tokio::spawn(consumer(kernel, log, component, topic))
+                    let logs = (of(&component), of(&Name::from_static(LOG)));
+                    tokio::spawn(consumer(instances, logs, component, topic))
                 }
             };
             self.0.insert(delivery, Task::new(task));
@@ -238,9 +215,10 @@ fn wanted(declaration: &Declaration, host: &str) -> BTreeSet<Delivery> {
 }
 
 /// Tells the watcher `component` each newest event of each topic `grants` lets it watch, one at a
-/// time; tells again, after a wait, an event whose call failed.
+/// time, as `log`, the watcher's, reads them; tells again, after a wait, an event whose call
+/// failed.
 async fn watcher(
-    kernel: Kernel,
+    instances: Arc<dyn Instances>,
     log: Log,
     component: Name,
     grants: BTreeMap<Topic, BTreeSet<Use>>,
@@ -251,13 +229,13 @@ async fn watcher(
         .filter(|(_, uses)| uses.contains(&Use::Watch));
     let _tails: Vec<Task> = watched
         .map(|(topic, _)| {
-            let (log, author, feed) = (log.clone(), component.to_string(), feed.clone());
-            Task::new(tokio::spawn(tail(log, author, topic, feed)))
+            let (log, feed) = (log.clone(), feed.clone());
+            Task::new(tokio::spawn(tail(log, topic, feed)))
         })
         .collect();
     let mut failed = 0;
     while let Some(event) = feed.pop().await {
-        match tell(&kernel, &component, event.clone()).await {
+        match instances.tell(&component, event.clone()).await {
             Ok(()) => failed = 0,
             Err(_) => {
                 feed.restore(event);
@@ -267,19 +245,13 @@ async fn watcher(
     }
 }
 
-/// Tells `component`'s watcher of `event`: a value set, or a removal.
-async fn tell(kernel: &Kernel, component: &Name, event: Event) -> schema::Result<()> {
-    kernel
-        .tell(LOG, component, event.topic, event.key, event.value)
-        .await
-}
-
 /// Hands the consumer `component` each event of `topic` that holds a value, in order, from its
-/// position; reads its position again after a failure of the log.
-async fn consumer(kernel: Kernel, log: Log, component: Name, topic: Topic) {
+/// position, reading the topic as the consumer's log and keeping the position as `log`'s, both
+/// of `logs`; reads its position again after a failure of the log.
+async fn consumer(instances: Arc<dyn Instances>, logs: (Log, Log), component: Name, topic: Topic) {
     let mut failed = 0;
     loop {
-        if let Err(error) = consume(&kernel, &log, &component, &topic, &mut failed).await {
+        if let Err(error) = consume(&*instances, &logs, &component, &topic, &mut failed).await {
             tracing::debug!(%component, %topic, %error, "consuming paused");
         }
         wait(&mut failed).await;
@@ -291,8 +263,8 @@ async fn consumer(kernel: Kernel, log: Log, component: Name, topic: Topic) {
 /// handled appends the position, conditional on the one read. `failed` counts the failures in a
 /// row, from those before.
 async fn consume(
-    kernel: &Kernel,
-    log: &Log,
+    instances: &dyn Instances,
+    (reader, log): &(Log, Log),
     component: &Name,
     topic: &Topic,
     failed: &mut u32,
@@ -302,7 +274,7 @@ async fn consume(
         topic: topic.clone(),
     }
     .to_string();
-    let read = log.get(LOG, &Position::TOPIC, &key).await?;
+    let read = log.get(&Position::TOPIC, &key).await?;
     let mut held = read
         .as_ref()
         .map_or(When::Absent, |event| When::At(event.offset));
@@ -315,14 +287,14 @@ async fn consume(
         Offset::from(position.offset).next()
     });
     loop {
-        let event = log.next(component.as_str(), topic, from).await?;
+        let event = reader.next(topic, from).await?;
         from = event.offset.next();
-        let Some(data) = event.value.clone() else {
+        if event.value.is_none() {
             continue;
-        };
+        }
         let mut failures = 0;
         let passed = loop {
-            match hand(kernel, component, &event, data.clone()).await {
+            match instances.hand(component, event.clone()).await {
                 Ok(Ok(())) => break None,
                 Ok(Err(reason)) => {
                     failures += 1;
@@ -361,18 +333,7 @@ async fn consume(
             value: Some(schema::encode(&handled)),
             when: Some(held),
         });
-        let appended = log.append(LOG, puts).await?;
+        let appended = log.append(puts).await?;
         held = When::At(Offset::from(u64::from(appended.end) - 1));
     }
-}
-
-/// Hands `event`, whose value is `data`, to `component`'s handler: `Ok(Err)` with why the handler
-/// failed it.
-async fn hand(
-    kernel: &Kernel,
-    component: &Name,
-    event: &Event,
-    data: Vec<u8>,
-) -> schema::Result<Result<(), String>> {
-    kernel.hand(LOG, component, received(event, data)).await
 }

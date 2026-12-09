@@ -19,6 +19,8 @@ pub type Files = BTreeMap<String, String>;
 /// Each file at the top is of the package; each `deps/<name>.wit` is a package of its own, and
 /// the files of each `deps/<name>/` are one package. Each package is resolved after the packages
 /// it uses, and the world is elaborated: it imports each interface its imports and exports use.
+/// An imported interface with no function, types alone, is no import of the world: the kernel
+/// links it empty.
 ///
 /// # Errors
 ///
@@ -55,12 +57,21 @@ pub fn world(files: &Files) -> Result<World, String> {
         .select_world(&[package], None)
         .map_err(|error| format!("{error:#}"))?;
     let world = &resolve.worlds[world];
-    let interface = |(key, item): (&WorldKey, &WorldItem)| {
+    // An imported interface with no function is types alone: the kernel links it empty, and it is
+    // no import of the world. An export is the world's whatever it holds: it states what the
+    // component is.
+    let interface = |(key, item): (&WorldKey, &WorldItem)| match item {
+        WorldItem::Interface { id, .. } if !resolve.interfaces[*id].functions.is_empty() => {
+            Some(resolve.name_world_key(key))
+        }
+        _ => None,
+    };
+    let export = |(key, item): (&WorldKey, &WorldItem)| {
         matches!(item, WorldItem::Interface { .. }).then(|| resolve.name_world_key(key))
     };
     Ok(World {
         imports: world.imports.iter().filter_map(interface).collect(),
-        exports: world.exports.iter().filter_map(interface).collect(),
+        exports: world.exports.iter().filter_map(export).collect(),
     })
 }
 
@@ -123,12 +134,18 @@ mod tests {
         let (package, _) = resolve.push_dir(directory).expect("the directory resolves");
         let world = resolve.select_world(&[package], None).expect("one world");
         let world = &resolve.worlds[world];
-        let interface = |(key, item): (&WorldKey, &WorldItem)| {
+        let interface = |(key, item): (&WorldKey, &WorldItem)| match item {
+            WorldItem::Interface { id, .. } if !resolve.interfaces[*id].functions.is_empty() => {
+                Some(resolve.name_world_key(key))
+            }
+            _ => None,
+        };
+        let export = |(key, item): (&WorldKey, &WorldItem)| {
             matches!(item, WorldItem::Interface { .. }).then(|| resolve.name_world_key(key))
         };
         World {
             imports: world.imports.iter().filter_map(interface).collect(),
-            exports: world.exports.iter().filter_map(interface).collect(),
+            exports: world.exports.iter().filter_map(export).collect(),
         }
     }
 
@@ -145,9 +162,12 @@ mod tests {
         let files = files(&[
             (
                 "world.wit",
-                "package app:site; interface pages {} world site { import c:d/e@1.0.0; export pages; }",
+                "package app:site; interface pages { f: func(); } world site { import c:d/e@1.0.0; export pages; }",
             ),
-            ("deps/c.wit", "package c:d@1.0.0; interface e {}"),
+            (
+                "deps/c.wit",
+                "package c:d@1.0.0; interface e { f: func(); }",
+            ),
         ]);
         let expected = World {
             imports: vec!["c:d/e@1.0.0".into()],
@@ -157,7 +177,8 @@ mod tests {
     }
 
     #[test]
-    fn the_files_of_a_directory_of_deps_are_one_package_and_a_use_imports_what_it_uses() {
+    fn the_files_of_a_directory_of_deps_are_one_package_and_an_interface_of_types_alone_is_none_of_the_world()
+     {
         let files = files(&[
             (
                 "world.wit",
@@ -165,7 +186,7 @@ mod tests {
             ),
             (
                 "deps/g/i.wit",
-                "package g:h@1.0.0; interface i { use j.{t}; }",
+                "package g:h@1.0.0; interface i { use j.{t}; f: func(v: t); }",
             ),
             (
                 "deps/g/j.wit",
@@ -173,10 +194,7 @@ mod tests {
             ),
         ]);
         let (imports, _) = sets(world(&files).expect("the world"));
-        assert_eq!(
-            imports,
-            BTreeSet::from(["g:h/i@1.0.0".to_owned(), "g:h/j@1.0.0".to_owned()])
-        );
+        assert_eq!(imports, BTreeSet::from(["g:h/i@1.0.0".to_owned()]));
     }
 
     #[test]

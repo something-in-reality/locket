@@ -1,5 +1,4 @@
-# The locket `one` of the fixture chain: exeter, whose name `two` also states, and york, whose part
-# names a unit no module defines.
+# The locket `one` of the fixture chain: exeter, whose name `two` also states, and york.
 
 [hosts.exeter]
 platform = "x86_64-linux"
@@ -10,5 +9,5 @@ users    = []
 [hosts.york]
 platform = "x86_64-linux"
 roles    = ["store"]
-modules  = ["typo/unit"]
+modules  = []
 users    = []

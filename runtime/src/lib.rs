@@ -2,23 +2,28 @@
 //!
 //! A kernel does one thing: it delivers a request from a principal to the export a route binds.
 //! A request is the call of one function of an interface: its values, and a [`Pipe`] for each
-//! stream among them ([`Message`]). It is answered by an instance's export on this host, by a
-//! native component ([`Handler`]), or by another host's kernel over the [`Wire`]. Every request is
+//! stream among them ([`Message`]). It is answered by an instance's export on this kernel, by a
+//! native component ([`Handler`]), or by another kernel over the [`Wire`]. Every request is
 //! admitted in one place, by the declaration: from a component, where the declaration places it
 //! and routes its import to the target ([`Declaration::admits`]); from the operator, whose
 //! endpoint's key is the locket's; a declaration handed to the kernel, from anyone, its signature
-//! being its authority.
+//! being its authority. A request is answered the `ok` of its function's `result<_, error>`, and
+//! its `error` is the request's.
+//!
+//! A kernel is a host's ([`Kernel::host`]), which runs what the declaration places on its host,
+//! each component acting as itself there; or the operator's ([`Kernel::operator`]), which runs
+//! the components it is built with, routed among themselves and the natives, each acting as the
+//! operator.
 //!
 //! # Linking a component
 //!
-//! A component of WebAssembly is read from the host's blob [`Store`] by its hash and linked import
-//! by import. An import its world in the declaration does not list is refused. A `wasi:` interface
-//! but `wasi:http/handler` is the kernel's own, within the component's grants. An interface a
-//! native component exports is linked by that component ([`Native::link`]), through its bindings'
-//! `add_to_linker`, with what it holds for the importer in the importer's [`State`]. Any other is
-//! linked to the target of its route ([`Declaration::route`]), on the host [`Declaration::host`]
-//! chooses, from the component's types alone. An imported `wasi:http/handler` reaches the
-//! component a request's name belongs to ([`Declaration::named`]).
+//! A component of WebAssembly is read from the kernel's [`Store`] by its hash and linked import by
+//! import. An import its world does not list is refused. A `wasi:` interface but
+//! `wasi:http/handler` is the kernel's own, within the component's grants. An interface a native
+//! component exports is linked by that component ([`Native::link`]), with what it holds for the
+//! importer in the importer's [`State`]. Any other is linked to the target of its route
+//! ([`Declaration::route`]), from the component's types alone. An imported `wasi:http/handler`
+//! reaches the component a request's name belongs to ([`Declaration::named`]).
 //!
 //! # Instances
 //!
@@ -26,23 +31,17 @@
 //! memory bounded by the declaration. An export of `wasi:cli/run` is called once the instance
 //! starts. A trap ends the instance: its requests in flight are answered
 //! [`Error::Retry`](schema::Error::Retry), and a new instance starts after a wait that doubles
-//! with each consecutive trap, up to a minute. The kernel tells a watcher its events and hands a
-//! consumer its messages ([`Kernel::tell`], [`Kernel::hand`]), minting the resources they carry.
+//! with each consecutive trap, up to a minute. Native code calls an export of an instance with
+//! its own bindings ([`Kernel::export`]).
 //!
-//! # Applying a declaration
+//! # Declarations
 //!
 //! A kernel applies a [`Signed`] declaration that the locket's key signed, whose serial is above
-//! the one it keeps, and keeps it on disk, so a host starts without the log. It starts each
-//! component of WebAssembly the declaration places on its host, stops each it no longer places,
-//! replaces each whose statement changes, and tells each native component.
-//!
-//! # Its own component
-//!
-//! The kernel is the native component `kernel`. Where the declaration routes its import of
-//! `locket:keyvalue/store` to a native component with [`Events`], it applies each newer
-//! declaration published on `locket:declaration`, publishes its [`Status`] on `locket:status` at
-//! each change and every minute, and publishes each line a component writes to standard error,
-//! and each reason an instance ends, on `locket:diagnostic`.
+//! the one it keeps, and keeps it on disk, so a kernel starts without the log. It starts each
+//! component of WebAssembly it places here, stops each it no longer places, and replaces each
+//! whose statement changes. It offers the declaration it applies ([`Kernel::declarations`]), what
+//! it runs ([`Kernel::status`], [`Kernel::changed`]), and each line its components write to
+//! standard error ([`Builder::diagnostics`]): it reads and publishes no topic.
 //!
 //! # Examples
 //!
@@ -63,7 +62,6 @@
 //! ```
 //!
 //! [`Declaration::route`]: schema::declaration::Declaration::route
-//! [`Declaration::host`]: schema::declaration::Declaration::host
 //! [`Declaration::named`]: schema::declaration::Declaration::named
 //! [`Declaration::admits`]: schema::declaration::Declaration::admits
 
@@ -76,17 +74,16 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use futures::stream::BoxStream;
-use identity::{Credential, EndpointId, Host};
-use schema::declaration::{Declaration, Signed};
-use schema::kernel::Status;
+use identity::{Credential, EndpointId, Host, Locket, Seed};
+use schema::declaration::{Component, Declaration, Signed};
+use schema::kernel::{Diagnostic, Status};
 use schema::native::Request;
-use schema::{Error, Hash, Name, Principal, Result, Topic};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use schema::{Error, Hash, Name, Principal, Result};
+use tokio::sync::watch;
+use wasmtime::component::{Accessor, Instance};
 
-pub mod bindings;
-pub mod clock;
+mod bindings;
+mod clock;
 mod codec;
 mod inner;
 mod instance;
@@ -94,23 +91,25 @@ mod link;
 mod message;
 mod names;
 mod native;
-pub mod pipe;
-pub mod proc;
+mod pipe;
+mod proc;
 mod runtime;
 mod setting;
 mod state;
 #[cfg(feature = "test-utils")]
-pub mod test;
+mod test;
 mod web;
-pub mod wire;
+mod wire;
 
-pub use clock::Clock;
+pub use clock::{Clock, SystemClock};
 pub use message::{Message, Pipe};
-pub use proc::Proc;
+pub use proc::{Command, Proc, Process, SystemProc};
 pub use state::{Importer, State};
-pub use wire::{Stream, Wire};
+#[cfg(feature = "test-utils")]
+pub use test::{Compiled, Output, Paused, Programs, Vendor};
+pub use wire::{Inbound, Request as Head, Wire};
 
-use inner::Inner;
+use inner::{Identity, Inner};
 
 /// A component implemented in native code, linked into the kernel.
 pub trait Native: Send + Sync + 'static {
@@ -128,21 +127,10 @@ pub trait Native: Send + Sync + 'static {
         let _ = importer;
         Ok(())
     }
-
-    /// Is told each declaration the kernel applies.
-    fn apply(&self, declaration: &Arc<Declaration>) {
-        let _ = declaration;
-    }
-
-    /// Returns its topics as a native component of the same host uses them, where it exports
-    /// `locket:keyvalue/store`.
-    fn events(&self) -> Option<Arc<dyn Events>> {
-        None
-    }
 }
 
 /// A native component that handles a request of its own interface: [`Handler::Request`], from
-/// a component on this host or another, which the kernel has admitted.
+/// a principal the kernel has admitted.
 pub trait Handler: Native {
     /// The request it handles.
     type Request: Request;
@@ -159,69 +147,29 @@ pub trait Handler: Native {
     ) -> BoxFuture<'static, Result<Message<<Self::Request as Request>::Response>>>;
 }
 
-/// The log as a native component on the same host uses it: `locket:keyvalue`'s functions in
-/// Rust. The empty key is that of a topic's events that have no key.
-pub trait Events: Send + Sync + 'static {
-    /// Appends an event of `topic` with `key`, which `author` publishes; a value of `None`
-    /// removes the key.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Retry`] where the log cannot take it now, and [`Error::Reject`] where
-    /// `author` is not granted to produce the topic.
-    fn set(
-        &self,
-        author: &str,
-        topic: &Topic,
-        key: &str,
-        value: Option<Vec<u8>>,
-    ) -> BoxFuture<'static, Result<()>>;
-
-    /// Returns the newest value of `key`, which `author` reads.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Retry`] where the log cannot answer now, and [`Error::Reject`] where
-    /// `author` is not granted to read the topic.
-    fn get(
-        &self,
-        author: &str,
-        topic: &Topic,
-        key: &str,
-    ) -> BoxFuture<'static, Result<Option<Vec<u8>>>>;
-
-    /// Yields each key's newest value, first as the topic stands and then as it changes, which
-    /// `author` watches. It ends where the log cannot go on, or `author` is not granted to watch
-    /// the topic.
-    fn watch(&self, author: &str, topic: &Topic) -> BoxStream<'static, (String, Option<Vec<u8>>)>;
-}
-
-/// The host's blob store, as the kernel uses it: it reads a component's WebAssembly from it, and
-/// hands it each stream of iroh-blobs' protocol another host's store opens.
+/// The kernel's store of blobs, as the kernel reads a component's WebAssembly from it.
 pub trait Store: Send + Sync + 'static {
-    /// Returns the bytes of the blob `hash`, pulled from a store host where this host lacks it.
+    /// Returns the bytes of the blob `hash`, pulled from a store host where this kernel lacks
+    /// it.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Retry`] where no store host serves it, or the store fails.
     fn read(&self, hash: Hash) -> BoxFuture<'static, Result<Bytes>>;
-
-    /// Serves `stream`, one request of iroh-blobs' protocol from another host's store.
-    fn serve(&self, stream: Stream) -> BoxFuture<'static, ()>;
 }
 
-/// A function of a component's export, as a request names it.
+/// A function of a component's export, as the kernel names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Function<'a> {
+pub(crate) struct Function<'a> {
     /// The component that exports it.
-    pub component: &'a str,
+    pub(crate) component: &'a str,
     /// The interface, as a world names it.
-    pub interface: &'a str,
+    pub(crate) interface: &'a str,
     /// The function.
-    pub name: &'a str,
+    pub(crate) name: &'a str,
 }
 
-/// A host's kernel, as a native component, the command and a test reach it. Clones share the
+/// A kernel, as a native component, the kernel crate and a test reach it. Clones share the
 /// kernel. It does not keep the kernel running: a call before the kernel starts, or once it has
 /// stopped, is answered [`Error::Retry`].
 #[derive(Clone)]
@@ -230,7 +178,8 @@ pub struct Kernel(Arc<Handle>);
 /// What a [`Kernel`] and its clones share.
 struct Handle {
     id: EndpointId,
-    host: Name,
+    /// The host the kernel is of; `None` for the operator's.
+    host: Option<Name>,
     /// The kernel's state, once it starts.
     inner: OnceLock<Weak<Inner>>,
 }
@@ -270,11 +219,11 @@ pub struct Directories {
     pub state: PathBuf,
 }
 
-/// The builder of a host's kernel.
+/// The builder of a kernel.
 #[must_use]
 pub struct Builder {
     kernel: Kernel,
-    credential: Credential<Host>,
+    identity: Identity,
     wire: Arc<dyn Wire>,
     directories: Directories,
     proc: Arc<dyn Proc>,
@@ -282,10 +231,11 @@ pub struct Builder {
     natives: Vec<Arc<dyn native::Linked>>,
     store: Option<Arc<dyn Store>>,
     seed: Option<u64>,
-    stderr: bool,
+    diagnostics: Arc<dyn Fn(Diagnostic) + Send + Sync>,
+    applies: inner::Applies,
     /// The stand-ins for the internet's hosts; `None` for the internet.
     #[cfg(feature = "test-utils")]
-    vendors: Option<BTreeMap<String, web::Vendor>>,
+    vendors: Option<BTreeMap<String, Vendor>>,
 }
 
 impl Kernel {
@@ -296,22 +246,50 @@ impl Kernel {
         wire: impl Wire,
         directories: Directories,
     ) -> Builder {
+        let host = Some(credential.names().host.clone());
+        Kernel::build(Identity::Host(credential), host, wire, directories)
+    }
+
+    /// Returns the builder of the operator's kernel of the locket `locket`, whose seed is
+    /// `seed`, which runs `components` and reaches the kernels of the hosts through `wire`.
+    pub fn operator(
+        locket: Name,
+        seed: Seed<Locket>,
+        components: BTreeMap<Name, Component>,
+        wire: impl Wire,
+        directories: Directories,
+    ) -> Builder {
+        let natives = schema::native::components(std::iter::empty())
+            .into_iter()
+            .filter(|(name, _, _)| name.as_str() != schema::native::SSH);
+        let identity = Identity::operator(locket, seed, components, natives);
+        Kernel::build(identity, None, wire, directories)
+    }
+
+    /// Returns the builder of the kernel `identity` states.
+    fn build(
+        identity: Identity,
+        host: Option<Name>,
+        wire: impl Wire,
+        directories: Directories,
+    ) -> Builder {
         let kernel = Kernel(Arc::new(Handle {
             id: wire.id(),
-            host: credential.names().host.clone(),
+            host,
             inner: OnceLock::new(),
         }));
         Builder {
             kernel,
-            credential,
+            identity,
             wire: Arc::new(wire),
             directories,
-            proc: Arc::new(proc::System),
-            clock: Arc::new(clock::System::new()),
+            proc: Arc::new(SystemProc),
+            clock: Arc::new(SystemClock::new()),
             natives: Vec::new(),
             store: None,
             seed: None,
-            stderr: false,
+            diagnostics: Arc::new(drop::<Diagnostic>),
+            applies: Arc::new(|_: &Arc<Declaration>| {}),
             #[cfg(feature = "test-utils")]
             vendors: None,
         }
@@ -326,20 +304,38 @@ impl Kernel {
             .ok_or_else(|| Error::Retry("the kernel is not running".into()))
     }
 
-    /// Returns the kernel's endpoint id on the wire.
+    /// Returns the kernel's endpoint id.
     pub fn id(&self) -> EndpointId {
         self.0.id
     }
 
-    /// Returns the name of the kernel's host.
-    pub fn host_name(&self) -> &Name {
-        &self.0.host
+    /// Returns the host the kernel is of; `None` for the operator's.
+    pub fn host_name(&self) -> Option<&Name> {
+        self.0.host.as_ref()
+    }
+
+    /// Returns the principal the component `component` of this kernel acts as.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] while the kernel is not running.
+    pub fn principal(&self, component: &Name) -> Result<Principal> {
+        Ok(self.inner()?.identity.principal(component))
     }
 
     /// Returns the declaration the kernel applies, or `None` before it has one or while it is
     /// not running.
     pub fn declaration(&self) -> Option<Arc<Declaration>> {
         self.inner().ok()?.declaration()
+    }
+
+    /// Returns the receiver of each declaration the kernel applies.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] while the kernel is not running.
+    pub fn declarations(&self) -> Result<watch::Receiver<Option<Arc<Declaration>>>> {
+        Ok(self.inner()?.declarations())
     }
 
     /// Applies `signed` where the locket's key signed it and its serial is above the one the
@@ -353,24 +349,12 @@ impl Kernel {
         self.inner()?.declare(signed)
     }
 
-    /// Applies `signed` as [`Kernel::declare`] does, without keeping it: the kernel runs it
-    /// until another is applied, and compares the serial of one handed later with the
-    /// declaration it keeps; the declaration it keeps, applied so, is run again. The `locket`
-    /// command runs its host's kernel so on a declaration it has not yet published.
-    ///
-    /// # Errors
-    ///
-    /// As [`Kernel::declare`].
-    pub fn apply(&self, signed: Signed) -> Result<()> {
-        self.inner()?.apply(signed)
-    }
-
     /// Returns what the kernel runs: nothing while it is not running.
     pub fn status(&self) -> Status {
         match self.inner() {
             Ok(inner) => inner.status(),
             Err(_) => Status {
-                host: self.0.host.clone(),
+                host: self.0.host.clone().unwrap_or(Name::from_static("operator")),
                 version: identity::VERSION.to_owned(),
                 serial: None,
                 components: BTreeMap::new(),
@@ -378,105 +362,69 @@ impl Kernel {
         }
     }
 
-    /// Sends `request` from the component `sender` of this host to the component the declaration
-    /// routes `sender`'s import of the request's interface to: on `host`, or on the host the
-    /// declaration chooses. Returns the response.
+    /// Waits until what the kernel runs changes.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] where the kernel holds no declaration or the target is
-    /// unreachable, and [`Error::Reject`] where no route binds the import, the target refuses
-    /// the request, or the response is not of its type.
+    /// Returns [`Error::Retry`] while the kernel is not running.
+    pub async fn changed(&self) -> Result<()> {
+        let changed = self.inner()?.changed.clone();
+        changed.notified().await;
+        Ok(())
+    }
+
+    /// Returns the endpoint of the kernel `principal` acts from: its host's, as the declaration
+    /// lists its key, or the operator's; `None` for nobody, or a host no declaration lists.
+    pub fn endpoint(&self, principal: &Principal) -> Option<EndpointId> {
+        self.inner().ok()?.endpoint(principal)
+    }
+
+    /// Sends `request` as the component `sender` of this kernel to `target`: on this kernel
+    /// where `host` is `None`, or on the kernel of `host`. Returns the response: the `ok` of the
+    /// function's `result<_, error>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the function's `error`; [`Error::Retry`] where the kernel holds no declaration or
+    /// the target is unreachable, and [`Error::Reject`] where no route admits the request, or
+    /// the response is not of its type.
     pub async fn request<R: Request>(
         &self,
-        sender: &str,
+        sender: &Name,
         host: Option<&Name>,
+        target: &Name,
         request: impl Into<Message<R>>,
     ) -> Result<Message<R::Response>> {
         let inner = self.inner()?;
-        let target = inner.target(sender, R::INTERFACE)?;
         let function = Function {
-            component: &target,
+            component: target.as_str(),
             interface: R::INTERFACE,
             name: R::FUNCTION,
         };
-        let response = inner
-            .send(sender, function, host, request.into().encode()?)
-            .await?;
+        let request = request.into().encode()?;
+        let response = inner.send(sender, function, host, request).await?;
         response.decode()
     }
 
-    /// Calls `function` with `params` from the component `sender` of this host: on `host`, or on
-    /// the host the declaration chooses. Returns its results, a `result<_, error>` where the
-    /// function answers one.
+    /// Runs `call` with the instance of the component `component` of this kernel, in the
+    /// instance's loop: native code calls an export with its own bindings, in the instance's
+    /// store, whose resources are [`State::table`]'s.
     ///
     /// # Errors
     ///
-    /// As [`Kernel::request`], and [`Error::Reject`] where the declaration states no component
-    /// `function.component`.
-    pub async fn call<P: Serialize, R: DeserializeOwned>(
-        &self,
-        sender: &str,
-        function: Function<'_>,
-        host: Option<&Name>,
-        params: impl Into<Message<P>>,
-    ) -> Result<Message<R>> {
-        let inner = self.inner()?;
-        let response = inner
-            .send(sender, function, host, params.into().encode()?)
-            .await?;
-        response.decode()
+    /// Returns [`Error::Retry`] where the instance is not running, traps or ends before `call`
+    /// does.
+    pub async fn export<R, F>(&self, component: &Name, call: F) -> Result<R>
+    where
+        R: Send + 'static,
+        F: for<'a> FnOnce(&'a Accessor<State>, Instance) -> BoxFuture<'a, wasmtime::Result<R>>
+            + Send
+            + 'static,
+    {
+        self.inner()?.instance(component.as_str(), call).await
     }
 
-    /// Tells this host's instance of `watcher` that `key` of `topic` holds `value`, or, where
-    /// `value` is `None`, was removed: a call of its export `locket:keyvalue/watcher` from the
-    /// component `sender` of this host, with a bucket of `topic` the kernel mints.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Retry`] where the instance is not running, traps or ends before it
-    /// answers, and [`Error::Reject`] where the declaration does not route `sender`'s import of
-    /// the interface to `watcher`.
-    pub async fn tell(
-        &self,
-        sender: &str,
-        watcher: &Name,
-        topic: Topic,
-        key: String,
-        value: Option<Vec<u8>>,
-    ) -> Result<()> {
-        self.inner()?
-            .tell(sender, watcher, bindings::Bucket { topic }, key, value)
-            .await
-    }
-
-    /// Hands this host's instance of `consumer` `message`: a call of its export
-    /// `locket:messaging/incoming-handler` from the component `sender` of this host, with the
-    /// message the kernel mints. Returns `Ok(Err(why))` where the handler fails it.
-    ///
-    /// # Errors
-    ///
-    /// As [`Kernel::tell`].
-    pub async fn hand(
-        &self,
-        sender: &str,
-        consumer: &Name,
-        message: bindings::Message,
-    ) -> Result<std::result::Result<(), String>> {
-        self.inner()?.hand(sender, consumer, message).await
-    }
-
-    /// Opens a stream of iroh-blobs' protocol to the store of the host `host`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Retry`] where the kernel holds no declaration or the host is
-    /// unreachable, and [`Error::Reject`] where the declaration lists no such host.
-    pub async fn blobs(&self, host: &Name) -> Result<Stream> {
-        self.inner()?.blobs(host).await
-    }
-
-    /// Sends `request` as the component `sender` of this host sends it through its imported
+    /// Sends `request` as the component `sender` of this kernel sends it through its imported
     /// `wasi:http/handler`: to the component that serves its authority's name. Returns the
     /// response, or the status of a request that reaches none.
     ///
@@ -536,8 +484,8 @@ impl Builder {
         self
     }
 
-    /// Reads the components of WebAssembly from `store`, and serves it to the other hosts'
-    /// stores. A kernel with no store loads no component.
+    /// Reads the components of WebAssembly from `store`. A kernel with no store loads no
+    /// component.
     pub fn store(self, store: impl Store) -> Builder {
         Builder {
             store: Some(Arc::new(store)),
@@ -545,7 +493,7 @@ impl Builder {
         }
     }
 
-    /// Seeds each component's WASI randomness from `seed`, its host and its name, in place of
+    /// Seeds each component's WASI randomness from `seed`, its kernel and its name, in place of
     /// the operating system's.
     pub fn seed(self, seed: u64) -> Builder {
         Builder {
@@ -554,28 +502,37 @@ impl Builder {
         }
     }
 
+    /// Hands `diagnostics` each line a component writes to standard error, and the reason each
+    /// instance ends; none is kept where unset.
+    pub fn diagnostics(self, diagnostics: impl Fn(Diagnostic) + Send + Sync + 'static) -> Builder {
+        Builder {
+            diagnostics: Arc::new(diagnostics),
+            ..self
+        }
+    }
+
+    /// Hands `applies` each declaration the kernel applies, before it runs what the declaration
+    /// places.
+    pub fn applies(self, applies: impl Fn(&Arc<Declaration>) + Send + Sync + 'static) -> Builder {
+        Builder {
+            applies: Arc::new(applies),
+            ..self
+        }
+    }
+
     /// Answers each request of a component's `wasi:http/client` its grant allows in this process:
     /// one to a host of `vendors` by its stand-in, and any other refused, in place of the
     /// internet.
     #[cfg(feature = "test-utils")]
-    pub fn vendors(self, vendors: BTreeMap<String, web::Vendor>) -> Builder {
+    pub fn vendors(self, vendors: BTreeMap<String, Vendor>) -> Builder {
         Builder {
             vendors: Some(vendors),
             ..self
         }
     }
 
-    /// Writes each line a component writes to standard error, and the reason each instance
-    /// ends, to this process's standard error at once, as `<host>/<component>: <line>`.
-    #[cfg(feature = "test-utils")]
-    pub fn stderr(self) -> Builder {
-        Builder {
-            stderr: true,
-            ..self
-        }
-    }
-
-    /// Starts the kernel: answers its wire, and applies the declaration it keeps.
+    /// Starts the kernel: answers its wire, applies the declaration it keeps, and runs what it
+    /// places here.
     ///
     /// # Errors
     ///
@@ -597,7 +554,7 @@ impl Builder {
 impl fmt::Debug for Builder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Builder")
-            .field("host", &self.kernel.0.host)
+            .field("kernel", &self.kernel)
             .field("directories", &self.directories)
             .field("seed", &self.seed)
             .finish_non_exhaustive()

@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::Stream;
-use log::{Event, Put, When};
 use schema::blob::Object;
 use schema::declaration::{Declaration, Mode};
-use schema::{Name, Topic};
+use schema::log::{Event, Put, When};
+use schema::{Name, Placement, Principal, Topic, native};
 use tokio::io::AsyncRead;
 use tokio::sync::oneshot;
 
@@ -20,12 +20,13 @@ use crate::{Error, Shared};
 pub(crate) const PAGE: usize = 1024;
 
 /// What one component reaches through `locket:blobstore`: the containers its grant states, read
-/// and written as that component. `blob` puts it in the component's slot as it links.
-#[derive(Clone)]
+/// and written as that component's principal.
+#[derive(Debug, Clone)]
 pub(crate) struct Objects {
     pub(crate) shared: Arc<Shared>,
-    /// The component: the author of what it appends, and the reader of what it reads.
-    pub(crate) author: String,
+    /// The component's principal: the author of what it appends, and the reader of what it
+    /// reads.
+    pub(crate) author: Principal,
     /// The containers it is granted, and how.
     pub(crate) grants: Arc<BTreeMap<Topic, Mode>>,
 }
@@ -47,7 +48,7 @@ impl Objects {
     ) -> Result<impl AsyncRead + Send + 'static, Error> {
         let topic = self.granted(container, Mode::Read)?;
         let (event, object) = self.object(&topic, name).await?;
-        let providers = self.shared.providers(Some(&event.host));
+        let providers = self.shared.providers(Some(&event.author));
         let span = span(start, end, object.size);
         self.shared
             .store
@@ -138,7 +139,7 @@ impl Objects {
 
     /// Returns the event that binds the object `name` of `topic`, and its object, where one does.
     async fn newest(&self, topic: &Topic, name: &str) -> Result<Option<(Event, Object)>, Error> {
-        let Some(event) = self.shared.log.get(&self.author, topic, name).await? else {
+        let Some(event) = self.shared.get(&self.author, topic, name).await? else {
             return Ok(None);
         };
         let Some(value) = &event.value else {
@@ -153,11 +154,7 @@ impl Objects {
         let mut keys: Vec<String> = Vec::new();
         loop {
             let after = keys.last().map(String::as_str);
-            let page = self
-                .shared
-                .log
-                .keys(&self.author, topic, after, PAGE)
-                .await?;
+            let page = self.shared.keys(&self.author, topic, after, PAGE).await?;
             let done = page.len() < PAGE;
             keys.extend(page);
             if done {
@@ -171,8 +168,7 @@ impl Objects {
         if puts.is_empty() {
             return Ok(());
         }
-        self.shared.log.append(&self.author, puts).await?;
-        Ok(())
+        self.shared.append(&self.author, puts).await
     }
 }
 
@@ -197,14 +193,24 @@ pub(crate) fn span(start: u64, end: u64, size: u64) -> (u64, u64) {
     (start, end.saturating_add(1).min(size).saturating_sub(start))
 }
 
-/// Returns the hosts to pull a blob from: the host `first` where named, then each store host of
-/// `declaration`.
-pub(crate) fn providers(declaration: &Declaration, first: Option<&str>) -> Vec<Name> {
-    let mut providers: Vec<Name> = Vec::new();
-    for host in first.into_iter().chain(declaration.stores()) {
-        let listed = declaration.hosts.get_key_value(host).map(|(name, _)| name);
-        if let Some(name) = listed.filter(|name| !providers.contains(name)) {
-            providers.push(name.clone());
+/// Returns the kernels to pull a blob from: that of `first` where named, then that of each store
+/// host of `declaration`, each once; none but `first` without a declaration.
+pub(crate) fn providers(
+    declaration: Option<&Declaration>,
+    first: Option<&Principal>,
+) -> Vec<Principal> {
+    let stores = declaration.map(Declaration::stores).unwrap_or_default();
+    let stores = stores.into_iter().filter_map(|host| {
+        let host: Name = host.parse().ok()?;
+        Some(Principal::Component(Placement {
+            component: Name::from_static(native::BLOB),
+            host,
+        }))
+    });
+    let mut providers: Vec<Principal> = Vec::new();
+    for provider in first.cloned().into_iter().chain(stores) {
+        if !providers.iter().any(|held| held.vouches(&provider)) {
+            providers.push(provider);
         }
     }
     providers

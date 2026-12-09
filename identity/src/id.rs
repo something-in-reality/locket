@@ -16,9 +16,9 @@ use crate::level::{Component, Host, Level, Locket};
 ///
 /// Created by [`Seed::id`](crate::Seed::id). `Display`, `FromStr` and serde use the endpoint id's
 /// forms, so an `Id<L>` and an [`EndpointId`] encode alike: its postcard is the key's 32 bytes,
-/// and decoding refuses bytes that are no ed25519 public key. Only a host's and a component's ids
-/// convert into an [`EndpointId`]: the locket and the root bind no endpoint. A locket's id
-/// verifies what its seed signs ([`Id::verify`]).
+/// and decoding refuses bytes that are no ed25519 public key. A host's, a component's and a
+/// locket's ids convert into an [`EndpointId`]: the locket's is the operator's endpoint. The root
+/// binds no endpoint. A locket's id verifies what its seed signs ([`Id::verify`]).
 ///
 /// # Examples
 ///
@@ -86,6 +86,13 @@ impl Id<Locket> {
 /// Returns the endpoint id the host binds.
 impl From<Id<Host>> for EndpointId {
     fn from(id: Id<Host>) -> Self {
+        id.endpoint_id
+    }
+}
+
+/// Returns the endpoint id the operator binds, under the locket's key.
+impl From<Id<Locket>> for EndpointId {
+    fn from(id: Id<Locket>) -> Self {
         id.endpoint_id
     }
 }

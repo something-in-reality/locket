@@ -8,18 +8,16 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use kernel::Kernel;
 use kernel::test::{Builder, Locket};
-use kernel::{Function, Native};
-use schema::declaration::{Mode, Source, World};
+use schema::Schema;
+use schema::declaration::{Mode, Source};
+use schema::native::Request;
 use schema::{Error, Hash, Keep, Name, Topic};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 /// What the app exports to the tests.
 const APP: &str = "blob:app/app";
-
-/// The native component the tests send as.
-const TEST: &str = "test";
 
 /// The container the app is granted to write.
 const FILES: &str = "app:files@1";
@@ -53,11 +51,39 @@ fn written(size: u64) -> Hash {
     Hash::of(&(0..size).map(byte_at).collect::<Vec<_>>())
 }
 
-/// The native component the tests send as, which imports the app's export.
-struct Sender;
+/// States a function of `blob:app/app` as a request: its parameters, its name, and the `ok` of
+/// its `result`.
+macro_rules! function {
+    ($request:ident ($($parameter:ty),*) = $function:literal -> $response:ty) => {
+        #[doc = concat!("`blob:app/app`'s `", $function, "`.")]
+        #[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+        struct $request($($parameter),*);
 
-impl Native for Sender {
-    const NAME: &'static str = TEST;
+        impl Request for $request {
+            const INTERFACE: &'static str = APP;
+            const FUNCTION: &'static str = $function;
+            type Response = $response;
+        }
+    };
+}
+
+function!(Write(String, String, u64, bool) = "write" -> ());
+function!(Read(String, String, u64, u64) = "read" -> u64);
+function!(Exists(String, String) = "exists" -> bool);
+function!(Delete(String, String) = "delete" -> ());
+
+/// A locket of the tests, and the operator's kernel of it, which asks each host's app.
+struct Run {
+    locket: Locket,
+    operator: Kernel,
+}
+
+impl std::ops::Deref for Run {
+    type Target = Locket;
+
+    fn deref(&self) -> &Locket {
+        &self.locket
+    }
 }
 
 /// A locket of the tests, before it is built: its builder, and whether its hosts start without
@@ -110,13 +136,8 @@ fn setup(hosts: &[&str], memory: u64, undeclared: bool) -> Setup {
             builder.host(host)
         };
     }
-    let sender = World {
-        imports: vec![APP.to_owned()],
-        exports: Vec::new(),
-    };
     let builder = builder
         .stores(&[STORE])
-        .native(hosts, sender, |_, _| Sender)
         .component("app", guest("app"), hosts)
         .edit("app", move |app| {
             app.memory = memory;
@@ -132,7 +153,7 @@ fn setup(hosts: &[&str], memory: u64, undeclared: bool) -> Setup {
 
 /// Builds the locket of `setup`; where it hands the hosts the declaration, states [`FILES`]
 /// among its topics and waits until every component runs.
-async fn built(setup: Setup) -> Locket {
+async fn built(setup: Setup) -> Run {
     let Setup {
         builder,
         undeclared,
@@ -147,7 +168,22 @@ async fn built(setup: Setup) -> Locket {
         locket.declare(&declaration);
         within(60, locket.running()).await;
     }
-    locket
+    let operator = locket.operator([], locket.directories("operator")).await;
+    let operator = operator
+        .start()
+        .await
+        .expect("the operator's kernel starts");
+    let declaration = locket.declaration().clone();
+    if !undeclared {
+        let mut declaration = declaration;
+        declaration.serial = 2;
+        declaration
+            .topics
+            .insert(Topic::from_static(FILES), Keep::Newest);
+        let declared = operator.declare(locket.sign(&declaration));
+        declared.expect("the operator's kernel applies the declaration");
+    }
+    Run { locket, operator }
 }
 
 /// Awaits `future`, failing past `seconds`.
@@ -157,42 +193,33 @@ async fn within<T>(seconds: u64, future: impl Future<Output = T>) -> T {
         .expect("in time")
 }
 
-/// Asks the app on `host` its `function` with `params`, its parameters' tuple.
-async fn ask<P: Serialize, R: DeserializeOwned>(
-    locket: &Locket,
-    host: &str,
-    function: &str,
-    params: P,
-) -> Result<R, Error> {
-    let app = Function {
-        component: "app",
-        interface: APP,
-        name: function,
-    };
-    let host: Name = host.parse().expect("a host's name");
-    let response = locket
-        .host(&host)
-        .call::<P, Result<R, Error>>(TEST, app, Some(&host), params);
-    let response = within(120, response).await;
-    let response = response.unwrap_or_else(|error| panic!("`{function}` answers: {error}"));
-    response.value
+/// Asks the app on `host` `request`, from the operator.
+async fn ask<R: Request>(run: &Run, host: &str, request: R) -> Result<R::Response, Error> {
+    let (host, app) = (
+        host.parse::<Name>().expect("a host's name"),
+        Name::from_static("app"),
+    );
+    let response = run.operator.request(Some(&host), &app, request);
+    within(120, response).await.map(|response| response.value)
 }
 
 /// Writes `size` bytes of the pattern as `object`, a container and a name, from the app on
 /// `host`.
-async fn write(locket: &Locket, host: &str, object: (&str, &str), size: u64) -> Result<(), Error> {
-    ask(locket, host, "write", (object.0, object.1, size, true)).await
+async fn write(run: &Run, host: &str, object: (&str, &str), size: u64) -> Result<(), Error> {
+    let request = Write(object.0.into(), object.1.into(), size, true);
+    ask(run, host, request).await
 }
 
 /// Reads the bytes of `object`, a container and a name, from the first of `range` to its last
 /// inclusive, from the app on `host`: their number, each checked against the pattern.
 async fn read(
-    locket: &Locket,
+    run: &Run,
     host: &str,
     object: (&str, &str),
     range: (u64, u64),
 ) -> Result<u64, Error> {
-    ask(locket, host, "read", (object.0, object.1, range.0, range.1)).await
+    let request = Read(object.0.into(), object.1.into(), range.0, range.1);
+    ask(run, host, request).await
 }
 
 /// Returns whether the store of `host` holds the blob `hash` whole.
@@ -230,7 +257,7 @@ async fn pulled(test: &Locket, host: &str, hash: Hash) {
 
 /// Writes an object of `size` bytes on `writer`, and reads it on `reader` whole, by a range, and
 /// by a range past its end.
-async fn written_and_read(locket: &Locket, writer: &str, reader: &str, size: u64) {
+async fn written_and_read(locket: &Run, writer: &str, reader: &str, size: u64) {
     let large = (FILES, "large");
     assert_eq!(write(locket, writer, large, size).await, Ok(()));
     assert_eq!(read(locket, reader, large, (0, size - 1)).await, Ok(size));
@@ -254,10 +281,10 @@ async fn an_object_written_on_one_host_is_read_on_another_whole_and_by_range() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_write_whose_stream_ends_with_an_error_stores_no_object() {
     let locket = built(builder(&["one"], MEMORY)).await;
-    let failing = (FILES, "notes", SIZE, false);
-    let failed: Result<(), Error> = ask(&locket, "one", "write", &failing).await;
+    let failing = Write(FILES.into(), "notes".into(), SIZE, false);
+    let failed: Result<(), Error> = ask(&locket, "one", failing).await;
     assert!(matches!(failed, Err(Error::Reject(_))), "{failed:?}");
-    let exists: Result<bool, Error> = ask(&locket, "one", "exists", &(FILES, "notes")).await;
+    let exists = ask(&locket, "one", Exists(FILES.into(), "notes".into())).await;
     assert_eq!(exists, Ok(false));
 }
 
@@ -341,7 +368,7 @@ async fn a_removed_object_s_blob_is_removed_by_the_next_sweep_once_its_hold_laps
         holds(&locket, STORE, written(SIZE)).await,
         "an object named"
     );
-    let deleted: Result<(), Error> = ask(&locket, "one", "delete", &(FILES, "notes")).await;
+    let deleted = ask(&locket, "one", Delete(FILES.into(), "notes".into())).await;
     assert_eq!(deleted, Ok(()));
     swept(&locket, STORE).await;
     assert!(
@@ -376,4 +403,38 @@ async fn a_store_host_cut_off_from_the_author_s_host_holds_the_blob_once_the_net
     );
     locket.network().heal(two, three);
     pulled(&locket, "three", written(SIZE)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_pulls_a_blob_the_operator_wrote() {
+    let Run { locket, operator } = built(builder(&["one", "two"], MEMORY)).await;
+    let declared = operator
+        .declaration()
+        .expect("the operator's kernel holds a declaration");
+    drop(operator);
+    let mut app = declared.components["app"].clone();
+    app.hosts = Vec::new();
+    let operator = locket.operator(
+        [(Name::from_static("app"), app)],
+        locket.directories("operator"),
+    );
+    let operator = operator
+        .await
+        .start()
+        .await
+        .expect("the operator's kernel starts");
+    operator
+        .declare(locket.sign(&declared))
+        .expect("the operator's kernel applies the declaration");
+    let run = Run { locket, operator };
+    let app = Name::from_static("app");
+    let request = Write(FILES.into(), "large".into(), SIZE, true);
+    let written_here = run.operator.request(None, &app, request);
+    assert_eq!(
+        within(120, written_here).await.map(|answer| answer.value),
+        Ok(())
+    );
+    let whole = read(&run, "two", (FILES, "large"), (0, SIZE - 1)).await;
+    assert_eq!(whole, Ok(SIZE));
+    pulled(&run, STORE, written(SIZE)).await;
 }

@@ -1,4 +1,10 @@
 memory = "64 MiB"
+runs = ["edge"]
+
+[settings]
+acme = "https://acme-v02.api.letsencrypt.org/directory"
+https = "443"
+http = "80"
 
 [grants]
 key = true

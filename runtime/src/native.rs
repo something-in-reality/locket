@@ -1,15 +1,12 @@
 //! [`Linked`]: a native component as the kernel holds it, whatever its type, and whether it
 //! handles a request of its own.
 
-use std::sync::Arc;
-
 use futures::future::BoxFuture;
-use schema::declaration::Declaration;
 use schema::native::Request;
 use schema::{Error, Principal, Result};
 
 use crate::wire;
-use crate::{Events, Handler, Importer, Message, Native};
+use crate::{Handler, Importer, Message, Native};
 
 /// A native component as the kernel holds it.
 pub(crate) trait Linked: Send + Sync + 'static {
@@ -18,12 +15,6 @@ pub(crate) trait Linked: Send + Sync + 'static {
 
     /// As [`Native::link`].
     fn link(&self, importer: &mut Importer<'_>) -> wasmtime::Result<()>;
-
-    /// As [`Native::apply`].
-    fn apply(&self, declaration: &Arc<Declaration>);
-
-    /// As [`Native::events`].
-    fn events(&self) -> Option<Arc<dyn Events>>;
 
     /// Answers `message`, the values of `call`, which `principal` sent and the kernel admitted.
     fn handle(
@@ -49,14 +40,6 @@ impl<N: Native> Linked for Linking<N> {
         self.0.link(importer)
     }
 
-    fn apply(&self, declaration: &Arc<Declaration>) {
-        self.0.apply(declaration);
-    }
-
-    fn events(&self) -> Option<Arc<dyn Events>> {
-        self.0.events()
-    }
-
     fn handle(
         &self,
         _: Principal,
@@ -75,14 +58,6 @@ impl<H: Handler> Linked for Handling<H> {
 
     fn link(&self, importer: &mut Importer<'_>) -> wasmtime::Result<()> {
         self.0.link(importer)
-    }
-
-    fn apply(&self, declaration: &Arc<Declaration>) {
-        self.0.apply(declaration);
-    }
-
-    fn events(&self) -> Option<Arc<dyn Events>> {
-        self.0.events()
     }
 
     fn handle(

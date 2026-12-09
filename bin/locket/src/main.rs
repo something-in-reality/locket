@@ -1,4 +1,4 @@
-//! The `locket` command: the kernel of the host it runs on, with a person in front of it.
+//! The `locket` command: the operator's kernel, with a person in front of it.
 //!
 //! A command of a locket runs in its directory, the current one or `-C`. A failure prints
 //! `error:` and its chain on one line. The command exits 0 converged, 1 failed, 2 usage, 75
@@ -12,227 +12,273 @@ use anstyle::{AnsiColor, Style};
 use anyhow::{Context as _, Result, anyhow};
 use clap::{Args, Parser, Subcommand};
 use futures::FutureExt as _;
-use identity::{Credential, Host};
 use kernel::{Directories, Kernel};
-use locket_cli::files::{self, Files};
-use locket_cli::{Command, Exit, Machine, Options, Release, key, new, update};
-use schema::deploy::SecretFile;
+use locket_cli::files::{self, Directory};
+use locket_cli::new::{self, New};
+use locket_cli::status::{Moment, Query, Shown};
+use locket_cli::{Command, Exit, HostRef, Options, Refusal, Release, key, update};
+use manifest::SecretFile;
 use schema::{Name, Report};
 
 /// The style of the label `error:`.
 const ERROR: Style = AnsiColor::Red.on_default().bold();
 
-/// Runs your machines and accounts.
+/// Run your machines and accounts
 #[derive(Debug, Parser)]
-#[command(name = "locket", version = identity::VERSION)]
+#[command(
+    name = "locket",
+    version = identity::VERSION,
+    arg_required_else_help = true,
+    disable_help_subcommand = true
+)]
 struct Arguments {
+    #[command(flatten)]
+    global: Global,
     #[command(subcommand)]
     command: Verb,
 }
 
-/// A command.
-#[derive(Debug, Subcommand)]
-enum Verb {
-    /// Deploys the locket's files, and follows each host to the declaration.
-    Deploy {
-        #[command(flatten)]
-        locket: Locket,
-        /// Consents to the changes without asking.
-        #[arg(long)]
-        yes: bool,
-    },
-    /// Shows what `deploy` would change, and changes nothing.
-    Diff {
-        #[command(flatten)]
-        locket: Locket,
-    },
-    /// Shows what each host runs.
-    Status {
-        #[command(flatten)]
-        locket: Locket,
-    },
-    /// Shows the lines the components wrote to standard error.
-    Logs {
-        #[command(flatten)]
-        locket: Locket,
-        /// Only the lines of this host.
-        host: Option<String>,
-        /// Only the lines of this component.
-        component: Option<String>,
-    },
-    /// Opens a shell on a host, or runs a command there.
-    Ssh {
-        #[command(flatten)]
-        locket: Locket,
-        /// The host, as `[USER@]HOST`; the user is `root` where unnamed.
-        target: String,
-        /// The command and its arguments.
-        #[arg(last = true)]
-        command: Vec<String>,
-    },
-    /// Seals a secret at its path in the locket's directory: typed at the terminal without echo,
-    /// or else standard input to its end; or, with `--from`, the file sealed at another path.
-    Seal {
-        #[command(flatten)]
-        locket: Locket,
-        /// The secret's path, ending in `.secret`: a module's
-        /// `modules/<module>/<part>/secrets/<name>.secret`, a user's
-        /// `users/<user>/secrets/<name>.secret`, or a component's
-        /// `secrets/<component>/<name>.secret`.
-        path: SecretFile,
-        /// Seals the file sealed at OLD, a path in the locket's directory, as PATH, and removes
-        /// OLD.
-        #[arg(long, value_name = "OLD")]
-        from: Option<PathBuf>,
-    },
-    /// Makes the key, prints it as words or restores it from them.
-    Key {
-        #[command(subcommand)]
-        command: KeyVerb,
-    },
-    /// Writes something new.
-    New {
-        #[command(subcommand)]
-        command: NewVerb,
-    },
-    /// Locks the locket's flake again: every input, or those named.
-    Update {
-        #[command(flatten)]
-        locket: Locket,
-        /// The inputs.
-        inputs: Vec<String>,
-    },
-}
-
-/// The locket a command is of.
+/// The locket's directory, which every command takes.
 #[derive(Debug, Args)]
-struct Locket {
-    /// The locket's directory.
-    #[arg(short = 'C', default_value = ".")]
+struct Global {
+    /// Run in DIR
+    #[arg(short = 'C', value_name = "DIR", global = true, default_value = ".")]
     directory: PathBuf,
 }
 
-/// A command of the key.
+/// The commands, in the order the help lists them.
 #[derive(Debug, Subcommand)]
-enum KeyVerb {
-    /// Makes a new key, where none is.
-    New,
-    /// Prints the key's 24 words at the terminal.
-    Export,
-    /// Writes the key, where none is, from its 24 words typed at the terminal.
-    Import,
-    /// Writes a host's credential to a new file, for a machine no provider makes.
-    Credential {
-        #[command(flatten)]
-        locket: Locket,
-        /// The host, as `locket.toml` names it.
-        host: Name,
-        /// The file to write.
-        path: PathBuf,
+enum Verb {
+    /// Deploy the locket
+    Deploy {
+        /// Locket to deploy [default: the only one]
+        locket: Option<Name>,
+        /// Make the changes as printed without asking
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Show what would change
+    Diff {
+        /// Locket to compare [default: the only one]
+        locket: Option<Name>,
+    },
+    /// Show hosts
+    Status {
+        /// Locket to show [default: the only one]
+        locket: Option<Name>,
+        /// Show the hosts again as records arrive, until interrupted
+        #[arg(long)]
+        watch: bool,
+        /// Add each host's system beneath it
+        #[arg(long)]
+        long: bool,
+    },
+    /// Connect to a host
+    Ssh {
+        /// Host to connect to: [USER@][LOCKET/]HOST
+        #[arg(value_name = "HOST")]
+        target: String,
+        /// Command to run [default: a login shell]
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
+    /// Start a locket, a chain or an app
+    #[command(args_conflicts_with_subcommands = true)]
+    New {
+        /// Name of the locket, or `chain`
+        name: Option<Name>,
+        #[command(subcommand)]
+        app: Option<NewApp>,
+    },
+    /// Seal a secret
+    Seal {
+        /// Path of the secret, ending in .secret
+        path: SecretFile,
+        /// Seal the file at OLD as PATH and remove OLD
+        #[arg(long, value_name = "OLD")]
+        from: Option<PathBuf>,
+    },
+    /// Print or restore the key as words, or write a host's credential
+    #[command(subcommand_required = true)]
+    Key {
+        #[command(subcommand)]
+        action: KeyAction,
+    },
+    /// Update pinned inputs
+    Update {
+        /// Inputs to update [default: all]
+        input: Vec<String>,
+    },
+    /// Print the lines a host's components wrote to standard error
+    Logs {
+        /// Host whose lines to print: [LOCKET/]HOST
+        host: HostRef,
+        /// Component whose lines to print [default: every component]
+        component: Option<Name>,
+        /// Print lines from TIME on
+        #[arg(long, value_name = "TIME")]
+        since: Option<Moment>,
+        /// Print lines up to TIME
+        #[arg(long, value_name = "TIME")]
+        until: Option<Moment>,
+        /// Keep printing lines as the log takes them
+        #[arg(short, long)]
+        follow: bool,
     },
 }
 
-/// A command that writes something new.
+/// What `locket new` starts besides a locket.
 #[derive(Debug, Subcommand)]
-enum NewVerb {
-    /// Writes an app in a new directory of its name.
+enum NewApp {
+    /// Start an app at ./NAME
     App {
-        /// The app's name.
+        /// Name of the app
         name: Name,
+    },
+}
+
+/// What `locket key` does.
+#[derive(Debug, Subcommand)]
+enum KeyAction {
+    /// Print the key's 24 words at the terminal
+    Export,
+    /// Write the key from 24 words typed at the terminal
+    Import,
+    /// Write a host's credential to a new file, for a machine no provider makes
+    Credential {
+        /// The host: [LOCKET/]HOST
+        host: HostRef,
+        /// The file to write
+        path: PathBuf,
     },
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run(Arguments::parse().command).await {
+    let arguments = Arguments::parse();
+    match run(arguments).await {
         Ok(exit) => exit.into(),
         Err(error) => {
+            let unasked = matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Unasked));
             let error: &(dyn std::error::Error + 'static) = error.as_ref();
             anstream::eprintln!("{ERROR}error:{ERROR:#} {}", Report::new(error));
-            Exit::Failed.into()
+            if unasked {
+                Exit::Usage.into()
+            } else {
+                Exit::Failed.into()
+            }
         }
     }
 }
 
-/// Runs `verb`.
-async fn run(verb: Verb) -> Result<Exit> {
+/// Runs the command `arguments` names.
+async fn run(arguments: Arguments) -> Result<Exit> {
+    let directory = &arguments.global.directory;
     let mut out = anstream::stdout();
-    match verb {
+    match arguments.command {
         Verb::Deploy { locket, yes } => {
-            let deploy = command(&locket)?.deploy(Options { diff: false, yes }, &mut out);
+            let options = Options { diff: false, yes };
+            let deploy = command(directory, locket)?.deploy(options, &mut out);
             interruptible(deploy).await
         }
         Verb::Diff { locket } => {
-            command(&locket)?
-                .deploy(
-                    Options {
-                        diff: true,
-                        yes: false,
-                    },
-                    &mut out,
-                )
-                .await
+            let options = Options {
+                diff: true,
+                yes: false,
+            };
+            command(directory, locket)?.deploy(options, &mut out).await
         }
-        Verb::Status { locket } => command(&locket)?.status(&mut out).await,
-        Verb::Logs {
+        Verb::Status {
             locket,
+            watch,
+            long,
+        } => {
+            let status = command(directory, locket)?.status(Shown { long, watch }, &mut out);
+            interruptible(status).await
+        }
+        Verb::Logs {
             host,
             component,
+            since,
+            until,
+            follow,
         } => {
-            command(&locket)?
-                .logs(host.as_deref(), component.as_deref(), &mut out)
-                .await
+            let query = Query {
+                host: host.host,
+                component,
+                since,
+                until,
+                follow,
+            };
+            let logs = command(directory, host.locket)?.logs(&query, &mut out);
+            interruptible(logs).await
         }
         Verb::Ssh {
-            locket,
             target,
             command: argv,
         } => {
-            let (user, host) = target.split_once('@').unwrap_or(("root", &target));
-            let code = command(&locket)?.ssh(host, user, &argv).await?;
+            let (user, host) = match target.split_once('@') {
+                Some((user, host)) if !user.is_empty() => (user.to_owned(), host),
+                Some(_) => return Err(anyhow!("invalid target: missing user before `@`")),
+                None => (local_user()?, target.as_str()),
+            };
+            let host: HostRef = host
+                .parse()
+                .with_context(|| format!("invalid host `{host}`"))?;
+            let code = command(directory, host.locket)?
+                .ssh(&host.host, &user, &argv)
+                .await?;
             std::process::exit(code.into());
         }
-        Verb::Seal { locket, path, from } => {
-            let files = Files::read(&directory(&locket)?)?;
+        Verb::New {
+            app: Some(NewApp::App { name }),
+            ..
+        } => {
+            new::app(Path::new("."), &name, &release()?)?;
+            anstream::eprintln!("wrote the app `{name}` in {name}/");
+            Ok(Exit::Converged)
+        }
+        Verb::New { name, app: None } => {
+            let directory = absolute(directory)?;
+            let new: New = new::decide(&directory, name)?;
+            anstream::eprintln!("{}", new::locket(&directory, &new)?);
+            Ok(Exit::Converged)
+        }
+        Verb::Seal { path, from } => {
+            let directory = absolute(directory)?;
             let root = key::read()?;
             match from {
                 Some(from) => {
-                    files::moved(&root, &files, &from, &path)?;
+                    files::moved(&root, &directory, &from, &path)?;
                     anstream::eprintln!("sealed `{path}` from `{}`", from.display());
                 }
                 None => {
                     let value = read_secret(&format!("secret for {path}: "))?;
-                    files::seal(&root, &files, &path, &value)?;
+                    files::seal(&root, &directory, &path, &value)?;
                     anstream::eprintln!("sealed `{path}`");
                 }
             }
             Ok(Exit::Converged)
         }
         Verb::Key {
-            command: KeyVerb::New,
-        } => key::new().map(|()| Exit::Converged),
-        Verb::Key {
-            command: KeyVerb::Export,
+            action: KeyAction::Export,
         } => key::export().map(|()| Exit::Converged),
         Verb::Key {
-            command: KeyVerb::Import,
+            action: KeyAction::Import,
         } => key::import().map(|()| Exit::Converged),
         Verb::Key {
-            command: KeyVerb::Credential { locket, host, path },
+            action: KeyAction::Credential { host, path },
         } => {
-            let files = Files::read(&directory(&locket)?)?;
-            key::credential(&key::read()?, &files, &host, &path)?;
+            let read = Directory::read(&absolute(directory)?)?;
+            let locket = read
+                .files
+                .locket(host.locket.as_ref())
+                .map_err(Refusal::Manifest)?;
+            key::credential(&key::read()?, locket, &host.host, &path)?;
             anstream::eprintln!("wrote the credential of `{host}` to {}", path.display());
             Ok(Exit::Converged)
         }
-        Verb::New {
-            command: NewVerb::App { name },
-        } => {
-            new::app(Path::new("."), &name, &release()?)?;
-            anstream::eprintln!("wrote the app `{name}` in {name}/");
-            Ok(Exit::Converged)
-        }
-        Verb::Update { locket, inputs } => update::run(&directory(&locket)?, &inputs, &mut out)
+        Verb::Update { input } => update::run(&absolute(directory)?, &input, &mut out)
             .await
             .map(|()| Exit::Converged),
     }
@@ -249,10 +295,10 @@ async fn interruptible(future: impl Future<Output = Result<Exit>>) -> Result<Exi
     }
 }
 
-/// Returns the locket's directory, absolute.
-fn directory(locket: &Locket) -> Result<PathBuf> {
-    std::fs::canonicalize(&locket.directory)
-        .with_context(|| format!("failed to resolve `{}`", locket.directory.display()))
+/// Returns `directory`, absolute.
+fn absolute(directory: &Path) -> Result<PathBuf> {
+    std::fs::canonicalize(directory)
+        .with_context(|| format!("failed to resolve `{}`", directory.display()))
 }
 
 /// Returns the release this build of `locket` is installed with: the directories
@@ -270,35 +316,40 @@ fn release() -> Result<Release> {
     })
 }
 
-/// Returns the command of the locket `locket` on this machine: its kernel's state in the user's
-/// state directory, its root the machine's, and its endpoint on iroh, on any port.
-fn command(locket: &Locket) -> Result<Command> {
-    let state = state()?;
-    let machine = Machine {
-        directories: Directories {
-            root: "/".into(),
-            state,
-        },
-        kernel: Box::new(|credential: Credential<Host>, directories: Directories| {
-            async move {
-                let endpoint = net::Endpoint::builder(credential.seed().endpoint_key())
-                    .relay(credential.relay().cloned())
-                    .bind()
-                    .await?;
-                Ok(Kernel::builder(credential, endpoint, directories))
-            }
-            .boxed()
-        }),
-    };
+/// Returns the command of the locket `locket` in `directory` on this machine: its kernel's state
+/// in the user's state directory, its root the machine's, and its endpoint on iroh, on any port,
+/// on the locket's relay.
+fn command(directory: &Path, locket: Option<Name>) -> Result<Command> {
+    let operator: locket_cli::Operator = Box::new(|name, seed, relay, components, directories| {
+        async move {
+            let endpoint = net::Endpoint::builder(seed.endpoint_key())
+                .relay(relay)
+                .bind()
+                .await?;
+            Ok(Kernel::operator(
+                name,
+                seed,
+                components,
+                endpoint,
+                directories,
+            ))
+        }
+        .boxed()
+    });
     Ok(Command {
         root: key::read()?,
-        directory: directory(locket)?,
+        directory: absolute(directory)?,
+        locket,
         release: release()?,
-        machine,
+        directories: Directories {
+            root: "/".into(),
+            state: state()?,
+        },
+        operator,
     })
 }
 
-/// Returns the directory of the command's kernel's state: `locket` in `$XDG_STATE_HOME`, or in
+/// Returns the directory of the operator's kernels' state: `locket` in `$XDG_STATE_HOME`, or in
 /// `~/.local/state`.
 fn state() -> Result<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
@@ -307,6 +358,11 @@ fn state() -> Result<PathBuf> {
         .or_else(|| std::env::home_dir().map(|home| home.join(".local/state")))
         .ok_or_else(|| anyhow!("no home directory for the kernel's state"))?;
     Ok(base.join("locket"))
+}
+
+/// Returns the name of the user this process runs as: `$USER`.
+fn local_user() -> Result<String> {
+    std::env::var("USER").context("no user named and `$USER` is not set")
 }
 
 /// Returns a secret: typed at the terminal after `prompt`, without echo, or else standard input
@@ -321,4 +377,127 @@ fn read_secret(prompt: &str) -> Result<zeroize::Zeroizing<Vec<u8>>> {
         .read_to_end(&mut value)
         .context("failed to read the secret")?;
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory as _;
+    use expect_test::expect;
+
+    use super::*;
+
+    fn parse(line: &[&str]) -> Result<Arguments, clap::Error> {
+        Arguments::try_parse_from(std::iter::once("locket").chain(line.iter().copied()))
+    }
+
+    fn verb(line: &[&str]) -> Verb {
+        parse(line).expect("the line parses").command
+    }
+
+    #[test]
+    fn the_command_line_is_well_formed() {
+        Arguments::command().debug_assert();
+    }
+
+    // The help lists the commands, in their order.
+    #[test]
+    fn the_help_lists_the_commands() {
+        let help = Arguments::command().render_help().to_string();
+        expect![[r#"
+            Run your machines and accounts
+
+            Usage: locket [OPTIONS] <COMMAND>
+
+            Commands:
+              deploy  Deploy the locket
+              diff    Show what would change
+              status  Show hosts
+              ssh     Connect to a host
+              new     Start a locket, a chain or an app
+              seal    Seal a secret
+              key     Print or restore the key as words, or write a host's credential
+              update  Update pinned inputs
+              logs    Print the lines a host's components wrote to standard error
+
+            Options:
+              -C <DIR>       Run in DIR [default: .]
+              -h, --help     Print help
+              -V, --version  Print version
+        "#]]
+        .assert_eq(&help);
+    }
+
+    // `deploy`, `diff` and `status` take a locket; `-C` is taken before or after a command.
+    #[test]
+    fn deploy_diff_and_status_take_a_locket() {
+        assert!(matches!(
+            verb(&["deploy"]),
+            Verb::Deploy {
+                locket: None,
+                yes: false
+            }
+        ));
+        for yes in ["-y", "--yes"] {
+            assert!(matches!(
+                verb(&["deploy", yes, "work"]),
+                Verb::Deploy { locket: Some(locket), yes: true } if locket.as_str() == "work"
+            ));
+        }
+        assert!(matches!(
+            verb(&["status", "work", "--watch", "--long"]),
+            Verb::Status {
+                locket: Some(_),
+                watch: true,
+                long: true
+            }
+        ));
+        let after = parse(&["diff", "-C", "/infrastructure"]).expect("after");
+        assert_eq!(after.global.directory, Path::new("/infrastructure"));
+        for refused in [&["deploy", "a", "b"][..], &["diff", "Dev_3"], &["apply"]] {
+            assert!(parse(refused).is_err(), "{refused:?}");
+        }
+    }
+
+    // `logs` and `key credential` take `[LOCKET/]HOST`; `new` takes a name, `chain` or `app`.
+    #[test]
+    fn a_host_is_named_with_its_locket_where_the_chain_needs_it() {
+        let Verb::Logs {
+            host,
+            component,
+            since,
+            follow,
+            ..
+        } = verb(&["logs", "work/exeter", "log", "--since", "1h", "-f"])
+        else {
+            panic!("expected logs");
+        };
+        assert_eq!(host.to_string(), "work/exeter");
+        assert_eq!(component.as_ref().map(Name::as_str), Some("log"));
+        assert!(matches!(since, Some(Moment::Ago(_))));
+        assert!(follow);
+        assert!(parse(&["logs", "a/b/c"]).is_err());
+        assert!(matches!(
+            verb(&["new", "app", "site"]),
+            Verb::New { name: None, app: Some(NewApp::App { name }) } if name.as_str() == "site"
+        ));
+        assert!(matches!(
+            verb(&["new", "chain"]),
+            Verb::New { name: Some(name), app: None } if name.as_str() == "chain"
+        ));
+        assert!(parse(&["new", "a", "b"]).is_err());
+    }
+
+    #[test]
+    fn ssh_takes_a_target_then_a_command_after_the_boundary() {
+        let Verb::Ssh {
+            target,
+            command: argv,
+        } = verb(&["ssh", "root@work/dev-3", "--", "ls", "-l", "--all"])
+        else {
+            panic!("expected ssh");
+        };
+        assert_eq!(target, "root@work/dev-3");
+        assert_eq!(argv, ["ls", "-l", "--all"]);
+        assert!(parse(&["ssh", "dev-3", "ls"]).is_err());
+    }
 }

@@ -177,7 +177,7 @@ A locket is a directory, and a standard flake.
   - `locket.persistence`: the paths it keeps as state or as cache.
 - A sealed file lies beside its owner: `users/<user>/secrets/<name>.secret`,
   `modules/<module>/<part>/secrets/<name>.secret`, `accounts/<vendor>/token.secret`. It is sealed
-  under the locket's key by `locket seal PATH`, and there is no other kind of secret. A host is
+  under the key by `locket seal PATH`, and there is no other kind of secret. A host is
   sealed a secret where its modules or users read it.
 - `accounts/<vendor>/<account>.toml` states the account's own settings and nothing of a name. A
   name's records go to the zone that is its longest suffix. A locket has no domain of its own.
@@ -466,7 +466,7 @@ and grants are `schema`'s.
 
 - Everything the declaration names exists when it is published.
 - A setting is a value, or bytes sealed to each host that runs the component. A sealed setting
-  is one file of the locket, sealed under the locket's key; each deploy seals it to each host
+  is one file of the locket, sealed under the key, which a chain's lockets share; each deploy seals it to each host
   that reads it. The kernel's settings (the locket, its id, the host, the component's key) and
   the command's (the locket's directory, the release's images) are stated by no file.
 - A name derives its DNS record, its certificate and its route. The names point at the edge.

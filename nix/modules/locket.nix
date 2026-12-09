@@ -10,9 +10,7 @@
 # Read by `deploy`: `locket.requirements`, what the host asks of locket: `network`, each name with
 # its ports and records; `firewall`, the ports its vendor's firewall admits, which lib.outputs
 # states and a NixOS host's firewall admits; and on NixOS `secrets` (secrets.nix).
-#
-# Each user's managed files are hjem's (users.nix).
-{ self, class }:
+{ class }:
 { config, lib, ... }:
 let
   inherit (lib) mkOption types;
@@ -57,11 +55,7 @@ let
   };
 in
 {
-  imports = [
-    self.inputs.hjem."${class}Modules".default
-    (import ./users.nix { inherit class; })
-  ]
-  ++ lib.optional (class == "nixos") ./secrets.nix;
+  imports = lib.optional (class == "nixos") ./secrets.nix;
 
   options.locket = {
     roles = mkOption {

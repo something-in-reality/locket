@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use log::{Admit, Configuration, Error, Event, Log, Offset, Peers, Put, Server, When};
-use schema::{Keep, Topic};
+use schema::{Keep, Name, Placement, Principal, Topic};
 use tokio::runtime::{Handle, Runtime};
 
 /// The author every [`Authors`] refuses.
@@ -19,13 +19,37 @@ const STRANGER: &str = "stranger";
 struct Authors;
 
 impl Admit for Authors {
-    fn appends(&self, _host: &str, author: &str, _topic: &Topic) -> bool {
-        author != STRANGER
+    fn appends(&self, author: &Principal, _topic: &Topic) -> bool {
+        *author != by(STRANGER)
     }
 
-    fn reads(&self, _host: &str, author: &str, _topic: &Topic) -> bool {
-        author != STRANGER
+    fn reads(&self, author: &Principal, _topic: &Topic) -> bool {
+        *author != by(STRANGER)
     }
+}
+
+/// Returns the component `name` on the host `client`.
+fn by(name: &str) -> Principal {
+    on(name, "client")
+}
+
+/// Returns the component `reader` on the host of `log`'s author, which `log` vouches for.
+fn reader(log: &Log) -> Principal {
+    let host = log
+        .author()
+        .placement()
+        .expect("a component's log")
+        .host
+        .as_str();
+    on("reader", host)
+}
+
+/// Returns the component `name` on `host`.
+fn on(name: &str, host: &str) -> Principal {
+    Principal::Component(Placement {
+        component: name.parse::<Name>().expect("a name"),
+        host: host.parse().expect("a name"),
+    })
 }
 
 /// A server, and the runtime it runs on.
@@ -71,7 +95,7 @@ impl Peers for Link {
         let (network, from, to) = (self.network.clone(), self.from.clone(), host.to_owned());
         async move {
             let (server, runtime) = route?;
-            let sender = from.clone();
+            let sender = on("log", &from);
             let answer = runtime
                 .spawn(async move { server.handle(&sender, request).await })
                 .await
@@ -262,7 +286,7 @@ impl Cluster {
 
     /// Returns the client of the server of `host`.
     fn local(&self, host: &str) -> Log {
-        self.server(host).0.log()
+        self.server(host).0.log(on("writer", host))
     }
 
     /// Returns the log of a host that runs no store.
@@ -271,7 +295,7 @@ impl Cluster {
             network: self.network.clone(),
             from: String::from("client"),
         };
-        Log::new("client", self.hosts.clone(), link)
+        Log::new(by("writer"), self.hosts.clone(), link)
     }
 
     /// Returns the log of a host that runs no store and knows only the store host `store`.
@@ -280,7 +304,7 @@ impl Cluster {
             network: self.network.clone(),
             from: String::from("client"),
         };
-        Log::new("client", vec![store.to_owned()], link)
+        Log::new(by("writer"), vec![store.to_owned()], link)
     }
 
     /// Runs `future` on the test's runtime.
@@ -308,12 +332,17 @@ impl Cluster {
 
     /// Appends `puts` through `log` once a store leads, and returns their offsets.
     fn append(&self, log: &Log, puts: Vec<Put>) -> std::ops::Range<Offset> {
-        self.until(|| self.run(log.append("writer", puts.clone())))
+        self.until(|| self.run(log.append(puts.clone())))
     }
 
     /// Returns every event of `topic` through `log` once a store leads.
     fn events(&self, log: &Log, topic: &Topic) -> Vec<Event> {
-        self.until(|| self.run(log.range("reader", topic, Offset::default(), usize::MAX)))
+        self.until(|| {
+            self.run(
+                log.by(reader(log))
+                    .range(topic, Offset::default(), usize::MAX),
+            )
+        })
     }
 
     /// Stops every server, returns what each holds on disk, and starts them again.
@@ -455,11 +484,7 @@ const HOSTS: [&str; 3] = ["a", "b", "c"];
 fn an_append_sent_to_a_store_host_the_moment_it_is_configured_is_acknowledged() {
     let cluster = Cluster::new(&["a"], &["a"], true);
     let notes = topic("test:notes");
-    let appended = cluster.run(
-        cluster
-            .log()
-            .append("writer", vec![put(&notes, "k", "1", None)]),
-    );
+    let appended = cluster.run(cluster.log().append(vec![put(&notes, "k", "1", None)]));
     let appended = appended.expect("the store waits for its leader");
     let log = cluster.local("a");
     let events = cluster.events(&log, &notes);
@@ -473,7 +498,7 @@ fn a_client_that_reaches_only_a_follower_has_its_append_acknowledged() {
     // One store leads, so at least two of the three are followers.
     for host in HOSTS {
         let log = cluster.reaching(host);
-        let appended = cluster.run(log.append("writer", vec![put(&notes, host, "1", None)]));
+        let appended = cluster.run(log.append(vec![put(&notes, host, "1", None)]));
         assert!(appended.is_ok(), "through `{host}`: {appended:?}");
     }
     let log = cluster.log();
@@ -504,7 +529,7 @@ fn events_of_every_topic_share_one_order_and_a_batch_is_stored_whole() {
         put(&marks, "m", "3", None),
         put(&notes, "n", "3", Some(When::Absent)),
     ];
-    let refused = cluster.run(log.append("writer", stale));
+    let refused = cluster.run(log.append(stale));
     assert!(
         matches!(refused, Err(Error::Conflict { index: 1, .. })),
         "{refused:?}"
@@ -521,12 +546,12 @@ fn an_append_conditional_on_absent_or_at_holds_only_while_the_key_s_newest_event
     let log = cluster.log();
     let runs = topic("test:runs");
     let claimed = cluster.append(&log, vec![put(&runs, "job", "a", Some(When::Absent))]);
-    let again = cluster.run(log.append("writer", vec![put(&runs, "job", "b", Some(When::Absent))]));
+    let again = cluster.run(log.append(vec![put(&runs, "job", "b", Some(When::Absent))]));
     let newest = Some(claimed.start);
     assert!(matches!(again, Err(Error::Conflict { index: 0, newest: found }) if found == newest));
     let at = |offset| Some(When::At(offset));
     let moved = cluster.append(&log, vec![put(&runs, "job", "c", at(claimed.start))]);
-    let stale = cluster.run(log.append("writer", vec![put(&runs, "job", "d", at(claimed.start))]));
+    let stale = cluster.run(log.append(vec![put(&runs, "job", "d", at(claimed.start))]));
     assert!(
         matches!(stale, Err(Error::Conflict { index: 0, .. })),
         "{stale:?}"
@@ -537,7 +562,7 @@ fn an_append_conditional_on_absent_or_at_holds_only_while_the_key_s_newest_event
     };
     cluster.append(&log, vec![removal]);
     cluster.append(&log, vec![put(&runs, "job", "e", Some(When::Absent))]);
-    let newest = cluster.until(|| cluster.run(log.get("reader", &runs, "job")));
+    let newest = cluster.until(|| cluster.run(log.by(reader(&log)).get(&runs, "job")));
     assert_eq!(newest.and_then(|event| event.value), Some(b"e".to_vec()));
 }
 
@@ -581,12 +606,12 @@ fn a_store_cut_off_answers_a_transient_error_and_holds_every_event_once_healed()
         .expect("the cuts")
         .insert(String::from("c"));
     let cut = cluster.local("c");
-    let answer = cluster.run(cut.append("writer", vec![put(&notes, "k", "2", None)]));
+    let answer = cluster.run(cut.append(vec![put(&notes, "k", "2", None)]));
     assert!(
         answer.as_ref().is_err_and(Error::is_transient),
         "{answer:?}"
     );
-    let read = cluster.run(cut.range("reader", &notes, Offset::default(), 10));
+    let read = cluster.run(cut.by(reader(&cut)).range(&notes, Offset::default(), 10));
     assert!(read.as_ref().is_err_and(Error::is_transient), "{read:?}");
     for value in ["3", "4"] {
         acknowledged.push(u64::from(
@@ -771,7 +796,7 @@ fn a_store_with_an_empty_directory_and_no_initialise_waits_to_be_added() {
     let log = cluster.log();
     let notes = topic("test:notes");
     for _ in 0..3 {
-        let waiting = cluster.run(log.append("writer", vec![put(&notes, "k", "1", None)]));
+        let waiting = cluster.run(log.append(vec![put(&notes, "k", "1", None)]));
         assert!(
             waiting.as_ref().is_err_and(Error::is_transient),
             "{waiting:?}"
@@ -802,7 +827,7 @@ fn next_returns_an_event_appended_after_it_was_called() {
         let (log, notes) = (log.clone(), notes.clone());
         cluster
             .client
-            .spawn(async move { log.next("reader", &notes, first.end).await })
+            .spawn(async move { log.by(reader(&log)).next(&notes, first.end).await })
     };
     std::thread::sleep(Duration::from_millis(500));
     assert!(!waiting.is_finished());
@@ -822,9 +847,12 @@ fn an_author_the_admit_refuses_is_answered_refused() {
     let log = cluster.log();
     let notes = topic("test:notes");
     cluster.append(&log, vec![put(&notes, "k", "1", None)]);
-    let append = cluster.run(log.append(STRANGER, vec![put(&notes, "k", "2", None)]));
+    let append = cluster.run(
+        log.by(by(STRANGER))
+            .append(vec![put(&notes, "k", "2", None)]),
+    );
     assert!(matches!(append, Err(Error::Refused { .. })), "{append:?}");
-    let read = cluster.run(log.get(STRANGER, &notes, "k"));
+    let read = cluster.run(log.by(by(STRANGER)).get(&notes, "k"));
     assert!(matches!(read, Err(Error::Refused { .. })), "{read:?}");
 }
 
@@ -841,7 +869,7 @@ fn two_stores_that_applied_the_same_entries_hold_the_same_events() {
         ];
         cluster.append(&log, batch);
         let conflicting = vec![put(&notes, "k", &value, Some(When::Absent))];
-        let conflict = cluster.run(log.append("writer", conflicting));
+        let conflict = cluster.run(log.append(conflicting));
         assert!(
             matches!(conflict, Err(Error::Conflict { .. })),
             "{conflict:?}"

@@ -11,11 +11,10 @@
 //! the guest is, its memory and its disk's size, is the Mac's own. A guest is deleted with its
 //! directory. A guest has no address.
 
-use bindings::exports::locket::machine::provider as wit;
+use bindings::exports::locket::machine::provider::Guest;
 use locket::component::types;
 use locket::schema::Result;
-use locket::schema::declaration::Platform;
-use locket::schema::provider::{Change, Machine, Outcome, Ports};
+use locket::schema::provider::machine::{Change, Machine, Outcome};
 use locket::setting;
 use provider::Account as _;
 use provider::image::IMAGES;
@@ -31,27 +30,17 @@ pub const GUESTS: &str = "guests";
 /// The component: it exports `locket:machine/provider`.
 struct Component;
 
-impl wit::Guest for Component {
-    async fn plan(
-        machines: Vec<wit::Machine>,
-    ) -> std::result::Result<Vec<wit::Change>, types::Error> {
-        let changes = guests()?
-            .plan(machines.into_iter().map(Machine::from).collect())
-            .await?;
-        Ok(changes.into_iter().map(wit::Change::from).collect())
+impl Guest for Component {
+    async fn plan(machines: Vec<Machine>) -> std::result::Result<Vec<Change>, types::Error> {
+        Ok(guests()?.plan(machines).await?)
     }
 
-    async fn apply(
-        changes: Vec<wit::Change>,
-    ) -> std::result::Result<Vec<wit::Outcome>, types::Error> {
-        let changes = changes.into_iter().map(Change::from).collect();
-        let outcomes = provider::apply(&guests()?, changes).await?;
-        Ok(outcomes.into_iter().map(wit::Outcome::from).collect())
+    async fn apply(changes: Vec<Change>) -> std::result::Result<Vec<Outcome>, types::Error> {
+        Ok(provider::apply(&guests()?, changes).await?)
     }
 
-    async fn machines() -> std::result::Result<Vec<wit::Machine>, types::Error> {
-        let held = guests()?.list().await?;
-        Ok(held.into_iter().map(wit::Machine::from).collect())
+    async fn machines() -> std::result::Result<Vec<Machine>, types::Error> {
+        Ok(guests()?.list().await?)
     }
 }
 
@@ -62,84 +51,6 @@ fn guests() -> Result<Guests> {
         &setting::<String>(IMAGES)?,
         &setting::<String>(locket::schema::setting::LOCKET)?,
     )
-}
-
-impl From<wit::Machine> for Machine {
-    fn from(machine: wit::Machine) -> Machine {
-        Machine {
-            host: machine.host,
-            platform: match machine.platform {
-                wit::Platform::Aarch64Linux => Platform::Aarch64Linux,
-                wit::Platform::X8664Linux => Platform::X86_64Linux,
-                wit::Platform::Aarch64Darwin => Platform::Aarch64Darwin,
-            },
-            settings: machine.settings.into_iter().collect(),
-            image: machine.image,
-            credential: machine.credential,
-            addresses: machine.addresses,
-            ports: Ports {
-                tcp: machine.ports.tcp,
-                udp: machine.ports.udp,
-            },
-        }
-    }
-}
-
-impl From<Machine> for wit::Machine {
-    fn from(machine: Machine) -> wit::Machine {
-        wit::Machine {
-            host: machine.host,
-            platform: match machine.platform {
-                Platform::Aarch64Linux => wit::Platform::Aarch64Linux,
-                Platform::X86_64Linux => wit::Platform::X8664Linux,
-                Platform::Aarch64Darwin => wit::Platform::Aarch64Darwin,
-            },
-            settings: machine.settings.into_iter().collect(),
-            image: machine.image,
-            credential: machine.credential,
-            addresses: machine.addresses,
-            ports: wit::Ports {
-                tcp: machine.ports.tcp,
-                udp: machine.ports.udp,
-            },
-        }
-    }
-}
-
-impl From<wit::Change> for Change<Machine> {
-    fn from(change: wit::Change) -> Change<Machine> {
-        match change {
-            wit::Change::Create(machine) => Change::Create(machine.into()),
-            wit::Change::Update(wit::Update { from, to }) => Change::Update {
-                from: from.into(),
-                to: to.into(),
-            },
-            wit::Change::Delete(machine) => Change::Delete(machine.into()),
-        }
-    }
-}
-
-impl From<Change<Machine>> for wit::Change {
-    fn from(change: Change<Machine>) -> wit::Change {
-        match change {
-            Change::Create(machine) => wit::Change::Create(machine.into()),
-            Change::Update { from, to } => wit::Change::Update(wit::Update {
-                from: from.into(),
-                to: to.into(),
-            }),
-            Change::Delete(machine) => wit::Change::Delete(machine.into()),
-        }
-    }
-}
-
-impl From<Outcome<Machine>> for wit::Outcome {
-    fn from(outcome: Outcome<Machine>) -> wit::Outcome {
-        match outcome {
-            Outcome::Made(machine) => wit::Outcome::Made(machine.into()),
-            Outcome::Deleted => wit::Outcome::Deleted,
-            Outcome::Failed(reason) => wit::Outcome::Failed(reason),
-        }
-    }
 }
 
 /// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Component`].
@@ -153,6 +64,7 @@ mod bindings {
         world: "locket:hypervisor-component/hypervisor",
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
+            "locket:machine/types@1.0.0": ::locket::schema::provider::machine,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,

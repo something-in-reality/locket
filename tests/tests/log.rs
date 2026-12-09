@@ -8,14 +8,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kernel::test::Locket;
-use kernel::{Function, Native};
+use runtime::Native;
+use schema::Schema;
 use schema::declaration::{Use, World};
-use schema::log::Position;
+use schema::log::{Position, Put};
+use schema::native::Request;
 use schema::{Error, Name, Topic};
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// What the guest exports to the tests.
@@ -28,7 +30,7 @@ const TEST: &str = "test";
 const NOTES: &str = "test:notes@1";
 
 /// `log:app/app`'s `contention`.
-#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 struct Contention {
     failed: bool,
     current: Option<Vec<u8>>,
@@ -36,7 +38,7 @@ struct Contention {
 }
 
 /// `log:app/app`'s `refusal`.
-#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 enum Refusal {
     NoSuchStore,
     AccessDenied,
@@ -45,7 +47,7 @@ enum Refusal {
 }
 
 /// `log:app/app`'s `delivery`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 struct Delivery {
     topic: String,
     data: Vec<u8>,
@@ -54,19 +56,47 @@ struct Delivery {
 }
 
 /// `log:app/app`'s `change`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 struct Change {
     key: String,
     value: Option<Vec<u8>>,
     read: Option<Vec<u8>>,
 }
 
+/// States a function of `log:app/app` as a request: its parameters, its name, and the `ok` of
+/// its `result`.
+macro_rules! function {
+    ($request:ident ($($parameter:ty),*) = $function:literal -> $response:ty) => {
+        #[doc = concat!("`log:app/app`'s `", $function, "`.")]
+        #[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+        struct $request($($parameter),*);
+
+        impl Request for $request {
+            const INTERFACE: &'static str = APP;
+            const FUNCTION: &'static str = $function;
+            type Response = $response;
+        }
+    };
+}
+
+function!(Set(String, String, Vec<u8>) = "set" -> ());
+function!(Get(String, String) = "get" -> Option<Vec<u8>>);
+function!(Delete(String, String) = "delete" -> ());
+function!(Contend(String, String, Vec<u8>, Vec<u8>) = "contend" -> Contention);
+function!(Probe(String, String) = "probe" -> Option<Refusal>);
+function!(Publish(String, Vec<u8>) = "publish" -> ());
+function!(Keys(String) = "keys" -> Vec<String>);
+function!(Watched() = "watched" -> Vec<Change>);
+function!(Handled() = "handled" -> Vec<Delivery>);
+
 /// A component of the guest: its name, its hosts, and the topics its grant states.
 type App<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, &'a [Use])]);
 
-/// A test locket, `log` on every host.
+/// A test locket, `log` on every host, and the runtime's kernel of [`Sender`] on each host,
+/// which the tests send as.
 struct Test {
     locket: Locket,
+    senders: Arc<Mutex<BTreeMap<String, runtime::Kernel>>>,
 }
 
 /// Returns the file of the guest.
@@ -100,7 +130,15 @@ async fn built(hosts: &[&str], stores: &[&str], apps: &[App<'_>]) -> Test {
         imports: vec![APP.to_owned()],
         exports: Vec::new(),
     };
-    builder = builder.stores(stores).native(hosts, sender, |_, _| Sender);
+    let senders: Arc<Mutex<BTreeMap<String, runtime::Kernel>>> = Arc::default();
+    let held = senders.clone();
+    builder = builder
+        .stores(stores)
+        .native(hosts, sender, move |host, kernel| {
+            let mut held = held.lock().expect("the senders' lock");
+            held.insert(host.to_owned(), kernel);
+            Sender
+        });
     for &(name, placed, grants) in apps {
         let grants: BTreeMap<Topic, BTreeSet<Use>> = grants
             .iter()
@@ -116,34 +154,25 @@ async fn built(hosts: &[&str], stores: &[&str], apps: &[App<'_>]) -> Test {
     }
     Test {
         locket: builder.build().await,
+        senders,
     }
 }
 
-/// Asks `function` of `log:app/app` of `component` on `host` with `params`, and returns its
-/// result, a `result<R, error>`.
-fn ask<P: Serialize + Send + 'static, R: DeserializeOwned + Send + 'static>(
+/// Asks `request` of `log:app/app` of `component` on `host`, as [`Sender`] there, and returns
+/// the `ok` of its `result`.
+fn ask<R: Request>(
     test: &Test,
     host: &str,
     component: &str,
-    function: &str,
-    params: P,
-) -> impl Future<Output = Result<R, Error>> + use<P, R> {
-    let kernel = test.locket.host(host).clone();
-    let (host, component, function) = (
-        host.parse::<Name>().expect("a host's name"),
-        component.to_owned(),
-        function.to_owned(),
-    );
+    request: R,
+) -> impl Future<Output = Result<R::Response, Error>> + use<R> {
+    let kernel = test.senders.lock().expect("the senders' lock")[host].clone();
+    let component = component.parse::<Name>().expect("a component's name");
     async move {
-        let function = Function {
-            component: &component,
-            interface: APP,
-            name: &function,
-        };
         let response = kernel
-            .call::<P, Result<R, Error>>(TEST, function, Some(&host), params)
+            .request(&Name::from_static(TEST), None, &component, request)
             .await?;
-        response.value
+        Ok(response.value)
     }
 }
 
@@ -210,8 +239,18 @@ async fn a_component_s_first_set_sent_the_moment_the_locket_is_built_and_redecla
     let test = built(&["a", "b"], &["a"], apps).await;
     redeclare(&test, |_| ());
     within(60, test.locket.running()).await;
-    let on_a = ask::<_, ()>(&test, "a", "app", "set", (NOTES, "a", bytes("v")));
-    let on_b = ask::<_, ()>(&test, "b", "app", "set", (NOTES, "b", bytes("v")));
+    let on_a = ask(
+        &test,
+        "a",
+        "app",
+        Set(Into::into(NOTES), Into::into("a"), Into::into(bytes("v"))),
+    );
+    let on_b = ask(
+        &test,
+        "b",
+        "app",
+        Set(Into::into(NOTES), Into::into("b"), Into::into(bytes("v"))),
+    );
     assert_eq!(on_a.await, Ok(()));
     assert_eq!(on_b.await, Ok(()));
 }
@@ -224,24 +263,46 @@ async fn a_component_on_a_host_that_is_no_store_host_sets_a_key_and_reads_it_bac
         &[("app", &["b"], &[(NOTES, READ_PRODUCE)])],
     )
     .await;
-    until(|| ask::<_, ()>(&test, "b", "app", "set", (NOTES, "k", bytes("v")))).await;
-    let read: Option<Vec<u8>> = until(|| ask(&test, "b", "app", "get", (NOTES, "k"))).await;
+    until(|| {
+        ask(
+            &test,
+            "b",
+            "app",
+            Set(Into::into(NOTES), Into::into("k"), Into::into(bytes("v"))),
+        )
+    })
+    .await;
+    let read: Option<Vec<u8>> =
+        until(|| ask(&test, "b", "app", Get(Into::into(NOTES), Into::into("k")))).await;
     assert_eq!(read, Some(bytes("v")));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_swap_fails_with_cas_failed_once_another_component_has_set_the_key() {
     let test = locket(&["a"], &["a"], &[("app", &["a"], &[(NOTES, READ_PRODUCE)])]).await;
-    until(|| ask::<_, ()>(&test, "a", "app", "set", (NOTES, "k", bytes("first")))).await;
-    let params = (NOTES, "k", bytes("changed"), bytes("swapped"));
-    let contention: Contention = until(|| ask(&test, "a", "app", "contend", params.clone())).await;
+    until(|| {
+        ask(
+            &test,
+            "a",
+            "app",
+            Set(
+                Into::into(NOTES),
+                Into::into("k"),
+                Into::into(bytes("first")),
+            ),
+        )
+    })
+    .await;
+    let params = Contend(NOTES.into(), "k".into(), bytes("changed"), bytes("swapped"));
+    let contention: Contention = until(|| ask(&test, "a", "app", params.clone())).await;
     let expected = Contention {
         failed: true,
         current: Some(bytes("changed")),
         retried: true,
     };
     assert_eq!(contention, expected);
-    let read: Option<Vec<u8>> = until(|| ask(&test, "a", "app", "get", (NOTES, "k"))).await;
+    let read: Option<Vec<u8>> =
+        until(|| ask(&test, "a", "app", Get(Into::into(NOTES), Into::into("k")))).await;
     assert_eq!(read, Some(bytes("swapped")));
 }
 
@@ -253,10 +314,18 @@ async fn a_topic_outside_the_grant_is_access_denied_for_each_use() {
     let grants: &[(&str, &[Use])] = &[(READ, &[Use::Read]), (WRITE, &[Use::Produce])];
     let test = locket(&["a"], &["a"], &[("app", &["a"], grants)]).await;
     // The log answers before any refusal is asked of it.
-    until(|| ask::<_, ()>(&test, "a", "app", "set", (WRITE, "k", bytes("v")))).await;
-    until(|| ask::<_, Option<Vec<u8>>>(&test, "a", "app", "get", (READ, "k"))).await;
+    until(|| {
+        ask(
+            &test,
+            "a",
+            "app",
+            Set(Into::into(WRITE), Into::into("k"), Into::into(bytes("v"))),
+        )
+    })
+    .await;
+    until(|| ask(&test, "a", "app", Get(Into::into(READ), Into::into("k")))).await;
     let probe = |how: &'static str, topic: &'static str| {
-        ask::<_, Option<Refusal>>(&test, "a", "app", "probe", (how, topic))
+        ask(&test, "a", "app", Probe(Into::into(how), Into::into(topic)))
     };
     let uses = [
         "get",
@@ -309,14 +378,22 @@ async fn a_watcher_is_told_the_topic_as_it_stands_when_it_starts_then_each_chang
     ];
     let test = locket(&["a"], &["a"], apps).await;
     for (key, value) in [("x", "1"), ("y", "1"), ("x", "2")] {
-        until(|| ask::<_, ()>(&test, "a", "writer", "set", (NOTES, key, bytes(value)))).await;
+        until(|| {
+            ask(
+                &test,
+                "a",
+                "writer",
+                Set(Into::into(NOTES), Into::into(key), Into::into(bytes(value))),
+            )
+        })
+        .await;
     }
     // The board starts once the topic holds events.
     redeclare(&test, |declaration| {
         let board = declaration.components.get_mut("board").expect("the board");
         board.hosts = vec![Name::from_static("a")];
     });
-    let watched = || ask::<_, Vec<Change>>(&test, "a", "board", "watched", ());
+    let watched = || ask(&test, "a", "board", Watched());
     let told = |key: &str, value: Option<&str>| Change {
         key: key.into(),
         value: value.map(bytes),
@@ -324,8 +401,24 @@ async fn a_watcher_is_told_the_topic_as_it_stands_when_it_starts_then_each_chang
     };
     let standing = once(watched, |watched| watched.len() >= 2).await;
     assert_eq!(standing, [told("y", Some("1")), told("x", Some("2"))]);
-    until(|| ask::<_, ()>(&test, "a", "writer", "set", (NOTES, "z", bytes("3")))).await;
-    until(|| ask::<_, ()>(&test, "a", "writer", "delete", (NOTES, "y"))).await;
+    until(|| {
+        ask(
+            &test,
+            "a",
+            "writer",
+            Set(Into::into(NOTES), Into::into("z"), Into::into(bytes("3"))),
+        )
+    })
+    .await;
+    until(|| {
+        ask(
+            &test,
+            "a",
+            "writer",
+            Delete(Into::into(NOTES), Into::into("y")),
+        )
+    })
+    .await;
     let changed = once(watched, |watched| watched.len() >= 4).await;
     assert_eq!(changed[2..], [told("z", Some("3")), told("y", None)]);
 }
@@ -342,12 +435,32 @@ async fn a_watcher_that_was_down_is_told_only_each_key_s_newest_event() {
     ];
     let test = locket(&["a"], &["a"], apps).await;
     // The board traps when it is told `t`, and is down while `x` changes.
-    until(|| ask::<_, ()>(&test, "a", "writer", "set", (NOTES, "t", bytes("trap")))).await;
+    until(|| {
+        ask(
+            &test,
+            "a",
+            "writer",
+            Set(
+                Into::into(NOTES),
+                Into::into("t"),
+                Into::into(bytes("trap")),
+            ),
+        )
+    })
+    .await;
     for value in ["1", "2", "3"] {
-        until(|| ask::<_, ()>(&test, "a", "writer", "set", (NOTES, "x", bytes(value)))).await;
+        until(|| {
+            ask(
+                &test,
+                "a",
+                "writer",
+                Set(Into::into(NOTES), Into::into("x"), Into::into(bytes(value))),
+            )
+        })
+        .await;
     }
     let watched = once(
-        || ask::<_, Vec<Change>>(&test, "a", "board", "watched", ()),
+        || ask(&test, "a", "board", Watched()),
         |watched| watched.iter().any(|told| told.key == "x"),
     )
     .await;
@@ -362,10 +475,18 @@ async fn a_consumer_is_handed_each_event_once_in_order_and_one_that_keeps_failin
     let grants: &[(&str, &[Use])] = &[(NOTES, &[Use::Produce, Use::Consume]), (DEAD, &[Use::Read])];
     let test = locket(&["a"], &["a"], &[("app", &["a"], grants)]).await;
     for data in ["one", "fail-two", "poison", "three"] {
-        until(|| ask::<_, ()>(&test, "a", "app", "publish", (NOTES, bytes(data)))).await;
+        until(|| {
+            ask(
+                &test,
+                "a",
+                "app",
+                Publish(Into::into(NOTES), Into::into(bytes(data))),
+            )
+        })
+        .await;
     }
     let handled = once(
-        || ask::<_, Vec<Delivery>>(&test, "a", "app", "handled", ()),
+        || ask(&test, "a", "app", Handled()),
         |handled| handled.len() >= 3,
     )
     .await;
@@ -387,7 +508,7 @@ async fn a_consumer_is_handed_each_event_once_in_order_and_one_that_keeps_failin
     assert!(metadata.contains_key("offset") && metadata.contains_key("time"));
     assert!(handled.iter().all(|handled| handled.topic == NOTES));
     let dead = once(
-        || ask::<_, Vec<String>>(&test, "a", "app", "keys", (DEAD,)),
+        || ask(&test, "a", "app", Keys(Into::into(DEAD))),
         |keys| !keys.is_empty(),
     )
     .await;
@@ -404,10 +525,18 @@ async fn a_consumer_restarted_is_handed_events_from_its_position() {
     ];
     let test = locket(&["a", "b"], &["a"], &[("app", &["a", "b"], grants)]).await;
     for data in ["one", "two"] {
-        until(|| ask::<_, ()>(&test, "a", "app", "publish", (NOTES, bytes(data)))).await;
+        until(|| {
+            ask(
+                &test,
+                "a",
+                "app",
+                Publish(Into::into(NOTES), Into::into(bytes(data))),
+            )
+        })
+        .await;
     }
     let handled = once(
-        || ask::<_, Vec<Delivery>>(&test, "a", "app", "handled", ()),
+        || ask(&test, "a", "app", Handled()),
         |handled| handled.len() == 2,
     )
     .await;
@@ -420,7 +549,14 @@ async fn a_consumer_restarted_is_handed_events_from_its_position() {
         .expect("an offset");
     // The position is appended once the handler answers.
     once(
-        || ask::<_, Option<Vec<u8>>>(&test, "a", "app", "get", (POSITION, "app test:notes@1")),
+        || {
+            ask(
+                &test,
+                "a",
+                "app",
+                Get(Into::into(POSITION), Into::into("app test:notes@1")),
+            )
+        },
         |position| {
             let position = position.as_deref().map(schema::decode::<Position>);
             position.is_some_and(|position| position.is_ok_and(|held| held.offset == offset))
@@ -432,9 +568,17 @@ async fn a_consumer_restarted_is_handed_events_from_its_position() {
         let app = declaration.components.get_mut("app").expect("the app");
         app.hosts = vec![Name::from_static("b"), Name::from_static("a")];
     });
-    until(|| ask::<_, ()>(&test, "b", "app", "publish", (NOTES, bytes("three")))).await;
+    until(|| {
+        ask(
+            &test,
+            "b",
+            "app",
+            Publish(Into::into(NOTES), Into::into(bytes("three"))),
+        )
+    })
+    .await;
     let handled = once(
-        || ask::<_, Vec<Delivery>>(&test, "b", "app", "handled", ()),
+        || ask(&test, "b", "app", Handled()),
         |handled| !handled.is_empty(),
     )
     .await;
@@ -447,19 +591,35 @@ async fn with_the_store_host_cut_off_a_request_is_answered_an_error_and_delivery
  {
     let grants: &[(&str, &[Use])] = &[(NOTES, &[Use::Read, Use::Produce, Use::Consume])];
     let test = locket(&["a", "b"], &["a"], &[("app", &["b"], grants)]).await;
-    until(|| ask::<_, ()>(&test, "b", "app", "publish", (NOTES, bytes("one")))).await;
-    let handled = || ask::<_, Vec<Delivery>>(&test, "b", "app", "handled", ());
+    until(|| {
+        ask(
+            &test,
+            "b",
+            "app",
+            Publish(Into::into(NOTES), Into::into(bytes("one"))),
+        )
+    })
+    .await;
+    let handled = || ask(&test, "b", "app", Handled());
     once(handled, |handled| handled.len() == 1).await;
     let (a, b) = (test.locket.host("a").id(), test.locket.host("b").id());
     test.locket.network().partition(a, b);
     let read = within(
         30,
-        ask::<_, Option<Vec<u8>>>(&test, "b", "app", "get", (NOTES, "k")),
+        ask(&test, "b", "app", Get(Into::into(NOTES), Into::into("k"))),
     )
     .await;
     assert!(read.is_err(), "{read:?}");
     test.locket.network().heal(a, b);
-    until(|| ask::<_, ()>(&test, "b", "app", "publish", (NOTES, bytes("two")))).await;
+    until(|| {
+        ask(
+            &test,
+            "b",
+            "app",
+            Publish(Into::into(NOTES), Into::into(bytes("two"))),
+        )
+    })
+    .await;
     // Delivery is at least once: `one` may be handed again, its position not yet appended.
     let two = |handled: &Vec<Delivery>| handled.iter().any(|handled| handled.data == bytes("two"));
     once(handled, two).await;
@@ -469,12 +629,33 @@ async fn with_the_store_host_cut_off_a_request_is_answered_an_error_and_delivery
 async fn a_component_reads_the_newest_event_of_a_topic_with_no_key_as_the_empty_key() {
     let test = locket(&["a"], &["a"], &[("app", &["a"], &[(NOTES, READ_PRODUCE)])]).await;
     for data in ["one", "two"] {
-        until(|| ask::<_, ()>(&test, "a", "app", "publish", (NOTES, bytes(data)))).await;
+        until(|| {
+            ask(
+                &test,
+                "a",
+                "app",
+                Publish(Into::into(NOTES), Into::into(bytes(data))),
+            )
+        })
+        .await;
     }
-    until(|| ask::<_, ()>(&test, "a", "app", "set", (NOTES, "k", bytes("keyed")))).await;
-    let read: Option<Vec<u8>> = until(|| ask(&test, "a", "app", "get", (NOTES, ""))).await;
+    until(|| {
+        ask(
+            &test,
+            "a",
+            "app",
+            Set(
+                Into::into(NOTES),
+                Into::into("k"),
+                Into::into(bytes("keyed")),
+            ),
+        )
+    })
+    .await;
+    let read: Option<Vec<u8>> =
+        until(|| ask(&test, "a", "app", Get(Into::into(NOTES), Into::into("")))).await;
     assert_eq!(read, Some(bytes("two")));
-    let keys: Vec<String> = until(|| ask(&test, "a", "app", "keys", (NOTES,))).await;
+    let keys: Vec<String> = until(|| ask(&test, "a", "app", Keys(Into::into(NOTES)))).await;
     assert_eq!(keys, ["", "k"]);
 }
 
@@ -485,9 +666,17 @@ async fn a_watcher_is_told_an_event_with_no_key_as_a_value_set_at_the_empty_key(
         ("board", &["a"], &[(NOTES, &[Use::Read, Use::Watch])]),
     ];
     let test = locket(&["a"], &["a"], apps).await;
-    until(|| ask::<_, ()>(&test, "a", "writer", "publish", (NOTES, bytes("one")))).await;
+    until(|| {
+        ask(
+            &test,
+            "a",
+            "writer",
+            Publish(Into::into(NOTES), Into::into(bytes("one"))),
+        )
+    })
+    .await;
     let watched = once(
-        || ask::<_, Vec<Change>>(&test, "a", "board", "watched", ()),
+        || ask(&test, "a", "board", Watched()),
         |watched| !watched.is_empty(),
     )
     .await;
@@ -500,14 +689,82 @@ async fn a_watcher_is_told_an_event_with_no_key_as_a_value_set_at_the_empty_key(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_value_set_through_kernel_events_is_read_by_a_component_and_the_reverse() {
+async fn a_value_the_operator_appends_is_read_by_a_component_and_the_reverse() {
     let test = locket(&["a"], &["a"], &[("app", &["a"], &[(NOTES, READ_PRODUCE)])]).await;
-    let events = test.locket.log("a").events().expect("`log` has events");
+    let operator = test
+        .locket
+        .operator([], test.locket.directories("operator"));
+    let operator = operator
+        .await
+        .start()
+        .await
+        .expect("the operator's kernel starts");
+    operator
+        .declare(test.locket.sign(test.locket.declaration()))
+        .expect("the operator's kernel applies the declaration");
+    let log = operator.log().clone();
     let notes = NOTES.parse::<Topic>().expect("a topic");
-    until(|| events.set("app", &notes, "k1", Some(bytes("v1")))).await;
-    let read: Option<Vec<u8>> = until(|| ask(&test, "a", "app", "get", (NOTES, "k1"))).await;
+    let put = Put {
+        topic: notes.clone(),
+        key: "k1".into(),
+        value: Some(bytes("v1")),
+        when: None,
+    };
+    until(|| async { log.append(vec![put.clone()]).await.map_err(Error::from) }).await;
+    let read: Option<Vec<u8>> =
+        until(|| ask(&test, "a", "app", Get(NOTES.into(), "k1".into()))).await;
     assert_eq!(read, Some(bytes("v1")));
-    until(|| ask::<_, ()>(&test, "a", "app", "set", (NOTES, "k2", bytes("v2")))).await;
-    let read = once(|| events.get("app", &notes, "k2"), Option::is_some).await;
-    assert_eq!(read, Some(bytes("v2")));
+    until(|| {
+        ask(
+            &test,
+            "a",
+            "app",
+            Set(NOTES.into(), "k2".into(), bytes("v2")),
+        )
+    })
+    .await;
+    let read = once(
+        || async { log.get(&notes, "k2").await.map_err(Error::from) },
+        Option::is_some,
+    )
+    .await;
+    let author = read.as_ref().map(|event| event.author.to_string());
+    assert_eq!(author.as_deref(), Some("component:app@a"));
+    assert_eq!(read.and_then(|event| event.value), Some(bytes("v2")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_component_of_the_operator_s_kernel_reaches_nothing_outside_its_grants() {
+    const READ: &str = "test:read@1";
+    const NONE: &str = "test:none@1";
+    let grants: &[(&str, &[Use])] = &[(READ, &[Use::Read])];
+    let test = locket(&["a"], &["a"], &[("app", &["a"], grants)]).await;
+    let mut app = test.locket.declaration().components["app"].clone();
+    app.hosts = Vec::new();
+    let app_name = Name::from_static("app");
+    let operator = test.locket.operator(
+        [(app_name.clone(), app)],
+        test.locket.directories("operator"),
+    );
+    let operator = operator
+        .await
+        .start()
+        .await
+        .expect("the operator's kernel starts");
+    operator
+        .declare(test.locket.sign(test.locket.declaration()))
+        .expect("the operator's kernel applies the declaration");
+    let probe = |how: &str, topic: &str| {
+        let probe = Probe(how.into(), topic.into());
+        let (operator, app_name) = (operator.clone(), app_name.clone());
+        async move {
+            let answer = operator.request(None, &app_name, probe).await;
+            answer.map(|answer| answer.value)
+        }
+    };
+    until(|| probe("get", READ)).await;
+    for (how, topic) in [("get", NONE), ("set", NONE), ("set", READ)] {
+        let refused = until(|| probe(how, topic)).await;
+        assert_eq!(refused, Some(Refusal::AccessDenied), "{how} of {topic}");
+    }
 }

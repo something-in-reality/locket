@@ -24,7 +24,6 @@ test-utils = [
   "net/test-utils",
   "runtime/test-utils",
   "blob/test-utils",
-  "dep:bytes",
   "dep:blake3",
   "dep:hex",
   "dep:http",
@@ -37,13 +36,18 @@ identity.workspace = true
 schema.workspace = true
 net.workspace = true
 runtime.workspace = true
-log = { workspace = true, features = ["native"] }
+log.workspace = true
 blob.workspace = true
 ssh.workspace = true
 # The ALPN of the protocol of the host's blob store.
 iroh-blobs.workspace = true
 futures.workspace = true
+bytes.workspace = true
 serde.workspace = true
+# A native component's link, and native code's call of an export.
+wasmtime.workspace = true
+# The kernel's own tasks, aborted once it is dropped.
+tokio-util = { workspace = true, features = ["rt"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "signal", "time"] }
 # `locket-kernel`: its arguments, and its diagnostics on standard error.
@@ -51,7 +55,7 @@ clap.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 # The test locket: its release, its root seed, its requests of `wasi:http`, its directories.
-bytes = { workspace = true, optional = true }
+
 blake3 = { workspace = true, optional = true }
 hex = { workspace = true, optional = true }
 http = { workspace = true, optional = true }

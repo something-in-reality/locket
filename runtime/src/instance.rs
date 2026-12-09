@@ -3,8 +3,8 @@
 //!
 //! The task reads the component's WebAssembly from the host's store, compiles and links it, and
 //! runs an instance in one `run_concurrent` loop that runs each job it is handed concurrently with
-//! the others: a call of an export, a request of its `wasi:http/handler`, an event told its
-//! watcher or a message handed its consumer. A trap ends the instance; the jobs in flight are
+//! the others: a call of an export, a request of its `wasi:http/handler`, or native code's call
+//! of an export with its own bindings. A trap ends the instance; the jobs in flight are
 //! dropped, so their requests are answered [`Error::Retry`], and a new instance starts after
 //! [`backoff`].
 
@@ -30,7 +30,6 @@ use wasmtime_wasi_http::WasiHttpView as _;
 use wasmtime_wasi_http::handler::{Prepared, Proxy};
 use wasmtime_wasi_http::p3::bindings::Service;
 
-use crate::bindings::{self, incoming_handler, watcher};
 use crate::inner::{Inner, lock};
 use crate::message::Message;
 use crate::state::State;
@@ -57,6 +56,9 @@ enum Ended {
     /// The component is native, and is not loaded.
     #[error("a native component is not loaded")]
     Native,
+    /// Its WebAssembly is not read from the store.
+    #[error("reading its WebAssembly failed")]
+    Read(#[source] Error),
     /// Its WebAssembly is no component.
     #[error("compiling failed")]
     Compile(#[source] Box<dyn std::error::Error + Send + Sync>),
@@ -88,16 +90,18 @@ type Job = Box<dyn for<'a> FnOnce(&'a Accessor<State>, &'a Exports) -> Call<'a> 
 pub(crate) struct Jobs {
     name: Arc<str>,
     jobs: mpsc::UnboundedSender<Job>,
+    shown: Shown,
 }
 
 impl Jobs {
     /// Runs `job` in the instance's loop, concurrently with the others, and returns what it
-    /// returns: a trap, or its own answer.
+    /// returns: a trap, or its own answer. A job handed while the component loads waits for its
+    /// instance.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] where the instance is not running, ends before `job` does, or
-    /// traps in it.
+    /// Returns [`Error::Retry`] where the component failed to load or the instance ended before
+    /// `job` did, with why, or the instance traps in it.
     async fn call<R, F>(&self, job: F) -> Result<R>
     where
         R: Send + 'static,
@@ -112,7 +116,13 @@ impl Jobs {
         if self.jobs.send(job).is_err() {
             return Err(Error::Retry(format!("`{}` stopped", self.name)));
         }
-        let ended = || Error::Retry(format!("`{}` is not running", self.name));
+        let ended = || {
+            let why = match lock(&self.shown.state).clone() {
+                kernel::State::Running => String::from("its instance ended"),
+                kernel::State::Waiting(why) | kernel::State::Restarting(why) => why,
+            };
+            Error::Retry(format!("`{}` is not running: {why}", self.name))
+        };
         let answered = answer.await.map_err(|_| ended())?;
         answered.map_err(|trap| Error::Retry(format!("{trap:#}")))
     }
@@ -146,48 +156,16 @@ impl Jobs {
             .unwrap_or_else(|_| web::status(http::StatusCode::SERVICE_UNAVAILABLE))
     }
 
-    /// Tells the exported `locket:keyvalue/watcher` that `key` of `bucket` holds `value`, or,
-    /// where `None`, was removed.
-    pub(crate) async fn tell(
-        &self,
-        bucket: bindings::Bucket,
-        key: String,
-        value: Option<Vec<u8>>,
-    ) -> Result<()> {
-        self.call(move |accessor, exports| {
-            Box::pin(async move {
-                let watcher = accessor.with(|mut store| {
-                    let pre = exports.instance.instance_pre(&store);
-                    watcher::GuestIndices::new(&pre)?.load(&mut store, &exports.instance)
-                })?;
-                let bucket = accessor.with(|mut store| store.get().table.push(bucket))?;
-                match value {
-                    Some(value) => watcher.call_on_set(accessor, bucket, key, value).await,
-                    None => watcher.call_on_delete(accessor, bucket, key).await,
-                }
-            })
-        })
-        .await
-    }
-
-    /// Hands `message` to the exported `locket:messaging/incoming-handler`: `Err` with why the
-    /// handler fails it.
-    pub(crate) async fn hand(
-        &self,
-        message: bindings::Message,
-    ) -> Result<std::result::Result<(), String>> {
-        self.call(move |accessor, exports| {
-            Box::pin(async move {
-                let handler = accessor.with(|mut store| {
-                    let pre = exports.instance.instance_pre(&store);
-                    incoming_handler::GuestIndices::new(&pre)?.load(&mut store, &exports.instance)
-                })?;
-                let message = accessor.with(|mut store| store.get().table.push(message))?;
-                let handled = handler.call_handle(accessor, message).await?;
-                Ok(handled.map_err(|error| format!("{error:?}")))
-            })
-        })
-        .await
+    /// Runs `call` with the instance, in its loop.
+    pub(crate) async fn instance<R, F>(&self, call: F) -> Result<R>
+    where
+        R: Send + 'static,
+        F: for<'a> FnOnce(&'a Accessor<State>, Instance) -> BoxFuture<'a, wasmtime::Result<R>>
+            + Send
+            + 'static,
+    {
+        self.call(move |accessor, exports| call(accessor, exports.instance))
+            .await
     }
 }
 
@@ -226,6 +204,7 @@ impl Slot {
             jobs: Jobs {
                 name: name.as_str().into(),
                 jobs,
+                shown: shown.clone(),
             },
             shown,
             _task: AbortOnDropHandle::new(tokio::spawn(task.supervise())),
@@ -284,12 +263,14 @@ struct Task {
 }
 
 impl Task {
-    /// Loads the component and runs one instance at a time, each until it traps.
+    /// Loads the component and runs one instance at a time, each until it traps. Jobs handed
+    /// while it loads wait for the instance; those handed while it waits to restart are answered
+    /// with why it failed.
     async fn supervise(mut self) {
         let mut failures = 0;
         let mut generation = 0;
         loop {
-            let loaded = match self.refusing(self.load()).await {
+            let loaded = match self.load().await {
                 Ok(loaded) => loaded,
                 Err(ended) => {
                     self.ended("loading failed", &ended);
@@ -338,19 +319,14 @@ impl Task {
 
     /// Reads, compiles and links the component.
     fn load(&self) -> impl Future<Output = std::result::Result<Loaded, Ended>> + use<> {
-        let (inner, source, shown) = (
-            self.inner.clone(),
-            self.component.source.clone(),
-            self.shown.clone(),
-        );
+        let (inner, source) = (self.inner.clone(), self.component.source.clone());
         let (name, declaration) = (self.name.clone(), self.declaration.clone());
         async move {
             let Source::Blob(object) = source else {
                 return Err(Ended::Native);
             };
-            let wasm = read(&inner, object.hash, &shown)
-                .await
-                .ok_or(Ended::Stopped)?;
+            let read = inner.upgrade().ok_or(Ended::Stopped)?.read(object.hash);
+            let wasm = read.await.map_err(Ended::Read)?;
             let component = runtime::compile(object.hash, wasm)
                 .await
                 .map_err(|error| Ended::Compile(error.into()))?;
@@ -502,25 +478,6 @@ async fn answer(
         Ok(Ok(response)) => response,
         Ok(Err(error)) => web::failed(&error),
         Err(_) => web::status(http::StatusCode::SERVICE_UNAVAILABLE),
-    }
-}
-
-/// Returns the WebAssembly of the blob `hash` from the host's store; waits while the store does
-/// not hold it and no store host serves it.
-///
-/// Returns `None` once the kernel stops.
-async fn read(inner: &Weak<Inner>, hash: schema::Hash, shown: &Shown) -> Option<bytes::Bytes> {
-    let mut failures = 0;
-    loop {
-        let read = inner.upgrade()?.read(hash);
-        match read.await {
-            Ok(wasm) => return Some(wasm),
-            Err(error) => {
-                shown.set(kernel::State::Waiting(format!("blob {hash}: {error}")));
-                failures += 1;
-                tokio::time::sleep(backoff(failures)).await;
-            }
-        }
     }
 }
 

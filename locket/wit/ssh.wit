@@ -1,0 +1,11 @@
+package locket:ssh@1.0.0;
+
+/// The remote shell. Native in every host's kernel.
+interface ssh {
+    use locket:component/types@1.0.0.{error};
+
+    /// Opens a session: one OpenSSH `sshd -i`, whose standard input is `input` and whose standard
+    /// output is the stream answered, which ends with an error where sshd exits other than 0.
+    open: async func(input: stream<u8>)
+        -> result<tuple<stream<u8>, future<result<_, error>>>, error>;
+}

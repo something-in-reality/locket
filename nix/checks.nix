@@ -16,7 +16,7 @@
 #   each path its modules state from the pool, a unit's state directory among them, its own state
 #   and the kernel's as cache; a user reads their sealed files, a file's path below their home
 #   linked to their copy; a unit that reads a sealed file loads it as a credential, starts once it
-#   is written and restarts each time it changes; a unit no module defines reads none.
+#   is written and restarts each time it changes.
 #
 # Each holds once it evaluates, and builds nothing but an empty file. The fixtures are read from the
 # flake's source, so each of their files is one git tracks.
@@ -213,7 +213,6 @@
 
       reader = exeter.systemd.services.mail;
       restart = exeter.systemd.paths.locket-secrets-mail.pathConfig;
-      york = chain.nixosConfigurations.york.config;
 
       modules = [
         {
@@ -288,15 +287,6 @@
             inherit (reader) serviceConfig unitConfig;
             inherit restart;
           };
-        }
-        {
-          rule = "a unit no module defines reads no sealed file";
-          held = lib.any (
-            assertion: !assertion.assertion && lib.hasInfix "`missing`" assertion.message
-          ) york.assertions;
-          got = map (assertion: assertion.message) (
-            lib.filter (assertion: !assertion.assertion) york.assertions
-          );
         }
       ];
     in

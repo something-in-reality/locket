@@ -50,10 +50,10 @@ pub enum Error {
     Store(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The log failed, or refused.
     #[error("the log failed")]
-    Log(#[from] log::Error),
-    /// The kernel did not reach another host's store.
-    #[error("the kernel did not reach the host")]
-    Kernel(#[from] schema::Error),
+    Log(#[source] schema::Error),
+    /// Another kernel's store was not reached.
+    #[error("the kernel's store was not reached")]
+    Network(#[source] std::io::Error),
     /// An event of a container holds no object.
     #[error("an object's event does not decode")]
     Decode(#[source] schema::Error),
@@ -71,9 +71,9 @@ impl Error {
             | Error::Room { .. }
             | Error::Pull(_)
             | Error::Store(_)
-            | Error::Undeclared => true,
-            Error::Log(error) => error.is_transient(),
-            Error::Kernel(error) => matches!(error, schema::Error::Retry(_)),
+            | Error::Undeclared
+            | Error::Network(_) => true,
+            Error::Log(error) => matches!(error, schema::Error::Retry(_)),
             Error::NotGranted(_)
             | Error::ReadOnly(_)
             | Error::NoObject { .. }

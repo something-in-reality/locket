@@ -612,6 +612,16 @@ impl Declaration {
                 .is_some_and(|component| component.grants.uses(topic, how))
     }
 
+    /// Returns whether `principal` is granted to use `topic` so: the operator every topic, a
+    /// component as [`Declaration::uses`] states, nobody else none.
+    pub fn grants(&self, principal: &Principal, topic: &Topic, how: Use) -> bool {
+        match principal {
+            Principal::Operator => true,
+            Principal::Component(placement) => self.uses(placement, topic, how),
+            Principal::Anonymous => false,
+        }
+    }
+
     /// Returns the components that consume `topic`.
     pub fn consumers(&self, topic: &Topic) -> Vec<&str> {
         self.using(topic, Use::Consume)

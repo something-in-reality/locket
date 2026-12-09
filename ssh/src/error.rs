@@ -12,15 +12,7 @@ pub enum Error {
     /// A key failed to encode in OpenSSH's format.
     #[error("failed to encode an SSH key")]
     Key(#[from] ssh_key::Error),
-    /// The session with the host's sshd failed to open: the host was unreachable, or its kernel
-    /// refused it.
-    #[error("failed to open a session on `{host}`")]
-    Open {
-        /// The host.
-        host: String,
-        /// What the kernels refused.
-        source: schema::Error,
-    },
+
     /// The host presented a key other than the one its seed derives.
     #[error("host key differs from the derived key")]
     HostKey,

@@ -34,9 +34,9 @@ use crate::consensus::{
     Command, Entry, LogId, Membership, Outcome, Snapshot, SnapshotMeta, Types, decode, encode,
     minted,
 };
-use schema::{Keep, Topic};
+use schema::{Keep, Principal, Topic};
 
-use crate::event::{Event, Offset, Put, When};
+use crate::event::{Event, Offset, Put, When, from_key, to_key};
 
 /// The kind of a topic's keyspace of events.
 const EVENTS: &str = "topic";
@@ -86,8 +86,7 @@ pub(crate) const MAX_KEY: usize = u16::MAX as usize - 1;
 struct Stored {
     key: String,
     value: Option<Vec<u8>>,
-    host: String,
-    author: String,
+    author: Principal,
     time: u64,
 }
 
@@ -99,7 +98,6 @@ impl Stored {
             offset,
             key: self.key,
             value: self.value,
-            host: self.host,
             author: self.author,
             time: self.time,
         }
@@ -288,7 +286,7 @@ impl Machine {
             return Ok(Vec::new());
         };
         events
-            .range(from.to_key()..)
+            .range(to_key(from)..)
             .take(limit)
             .map(|item| {
                 let (key, value) = item.into_inner().map_err(io::Error::other)?;
@@ -362,12 +360,9 @@ impl Machine {
                 batch.insert(&self.state, MEMBERSHIP, encode(&stored));
                 Outcome::Applied
             }
-            EntryPayload::Normal(Command::Append {
-                host,
-                author,
-                time,
-                puts,
-            }) => self.append(&mut batch, counters, &host, &author, time, puts)?,
+            EntryPayload::Normal(Command::Append { author, time, puts }) => {
+                self.append(&mut batch, counters, &author, time, puts)?
+            }
             EntryPayload::Normal(Command::Keep { topic, keep }) => {
                 if keep == Keep::Newest {
                     self.supersede(&topic)?;
@@ -402,8 +397,7 @@ impl Machine {
         &self,
         batch: &mut OwnedWriteBatch,
         counters: &mut Counters,
-        host: &str,
-        author: &str,
+        author: &Principal,
         time: u64,
         puts: Vec<Put>,
     ) -> io::Result<Outcome> {
@@ -432,8 +426,7 @@ impl Machine {
             let stored = Stored {
                 key: put.key,
                 value: put.value,
-                host: host.to_owned(),
-                author: author.to_owned(),
+                author: author.clone(),
                 time: counters.clock,
             };
             events.push((put.topic, offset, stored));
@@ -445,7 +438,7 @@ impl Machine {
                 && newest.get(&(topic.clone(), stored.key.clone())) != Some(&offset);
             if !superseded {
                 let keyspace = self.keyspace(&self.name(EVENTS, &topic))?;
-                batch.insert(&keyspace, offset.to_key(), encode(&stored));
+                batch.insert(&keyspace, to_key(offset), encode(&stored));
             }
         }
         for ((topic, key), offset) in newest {
@@ -457,7 +450,7 @@ impl Machine {
             {
                 batch.remove(&self.keyspace(&self.name(EVENTS, &topic))?, previous);
             }
-            batch.insert(&index, index_key(&key), offset.to_key());
+            batch.insert(&index, index_key(&key), to_key(offset));
         }
         Ok(Outcome::Appended(first..counters.next))
     }
@@ -618,9 +611,9 @@ impl Machine {
                 Frame::Event(topic, offset, stored) => {
                     let index = self.keyspace(&named(generation, KEYS, &topic))?;
                     let key = index_key(&stored.key);
-                    pass.set(&index, key, offset.to_key().to_vec())?;
+                    pass.set(&index, key, to_key(offset).to_vec())?;
                     let events = self.keyspace(&named(generation, EVENTS, &topic))?;
-                    pass.insert(&events, offset.to_key().to_vec(), encode(&stored))?;
+                    pass.insert(&events, to_key(offset).to_vec(), encode(&stored))?;
                 }
                 Frame::End => break,
             }
@@ -942,7 +935,7 @@ fn newest_in(index: &Keyspace, key: &str) -> io::Result<Option<Offset>> {
 /// Returns the event `events` holds at `offset`.
 fn stored_at(events: &Keyspace, offset: Offset) -> io::Result<Stored> {
     let bytes = events
-        .get(offset.to_key())
+        .get(to_key(offset))
         .map_err(io::Error::other)?
         .ok_or_else(|| {
             invalid(format!(
@@ -972,7 +965,7 @@ fn read_frame(input: &mut impl Read) -> io::Result<Frame> {
 
 /// Returns the offset `bytes` hold.
 fn offset_of(bytes: &[u8]) -> io::Result<Offset> {
-    Offset::from_key(bytes).ok_or_else(|| invalid(format!("offset of {} bytes", bytes.len())))
+    from_key(bytes).ok_or_else(|| invalid(format!("offset of {} bytes", bytes.len())))
 }
 
 /// Returns the error of stored data that is not what the store writes.
@@ -1029,8 +1022,10 @@ mod tests {
     /// Returns an append of `puts` at `time`.
     fn append(time: u64, puts: Vec<Put>) -> Command {
         Command::Append {
-            host: String::from("a"),
-            author: String::from("writer"),
+            author: Principal::Component(schema::Placement {
+                component: schema::Name::from_static("writer"),
+                host: schema::Name::from_static("a"),
+            }),
             time,
             puts,
         }

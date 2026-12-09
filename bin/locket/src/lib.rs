@@ -1,17 +1,12 @@
-//! The `locket` command: the kernel of the host it runs on, with a person in front of it.
+//! The `locket` command: the operator's kernel, with a person in front of it.
 //!
-//! The command runs on a host of `locket.toml` like any other: the one that runs the component
-//! that exports `locket:deploy/deploy`. That host has no modules, so locket switches no system
-//! of it and its kernel runs in the command alone; it is on whichever machine a person types at,
-//! and may share that machine with a host whose kernel runs as a service, each with its own key.
-//! `deploy` and the providers that reach a vendor over HTTP are placed on it. A provider that
-//! runs where its machines do, as `hypervisor` on a Mac, is a component of that machine's host,
-//! which the command reaches by the route, as any component is reached.
-//!
-//! The command alone reads the key. It derives its host's credential from the key and starts
-//! that host's kernel ([`Machine`]), with the release it is installed with ([`Release`]), and
-//! sends its requests as the native component `locket`. [`key`] writes the credential of a host
-//! whose machine exists, which no provider makes.
+//! The command is run by the operator, on any machine. It reads the key, the locket's files
+//! ([`files`]) and the release it is installed with ([`Release`]), and runs a kernel of its own in
+//! its process: the operator's kernel, which is no host and is in no declaration. Its endpoint's
+//! key is the locket's, which every host admits. It runs the components the files state of the
+//! command ([`manifest::Declared::command`]): `deploy`, the provider of each vendor whose accounts
+//! the files state, with its token opened as a setting, and `nix-cache` on a loopback port the
+//! command chooses. Its state is kept under the command's state directory by the locket's name.
 //!
 //! [`Command::deploy`] is the deploy: a sequence of decisions over what was observed, each
 //! refusing with a [`Refusal`] before anything outside the locket changes ([`deploy`]).
@@ -19,20 +14,22 @@
 //! host, and [`files::seal`] seals a secret at its path in the locket's directory. What a person
 //! reads is [`render`]'s.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use futures::future::BoxFuture;
-use identity::{Credential, Host, Root, Seed};
+use identity::{Locket, RelayUrl, Root, Seed};
 use kernel::Directories;
+use schema::Name;
+use schema::declaration::Component;
 
 pub mod deploy;
 pub mod files;
 pub mod follow;
 pub mod key;
 pub mod new;
-pub mod records;
 pub mod release;
 pub mod render;
 mod send;
@@ -42,31 +39,56 @@ pub mod update;
 pub use crate::deploy::{Options, Refusal};
 pub use crate::release::Release;
 
-/// The machine the command runs on: what its host's kernel is made of.
-pub struct Machine {
-    /// The directories of its kernel: a path a `filesystem` grant names is under `root`.
-    pub directories: Directories,
-    /// Returns the builder of its kernel, of the host whose credential it is given, with the
-    /// directories given and what else differs on the machine, its endpoint bound: before the
-    /// command adds the release and its own component.
-    #[allow(
-        clippy::type_complexity,
-        reason = "the one constructor of the command's kernel"
-    )]
-    pub kernel: Box<
-        dyn FnOnce(
-                Credential<Host>,
-                Directories,
-            ) -> BoxFuture<'static, net::Result<kernel::Builder>>
-            + Send,
-    >,
+/// Returns the builder of the operator's kernel of the locket named, whose key is the seed given,
+/// running the components given, in the directories given, its endpoint bound on the locket's
+/// relay where it states one: what differs on the machine the command runs on, which a test
+/// replaces.
+pub type Operator = Box<
+    dyn FnOnce(
+            Name,
+            Seed<Locket>,
+            Option<RelayUrl>,
+            BTreeMap<Name, Component>,
+            Directories,
+        ) -> BoxFuture<'static, anyhow::Result<kernel::Builder>>
+        + Send,
+>;
+
+/// A host as a command names it: `[LOCKET/]HOST`, its locket named where the directory is a
+/// chain whose lockets state hosts of that name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostRef {
+    /// The locket; the one locket the directory states where `None`.
+    pub locket: Option<Name>,
+    /// The host.
+    pub host: Name,
 }
 
-impl fmt::Debug for Machine {
+impl std::str::FromStr for HostRef {
+    type Err = identity::Error;
+
+    /// Parses `[LOCKET/]HOST`.
+    fn from_str(text: &str) -> Result<HostRef, identity::Error> {
+        Ok(match text.split_once('/') {
+            Some((locket, host)) => HostRef {
+                locket: Some(locket.parse()?),
+                host: host.parse()?,
+            },
+            None => HostRef {
+                locket: None,
+                host: text.parse()?,
+            },
+        })
+    }
+}
+
+impl fmt::Display for HostRef {
+    /// Writes `[LOCKET/]HOST`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Machine")
-            .field("directories", &self.directories)
-            .finish_non_exhaustive()
+        match &self.locket {
+            Some(locket) => write!(f, "{locket}/{}", self.host),
+            None => write!(f, "{}", self.host),
+        }
     }
 }
 
@@ -103,25 +125,31 @@ impl From<Exit> for ExitCode {
     }
 }
 
-/// A run of the command: the key, the locket's directory, the release the command is installed
-/// with, and the machine it runs on.
+/// A run of the command: the key, the locket's directory and the locket named in it, the release
+/// the command is installed with, and how the operator's kernel is made on this machine.
 pub struct Command {
     /// The key.
     pub root: Seed<Root>,
-    /// The locket's directory, which holds `locket.toml`.
+    /// The locket's directory, which holds `locket.toml` or `chain/`.
     pub directory: PathBuf,
+    /// The locket the command acts on; the one locket the directory states where `None`.
+    pub locket: Option<Name>,
     /// The release.
     pub release: Release,
-    /// The machine.
-    pub machine: Machine,
+    /// The directories of the operator's kernel: a path a `filesystem` grant names is under
+    /// `root`, and each locket's state is `state/<locket>`.
+    pub directories: Directories,
+    /// Makes the operator's kernel.
+    pub operator: Operator,
 }
 
 impl fmt::Debug for Command {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Command")
             .field("directory", &self.directory)
+            .field("locket", &self.locket)
             .field("release", &self.release)
-            .field("machine", &self.machine)
+            .field("directories", &self.directories)
             .finish_non_exhaustive()
     }
 }

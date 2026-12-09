@@ -15,8 +15,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 locket = { workspace = true, features = ["http", "sockets"] }
-# The seed its keys derive from: the setting `key`.
-identity.workspace = true
 thiserror.workspace = true
 futures.workspace = true
 wasip3.workspace = true

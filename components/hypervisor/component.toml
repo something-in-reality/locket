@@ -1,4 +1,5 @@
 memory = "512 MiB"
+runs = []
 
 [grants]
 filesystem = { "images" = "read", "guests" = "write" }
