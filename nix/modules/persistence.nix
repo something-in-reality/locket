@@ -3,7 +3,7 @@
 # under the pool, /pool. Its shape is impermanence's without the root: system `directories` and
 # `files`, absolute, and `users.<name>.directories` and `files`, relative to the user's home.
 # `cache`, at either level, are globs of kept paths that are cache: made anew where the host is
-# created, and never copied off it. Every other kept path is state, which creating a host restores.
+# created, and never copied off it. Every other kept path is state, which a backup module copies off the host and restores.
 # A directory below another kept directory is held by the other's bind. Definitions from several
 # modules merge.
 #

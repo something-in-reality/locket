@@ -174,7 +174,8 @@ A locket is a directory, and a standard flake.
   - `locket.secrets.users.<name>` (`true` or `{ path; }`) and
     `locket.secrets.services.<unit>.<name> = true`: a sealed file the host's users, or a unit,
     read.
-  - `locket.persistence`: the paths it keeps as state or as cache.
+  - `locket.persistence`: the paths it keeps as state or as cache. It reads the host's restic
+    repository there, `locket.persistence.repository`.
 - A sealed file lies beside its owner: `users/<user>/secrets/<name>.secret`,
   `modules/<module>/<part>/secrets/<name>.secret`, `accounts/<vendor>/token.secret`. It is sealed
   under the key by `locket seal PATH`, and there is no other kind of secret. A host is
@@ -257,8 +258,9 @@ mechanisms; take no crate layout from it.
 - A grant scopes an import that names what it reaches as it runs: a directory, a port, a host, a
   program, a topic, a container. An import with no grant reaches nothing. A directory's grant may
   name the setting that holds its path, and a port's the setting that holds its number. A
-  container's grant is its topic's: one a component reads it may read, and one it writes it may
-  read and produce.
+  grant of sockets may be the declaration's network: on an edge, the ports the names are served
+  at, and on any host the ports its own names reach. A container's grant is its topic's: one a
+  component reads it may read, and one it writes it may read and produce.
 - An interface one WebAssembly component exports to another passes values and `stream<u8>`, a
   stream with its end as `tuple<stream<u8>, future<result<_, error>>>`, and no `resource`. Each
   of its functions returns `result<_, error>`, `error` being `retry(string)` or `reject(string)`
@@ -332,9 +334,11 @@ signed declaration states.
 | `nix` | Builders | WebAssembly | Realises the derivations `deploy` publishes |
 | `nixos`, `nix-darwin` | Every host | WebAssembly | Switches the host to its declared system |
 | `secrets` | Every host | WebAssembly | Places the host's opened secrets for its services and users |
+| `rest-server` | Every NixOS host | WebAssembly | Serves restic's REST backend from a container |
 | `reverse-proxy` | The edge, and each host that serves a module's name | WebAssembly | TLS, certificates, routing by name, forwarding a port |
-| `cloudflare` | The command | WebAssembly | Publishes names |
-| `google-cloud` | The command | WebAssembly | Makes machines and buckets |
+| `cloudflare` | The command | WebAssembly | Publishes names; keeps a zone's settings |
+| `github` | The command | WebAssembly | Keeps an organisation, its members and its repositories |
+| `google-cloud` | The command | WebAssembly | Makes machines and buckets; answers what they cost |
 | `hypervisor` | A Mac | WebAssembly | Makes and deletes guests |
 | `deploy` | The command | WebAssembly | Evaluates the files; publishes the derivations |
 | `locket` | The command | Native | The command's own requests |
@@ -413,11 +417,18 @@ from the internet; a secret reaches the one host that needs it.
   kernel links to the app the request's name belongs to.
 - A name a module serves is forwarded: by its port, or by its ClientHello's name where several
   names share the port, to the port the module states on the host that serves it, behind a PROXY
-  protocol header that carries the peer's address. To another host it is a request whose streams
-  are the connection's, which that host's `reverse-proxy` handles.
+  protocol header that carries the peer's address. Port 80 is the redirect's, and no module
+  states it.
+- To another host the connection is one request, a `CONNECT` for the name and port through
+  `wasi:http/handler`, whose bodies are the connection's two directions. The kernel routes it to
+  the `reverse-proxy` of the host that serves the name and admits it from an edge's alone.
 - No host but the edge admits a port from the internet. What a host's software sends is its own.
-- The edge's module installs iroh's relay server at the locket's `relay`, forwarded by name. It
-  admits members alone, which it asks of `reverse-proxy`.
+- The edge's module installs iroh's relay server at the locket's `relay`. `reverse-proxy` passes
+  it the connections for that name, orders its certificate, and answers whom it admits: the
+  locket's endpoint and each host's of the newest declaration.
+- `rest-server` serves restic's REST backend on a loopback port: a host's repository is the
+  objects of the container `locket:backup` under the host's name. A module backs up to
+  `locket.persistence.repository` with restic's own tools, its schedule and its sealed password.
 - `secrets` writes the settings sealed to its host, which the kernel opens, into a memory
   filesystem the host's services and users read.
 
@@ -430,6 +441,12 @@ command makes the first host and changes the hundredth setting.
 - A provider exports a resource's interface (`locket:machine`, `locket:dns`, `locket:bucket`):
   plan, then apply. A vendor is one implementation of an interface. It is granted its API host
   and its token, and nothing else. It marks what it makes and changes nothing it did not mark.
+- A provider that exports `locket:account` keeps an account as its file states it: plan, then
+  apply, with the other plans and on the same consent. What a vendor cannot mark, a table of the
+  file states whole, and a table the file leaves out is not touched.
+- A provider that exports `locket:cost` answers what an account was charged, by month.
+- A machine keeps one address, which its provider reserves. A machine whose zone or platform
+  changes is replaced: deleted, then made, and shown so in the plan.
 - `deploy` evaluates the locket's files through `proc` (`nix`) and returns what nix states of
   them: each host's system derivation and what its modules require of the accounts, and each
   built component's derivation, world and `component.toml`. It copies the derivations to the
@@ -465,7 +482,8 @@ command makes the first host and changes the hundredth setting.
 ## The declaration
 
 `locket.toml` and the worlds, evaluated and built: its serial; hosts with their keys, platforms,
-systems (a store path the cache holds) and machines; the store hosts, in order; components with
+systems (a store path the cache holds), machines and the names their modules serve with each
+name's ports; the store hosts and the edges, in order; components with
 their source (a blob, or native), world, hosts, names, settings and grants; and topics with what
 each keeps. The native components are placed by no file: each runs on every host. Their worlds
 and grants are `schema`'s.
@@ -491,6 +509,7 @@ and grants are `schema`'s.
 | `locket:status` | A host | What its kernel runs | The newest of each key | `kernel` |
 | `locket:diagnostic` | none | A line a component wrote to standard error | A period | `kernel` |
 | `locket:certificate` | A host and a name | A certificate chain | The newest of each key | `reverse-proxy` |
+| `locket:backup` | A host and a file's path | A file of the host's restic repository (a container) | The newest of each key | `rest-server` |
 | `locket:position` | Consumer, topic | The offset a consumer has handled | The newest of each key | `log` |
 | `locket:dead-letter` | Consumer, topic, offset | Why an event was passed over | A period | `log` |
 
@@ -516,7 +535,8 @@ grant before a person consents. One written against WASI 0.3 alone runs unchange
   when it is made again.
 - A module says what a machine is and stays nix. Ordinary software a module installs (Stalwart,
   iroh's relay) is reached through `proc`, a socket grant, or the edge's forwarding.
-- A module declares the paths it keeps as state or as cache. Creating a host restores its state.
+- A module declares the paths it keeps as state or as cache. A module that backs up copies the
+  state to the host's repository and restores it where the host is made again.
 
 ## Writing code
 
