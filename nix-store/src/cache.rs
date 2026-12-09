@@ -62,8 +62,19 @@ impl Cache {
     /// Returns the options under which a command of `nix` substitutes from the cache, and from no
     /// other.
     pub fn substitute(self) -> Vec<String> {
+        self.trusted("--substituters")
+    }
+
+    /// Returns the options under which a command of `nix` substitutes from the cache and from the
+    /// substituters nix's configuration states.
+    pub fn substitute_extra(self) -> Vec<String> {
+        self.trusted("--extra-substituters")
+    }
+
+    /// Returns `option` naming the cache as a trusted substituter that is asked afresh.
+    fn trusted(self, option: &str) -> Vec<String> {
         let from = format!("{}?trusted=1", self.url());
-        let options = ["--substituters", &from].into_iter().chain(UNREMEMBERED);
+        let options = [option, &from].into_iter().chain(UNREMEMBERED);
         options.map(str::to_owned).collect()
     }
 }
@@ -139,5 +150,22 @@ mod tests {
             ]
         "#]]
         .assert_debug_eq(&Cache::new(5000).substitute());
+    }
+
+    #[test]
+    fn nix_substitutes_from_the_cache_beside_the_substituters_its_configuration_states() {
+        expect![[r#"
+            [
+                "--extra-substituters",
+                "http://127.0.0.1:5000?trusted=1",
+                "--option",
+                "narinfo-cache-positive-ttl",
+                "0",
+                "--option",
+                "narinfo-cache-negative-ttl",
+                "0",
+            ]
+        "#]]
+        .assert_debug_eq(&Cache::new(5000).substitute_extra());
     }
 }

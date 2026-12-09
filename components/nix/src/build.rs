@@ -32,12 +32,13 @@ pub const STORE: &str = "/nix/store";
 const READ: usize = 64 * 1024;
 
 /// Returns the arguments of `nix` that realise every output of `derivation`, substituting the
-/// derivation and what it needs from `cache` alone, and print the outputs as JSON.
+/// derivation and what it needs from `cache` and from the substituters nix's configuration states,
+/// and print the outputs as JSON.
 pub fn arguments(cache: Cache, derivation: &StorePath) -> Vec<String> {
     let head = ["build", "--no-link", "--json"].map(str::to_owned);
     let installable = format!("{derivation}^*");
     head.into_iter()
-        .chain(cache.substitute())
+        .chain(cache.substitute_extra())
         .chain([installable])
         .collect()
 }
@@ -251,14 +252,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nix_realises_every_output_substituting_from_the_cache_alone() {
+    fn nix_realises_every_output_substituting_from_the_cache_and_nix_s_substituters() {
         let derivation = StorePath("/nix/store/f29gzw946973303qhxmblni5lrc8s3pr-b.drv".into());
         expect![[r#"
             [
                 "build",
                 "--no-link",
                 "--json",
-                "--substituters",
+                "--extra-substituters",
                 "http://127.0.0.1:5000?trusted=1",
                 "--option",
                 "narinfo-cache-positive-ttl",
