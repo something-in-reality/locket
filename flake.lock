@@ -35,6 +35,26 @@
         "type": "github"
       }
     },
+    "hjem": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796609731,
+        "narHash": "sha256-Mg1C5oy6BBuDm9rPtVSLp0MtwaAvqhRV6kK5SMXQ1MU=",
+        "owner": "feel-co",
+        "repo": "hjem",
+        "rev": "1b32026163d76a9a4c7825aaf0f1a350babb21d3",
+        "type": "github"
+      },
+      "original": {
+        "owner": "feel-co",
+        "repo": "hjem",
+        "type": "github"
+      }
+    },
     "image-aarch64-linux": {
       "flake": false,
       "locked": {
@@ -124,6 +144,7 @@
       "inputs": {
         "crane": "crane",
         "flake-parts": "flake-parts",
+        "hjem": "hjem",
         "image-aarch64-linux": "image-aarch64-linux",
         "impermanence": "impermanence",
         "launcher-nixpkgs": "launcher-nixpkgs",

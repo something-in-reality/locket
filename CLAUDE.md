@@ -145,7 +145,7 @@ A locket is a directory, and a standard flake.
 | `locket.toml` | The locket: its name, its hosts, its apps |
 | `chain/<name>.toml` | A locket of a chain, in place of `locket.toml`, named by its stem |
 | `flake.nix`, `flake.lock` | Nix's own: the inputs, and locket's function of this directory as the outputs |
-| `modules/<module>/<part>/` | Nix configuration of a host: `default.nix` (`{ nixos?; darwin?; }`), `secrets/`, `home/` |
+| `modules/<module>/<part>/` | Nix configuration of a host: `default.nix` (`{ nixos?; darwin?; }`), `secrets/`, `home/`; or `<part>.nix` alone |
 | `users/<user>/` | A user: `default.nix`, `secrets/`, `home/` |
 | `accounts/<vendor>/` | A vendor's accounts: `<account>.toml`, `token.secret` |
 
@@ -156,7 +156,7 @@ A locket is a directory, and a standard flake.
 | `[hosts.<host>]` | `platform` | Nix's system |
 | | `machine` | What makes it, `{ <vendor> = { … } }`; absent for a machine a person brings |
 | | `roles` | Of `store`, `builder` and `edge` |
-| | `modules` | The parts it is, each `<module>/<part>` |
+| | `modules` | The parts it is: `<module>/<part>`, or `<module>` for every part of it |
 | | `users` | The users it has |
 | `[apps.<app>]` | `source` | A flake address |
 | | `hosts` | Where it runs |
@@ -186,8 +186,9 @@ A locket is a directory, and a standard flake.
   command of locket's, and `deploy` evaluates the same outputs.
 - An app follows its source's branch unless the address pins a revision. `diff` shows a revision
   that moved, and the declaration records the content built.
-- A name is written once: on an app, or in a module's `locket.network`. A name written twice is
-  refused. A fact lives with its thing, a name is checked both ways, and nothing is defaulted.
+- A name is served once: by an app, or by the ports of one module's `locket.network`. A name
+  served twice is refused. Records may be stated for any name, and a name with records alone has
+  no address. A fact lives with its thing, a name is checked both ways, and nothing is defaulted.
 - A chain's lockets share `modules/`, `users/` and `accounts/`. Each is deployed by its own
   command, and a command names a locket where a host's name is not unique (`[LOCKET/]HOST`).
 
@@ -306,7 +307,8 @@ signed declaration states.
   `stream` among the values is a QUIC stream of its own. Values cross as postcard, laid out by
   the function's type. A partition, a trap or a stopped kernel ends a request and its streams
   with an error.
-- An endpoint binds one UDP port, which the edge's firewall admits. Its relays are iroh's and,
+- A host's endpoint binds the UDP port its module states, which the edge's firewall admits; the
+  command's binds any. Its relays are iroh's and,
   beside them, the locket's where it states one.
 - An endpoint is a member where the newest declaration lists its key, or its key is the
   locket's. iroh-blobs' protocol and the locket's relay admit members alone. A request is
@@ -467,9 +469,9 @@ and grants are `schema`'s.
   is one file of the locket, sealed under the locket's key; each deploy seals it to each host
   that reads it. The kernel's settings (the locket, its id, the host, the component's key) and
   the command's (the locket's directory, the release's images) are stated by no file.
-- A name derives its DNS record, its certificate and its route. A port a component listens on
-  for any address derives its firewall rule; one it listens on for the loopback alone derives
-  none. The names point at the hosts of the components that import `wasi:http/handler`.
+- A name derives its DNS record, its certificate and its route. The names point at the edge.
+  The edge's firewall admits 80, 443, each port a `locket.network` states and the endpoint's
+  UDP port, as nix states them of the edge's system; no other port of any host is admitted.
 
 | Topic | Key | Holds | Keeps | Producer |
 |---|---|---|---|---|
