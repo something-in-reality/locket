@@ -1,11 +1,11 @@
 # A NixOS host's disk and boot. The root is tmpfs, so each boot starts it empty. The disk holds two
-# partitions, found by label: the ESP, mounted at /boot, which holds the host's credential, and the
-# pool, mounted at `locket.persistence.root`, which holds what persists. /nix and /etc/machine-id
-# bind from the same paths under the pool, impermanence binds each path persistence.nix keeps, and
-# /tmp is the pool's, emptied at each boot.
+# partitions, found by label: the ESP, mounted at /boot, which holds the host's credential, and
+# `persist`, mounted at /persist, which holds what persists and which this module states as
+# `locket.persistence.root`. /nix and /etc/machine-id bind from the same paths under /persist,
+# impermanence binds each path persistence.nix keeps, and /tmp is /persist's, emptied at each boot.
 #
 # The disk is image.nix's image, written to a disk of any size: at boot the initrd's systemd-repart
-# grows the pool's partition into the space after it, and the pool's filesystem grows to fill it.
+# grows the partition `persist` into the space after it, and its filesystem grows to fill it.
 # UEFI firmware loads systemd-boot from the ESP's fallback path, so the disk alone decides what
 # boots.
 { self }:
@@ -17,11 +17,13 @@
   ...
 }:
 let
-  # The pool's mount point, which holds each kept path at the same path below it.
-  pool = config.locket.persistence.root;
+  # The mount point of what persists, which holds each kept path at the same path below it.
+  persist = "/persist";
 in
 {
   imports = [ self.inputs.impermanence.nixosModules.default ];
+
+  locket.persistence.root = persist;
 
   fileSystems."/" = {
     device = "none";
@@ -36,8 +38,8 @@ in
     options = [ "umask=0077" ];
   };
 
-  fileSystems.${pool} = {
-    device = "/dev/disk/by-partlabel/pool";
+  fileSystems.${persist} = {
+    device = "/dev/disk/by-partlabel/persist";
     fsType = "ext4";
     options = [ "noatime" ];
     neededForBoot = true;
@@ -45,14 +47,14 @@ in
   };
 
   fileSystems."/nix" = {
-    device = "${pool}/nix";
+    device = "${persist}/nix";
     fsType = "none";
     options = [ "bind" ];
   };
 
-  # /tmp is on the pool and emptied at each boot: what a program writes there, as nix writes each
+  # /tmp is on /persist and emptied at each boot: what a program writes there, as nix writes each
   # NAR it publishes, is not held in memory.
-  environment.persistence.${pool}.directories = [
+  environment.persistence.${persist}.directories = [
     {
       directory = "/tmp";
       mode = "1777";
@@ -62,30 +64,30 @@ in
 
   # In place before systemd starts, which reads the machine id first and writes it on first boot.
   fileSystems."/etc/machine-id" = {
-    device = "${pool}/etc/machine-id";
+    device = "${persist}/etc/machine-id";
     fsType = "none";
     options = [ "bind" ];
     neededForBoot = true;
   };
 
-  # systemd writes the machine id straight into the bound pool file; systemd-machine-id-commit
+  # systemd writes the machine id straight into the bound file; systemd-machine-id-commit
   # would start on every boot for the bind's mount point.
   systemd.suppressedSystemUnits = [ "systemd-machine-id-commit.service" ];
 
-  # repart resolves the ESP's partition to the disk holding it, and grows the pool's partition
-  # beneath the mounted pool, as it grows a mounted root.
+  # repart resolves the ESP's partition to the disk holding it, and grows the partition `persist`
+  # beneath its mounted filesystem, as it grows a mounted root.
   boot.initrd.systemd.repart = {
     enable = true;
     device = "/dev/disk/by-partlabel/esp";
   };
   boot.initrd.systemd.services.systemd-repart.after = [
-    "${utils.escapeSystemdPath "/sysroot${pool}"}.mount"
+    "${utils.escapeSystemdPath "/sysroot${persist}"}.mount"
   ];
 
-  # The pool, last on the disk, so it grows into the space after it.
-  systemd.repart.partitions."20-pool" = {
+  # The partition `persist`, last on the disk, so it grows into the space after it.
+  systemd.repart.partitions."20-persist" = {
     Type = "linux-generic";
-    Label = "pool";
+    Label = "persist";
     Format = "ext4";
   };
 

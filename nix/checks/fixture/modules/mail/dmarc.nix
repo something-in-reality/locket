@@ -1,7 +1,7 @@
 # Mail's policy records: SPF on `mail.example.org`, which `server` serves, and DMARC on
 # `_dmarc.example.org`, a name with records alone.
 {
-  nixos.locket.network = {
+  nixos.locket.ingress = {
     "mail.example.org".records = [
       {
         type = "TXT";

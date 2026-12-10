@@ -18,9 +18,21 @@
 # systemd-boot falls back to the entry before.
 #
 # /run/secrets, on the memory filesystem /run, root's and listed by root alone, is the directory
-# the `secrets` component writes the host's opened settings into; on a host of a locket's files a
-# service reads one as a credential `locket.secrets.services` names, and a user reads their copy
-# below it (secrets.nix).
+# the `secrets` component writes the host's opened settings into (secrets.nix). A service of
+# `locket.secrets.services` reads each of its files as a credential of the file's name
+# (`LoadCredential=`) and starts once each is written (`ConditionPathExists=`); the path unit
+# `locket-secrets-<unit>` acts on it each time one is written, through `locket-restart@<unit>`
+# where multi-user.target wants the unit, which starts it where its condition skipped it and
+# restarts it with the new value otherwise, and through `locket-try-restart@<unit>` where nothing
+# wants it at boot, which restarts it only while it runs, so a write never runs a timer's oneshot.
+# `secrets` writes a file only where its content changes. Each user's directory /run/secrets/<user>
+# is root's, and its default ACL, which tmpfiles sets, gives the user each file written there to
+# read.
+#
+# Each user's managed files are hjem's: a file of the user's home that lib.outputs places. A
+# managed file replaces a file already at its path. hjem's manifest of the files it placed,
+# /var/lib/hjem, is kept across boots as the host's own state, cache, which a created host makes
+# anew; kept, it lets hjem remove a file a later system no longer places.
 { self }:
 {
   config,
@@ -29,6 +41,61 @@
   ...
 }:
 let
+  directory = "/run/secrets";
+
+  # The files `names` of the directory of sealed files.
+  files = map (name: "${directory}/${name}");
+
+  # The names each unit reads, by unit.
+  readers = lib.filterAttrs (_: names: names != [ ]) (
+    lib.mapAttrs (_: lib.attrNames) config.locket.secrets.services
+  );
+
+  # The host's people, each a normal user (secrets.nix).
+  people = lib.attrNames config.locket.requirements.secrets.users;
+
+  # The verb of systemctl that acts on the unit `unit` when a file it reads is written: `restart`
+  # where multi-user.target wants it, `try-restart` otherwise.
+  verb =
+    unit:
+    if lib.elem "multi-user.target" config.systemd.services.${unit}.wantedBy then
+      "restart"
+    else
+      "try-restart";
+
+  # The units that read sealed files: each its credentials and the path unit that restarts it.
+  readersModule = {
+    systemd.services =
+      lib.mapAttrs (_: names: {
+        serviceConfig.LoadCredential = map (name: "${name}:${directory}/${name}") names;
+        unitConfig.ConditionPathExists = files names;
+      }) readers
+      // lib.genAttrs [ "locket-restart@" "locket-try-restart@" ] (
+        unit:
+        let
+          action = lib.removeSuffix "@" (lib.removePrefix "locket-" unit);
+        in
+        {
+          description = "${action} of %i for a secret it reads";
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${config.systemd.package}/bin/systemctl ${action} %i.service";
+          };
+        }
+      );
+
+    systemd.paths = lib.mapAttrs' (
+      unit: names:
+      lib.nameValuePair "locket-secrets-${unit}" {
+        wantedBy = [ "paths.target" ];
+        pathConfig = {
+          PathChanged = files names;
+          Unit = "locket-${verb unit}@${unit}.service";
+        };
+      }
+    ) readers;
+  };
+
   # The trial's period in seconds, the `nixos` component's setting: the longest a counted boot
   # waits for its confirmation.
   period = (lib.importTOML ../../components/nixos/component.toml).settings.period;
@@ -43,10 +110,13 @@ let
 in
 {
   imports = [
+    ./common.nix
     (import ./disk.nix { inherit self; })
-    ./endpoint.nix
     ./persistence.nix
+    (import ./relay.nix { inherit self; })
     ./sshd.nix
+    self.inputs.hjem.nixosModules.default
+    readersModule
   ];
 
   systemd.services.locket = {
@@ -92,16 +162,44 @@ in
   };
 
   # The host's own firewall admits its endpoint's port, so a peer reaches the endpoint directly
-  # wherever the network before the host admits it.
-  networking.firewall.allowedUDPPorts = [ config.locket.port ];
+  # wherever the network before the host admits it, and each port its vendor's firewall admits.
+  networking.firewall = {
+    allowedTCPPorts = config.locket.requirements.firewall.tcp;
+    allowedUDPPorts = [ config.locket.port ] ++ config.locket.requirements.firewall.udp;
+  };
 
-  locket.persistence.cache = [ "/var/lib/locket" ];
+  locket.persistence = {
+    directories = lib.optional (people != [ ]) "/var/lib/hjem";
+    cache = [ "/var/lib/locket" ] ++ lib.optional (people != [ ]) "/var/lib/hjem";
+  };
+
+  hjem.clobberByDefault = true;
 
   systemd.tmpfiles.settings.locket."/run/secrets".d = {
     mode = "0711";
     user = "root";
     group = "root";
   };
+
+  # Each user's directory, root's, which the user lists, and whose default ACL gives the user
+  # each file written there to read. The ACL states its mask: tmpfiles sets the directory's mode
+  # again at each run, which sets the mask to the mode's group bits, none.
+  systemd.tmpfiles.settings.locket-secrets =
+    lib.genAttrs (map (user: "${directory}/${user}") people)
+      (
+        path:
+        let
+          user = lib.removePrefix "${directory}/" path;
+        in
+        {
+          d = {
+            mode = "0700";
+            user = "root";
+            group = "root";
+          };
+          "a+".argument = "u:${user}:rx,m::rx,d:u:${user}:r,d:m::r";
+        }
+      );
 
   # Started by the `nixos` component to confirm a counted boot; it stays active for the boot.
   systemd.services.locket-confirmed = {

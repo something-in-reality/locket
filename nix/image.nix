@@ -1,12 +1,13 @@
 # The base image of each Linux platform, `packages.<system>.image`: NixOS with the kernel and no
 # component, on this flake's nixpkgs with its release as state version, as the raw GPT disk
-# systemd-repart writes in the build sandbox, compressed by zstd into `base-<system>.raw.zst`.
+# systemd-repart writes in the build sandbox, compressed by image.repart's own zstd step into
+# `base-<system>.raw.zst`.
 # It boots, takes its credential from /boot/locket, and runs `locket-kernel`, which waits for its
 # declaration. The operator stamps a copy with a host's credential on its ESP.
 #
 # The ESP holds systemd-boot at the fallback path, one entry booting the system, and its kernel and
-# initrd. The pool holds the system's closure, nix's database of it, and the system profile with
-# the system as its first generation, so the first boot is an ordinary boot. The first switch
+# initrd. The partition `persist` holds the system's closure, nix's database of it, and the
+# system profile with the system as its first generation, so the first boot is an ordinary boot. The first switch
 # writes systemd-boot-builder.py's own entries, and its garbage collection removes the image's
 # entry, kernel and initrd: it removes each file of /EFI/nixos and each entry matching
 # `nixos-.+\.conf` that no generation's entry names.
@@ -46,7 +47,7 @@
             options init=${toplevel}/init ${toString config.boot.kernelParams}
           '';
 
-          # /nix/var/nix of the pool: the database of the system's closure, with each registration
+          # /nix/var/nix of `persist`: the database of the system's closure, with each registration
           # time fixed so equal systems build equal images, and the system profile's first
           # generation. As nixpkgs' dockerTools builds a layer's database.
           state =
@@ -98,7 +99,12 @@
 
           image.repart = {
             enable = true;
-            name = "disk";
+            name = "base-${system}";
+            compression = {
+              enable = true;
+              algorithm = "zstd";
+              level = 19;
+            };
             # The targets' logical sector size.
             sectorSize = 512;
             partitions = {
@@ -118,14 +124,14 @@
                   SizeMaxBytes = "1G";
                 };
               };
-              "20-pool" = {
+              "20-persist" = {
                 storePaths = [ toplevel ];
                 contents = {
                   "/nix/var/nix".source = state;
                   # The machine id's file, empty until systemd writes the id on first boot.
                   "/etc/machine-id".source = pkgs.emptyFile;
                 };
-                repartConfig = config.systemd.repart.partitions."20-pool" // {
+                repartConfig = config.systemd.repart.partitions."20-persist" // {
                   Minimize = "guess";
                 };
               };
@@ -142,17 +148,11 @@
     in
     {
       packages = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
-        image =
-          pkgs.runCommand "locket-base-${system}"
-            {
-              nativeBuildInputs = [ pkgs.zstd ];
-              passthru = { inherit base; };
-            }
-            ''
-              mkdir $out
-              zstd -q -19 -T$NIX_BUILD_CORES ${base.config.system.build.image}/disk.raw \
-                -o $out/base-${system}.raw.zst
-            '';
+        image = base.config.system.build.image.overrideAttrs (previous: {
+          passthru = (previous.passthru or { }) // {
+            inherit base;
+          };
+        });
       };
     };
 }

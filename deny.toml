@@ -1,8 +1,0 @@
-# The dependency graph `cargo deny check bans` holds.
-
-[graph]
-# Dependencies of the package alone.
-exclude-dev = true
-
-[bans]
-multiple-versions = "allow"

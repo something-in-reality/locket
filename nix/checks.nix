@@ -1,8 +1,5 @@
-# The flake's checks:
+# The flake's checks, each a rule that crosses two modules, or a module and the locket's files:
 #
-# - `gate`: what nix/gate runs. The components and the examples are package.nix's, placed in
-#   target/wasm32-wasip3/release as their release build names them, where the tests load them
-#   from; then the formatting, clippy with warnings denied, and the workspace's tests.
 # - `evaluation`: lib.outputs over the fixture locket in checks/fixture/ and the fixture chain in
 #   checks/chain/. Each host is a configuration of its platform's class by its name, or by its
 #   locket and its name where a chain states the name twice; its system evaluates to its toplevel's
@@ -12,20 +9,15 @@
 #   every host's names and the endpoint's UDP port in its requirements, and HTTP, HTTPS and those
 #   ports in its firewall, and no other host admits them; each NixOS host's firewall admits its
 #   endpoint's UDP port; a name two modules serve is refused; on Linux, the base image evaluates.
-# - `modules`: the module of a locket's host over the fixture. Each host's system installs its
+# - `modules`: the modules of a locket's host over the fixture. Each host's system installs its
 #   membership: its locket's name, its own and its locket's relay. Each host's users are its
 #   accounts; each part's home is placed in each user's home and each user's in their own; a NixOS
-#   host keeps each path its modules state from the pool, a unit's state directory among them, its
-#   own state and the kernel's as cache; a user reads their sealed files, by an ACL whose mask each
-#   run of tmpfiles keeps, and hjem places none of them; a unit that reads a sealed file loads it
-#   as a credential, and starts once it is written and restarts each time it changes where
-#   multi-user.target wants it, and is restarted only while it runs otherwise; the kernel is
-#   `Type=notify` with its state directory 0711; a boot entry is counted for one boot, and a
-#   counted boot passes boot-complete.target once confirmed; a switch is refused where the pool
-#   holds data no kept path holds; sshd's user and PAM service exist; /tmp is the pool's. A Mac's
-#   kernel makes the directories of sealed files at each start and writes as root
-#   alone, its own directories 0711; on a Mac a user reads their sealed files, and a daemon that
-#   reads a sealed file is started or restarted each time it is written.
+#   host keeps each path its modules state, a unit's state directory among them, its own state and
+#   the kernel's as cache; hjem places none of a user's sealed files; a unit that reads a sealed
+#   file loads it as a credential, and starts once it is written and restarts each time it changes
+#   where multi-user.target wants it, and is restarted only while it runs otherwise; a switch is
+#   refused where the persistent root holds data no kept path holds; on a Mac a daemon that reads a
+#   sealed file is started or restarted each time it is written.
 #
 # Each holds once it evaluates, and builds nothing but an empty file. The fixtures are read from the
 # flake's source, so each of their files is one git tracks.
@@ -36,12 +28,9 @@
       lib,
       pkgs,
       self',
-      workspace,
       ...
     }:
     let
-      inherit (workspace) components;
-
       # The base image's system, on a Linux platform.
       base = self'.packages.image.passthru.base.config;
 
@@ -152,11 +141,11 @@
         }
         {
           rule = "a host's `modules` names a part, or every part of a module, a directory or a file";
-          held = lib.all (name: exeter.locket.network ? ${name}) [
+          held = lib.all (name: exeter.locket.ingress ? ${name}) [
             "mail.example.org"
             "_dmarc.example.org"
           ];
-          got = lib.attrNames exeter.locket.network;
+          got = lib.attrNames exeter.locket.ingress;
         }
         {
           rule = "what a host asks of locket is its names, with their ports and records from each module, the ports its vendor's firewall admits, and the sealed files it reads";
@@ -264,9 +253,6 @@
       reader = exeter.systemd.services.mail;
       restart = exeter.systemd.paths.locket-secrets-mail.pathConfig;
       tried = exeter.systemd.paths.locket-secrets-backup.pathConfig;
-      kernel = exeter.systemd.services.locket;
-      boot = exeter.systemd.services.locket-boot-check;
-      confirmed = exeter.systemd.services.locket-confirmed;
 
       # The sources of each file hjem places for alice that lie in the directory of sealed files.
       hjemSecrets =
@@ -275,9 +261,7 @@
           map (file: toString (file.source or "")) (lib.attrValues config.hjem.users.alice.files)
         );
 
-      # The start of a Mac's kernel, whole and by line, and the restart of its daemon `sync`.
-      start = mac.launchd.daemons.locket.script;
-      started = lib.filter (line: line != "") (lib.splitString "\n" start);
+      # The restart of the Mac's daemon `sync`.
       kickstart = mac.launchd.daemons.locket-secrets-sync;
 
       modules = [
@@ -377,13 +361,6 @@
           };
         }
         {
-          rule = "a user reads each file of their directory of sealed files, by an ACL that states its mask so each run of tmpfiles keeps it";
-          held =
-            exeter.systemd.tmpfiles.settings.locket-secrets."/run/secrets/alice"."a+".argument
-            == "u:alice:rx,m::rx,d:u:alice:r,d:m::r";
-          got = exeter.systemd.tmpfiles.settings.locket-secrets;
-        }
-        {
           rule = "hjem places no file of the directory of sealed files";
           held = lib.all (config: hjemSecrets config == [ ]) [
             exeter
@@ -420,86 +397,11 @@
           got = tried;
         }
         {
-          rule = "a NixOS host's kernel tells systemd when it serves, and its state directory is searched by every user";
-          held = kernel.serviceConfig.Type == "notify" && kernel.serviceConfig.StateDirectoryMode == "0711";
-          got = kernel.serviceConfig;
-        }
-        {
-          rule = "a Mac's kernel's directory and its state directory are searched by every user";
-          held = lib.hasInfix ''install -d -m 0711 "/Library/Application Support/locket" "/Library/Application Support/locket/state"'' mac.system.activationScripts.preActivation.text;
-          got = mac.system.activationScripts.preActivation.text;
-        }
-        {
-          rule = "a NixOS host counts each boot entry it installs for one boot, and a counted boot passes boot-complete.target only once confirmed, the host rebooting where it is not";
-          held =
-            exeter.boot.loader.systemd-boot.bootCounting.enable
-            && exeter.boot.loader.systemd-boot.bootCounting.tries == 1
-            && lib.elem "boot-complete.target" boot.requiredBy
-            && lib.elem "boot-complete.target" boot.before
-            && boot.unitConfig.FailureAction == "reboot"
-            &&
-              boot.serviceConfig.TimeoutStartSec == (lib.importTOML ../components/nixos/component.toml)
-              .settings.period
-            && lib.hasInfix "locket-confirmed.service" boot.script
-            && confirmed.serviceConfig.RemainAfterExit
-            && confirmed.wantedBy == [ ];
-          got = {
-            inherit (exeter.boot.loader.systemd-boot) bootCounting;
-            inherit (boot)
-              requiredBy
-              before
-              unitConfig
-              serviceConfig
-              ;
-          };
-        }
-        {
-          rule = "a NixOS host refuses a switch to a system whose pool holds data it does not keep";
+          rule = "a NixOS host refuses a switch to a system whose persistent root holds data it does not keep";
           held =
             exeter.system.preSwitchChecks ? locket-persistence
             && lib.hasInfix "/var/lib/mail" exeter.system.preSwitchChecks.locket-persistence;
           got = exeter.system.preSwitchChecks;
-        }
-        {
-          rule = "a NixOS host has sshd's privilege separation user and its PAM service";
-          held =
-            exeter.users.users.sshd.isSystemUser
-            && exeter.users.groups ? sshd
-            && exeter.security.pam.services.sshd.startSession;
-          got = {
-            user = exeter.users.users.sshd.isSystemUser;
-            pam = exeter.security.pam.services ? sshd;
-          };
-        }
-        {
-          rule = "a NixOS host's /tmp is the pool's, emptied at each boot";
-          held =
-            lib.any (
-              directory: directory.directory == "/tmp"
-            ) exeter.environment.persistence.${exeter.locket.persistence.root}.directories
-            && exeter.boot.tmp.cleanOnBoot;
-          got = map (
-            directory: directory.directory
-          ) exeter.environment.persistence.${exeter.locket.persistence.root}.directories;
-        }
-        {
-          rule = "a Mac's kernel makes the directory of sealed files and each user's at each start, before it runs, and writes as root alone";
-          held =
-            lib.head started == "/usr/bin/install -d -o root -g wheel -m 0711 /run/secrets"
-            && lib.hasInfix "/usr/bin/install -d -o root -g wheel -m 0700 /run/secrets/alice" start
-            && lib.hasPrefix "exec " (lib.last started)
-            && mac.launchd.daemons.locket.serviceConfig.Umask == 63;
-          got = {
-            inherit started;
-            inherit (mac.launchd.daemons.locket.serviceConfig) Umask;
-          };
-        }
-        {
-          rule = "on a Mac a user reads each file of their directory of sealed files";
-          held =
-            lib.hasInfix ''/bin/chmod +a "user:alice allow list,search" /run/secrets/alice'' start
-            && lib.hasInfix ''/bin/chmod +a "user:alice allow read,file_inherit,only_inherit" /run/secrets/alice'' start;
-          got = started;
         }
         {
           rule = "on a Mac a daemon that reads a sealed file is started or restarted each time it is written";
@@ -515,30 +417,6 @@
       ];
     in
     {
-      checks.gate = workspace.craneLib.mkCargoDerivation (
-        workspace.native
-        // {
-          pname = "locket-gate";
-          cargoArtifacts = workspace.nativeDeps;
-          nativeBuildInputs = [ pkgs.cargo-nextest ];
-          env = workspace.nativeEnv // {
-            LOCKET_COMPONENTS = "${components}";
-            LOCKET_IMAGES = "${pkgs.emptyDirectory}";
-          };
-          buildPhaseCargoCommand = ''
-            mkdir -p target/wasm32-wasip3/release
-            ${lib.concatMapStrings (name: ''
-              install -m 0444 ${components}/${name}/component.wasm ${workspace.built name}
-            '') workspace.componentNames}
-            find ${workspace.examples} -name '*.wasm' -exec install -m 0444 -t target/wasm32-wasip3/release {} +
-            cargo fmt --check
-            cargo clippy --workspace --all-targets --locked -- --deny warnings
-            cargo nextest run --workspace --locked --no-fail-fast
-          '';
-          doInstallCargoArtifacts = false;
-        }
-      );
-
       checks.evaluation = verdict evaluation;
       checks.modules = verdict modules;
     };

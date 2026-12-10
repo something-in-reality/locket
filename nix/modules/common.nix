@@ -1,21 +1,24 @@
-# The module of a host of a locket's files, of the class `class`, which lib.outputs gives every
-# host beside locket's module of its class and its parts.
+# What a host of either class states to locket, which nixos.nix and darwin.nix each import.
 #
-# Read-only, as the locket's file states the host: `locket.roles` and `locket.users`; and as it
-# states the locket, `locket.name` and `locket.relay`.
+# As the locket's file states the host, which lib.outputs sets: `locket.roles`; and
+# as it states the locket, `locket.name` and `locket.relay`. A system of no locket, as the base
+# image, states neither name nor relay and has no role.
 #
 # Installed: the host's membership of its locket, `locket.membership`, at
 # /etc/locket/membership.toml, which the `locket` command reads on a machine that holds none of the
 # locket's files.
 #
-# Set by a module: `locket.network`, the names of the host the edge serves, each by forwarding the
+# Set by a module: `locket.ingress`, the names of the host the edge serves, each by forwarding the
 # ports one module states to ports of the host, and the DNS records any module states of a name;
-# `locket.secrets` (secrets.nix); and on NixOS `locket.persistence` (persistence.nix).
+# and `locket.secrets` (secrets.nix).
 #
-# Read by `deploy`: `locket.requirements`, what the host asks of locket: `network`, each name with
-# its ports and records; `firewall`, the ports its vendor's firewall admits, which lib.outputs and
-# the relay's module state and a NixOS host's firewall admits; and `secrets` (secrets.nix).
-{ class }:
+# Read by `deploy`: `locket.requirements`, what the host asks of locket: `network`, each name of
+# `locket.ingress` with its ports and records; `firewall`, the ports its vendor's firewall admits,
+# which lib.outputs and the relay's module state and a NixOS host's firewall admits (nixos.nix);
+# and `secrets` (secrets.nix).
+#
+# `locket.port`: the UDP port the host's endpoint binds, which the kernel's service passes to
+# `locket-kernel --port`, and which the edge's firewall admits.
 {
   config,
   lib,
@@ -64,9 +67,16 @@ let
   };
 in
 {
-  imports = [ (import ./secrets.nix { inherit class; }) ];
+  imports = [ ./secrets.nix ];
 
   options.locket = {
+    port = mkOption {
+      type = types.port;
+      readOnly = true;
+      default = 23566;
+      description = "The UDP port the host's endpoint binds.";
+    };
+
     roles = mkOption {
       type = types.listOf (
         types.enum [
@@ -75,35 +85,35 @@ in
           "edge"
         ]
       );
-      readOnly = true;
+      default = [ ];
       description = "The host's roles, as the locket's file states them: `store` keeps the log and the blobs it names, `builder` realises the derivations of its platform, `edge` is reachable from the internet.";
     };
 
-    users = mkOption {
-      type = types.listOf types.str;
-      readOnly = true;
-      description = "The host's users, as the locket's file states them, each `users/<user>/` of the locket's directory.";
-    };
-
     name = mkOption {
-      type = types.str;
-      readOnly = true;
-      description = "The locket's name, as its file states it: `[locket] name`, or the stem of a chain's file.";
+      type = types.nullOr types.str;
+      default = null;
+      description = "The locket's name, as its file states it: `[locket] name`, or the stem of a chain's file; null for a system of no locket.";
     };
 
     relay = mkOption {
       type = types.nullOr types.str;
-      readOnly = true;
+      default = null;
       description = "The DNS name the locket's relay is served at, as the locket's file states it; null for none. An edge runs the relay (relay.nix).";
     };
 
     membership = mkOption {
       type = types.attrsOf types.str;
       readOnly = true;
+      default = {
+        locket = config.locket.name;
+        host = config.networking.hostName;
+      }
+      // lib.optionalAttrs (config.locket.relay != null) { inherit (config.locket) relay; };
+      defaultText = lib.literalExpression "{ locket; host; relay?; }";
       description = "The host's membership of its locket, the public half of its credential: `locket`, the locket's name; `host`, the host's; and `relay`, the DNS name the locket's relay is served at, where it states one. The system installs it at /etc/locket/membership.toml.";
     };
 
-    network = mkOption {
+    ingress = mkOption {
       type = types.attrsOf (
         types.submodule {
           options = {
@@ -145,37 +155,28 @@ in
       type = types.attrsOf types.anything;
       readOnly = true;
       internal = true;
-      default = lib.mapAttrs (_: network: {
-        inherit (network) ports;
-        records = map (record: { inherit (record) type value; }) network.records;
-      }) config.locket.network;
-      description = "The host's names, as `deploy` reads them: each with its ports and records.";
+      default = lib.mapAttrs (_: ingress: {
+        inherit (ingress) ports;
+        records = map (record: { inherit (record) type value; }) ingress.records;
+      }) config.locket.ingress;
+      description = "The host's names of `locket.ingress`, as `deploy` reads them: each with its ports and records.";
     };
 
     requirements.firewall = mkOption {
       type = types.attrsOf (types.listOf types.port);
       internal = true;
+      default = {
+        tcp = [ ];
+        udp = [ ];
+      };
       apply = lib.mapAttrs (_: ports: lib.sort lib.lessThan (lib.unique ports));
-      description = "The ports the host's vendor's firewall admits from the internet, `tcp` and `udp`, each once and in order: on the edge, HTTP, HTTPS, each port of every host's `locket.network` and the endpoint's UDP port, as lib.outputs states them, and, where the locket states a relay, its QUIC address discovery's, as relay.nix states it; on any other host, none.";
+      description = "The ports the host's vendor's firewall admits from the internet, `tcp` and `udp`, each once and in order: on the edge, HTTP, HTTPS, each port of every host's `locket.ingress` and the endpoint's UDP port, as lib.outputs states them, and, where the locket states a relay, its QUIC address discovery's, as relay.nix states it; on any other host, none.";
     };
   };
 
-  config = lib.mkMerge [
-    {
-      locket.membership = {
-        locket = config.locket.name;
-        host = config.networking.hostName;
-      }
-      // lib.optionalAttrs (config.locket.relay != null) { inherit (config.locket) relay; };
-      environment.etc."locket/membership.toml".source =
-        (pkgs.formats.toml { }).generate "membership.toml"
-          config.locket.membership;
-    }
-    (lib.optionalAttrs (class == "nixos") {
-      networking.firewall = {
-        allowedTCPPorts = config.locket.requirements.firewall.tcp;
-        allowedUDPPorts = config.locket.requirements.firewall.udp;
-      };
-    })
-  ];
+  config = lib.mkIf (config.locket.name != null) {
+    environment.etc."locket/membership.toml".source =
+      (pkgs.formats.toml { }).generate "membership.toml"
+        config.locket.membership;
+  };
 }

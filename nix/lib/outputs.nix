@@ -11,13 +11,13 @@
 # or in a chain by `<locket>/<host>` where another locket of the chain states a host of that name.
 #
 # A host's system is nixpkgs' `nixosSystem` or nix-darwin's `darwinSystem`, by its platform's
-# class, of: locket's module of the class (`nixosModules.default`, `darwinModules.default`); the
-# module of a locket's host (modules/locket.nix), with its name, platform, roles and users as the
-# file states them, its locket's name and relay, and the ports its vendor's firewall admits; on
-# NixOS, the relay's module (modules/relay.nix); where it has users, the module of its users
-# (modules/users.nix); the module of the class of each part its `modules` names, and of
-# each of its users' part, `users/<user>`; and each file of those parts' `home/`, placed in the
-# home of each of its users, and of a user's `home/`, placed in that user's. Every module takes `inputs`, the flake's inputs.
+# class, of: locket's module of the class (`nixosModules.default`, `darwinModules.default`); its
+# name, platform and roles as the file states them, its locket's name and relay, each of its users
+# as an account of its class, and the ports its vendor's firewall admits; the module of each class
+# of each part its `modules` names, and of each of its users' part, `users/<user>`, each given its
+# class as `_class`, so the module system refuses a part's module of another class or of a class
+# that is none; and each file of those parts' `home/`, placed in the home of each of its users, and
+# of a user's `home/`, placed in that user's. Every module takes `inputs`, the flake's inputs.
 #
 # `deploy` reads of each configuration `config.system.build.toplevel.drvPath`, the host's system,
 # and `config.locket.requirements`, what it asks of locket.
@@ -98,9 +98,11 @@ let
     else
       throw "no module `${entry}`: expected the directory `modules/${entry}`";
 
-  # The module of `class` of the part `relative`, `{ nixos?; darwin?; }`. The part is copied to
-  # the store alone, a directory less its `home/` and `secrets/`, so a system changes only with the
-  # parts it takes and the files they name. A part that states no module of `class` gives none.
+  # The modules of a system of `class` of the part `relative`, `{ nixos?; darwin?; }`: its module of
+  # `class`, and each of an attribute that names no class, each given its attribute's name as its
+  # `_class`, which the module system refuses. The part is copied to the store alone, a directory
+  # less its `home/` and `secrets/`, so a system changes only with the parts it takes and the files
+  # they name. A part that states no module of `class` gives none.
   part =
     class: relative:
     let
@@ -115,16 +117,25 @@ let
         filter = below: type: !(type == "directory" && lib.elem below excluded);
       };
       stated = import source;
-      others = lib.subtractLists [ "nixos" "darwin" ] (lib.attrNames stated);
+      taken = lib.filterAttrs (
+        name: _:
+        name == class
+        || !lib.elem name [
+          "nixos"
+          "darwin"
+        ]
+      ) stated;
     in
     if !builtins.pathExists path then
       throw "no part `${relative}`"
-    else if others != [ ] then
-      throw "unknown attributes ${
-        lib.concatMapStringsSep ", " (other: "`${other}`") others
-      } in `${relative}`: expected `nixos` or `darwin`"
     else
-      lib.setDefaultModuleLocation relative (stated.${class} or { });
+      lib.mapAttrsToList (
+        name: module:
+        lib.setDefaultModuleLocation relative {
+          _class = name;
+          imports = [ module ];
+        }
+      ) taken;
 
   # Each file below the `home/` of the part `relative`, as `{ path; from; source; }`: its path
   # below a home, its path in the locket's directory, and its own copy in the store. A part that is
@@ -160,7 +171,7 @@ let
 
   # The ports the vendor's firewall of the host `host` admits, of the locket whose systems are
   # `composed`, by host: on the edge, HTTP and HTTPS, which `reverse-proxy` listens on, each port
-  # of every host's `locket.network`, which it forwards, and the UDP port of the host's endpoint;
+  # of every host's `locket.ingress`, which it forwards, and the UDP port of the host's endpoint;
   # on any other host, none. The relay's module adds its own port on an edge (relay.nix).
   firewall =
     composed: host:
@@ -170,7 +181,7 @@ let
       forwarded = lib.concatMap (
         other:
         lib.concatMap (network: map lib.toInt (lib.attrNames network.ports)) (
-          lib.attrValues other.config.locket.network
+          lib.attrValues other.config.locket.ingress
         )
       ) (lib.attrValues composed);
     in
@@ -208,20 +219,24 @@ let
       specialArgs = { inherit inputs; };
       modules = [
         self."${class}Modules".default
-        (import ../modules/locket.nix { inherit class; })
         (lib.setDefaultModuleLocation file {
           nixpkgs.hostPlatform = host.platform;
           networking.hostName = name;
           locket.roles = host.roles;
-          locket.users = host.users;
           locket.name = locket;
           locket.relay = stated.relay;
+          users.users = lib.genAttrs host.users (
+            user:
+            {
+              nixos.isNormalUser = lib.mkDefault true;
+              darwin.home = lib.mkDefault "/Users/${user}";
+            }
+            .${class}
+          );
         })
         (lib.setDefaultModuleLocation file (firewall composed host))
       ]
-      ++ lib.optional (class == "nixos") (import ../modules/relay.nix { inherit self; })
-      ++ lib.optional (host.users != [ ]) (import ../modules/users.nix { inherit self class; })
-      ++ map (part class) (taken ++ users)
+      ++ lib.concatMap (part class) (taken ++ users)
       ++ lib.concatMap (
         relative: lib.concatMap (file: map (user: placed user file) host.users) (home relative)
       ) taken

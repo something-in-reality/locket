@@ -4,7 +4,7 @@
 # the sealed file `backup-key`.
 {
   nixos = {
-    locket.network."mail.example.org" = {
+    locket.ingress."mail.example.org" = {
       ports = {
         "25" = 10025;
         "443" = 10443;

@@ -1,6 +1,6 @@
 # locket.persistence: what a NixOS host keeps across boots, one statement each consumer reads. The
 # root is tmpfs and starts empty at each boot; impermanence binds each kept path from the same path
-# under the pool, /pool. Its shape is impermanence's without the root: system `directories` and
+# under `root` (disk.nix). Its shape is impermanence's without the root: system `directories` and
 # `files`, absolute, and `users.<name>.directories` and `files`, relative to the user's home.
 # `cache`, at either level, are globs of kept paths that are cache: made anew where the host is
 # created, and never copied off it. Every other kept path is state, which a backup module copies off the host and restores.
@@ -11,8 +11,8 @@
 # the host's name, over the container `locket:backup@1`. A module backs up to it with restic or
 # rustic, its own schedule and its own password.
 #
-# A switch is refused while the pool holds data no kept path holds, as a system that stops keeping
-# a path leaves it on the pool (`system.preSwitchChecks.locket-persistence`).
+# A switch is refused while `root` holds data no kept path holds, as a system that stops keeping
+# a path leaves it there (`system.preSwitchChecks.locket-persistence`).
 #
 # Kept on every host: the host's own state, which a created host makes anew, so cache: the users'
 # and groups' ids, systemd's timers and random seed, and the journal; and each systemd unit's
@@ -100,8 +100,7 @@ in
     root = mkOption {
       type = types.str;
       readOnly = true;
-      default = "/pool";
-      description = "The pool, which holds each kept path at the same path below it.";
+      description = "The mount point that holds each kept path at the same path below it, which disk.nix states.";
     };
     kept = mkOption {
       type = types.listOf types.str;
@@ -136,7 +135,7 @@ in
       inherit directories files users;
     };
 
-    # The refusal of a system whose pool holds data it does not keep, which `switch-to-configuration`
+    # The refusal of a system whose `root` holds data it does not keep, which `switch-to-configuration`
     # runs before it switches: each entry of each home, of /var/lib, and of /var but lib and what
     # holds no state, that no kept path is or holds, where it holds data: a file that is not empty,
     # or a link but one into the store, anywhere in its tree.
