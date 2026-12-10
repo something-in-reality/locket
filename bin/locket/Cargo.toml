@@ -37,6 +37,8 @@ jiff.workspace = true
 rpassword.workspace = true
 # The node name of the machine the command runs on, which names the Mac it brings in.
 rustix = { workspace = true, features = ["system"] }
+# The membership the command keeps of each locket it reaches.
+serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 wit-parser.workspace = true

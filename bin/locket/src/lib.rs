@@ -139,7 +139,8 @@ impl From<Exit> for ExitCode {
 pub struct Command {
     /// The key.
     pub root: Seed<Root>,
-    /// The locket's directory, which holds `locket.toml` or `chain/`.
+    /// The directory the command runs in: the locket's files, `locket.toml` or `chain/`, are in
+    /// it or in the nearest directory above it that holds them.
     pub directory: PathBuf,
     /// The locket the command acts on; the one locket the directory states where `None`.
     pub locket: Option<Name>,
