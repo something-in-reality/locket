@@ -87,9 +87,14 @@ in
             );
       };
 
+      # The registry's crates as Cargo.lock names them, which every WebAssembly build compiles.
+      vendor = craneLib.vendorCargoDeps { inherit src; };
+
       # ring's C compiled for wasm32-wasip3 by the unwrapped clang of rustc's LLVM, whose objects
-      # link with WASI 0.3's cooperative threading, and archived by its llvm-ar; and 128-bit SIMD,
-      # which wasmtime compiles to the host's vector instructions.
+      # link with WASI 0.3's cooperative threading, and archived by its llvm-ar; 128-bit SIMD,
+      # which wasmtime compiles to the host's vector instructions; and each source path under the
+      # toolchain or the vendored crates written as one outside the store, so a panic's location
+      # names no store path and a component is the same bytes on every platform.
       wasmEnv =
         let
           llvm = pkgs.llvmPackages_23;
@@ -97,7 +102,11 @@ in
         {
           CC_wasm32_wasip3 = "${llvm.clang-unwrapped}/bin/clang";
           AR_wasm32_wasip3 = "${llvm.llvm}/bin/llvm-ar";
-          CARGO_TARGET_WASM32_WASIP3_RUSTFLAGS = "-C target-feature=+simd128";
+          CARGO_TARGET_WASM32_WASIP3_RUSTFLAGS = lib.concatStringsSep " " [
+            "-C target-feature=+simd128"
+            "--remap-path-prefix=${toolchain pkgs}=/rust"
+            "--remap-path-prefix=${vendor}=/cargo"
+          ];
         };
 
       # The file the release build writes for the package `name`.
@@ -119,6 +128,7 @@ in
       wasm = pname: names: {
         inherit src version pname;
         strictDeps = true;
+        cargoVendorDir = vendor;
         env = wasmEnv;
         buildPhaseCargoCommand = "cargoWithProfile build --locked --target wasm32-wasip3 ${
           lib.concatMapStringsSep " " (name: "-p ${name}@${version}") names
@@ -136,6 +146,11 @@ in
         wasm "locket-components" componentNames
         // {
           cargoArtifacts = wasmDeps;
+          # A host's system holds the release, and nothing that compiled it.
+          disallowedReferences = [
+            (toolchain pkgs)
+            vendor
+          ];
           installPhaseCommand = ''
             mkdir -p $out
             ${lib.concatMapStrings (name: ''
