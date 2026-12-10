@@ -269,15 +269,26 @@ fn images_of(machine: &Machine) -> PathBuf {
     machine.directories.state.join("images")
 }
 
-/// Returns the settings the command gives the components of its kernel: the directory of images,
-/// as a grant under the kernel's root names it.
+/// Returns the directory of the guests the machine runs, in its state, which a provider of guests
+/// writes each guest's disk in.
+fn guests_of(machine: &Machine) -> PathBuf {
+    machine.directories.state.join("guests")
+}
+
+/// Returns the settings the command gives the components of its kernel: the directory of images
+/// and the directory of guests, as a grant under the kernel's root names each.
 ///
 /// # Errors
 ///
-/// Returns [`Refusal::Outside`] where it is not under the kernel's root.
-pub(crate) fn given(machine: &Machine) -> Result<BTreeMap<String, String>, Refusal> {
-    let images = granted(&machine.directories.root, &images_of(machine))?;
-    Ok(BTreeMap::from([(setting::IMAGES.to_owned(), images)]))
+/// Returns [`Refusal::Outside`] where one is not under the kernel's root.
+pub fn given(machine: &Machine) -> Result<BTreeMap<String, String>, Refusal> {
+    let root = &machine.directories.root;
+    let images = granted(root, &images_of(machine))?;
+    let guests = granted(root, &guests_of(machine))?;
+    Ok(BTreeMap::from([
+        (setting::IMAGES.to_owned(), images),
+        (setting::GUESTS.to_owned(), guests),
+    ]))
 }
 
 /// Realises the image of the release of each platform `plan` makes a machine of, through nix, and

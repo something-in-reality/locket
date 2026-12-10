@@ -18,8 +18,8 @@ pub fn arguments(derivation: &Derivation) -> Vec<String> {
 
 /// Returns why the builder `host` does not serve `path`, which its store lacks, under
 /// `declaration`, `build` being the build of the derivation that makes it: `retry` while that
-/// build of the declaration's serial is due or under way, and `reject` where it failed or the
-/// builder does not make the path.
+/// build of the declaration's serial is due or under way, or ended `Ok`, as the builder makes
+/// again what its store lost; and `reject` where it failed or the builder does not make the path.
 pub fn unserved(
     declaration: &Declaration,
     host: &str,
@@ -38,7 +38,7 @@ pub fn unserved(
     ) {
         (Due::Begin | Due::Resume, _) => Retry(format!("`{path}` is being built")),
         (Due::Done, Some(Err(why))) => Reject(format!("`{path}` failed to build: {why}")),
-        (Due::Done, _) => Reject(format!("`{path}` is not held")),
+        (Due::Done, _) => Retry(format!("`{path}` is being built again")),
     }
 }
 
@@ -76,8 +76,9 @@ mod tests {
         );
     }
 
-    // A path the builder lacks is answered `retry` while its build of this serial is due, and
-    // `reject` once it failed or where the builder does not make it.
+    // A path the builder lacks is answered `retry` while its build of this serial is due or ended
+    // `Ok`, as the builder makes again what its store lost, and `reject` once it failed or where
+    // the builder does not make it.
     #[test]
     fn a_path_being_built_is_retried_and_one_that_failed_or_is_not_made_rejected() {
         use locket::schema::Error::{Reject, Retry};
@@ -96,6 +97,8 @@ mod tests {
         assert!(matches!(answer(Some(building)), Retry(_)));
         let failed = build(&derivation, 2, BuildStage::Done(Err(String::new())));
         assert!(matches!(answer(Some(failed)), Reject(_)));
+        let lost = build(&derivation, 2, BuildStage::Done(Ok(())));
+        assert!(matches!(answer(Some(lost)), Retry(_)));
         let other = declaration.hosts[&LAPTOP]
             .system
             .clone()

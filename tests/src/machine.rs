@@ -113,6 +113,8 @@ struct Held {
     exited: Option<i32>,
     /// Whether it was told to reboot and has not booted since.
     rebooting: bool,
+    /// Whether a counted boot fails, falling back to the entry blessed before it.
+    failing_boots: bool,
     ops: Vec<Op>,
 }
 
@@ -160,6 +162,7 @@ impl Machine {
             counted: false,
             exited: None,
             rebooting: false,
+            failing_boots: false,
             ops: Vec::new(),
         };
         Machine {
@@ -207,21 +210,16 @@ impl Machine {
     }
 
     /// Boots the system its profile names from its counted entry, and starts the host's kernel
-    /// again.
+    /// again: where its counted boots fail ([`Machine::fail_boots`]), the system it ran.
     pub async fn boot(&self) {
-        {
-            let mut held = self.held();
-            held.state.current = held.state.profile.clone();
-            booted(&mut held, true);
-        }
+        reboot(&mut self.held());
         self.restart().await;
     }
 
-    /// Boots the system it ran before, whose entry was blessed, as systemd-boot falls back to it
-    /// from an entry whose boot was never confirmed, and starts the host's kernel again.
-    pub async fn fall_back(&self) {
-        booted(&mut self.held(), false);
-        self.restart().await;
+    /// Fails each counted boot from now: systemd-boot falls back to the entry blessed before it,
+    /// and the machine runs the system it ran, its profile unchanged.
+    pub fn fail_boots(&self) {
+        self.held().failing_boots = true;
     }
 
     /// Stops and starts the host's kernel, under the boot's id.
@@ -244,8 +242,7 @@ impl Machine {
         let mut held = self.held();
         let rebooting = std::mem::take(&mut held.rebooting);
         if rebooting {
-            held.state.current = held.state.profile.clone();
-            booted(&mut held, true);
+            reboot(&mut held);
         }
         rebooting
     }
@@ -400,6 +397,17 @@ fn end(held: &mut Held) {
     held.state.current = system.clone();
     held.activation = Activation::Inactive;
     held.ops.push(Op::Activated(system));
+}
+
+/// Boots `held` into the system its profile names from its counted entry; where its counted boots
+/// fail, into the system it ran, from the entry blessed before.
+fn reboot(held: &mut Held) {
+    if held.failing_boots {
+        booted(held, false);
+        return;
+    }
+    held.state.current = held.state.profile.clone();
+    booted(held, true);
 }
 
 /// Starts a boot of `held`, `counted` or not, with no transient unit.

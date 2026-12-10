@@ -73,10 +73,11 @@ async fn told(value: &[u8]) -> Result<()> {
     let mut fetched = None;
     loop {
         let switches = Switches::read(&host).await?;
-        let Some(toward) = system::target(&declaration, &host, switches.last()) else {
+        let links = Links::read().await?;
+        let Some(toward) = system::target(&declaration, &host, switches.last(), &links) else {
             return Ok(());
         };
-        let stage = system::stage(&toward, switches.last()).cloned();
+        let stage = system::stage(&toward, switches.last(), &links).cloned();
         let Some(target) = toward.system.clone() else {
             if system::imaged(&declaration, &host, &toward, stage.as_ref(), switches).await? {
                 continue;

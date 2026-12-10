@@ -384,7 +384,6 @@ async fn a_builder_lost_while_it_builds_is_made_again_and_builds_and_the_derivat
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "a machine made again is never switched: nix-store's `target` is none where the log's newest switch of the host is of the serial"]
 async fn the_cloud_machine_made_again_keeps_its_address_and_its_name_s_certificate_is_not_ordered_again()
  {
     for seed in seeds() {
@@ -421,7 +420,6 @@ async fn the_cloud_machine_made_again_keeps_its_address_and_its_name_s_certifica
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "a log host made again does not take over its share: with the leader stopped, no append is acknowledged by the two left, though the same run with no host lost acknowledges"]
 async fn with_three_log_hosts_one_lost_then_the_leader_stopped_a_new_leader_acknowledges_throughout_and_the_lost_host_rejoins_holding_every_event()
  {
     for seed in seeds() {
@@ -442,6 +440,8 @@ async fn with_three_log_hosts_one_lost_then_the_leader_stopped_a_new_leader_ackn
             (held.serial == serial).then_some(())
         })
         .await;
+        // The leader brings the store made again into the log as it converges, each second.
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         let leader = sim.declaration().logs[0].clone();
         assert_ne!(leader, GUEST, "the host lost does not lead");
         let appended = async || {
@@ -490,7 +490,7 @@ async fn a_deploy_from_a_second_machine_while_the_first_s_build_runs_signs_nothi
             .await;
             let published = sim.declaration().serial;
             let released = async {
-                tokio::time::advance(std::time::Duration::from_secs(1)).await;
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 sim.nix().release();
             };
             let (shown, ()) = tokio::join!(deploy_from(&sim, &files, "second"), released);

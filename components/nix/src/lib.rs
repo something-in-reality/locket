@@ -2,8 +2,9 @@
 //!
 //! Told each declaration of `locket:declaration@2`, it takes each store path the builder makes
 //! ([`Declaration::builds`]) that its store lacks, in turn, as [`due`] states of the path's
-//! build on `locket:build@1`: a build of the declaration's serial that ended stands, and any
-//! other is begun or resumed. It realises the derivation with nix's own substituters
+//! build on `locket:build@1`: a build of the declaration's serial that failed stands, one that
+//! ended `Ok` is begun again, since the store lacks what it made, as a builder made again does;
+//! and any other is begun or resumed. It realises the derivation with nix's own substituters
 //! ([`build::arguments`]), roots the output, and publishes the build's end: done, or why it
 //! failed. Then the links of [`ROOTS`](nix_store::store::ROOTS) it owns are brought to what it
 //! makes, so nix's collector may delete what no declaration needs.
@@ -64,8 +65,8 @@ async fn told(value: &[u8]) -> Result<()> {
     store::keep(BUILT, &kept).await
 }
 
-/// Makes `built` for `declaration` where its build of the declaration's serial is due, and
-/// publishes the build's end.
+/// Makes `built`, which the store lacks, for `declaration` where its build of the declaration's
+/// serial is due or ended `Ok`, and publishes the build's end.
 async fn make(declaration: &Declaration, builds: &Topic<Build>, built: &Built) -> Result<()> {
     let derivation = &built.derivation.path;
     let cas = builds.cas(derivation).await?;
@@ -74,10 +75,12 @@ async fn make(declaration: &Declaration, builds: &Topic<Build>, built: &Built) -
         serial: declaration.serial,
         stage,
     };
-    let cas = match due(declaration.serial, cas.current().map(Build::attempt)) {
-        Due::Done => return Ok(()),
+    let attempt = cas.current().map(Build::attempt);
+    let made = attempt.is_some_and(|attempt| attempt.ended == Some(Ok(())));
+    let cas = match due(declaration.serial, attempt) {
+        Due::Done if !made => return Ok(()),
         Due::Resume => cas,
-        Due::Begin => match builds.swap(cas, &publish(BuildStage::Building)).await? {
+        Due::Done | Due::Begin => match builds.swap(cas, &publish(BuildStage::Building)).await? {
             Ok(()) => builds.cas(derivation).await?,
             Err(_) => return Ok(()),
         },

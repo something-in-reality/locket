@@ -65,10 +65,11 @@ async fn told(value: &[u8]) -> Result<()> {
     let (mut fetched, mut activated) = (None, None);
     loop {
         let switches = Switches::read(&host).await?;
-        let Some(target) = system::target(&declaration, &host, switches.last()) else {
+        let links = Links::read().await?;
+        let Some(target) = system::target(&declaration, &host, switches.last(), &links) else {
             return Ok(());
         };
-        let stage = system::stage(&target, switches.last()).cloned();
+        let stage = system::stage(&target, switches.last(), &links).cloned();
         let Some(system) = target.system.clone() else {
             if system::imaged(&declaration, &host, &target, stage.as_ref(), switches).await? {
                 continue;
@@ -76,7 +77,7 @@ async fn told(value: &[u8]) -> Result<()> {
             return Ok(());
         };
         let observed = Observed {
-            current: Links::read().await?.current,
+            current: links.current,
             fetched: fetched == Some(target.serial),
             activated: activated == Some(target.serial),
             job: job().await?,

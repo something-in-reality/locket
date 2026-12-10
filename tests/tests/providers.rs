@@ -5,10 +5,10 @@
 
 use std::assert_matches;
 use std::collections::BTreeMap;
-use std::io::{Cursor, Read, Seek, Write};
+use std::io::{Cursor, Read};
 
 use http::{Method, StatusCode};
-use locket_test::vendors::{ADDRESS, DISK, PROJECT, ZONE, disk, esp, frame};
+use locket_test::vendors::{ADDRESS, DISK, PROJECT, ZONE, credential, disk, esp, frame};
 use locket_test::{LOCKET, Sim, expect};
 use schema::native::Request;
 use schema::provider::cost::{self, Charge, Month};
@@ -131,25 +131,6 @@ fn records() -> Vec<Record> {
         record("example.org", Kind::Mx, "10 mail.example.org"),
         record("_dmarc.example.org", Kind::Txt, "v=DMARC1; p=reject"),
     ]
-}
-
-/// Returns the bytes of the credential in the credentials' directory of the FAT volume `volume`.
-fn credential<V: Read + Write + Seek>(volume: V) -> Vec<u8> {
-    let fat = fatfs::FileSystem::new(volume, fatfs::FsOptions::new()).expect("a FAT volume");
-    let [loader, credentials] = provider::disk::CREDENTIALS;
-    let directory = fat
-        .root_dir()
-        .open_dir(loader)
-        .expect("the loader's directory");
-    let directory = directory
-        .open_dir(credentials)
-        .expect("the credentials' directory");
-    let mut file = directory
-        .open_file(provider::disk::CREDENTIAL)
-        .expect("the credential's file");
-    let mut held = Vec::new();
-    file.read_to_end(&mut held).expect("its bytes");
-    held
 }
 
 /// Returns the mark the locket of `sim` puts on what its providers make.
@@ -925,7 +906,12 @@ const OWNER_FILE: &str = r#"
 /// `alice` and `carol` as members, the repositories `site`, `notes` and `old`, and `older`
 /// archived.
 async fn organization() -> Sim {
-    let sim = started("github").await;
+    let file = format!("accounts/github/{}.toml", locket_test::vendors::OWNER);
+    let sim = Sim::builder(LOCKET)
+        .release(&["github"])
+        .write(&file, OWNER_FILE)
+        .start()
+        .await;
     let mut github = sim.github();
     for member in ["alice", "carol"] {
         github
@@ -941,7 +927,6 @@ async fn organization() -> Sim {
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "the canonical locket states no `accounts/github/`, so the operator's kernel runs no `github`"]
 async fn an_owner_is_held_to_its_file_and_what_a_stated_table_does_not_list_is_deleted() {
     let sim = organization().await;
     let owner = account(locket_test::vendors::OWNER, OWNER_FILE);
@@ -962,7 +947,6 @@ async fn an_owner_is_held_to_its_file_and_what_a_stated_table_does_not_list_is_d
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "the canonical locket states no `accounts/github/`, so the operator's kernel runs no `github`"]
 async fn a_table_the_owner_s_file_leaves_out_is_neither_read_nor_changed() {
     let sim = organization().await;
     let owner = account(
@@ -985,10 +969,15 @@ async fn a_table_the_owner_s_file_leaves_out_is_neither_read_nor_changed() {
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "the operator's kernel runs no `hypervisor`: its `component.toml` states `runs = []`, and the canonical locket states no `accounts/hypervisor/`"]
 async fn hypervisor_makes_a_guest_with_its_host_s_credential_on_its_esp_and_deletes_it_once_undeclared()
  {
-    let sim = started("hypervisor").await;
+    let sim = Sim::builder(LOCKET)
+        .release(&["hypervisor"])
+        .write("accounts/hypervisor/laptop.toml", "")
+        .start()
+        .await;
+    let images = sim.directory().join("command/state/operator/images");
+    std::fs::write(images.join(IMAGE), frame(&disk())).expect("the image");
     let laptop = account("laptop", "");
     let settings = r#"{ memory = "8GiB", disk = "64GiB" }"#;
     let dev = machine("dev", settings, b"the credential of dev");
@@ -997,7 +986,7 @@ async fn hypervisor_makes_a_guest_with_its_host_s_credential_on_its_esp_and_dele
     assert_matches!(&planned[..], [Change::Create(_)]);
     let outcomes = apply(&sim, "hypervisor", &laptop, vec![dev.clone()], planned).await;
     assert_matches!(outcomes.as_deref(), Ok([Outcome::Made(_)]));
-    let directory = sim.directory().join("command/guests/dev");
+    let directory = sim.directory().join("command/state/operator/guests/dev");
     let written = std::fs::read(directory.join("disk.raw")).expect("the guest's disk");
     assert_eq!(written.len(), DISK);
     assert_eq!(
@@ -1006,7 +995,7 @@ async fn hypervisor_makes_a_guest_with_its_host_s_credential_on_its_esp_and_dele
     );
     let owned = std::fs::read_to_string(directory.join("locket.json")).expect("the guest's mark");
     let made_as: Value = serde_json::from_str(&owned).expect("JSON");
-    assert_eq!(made_as["mark"], owner(&sim));
+    assert_eq!(made_as["owner"], owner(&sim));
     assert!(made_as.get("credential").is_none(), "{made_as}");
     assert_eq!(plan_of(vec![dev]).await, Ok(Vec::new()));
     let planned = plan_of(Vec::new()).await.expect("a plan");

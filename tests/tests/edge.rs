@@ -232,7 +232,7 @@ async fn an_edge_restarted_serves_the_certificate_it_holds_and_orders_nothing() 
         })
         .await;
     assert_eq!(presented, acme::leaf(&chain));
-    tokio::time::advance(QUIET).await;
+    tokio::time::sleep(QUIET).await;
     assert_eq!(sim.acme().issued(), [chain]);
 }
 
@@ -311,7 +311,6 @@ async fn two_names_on_one_port_are_told_apart_by_their_client_hello() {
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "the simulation gives each host a credential with no relay, so the edge has no relay setting"]
 async fn the_relay_admits_the_locket_and_each_host_of_the_declaration_and_no_other_endpoint() {
     let sim = Sim::builder(RELAYED)
         .release(&["reverse-proxy"])
@@ -335,7 +334,6 @@ async fn the_relay_admits_the_locket_and_each_host_of_the_declaration_and_no_oth
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "the simulation gives each host a credential with no relay, so the edge has no relay setting"]
 async fn the_relay_s_certificate_is_written_as_the_chain_the_edge_holds() {
     let sim = Sim::builder(RELAYED)
         .release(&["reverse-proxy"])
@@ -351,7 +349,6 @@ async fn the_relay_s_certificate_is_written_as_the_chain_the_edge_holds() {
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "the simulation gives each host a credential with no relay, so the edge has no relay setting"]
 async fn a_connection_for_the_relay_s_name_is_passed_to_the_relay_untouched() {
     let sim = Sim::builder(RELAYED)
         .release(&["reverse-proxy"])

@@ -1,5 +1,5 @@
 memory = "512 MiB"
-runs = []
+runs = ["account"]
 
 [grants]
 filesystem = { "images" = "read", "guests" = "write" }

@@ -53,7 +53,8 @@ wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 # What the command writes, without colour.
 anstream.workspace = true
-# The image a machine is made from.
+# The image a machine is made from, and where its credential is stamped.
+provider.workspace = true
 gpt.workspace = true
 fatfs.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "test-util", "time"] }
@@ -65,8 +66,7 @@ reverse-proxy.workspace = true
 verify.workspace = true
 # The PROXY header a module's software receives.
 proxy-header.workspace = true
-# A provider's mark on what it makes, and the volume it uploads.
-provider.workspace = true
+# The volume a provider uploads.
 tar.workspace = true
 flate2.workspace = true
 # The patterns of nix/tree.toml.

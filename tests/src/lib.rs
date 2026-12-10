@@ -123,6 +123,7 @@ pub struct Builder {
     release: Option<Vec<String>>,
     evaluations: Vec<(Name, Edit)>,
     apps: Vec<(String, PathBuf, PathBuf)>,
+    written: Vec<(String, String)>,
     undeclared: bool,
     iroh: bool,
 }
@@ -179,6 +180,13 @@ impl Builder {
         self
     }
 
+    /// Writes `contents` as the file `path` of the locket's directory before anything starts, as
+    /// [`Sim::write`] does: an account's file, read as the operator's kernel starts.
+    pub fn write(mut self, path: &str, contents: &str) -> Builder {
+        self.written.push((path.to_owned(), contents.to_owned()));
+        self
+    }
+
     /// Starts each host a person brings waiting for a declaration, and each host a `machine`
     /// states once its vendor makes it; the first [`Sim::deploy`] declares.
     pub fn undeclared(self) -> Builder {
@@ -214,6 +222,9 @@ impl Builder {
             &files,
         );
         std::fs::write(files.join("locket.toml"), &self.locket).expect("locket.toml");
+        for (path, contents) in &self.written {
+            written(&root, &files, path, contents);
+        }
         seal_tokens(&root, &files);
         let (https, http) = (free(), free());
         let release = directory.path().join("release");
@@ -236,6 +247,8 @@ impl Builder {
             nix.evaluate(&host, edit);
         }
         let printed = nix.printed();
+        let opened = locket_cli::Opened::read(&files, &printed.lockets, None);
+        let relay = opened.expect("the files state a locket").locket.relay;
         let (locket, read) = printed
             .lockets
             .iter()
@@ -278,9 +291,10 @@ impl Builder {
             nix: nix.clone(),
             vendors: Arc::clone(&vendors),
             declared: !self.undeclared,
+            relay: relay.clone(),
         });
         nix.root(&operator_machine, command.clone());
-        let operator = operator(&hosts, &root, &locket, &files, &operator_machine, &command).await;
+        let operator = operator(&hosts, &root, &files, &operator_machine, &command).await;
         let sim = Sim {
             seed,
             root,
@@ -316,57 +330,107 @@ impl Builder {
     }
 }
 
-/// Returns the operator's kernel of the simulation: no host, under the locket's key, running the
-/// components the command's kernel runs.
+/// Returns the operator's kernel of the simulation, as the command starts its own: no host,
+/// under the locket's key, running the components the command's kernel runs, in the state
+/// directory `operator`.
 async fn operator(
     hosts: &Arc<Hosts>,
     root: &Seed<Root>,
-    locket: &Name,
     files: &Path,
     machine: &Name,
     command: &Path,
 ) -> Kernel {
     let printed = hosts.nix.printed();
-    let directory =
-        locket_cli::files::Directory::read(files, &printed.lockets).expect("the files read");
-    let tokens = directory.tokens(root).expect("the tokens open");
-    let release = locket_cli::Release {
-        components: hosts.release.clone(),
-        flake: None,
-    };
-    let stated = release.stated().expect("the release states its components");
-    let state = command.join("state/operator");
-    let images = state.join("images");
-    std::fs::create_dir_all(&images).expect("the directory of images");
-    let relative = images.strip_prefix(command).expect("images under the root");
-    let given = BTreeMap::from([(
-        schema::setting::IMAGES.to_owned(),
-        Path::new("/").join(relative).display().to_string(),
-    )]);
-    let components = manifest::command(&directory.files, &stated, &tokens, &given)
+    let opened = locket_cli::Opened::read(files, &printed.lockets, None).expect("the files read");
+    let tokens = opened.directory.tokens(root).expect("the tokens open");
+    let machine = command_machine(hosts, machine, command, "operator");
+    let stated = machine
+        .release
+        .stated()
+        .expect("the release states its components");
+    let given = locket_cli::deploy::given(&machine).expect("the command's directories");
+    let components = manifest::command(&opened.directory.files, &stated, &tokens, &given)
         .expect("the command's components");
-    let seed: Seed<identity::Locket> = root.child(locket);
-    let endpoint = hosts
-        .endpoint(seed.endpoint_key(), EndpointId::from(seed.id()))
-        .await;
-    let directories = Directories {
-        root: command.to_owned(),
-        state,
-    };
+    let address = locket_cli::Address::from(&opened.locket);
+    let operator = locket_cli::Operator::new(root, address, machine);
+    operator
+        .kernel(components)
+        .await
+        .expect("the operator's kernel starts")
+}
+
+/// Returns the machine the command runs on, `machine`, its root `command` and its kernels' state
+/// in `state` under it: its programs the stand-ins', its kernels on the simulation's network.
+fn command_machine(
+    hosts: &Arc<Hosts>,
+    machine: &Name,
+    command: &Path,
+    state: &str,
+) -> locket_cli::Machine {
+    let darwin = machine.as_str() != "operator";
     let programs = Programs {
         machine: machine.clone(),
         root: command.to_owned(),
         hosts: Arc::downgrade(hosts),
     };
-    Kernel::operator(locket.clone(), seed, components, endpoint, directories)
-        .release(&hosts.release)
-        .proc(programs)
-        .clock(hosts.clock)
-        .seed(hosts.seed)
-        .internet(hosts.internet.clone())
-        .start()
-        .await
-        .expect("the operator's kernel starts")
+    let (made, kernel_machine, root) = (Arc::clone(hosts), machine.clone(), command.to_owned());
+    let kernels: locket_cli::Kernels = Arc::new(move |name, seed, _, components, directories| {
+        let hosts = Arc::clone(&made);
+        let programs = Programs {
+            machine: kernel_machine.clone(),
+            root: root.clone(),
+            hosts: Arc::downgrade(&hosts),
+        };
+        async move {
+            let endpoint = hosts
+                .endpoint(seed.endpoint_key(), EndpointId::from(seed.id()))
+                .await;
+            let builder = Kernel::operator(name, seed, components, endpoint, directories)
+                .release(&hosts.release)
+                .proc(programs)
+                .clock(hosts.clock)
+                .seed(hosts.seed)
+                .internet(hosts.internet.clone());
+            anyhow::Ok(builder)
+        }
+        .boxed()
+    });
+    locket_cli::Machine {
+        name: machine.to_string(),
+        system: if darwin {
+            "aarch64-darwin"
+        } else {
+            "x86_64-linux"
+        }
+        .to_owned(),
+        proc: Arc::new(programs),
+        directories: Directories {
+            root: command.to_owned(),
+            state: command.join("state").join(state),
+        },
+        release: locket_cli::Release {
+            components: hosts.release.clone(),
+            flake: Some("path:/locket".to_owned()),
+        },
+        kernels,
+    }
+}
+
+/// Writes `contents` as the file `path` of the locket's directory `files`; a `.secret` is sealed
+/// under `root`.
+///
+/// # Panics
+///
+/// Panics where the file is not written.
+fn written(root: &Seed<Root>, files: &Path, path: &str, contents: &str) {
+    let file = files.join(path);
+    std::fs::create_dir_all(file.parent().expect("a file has a directory")).expect("made");
+    if let Ok(sealed) = path.parse::<SecretFile>() {
+        locket_cli::files::seal(root, files, &sealed, contents.as_bytes())
+            .expect("the file is sealed");
+    } else {
+        std::fs::write(file, contents).expect("the file is written");
+    }
 }
 
 /// Seals each vendor's token the canonical accounts name, under `root`, in `files`.
@@ -568,6 +632,7 @@ impl Sim {
             release: None,
             evaluations: Vec::new(),
             apps: Vec::new(),
+            written: Vec::new(),
             undeclared: false,
             iroh: false,
         }
@@ -706,71 +771,14 @@ impl Sim {
     ///
     /// Panics where the file is not written.
     pub fn write(&self, path: &str, contents: &str) {
-        let file = self.files.join(path);
-        std::fs::create_dir_all(file.parent().expect("a file has a directory")).expect("made");
-        if let Ok(sealed) = path.parse::<SecretFile>() {
-            locket_cli::files::seal(&self.root, &self.files, &sealed, contents.as_bytes())
-                .expect("the file is sealed");
-        } else {
-            std::fs::write(file, contents).expect("the file is written");
-        }
+        written(&self.root, &self.files, path, contents);
     }
 
     /// Returns the machine the command runs on, its kernels' state in `state`: the locket's Mac
     /// where it states one, its programs the stand-ins', its kernels on the simulation's network.
     #[must_use]
     pub fn command(&self, state: &str) -> locket_cli::Machine {
-        let state = self.command.join("state").join(state);
-        std::fs::create_dir_all(state.join("images")).expect("the directory of images");
-        let hosts = Arc::clone(&self.hosts);
-        let (machine, root) = (self.operator_machine.clone(), self.command.clone());
-        let programs = Programs {
-            machine: machine.clone(),
-            root: root.clone(),
-            hosts: Arc::downgrade(&hosts),
-        };
-        let kernels: locket_cli::Kernels =
-            Arc::new(move |name, seed, _, components, directories| {
-                let hosts = Arc::clone(&hosts);
-                let programs = Programs {
-                    machine: machine.clone(),
-                    root: root.clone(),
-                    hosts: Arc::downgrade(&hosts),
-                };
-                async move {
-                    let endpoint = hosts
-                        .endpoint(seed.endpoint_key(), EndpointId::from(seed.id()))
-                        .await;
-                    let builder = Kernel::operator(name, seed, components, endpoint, directories)
-                        .release(&hosts.release)
-                        .proc(programs)
-                        .clock(hosts.clock)
-                        .seed(hosts.seed)
-                        .internet(hosts.internet.clone());
-                    anyhow::Ok(builder)
-                }
-                .boxed()
-            });
-        let darwin = self.operator_machine.as_str() != "operator";
-        locket_cli::Machine {
-            name: self.operator_machine.to_string(),
-            system: if darwin {
-                "aarch64-darwin"
-            } else {
-                "x86_64-linux"
-            }
-            .to_owned(),
-            proc: Arc::new(programs),
-            directories: Directories {
-                root: self.command.clone(),
-                state,
-            },
-            release: locket_cli::Release {
-                components: self.hosts.release.clone(),
-                flake: Some("path:/locket".to_owned()),
-            },
-            kernels,
-        }
+        command_machine(&self.hosts, &self.operator_machine, &self.command, state)
     }
 
     /// Runs `deploy` with `consent`, from the state directory `state`.

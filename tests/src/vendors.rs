@@ -981,12 +981,24 @@ pub fn disk() -> Vec<u8> {
     disk
 }
 
-/// Returns the bytes of the file `locket` at the root of the FAT volume `volume`.
+/// Returns the bytes of the credential in systemd's directory of credentials of the FAT volume
+/// `volume`, where a provider stamps it ([`provider::disk::CREDENTIAL`]).
+///
+/// # Panics
+///
+/// Panics where the volume holds no credential.
 pub fn credential<V: std::io::Read + std::io::Write + std::io::Seek>(volume: V) -> Vec<u8> {
     let fat = fatfs::FileSystem::new(volume, fatfs::FsOptions::new()).expect("a FAT volume");
-    let mut file = fat
+    let [loader, credentials] = provider::disk::CREDENTIALS;
+    let directory = fat
         .root_dir()
-        .open_file("locket")
+        .open_dir(loader)
+        .expect("the loader's directory");
+    let directory = directory
+        .open_dir(credentials)
+        .expect("the credentials' directory");
+    let mut file = directory
+        .open_file(provider::disk::CREDENTIAL)
         .expect("the credential's file");
     let mut held = Vec::new();
     file.read_to_end(&mut held).expect("its bytes");

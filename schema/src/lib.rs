@@ -193,9 +193,13 @@ pub mod setting {
     /// set where a component's `filesystem` grant names it.
     pub const IMAGES: &str = "images";
 
+    /// The directory of the guests the machine running the `locket` command runs, each
+    /// `<host>/`: set where a component's `filesystem` grant names it.
+    pub const GUESTS: &str = "guests";
+
     /// Returns whether `name` is a setting the `locket` command gives, which no file states.
     pub fn is_commands(name: &str) -> bool {
-        name == IMAGES
+        matches!(name, IMAGES | GUESTS)
     }
 }
 

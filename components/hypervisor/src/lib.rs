@@ -1,7 +1,7 @@
 //! `hypervisor`: makes and deletes a Mac's guests.
 //!
 //! It exports `locket:machine/provider`, and reaches the Mac's hypervisor through its directory of
-//! guests, which its setting [`GUESTS`] names and its `wasi:filesystem` grant writes; the image
+//! guests, which its setting [`GUESTS`](locket::schema::setting::GUESTS) names and its `wasi:filesystem` grant writes; the image
 //! a guest's disk is made from is a file of the directory its setting
 //! [`IMAGES`](provider::image::IMAGES) names, which the grant reads.
 //!
@@ -24,9 +24,6 @@ use crate::guests::{Guests, Mac};
 
 mod guest;
 mod guests;
-
-/// The setting that names the directory of the Mac's guests.
-pub const GUESTS: &str = "guests";
 
 /// The component: it exports `locket:machine/provider`.
 struct Component;
@@ -60,7 +57,7 @@ impl Guest for Component {
 /// Returns the Mac the settings name: its directory of guests and of images.
 fn mac() -> Result<Mac> {
     Mac::new(
-        &setting::<String>(GUESTS)?,
+        &setting::<String>(locket::schema::setting::GUESTS)?,
         &setting::<String>(IMAGES)?,
         setting(locket::schema::setting::LOCKET_ID)?,
     )

@@ -672,7 +672,7 @@ async fn a_run_that_fails_is_restarted_and_one_that_returns_ok_is_not_until_it_c
     let data = sim.root(&GUEST).join("data");
     let runs = data.join("runs");
     sim.until(async || (lines(&runs) >= 1).then_some(())).await;
-    tokio::time::advance(QUIET).await;
+    tokio::time::sleep(QUIET).await;
     assert_eq!(lines(&runs), 1, "a run that returns ok is not restarted");
     for exit in ["err", "trap"] {
         std::fs::write(data.join("exit"), exit).expect("the exit is written");

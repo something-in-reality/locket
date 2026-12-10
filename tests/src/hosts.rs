@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
-use identity::{Credential, EndpointId, Names, Root, SecretKey, Seed};
+use identity::{Credential, EndpointId, Names, RelayUrl, Root, SecretKey, Seed};
 use kernel::{Directories, Kernel};
 use net::{Loopback, Network};
 use schema::Name;
@@ -34,6 +34,8 @@ pub(crate) struct Hosts {
     pub(crate) directory: PathBuf,
     pub(crate) root: Seed<Root>,
     pub(crate) locket: Name,
+    /// The locket's relay, which each host's credential names.
+    pub(crate) relay: Option<RelayUrl>,
     pub(crate) network: Network,
     /// The loopback the kernels' iroh endpoints bind on, in place of the network in memory.
     pub(crate) loopback: Option<Loopback>,
@@ -72,6 +74,7 @@ pub(crate) struct Made {
     pub(crate) nix: Nix,
     pub(crate) vendors: Arc<crate::internet::Vendors>,
     pub(crate) declared: bool,
+    pub(crate) relay: Option<RelayUrl>,
 }
 
 impl Hosts {
@@ -92,6 +95,7 @@ impl Hosts {
                 hosts: me.clone(),
             },
             declared: made.declared,
+            relay: made.relay,
             machines: Mutex::default(),
             running: Mutex::default(),
             me: me.clone(),
@@ -157,7 +161,7 @@ impl Hosts {
             locket: self.locket.clone(),
             host: host.clone(),
         };
-        let credential = Credential::new(&self.root, names, None);
+        let credential = Credential::new(&self.root, names, self.relay.clone());
         let seed = credential.seed();
         let endpoint = self
             .endpoint(seed.endpoint_key(), EndpointId::from(seed.id()))

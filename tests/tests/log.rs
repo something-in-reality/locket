@@ -848,7 +848,6 @@ async fn a_store_cut_off_answers_a_transient_error_and_holds_every_event_once_he
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "the leader reconciles its stores once, so a store that opens after it never joins"]
 async fn a_log_of_one_store_grows_to_three_by_the_declaration_and_each_holds_every_event() {
     let (sim, _apps) = started(ONE_STORE).await;
     let log = store(&sim, &CLOUD, "tester");
@@ -860,7 +859,7 @@ async fn a_log_of_one_store_grows_to_three_by_the_declaration_and_each_holds_eve
         .await;
     acknowledged.push(push(&sim, &log, put(&NOTES, "k", "4", None)).await);
     sim.settled().await;
-    tokio::time::advance(QUIET).await;
+    tokio::time::sleep(QUIET).await;
     // The store the log began on is lost: the stores it grew to are a majority that holds all.
     sim.stop(&CLOUD).await;
     let survivor = store(&sim, &GUEST, "tester");
@@ -906,7 +905,7 @@ async fn keep_newest_leaves_each_key_s_newest_event_and_keep_period_leaves_the_e
     let x1 = u64::from(appended.start);
     let x2 = push(&sim, &log, put(&STATES, "x", "2", None)).await;
     push(&sim, &log, keyless(&LINES, "old")).await;
-    tokio::time::advance(Duration::from_secs(10)).await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
     let new = push(&sim, &log, keyless(&LINES, "new")).await;
     sim.declare(|declaration| {
         declaration.topics.insert(STATES, Retention::Compact);
@@ -963,7 +962,7 @@ async fn a_store_with_an_empty_directory_and_no_first_declaration_waits_to_be_ad
     for _ in 0..3 {
         let waiting = log.append(vec![put(&NOTES, "k", "1", None)]).await;
         assert_matches!(waiting, Err(ref error) if error.is_transient());
-        tokio::time::advance(QUIET).await;
+        tokio::time::sleep(QUIET).await;
     }
 }
 
@@ -991,7 +990,7 @@ async fn a_subscription_yields_the_events_held_then_live_then_each_event_appende
     };
     let live = held(2).await;
     assert_matches!(&live[..], [Item::Record(record), Item::Live] if u64::from(record.offset) == first);
-    tokio::time::advance(QUIET).await;
+    tokio::time::sleep(QUIET).await;
     assert_eq!(items.lock().expect("the items").len(), 2);
     let second = push(&sim, &log, put(&NOTES, "k", "2", None)).await;
     let items = held(3).await;

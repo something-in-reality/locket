@@ -82,7 +82,7 @@ async fn a_build_that_fails_is_published_and_begun_again_at_the_next_serial_alon
         [BuildStage::Building, BuildStage::Done(Err(_))]
     );
     sim.hand(sim.sign(&sim.declaration())).await;
-    tokio::time::advance(QUIET).await;
+    tokio::time::sleep(QUIET).await;
     assert_eq!(realised(&sim, &GUEST, &new.derivation.path), 1);
     assert!(!sim.nix().holds(&GUEST, &new.path));
     sim.declare(|_| ()).await;

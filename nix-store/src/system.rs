@@ -45,27 +45,45 @@ pub struct Target {
     pub system: Option<StorePath>,
 }
 
-/// Returns what `host` switches toward, given `declaration` and the host's newest switch `last`:
-/// an older switch past its fetch that has not ended; else the declaration, where a switch of its
-/// serial is due. `None` where none is.
-pub fn target(declaration: &Declaration, host: &str, last: Option<&Switch>) -> Option<Target> {
+/// Returns what `host` switches toward, given `declaration`, the host's newest switch `last`,
+/// and `links`, the systems the host runs and boots: an older switch past its fetch that has not
+/// ended; else the declaration, where a switch of its serial is due, or where one ended `Ok` and
+/// the host neither runs nor boots its system, as a machine made again runs its image. `None`
+/// where none is.
+pub fn target(
+    declaration: &Declaration,
+    host: &str,
+    last: Option<&Switch>,
+    links: &Links,
+) -> Option<Target> {
     if let Some(last) = last.filter(|last| last.serial < declaration.serial && changing(last)) {
         return Some(Target {
             serial: last.serial,
             system: last.system.clone(),
         });
     }
+    let target = Target {
+        serial: declaration.serial,
+        system: declaration
+            .hosts
+            .get(host)
+            .and_then(|host| host.system.as_ref())
+            .map(|built| built.path.clone()),
+    };
     match due(declaration.serial, last.map(Switch::attempt)) {
-        Due::Done => None,
-        Due::Begin | Due::Resume => Some(Target {
-            serial: declaration.serial,
-            system: declaration
-                .hosts
-                .get(host)
-                .and_then(|host| host.system.as_ref())
-                .map(|built| built.path.clone()),
-        }),
+        Due::Done if !undone(&target, last, links) => None,
+        Due::Done | Due::Begin | Due::Resume => Some(target),
     }
+}
+
+/// Returns whether `last` ended `Ok` toward `target`'s serial while the host neither runs nor
+/// boots `target`'s system: its switch is to be taken again.
+fn undone(target: &Target, last: Option<&Switch>, links: &Links) -> bool {
+    let ended = last.is_some_and(|last| {
+        last.serial == target.serial && matches!(last.stage, Stage::Done(Ok(())))
+    });
+    let held = |system: &StorePath| links.current == *system || links.profile == *system;
+    ended && target.system.as_ref().is_some_and(|system| !held(system))
 }
 
 /// Returns whether `switch` has changed what the host runs or boots and has not ended.
@@ -77,8 +95,11 @@ fn changing(switch: &Switch) -> bool {
 }
 
 /// Returns the stage of the host's switch toward `target`, where its newest switch `last` is of
-/// its serial; `None` where none has begun.
-pub fn stage<'a>(target: &Target, last: Option<&'a Switch>) -> Option<&'a Stage> {
+/// its serial and is not to be taken again ([`target`]); `None` where none has begun.
+pub fn stage<'a>(target: &Target, last: Option<&'a Switch>, links: &Links) -> Option<&'a Stage> {
+    if undone(target, last, links) {
+        return None;
+    }
     last.filter(|switch| switch.serial == target.serial)
         .map(|switch| &switch.stage)
 }
@@ -270,8 +291,15 @@ mod tests {
             .expect("a system")
             .path;
         let old = built("system-guest-0", Platform::Aarch64Linux).path;
-        let guest = |last: Switch| target(&declaration, GUEST.as_str(), Some(&last));
-        assert_eq!(target(&declaration, GUEST.as_str(), None), toward(3, &new));
+        let links = Links {
+            current: new.clone(),
+            profile: new.clone(),
+        };
+        let guest = |last: Switch| target(&declaration, GUEST.as_str(), Some(&last), &links);
+        assert_eq!(
+            target(&declaration, GUEST.as_str(), None, &links),
+            toward(3, &new)
+        );
         assert_eq!(guest(switch(2, &old, Stage::Fetching)), toward(3, &new));
         assert_eq!(guest(switch(2, &old, Stage::Switching)), toward(2, &old));
         assert_eq!(
@@ -279,7 +307,7 @@ mod tests {
             None
         );
         assert_eq!(guest(switch(3, &new, Stage::Confirming)), toward(3, &new));
-        let absent = target(&declaration, "absent", None);
+        let absent = target(&declaration, "absent", None, &links);
         assert_eq!(
             absent,
             Some(Target {
@@ -289,15 +317,55 @@ mod tests {
         );
     }
 
+    // A switch that ended `Ok` is taken again where the host neither runs nor boots its system,
+    // as a machine made again runs its image; one whose host boots it is not.
+    #[test]
+    fn a_switch_that_ended_is_taken_again_where_the_host_neither_runs_nor_boots_its_system() {
+        let declaration = Declaration {
+            serial: 3,
+            ..declaration()
+        };
+        let new = declaration.hosts[&GUEST]
+            .system
+            .clone()
+            .expect("a system")
+            .path;
+        let image = path("system-guest-0");
+        let done = switch(3, &new, Stage::Done(Ok(())));
+        let made = Links {
+            current: image.clone(),
+            profile: image.clone(),
+        };
+        let again = target(&declaration, GUEST.as_str(), Some(&done), &made);
+        assert_eq!(again, toward(3, &new));
+        let again = again.expect("a target");
+        assert_eq!(stage(&again, Some(&done), &made), None);
+        let fell_back = Links {
+            current: image,
+            profile: new.clone(),
+        };
+        assert_eq!(
+            target(&declaration, GUEST.as_str(), Some(&done), &fell_back),
+            None
+        );
+    }
+
     #[test]
     fn the_stage_is_the_newest_switch_s_where_it_is_of_the_target_s_serial() {
         let new = path("system-guest-1");
+        let links = Links {
+            current: new.clone(),
+            profile: new.clone(),
+        };
         let confirming = switch(3, &new, Stage::Confirming);
         let target = toward(3, &new).expect("a target");
-        assert_eq!(stage(&target, Some(&confirming)), Some(&Stage::Confirming));
+        assert_eq!(
+            stage(&target, Some(&confirming), &links),
+            Some(&Stage::Confirming)
+        );
         let older = toward(2, &new).expect("a target");
-        assert_eq!(stage(&older, Some(&confirming)), None);
-        assert_eq!(stage(&target, None), None);
+        assert_eq!(stage(&older, Some(&confirming), &links), None);
+        assert_eq!(stage(&target, None, &links), None);
     }
 
     #[test]

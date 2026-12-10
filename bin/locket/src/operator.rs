@@ -351,13 +351,24 @@ impl Operator {
         }
     }
 
-    /// Starts the operator's kernel, running `components` of the release. Its blob store is in
-    /// memory, and it takes no lock.
+    /// Starts the operator's kernel, running `components` of the release, each directory their
+    /// `filesystem` grants name made under its root. Its blob store is in memory, and it takes no
+    /// lock.
     ///
     /// # Errors
     ///
-    /// Returns the errors of the endpoint and the kernel.
+    /// Returns the errors of making a granted directory, of the endpoint and of the kernel.
     pub async fn kernel(&self, components: BTreeMap<Name, Component>) -> Result<Kernel> {
+        let granted = components.values();
+        for path in granted.flat_map(|component| component.grants.filesystem.keys()) {
+            let directory = self
+                .machine
+                .directories
+                .root
+                .join(path.trim_start_matches('/'));
+            std::fs::create_dir_all(&directory)
+                .with_context(|| format!("failed to make `{}`", directory.display()))?;
+        }
         let name = self.address.locket.clone();
         let relay = self.address.relay.clone();
         let made = (self.machine.kernels)(name, self.seed(), relay, components, self.directories());

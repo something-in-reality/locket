@@ -102,7 +102,7 @@ async fn a_host_that_already_runs_the_declared_system_publishes_that_it_runs_it_
         assert_eq!(sim.machine(&host).ops(), []);
     }
     sim.hand(sim.sign(&sim.declaration())).await;
-    tokio::time::advance(QUIET).await;
+    tokio::time::sleep(QUIET).await;
     let switches = sim.events::<Switch>().await;
     assert_eq!(history(&switches, &GUEST, 2).len(), 2);
 }
@@ -120,7 +120,7 @@ async fn a_declaration_the_locket_s_key_did_not_sign_switches_no_host() {
     let host = forged.hosts.get_mut(&GUEST).expect("guest is declared");
     host.system = Some(new.clone());
     sim.hand(sim.forge(&forged)).await;
-    tokio::time::advance(QUIET).await;
+    tokio::time::sleep(QUIET).await;
     let switches = sim.events::<Switch>().await;
     assert_eq!(history(&switches, &GUEST, forged.serial), []);
     assert_eq!(guest.ops(), []);
@@ -226,7 +226,6 @@ async fn a_system_that_changes_the_kernel_or_a_filesystem_is_booted_into_and_its
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "the machine's fall_back keeps the system the host booted, and its reboot cannot be intercepted"]
 async fn a_host_whose_counted_boot_fell_back_sets_its_profile_back_publishes_the_failure_once_and_does_not_reboot_again()
  {
     let sim = Sim::builder(LOCKET)
@@ -236,6 +235,7 @@ async fn a_host_whose_counted_boot_fell_back_sets_its_profile_back_publishes_the
     let guest = sim.machine(&GUEST);
     let old = guest.state().current;
     let from = guest.state().boot_id;
+    guest.fail_boots();
     let new = sim.nix().change(&GUEST);
     sim.nix().kernel(&new.path, "c-linux-7.3.7");
     sim.declare(|declaration| {
@@ -246,9 +246,6 @@ async fn a_host_whose_counted_boot_fell_back_sets_its_profile_back_publishes_the
         host.system = Some(new.clone());
     })
     .await;
-    sim.until(async || guest.ops().contains(&Op::Rebooted).then_some(()))
-        .await;
-    guest.fall_back().await;
     let stages = sim
         .until(async || {
             let stages = history(&sim.events::<Switch>().await, &GUEST, 2);
@@ -258,7 +255,7 @@ async fn a_host_whose_counted_boot_fell_back_sets_its_profile_back_publishes_the
     let rebooting = Stage::Rebooting { boot_id: from };
     assert_matches!(&stages[..], [Stage::Fetching, _, Stage::Done(Err(_))]);
     assert_eq!(stages[1], rebooting);
-    tokio::time::advance(QUIET).await;
+    tokio::time::sleep(QUIET).await;
     let switches = sim.events::<Switch>().await;
     assert_eq!(history(&switches, &GUEST, 2).len(), 3);
     let state = guest.state();
@@ -315,7 +312,7 @@ async fn a_component_restarted_while_the_trial_runs_resumes_and_confirms_and_doe
         nixos.memory += 1 << 20;
     })
     .await;
-    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
     guest.finish();
     let stages = sim
         .until(async || {

@@ -371,9 +371,24 @@ impl Inner {
         })
     }
 
+    /// Returns whether the membership is joint: two configurations, of a change cut short.
+    async fn joint(&self) -> bool {
+        let metrics = self.raft.wait(Some(Duration::ZERO));
+        let metrics = metrics.metrics(|_| true, "the metrics").await;
+        metrics.is_ok_and(|metrics| {
+            metrics
+                .membership_config
+                .membership()
+                .get_joint_config()
+                .len()
+                > 1
+        })
+    }
+
     /// Brings the members to the stores of `members` where this store leads: adds each new store
     /// as a learner, makes the set the voters once each has caught up, and removes the rest. A
-    /// host that does not answer keeps the stores it has.
+    /// host that does not answer keeps the stores it has. A joint membership, of a change cut
+    /// short between its two entries, is brought to the set too.
     async fn reconcile(&self, members: &[String]) -> Result<(), Failure> {
         if members.is_empty() || self.raft.as_leader().is_err() {
             return Ok(());
@@ -408,7 +423,7 @@ impl Inner {
             let caught_up = wait.replication(member.clone(), None, lag).await;
             caught_up.map_err(|error| unavailable(&error))?;
         }
-        if voters != target {
+        if voters != target || self.joint().await {
             let changed = self
                 .raft
                 .change_membership(ChangeMembers::ReplaceAllVoters(target.clone()), false);
