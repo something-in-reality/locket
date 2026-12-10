@@ -86,7 +86,8 @@ let
     ) readers;
 
     # Each user's directory, root's, which the user lists, and whose default ACL gives the user
-    # each file written there to read.
+    # each file written there to read. The ACL states its mask: tmpfiles sets the directory's
+    # mode again at each run, which sets the mask to the mode's group bits, none.
     systemd.tmpfiles.settings.locket-secrets = lib.listToAttrs (
       map (
         user:
@@ -96,7 +97,7 @@ let
             user = "root";
             group = "root";
           };
-          "a+".argument = "u:${user}:rx,d:u:${user}:r";
+          "a+".argument = "u:${user}:rx,m::rx,d:u:${user}:r,d:m::r";
         }
       ) config.locket.users
     );
