@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The whole build and every test, run at the end of a batch: the components and the examples for
-# wasm32-wasip3 as a release builds them, into target/wasm32-wasip3/release where the tests load
+# The whole build and every test, run at the end of a batch: the flake's checks evaluated, each
+# nix check holding where it evaluates (nix/checks.nix), with nothing built; the components and the
+# examples for wasm32-wasip3 as a release builds them, into target/wasm32-wasip3/release where the tests load
 # them from, and each component as target/components/<name>/component.wasm beside its world.wit, deps and component.toml,
 # where a `locket` built in the dev shell reads them; the guests the runtime's, the log's and the
 # blob store's tests run, into each guests' workspace's target; then each crate's dependencies on
@@ -10,6 +11,7 @@
 set -euo pipefail
 top=$(git rev-parse --show-toplevel)
 cd "$top"
+nix flake check --no-build "$top"
 components=()
 for manifest in components/*/Cargo.toml examples/*/Cargo.toml; do
   [ -e "$manifest" ] && components+=(-p "$(basename "$(dirname "$manifest")")@1.0.0")

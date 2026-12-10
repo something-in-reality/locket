@@ -1,7 +1,8 @@
 # A Mac's kernel: `locket-kernel`, the host's one locket process, the launchd daemon `locket`
 # running as root with the umask 077, started at boot and again whenever it exits. Its credential
 # is `locket` in /Library/Application Support/locket, its state directory `state` beside it; each
-# activation creates both, readable by root alone. Its standard error is /Library/Logs/locket.log.
+# activation creates both, mode 0711, and the kernel's umask makes each file it writes root's
+# alone. Its standard error is /Library/Logs/locket.log.
 #
 # /run/secrets, root's and listed by root alone, is the directory the `secrets` component writes
 # the host's opened settings into. /run is nix-darwin's link to /private/var/run, which macOS
@@ -50,8 +51,11 @@ in
 {
   imports = [ ./endpoint.nix ];
 
+  # The support and state directories are searched by every user, as a user's sshd reads the
+  # authorized key under the state directory; what the kernel writes there is its own alone.
   system.activationScripts.preActivation.text = ''
-    install -d -m 0700 "${support}" "${support}/state" "${output}"
+    install -d -m 0711 "${support}" "${support}/state"
+    install -d -m 0700 "${output}"
   '';
 
   launchd.daemons.locket = {

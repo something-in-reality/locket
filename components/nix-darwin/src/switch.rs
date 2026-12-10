@@ -170,6 +170,19 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_substitution_leaves_the_switch_substituting_and_is_taken_again() {
+        for _ in 0..3 {
+            assert_eq!(
+                step(
+                    Some(Stage::Substituting),
+                    observed(OLD, false, false, Job::Ended)
+                ),
+                Step::Substitute
+            );
+        }
+    }
+
+    #[test]
     fn a_job_this_round_did_not_start_is_waited_for_then_started_again() {
         let switching = || Some(Stage::Switching);
         assert_eq!(

@@ -1,15 +1,25 @@
 # A NixOS host's disk and boot. The root is tmpfs, so each boot starts it empty. The disk holds two
 # partitions, found by label: the ESP, mounted at /boot, which holds the host's credential, and the
-# pool, mounted at /pool, which holds what persists. /nix and /etc/machine-id bind from the same
-# paths under /pool, impermanence binds each path persistence.nix keeps, and /tmp is the pool's,
-# emptied at each boot.
+# pool, mounted at `locket.persistence.root`, which holds what persists. /nix and /etc/machine-id
+# bind from the same paths under the pool, impermanence binds each path persistence.nix keeps, and
+# /tmp is the pool's, emptied at each boot.
 #
 # The disk is image.nix's image, written to a disk of any size: at boot the initrd's systemd-repart
 # grows the pool's partition into the space after it, and the pool's filesystem grows to fill it.
 # UEFI firmware loads systemd-boot from the ESP's fallback path, so the disk alone decides what
 # boots.
 { self }:
-{ lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  utils,
+  ...
+}:
+let
+  # The pool's mount point, which holds each kept path at the same path below it.
+  pool = config.locket.persistence.root;
+in
 {
   imports = [ self.inputs.impermanence.nixosModules.default ];
 
@@ -26,7 +36,7 @@
     options = [ "umask=0077" ];
   };
 
-  fileSystems."/pool" = {
+  fileSystems.${pool} = {
     device = "/dev/disk/by-partlabel/pool";
     fsType = "ext4";
     options = [ "noatime" ];
@@ -35,14 +45,14 @@
   };
 
   fileSystems."/nix" = {
-    device = "/pool/nix";
+    device = "${pool}/nix";
     fsType = "none";
     options = [ "bind" ];
   };
 
   # /tmp is on the pool and emptied at each boot: what a program writes there, as nix writes each
   # NAR it publishes, is not held in memory.
-  environment.persistence."/pool".directories = [
+  environment.persistence.${pool}.directories = [
     {
       directory = "/tmp";
       mode = "1777";
@@ -52,7 +62,7 @@
 
   # In place before systemd starts, which reads the machine id first and writes it on first boot.
   fileSystems."/etc/machine-id" = {
-    device = "/pool/etc/machine-id";
+    device = "${pool}/etc/machine-id";
     fsType = "none";
     options = [ "bind" ];
     neededForBoot = true;
@@ -68,7 +78,9 @@
     enable = true;
     device = "/dev/disk/by-partlabel/esp";
   };
-  boot.initrd.systemd.services.systemd-repart.after = [ "sysroot-pool.mount" ];
+  boot.initrd.systemd.services.systemd-repart.after = [
+    "${utils.escapeSystemdPath "/sysroot${pool}"}.mount"
+  ];
 
   # The pool, last on the disk, so it grows into the space after it.
   systemd.repart.partitions."20-pool" = {

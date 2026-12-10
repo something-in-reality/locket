@@ -158,13 +158,12 @@ let
       hjem.users.${user}.files.${file.path}.source = file.source;
     };
 
-  # The ports the vendor's firewall of the host `host` admits, of the locket `stated` whose
-  # systems are `composed`, by host: on the edge, HTTP and HTTPS, which `reverse-proxy` listens
-  # on, each port of every host's `locket.network`, which it forwards, the UDP port of the host's
-  # endpoint and, where the locket states a relay, UDP 7842, its QUIC address discovery
-  # (relay.nix); on any other host, none.
+  # The ports the vendor's firewall of the host `host` admits, of the locket whose systems are
+  # `composed`, by host: on the edge, HTTP and HTTPS, which `reverse-proxy` listens on, each port
+  # of every host's `locket.network`, which it forwards, and the UDP port of the host's endpoint;
+  # on any other host, none. The relay's module adds its own port on an edge (relay.nix).
   firewall =
-    stated: composed: host:
+    composed: host:
     { config, ... }:
     let
       edge = lib.elem "edge" host.roles;
@@ -178,17 +177,13 @@ let
     {
       locket.requirements.firewall = {
         tcp = lib.optionals edge (
-          lib.sort lib.lessThan (
-            lib.unique (
-              [
-                80
-                443
-              ]
-              ++ forwarded
-            )
-          )
+          [
+            80
+            443
+          ]
+          ++ forwarded
         );
-        udp = lib.optionals edge ([ config.locket.port ] ++ lib.optional (stated.relay != null) 7842);
+        udp = lib.optionals edge [ config.locket.port ];
       };
     };
 
@@ -222,7 +217,7 @@ let
           locket.name = locket;
           locket.relay = stated.relay;
         })
-        (lib.setDefaultModuleLocation file (firewall stated composed host))
+        (lib.setDefaultModuleLocation file (firewall composed host))
       ]
       ++ lib.optional (class == "nixos") (import ../modules/relay.nix { inherit self; })
       ++ lib.optional (host.users != [ ]) (import ../modules/users.nix { inherit self class; })

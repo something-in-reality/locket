@@ -93,6 +93,8 @@ proptest = "1"
 expect-test = "1"
 trybuild = "1"
 tracing = "0.1"
+# A request answered `retry`, sent again with backoff.
+backon = { version = "1.7", default-features = false, features = ["std", "tokio-sleep"] }
 
 # The root key, and sealing.
 aes-siv = { version = "0.8", default-features = false, features = ["alloc", "zeroize"] }
@@ -191,6 +193,8 @@ anstyle = "1"
 rpassword = "7.5"
 # A host kernel's diagnostics on standard error.
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "ansi"] }
+# A host kernel's readiness, told to systemd.
+sd-notify = "0.5"
 
 # ring 0.17's getrandom 0.2 reads randomness through `wasi` 0.11, WASI 0.1; the shim answers it
 # with WASI 0.3. Only wasm32 targets build `wasi`.

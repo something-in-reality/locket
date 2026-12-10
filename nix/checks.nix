@@ -11,17 +11,19 @@
 #   name's records from each module that states them; the edge admits HTTP, HTTPS, each port of
 #   every host's names and the endpoint's UDP port in its requirements, and HTTP, HTTPS and those
 #   ports in its firewall, and no other host admits them; each NixOS host's firewall admits its
-#   endpoint's UDP port; a name two modules serve is refused.
+#   endpoint's UDP port; a name two modules serve is refused; on Linux, the base image evaluates.
 # - `modules`: the module of a locket's host over the fixture. Each host's system installs its
 #   membership: its locket's name, its own and its locket's relay. Each host's users are its
 #   accounts; each part's home is placed in each user's home and each user's in their own; a NixOS
 #   host keeps each path its modules state from the pool, a unit's state directory among them, its
 #   own state and the kernel's as cache; a user reads their sealed files, by an ACL whose mask each
-#   run of tmpfiles keeps, a file's path below their home linked to their copy; a unit that reads a
-#   sealed file loads it as a credential, starts once it is written and restarts each time it
-#   changes. A Mac's kernel makes the directories of sealed files at each start and writes as root
-#   alone; on a Mac a user reads their sealed files, a file's path below their home linked to their
-#   copy, and a daemon that reads a sealed file is started or restarted each time it is written.
+#   run of tmpfiles keeps, and hjem places none of them; a unit that reads a sealed file loads it
+#   as a credential, and starts once it is written and restarts each time it changes where
+#   multi-user.target wants it, and is restarted only while it runs otherwise; the kernel is
+#   `Type=notify` with its state directory 0711; sshd's user and PAM service exist; /tmp is the
+#   pool's. A Mac's kernel makes the directories of sealed files at each start and writes as root
+#   alone, its own directories 0711; on a Mac a user reads their sealed files, and a daemon that
+#   reads a sealed file is started or restarted each time it is written.
 #
 # Each holds once it evaluates, and builds nothing but an empty file. The fixtures are read from the
 # flake's source, so each of their files is one git tracks.
@@ -31,11 +33,15 @@
     {
       lib,
       pkgs,
+      self',
       workspace,
       ...
     }:
     let
       inherit (workspace) components;
+
+      # The base image's system, on a Linux platform.
+      base = self'.packages.image.passthru.base.config;
 
       fixture = self.lib.outputs { self = ./checks/fixture; };
       chain = self.lib.outputs { self = ./checks/chain; };
@@ -93,11 +99,12 @@
         }
         {
           rule = "a chain's host is named by its locket and its name where two lockets state the name";
-          held = lib.attrNames chain.nixosConfigurations == [
-            "one/exeter"
-            "two/exeter"
-            "york"
-          ];
+          held =
+            lib.attrNames chain.nixosConfigurations == [
+              "one/exeter"
+              "two/exeter"
+              "york"
+            ];
           got = lib.attrNames chain.nixosConfigurations;
         }
         {
@@ -166,47 +173,56 @@
                 ];
               };
             }
-            && mail.ports == {
-              "25" = 10025;
-              "443" = 10443;
-            }
-            && lib.sort (a: b: a.value < b.value) mail.records == [
-              {
-                type = "MX";
-                value = "10 mail.example.org";
+            &&
+              mail.ports == {
+                "25" = 10025;
+                "443" = 10443;
               }
-              {
-                type = "TXT";
-                value = "v=spf1 mx -all";
+            &&
+              lib.sort (a: b: a.value < b.value) mail.records == [
+                {
+                  type = "MX";
+                  value = "10 mail.example.org";
+                }
+                {
+                  type = "TXT";
+                  value = "v=spf1 mx -all";
+                }
+              ]
+            &&
+              exeter.locket.requirements.firewall == {
+                tcp = forwarded;
+                udp = [ endpoint ];
               }
-            ]
-            && exeter.locket.requirements.firewall == {
-              tcp = forwarded;
-              udp = [ endpoint ];
-            }
-            && exeter.locket.requirements.secrets == {
-              services = [ "resend-key" ];
-              users.alice = [ "token" ];
-            }
-            && arm.locket.requirements == {
-              network."site.example.org" = {
-                ports."8443" = 3000;
-                records = [ ];
-              };
-              firewall = none;
-              secrets = {
-                services = [ ];
-                users = { };
-              };
-            }
-            && mac.locket.requirements == {
-              network = { };
-              firewall = none;
-              secrets = {
-                services = [ "sync-key" ];
+            &&
+              exeter.locket.requirements.secrets == {
+                services = [
+                  "backup-key"
+                  "resend-key"
+                ];
                 users.alice = [ "token" ];
+              }
+            &&
+              arm.locket.requirements == {
+                network."site.example.org" = {
+                  ports."8443" = 3000;
+                  records = [ ];
+                };
+                firewall = none;
+                secrets = {
+                  services = [ ];
+                  users = { };
+                };
+              }
+            &&
+              mac.locket.requirements == {
+                network = { };
+                firewall = none;
+                secrets = {
+                  services = [ "sync-key" ];
+                  users.alice = [ "token" ];
+                };
               };
-            };
           got = map (config: config.locket.requirements) [
             exeter
             arm
@@ -236,10 +252,24 @@
             !(builtins.tryEval (builtins.deepSeq network network)).success;
           got = null;
         }
-      ];
+      ]
+      ++ lib.optional pkgs.stdenv.hostPlatform.isLinux {
+        rule = "the base image evaluates to a system";
+        held = system "nixos-system-.+" base.system.build.toplevel.drvPath;
+        got = base.system.build.toplevel.drvPath;
+      };
 
       reader = exeter.systemd.services.mail;
       restart = exeter.systemd.paths.locket-secrets-mail.pathConfig;
+      tried = exeter.systemd.paths.locket-secrets-backup.pathConfig;
+      kernel = exeter.systemd.services.locket;
+
+      # The sources of each file hjem places for alice that lie in the directory of sealed files.
+      hjemSecrets =
+        config:
+        lib.filter (lib.hasPrefix "/run/secrets") (
+          map (file: toString (file.source or "")) (lib.attrValues config.hjem.users.alice.files)
+        );
 
       # The start of a Mac's kernel, whole and by line, and the restart of its daemon `sync`.
       start = mac.launchd.daemons.locket.script;
@@ -254,24 +284,29 @@
               locket = "fixture";
               host = "exeter";
             }
-            && mac.locket.membership == {
-              locket = "fixture";
-              host = "mac";
-            }
-            && one.locket.membership == {
-              locket = "one";
-              host = "exeter";
-              relay = "relay.example.org";
-            }
-            && lib.all (
-              system:
-              system.config.environment.etc."locket/membership.toml".source
-              == (system.pkgs.formats.toml { }).generate "membership.toml" system.config.locket.membership
-            ) [
-              fixture.nixosConfigurations.exeter
-              fixture.darwinConfigurations.mac
-              chain.nixosConfigurations."one/exeter"
-            ];
+            &&
+              mac.locket.membership == {
+                locket = "fixture";
+                host = "mac";
+              }
+            &&
+              one.locket.membership == {
+                locket = "one";
+                host = "exeter";
+                relay = "relay.example.org";
+              }
+            &&
+              lib.all
+                (
+                  system:
+                  system.config.environment.etc."locket/membership.toml".source
+                  == (system.pkgs.formats.toml { }).generate "membership.toml" system.config.locket.membership
+                )
+                [
+                  fixture.nixosConfigurations.exeter
+                  fixture.darwinConfigurations.mac
+                  chain.nixosConfigurations."one/exeter"
+                ];
           got = map (config: config.locket.membership) [
             exeter
             mac
@@ -289,15 +324,16 @@
         {
           rule = "each part's home is placed in the home of each of the host's users, and each user's in their own";
           held =
-            lib.all (
-              config:
-              builtins.readFile config.hjem.users.alice.files.".config/base".source == "base\n"
-              && builtins.readFile config.hjem.users.alice.files.".gitconfig".source
-                == "[user]\n\tname = alice\n"
-            ) [
-              exeter
-              mac
-            ];
+            lib.all
+              (
+                config:
+                builtins.readFile config.hjem.users.alice.files.".config/base".source == "base\n"
+                && builtins.readFile config.hjem.users.alice.files.".gitconfig".source == "[user]\n\tname = alice\n"
+              )
+              [
+                exeter
+                mac
+              ];
           got = map (config: lib.attrNames config.hjem.users.alice.files) [
             exeter
             mac
@@ -337,18 +373,25 @@
           };
         }
         {
-          rule = "a user reads each file of their directory of sealed files, by an ACL that states its mask so each run of tmpfiles keeps it, and a file's path below their home links to their copy";
+          rule = "a user reads each file of their directory of sealed files, by an ACL that states its mask so each run of tmpfiles keeps it";
           held =
             exeter.systemd.tmpfiles.settings.locket-secrets."/run/secrets/alice"."a+".argument
-            == "u:alice:rx,m::rx,d:u:alice:r,d:m::r"
-            && exeter.hjem.users.alice.files.".config/token".source == "/run/secrets/alice/token";
-          got = {
-            tmpfiles = exeter.systemd.tmpfiles.settings.locket-secrets;
-            link = exeter.hjem.users.alice.files.".config/token".source;
-          };
+            == "u:alice:rx,m::rx,d:u:alice:r,d:m::r";
+          got = exeter.systemd.tmpfiles.settings.locket-secrets;
         }
         {
-          rule = "a unit that reads a sealed file loads it as a credential, starts once it is written and restarts each time it changes";
+          rule = "hjem places no file of the directory of sealed files";
+          held = lib.all (config: hjemSecrets config == [ ]) [
+            exeter
+            mac
+          ];
+          got = map hjemSecrets [
+            exeter
+            mac
+          ];
+        }
+        {
+          rule = "a unit that reads a sealed file loads it as a credential, and starts once it is written and restarts each time it changes where multi-user.target wants it";
           held =
             reader.serviceConfig.LoadCredential == [ "resend-key:/run/secrets/resend-key" ]
             && reader.unitConfig.ConditionPathExists == [ "/run/secrets/resend-key" ]
@@ -363,6 +406,48 @@
           };
         }
         {
+          rule = "a unit nothing starts at boot that reads a sealed file is restarted only while it runs, so a write never runs a oneshot";
+          held =
+            tried.PathChanged == [ "/run/secrets/backup-key" ]
+            && tried.Unit == "locket-try-restart@backup.service"
+            &&
+              lib.hasSuffix "systemctl try-restart %i.service"
+                exeter.systemd.services."locket-try-restart@".serviceConfig.ExecStart;
+          got = tried;
+        }
+        {
+          rule = "a NixOS host's kernel tells systemd when it serves, and its state directory is searched by every user";
+          held = kernel.serviceConfig.Type == "notify" && kernel.serviceConfig.StateDirectoryMode == "0711";
+          got = kernel.serviceConfig;
+        }
+        {
+          rule = "a Mac's kernel's directory and its state directory are searched by every user";
+          held = lib.hasInfix ''install -d -m 0711 "/Library/Application Support/locket" "/Library/Application Support/locket/state"'' mac.system.activationScripts.preActivation.text;
+          got = mac.system.activationScripts.preActivation.text;
+        }
+        {
+          rule = "a NixOS host has sshd's privilege separation user and its PAM service";
+          held =
+            exeter.users.users.sshd.isSystemUser
+            && exeter.users.groups ? sshd
+            && exeter.security.pam.services.sshd.startSession;
+          got = {
+            user = exeter.users.users.sshd.isSystemUser;
+            pam = exeter.security.pam.services ? sshd;
+          };
+        }
+        {
+          rule = "a NixOS host's /tmp is the pool's, emptied at each boot";
+          held =
+            lib.any (
+              directory: directory.directory == "/tmp"
+            ) exeter.environment.persistence.${exeter.locket.persistence.root}.directories
+            && exeter.boot.tmp.cleanOnBoot;
+          got = map (
+            directory: directory.directory
+          ) exeter.environment.persistence.${exeter.locket.persistence.root}.directories;
+        }
+        {
           rule = "a Mac's kernel makes the directory of sealed files and each user's at each start, before it runs, and writes as root alone";
           held =
             lib.head started == "/usr/bin/install -d -o root -g wheel -m 0711 /run/secrets"
@@ -375,15 +460,11 @@
           };
         }
         {
-          rule = "on a Mac a user reads each file of their directory of sealed files, and a file's path below their home links to their copy";
+          rule = "on a Mac a user reads each file of their directory of sealed files";
           held =
             lib.hasInfix ''/bin/chmod +a "user:alice allow list,search" /run/secrets/alice'' start
-            && lib.hasInfix ''/bin/chmod +a "user:alice allow read,file_inherit,only_inherit" /run/secrets/alice'' start
-            && mac.hjem.users.alice.files.".config/token".source == "/run/secrets/alice/token";
-          got = {
-            inherit started;
-            link = mac.hjem.users.alice.files.".config/token".source;
-          };
+            && lib.hasInfix ''/bin/chmod +a "user:alice allow read,file_inherit,only_inherit" /run/secrets/alice'' start;
+          got = started;
         }
         {
           rule = "on a Mac a daemon that reads a sealed file is started or restarted each time it is written";

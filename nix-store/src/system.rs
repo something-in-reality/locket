@@ -5,9 +5,9 @@
 //!
 //! A host switches to one system at a time: while its newest switch has not ended, a switch is
 //! to that switch's system; once it has, to the system the newest declaration states
-//! ([`target`]). A switch that has ended is not begun again for the same system. A switch to a
-//! system the host already runs is published done at once ([`begin`]), so `locket:switch@1` holds
-//! the system each host runs.
+//! ([`target`]). A switch that has ended is not begun again for the same system. A substitution
+//! never ends a switch ([`substitute`]). A switch to a system the host already runs is published
+//! done at once ([`begin`]), so `locket:switch@1` holds the system each host runs.
 
 use std::str::FromStr;
 
@@ -71,13 +71,29 @@ pub fn begin(target: &StorePath, current: &StorePath) -> Stage {
 }
 
 /// Returns the command that substitutes `system` and its closure from `cache`, and from no other.
-pub fn substitute(cache: Cache, system: &StorePath) -> Command {
+pub fn substitution(cache: Cache, system: &StorePath) -> Command {
     let head = ["build", "--no-link"].map(str::to_owned);
     proc::nix(
         head.into_iter()
             .chain(cache.substitute())
             .chain([system.to_string()]),
     )
+}
+
+/// Substitutes `system` and its closure from `cache`, and from no other.
+///
+/// # Errors
+///
+/// Returns [`Error::Unsubstituted`], which is transient: a substitution changes nothing of the
+/// host, so a switch takes it again rather than ending.
+pub async fn substitute(cache: Cache, system: &StorePath) -> Result<()> {
+    let substituted = proc::output(substitution(cache, system)).await;
+    substituted
+        .map(drop)
+        .map_err(|source| Error::Unsubstituted {
+            system: system.clone(),
+            source: Box::new(source),
+        })
 }
 
 /// Returns the command that sets the system profile to `system`, which the store holds.
@@ -284,7 +300,7 @@ mod tests {
 
     #[test]
     fn a_system_is_substituted_from_the_cache_alone() {
-        let command = substitute(Cache::new(5000), &path(NEW));
+        let command = substitution(Cache::new(5000), &path(NEW));
         assert_eq!(command.program, proc::NIX);
         expect![[r#"
             [

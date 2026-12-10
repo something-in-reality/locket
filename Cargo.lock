@@ -3198,6 +3198,7 @@ dependencies = [
  "rand",
  "runtime",
  "schema",
+ "sd-notify",
  "serde",
  "ssh",
  "tempfile",
@@ -3287,6 +3288,8 @@ dependencies = [
  "anstream",
  "anstyle",
  "anyhow",
+ "backon",
+ "bytes",
  "clap",
  "expect-test",
  "futures",
@@ -5400,6 +5403,15 @@ dependencies = [
  "pbkdf2",
  "salsa20",
  "sha2 0.11.3",
+]
+
+[[package]]
+name = "sd-notify"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e4ef7359e694bfaf1dd27a30f9d760b54c00dfae9f19bd0c05a39bc9128fe76"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

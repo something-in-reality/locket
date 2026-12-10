@@ -57,6 +57,8 @@ tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", 
 clap.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+# `locket-kernel`'s readiness, told to systemd.
+sd-notify.workspace = true
 # The test locket: its release, its root seed, its requests of `wasi:http`, its directories.
 
 blake3 = { workspace = true, optional = true }

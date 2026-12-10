@@ -8,7 +8,8 @@
 //! reload of the kernel's own job; `launchctl kickstart` starts it and `launchctl print` observes
 //! it, and a failed run's reason is the last lines of the output the job writes. Each switch it
 //! publishes is conditional on the one it read. A step that fails for good is the switch's
-//! failure, published with what the program wrote last.
+//! failure, published with what the program wrote last. A substitution never fails for good: one
+//! that fails is taken again after a backoff, the switch still `Substituting`.
 //!
 //! Its setting [`PORT`] is the port of the host's cache, which it substitutes from.
 
@@ -87,7 +88,7 @@ async fn told(value: &[u8]) -> Result<()> {
                 switches.publish(&target, stage).await?;
                 continue;
             }
-            Step::Substitute => output(system::substitute(cache, &target)).await.map(|_| {
+            Step::Substitute => system::substitute(cache, &target).await.map(|()| {
                 substituted = Some(target.clone());
             }),
             Step::Activate => activate(&target).await.map(|()| {

@@ -6,8 +6,8 @@
 # writes its chain and key into its own state directory, the kernel's `reverse-proxy/`, which the
 # relay reloads; and it answers the relay's admission on a loopback port, admitting the locket's
 # endpoint and each host's of the newest declaration. The addresses are `reverse-proxy`'s
-# settings, read from its `component.toml`. QUIC address discovery listens on UDP 7842 of every
-# address, which the edge's firewall admits (lib.outputs).
+# settings, read from its `component.toml`. QUIC address discovery listens on a UDP port of every
+# address, which the edge's vendor's firewall and its own admit (`locket.requirements.firewall`).
 #
 # The relay runs as root with no capability, so it reads the files the kernel writes, root's alone.
 { self }:
@@ -22,6 +22,8 @@ let
   # `reverse-proxy`'s state directory, under the kernel's (nixos.nix).
   state = "/var/lib/locket/reverse-proxy";
   name = config.locket.relay;
+  # The UDP port of QUIC address discovery, on every address.
+  quic = 7842;
 
   configuration = (pkgs.formats.toml { }).generate "iroh-relay.toml" {
     enable_relay = true;
@@ -33,7 +35,7 @@ let
     tls = {
       hostname = name;
       https_bind_addr = settings."relay-https";
-      quic_bind_addr = "[::]:7842";
+      quic_bind_addr = "[::]:${toString quic}";
       cert_mode = "Reloading";
       # `reverse-proxy`'s `RELAY_CHAIN` and `RELAY_KEY`.
       manual_cert_path = "${state}/relay-chain.pem";
@@ -44,6 +46,9 @@ let
 in
 {
   config = lib.mkIf (name != null && lib.elem "edge" config.locket.roles) {
+    # The edge's vendor's firewall, and its own, admit QUIC address discovery.
+    locket.requirements.firewall.udp = [ quic ];
+
     systemd.services.iroh-relay = {
       description = "the locket's relay";
       wantedBy = [ "multi-user.target" ];

@@ -5,7 +5,9 @@
 //! secret its host's modules read, the kernel opening each sealed to the host. Run each time it
 //! starts, it writes each setting as a file at the setting's name, a relative path, in the one
 //! directory it is granted: a service's secret at `<name>`, a user's at `<user>/<name>`. It
-//! removes every other file there ([`plan`]). A file is written whole before it takes its name.
+//! writes only a file whose content differs from the setting's, and removes every other file
+//! there ([`plan`]), so a run that changes no setting changes no file. A file is written whole
+//! before it takes its name.
 //! The kernel starts it again when a declaration changes its settings, so the directory holds
 //! those of the newest.
 
@@ -30,7 +32,8 @@ pub struct Plan {
 }
 
 /// Returns what places `settings` in a directory that holds the files `present`, each by its path
-/// below the directory: a file of each setting but the kernel's, and no other.
+/// below the directory with its content: a file of each setting but the kernel's, and no other.
+/// A setting whose file holds its value already is not written.
 ///
 /// # Errors
 ///
@@ -38,16 +41,21 @@ pub struct Plan {
 /// its names empty, beginning with `.`, or holding NUL.
 pub fn plan(
     settings: impl IntoIterator<Item = (String, String)>,
-    present: impl IntoIterator<Item = String>,
+    present: BTreeMap<String, Vec<u8>>,
 ) -> Result<Plan> {
-    let writes: BTreeMap<String, String> = settings
+    let settings: BTreeMap<String, String> = settings
         .into_iter()
         .filter(|(name, _)| !locket::schema::setting::is_kernels(name))
         .map(|(name, value)| file(&name).map(|()| (name, value)))
         .collect::<Result<_>>()?;
     let removals = present
+        .keys()
+        .filter(|path| !settings.contains_key(*path))
+        .cloned()
+        .collect();
+    let writes = settings
         .into_iter()
-        .filter(|path| !writes.contains_key(path))
+        .filter(|(name, value)| present.get(name).map(Vec::as_slice) != Some(value.as_bytes()))
         .collect();
     Ok(Plan { writes, removals })
 }
@@ -106,9 +114,10 @@ fn directory() -> Result<Descriptor> {
     }
 }
 
-/// Returns the path of each file `directory` holds, in it or in a directory below it.
-async fn files(directory: &Descriptor) -> Result<Vec<String>> {
-    let mut files = Vec::new();
+/// Returns each file `directory` holds, in it or in a directory below it, by its path, with its
+/// content.
+async fn files(directory: &Descriptor) -> Result<BTreeMap<String, Vec<u8>>> {
+    let mut files = BTreeMap::new();
     let mut pending: Vec<(String, Option<Descriptor>)> = vec![(String::new(), None)];
     while let Some((prefix, opened)) = pending.pop() {
         let listed = opened.as_ref().unwrap_or(directory);
@@ -119,7 +128,10 @@ async fn files(directory: &Descriptor) -> Result<Vec<String>> {
         for entry in entries {
             let path = format!("{prefix}{}", entry.name);
             match entry.type_ {
-                DescriptorType::RegularFile => files.push(path),
+                DescriptorType::RegularFile => {
+                    let content = read(directory, &path).await?;
+                    files.insert(path, content);
+                }
                 DescriptorType::Directory => {
                     let below = directory
                         .open_at(
@@ -137,6 +149,24 @@ async fn files(directory: &Descriptor) -> Result<Vec<String>> {
         }
     }
     Ok(files)
+}
+
+/// Returns the content of the file at the path `name` of `directory`.
+async fn read(directory: &Descriptor, name: &str) -> Result<Vec<u8>> {
+    let failed = |code| failed(&format!("read `{name}`"), code);
+    let file = directory
+        .open_at(
+            PathFlags::empty(),
+            name.to_owned(),
+            OpenFlags::empty(),
+            DescriptorFlags::READ,
+        )
+        .await
+        .map_err(failed)?;
+    let (content, end) = file.read_via_stream(0);
+    let content = content.collect().await;
+    end.await.map_err(failed)?;
+    Ok(content)
 }
 
 /// Writes `content` as the file at the path `name` of `directory`, each directory above it made
@@ -219,15 +249,21 @@ mod tests {
             .collect()
     }
 
+    /// Returns the files `files`, each by its path with its content.
+    fn present(files: &[(&str, &str)]) -> BTreeMap<String, Vec<u8>> {
+        files
+            .iter()
+            .map(|&(path, content)| (path.to_owned(), content.as_bytes().to_vec()))
+            .collect()
+    }
+
     #[test]
     fn each_setting_is_a_file_at_its_path_and_every_other_file_is_removed() {
-        let present = [
-            "token".to_owned(),
-            "old".to_owned(),
-            ".token.new".to_owned(),
-            "dyl/git-token".to_owned(),
-            "dyl/netrc".to_owned(),
-        ];
+        let present = present(&[
+            ("old", "x"),
+            (".token.new", "re_12"),
+            ("dyl/netrc", "machine"),
+        ]);
         let plan = plan(
             settings(&[
                 ("token", "re_123"),
@@ -255,6 +291,29 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_holds_its_setting_s_value_is_not_written_and_one_that_differs_is() {
+        let present = present(&[("token", "re_123"), ("dyl/git-token", "ghp_0")]);
+        let plan = plan(
+            settings(&[("token", "re_123"), ("dyl/git-token", "ghp_1")]),
+            present,
+        );
+        let expected = Plan {
+            writes: settings(&[("dyl/git-token", "ghp_1")])
+                .into_iter()
+                .collect(),
+            removals: BTreeSet::new(),
+        };
+        assert_eq!(plan, Ok(expected));
+    }
+
+    #[test]
+    fn a_run_that_changes_no_setting_changes_no_file() {
+        let given = settings(&[("token", "re_123"), ("dyl/git-token", "ghp_1")]);
+        let present = present(&[("token", "re_123"), ("dyl/git-token", "ghp_1")]);
+        assert_eq!(plan(given, present), Ok(Plan::default()));
+    }
+
+    #[test]
     fn a_file_is_written_beside_its_path_first() {
         assert_eq!(written("token"), ".token.new");
         assert_eq!(written("dyl/git-token"), "dyl/.git-token.new");
@@ -268,7 +327,7 @@ mod tests {
             ("key", "00"),
             ("a", "b"),
         ]);
-        let plan = plan(given, ["host".to_owned()]).expect("a plan");
+        let plan = plan(given, present(&[("host", "edge")])).expect("a plan");
         assert_eq!(plan.writes.keys().collect::<Vec<_>>(), ["a"]);
         assert_eq!(plan.removals, ["host".to_owned()].into());
     }
@@ -278,7 +337,7 @@ mod tests {
         for name in [
             "", ".", "..", ".hidden", "a/", "/a", "a//b", "a/../b", "a/.b", "a\0b",
         ] {
-            let refused = plan(settings(&[(name, "v")]), []);
+            let refused = plan(settings(&[(name, "v")]), BTreeMap::new());
             assert!(matches!(refused, Err(Error::Reject(_))), "{name:?}");
         }
     }

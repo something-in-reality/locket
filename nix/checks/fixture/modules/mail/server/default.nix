@@ -1,6 +1,7 @@
 # A mail server: the name `mail.example.org`, served on 25 and 443 from the host's 10025 and
-# 10443, with its MX record; and the unit `mail`, with a state directory, which reads the sealed
-# file `resend-key`.
+# 10443, with its MX record; the unit `mail`, started at boot, with a state directory, which reads
+# the sealed file `resend-key`; and the oneshot `backup`, which nothing starts at boot, which reads
+# the sealed file `backup-key`.
 {
   nixos = {
     locket.network."mail.example.org" = {
@@ -17,8 +18,14 @@
     };
     locket.secrets.services.mail.resend-key = true;
     systemd.services.mail = {
+      wantedBy = [ "multi-user.target" ];
       script = "true";
       serviceConfig.StateDirectory = "mail";
+    };
+    locket.secrets.services.backup.backup-key = true;
+    systemd.services.backup = {
+      script = "true";
+      serviceConfig.Type = "oneshot";
     };
   };
 }

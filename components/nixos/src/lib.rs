@@ -6,7 +6,8 @@
 //! units, and the layouts of the system it runs and of the one switched to. It takes the step
 //! [`switch::next`] returns through `proc`, and observes again, until there is none. Each switch it
 //! publishes is conditional on the one it read. A step that fails for good is the switch's
-//! failure, published with what the program wrote last.
+//! failure, published with what the program wrote last. A substitution never fails for good: one
+//! that fails is taken again after a backoff, the switch still `Substituting`.
 //!
 //! Its setting [`PORT`] is the port of the host's cache, which it substitutes from.
 
@@ -94,7 +95,7 @@ async fn told(value: &[u8]) -> Result<()> {
                 switches.publish(&target, Stage::Done(outcome)).await?;
                 continue;
             }
-            Step::Substitute => output(system::substitute(cache, &target)).await.map(|_| {
+            Step::Substitute => system::substitute(cache, &target).await.map(|()| {
                 substituted = Some(target.clone());
             }),
             Step::Reset(units) => ran(command::reset(&units)).await,

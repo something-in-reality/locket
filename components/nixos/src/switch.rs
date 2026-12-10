@@ -362,6 +362,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_failed_substitution_leaves_the_switch_substituting_and_is_taken_again() {
+        let unsubstituted = Observed {
+            substituted: false,
+            activation: Unit::Failed("exit-code".into()),
+            ..old()
+        };
+        for _ in 0..3 {
+            assert_eq!(
+                step(Some(Stage::Substituting), unsubstituted.clone()),
+                Step::Substitute
+            );
+        }
+    }
+
     fn rebooting() -> Option<Stage> {
         Some(Stage::Rebooting {
             boot_id: "1".into(),

@@ -62,6 +62,9 @@ in
     path = [ config.nix.package ];
     startLimitIntervalSec = 0;
     serviceConfig = {
+      # The kernel tells systemd once it serves, so a start or a restart within an activation
+      # succeeds only where the kernel started.
+      Type = "notify";
       ExecStart = lib.concatStringsSep " " [
         (lib.getExe self.packages.${pkgs.stdenv.hostPlatform.system}.kernel)
         "--credential %d/locket"
