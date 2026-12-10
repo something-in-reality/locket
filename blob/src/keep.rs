@@ -2,26 +2,24 @@
 //! grants name, each pulled as its event arrives from the host of the event's author, and the
 //! components of the newest declaration.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::convert::Infallible;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Weak;
 use std::time::Duration;
 
+use log::{Event, Offset, Table};
 use schema::blob::Object;
 use schema::declaration::Declaration;
-use schema::log::{Event, Offset};
 use schema::{Hash, Report, Topic};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
-use crate::objects::PAGE;
 use crate::store::Protect;
-use crate::{Error, Shared};
+use crate::{Error, Shared, lock};
 
-/// The wait after a follower's pass first fails.
+/// The wait after a follower first fails.
 const FIRST: Duration = Duration::from_secs(1);
 
-/// The longest wait after a follower's pass fails.
+/// The longest wait after a follower fails.
 const LAST: Duration = Duration::from_mins(1);
 
 /// Returns the containers `host` follows under `declaration`: every one granted where it is a
@@ -34,14 +32,14 @@ pub(crate) fn followed(declaration: &Declaration, host: &str) -> BTreeSet<Topic>
 }
 
 /// Returns the blobs this host keeps beside the tags of its store: none on a host that is no
-/// store host; on a store host, those the newest objects of every container the declaration
-/// grants name, and the newest declaration's components.
+/// store host; on a store host, those the tables of every container the declaration grants name,
+/// and the newest declaration's components.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Undeclared`] where the kernel holds no declaration, and the log's error
-/// where it does not answer or refuses `blob` a container.
-async fn kept(shared: &Shared) -> Result<HashSet<Hash>, Error> {
+/// Returns [`Error::Undeclared`] where the kernel holds no declaration, and [`Error::Unread`]
+/// where a container's table is not yet read whole.
+fn kept(shared: &Shared) -> Result<HashSet<Hash>, Error> {
     let declaration = shared.declaration().ok_or(Error::Undeclared)?;
     let Some(host) = shared
         .host
@@ -55,9 +53,12 @@ async fn kept(shared: &Shared) -> Result<HashSet<Hash>, Error> {
         .into_iter()
         .map(|object| object.hash)
         .collect();
+    let tables = lock(&shared.tables);
     for topic in followed(&declaration, host) {
-        let events = history(shared, &topic).await?;
-        kept.extend(bound(events).into_values().map(|object| object.hash));
+        let table = tables.get(&topic).ok_or(Error::Unread(topic))?;
+        let table = table.borrow();
+        let named = table.iter().filter_map(|(_, event)| event.value.as_ref());
+        kept.extend(named.map(|object| object.hash));
     }
     Ok(kept)
 }
@@ -70,11 +71,10 @@ pub(crate) async fn protect(shared: Weak<Shared>, mut asked: mpsc::Receiver<Prot
         let Some(shared) = shared.upgrade() else {
             return;
         };
-        let protected = async {
-            shared.store.expire().await?;
-            kept(&shared).await
+        let protected = match shared.store.expire().await {
+            Ok(()) => kept(&shared),
+            Err(error) => Err(error),
         };
-        let protected = protected.await;
         if let Err(error) = &protected {
             tracing::debug!("the collector skips its sweep: {}", Report::new(&error));
         }
@@ -82,12 +82,14 @@ pub(crate) async fn protect(shared: Weak<Shared>, mut asked: mpsc::Receiver<Prot
     }
 }
 
-/// Follows each container `followed` holds, from the start of its topic, and pulls each blob an
-/// event names that the store lacks; starts again as `followed` changes, and ends once its
-/// sender is dropped.
+/// Follows each container `followed` holds, and pulls each blob its table names that the store
+/// lacks; starts again as `followed` changes, and ends once its sender is dropped.
 pub(crate) async fn follow(shared: Weak<Shared>, mut followed: watch::Receiver<BTreeSet<Topic>>) {
     loop {
         let containers = followed.borrow_and_update().clone();
+        if let Some(held) = shared.upgrade() {
+            lock(&held.tables).retain(|topic, _| containers.contains(topic));
+        }
         let mut followers = JoinSet::new();
         for topic in containers {
             followers.spawn(pull(shared.clone(), topic));
@@ -98,49 +100,73 @@ pub(crate) async fn follow(shared: Weak<Shared>, mut followed: watch::Receiver<B
     }
 }
 
-/// Follows `topic` in passes, each from its first event: a pass that fails is followed by
-/// another after a wait that doubles from [`FIRST`] to [`LAST`], and the wait begins again at
-/// [`FIRST`] once a pass has pulled every event the topic held when it began. Ends once the
-/// component is dropped.
+/// Follows `topic` as its table: reads it, records the table for [`kept`], and pulls the blob of
+/// each event folded in, those the table holds first and then each as it arrives. A failure is
+/// followed by another attempt after a wait that doubles from [`FIRST`] to [`LAST`], and begins
+/// again at [`FIRST`] once the events folded are pulled. Ends once the component is dropped.
 async fn pull(shared: Weak<Shared>, topic: Topic) {
     let mut failures = 0;
     loop {
         let Some(held) = shared.upgrade() else {
             return;
         };
-        let Err(error) = pass(&held, &topic, &mut failures).await;
+        let table = held.log.table::<Object>(&topic).await;
         drop(held);
-        tracing::debug!(%topic, "following a container failed: {}", Report::new(&error));
+        match table {
+            Ok(table) => pass(&shared, &topic, table, &mut failures).await,
+            Err(error) => {
+                let error = Error::Log(error);
+                tracing::debug!(%topic, "reading a container failed: {}", Report::new(&error));
+            }
+        }
         failures += 1;
         tokio::time::sleep(schema::backoff(FIRST, LAST, failures)).await;
     }
 }
 
-/// Pulls the blob of each event of `topic` from its first: those it holds, then each as it
-/// arrives. Resets `failures`, the failed passes in a row, once it has pulled those it held.
-///
-/// # Errors
-///
-/// Returns the first error of the log or of a pull.
-async fn pass(shared: &Shared, topic: &Topic, failures: &mut u32) -> Result<Infallible, Error> {
+/// Records `table` as `topic`'s, and pulls the blob of each event it folds in, from those it
+/// holds; resets `failures`, the failed attempts in a row, once those folded are pulled. Returns
+/// once a pull fails, or the table no longer follows its topic.
+async fn pass(
+    shared: &Weak<Shared>,
+    topic: &Topic,
+    mut table: watch::Receiver<Table<Object>>,
+    failures: &mut u32,
+) {
     let mut from = Offset::default();
-    for event in history(shared, topic).await? {
-        hold(shared, &event).await?;
-        from = event.offset.next();
-    }
-    *failures = 0;
     loop {
-        let event = shared.next(topic, from).await?;
-        hold(shared, &event).await?;
-        from = event.offset.next();
+        let Some(held) = shared.upgrade() else {
+            return;
+        };
+        lock(&held.tables).insert(topic.clone(), table.clone());
+        let (fresh, end) = {
+            let table = table.borrow_and_update();
+            let fresh: Vec<Event<Object>> = table
+                .iter()
+                .filter(|(_, event)| event.offset >= from)
+                .map(|(_, event)| event.clone())
+                .collect();
+            (fresh, table.end())
+        };
+        for event in &fresh {
+            if let Err(error) = hold(&held, event).await {
+                tracing::debug!(%topic, "pulling a container's blob failed: {}", Report::new(&error));
+                return;
+            }
+        }
+        drop(held);
+        from = end;
+        *failures = 0;
+        if table.changed().await.is_err() {
+            return;
+        }
     }
 }
 
 /// Brings the blob `event` names into the store, pulled from the host of its author and then the
-/// store hosts, where the store lacks it. An event that removes its object, or whose value is no
-/// object, names no blob.
-async fn hold(shared: &Shared, event: &Event) -> Result<(), Error> {
-    let Some(Ok(object)) = event.value.as_deref().map(schema::decode::<Object>) else {
+/// store hosts, where the store lacks it.
+async fn hold(shared: &Shared, event: &Event<Object>) -> Result<(), Error> {
+    let Some(object) = &event.value else {
         return Ok(());
     };
     if shared.store.holds(object.hash).await? {
@@ -151,76 +177,4 @@ async fn hold(shared: &Shared, event: &Event) -> Result<(), Error> {
     }
     let providers = shared.providers(Some(&event.author));
     shared.store.fetch(object.hash, &providers).await
-}
-
-/// Returns every event `topic` keeps, read as `blob`.
-async fn history(shared: &Shared, topic: &Topic) -> Result<Vec<Event>, Error> {
-    let mut events: Vec<Event> = Vec::new();
-    loop {
-        let from = events
-            .last()
-            .map_or_else(Offset::default, |event| event.offset.next());
-        let page = shared.range(topic, from, PAGE).await?;
-        let done = page.len() < PAGE;
-        events.extend(page);
-        if done {
-            return Ok(events);
-        }
-    }
-}
-
-/// Returns the object each name of a container is bound to, from its events in order: a name's
-/// newest event binds it, and a removal, or a value that is no object, unbinds it.
-fn bound(events: impl IntoIterator<Item = Event>) -> BTreeMap<String, Object> {
-    let mut bound = BTreeMap::new();
-    for event in events {
-        let object = event.value.as_deref().map(schema::decode::<Object>);
-        match object {
-            Some(Ok(object)) => bound.insert(event.key, object),
-            Some(Err(_)) | None => bound.remove(&event.key),
-        };
-    }
-    bound
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn event(offset: u64, key: &str, value: Option<Vec<u8>>, host: &str) -> Event {
-        Event {
-            topic: Topic::from_static("app:files@1"),
-            offset: offset.into(),
-            key: key.to_owned(),
-            value,
-            author: schema::Principal::Component(schema::Placement {
-                component: schema::Name::from_static("app"),
-                host: host.parse().expect("a host's name"),
-            }),
-            time: 0,
-        }
-    }
-
-    fn object(byte: u8) -> Object {
-        Object {
-            hash: Hash([byte; 32]),
-            size: u64::from(byte),
-        }
-    }
-
-    // A name is bound by its newest event, and unbound by a removal or a value that is no object.
-    #[test]
-    fn a_name_is_bound_by_its_newest_event() {
-        let encoded = |byte| Some(schema::encode(&object(byte)));
-        let events = [
-            event(0, "a", encoded(1), "one"),
-            event(1, "b", encoded(2), "one"),
-            event(2, "a", encoded(3), "two"),
-            event(3, "b", None, "one"),
-            event(4, "c", encoded(4), "one"),
-            event(5, "c", Some(b"no object".to_vec()), "one"),
-        ];
-        let expected = BTreeMap::from([("a".to_owned(), object(3))]);
-        assert_eq!(bound(events), expected);
-    }
 }

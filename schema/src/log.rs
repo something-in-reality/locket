@@ -1,24 +1,20 @@
-//! The log's own topics: each consumer's position, and the events consumers passed over.
+//! What the log holds and is asked to append: an [`Event`] at an [`Offset`], and a [`Put`],
+//! conditional on [`When`]. The log hands them to the kernel and to `blob`.
 //!
-//! `log` hands each event of a topic once to the one component that consumes it, through the
-//! component's export `locket:messaging/incoming-handler`, and keeps how far it has handed them
-//! as a [`Position`]. An event whose handler keeps failing is recorded as a [`DeadLetter`] and
-//! passed over.
+//! An event of one of locket's topics is put by [`Put::set`], [`Put::publish`] and
+//! [`Put::delete`], and read back as its type by [`Event::decode`].
 //!
 //! `log` runs on every host: a client everywhere, and the store on the store hosts. Its own
 //! traffic between hosts is a [`Request`].
-//!
-//! What the log holds and is asked to append is [`Event`] and [`Put`], at an [`Offset`]: the log
-//! hands them to the kernel and to `blob`.
 
 use std::fmt;
-use std::str::FromStr;
 
 use postcard_schema::Schema;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::interface::LOG;
-use crate::{Error, Name, Principal, Result, Topic, native};
+use crate::{Principal, Result, Topic, native};
 
 /// A position in the log: one sequence across every topic, from zero. A topic's offsets
 /// therefore have gaps.
@@ -61,9 +57,9 @@ impl fmt::Display for Offset {
     }
 }
 
-/// One record of the log.
+/// One record of the log, its value a `V`: the bytes appended, or a topic's event decoded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Event {
+pub struct Event<V = Vec<u8>> {
     /// The topic it is on.
     pub topic: Topic,
     /// Its position in the log.
@@ -71,11 +67,30 @@ pub struct Event {
     /// The key it is the value of: the empty key for an event published with none.
     pub key: String,
     /// The value; `None` removes the key.
-    pub value: Option<Vec<u8>>,
+    pub value: Option<V>,
     /// Who appended it, as the kernel names them.
     pub author: Principal,
     /// The log's time in milliseconds since the Unix epoch, never less than the event before.
     pub time: u64,
+}
+
+impl Event {
+    /// Returns the event with its value decoded as a `V`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`](crate::Error::Reject) where the value is not postcard of a `V`.
+    pub fn decode<V: DeserializeOwned>(self) -> Result<Event<V>> {
+        let value = self.value.as_deref().map(crate::decode).transpose()?;
+        Ok(Event {
+            topic: self.topic,
+            offset: self.offset,
+            key: self.key,
+            value,
+            author: self.author,
+            time: self.time,
+        })
+    }
 }
 
 /// One event to append.
@@ -89,6 +104,54 @@ pub struct Put {
     pub value: Option<Vec<u8>>,
     /// What the key's newest event must be for the batch to be appended.
     pub when: Option<When>,
+}
+
+impl Put {
+    /// Returns the put of `event` as its key's newest, on `E`'s topic.
+    pub fn set<E: crate::Event>(event: &E) -> Put
+    where
+        E::Key: fmt::Display,
+    {
+        Put {
+            topic: E::TOPIC,
+            key: event.key().to_string(),
+            value: Some(crate::encode(event)),
+            when: None,
+        }
+    }
+
+    /// Returns the put of `event` on `E`'s topic, whose events have no key: an event of the
+    /// empty key.
+    pub fn publish<E: crate::Event<Key = ()>>(event: &E) -> Put {
+        Put {
+            topic: E::TOPIC,
+            key: String::new(),
+            value: Some(crate::encode(event)),
+            when: None,
+        }
+    }
+
+    /// Returns the put of the removal of `key` on `E`'s topic.
+    pub fn delete<E: crate::Event>(key: &E::Key) -> Put
+    where
+        E::Key: fmt::Display,
+    {
+        Put {
+            topic: E::TOPIC,
+            key: key.to_string(),
+            value: None,
+            when: None,
+        }
+    }
+
+    /// Returns the put, appended only while `when` holds of its key's newest event.
+    #[must_use]
+    pub fn when(self, when: When) -> Put {
+        Put {
+            when: Some(when),
+            ..self
+        }
+    }
 }
 
 /// What a conditional event requires of its key's newest event, as the log stood before its
@@ -112,162 +175,72 @@ impl native::Request for Request {
     type Response = Vec<u8>;
 }
 
-/// The offset of the newest event a consumer has handled of a topic. `log` publishes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Position {
-    /// The consumer: the component's name.
-    pub consumer: Name,
-    /// The topic.
-    pub topic: Topic,
-    /// The offset of the newest event the consumer has handled.
-    pub offset: u64,
-}
-
-impl crate::Event for Position {
-    const TOPIC: Topic = Topic::from_static("locket:position@1");
-    type Key = PositionKey;
-
-    fn key(&self) -> PositionKey {
-        PositionKey {
-            consumer: self.consumer.clone(),
-            topic: self.topic.clone(),
-        }
-    }
-}
-
-/// The key of a [`Position`]: its consumer and its topic, written `consumer topic`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PositionKey {
-    /// The consumer: the component's name.
-    pub consumer: Name,
-    /// The topic.
-    pub topic: Topic,
-}
-
-impl fmt::Display for PositionKey {
-    /// Writes the key as `consumer topic`: `notes app:notes@1`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.consumer, self.topic)
-    }
-}
-
-impl FromStr for PositionKey {
-    type Err = Error;
-
-    /// Parses the key as [`Display`](fmt::Display) writes it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Reject`] where the text is not a component's name and a topic.
-    fn from_str(s: &str) -> Result<PositionKey> {
-        let (consumer, topic) = s
-            .split_once(' ')
-            .ok_or_else(|| Error::Reject(format!("invalid position key `{s}`")))?;
-        Ok(PositionKey {
-            consumer: consumer.parse()?,
-            topic: topic.parse()?,
-        })
-    }
-}
-
-/// An event a consumer's handler kept failing, which `log` passed over. `log` publishes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct DeadLetter {
-    /// The consumer: the component's name.
-    pub consumer: Name,
-    /// The topic of the event.
-    pub topic: Topic,
-    /// The offset of the event.
-    pub offset: u64,
-    /// Why the handler failed, the last time.
-    pub reason: String,
-}
-
-impl crate::Event for DeadLetter {
-    const TOPIC: Topic = Topic::from_static("locket:dead-letter@1");
-    type Key = DeadLetterKey;
-
-    fn key(&self) -> DeadLetterKey {
-        DeadLetterKey {
-            position: PositionKey {
-                consumer: self.consumer.clone(),
-                topic: self.topic.clone(),
-            },
-            offset: self.offset,
-        }
-    }
-}
-
-/// The key of a [`DeadLetter`]: its consumer, its topic and the event's offset, written
-/// `consumer topic offset`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct DeadLetterKey {
-    /// The consumer and the topic, as the consumer's position is keyed.
-    pub position: PositionKey,
-    /// The offset of the event.
-    pub offset: u64,
-}
-
-impl fmt::Display for DeadLetterKey {
-    /// Writes the key as `consumer topic offset`: `notes app:notes@1 42`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.position, self.offset)
-    }
-}
-
-impl FromStr for DeadLetterKey {
-    type Err = Error;
-
-    /// Parses the key as [`Display`](fmt::Display) writes it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Reject`] where the text is not a position's key and an offset.
-    fn from_str(s: &str) -> Result<DeadLetterKey> {
-        let invalid = || Error::Reject(format!("invalid dead letter key `{s}`"));
-        let (position, offset) = s.rsplit_once(' ').ok_or_else(invalid)?;
-        Ok(DeadLetterKey {
-            position: position.parse()?,
-            offset: offset.parse().map_err(|_| invalid())?,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use expect_test::expect;
 
     use super::*;
+    use crate::kernel::{Diagnostic, Status};
+    use crate::{Event as _, Name, Placement};
 
+    /// Returns the event `put` appends, at offset 7.
+    fn appended(put: Put) -> Event {
+        Event {
+            topic: put.topic,
+            offset: Offset::from(7),
+            key: put.key,
+            value: put.value,
+            author: Principal::Component(Placement {
+                component: Name::from_static("kernel"),
+                host: Name::from_static("exeter"),
+            }),
+            time: 1,
+        }
+    }
+
+    // A topic's event put by its key decodes as it was put, at its place in the log, and its
+    // key's removal decodes as no value.
     #[test]
-    fn a_key_is_written_and_parsed() {
-        let position = PositionKey {
-            consumer: Name::from_static("notes"),
-            topic: Topic::from_static("app:notes@1"),
+    fn an_event_put_by_its_key_decodes_as_it_was_put() {
+        let status = Status {
+            host: Name::from_static("exeter"),
+            version: "1.0.0".into(),
+            serial: Some(2),
+            components: BTreeMap::new(),
         };
-        assert_eq!(position.to_string(), "notes app:notes@1");
-        assert_eq!(position.to_string().parse(), Ok(position.clone()));
-        let dead = DeadLetterKey {
-            position,
-            offset: 42,
+        let put = Put::set(&status).when(When::Absent);
+        assert_eq!((put.key.as_str(), put.when), ("exeter", Some(When::Absent)));
+        let event = appended(put).decode::<Status>().expect("a status");
+        assert_eq!((event.offset, event.value), (Offset::from(7), Some(status)));
+        let removal = appended(Put::delete::<Status>(&Name::from_static("exeter")));
+        let removal = removal.decode::<Status>().expect("a removal");
+        assert_eq!((removal.key.as_str(), removal.value), ("exeter", None));
+    }
+
+    // An event of a topic with no key is put at the empty key, and a value that is not postcard
+    // of the type it is read as is refused.
+    #[test]
+    fn an_event_with_no_key_is_put_at_the_empty_key() {
+        let line = Diagnostic {
+            host: Name::from_static("exeter"),
+            component: Name::from_static("log"),
+            line: "started".into(),
         };
-        assert_eq!(dead.to_string(), "notes app:notes@1 42");
-        assert_eq!(dead.to_string().parse(), Ok(dead));
-        for invalid in ["notes", "notes mail", "Notes app:notes@1"] {
-            assert!(invalid.parse::<PositionKey>().is_err(), "{invalid}");
-        }
-        for invalid in ["notes app:notes@1", "notes app:notes@1 x"] {
-            assert!(invalid.parse::<DeadLetterKey>().is_err(), "{invalid}");
-        }
+        let put = Put::publish(&line);
+        assert_eq!((&put.topic, put.key.as_str()), (&Diagnostic::TOPIC, ""));
+        assert!(matches!(
+            appended(put).decode::<u8>(),
+            Err(crate::Error::Reject(_))
+        ));
     }
 
     #[test]
     fn schemas() {
         expect![[r#"
             Request 44434f3d1b00a9d2
-            Position 8db4973641a04c57
-            DeadLetter 4c36653779489c8b
         "#]]
-        .assert_eq(&schemas!(Request, Position, DeadLetter));
+        .assert_eq(&schemas!(Request));
     }
 }

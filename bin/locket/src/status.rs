@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::str::FromStr;
-use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use bytes::Bytes;
@@ -13,7 +12,7 @@ use futures::{StreamExt as _, TryStreamExt as _};
 use identity::EndpointId;
 use jiff::{SignedDuration, Timestamp};
 use kernel::{Message, Pipe};
-use log::Offset;
+use log::{Item, Offset};
 use schema::declaration::Declaration;
 use schema::kernel::Diagnostic;
 use schema::ssh::Open;
@@ -22,14 +21,8 @@ use tokio::io::{SimplexStream, WriteHalf};
 use tokio_util::io::{ReaderStream, StreamReader};
 
 use crate::deploy::{self, Refusal, Started, Store};
-use crate::follow::{self, Observed};
+use crate::follow::{self, Observed, Tables};
 use crate::{Command, Exit, render};
-
-/// The most events one read of `locket:diagnostic@1` takes.
-const PAGE: usize = 256;
-
-/// How often `status --watch` reads the log again.
-const POLL: Duration = Duration::from_secs(1);
 
 /// The bytes the session's input holds before its writer waits.
 const BUFFER: usize = 64 * 1024;
@@ -146,11 +139,12 @@ impl Command {
     /// kernel and `out`.
     pub async fn status(self, shown: Shown, out: &mut (dyn Write + Send)) -> Result<Exit> {
         let (started, declaration) = self.published().await?;
+        let mut tables = Tables::read(started.kernel.log())
+            .await
+            .map_err(Refusal::Unreachable)?;
         let mut last = None;
         loop {
-            let observed: Observed = follow::observe(started.kernel.log(), &declaration)
-                .await
-                .map_err(Refusal::Unreachable)?;
+            let observed: Observed = tables.observed(&declaration);
             let lines = render::status(
                 &declaration,
                 &observed.statuses,
@@ -170,7 +164,11 @@ impl Command {
                 let progress = follow::progress(&declaration, &observed);
                 return Ok(follow::verdict(&progress).unwrap_or(Exit::Unfinished));
             }
-            tokio::time::sleep(POLL).await;
+            if !tables.changed().await {
+                tables = Tables::read(started.kernel.log())
+                    .await
+                    .map_err(Refusal::Unreachable)?;
+            }
         }
     }
 
@@ -183,29 +181,18 @@ impl Command {
     pub async fn logs(self, query: &Query, out: &mut (dyn Write + Send)) -> Result<Exit> {
         let (started, _) = self.published().await?;
         let log = started.kernel.log();
-        let now = Timestamp::now();
-        let mut from = Offset::from(0);
-        loop {
-            let events = log
-                .range(&Diagnostic::TOPIC, from, PAGE)
-                .await
-                .map_err(Refusal::Unreachable)?;
-            let Some(last) = events.last() else {
-                break;
-            };
-            from = last.offset.next();
-            for line in events.iter().filter_map(|event| line(query, event, now)) {
-                writeln!(out, "{line}")?;
-            }
-        }
-        if !query.follow {
-            return Ok(Exit::Converged);
-        }
-        let mut events = std::pin::pin!(log.follow(&Diagnostic::TOPIC, from));
-        while let Some(event) = events.next().await {
-            let event = event.map_err(Refusal::Unreachable)?;
-            if let Some(line) = line(query, &event, Timestamp::now()) {
-                writeln!(out, "{line}")?;
+        let (started_at, mut live) = (Timestamp::now(), false);
+        let mut events = std::pin::pin!(log.subscribe(&Diagnostic::TOPIC, Offset::default()));
+        while let Some(item) = events.next().await {
+            match item.map_err(Refusal::Unreachable)? {
+                Item::Event(event) => {
+                    let now = if live { Timestamp::now() } else { started_at };
+                    if let Some(line) = line(query, &event, now) {
+                        writeln!(out, "{line}")?;
+                    }
+                }
+                Item::Live if !query.follow => break,
+                Item::Live => live = true,
             }
         }
         Ok(Exit::Converged)

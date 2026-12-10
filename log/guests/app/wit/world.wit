@@ -14,18 +14,6 @@ interface app {
         retried: bool,
     }
 
-    /// A message the handler handled.
-    record delivery {
-        /// The topic it was received on.
-        topic: string,
-        /// Its data.
-        data: list<u8>,
-        /// The attempt that handled it, counted from 1.
-        attempt: u32,
-        /// Its metadata.
-        metadata: list<tuple<string, string>>,
-    }
-
     /// What the watcher was told.
     record change {
         /// The key.
@@ -42,14 +30,12 @@ interface app {
         no-such-store,
         /// `locket:keyvalue`'s `access-denied`.
         access-denied,
-        /// `locket:messaging`'s `permission-denied`.
-        permission-denied,
         /// Any other failure.
         other(string),
     }
 
-    /// Uses `topic` as `how` names it (`get`, `exists`, `keys`, `set`, `delete`, `increment`,
-    /// `swap` or `publish`), and returns how the use was refused, where it was.
+    /// Uses `topic` as `how` names it (`get`, `exists`, `keys`, `set`, `delete`, `increment` or
+    /// `swap`), and returns how the use was refused, where it was.
     probe: async func(how: string, topic: string) -> result<option<refusal>, error>;
 
     /// Returns the value of `key` in the bucket `bucket`.
@@ -69,21 +55,15 @@ interface app {
     /// Opens a CAS on `key` in the bucket `bucket`, sets `key` to `change`, then swaps `value` in
     /// through the CAS, and again through the handle its failure carries.
     contend: async func(bucket: string, key: string, change: list<u8>, value: list<u8>) -> result<contention, error>;
-    /// Publishes `data` on `topic`.
-    publish: async func(topic: string, data: list<u8>) -> result<_, error>;
-    /// Returns the messages handled, in order.
-    handled: async func() -> result<list<delivery>, error>;
     /// Returns what the watcher was told, in order.
     watched: async func() -> result<list<change>, error>;
 }
 
-/// A component that reaches the log, watches and consumes its topics, and exports `app`.
+/// A component that reaches the log, watches its topics, and exports `app`.
 world guest {
     import locket:keyvalue/store@0.1.0;
     import locket:keyvalue/atomics@0.1.0;
     import locket:keyvalue/batch@0.1.0;
-    import locket:messaging/producer@0.1.0;
     export locket:keyvalue/watcher@0.1.0;
-    export locket:messaging/incoming-handler@0.1.0;
     export app;
 }

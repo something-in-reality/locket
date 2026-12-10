@@ -12,10 +12,13 @@
 //! kernel reaches it: it asks the leader through [`Peers`], and the leader admits each request
 //! by [`Admit`].
 //!
+//! A topic is read one way, [`Log::subscribe`]: the events it holds, then [`Item::Live`], then
+//! each as it is appended. [`Log::table`] folds it to each key's newest event, kept current, and
+//! [`Topic`] reads and writes one of locket's topics as its event's type.
+//!
 //! [`Component`] is `log` in a kernel: it follows the declaration it is told, opens the store on
-//! a store host, serves `locket:keyvalue` and `locket:messaging` to each importer
-//! ([`add_to_linker`]), and delivers to the watchers and consumers of its host through
-//! [`Instances`].
+//! a store host, serves `locket:keyvalue` to each importer ([`add_to_linker`]), and tells the
+//! watchers of its host their topics through [`Instances`].
 
 mod client;
 mod consensus;
@@ -26,17 +29,19 @@ mod machine;
 mod native;
 mod network;
 mod server;
+mod table;
 mod wire;
 
 use std::io;
 
-use schema::{Principal, Topic};
+use schema::Principal;
 
 pub use crate::client::Log;
 pub use crate::error::{Error, Result};
 pub use crate::event::{Configuration, Event, Offset, Put, When};
-pub use crate::native::{Component, Context, Instances, View, add_to_linker, hand, tell};
+pub use crate::native::{Component, Context, Instances, View, add_to_linker, tell};
 pub use crate::server::Server;
+pub use crate::table::{Item, Table, Topic};
 
 /// How the log of one kernel reaches the log on a store host.
 pub trait Peers: Send + Sync + 'static {
@@ -56,8 +61,8 @@ pub trait Peers: Send + Sync + 'static {
 /// Whether a principal appends to or reads a topic.
 pub trait Admit: Send + Sync + 'static {
     /// Returns whether `author` appends to `topic`.
-    fn appends(&self, author: &Principal, topic: &Topic) -> bool;
+    fn appends(&self, author: &Principal, topic: &schema::Topic) -> bool;
 
     /// Returns whether `author` reads `topic`.
-    fn reads(&self, author: &Principal, topic: &Topic) -> bool;
+    fn reads(&self, author: &Principal, topic: &schema::Topic) -> bool;
 }

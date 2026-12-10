@@ -14,26 +14,29 @@
 //!
 //! Every host holds what it wrote, read or pulled for a day, and the components of its kernel's
 //! release. A store host keeps, beside that, the blobs the newest objects of every container the
-//! declaration grants name, and the newest declaration's components: it follows each container
-//! and pulls each blob an event names from the kernel of the event's author. Before each sweep of
-//! iroh-blobs' collector it reads what the log names, and the collector deletes the rest.
+//! declaration grants name, and the newest declaration's components: it holds each container as
+//! a [`Table`](log::Table) and pulls each blob an event names from the kernel of the event's
+//! author. Before each sweep of iroh-blobs' collector it reads what the tables name, and the
+//! collector deletes the rest.
 //!
-//! What `blob` needs of the rest it states: the log ([`Log`]), a stream of iroh-blobs' protocol to
-//! another kernel ([`Network`]), and the time ([`Clock`]).
+//! `blob` reads and appends a container's events through [`log::Log`]. What else it needs of the
+//! rest it states: a stream of iroh-blobs' protocol to another kernel ([`Network`]), and the time
+//! ([`Clock`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
+use log::{Log, Table};
+use schema::blob::Object;
 use schema::declaration::{Declaration, Mode};
-use schema::log::{Event, Offset, Put};
-use schema::{Hash, Name, Placement, Principal, Topic, native};
+use schema::{Hash, Name, Principal, Topic};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
@@ -51,67 +54,6 @@ mod link;
 mod objects;
 mod store;
 mod streams;
-
-/// The log, as `blob` reads and appends a container's events, each as `author`.
-pub trait Log: Send + Sync + 'static {
-    /// Returns the newest event of `key` on `topic`, or `None` where it holds none.
-    ///
-    /// # Errors
-    ///
-    /// [`schema::Error::Retry`] where the log does not answer now, [`schema::Error::Reject`]
-    /// where it refuses `author`.
-    fn get(
-        &self,
-        author: &Principal,
-        topic: &Topic,
-        key: &str,
-    ) -> BoxFuture<'static, schema::Result<Option<Event>>>;
-
-    /// Returns up to `limit` keys of `topic` that hold a value, after `after` where given.
-    ///
-    /// # Errors
-    ///
-    /// As [`Log::get`].
-    fn keys(
-        &self,
-        author: &Principal,
-        topic: &Topic,
-        after: Option<&str>,
-        limit: usize,
-    ) -> BoxFuture<'static, schema::Result<Vec<String>>>;
-
-    /// Returns up to `limit` events of `topic` from `from`, in order.
-    ///
-    /// # Errors
-    ///
-    /// As [`Log::get`].
-    fn range(
-        &self,
-        author: &Principal,
-        topic: &Topic,
-        from: Offset,
-        limit: usize,
-    ) -> BoxFuture<'static, schema::Result<Vec<Event>>>;
-
-    /// Waits for the first event of `topic` at or after `from`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Log::get`].
-    fn next(
-        &self,
-        author: &Principal,
-        topic: &Topic,
-        from: Offset,
-    ) -> BoxFuture<'static, schema::Result<Event>>;
-
-    /// Appends `puts`, every one or none; a put with a condition appends only while it holds.
-    ///
-    /// # Errors
-    ///
-    /// As [`Log::get`], and [`schema::Error::Reject`] where a condition does not hold.
-    fn append(&self, author: &Principal, puts: Vec<Put>) -> BoxFuture<'static, schema::Result<()>>;
-}
 
 /// How `blob` reaches another kernel's store.
 pub trait Network: Send + Sync + 'static {
@@ -157,10 +99,8 @@ pub struct Component {
 pub(crate) struct Shared {
     /// The host of its kernel; `None` for the operator's.
     pub(crate) host: Option<Name>,
-    /// `blob`'s own principal: `blob` of the host, or the operator.
-    pub(crate) own: Principal,
-    /// The log.
-    log: Arc<dyn Log>,
+    /// The log, as `blob` of the host, or the operator, reaches it.
+    pub(crate) log: Log,
     /// The host's store.
     pub(crate) store: Store,
     /// The declaration the kernel applies.
@@ -168,14 +108,21 @@ pub(crate) struct Shared {
     /// The containers this host follows: every one the declaration grants on a store host, and
     /// none elsewhere.
     followed: watch::Sender<BTreeSet<Topic>>,
+    /// The table of each container followed, once its events are read.
+    pub(crate) tables: Mutex<BTreeMap<Topic, watch::Receiver<Table<Object>>>>,
 }
 
 impl fmt::Debug for Shared {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Shared")
-            .field("own", &self.own)
+            .field("log", &self.log)
             .finish_non_exhaustive()
     }
+}
+
+/// Returns the guard of `mutex`, whose state every holder leaves whole.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Shared {
@@ -190,59 +137,13 @@ impl Shared {
         let declaration = self.declaration();
         objects::providers(declaration.as_deref(), first)
     }
-
-    /// Returns the newest event of `key` on `topic`, as `author` reads it.
-    pub(crate) async fn get(
-        &self,
-        author: &Principal,
-        topic: &Topic,
-        key: &str,
-    ) -> Result<Option<Event>, Error> {
-        self.log.get(author, topic, key).await.map_err(Error::Log)
-    }
-
-    /// Returns up to `limit` keys of `topic` that hold a value, after `after`, as `author` reads
-    /// them.
-    pub(crate) async fn keys(
-        &self,
-        author: &Principal,
-        topic: &Topic,
-        after: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<String>, Error> {
-        let keys = self.log.keys(author, topic, after, limit);
-        keys.await.map_err(Error::Log)
-    }
-
-    /// Returns up to `limit` events of `topic` from `from`, as `blob` reads them.
-    pub(crate) async fn range(
-        &self,
-        topic: &Topic,
-        from: Offset,
-        limit: usize,
-    ) -> Result<Vec<Event>, Error> {
-        let range = self.log.range(&self.own, topic, from, limit);
-        range.await.map_err(Error::Log)
-    }
-
-    /// Waits for the first event of `topic` at or after `from`, as `blob` reads it.
-    pub(crate) async fn next(&self, topic: &Topic, from: Offset) -> Result<Event, Error> {
-        self.log
-            .next(&self.own, topic, from)
-            .await
-            .map_err(Error::Log)
-    }
-
-    /// Appends `puts` as `author`'s.
-    pub(crate) async fn append(&self, author: &Principal, puts: Vec<Put>) -> Result<(), Error> {
-        self.log.append(author, puts).await.map_err(Error::Log)
-    }
 }
 
 impl Component {
     /// Opens `blob` of the kernel of `host`, `None` for the operator's: its store in `room`,
-    /// pulling through `network`, its objects events of `log`, holding what it writes and reads
-    /// for a day by `clock`'s time, swept each `collect` ([`COLLECT`] on a host).
+    /// pulling through `network`, its objects events of `log`, whose author, `blob` of the host
+    /// or the operator, is its own principal; holding what it writes and reads for a day by
+    /// `clock`'s time, swept each `collect` ([`COLLECT`] on a host).
     ///
     /// # Errors
     ///
@@ -253,28 +154,23 @@ impl Component {
     /// Panics outside a tokio runtime.
     pub async fn open(
         host: Option<Name>,
-        log: impl Log,
+        log: Log,
         network: impl Network,
         room: Room,
         clock: impl Clock,
         collect: Duration,
     ) -> io::Result<Component> {
-        let own = host.as_ref().map_or(Principal::Operator, |host| {
-            Principal::Component(Placement {
-                component: Name::from_static(native::BLOB),
-                host: host.clone(),
-            })
-        });
+        let own = log.author().clone();
         let network: Arc<dyn Network> = Arc::new(network);
         let clock: Arc<dyn Clock> = Arc::new(clock);
-        let (store, asked) = Store::open(room, own.clone(), network, clock, collect).await?;
+        let (store, asked) = Store::open(room, own, network, clock, collect).await?;
         let shared = Arc::new(Shared {
             host,
-            own,
-            log: Arc::new(log),
+            log,
             store,
             declaration: watch::Sender::new(None),
             followed: watch::Sender::new(BTreeSet::new()),
+            tables: Mutex::default(),
         });
         let weak = Arc::downgrade(&shared);
         let tasks = [
@@ -309,8 +205,8 @@ impl Component {
     #[must_use]
     pub fn context(&self, author: Principal, containers: BTreeMap<Topic, Mode>) -> Context {
         Context(Objects {
+            log: self.shared.log.by(author),
             shared: self.shared.clone(),
-            author,
             grants: Arc::new(containers),
         })
     }
@@ -375,6 +271,6 @@ pub struct Context(pub(crate) Objects);
 
 impl fmt::Debug for Context {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Context").field(&self.0.author).finish()
+        f.debug_tuple("Context").field(self.0.log.author()).finish()
     }
 }

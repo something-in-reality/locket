@@ -1,6 +1,5 @@
 //! [`Component`], `log` as a native component of a kernel: the client everywhere, the store on the
-//! store hosts, `locket:keyvalue` and `locket:messaging` for each importer ([`add_to_linker`]),
-//! and delivery to watchers and consumers.
+//! store hosts, `locket:keyvalue` for each importer ([`add_to_linker`]), and delivery to watchers.
 //!
 //! The store hosts are the declaration's `stores`; a host among them opens its [`Server`] and
 //! applies the declaration's members and topics to it. The kernel's log follows the declaration:
@@ -10,13 +9,12 @@
 //! admits an append or a read by the author's grant in the declaration.
 //!
 //! A bucket is a topic. An importer's [`Context`] holds its principal and its grant, and every
-//! use of a topic outside the grant is `access-denied`, or `permission-denied` for a message;
-//! every event an import appends is its importer's.
+//! use of a topic outside the grant is `access-denied`; every event an import appends is its
+//! importer's.
 
 mod bindings;
 mod delivery;
 pub(crate) mod keyvalue;
-mod messaging;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -37,14 +35,12 @@ use crate::server::{DEADLINE, Inner};
 use crate::{Admit, Configuration, Event, Log, Offset, Peers, Put, Server};
 
 use bindings::exports::locket::keyvalue::watcher;
-use bindings::exports::locket::messaging::incoming_handler;
 
-/// The most keys `list-keys` answers, and the most events one read of a topic takes.
+/// The most keys `list-keys` answers.
 const PAGE: usize = 256;
 
-/// How `log` reaches the instances of its kernel: it tells a watcher each change of its topics,
-/// and hands a consumer each event of its topic. The kernel implements it, calling each export
-/// with [`tell`] and [`hand`].
+/// How `log` reaches the instances of its kernel: it tells a watcher each change of its topics.
+/// The kernel implements it, calling the export with [`tell`].
 pub trait Instances: Send + Sync + 'static {
     /// Tells the watcher `watcher` of this kernel that `event`'s key holds its value, or, where
     /// it has none, was removed.
@@ -53,18 +49,6 @@ pub trait Instances: Send + Sync + 'static {
     ///
     /// [`schema::Error::Retry`] where the instance is not running, traps or ends first.
     fn tell(&self, watcher: &Name, event: Event) -> BoxFuture<'static, schema::Result<()>>;
-
-    /// Hands the consumer `consumer` of this kernel `event`, which holds a value: `Ok(Err(why))`
-    /// where its handler fails it.
-    ///
-    /// # Errors
-    ///
-    /// As [`Instances::tell`].
-    fn hand(
-        &self,
-        consumer: &Name,
-        event: Event,
-    ) -> BoxFuture<'static, schema::Result<Result<(), String>>>;
 }
 
 /// The native component `log` of one kernel. Clones share the component.
@@ -234,8 +218,8 @@ fn own(host: Option<&Name>) -> Principal {
     })
 }
 
-/// Defines `locket:keyvalue`'s `store`, `atomics` and `batch`, and `locket:messaging`'s `types`
-/// and `producer`, in `linker`, over the [`View`] `get` returns of an importer's store.
+/// Defines `locket:keyvalue`'s `store`, `atomics` and `batch` in `linker`, over the [`View`]
+/// `get` returns of an importer's store.
 ///
 /// # Errors
 ///
@@ -245,12 +229,9 @@ pub fn add_to_linker<T: Send + 'static>(
     get: fn(&mut T) -> View<'_>,
 ) -> wasmtime::Result<()> {
     use bindings::locket::keyvalue::{atomics, batch, store};
-    use bindings::locket::messaging::{producer, types};
     store::add_to_linker::<T, Served>(linker, get)?;
     atomics::add_to_linker::<T, Served>(linker, get)?;
-    batch::add_to_linker::<T, Served>(linker, get)?;
-    types::add_to_linker::<T, Served>(linker, get)?;
-    producer::add_to_linker::<T, Served>(linker, get)
+    batch::add_to_linker::<T, Served>(linker, get)
 }
 
 /// Tells the watcher `instance`, in the store of `accessor`, `event`: its export
@@ -280,30 +261,6 @@ pub async fn tell<T: Send + 'static>(
         }
         None => watcher.call_on_delete(accessor, bucket, event.key).await,
     }
-}
-
-/// Hands the consumer `instance`, in the store of `accessor`, `event` as a message received on
-/// its topic: its export `locket:messaging/incoming-handler`'s `handle`, with the message pushed
-/// to the store's `table`. Returns `Err(why)` where the handler fails it.
-///
-/// # Errors
-///
-/// Returns the trap, or the error of an instance that exports no handler.
-pub async fn hand<T: Send + 'static>(
-    accessor: &Accessor<T>,
-    instance: Instance,
-    table: fn(&mut T) -> &mut ResourceTable,
-    event: Event,
-) -> wasmtime::Result<Result<(), String>> {
-    let handler = accessor.with(|mut store| {
-        let pre = instance.instance_pre(&store);
-        incoming_handler::GuestIndices::new(&pre)?.load(&mut store, &instance)
-    })?;
-    let data = event.value.clone().unwrap_or_default();
-    let message = messaging::received(&event, data);
-    let message = accessor.with(|mut store| table(store.get()).push(message))?;
-    let handled = handler.call_handle(accessor, message).await?;
-    Ok(handled.map_err(|error| format!("{error:?}")))
 }
 
 /// Brings the component to each declaration `declaration` holds, one at a time, while it is
@@ -482,7 +439,7 @@ impl Admit for Admitted {
     /// Returns whether the author uses the topic at all: an append reads what it is conditional
     /// on, and each use is held to its grant where the author's import is linked.
     fn reads(&self, author: &Principal, topic: &Topic) -> bool {
-        let uses = [Use::Read, Use::Watch, Use::Consume, Use::Produce];
+        let uses = [Use::Read, Use::Watch, Use::Produce];
         self.uses(author, topic, &uses)
     }
 }
@@ -520,7 +477,7 @@ impl Context {
     }
 }
 
-/// `locket:keyvalue` and `locket:messaging` as bindgen links them: over an importer's [`View`].
+/// `locket:keyvalue` as bindgen links it: over an importer's [`View`].
 struct Served;
 
 impl HasData for Served {
@@ -555,33 +512,6 @@ impl<'a> View<'a> {
 pub struct Bucket {
     /// The topic.
     pub(crate) topic: Topic,
-}
-
-/// `locket:messaging/types`'s `client`: a connection to the log, the one service a client
-/// connects to whatever its name.
-#[allow(
-    unreachable_pub,
-    reason = "bindgen re-exports the resource types it is given"
-)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Client;
-
-/// `locket:messaging/types`'s `message`: the topic it was received on, its data, and what
-/// describes it.
-#[allow(
-    unreachable_pub,
-    reason = "bindgen re-exports the resource types it is given"
-)]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Message {
-    /// The topic it was received on.
-    pub(crate) topic: Option<String>,
-    /// Its data.
-    pub(crate) data: Vec<u8>,
-    /// Its media type.
-    pub(crate) content_type: Option<String>,
-    /// What describes it, each a key and a value.
-    pub(crate) metadata: Option<Vec<(String, String)>>,
 }
 
 /// Returns the guard of `mutex`, whose state every holder leaves whole.

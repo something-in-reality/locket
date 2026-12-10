@@ -48,9 +48,20 @@ pub enum Error {
     /// The store failed.
     #[error("the store failed")]
     Store(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// An object moved changed since it was read; nothing moved.
+    #[error("object `{name}` of `{container}` changed while it was moved")]
+    Changed {
+        /// The container.
+        container: Topic,
+        /// The object's name.
+        name: String,
+    },
     /// The log failed, or refused.
     #[error("the log failed")]
-    Log(#[source] schema::Error),
+    Log(#[source] log::Error),
+    /// A container followed is not yet read whole.
+    #[error("container `{0}` is not yet read")]
+    Unread(Topic),
     /// Another kernel's store was not reached.
     #[error("the kernel's store was not reached")]
     Network(#[source] std::io::Error),
@@ -72,11 +83,13 @@ impl Error {
             | Error::Pull(_)
             | Error::Store(_)
             | Error::Undeclared
+            | Error::Unread(_)
             | Error::Network(_) => true,
-            Error::Log(error) => matches!(error, schema::Error::Retry(_)),
+            Error::Log(error) => error.is_transient(),
             Error::NotGranted(_)
             | Error::ReadOnly(_)
             | Error::NoObject { .. }
+            | Error::Changed { .. }
             | Error::Incomplete(_)
             | Error::Partial
             | Error::Decode(_) => false,

@@ -1,30 +1,19 @@
-//! Reaches the log through `locket:keyvalue` and `locket:messaging`, and exports what a test asks
-//! of it; a watcher that records what it is told, and a handler that records what it handles.
+//! Reaches the log through `locket:keyvalue`, and exports what a test asks of it, and a watcher
+//! that records what it is told.
 //!
-//! The handler fails a message's first attempt where its data begins `fail`, and every attempt
-//! where it begins `poison`. The watcher traps when it is told the value `trap`, once: it marks
-//! the key `trapped` in the bucket first, so the instance that replaces it is told again.
+//! The watcher traps when it is told the value `trap`, once: it marks the key `trapped` in the
+//! bucket first, so the instance that replaces it is told again.
 
-use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::sync::Mutex;
 
 use exports::locket::keyvalue::watcher;
-use exports::locket::messaging::incoming_handler;
-use exports::log::app::app::{self, Change, Contention, Delivery, Refusal};
+use exports::log::app::app::{self, Change, Contention, Refusal};
 use locket::component::types::Error;
 use locket::keyvalue::atomics::{self, Cas, CasError};
 use locket::keyvalue::store::{self, Bucket};
-use locket::messaging::producer;
-use locket::messaging::types::{self, Client, Message};
 
 wit_bindgen::generate!({ path: "wit", world: "log:app/guest", generate_all });
-
-/// The messages handled, in order.
-static HANDLED: Mutex<Vec<Delivery>> = Mutex::new(Vec::new());
-
-/// The attempts to handle each message's data so far.
-static ATTEMPTS: Mutex<BTreeMap<Vec<u8>, u32>> = Mutex::new(BTreeMap::new());
 
 /// What the watcher was told, in order.
 static WATCHED: Mutex<Vec<Change>> = Mutex::new(Vec::new());
@@ -54,16 +43,6 @@ fn store_refusal(error: store::Error) -> Refusal {
 
 /// Uses `topic` as `how` names it, and returns how the use was refused.
 async fn probe(how: &str, topic: String) -> Result<(), Refusal> {
-    if how == "publish" {
-        let client = Client::connect("log".to_owned())
-            .await
-            .map_err(|error| Refusal::Other(format!("{error:?}")))?;
-        let sent = producer::send(&client, topic, Message::new(b"probe")).await;
-        return sent.map_err(|error| match error {
-            types::Error::PermissionDenied(_) => Refusal::PermissionDenied,
-            error => Refusal::Other(format!("{error:?}")),
-        });
-    }
     let bucket = store::open(topic).await.map_err(store_refusal)?;
     let key = "probe".to_owned();
     match how {
@@ -163,41 +142,8 @@ impl app::Guest for App {
         })
     }
 
-    async fn publish(topic: String, data: Vec<u8>) -> Result<(), Error> {
-        let client = Client::connect("log".to_owned()).await.map_err(refused)?;
-        producer::send(&client, topic, Message::new(&data))
-            .await
-            .map_err(refused)
-    }
-
-    async fn handled() -> Result<Vec<Delivery>, Error> {
-        Ok(HANDLED.lock().map_err(refused)?.clone())
-    }
-
     async fn watched() -> Result<Vec<Change>, Error> {
         Ok(WATCHED.lock().map_err(refused)?.clone())
-    }
-}
-
-impl incoming_handler::Guest for App {
-    async fn handle(message: Message) -> Result<(), types::Error> {
-        let data = message.data();
-        let attempt = {
-            let mut attempts = ATTEMPTS.lock().expect("one thread");
-            let attempt = attempts.entry(data.clone()).or_default();
-            *attempt += 1;
-            *attempt
-        };
-        if data.starts_with(b"poison") || (data.starts_with(b"fail") && attempt == 1) {
-            return Err(types::Error::Other(format!("attempt {attempt} failed")));
-        }
-        HANDLED.lock().expect("one thread").push(Delivery {
-            topic: message.topic().unwrap_or_default(),
-            data,
-            attempt,
-            metadata: message.metadata().unwrap_or_default(),
-        });
-        Ok(())
     }
 }
 

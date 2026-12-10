@@ -28,7 +28,7 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
 # The topics and what each keeps, the declaration it follows, and the principals it stamps.
 schema.workspace = true
-# `locket:keyvalue` and `locket:messaging`, linked into an importer.
+# `locket:keyvalue`, linked into an importer.
 wasmtime.workspace = true
 
 [dev-dependencies]

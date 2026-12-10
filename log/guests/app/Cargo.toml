@@ -1,5 +1,4 @@
-# Reaches the log through `locket:keyvalue` and `locket:messaging`, watches and consumes topics,
-# and exports what a test asks of it.
+# Reaches the log through `locket:keyvalue`, watches topics, and exports what a test asks of it.
 [package]
 name = "guest-app"
 edition.workspace = true

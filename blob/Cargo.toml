@@ -16,6 +16,8 @@ test-utils = []
 
 [dependencies]
 schema.workspace = true
+# The log: a container is a topic, and an object an event of it.
+log.workspace = true
 bytes.workspace = true
 futures.workspace = true
 thiserror.workspace = true

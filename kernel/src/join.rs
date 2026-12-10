@@ -9,10 +9,10 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use runtime::{Handler, Importer, Message, Native, State};
-use schema::log::{Event, Offset, Put};
+use schema::log::Event;
 use schema::native::{BLOB, LOG, SSH};
 use schema::ssh::Open;
-use schema::{Hash, Name, Principal, Topic};
+use schema::{Hash, Name, Principal};
 use wasmtime::component::{Accessor, Instance};
 
 /// The runtime, as `log` reaches the log of another kernel: a request from `log` to `log`.
@@ -28,7 +28,7 @@ impl log::Peers for Peers {
     }
 }
 
-/// The runtime, as `log` reaches the instances of its kernel: each export called with `log`'s
+/// The runtime, as `log` reaches the watchers of its kernel: each export called with `log`'s
 /// own bindings.
 pub(crate) struct Instances(pub(crate) runtime::Kernel);
 
@@ -43,21 +43,6 @@ impl log::Instances for Instances {
                 .await
         })
     }
-
-    fn hand(
-        &self,
-        consumer: &Name,
-        event: Event,
-    ) -> BoxFuture<'static, schema::Result<Result<(), String>>> {
-        let (kernel, consumer) = (self.0.clone(), consumer.clone());
-        Box::pin(async move {
-            kernel
-                .export(&consumer, move |accessor, instance| {
-                    handed(accessor, instance, event)
-                })
-                .await
-        })
-    }
 }
 
 /// Tells the watcher `instance` `event`, as [`log::tell`] does.
@@ -67,68 +52,6 @@ fn told(
     event: Event,
 ) -> BoxFuture<'_, wasmtime::Result<()>> {
     Box::pin(log::tell(accessor, instance, State::table, event))
-}
-
-/// Hands the consumer `instance` `event`, as [`log::hand`] does.
-fn handed(
-    accessor: &Accessor<State>,
-    instance: Instance,
-    event: Event,
-) -> BoxFuture<'_, wasmtime::Result<Result<(), String>>> {
-    Box::pin(log::hand(accessor, instance, State::table, event))
-}
-
-/// The log, as `blob` reads and appends a container's events.
-pub(crate) struct Topics(pub(crate) log::Component);
-
-impl blob::Log for Topics {
-    fn get(
-        &self,
-        author: &Principal,
-        topic: &Topic,
-        key: &str,
-    ) -> BoxFuture<'static, schema::Result<Option<Event>>> {
-        let (log, topic, key) = (self.0.log(author.clone()), topic.clone(), key.to_owned());
-        Box::pin(async move { Ok(log.get(&topic, &key).await?) })
-    }
-
-    fn keys(
-        &self,
-        author: &Principal,
-        topic: &Topic,
-        after: Option<&str>,
-        limit: usize,
-    ) -> BoxFuture<'static, schema::Result<Vec<String>>> {
-        let (log, topic) = (self.0.log(author.clone()), topic.clone());
-        let after = after.map(str::to_owned);
-        Box::pin(async move { Ok(log.keys(&topic, after.as_deref(), limit).await?) })
-    }
-
-    fn range(
-        &self,
-        author: &Principal,
-        topic: &Topic,
-        from: Offset,
-        limit: usize,
-    ) -> BoxFuture<'static, schema::Result<Vec<Event>>> {
-        let (log, topic) = (self.0.log(author.clone()), topic.clone());
-        Box::pin(async move { Ok(log.range(&topic, from, limit).await?) })
-    }
-
-    fn next(
-        &self,
-        author: &Principal,
-        topic: &Topic,
-        from: Offset,
-    ) -> BoxFuture<'static, schema::Result<Event>> {
-        let (log, topic) = (self.0.log(author.clone()), topic.clone());
-        Box::pin(async move { Ok(log.next(&topic, from).await?) })
-    }
-
-    fn append(&self, author: &Principal, puts: Vec<Put>) -> BoxFuture<'static, schema::Result<()>> {
-        let log = self.0.log(author.clone());
-        Box::pin(async move { Ok(log.append(puts).await.map(drop)?) })
-    }
 }
 
 /// The runtime's clock, as `blob` holds by it.

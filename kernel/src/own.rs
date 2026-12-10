@@ -6,7 +6,7 @@ use std::pin::pin;
 use std::time::Duration;
 
 use futures::StreamExt as _;
-use log::{Event, Log, Offset, Put};
+use log::{Event, Item, Log, Offset};
 use schema::Event as _;
 use schema::declaration::Signed;
 use schema::kernel::{Diagnostic, Status};
@@ -27,28 +27,39 @@ fn backoff(failures: u32) -> Duration {
 }
 
 /// Applies each newer declaration published on `locket:declaration`, as `log`, the kernel's,
-/// reads it: the newest, then each as it is published. Reads again after a failure, with
-/// backoff, or once the runtime applies another declaration.
+/// reads it: the newest, then each as it is published. Subscribes again after a failure, after
+/// the last declaration read, with backoff, or once the runtime applies another declaration.
 pub(crate) async fn read(runtime: runtime::Kernel, log: Log) {
     let Ok(mut declarations) = runtime.declarations() else {
         return;
     };
+    let mut from = Offset::default();
     let mut failures = 0;
     loop {
-        match log.get(&Signed::TOPIC, "").await {
-            Ok(newest) => {
-                let from = newest.as_ref().map_or_else(Offset::default, |event| {
-                    apply(&runtime, event);
-                    event.offset.next()
-                });
-                failures = 0;
-                let mut published = pin!(log.follow(&Signed::TOPIC, from));
-                while let Some(Ok(event)) = published.next().await {
-                    apply(&runtime, &event);
+        let mut published = pin!(log.subscribe(&Signed::TOPIC, from));
+        let (mut newest, mut live) = (None, false);
+        while let Some(item) = published.next().await {
+            match item {
+                Ok(Item::Event(event)) => {
+                    from = event.offset.next();
+                    failures = 0;
+                    if live {
+                        apply(&runtime, Some(event));
+                    } else {
+                        newest = Some(event);
+                    }
+                }
+                Ok(Item::Live) => {
+                    live = true;
+                    apply(&runtime, newest.take());
+                }
+                Err(error) => {
+                    tracing::debug!("reading the declaration failed: {error}");
+                    break;
                 }
             }
-            Err(error) => tracing::debug!("reading the declaration failed: {error}"),
         }
+        apply(&runtime, newest);
         failures += 1;
         tokio::select! {
             () = tokio::time::sleep(backoff(failures)) => {}
@@ -59,10 +70,10 @@ pub(crate) async fn read(runtime: runtime::Kernel, log: Log) {
     }
 }
 
-/// Hands `runtime` the declaration `event` holds, where it is one.
-fn apply(runtime: &runtime::Kernel, event: &Event) {
-    let signed = event.value.as_deref().map(schema::decode::<Signed>);
-    if let Some(Ok(signed)) = signed
+/// Hands `runtime` the declaration `event` holds, where it holds one.
+fn apply(runtime: &runtime::Kernel, event: Option<Event>) {
+    let signed = event.and_then(|event| event.value);
+    if let Some(Ok(signed)) = signed.as_deref().map(schema::decode::<Signed>)
         && let Err(error) = runtime.declare(signed)
     {
         tracing::debug!("the declaration published does not apply: {error}");
@@ -72,19 +83,14 @@ fn apply(runtime: &runtime::Kernel, event: &Event) {
 /// Publishes the kernel's status on `locket:status` as `log`'s author: at each change of what it
 /// runs, again with backoff while publishing fails, and every [`STATUS`].
 pub(crate) async fn publish_status(runtime: runtime::Kernel, log: Log) {
+    let statuses = log.topic::<Status>();
     let mut published = None;
     let mut failures = 0;
     loop {
         let status = runtime.status();
         let mut wait = STATUS;
         if published.as_ref() != Some(&status) {
-            let put = Put {
-                topic: Status::TOPIC,
-                key: status.host.to_string(),
-                value: Some(schema::encode(&status)),
-                when: None,
-            };
-            match log.append(vec![put]).await {
+            match statuses.set(&status).await {
                 Ok(_) => {
                     published = Some(status);
                     failures = 0;
@@ -107,14 +113,9 @@ pub(crate) async fn publish_status(runtime: runtime::Kernel, log: Log) {
 
 /// Publishes each diagnostic `lines` carries on `locket:diagnostic` as `log`'s author.
 pub(crate) async fn publish_diagnostics(mut lines: mpsc::UnboundedReceiver<Diagnostic>, log: Log) {
+    let diagnostics = log.topic::<Diagnostic>();
     while let Some(diagnostic) = lines.recv().await {
-        let put = Put {
-            topic: Diagnostic::TOPIC,
-            key: String::new(),
-            value: Some(schema::encode(&diagnostic)),
-            when: None,
-        };
-        if let Err(error) = log.append(vec![put]).await {
+        if let Err(error) = diagnostics.publish(&diagnostic).await {
             tracing::debug!("publishing a diagnostic failed: {error}");
         }
     }

@@ -3,23 +3,22 @@
 //! A component is its world: the interfaces it imports and exports, typed WIT in WASI 0.3's
 //! idiom. Locket's own packages are under `wit/`: `locket:component` (the `error` every request
 //! may answer), `locket:proc`, the providers' `locket:machine`, `locket:dns` and `locket:bucket`,
-//! `locket:deploy`, and the interfaces of state, `locket:keyvalue`, `locket:messaging` and
-//! `locket:blobstore`, which `log` and `blob` serve. What a component signs, logs or sends is
-//! [`schema`]'s, which this crate re-exports.
+//! `locket:deploy`, and the interfaces of state, `locket:keyvalue` and `locket:blobstore`, which
+//! `log` and `blob` serve. What a component signs, logs or sends is [`schema`]'s, which this
+//! crate re-exports.
 //!
-//! [`keyvalue`], [`messaging`], [`blobstore`], [`proc`], [`component`] and [`config`] are
-//! wit-bindgen's bindings of `locket:keyvalue`, `locket:messaging`, `locket:blobstore`,
-//! `locket:proc`, `locket:component` and `wasi:config`. A component's own bindings name them with
-//! wit-bindgen's `with`, so its exports `locket:keyvalue/watcher` and
-//! `locket:messaging/incoming-handler` take their types.
+//! [`keyvalue`], [`blobstore`], [`proc`], [`component`] and [`config`] are wit-bindgen's bindings
+//! of `locket:keyvalue`, `locket:blobstore`, `locket:proc`, `locket:component` and `wasi:config`.
+//! A component's own bindings name them with wit-bindgen's `with`, so its export
+//! `locket:keyvalue/watcher` takes their types.
 //!
 //! [`setting`] reads a setting of `wasi:config`, parsed. [`declaration`] reads the newest
 //! declaration and [`open`] one handed to the component, each believed only where the locket's
 //! key, the setting [`LOCKET_ID`](schema::setting::LOCKET_ID), signed it.
 //!
 //! A [`Topic`] is a topic of one [`Event`] type, read and written as a bucket of
-//! `locket:keyvalue` by its events' keys, and published to through `locket:messaging` where its
-//! events have none. Each event is its postcard.
+//! `locket:keyvalue` by its events' keys; a topic whose events have none holds its newest as the
+//! empty key's. Each event is its postcard.
 //!
 //! A [`Container`] is a container of `locket:blobstore`: objects by name, each written through a
 //! [`Writer`] and read through a [`Reader`], a stream of chunks and the end it comes to.
@@ -63,7 +62,6 @@ mod bindings {
                 import locket:keyvalue/store@0.1.0;
                 import locket:keyvalue/atomics@0.1.0;
                 import locket:keyvalue/batch@0.1.0;
-                import locket:messaging/producer@0.1.0;
                 import locket:blobstore/blobstore@0.1.0;
                 import locket:proc/proc@1.0.0;
                 import wasi:config/store@0.2.0-rc.1;
@@ -73,7 +71,6 @@ mod bindings {
             "wit/component.wit",
             "wit/proc.wit",
             "wit/keyvalue",
-            "wit/messaging",
             "wit/blobstore",
             "wit/deps/config",
         ],
@@ -81,7 +78,7 @@ mod bindings {
     });
 }
 
-pub use bindings::locket::{blobstore, component, keyvalue, messaging, proc};
+pub use bindings::locket::{blobstore, component, keyvalue, proc};
 pub use bindings::wasi::config;
 
 #[cfg(feature = "filesystem")]
@@ -95,8 +92,6 @@ use bindings::{wit_future, wit_stream};
 use blobstore::blobstore::get_container;
 use keyvalue::atomics;
 use keyvalue::store::{self, Bucket};
-use messaging::producer;
-use messaging::types::{Client, Message};
 
 /// Returns the setting `name`, parsed.
 ///
@@ -302,17 +297,6 @@ where
 }
 
 impl<E: Event<Key = ()>> Topic<E> {
-    /// Publishes `event` on `E`'s topic, whose events have no key.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Reject`] where the component is not granted to produce the topic, and
-    /// [`Error::Retry`] where the log cannot take it now.
-    pub async fn publish(event: &E) -> Result<()> {
-        let client = Client::connect(String::new()).await?;
-        Ok(producer::send(&client, E::TOPIC.to_string(), Message::new(&encode(event))).await?)
-    }
-
     /// Returns the topic's newest event, which its bucket holds as the value of the empty key;
     /// `None` where it holds none.
     ///
@@ -656,29 +640,6 @@ impl From<store::Error> for Error {
             store::Error::NoSuchStore => Error::Reject("no such topic".into()),
             store::Error::AccessDenied => Error::Reject("topic not granted".into()),
             store::Error::Other(message) => Error::Retry(message),
-        }
-    }
-}
-
-impl From<messaging::types::Error> for Error {
-    fn from(error: messaging::types::Error) -> Error {
-        use messaging::types::Error as Messaging;
-        match error {
-            Messaging::Timeout => Error::Retry("timed out".into()),
-            Messaging::Connection(message) | Messaging::Other(message) => Error::Retry(message),
-            Messaging::PermissionDenied(message) => Error::Reject(message),
-        }
-    }
-}
-
-impl From<Error> for messaging::types::Error {
-    /// Returns `error` as a consumer's handler answers it, the inverse of the conversion into
-    /// [`Error`]: a refusal as `permission-denied`, anything else as `other`.
-    fn from(error: Error) -> messaging::types::Error {
-        use messaging::types::Error as Messaging;
-        match error {
-            Error::Retry(message) => Messaging::Other(message),
-            Error::Reject(message) => Messaging::PermissionDenied(message),
         }
     }
 }

@@ -2,8 +2,8 @@
 //! rule it states.
 //!
 //! The guest is built first, by `log/guests/build`, and read from
-//! `log/guests/target/wasm32-wasip3/release`: `app` reaches the log through `locket:keyvalue` and
-//! `locket:messaging`, watches and consumes as its grant states, and exports `log:app/app`.
+//! `log/guests/target/wasm32-wasip3/release`: `app` reaches the log through `locket:keyvalue`,
+//! watches as its grant states, and exports `log:app/app`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -15,7 +15,7 @@ use kernel::test::Locket;
 use runtime::Native;
 use schema::Schema;
 use schema::declaration::{Use, World};
-use schema::log::{Position, Put};
+use schema::log::Put;
 use schema::native::Request;
 use schema::{Error, Name, Topic};
 use serde::{Deserialize, Serialize};
@@ -42,17 +42,18 @@ struct Contention {
 enum Refusal {
     NoSuchStore,
     AccessDenied,
-    PermissionDenied,
     Other(String),
 }
 
-/// `log:app/app`'s `delivery`.
+/// An event of [`NOTES`] with no key, which native code publishes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-struct Delivery {
-    topic: String,
-    data: Vec<u8>,
-    attempt: u32,
-    metadata: Vec<(String, String)>,
+struct Note(String);
+
+impl schema::Event for Note {
+    const TOPIC: Topic = Topic::from_static(NOTES);
+    type Key = ();
+
+    fn key(&self) {}
 }
 
 /// `log:app/app`'s `change`.
@@ -84,10 +85,8 @@ function!(Get(String, String) = "get" -> Option<Vec<u8>>);
 function!(Delete(String, String) = "delete" -> ());
 function!(Contend(String, String, Vec<u8>, Vec<u8>) = "contend" -> Contention);
 function!(Probe(String, String) = "probe" -> Option<Refusal>);
-function!(Publish(String, Vec<u8>) = "publish" -> ());
 function!(Keys(String) = "keys" -> Vec<String>);
 function!(Watched() = "watched" -> Vec<Change>);
-function!(Handled() = "handled" -> Vec<Delivery>);
 
 /// A component of the guest: its name, its hosts, and the topics its grant states.
 type App<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, &'a [Use])]);
@@ -220,6 +219,30 @@ async fn within<T>(seconds: u64, future: impl Future<Output = T>) -> T {
 /// Returns `value` as bytes.
 fn bytes(value: &str) -> Vec<u8> {
     value.as_bytes().to_vec()
+}
+
+/// Returns the operator's kernel of `test`'s locket, started with no component and applying its
+/// declaration.
+async fn operator(test: &Test) -> kernel::Kernel {
+    let operator = test
+        .locket
+        .operator([], test.locket.directories("operator"));
+    let operator = operator
+        .await
+        .start()
+        .await
+        .expect("the operator's kernel starts");
+    operator
+        .declare(test.locket.sign(test.locket.declaration()))
+        .expect("the operator's kernel applies the declaration");
+    operator
+}
+
+/// Publishes `note` on [`NOTES`] with no key, as the operator's kernel `operator`.
+async fn publish(operator: &kernel::Kernel, note: &str) {
+    let put = Put::publish(&Note(note.to_owned()));
+    let log = operator.log();
+    until(|| async { log.append(vec![put.clone()]).await.map_err(Error::from) }).await;
 }
 
 /// Hands every host `test`'s declaration with `edit` made, as the next serial.
@@ -360,14 +383,6 @@ async fn a_topic_outside_the_grant_is_access_denied_for_each_use() {
             "{how} of a produced topic"
         );
     }
-    for topic in [NONE, READ] {
-        let refused = probe("publish", topic).await;
-        assert_eq!(
-            refused,
-            Ok(Some(Refusal::PermissionDenied)),
-            "publish to {topic}"
-        );
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -470,138 +485,24 @@ async fn a_watcher_that_was_down_is_told_only_each_key_s_newest_event() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_consumer_is_handed_each_event_once_in_order_and_one_that_keeps_failing_is_passed_over() {
-    const DEAD: &str = "locket:dead-letter@1";
-    let grants: &[(&str, &[Use])] = &[(NOTES, &[Use::Produce, Use::Consume]), (DEAD, &[Use::Read])];
-    let test = locket(&["a"], &["a"], &[("app", &["a"], grants)]).await;
-    for data in ["one", "fail-two", "poison", "three"] {
-        until(|| {
-            ask(
-                &test,
-                "a",
-                "app",
-                Publish(Into::into(NOTES), Into::into(bytes(data))),
-            )
-        })
-        .await;
-    }
-    let handled = once(
-        || ask(&test, "a", "app", Handled()),
-        |handled| handled.len() >= 3,
-    )
-    .await;
-    let order: Vec<_> = handled
-        .iter()
-        .map(|handled| (handled.data.clone(), handled.attempt))
-        .collect();
-    assert_eq!(
-        order,
-        [
-            (bytes("one"), 1),
-            (bytes("fail-two"), 2),
-            (bytes("three"), 1)
-        ]
-    );
-    let metadata: BTreeMap<_, _> = handled[0].metadata.iter().cloned().collect();
-    assert_eq!(metadata.get("author").map(String::as_str), Some("app"));
-    assert_eq!(metadata.get("host").map(String::as_str), Some("a"));
-    assert!(metadata.contains_key("offset") && metadata.contains_key("time"));
-    assert!(handled.iter().all(|handled| handled.topic == NOTES));
-    let dead = once(
-        || ask(&test, "a", "app", Keys(Into::into(DEAD))),
-        |keys| !keys.is_empty(),
-    )
-    .await;
-    assert_eq!(dead.len(), 1, "{dead:?}");
-    assert!(dead[0].starts_with(&format!("app {NOTES} ")), "{dead:?}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_consumer_restarted_is_handed_events_from_its_position() {
-    const POSITION: &str = "locket:position@1";
-    let grants: &[(&str, &[Use])] = &[
-        (NOTES, &[Use::Produce, Use::Consume]),
-        (POSITION, &[Use::Read]),
-    ];
-    let test = locket(&["a", "b"], &["a"], &[("app", &["a", "b"], grants)]).await;
-    for data in ["one", "two"] {
-        until(|| {
-            ask(
-                &test,
-                "a",
-                "app",
-                Publish(Into::into(NOTES), Into::into(bytes(data))),
-            )
-        })
-        .await;
-    }
-    let handled = once(
-        || ask(&test, "a", "app", Handled()),
-        |handled| handled.len() == 2,
-    )
-    .await;
-    let offset = handled[1]
-        .metadata
-        .iter()
-        .find(|(name, _)| name == "offset");
-    let offset: u64 = offset
-        .and_then(|(_, offset)| offset.parse().ok())
-        .expect("an offset");
-    // The position is appended once the handler answers.
-    once(
-        || {
-            ask(
-                &test,
-                "a",
-                "app",
-                Get(Into::into(POSITION), Into::into("app test:notes@1")),
-            )
-        },
-        |position| {
-            let position = position.as_deref().map(schema::decode::<Position>);
-            position.is_some_and(|position| position.is_ok_and(|held| held.offset == offset))
-        },
-    )
-    .await;
-    // The consumer runs on the first host its declaration lists: it moves to `b`.
-    redeclare(&test, |declaration| {
-        let app = declaration.components.get_mut("app").expect("the app");
-        app.hosts = vec![Name::from_static("b"), Name::from_static("a")];
-    });
-    until(|| {
-        ask(
-            &test,
-            "b",
-            "app",
-            Publish(Into::into(NOTES), Into::into(bytes("three"))),
-        )
-    })
-    .await;
-    let handled = once(
-        || ask(&test, "b", "app", Handled()),
-        |handled| !handled.is_empty(),
-    )
-    .await;
-    let data: Vec<_> = handled.iter().map(|handled| handled.data.clone()).collect();
-    assert_eq!(data, [bytes("three")]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn with_the_store_host_cut_off_a_request_is_answered_an_error_and_delivery_resumes_when_it_heals()
  {
-    let grants: &[(&str, &[Use])] = &[(NOTES, &[Use::Read, Use::Produce, Use::Consume])];
+    let grants: &[(&str, &[Use])] = &[(NOTES, &[Use::Read, Use::Produce, Use::Watch])];
     let test = locket(&["a", "b"], &["a"], &[("app", &["b"], grants)]).await;
-    until(|| {
+    let set = |key: &'static str, value: &'static str| {
         ask(
             &test,
             "b",
             "app",
-            Publish(Into::into(NOTES), Into::into(bytes("one"))),
+            Set(Into::into(NOTES), Into::into(key), Into::into(bytes(value))),
         )
-    })
-    .await;
-    let handled = || ask(&test, "b", "app", Handled());
-    once(handled, |handled| handled.len() == 1).await;
+    };
+    until(|| set("k", "one")).await;
+    let watched = || ask(&test, "b", "app", Watched());
+    let told = |value: &'static str| {
+        move |watched: &Vec<Change>| watched.iter().any(|told| told.value == Some(bytes(value)))
+    };
+    once(watched, told("one")).await;
     let (a, b) = (test.locket.host("a").id(), test.locket.host("b").id());
     test.locket.network().partition(a, b);
     let read = within(
@@ -611,33 +512,16 @@ async fn with_the_store_host_cut_off_a_request_is_answered_an_error_and_delivery
     .await;
     assert!(read.is_err(), "{read:?}");
     test.locket.network().heal(a, b);
-    until(|| {
-        ask(
-            &test,
-            "b",
-            "app",
-            Publish(Into::into(NOTES), Into::into(bytes("two"))),
-        )
-    })
-    .await;
-    // Delivery is at least once: `one` may be handed again, its position not yet appended.
-    let two = |handled: &Vec<Delivery>| handled.iter().any(|handled| handled.data == bytes("two"));
-    once(handled, two).await;
+    until(|| set("k", "two")).await;
+    once(watched, told("two")).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_component_reads_the_newest_event_of_a_topic_with_no_key_as_the_empty_key() {
     let test = locket(&["a"], &["a"], &[("app", &["a"], &[(NOTES, READ_PRODUCE)])]).await;
-    for data in ["one", "two"] {
-        until(|| {
-            ask(
-                &test,
-                "a",
-                "app",
-                Publish(Into::into(NOTES), Into::into(bytes(data))),
-            )
-        })
-        .await;
+    let operator = operator(&test).await;
+    for note in ["one", "two"] {
+        publish(&operator, note).await;
     }
     until(|| {
         ask(
@@ -654,36 +538,26 @@ async fn a_component_reads_the_newest_event_of_a_topic_with_no_key_as_the_empty_
     .await;
     let read: Option<Vec<u8>> =
         until(|| ask(&test, "a", "app", Get(Into::into(NOTES), Into::into("")))).await;
-    assert_eq!(read, Some(bytes("two")));
+    assert_eq!(read, Some(schema::encode(&Note("two".into()))));
     let keys: Vec<String> = until(|| ask(&test, "a", "app", Keys(Into::into(NOTES)))).await;
     assert_eq!(keys, ["", "k"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_watcher_is_told_an_event_with_no_key_as_a_value_set_at_the_empty_key() {
-    let apps: &[App<'_>] = &[
-        ("writer", &["a"], &[(NOTES, READ_PRODUCE)]),
-        ("board", &["a"], &[(NOTES, &[Use::Read, Use::Watch])]),
-    ];
+    let apps: &[App<'_>] = &[("board", &["a"], &[(NOTES, &[Use::Read, Use::Watch])])];
     let test = locket(&["a"], &["a"], apps).await;
-    until(|| {
-        ask(
-            &test,
-            "a",
-            "writer",
-            Publish(Into::into(NOTES), Into::into(bytes("one"))),
-        )
-    })
-    .await;
+    publish(&operator(&test).await, "one").await;
     let watched = once(
         || ask(&test, "a", "board", Watched()),
         |watched| !watched.is_empty(),
     )
     .await;
+    let one = schema::encode(&Note("one".into()));
     let told = Change {
         key: String::new(),
-        value: Some(bytes("one")),
-        read: Some(bytes("one")),
+        value: Some(one.clone()),
+        read: Some(one),
     };
     assert_eq!(watched, [told]);
 }
@@ -691,17 +565,7 @@ async fn a_watcher_is_told_an_event_with_no_key_as_a_value_set_at_the_empty_key(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_value_the_operator_appends_is_read_by_a_component_and_the_reverse() {
     let test = locket(&["a"], &["a"], &[("app", &["a"], &[(NOTES, READ_PRODUCE)])]).await;
-    let operator = test
-        .locket
-        .operator([], test.locket.directories("operator"));
-    let operator = operator
-        .await
-        .start()
-        .await
-        .expect("the operator's kernel starts");
-    operator
-        .declare(test.locket.sign(test.locket.declaration()))
-        .expect("the operator's kernel applies the declaration");
+    let operator = operator(&test).await;
     let log = operator.log().clone();
     let notes = NOTES.parse::<Topic>().expect("a topic");
     let put = Put {

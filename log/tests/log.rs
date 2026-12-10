@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use log::{Admit, Configuration, Error, Event, Log, Offset, Peers, Put, Server, When};
+use futures::StreamExt as _;
+use log::{Admit, Configuration, Error, Event, Item, Log, Offset, Peers, Put, Server, When};
 use schema::{Keep, Name, Placement, Principal, Topic};
 use tokio::runtime::{Handle, Runtime};
 
@@ -818,27 +819,48 @@ fn a_store_with_an_empty_directory_and_no_initialise_waits_to_be_added() {
 }
 
 #[test]
-fn next_returns_an_event_appended_after_it_was_called() {
+fn a_subscription_yields_the_events_held_then_live_then_each_event_appended() {
     let cluster = Cluster::new(&HOSTS, &HOSTS, true);
     let log = cluster.log();
     let notes = topic("test:notes");
     let first = cluster.append(&log, vec![put(&notes, "k", "1", None)]);
-    let waiting = {
+    let (live, waiting) = {
         let (log, notes) = (log.clone(), notes.clone());
-        cluster
-            .client
-            .spawn(async move { log.by(reader(&log)).next(&notes, first.end).await })
+        let (live, told) = tokio::sync::oneshot::channel();
+        let waiting = cluster.client.spawn(async move {
+            let subscriber = log.by(reader(&log));
+            let mut events = std::pin::pin!(subscriber.subscribe(&notes, Offset::default()));
+            let mut items = Vec::new();
+            let mut live = Some(live);
+            while items.len() < 3 {
+                let item = events.next().await.expect("an item").expect("no error");
+                if item == Item::Live
+                    && let Some(live) = live.take()
+                {
+                    let _told = live.send(());
+                }
+                items.push(item);
+            }
+            items
+        });
+        (told, waiting)
     };
-    std::thread::sleep(Duration::from_millis(500));
+    cluster
+        .run(async { tokio::time::timeout(Duration::from_secs(30), live).await })
+        .expect("live in time")
+        .expect("the subscription");
     assert!(!waiting.is_finished());
     let second = cluster.append(&log, vec![put(&notes, "k", "2", None)]);
-    let next = cluster.run(async { tokio::time::timeout(Duration::from_secs(30), waiting).await });
-    let event = next
-        .expect("an event in time")
-        .expect("the task")
-        .expect("the event");
-    assert_eq!(event.offset, second.start);
-    assert_eq!(event.value, Some(b"2".to_vec()));
+    let items = cluster.run(async { tokio::time::timeout(Duration::from_secs(30), waiting).await });
+    let items = items.expect("each item in time").expect("the task");
+    let offsets: Vec<_> = items
+        .iter()
+        .map(|item| match item {
+            Item::Event(event) => Some(event.offset),
+            Item::Live => None,
+        })
+        .collect();
+    assert_eq!(offsets, [Some(first.start), None, Some(second.start)]);
 }
 
 #[test]

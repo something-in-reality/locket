@@ -37,6 +37,9 @@ pub enum Error {
         /// What was missing.
         reason: String,
     },
+    /// An event's value is not postcard of the type it is read as.
+    #[error("event undecodable")]
+    Undecodable(#[source] schema::Error),
     /// A store failed.
     #[error("log store failed")]
     Store(#[source] io::Error),

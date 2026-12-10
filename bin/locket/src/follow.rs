@@ -1,6 +1,6 @@
-//! Following the hosts to a declaration: what is [`Observed`] of them on the log, each host's
-//! [`progress`] toward running the declaration, and the [`verdict`] once each has arrived or
-//! failed.
+//! Following the hosts to a declaration: the [`Tables`] of what they publish, what is
+//! [`Observed`] of them, each host's [`progress`] toward running the declaration, and the
+//! [`verdict`] once each has arrived or failed.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -8,20 +8,67 @@ use std::time::Duration;
 
 use anyhow::Result;
 use kernel::Clock;
+use log::Table;
 use schema::Name;
 use schema::declaration::{Declaration, Host};
 use schema::kernel::{State, Status};
 use schema::nix::Switch;
+use tokio::sync::watch;
 
 use crate::Exit;
 use crate::render::{self, Line, Mark};
-use crate::send::newest;
 
 /// How long the hosts are followed while none of them moves.
 pub const QUIET: Duration = Duration::from_secs(600);
 
-/// How often the log is read while the hosts are followed.
-const POLL: Duration = Duration::from_millis(250);
+/// How often the quiet is measured while the hosts are followed, and the wait before the tables
+/// are read again after the log did not answer.
+const TICK: Duration = Duration::from_millis(250);
+
+/// The tables of what the hosts publish on the log, kept current: each host's status and its
+/// newest switch.
+#[derive(Debug, Clone)]
+pub(crate) struct Tables {
+    statuses: watch::Receiver<Table<Status>>,
+    switches: watch::Receiver<Table<Switch>>,
+}
+
+impl Tables {
+    /// Reads the tables of `locket:status` and `locket:switch` of `log`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the log's error.
+    pub(crate) async fn read(log: &log::Log) -> Result<Tables, log::Error> {
+        let (statuses, switches) = (log.topic::<Status>(), log.topic::<Switch>());
+        let (statuses, switches) = tokio::try_join!(statuses.table(), switches.table())?;
+        Ok(Tables { statuses, switches })
+    }
+
+    /// Returns what the tables hold of each host of `declaration`.
+    pub(crate) fn observed(&self, declaration: &Declaration) -> Observed {
+        let (statuses, switches) = (self.statuses.borrow(), self.switches.borrow());
+        let mut observed = Observed::default();
+        for host in declaration.hosts.keys() {
+            if let Some(status) = statuses.get(host).and_then(|event| event.value.clone()) {
+                observed.statuses.insert(host.clone(), status);
+            }
+            if let Some(switch) = switches.get(host).and_then(|event| event.value.clone()) {
+                observed.switches.insert(host.clone(), switch);
+            }
+        }
+        observed
+    }
+
+    /// Returns once a table has changed since this was last returned; `false` where a table no
+    /// longer follows its topic.
+    pub(crate) async fn changed(&mut self) -> bool {
+        tokio::select! {
+            changed = self.statuses.changed() => changed.is_ok(),
+            changed = self.switches.changed() => changed.is_ok(),
+        }
+    }
+}
 
 /// What the log holds of the hosts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -101,30 +148,9 @@ pub fn verdict(progress: &[(Name, Line)]) -> Option<Exit> {
     })
 }
 
-/// Returns what the log holds of each host of `declaration`.
-///
-/// # Errors
-///
-/// Returns the log's error.
-pub(crate) async fn observe(
-    log: &log::Log,
-    declaration: &Declaration,
-) -> Result<Observed, log::Error> {
-    let mut observed = Observed::default();
-    for host in declaration.hosts.keys() {
-        if let Some((_, status)) = newest::<Status>(log, host).await? {
-            observed.statuses.insert(host.clone(), status);
-        }
-        if let Some((_, switch)) = newest::<Switch>(log, host).await? {
-            observed.switches.insert(host.clone(), switch);
-        }
-    }
-    Ok(observed)
-}
-
 /// Follows the hosts of `declaration` on the log until each runs it or has failed, writing each
-/// host's progress to `out` as it changes; unfinished once [`QUIET`] passes on `clock` with no
-/// host moving.
+/// host's progress to `out` as the tables change; unfinished once [`QUIET`] passes on `clock`
+/// with no host moving.
 ///
 /// # Errors
 ///
@@ -137,9 +163,13 @@ pub(crate) async fn follow(
 ) -> Result<Exit> {
     let mut shown: BTreeMap<Name, Line> = BTreeMap::new();
     let mut moved = clock.monotonic();
+    let mut tables: Option<Tables> = None;
     loop {
-        if let Ok(observed) = observe(log, declaration).await {
-            let progress = progress(declaration, &observed);
+        if tables.is_none() {
+            tables = Tables::read(log).await.ok();
+        }
+        if let Some(tables) = &tables {
+            let progress = progress(declaration, &tables.observed(declaration));
             for (host, line) in &progress {
                 if shown.get(host) != Some(line) {
                     writeln!(out, "{line}")?;
@@ -154,7 +184,20 @@ pub(crate) async fn follow(
         if clock.monotonic().saturating_sub(moved) > QUIET {
             return Ok(Exit::Unfinished);
         }
-        tokio::time::sleep(POLL).await;
+        let tick = tokio::time::sleep(TICK);
+        let ended = match &mut tables {
+            Some(held) => tokio::select! {
+                changed = held.changed() => !changed,
+                () = tick => false,
+            },
+            None => {
+                tick.await;
+                false
+            }
+        };
+        if ended {
+            tables = None;
+        }
     }
 }
 

@@ -28,7 +28,6 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::deploy::Refusal;
 use crate::render::{Line, Mark};
-use crate::send::newest;
 
 /// The system profile a Mac boots and runs.
 const PROFILE: &str = "/nix/var/nix/profiles/system";
@@ -121,7 +120,7 @@ pub(crate) async fn reported(
     let Ok(name) = machine.name.parse::<Name>() else {
         return Ok(BTreeSet::new());
     };
-    let status = newest::<Status>(log, name.as_str()).await?;
+    let status = log.topic::<Status>().get(&name).await?;
     Ok(status.map(|_| name).into_iter().collect())
 }
 
@@ -371,7 +370,7 @@ mod tests {
         );
         let made = stated(
             "[hosts.mac]\nplatform = \"aarch64-darwin\"\nroles = []\nmodules = []\nusers = []\n\
-             machine = { hypervisor = { cpus = \"4\" } }\n",
+             machine = { hypervisor = { account = \"mac\", cpus = \"4\" } }\n",
         );
         assert_eq!(brought_in(&made, &mac, &none).expect("no refusal"), None);
     }

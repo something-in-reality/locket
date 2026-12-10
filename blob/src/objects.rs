@@ -7,26 +7,26 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::Stream;
+use log::{Event, Log, Put, When};
 use schema::blob::Object;
 use schema::declaration::{Declaration, Mode};
-use schema::log::{Event, Put, When};
 use schema::{Name, Placement, Principal, Topic, native};
 use tokio::io::AsyncRead;
 use tokio::sync::oneshot;
 
 use crate::{Error, Shared};
 
-/// The keys or events one request to the log asks for at most.
-pub(crate) const PAGE: usize = 1024;
+/// The keys one request to the log asks for at most.
+const PAGE: usize = 1024;
 
 /// What one component reaches through `locket:blobstore`: the containers its grant states, read
 /// and written as that component's principal.
 #[derive(Debug, Clone)]
 pub(crate) struct Objects {
     pub(crate) shared: Arc<Shared>,
-    /// The component's principal: the author of what it appends, and the reader of what it
-    /// reads.
-    pub(crate) author: Principal,
+    /// The log as the component reaches it: the author of what it appends, and the reader of
+    /// what it reads.
+    pub(crate) log: Log,
     /// The containers it is granted, and how.
     pub(crate) grants: Arc<BTreeMap<Topic, Mode>>,
 }
@@ -120,12 +120,15 @@ impl Objects {
         let source = self.granted(from.0, Mode::Write)?;
         let target = self.granted(to.0, Mode::Write)?;
         let (event, object) = self.object(&source, from.1).await?;
-        let removal = Put {
-            when: Some(When::At(event.offset)),
-            ..put(source, from.1.to_owned(), None)
-        };
-        self.append(vec![removal, put(target, to.1, Some(&object))])
-            .await
+        let removal = put(source.clone(), from.1.to_owned(), None).when(When::At(event.offset));
+        let moved = self.append(vec![removal, put(target, to.1, Some(&object))]);
+        match moved.await {
+            Err(Error::Log(log::Error::Conflict { .. })) => Err(Error::Changed {
+                container: source,
+                name: from.1.to_owned(),
+            }),
+            moved => moved,
+        }
     }
 
     /// Returns the event that binds the object `name` of `topic`, and its object.
@@ -139,7 +142,7 @@ impl Objects {
 
     /// Returns the event that binds the object `name` of `topic`, and its object, where one does.
     async fn newest(&self, topic: &Topic, name: &str) -> Result<Option<(Event, Object)>, Error> {
-        let Some(event) = self.shared.get(&self.author, topic, name).await? else {
+        let Some(event) = self.log.get(topic, name).await.map_err(Error::Log)? else {
             return Ok(None);
         };
         let Some(value) = &event.value else {
@@ -154,7 +157,11 @@ impl Objects {
         let mut keys: Vec<String> = Vec::new();
         loop {
             let after = keys.last().map(String::as_str);
-            let page = self.shared.keys(&self.author, topic, after, PAGE).await?;
+            let page = self
+                .log
+                .keys(topic, after, PAGE)
+                .await
+                .map_err(Error::Log)?;
             let done = page.len() < PAGE;
             keys.extend(page);
             if done {
@@ -168,7 +175,7 @@ impl Objects {
         if puts.is_empty() {
             return Ok(());
         }
-        self.shared.append(&self.author, puts).await
+        self.log.append(puts).await.map(drop).map_err(Error::Log)
     }
 }
 
