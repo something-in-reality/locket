@@ -3300,7 +3300,6 @@ dependencies = [
  "rpassword",
  "rustix",
  "schema",
- "serde",
  "serde_json",
  "ssh",
  "tempfile",

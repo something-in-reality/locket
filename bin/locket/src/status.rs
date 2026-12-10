@@ -121,11 +121,11 @@ impl Command {
     ///
     /// # Errors
     ///
-    /// Returns [`Refusal::Undeclared`] where no declaration is published, and the errors of
-    /// [`Command::membership`] and the kernel.
+    /// Returns [`Refusal::Undeclared`] where no declaration is published, and the errors of the
+    /// files and the kernel.
     async fn published(self) -> Result<(Started, Declaration)> {
-        let membership = self.membership()?;
-        let started = self.start(membership, BTreeMap::new()).await?;
+        let opened = self.open()?;
+        let started = self.start(opened, BTreeMap::new()).await?;
         let running = started.running.as_ref().ok_or(Refusal::Undeclared)?;
         let declaration = running.declaration.clone();
         Ok((started, declaration))
@@ -214,7 +214,7 @@ impl Command {
     /// Returns the errors of the files, the kernel and the session.
     pub async fn ssh(self, host: &Name, user: &str, argv: &[String]) -> Result<u8> {
         let (started, _) = self.published().await?;
-        let keys = ssh::Keys::from(&started.membership.seed(&started.root).child(host));
+        let keys = ssh::Keys::from(&started.opened.seed(&started.root).child(host));
         let (input, writer) = tokio::io::simplex(BUFFER);
         let input: Pipe = Box::pin(
             ReaderStream::new(input).map_err(|error| schema::Error::Retry(error.to_string())),

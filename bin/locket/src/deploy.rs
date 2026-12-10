@@ -34,13 +34,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
-use identity::{Credential, Id, Locket, Names, RelayUrl, Root, Seed};
-use serde::{Deserialize, Serialize};
+use identity::{Credential, Id, Locket, Names, Root, Seed};
 use std::sync::Arc;
 
 use kernel::{Clock, Directories, Kernel};
 use log::{Offset, Put, When};
-use manifest::{Declared, Exists, Files, Stated};
+use manifest::{Declared, Exists, Stated};
 use schema::declaration::{Component, Declaration, Signed};
 use schema::deploy::{self, Build, Evaluated};
 use schema::interface::{DEPLOY, DNS, MACHINE};
@@ -111,15 +110,6 @@ pub enum Refusal {
         /// Nix's system of this machine.
         machine: String,
     },
-    /// No locket's files are in the directory or above it, and the command keeps no locket.
-    #[error("no `locket.toml` or `chain/` here or above, and no locket is kept")]
-    Unkept,
-    /// The locket named is not one the command keeps.
-    #[error("the locket `{0}` is not kept; run the command among its files once")]
-    Unknown(Name),
-    /// The command keeps several lockets, and none is named.
-    #[error("several lockets are kept ({}); name one", .0.join(", "))]
-    Unnamed(Vec<String>),
 }
 
 /// The setting of `nix-cache` that holds its loopback port, which the command gives the
@@ -145,122 +135,6 @@ impl Opened {
     pub(crate) fn seed(&self, root: &Seed<Root>) -> Seed<Locket> {
         root.child(&self.locket.name)
     }
-
-    /// Returns the locket's membership, as its files state it.
-    pub(crate) fn membership(&self) -> Membership {
-        Membership {
-            name: self.locket.name.clone(),
-            relay: self.locket.relay.clone(),
-            hosts: self.locket.hosts.keys().cloned().collect(),
-        }
-    }
-}
-
-/// What the command reaches a locket by: its name, by which the key derives the locket's seed;
-/// the relay its endpoint homes on beside iroh's; and its hosts, each asked for the declaration it
-/// keeps. A command that runs among the locket's files keeps it in the locket's state, where
-/// `status`, `logs` and `ssh` read it when they run among none.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Membership {
-    /// The locket's name.
-    pub(crate) name: Name,
-    /// The locket's relay; `None` for iroh's alone.
-    pub(crate) relay: Option<RelayUrl>,
-    /// The locket's hosts, in the order its file states them.
-    pub(crate) hosts: Vec<Name>,
-}
-
-impl Membership {
-    /// The file of a locket's state that holds its membership.
-    const FILE: &'static str = "membership";
-
-    /// Returns the locket's seed, which `root` derives by its name.
-    pub(crate) fn seed(&self, root: &Seed<Root>) -> Seed<Locket> {
-        root.child(&self.name)
-    }
-
-    /// Returns the membership of the locket `named`, or of the one locket where none is named,
-    /// among those `kept`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Refusal::Unkept`] where none is kept, [`Refusal::Unknown`] where the one named
-    /// is not, and [`Refusal::Unnamed`] where several are and none is named.
-    fn chosen(kept: Vec<Membership>, named: Option<&Name>) -> Result<Membership, Refusal> {
-        match named {
-            Some(named) => kept
-                .into_iter()
-                .find(|membership| &membership.name == named)
-                .ok_or_else(|| Refusal::Unknown(named.clone())),
-            None => {
-                let mut kept = kept;
-                match kept.len() {
-                    0 => Err(Refusal::Unkept),
-                    1 => Ok(kept.remove(0)),
-                    _ => Err(Refusal::Unnamed(
-                        kept.iter().map(|kept| kept.name.to_string()).collect(),
-                    )),
-                }
-            }
-        }
-    }
-
-    /// Returns each membership kept under `state`, whose directories are the lockets' states, in
-    /// the order of the lockets' names.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error where `state` or a kept membership does not read.
-    fn kept(state: &Path) -> Result<Vec<Membership>> {
-        let mut kept = Vec::new();
-        let entries = match std::fs::read_dir(state) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(kept),
-            Err(error) => {
-                return Err(error).with_context(|| format!("failed to read `{}`", state.display()));
-            }
-        };
-        for entry in entries {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() {
-                continue;
-            }
-            let file = entry.path().join(Membership::FILE);
-            let bytes = match std::fs::read(&file) {
-                Ok(bytes) => bytes,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => {
-                    return Err(error)
-                        .with_context(|| format!("failed to read `{}`", file.display()));
-                }
-            };
-            let membership = schema::decode::<Membership>(&bytes)
-                .map_err(|error| anyhow!(error))
-                .with_context(|| format!("failed to read `{}`", file.display()))?;
-            kept.push(membership);
-        }
-        kept.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(kept)
-    }
-
-    /// Keeps the membership in `state`, the directory of its locket's state.
-    fn keep(&self, state: &Path) {
-        let bytes = schema::encode(self);
-        let written = identity::file::write(state.join(Membership::FILE), 0o600, |file| {
-            file.write_all(&bytes)
-        });
-        if let Err(error) = written {
-            tracing::warn!("keeping the locket's membership failed: {error}");
-        }
-    }
-}
-
-/// Returns the nearest of `directory` and the directories above it that holds a locket's files:
-/// `locket.toml` or `chain/`.
-fn found(directory: &Path) -> Option<&Path> {
-    directory
-        .ancestors()
-        .find(|path| path.join(Files::LOCKET).is_file() || path.join(Files::CHAIN).is_dir())
 }
 
 /// The declaration the hosts run, as the log holds it.
@@ -276,8 +150,8 @@ pub(crate) struct Running {
 pub(crate) struct Started {
     /// The key.
     pub(crate) root: Seed<Root>,
-    /// The locket's membership.
-    pub(crate) membership: Membership,
+    /// The files.
+    pub(crate) opened: Opened,
     /// The kernel.
     pub(crate) kernel: Kernel,
     /// The declaration running; `None` before the locket's first deploy.
@@ -288,11 +162,9 @@ pub(crate) struct Started {
 }
 
 impl Command {
-    /// Reads the locket's directory, the nearest of the command's directory and those above it
-    /// that holds a locket's files, and the locket the command names in it.
+    /// Reads the locket's directory, and the locket the command names in it.
     pub(crate) fn open(&self) -> Result<Opened> {
-        let path = found(&self.directory).unwrap_or(&self.directory);
-        let directory = Directory::read(path)?;
+        let directory = Directory::read(&self.directory)?;
         let locket = directory
             .files
             .locket(self.locket.as_ref())
@@ -301,30 +173,15 @@ impl Command {
         Ok(Opened { directory, locket })
     }
 
-    /// Returns the membership of the locket the command names: as its files state it where the
-    /// command runs among them, and else as the command keeps it.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Command::open`] among the files, and else of the memberships kept
-    /// and [`Membership::chosen`]'s refusals.
-    pub(crate) fn membership(&self) -> Result<Membership> {
-        if found(&self.directory).is_some() {
-            return Ok(self.open()?.membership());
-        }
-        let kept = Membership::kept(&self.directories.state)?;
-        Ok(Membership::chosen(kept, self.locket.as_ref())?)
-    }
-
-    /// Starts the operator's kernel of the locket `membership` states, running `components`, and
+    /// Starts the operator's kernel of the locket the command names, running `components`, and
     /// finds the declaration running.
     ///
     /// # Errors
     ///
-    /// Returns the errors of the endpoint and the kernel, and [`running`]'s.
+    /// Returns the errors of the files, the endpoint and the kernel, and [`running`]'s.
     pub(crate) async fn start(
         self,
-        membership: Membership,
+        opened: Opened,
         components: BTreeMap<Name, Component>,
     ) -> Result<Started> {
         let Command {
@@ -337,7 +194,7 @@ impl Command {
         } = self;
         let kernel = start(
             &root,
-            &membership,
+            &opened,
             operator,
             directories,
             &release,
@@ -345,11 +202,10 @@ impl Command {
             components,
         )
         .await?;
-        let id = membership.seed(&root).id();
-        let (running, kept) = running(&kernel, &membership.hosts, &id).await?;
+        let (running, kept) = running(&kernel, &opened.locket, &opened.seed(&root).id()).await?;
         Ok(Started {
             root,
-            membership,
+            opened,
             kernel,
             running,
             kept,
@@ -404,11 +260,11 @@ impl Command {
         let clock = Arc::clone(&self.clock);
         let Started {
             root,
+            opened,
             kernel,
             running,
             kept,
-            ..
-        } = self.start(opened.membership(), first.command).await?;
+        } = self.start(opened, first.command).await?;
         Deploy {
             root: &root,
             opened: &opened,
@@ -427,38 +283,35 @@ impl Command {
 
 /// Starts the operator's kernel of `opened`'s locket, made by `operator` under `root` in
 /// `directories`, its state that of the locket's name, with the components of `release` in its
-/// store, reading `clock`, running `components`; and keeps `membership` in that state.
+/// store, reading `clock`, running `components`.
 pub(crate) async fn start(
     root: &Seed<Root>,
-    membership: &Membership,
+    opened: &Opened,
     operator: Operator,
     directories: Directories,
     release: &Release,
     clock: Arc<dyn Clock>,
     components: BTreeMap<Name, Component>,
 ) -> Result<Kernel> {
-    let name = membership.name.clone();
+    let name = opened.locket.name.clone();
     let directories = Directories {
         root: directories.root,
         state: directories.state.join(name.as_str()),
     };
-    let state = directories.state.clone();
-    let relay = membership.relay.clone();
-    let builder = operator(name, membership.seed(root), relay, components, directories)
+    let relay = opened.locket.relay.clone();
+    let builder = operator(name, opened.seed(root), relay, components, directories)
         .await
         .context("failed to bind the endpoint")?;
-    let kernel = builder
+    builder
         .release(&release.components)
         .clock(clock)
         .start()
         .await
-        .context("failed to start the kernel")?;
-    membership.keep(&state);
-    Ok(kernel)
+        .context("failed to start the kernel")
 }
 
 /// Returns the declaration the hosts run, and the serial of the one each host that answers keeps:
-/// each of `hosts` is asked, at once, for the one it keeps, and the newest the locket whose
+/// each host of `locket` is asked, at once, for the one it keeps, and the newest the locket whose
 /// id is `id` signed is handed to `kernel`; then the running one is the log's newest, or else the
 /// one the kernel keeps. `None` where the kernel keeps none: the locket's first deploy.
 ///
@@ -468,11 +321,11 @@ pub(crate) async fn start(
 /// answer, and the kernel's refusal of the declaration a host keeps.
 pub(crate) async fn running(
     kernel: &Kernel,
-    hosts: &[Name],
+    locket: &manifest::Locket,
     id: &Id<Locket>,
 ) -> Result<(Option<Running>, BTreeMap<Name, Option<u64>>)> {
     let component = Name::from_static(native::KERNEL);
-    let asked = hosts.iter().map(|host| {
+    let asked = locket.hosts.keys().map(|host| {
         let component = &component;
         async move {
             let asked = kernel.request(Some(host), component, Kept);
@@ -1305,7 +1158,8 @@ mod tests {
                           modules = [\"base\"]\nusers = []\n";
 
     fn opened() -> Opened {
-        let files = Files::parse([(Files::LOCKET, LOCKET)], []).expect("the files");
+        let files =
+            manifest::Files::parse([(manifest::Files::LOCKET, LOCKET)], []).expect("the files");
         let locket = files.locket(None).expect("the locket").clone();
         Opened {
             directory: Directory {
@@ -1562,82 +1416,5 @@ mod tests {
         };
         let credential = Credential::new(&root, names, None);
         assert_eq!(exists.credentials[&exeter], credential.to_bytes().to_vec());
-    }
-
-    fn membership(name: &str) -> Membership {
-        Membership {
-            name: name.parse().expect("a name"),
-            relay: None,
-            hosts: vec![Name::from_static("exeter")],
-        }
-    }
-
-    // The membership the files state is their locket's name, relay and hosts, in the file's order.
-    #[test]
-    fn the_membership_is_the_locket_the_files_state() {
-        assert_eq!(opened().membership(), membership("home"));
-    }
-
-    // Among no files, the locket named is the one kept of that name; with none named, the one
-    // kept, where it is the only one.
-    #[test]
-    fn a_locket_kept_is_reached_by_its_name_or_as_the_only_one() {
-        let (home, work) = (membership("home"), membership("work"));
-        let both = vec![home.clone(), work.clone()];
-        let named = Name::from_static("work");
-        assert_eq!(
-            Membership::chosen(both.clone(), Some(&named)).expect("named"),
-            work
-        );
-        assert_eq!(
-            Membership::chosen(vec![home.clone()], None).expect("the only one"),
-            home
-        );
-        assert!(matches!(
-            Membership::chosen(both, None),
-            Err(Refusal::Unnamed(names)) if names == ["home", "work"]
-        ));
-        assert!(matches!(
-            Membership::chosen(vec![home], Some(&named)),
-            Err(Refusal::Unknown(unknown)) if unknown == named
-        ));
-        assert!(matches!(
-            Membership::chosen(Vec::new(), None),
-            Err(Refusal::Unkept)
-        ));
-    }
-
-    // A membership kept in a locket's state reads back; a locket's state with none, and a file
-    // beside the states, are passed over.
-    #[test]
-    fn a_kept_membership_reads_back() {
-        let state = tempfile::tempdir().expect("a directory");
-        let (home, work) = (membership("home"), membership("work"));
-        for kept in [&work, &home] {
-            let directory = state.path().join(kept.name.as_str());
-            std::fs::create_dir(&directory).expect("the locket's state");
-            kept.keep(&directory);
-        }
-        std::fs::create_dir(state.path().join("other")).expect("a state with none");
-        std::fs::write(state.path().join("notes"), "").expect("a file beside the states");
-        let kept = Membership::kept(state.path()).expect("the memberships kept");
-        assert_eq!(kept, vec![home, work]);
-        let none = Membership::kept(&state.path().join("absent")).expect("no state");
-        assert!(none.is_empty());
-    }
-
-    // The locket's files are found in the directory, or the nearest directory above it that
-    // holds them; none where no directory does.
-    #[test]
-    fn the_files_are_found_in_the_directory_or_above_it() {
-        let root = tempfile::tempdir().expect("a directory");
-        let locket = root.path().join("locket");
-        let below = locket.join("modules/base");
-        std::fs::create_dir_all(&below).expect("the directories");
-        assert_eq!(found(&below), None);
-        std::fs::write(locket.join(Files::LOCKET), LOCKET).expect("locket.toml");
-        assert_eq!(found(&below), Some(locket.as_path()));
-        assert_eq!(found(&locket), Some(locket.as_path()));
-        assert_eq!(found(root.path()), None);
     }
 }
