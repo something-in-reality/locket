@@ -140,6 +140,8 @@ pub async fn deploy(
             .directory
             .sealed(root, &opened.seed(root), &secrets)?,
     };
+    let mut declared = manifest::declare(files, stated_locket, &release, &evaluated, &keys)
+        .map_err(Refusal::Manifest)?;
     let operator = Operator::new(root, Address::from(stated_locket), machine);
     let _held = operator.lock()?;
     let kernel = operator.kernel(command.clone()).await?;
@@ -147,8 +149,7 @@ pub async fn deploy(
     let serial = running
         .as_ref()
         .map_or(1, |running| running.declaration.serial + 1);
-    let declared = manifest::declare(files, stated_locket, &release, &evaluated, &keys, serial)
-        .map_err(Refusal::Manifest)?;
+    declared.declaration.serial = serial;
     let held = running.as_ref().map(|running| &running.declaration);
     let unchanged = held.filter(|held| plan::same(held, &declared.declaration));
     let rejected = match unchanged {
@@ -219,15 +220,19 @@ pub async fn deploy(
     if !plan.apply(providers, &stating, out).await? {
         return Ok(Exit::Failed);
     }
+    let after = running.as_ref().and_then(|running| running.offset);
+    let signs = running.is_none() || plan.declares() || rejected;
     let current = match running {
-        Some(running) if plan.declares() || rejected => {
-            publish(&kernel, &operator, &declared.declaration, running.offset).await?
-        }
-        Some(running) => running,
-        None => publish(&kernel, &operator, &declared.declaration, None).await?,
+        Some(running) if !signs => running,
+        _ => keep(&kernel, &operator, &declared.declaration)?,
     };
     let behind = watch::behind(&current.declaration, &kept);
     hand(&kernel, &behind, plan.making(), &current.signed).await;
+    let current = if signs {
+        publish(&kernel, current, after).await?
+    } else {
+        current
+    };
     if !copy(&kernel, nix_of(&operator), &current.declaration, out).await? {
         return Ok(Exit::Failed);
     }
@@ -278,35 +283,42 @@ fn granted(root: &Path, path: &Path) -> Result<String, Refusal> {
     Ok(Path::new("/").join(relative).display().to_string())
 }
 
-/// Signs `declaration` under the locket's key, has `kernel` keep it, and publishes it on the log,
-/// conditional on the newest event being at `after`, or there being none.
+/// Signs `declaration` under the locket's key and has `kernel` keep it; returns it unpublished.
 ///
 /// # Errors
 ///
-/// Returns [`Refusal::Superseded`] where another declaration was published after `after`, and the
-/// errors of the kernel and the log.
-async fn publish(
-    kernel: &Kernel,
-    operator: &Operator,
-    declaration: &Declaration,
-    after: Option<Offset>,
-) -> Result<Running> {
+/// Returns the error of the kernel that refuses it.
+fn keep(kernel: &Kernel, operator: &Operator, declaration: &Declaration) -> Result<Running> {
     let signed = Signed::sign(declaration, &operator.seed());
     kernel
         .declare(signed.clone())
         .map_err(|error| anyhow!(error).context("the kernel refused the declaration"))?;
+    Ok(Running {
+        signed,
+        declaration: declaration.clone(),
+        offset: None,
+    })
+}
+
+/// Publishes the declaration of `kept` on the log, conditional on the newest event being at
+/// `after`, or there being none; returns it with its offset.
+///
+/// # Errors
+///
+/// Returns [`Refusal::Superseded`] where another declaration was published after `after`, and the
+/// errors of the log.
+async fn publish(kernel: &Kernel, kept: Running, after: Option<Offset>) -> Result<Running> {
     let put = Put {
         topic: Signed::TOPIC,
         key: String::new(),
-        value: Some(schema::encode(&signed)),
+        value: Some(schema::encode(&kept.signed)),
         when: Some(after.map_or(When::Absent, When::At)),
     };
     let log = kernel.log();
     match reached(|| log.append(vec![put.clone()])).await {
         Ok(offsets) => Ok(Running {
-            signed,
-            declaration: declaration.clone(),
             offset: Some(offsets.start),
+            ..kept
         }),
         Err(log::Error::Conflict { .. }) => Err(Refusal::Superseded.into()),
         Err(error) => Err(anyhow!(error).context("failed to publish the declaration")),

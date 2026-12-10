@@ -2,7 +2,7 @@
 //!
 //! `edge` and `west` run `secrets`, and `edge` the test's own component. `store` is the store
 //! host, and `log` and `blob` run on all three. The test publishes each declaration on
-//! `locket:declaration@1`, as the command does. `secrets` is declared with the memory, grants and
+//! `locket:declaration@2`, as the command does. `secrets` is declared with the memory, grants and
 //! topics its `component.toml` states; it is built first, by `nix/gate`, and read from
 //! `target/wasm32-wasip3/release`.
 

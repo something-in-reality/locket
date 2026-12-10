@@ -316,7 +316,7 @@ impl<S> Test<S> {
         self.locket.sign(&self.declaration)
     }
 
-    /// Publishes `signed` on `locket:declaration@1`, as the command does.
+    /// Publishes `signed` on `locket:declaration@2`, as the command does.
     pub(crate) async fn publish(&self, signed: &Signed) {
         self.put(&Signed::TOPIC, "", Some(schema::encode(signed)))
             .await;

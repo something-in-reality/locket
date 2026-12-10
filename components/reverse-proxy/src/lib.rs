@@ -10,7 +10,7 @@
 //! relay. The HTTP port redirects to HTTPS. On every host, its exported `wasi:http/handler`
 //! answers the edge's `CONNECT` of a name of its own host ([`connect`]).
 //!
-//! Told each change of `locket:declaration@1` and `locket:certificate@1`, and at least every
+//! Told each change of `locket:declaration@2` and `locket:certificate@1`, and at least every
 //! fifteen minutes, an edge reads both again. A certificate is its host's alone: the edge serves
 //! the certificates the topic holds for its own host, and orders by ACME, from the directory of
 //! its setting [`ACME`], each name it terminates and the relay's that it has no certificate of,

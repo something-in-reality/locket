@@ -1,8 +1,9 @@
 //! `nixos` and `nix-darwin` on the test locket, each test named as the rule it states.
 //!
-//! `store` is the store host and `other` the host switched; `log`, `blob` and the test's own
-//! component run on both, and the switching component on `other`. Every program it runs is the
-//! stand-in [`Machine`]: the host's links, the trial's units as systemd keeps them, the profile,
+//! `store` is the store host and the builder, and `other` the host switched; `log`, `blob` and the
+//! test's own component run on both, `nix` on `store`, whose store holds every path, and the
+//! switching component on `other`, which fetches through `nix`'s `locket:nix/store`. Every program
+//! `other` runs is the stand-in [`Machine`]: the host's links, the trial's units as systemd keeps them, the profile,
 //! the activation, which a test holds, finishes or fails, and the boot's assessment, which a
 //! test's boot makes counted. Each component is declared with the
 //! memory and grants its `component.toml` states; the components are built first, by `nix/gate`,
@@ -37,6 +38,9 @@ const NIXOS: &str = "nixos";
 
 /// The component that switches a Mac.
 const NIX_DARWIN: &str = "nix-darwin";
+
+/// The builder's component, which exports `locket:nix/store`.
+const NIX: &str = "nix";
 
 /// The system the host runs before a switch.
 const OLD: &str = "/nix/store/22222222222222222222222222222222-nixos-system-other";
@@ -129,17 +133,26 @@ async fn built(name: &str, machine: &Machine) -> Test {
     for host in HOSTS {
         builder = builder.host(host);
     }
-    for program in ["nix", "nix-store"]
-        .into_iter()
-        .chain(common::machine::PROGRAMS)
-    {
+    for program in common::machine::PROGRAMS {
         let machine = machine.clone();
         builder = builder.program(program, move |command, _| {
             std::future::ready(machine.run(&command))
         });
     }
+    for program in ["nix", "nix-store"] {
+        let machine = machine.clone();
+        builder = builder.host_program(program, move |host, command, _| {
+            let output = if host == OTHER {
+                machine.run(&command)
+            } else {
+                Output::default()
+            };
+            std::future::ready(output)
+        });
+    }
     let builder = builder
         .stores(&[STORE])
+        .builders(&[STORE])
         .principal(TEST, &HOSTS, World::default())
         .edit(TEST, |test| {
             test.grants.topics = granted(&[
@@ -147,6 +160,7 @@ async fn built(name: &str, machine: &Machine) -> Test {
                 (Switch::TOPIC, &[Use::Read]),
             ]);
         });
+    let builder = place(builder, NIX, &source(NIX), &[STORE], &[]);
     let locket = place(builder, name, &source(name), &[OTHER], &[])
         .build()
         .await;

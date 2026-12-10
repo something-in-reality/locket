@@ -547,12 +547,12 @@ pub(crate) mod tests {
             .expect("a machine");
         assert_eq!(machine.provider, name("google-cloud"));
         assert_eq!(machine.account, "acme");
-        let settings: toml::Table = machine.settings.parse().expect("a TOML table");
-        let stated: toml::Table = "zone = \"us-central1-a\"\ndisk = \"50GiB\"\n\
-             snapshots = { every = \"1d\", keep = \"14d\" }\ncores = 4"
-            .parse()
-            .expect("a TOML table");
-        assert_eq!(settings, stated);
+        let inline = |table: &str| -> toml::Table {
+            format!("settings = {table}").parse().expect("an inline TOML table")
+        };
+        let stated = "{ zone = \"us-central1-a\", disk = \"50GiB\", \
+                      snapshots = { every = \"1d\", keep = \"14d\" }, cores = 4 }";
+        assert_eq!(inline(&machine.settings), inline(stated));
     }
 
     // A machine is one vendor and its table, which names its account: none, several, a

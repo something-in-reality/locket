@@ -178,9 +178,10 @@ pub(crate) fn placements(
         .collect()
 }
 
-/// Returns the declaration of `serial` the locket `locket` of `files` states, with `release`,
-/// what each component of locket's release states, `evaluated`, what nix states of the hosts and
-/// the apps, and `keys`; with the machines each vendor must hold, and the notes of the files.
+/// Returns the declaration the locket `locket` of `files` states, with `release`, what each
+/// component of locket's release states, `evaluated`, what nix states of the hosts and the apps,
+/// and `keys`; with the machines each vendor must hold, and the notes of the files. Its serial is
+/// 0: the command gives it the one after the declaration running, which it learns from the hosts.
 ///
 /// Each host is stated with its system as `evaluated` states it, a store path and the derivation
 /// that makes it; one `evaluated` lacks runs its image, states no hostname, and reads no sealed
@@ -206,7 +207,6 @@ pub fn declare(
     release: &BTreeMap<Name, Stated>,
     evaluated: &Evaluated,
     keys: &Keys,
-    serial: u64,
 ) -> Result<Declared, Error> {
     let logs: Vec<Name> = locket.with(Role::Log).cloned().collect();
     if logs.is_empty() {
@@ -353,7 +353,7 @@ pub fn declare(
     }
     let declaration = Declaration {
         locket: locket.name.clone(),
-        serial,
+        serial: 0,
         hosts,
         logs,
         objects: locket.with(Role::Object).cloned().collect(),

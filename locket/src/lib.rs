@@ -136,7 +136,7 @@ fn locket() -> Result<Id<Locket>> {
     setting(schema::setting::LOCKET_ID)
 }
 
-/// Returns the newest declaration on `locket:declaration@1`, where the locket's key signed it:
+/// Returns the newest declaration on `locket:declaration@2`, where the locket's key signed it:
 /// the key whose id is the setting [`LOCKET_ID`](schema::setting::LOCKET_ID). `None` where none
 /// is published, or the locket's key did not sign the newest.
 ///

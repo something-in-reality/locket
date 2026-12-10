@@ -75,7 +75,12 @@ pub enum Error {
 
 /// nix, run through the programs of the machine the command runs on.
 #[derive(Clone, Copy)]
-pub(crate) struct Nix<'a>(pub(crate) &'a dyn Proc);
+pub(crate) struct Nix<'a> {
+    /// The machine's programs.
+    pub(crate) proc: &'a dyn Proc,
+    /// The machine's root, under which a store path it prints is read.
+    pub(crate) root: &'a Path,
+}
 
 impl Nix<'_> {
     /// Returns the attribute `locket` of the flake in `directory`, which nix evaluates once:
@@ -133,7 +138,8 @@ impl Nix<'_> {
         let prefetched: Prefetched = self
             .json(nix(["flake", "prefetch", "--json", locked.as_str()]))
             .await?;
-        let directory = Path::new(&prefetched.store_path);
+        let relative = Path::new(&prefetched.store_path);
+        let directory = &self.root.join(relative.strip_prefix("/").unwrap_or(relative));
         let world = release::world(directory).map_err(|source| Error::World {
             address: address.to_owned(),
             source,
@@ -207,7 +213,7 @@ impl Nix<'_> {
             mut stderr,
             status,
             ..
-        } = self.0.spawn(command).map_err(|source| Error::Run {
+        } = self.proc.spawn(command).map_err(|source| Error::Run {
             command: shown.clone(),
             source,
         })?;
@@ -290,7 +296,7 @@ impl Nix<'_> {
     /// Returns [`Error::Run`] where it does not start, and [`Error::Exited`] where it exits
     /// unsuccessfully, with the last lines it wrote to standard error.
     pub(crate) async fn run(self, command: Command, input: &[u8]) -> Result<Vec<u8>, Error> {
-        run(self.0, command, input).await
+        run(self.proc, command, input).await
     }
 }
 

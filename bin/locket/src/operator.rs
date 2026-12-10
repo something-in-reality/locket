@@ -117,7 +117,10 @@ impl Machine {
 
     /// Returns nix, as the machine runs it.
     pub(crate) fn nix(&self) -> Nix<'_> {
-        Nix(&*self.proc)
+        Nix {
+            proc: &*self.proc,
+            root: &self.directories.root,
+        }
     }
 
     /// Returns this machine's membership of a locket, which its system installs at

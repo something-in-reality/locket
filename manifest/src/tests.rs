@@ -283,13 +283,12 @@ fn declared() -> Declared {
         &release(),
         &evaluated(),
         &keys(),
-        1,
     );
     declared.expect("the declaration")
 }
 
 fn refusal(files: &Files, evaluated: &Evaluated, keys: &Keys) -> Error {
-    declare(files, locket_of(files), &release(), evaluated, keys, 1).expect_err("a refusal")
+    declare(files, locket_of(files), &release(), evaluated, keys).expect_err("a refusal")
 }
 
 fn hosts(component: &schema::declaration::Component) -> Vec<&str> {
@@ -482,7 +481,7 @@ fn hostnames_places_a_component_on_each_host_whose_modules_serve_a_hostname_on_a
         &[(Kind::Txt, "v=spf1 -all")],
     );
     let files = files();
-    let declared = declare(&files, locket_of(&files), &release(), &served, &keys(), 1)
+    let declared = declare(&files, locket_of(&files), &release(), &served, &keys())
         .expect("the declaration");
     let proxy = &declared.declaration.components["reverse-proxy"];
     assert_eq!(hosts(proxy), ["exeter", "forge"]);
@@ -573,7 +572,6 @@ fn a_machine_is_held_by_its_vendor_s_provider_with_the_host_s_firewall() {
         &release(),
         &evaluated(),
         &keys,
-        1,
     )
     .expect("the declaration");
     let held = &declared.machines[&name("google-cloud")]["project-1"];
@@ -617,7 +615,7 @@ fn a_hostname_served_twice_is_refused() {
         &[(Kind::Txt, "v=spf1 -all")],
     );
     let files = files();
-    let declared = declare(&files, locket_of(&files), &release(), &records, &keys(), 1);
+    let declared = declare(&files, locket_of(&files), &release(), &records, &keys());
     assert!(declared.is_ok());
 }
 
