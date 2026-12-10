@@ -48,9 +48,9 @@ pub enum Error {
     /// The files state several lockets, and none is named.
     #[error("several lockets: {}", .0.iter().map(Name::as_str).collect::<Vec<_>>().join(", "))]
     Several(Vec<Name>),
-    /// The locket states no store host.
-    #[error("no host is a store host")]
-    NoStores,
+    /// The locket states no host of the role `log`.
+    #[error("no host is of the role `log`")]
+    NoLogs,
     /// A host's platform has no builder, so its system is not built.
     #[error("`{0}`'s platform has no builder")]
     Unbuildable(Name),
@@ -63,10 +63,10 @@ pub enum Error {
     /// An app's `component.toml` states where it runs, which `locket.toml` states of an app.
     #[error("`{0}`'s `component.toml` states `runs`, which `locket.toml` states of an app")]
     Runs(Name),
-    /// A name is served twice: by two apps, two hosts' modules, or an app and a module.
-    #[error("the name `{0}` is served twice")]
+    /// A hostname is served twice: by two apps, two hosts' modules, or an app and a module.
+    #[error("the hostname `{0}` is served twice")]
     ServedTwice(String),
-    /// A module's name is served on a port, or the locket states a relay, and no host is an
+    /// A module's hostname is served on a port, or the locket states a relay, and no host is an
     /// edge, which serves it.
     #[error("`{0}` is served at the edge, and no host is an edge")]
     Edgeless(String),

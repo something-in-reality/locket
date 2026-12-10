@@ -1,330 +1,152 @@
-//! A claimed derivation realised: built through nix against the host's cache, its outputs copied
-//! to the cache, and the file `component.wasm` of its output `out` written to the container
-//! `locket:component@1`.
-//!
-//! Every event the builder publishes of the run is conditional on the one it published before
-//! ([`Held`]), so a claim taken over publishes nothing more.
+//! What a builder does, as pure functions of the declaration and the builds it reads: the command
+//! that realises a derivation, and how it answers for a path its store lacks.
 
-use std::collections::BTreeMap;
+use locket::schema::declaration::{Built, Declaration};
+use locket::schema::nix::{Build, Derivation, Due, StorePath, due};
 
-use locket::filesystem::{directory, failed};
-use locket::schema::blob::{COMPONENT, Object};
-use locket::schema::nix::{Run, State, StorePath};
-use locket::schema::{Hash, Name};
-use locket::{Container, Topic};
-use nix_store::log::Building;
-use nix_store::proc::{self, Child};
-use nix_store::{Cache, Error, Result};
-use serde::Deserialize;
-use wasip3::filesystem::types::{DescriptorFlags, ErrorCode, OpenFlags, PathFlags};
-use wit_bindgen::StreamResult;
+/// The prefix of the links of [`ROOTS`](nix_store::store::ROOTS) that root what a builder made.
+pub const BUILT: &str = "built";
 
-/// The output whose file [`FILE`] is a component's WebAssembly.
-pub const OUT: &str = "out";
-
-/// The file of the output [`OUT`] that holds a component's WebAssembly.
-pub const FILE: &str = "component.wasm";
-
-/// The directory of the store, which the component's grant reads.
-pub const STORE: &str = "/nix/store";
-
-/// The bytes one read of a file asks for.
-const READ: usize = 64 * 1024;
-
-/// Returns the arguments of `nix` that realise every output of `derivation`, substituting the
-/// derivation and what it needs from `cache` and from the substituters nix's configuration states,
-/// and print the outputs as JSON.
-pub fn arguments(cache: Cache, derivation: &StorePath) -> Vec<String> {
-    let head = ["build", "--no-link", "--json"].map(str::to_owned);
-    let installable = format!("{derivation}^*");
+/// Returns the arguments of `nix` that realise every output of `derivation`, substituting what it
+/// needs from nix's own substituters.
+pub fn arguments(derivation: &Derivation) -> Vec<String> {
+    let head = ["build", "--no-link"].map(str::to_owned);
     head.into_iter()
-        .chain(cache.substitute_extra())
-        .chain([installable])
+        .chain([format!("{}^*", derivation.path)])
         .collect()
 }
 
-/// One realisation as `nix build --json` prints it.
-#[derive(Debug, Deserialize)]
-struct Realised {
-    outputs: BTreeMap<String, String>,
-}
-
-/// Returns the outputs `nix build --json` printed, by name.
-///
-/// # Errors
-///
-/// Returns [`Error::Invalid`] where the output is not nix's JSON, or names no store path.
-pub fn outputs(json: &[u8]) -> Result<BTreeMap<String, StorePath>> {
-    let invalid = || Error::Invalid {
-        what: "nix build output",
-        value: String::from_utf8_lossy(json).into_owned(),
-    };
-    let realised: Vec<Realised> = serde_json::from_slice(json).map_err(|_| invalid())?;
-    let outputs = realised.into_iter().flat_map(|realised| realised.outputs);
-    outputs
-        .map(|(name, path)| -> Result<(String, StorePath)> {
-            Ok((name, path.parse().map_err(|_| invalid())?))
-        })
-        .collect()
-}
-
-/// Returns the name of the object the file [`FILE`] of the output `out` is written as: the
-/// output's name in the store, as a `.wasm` file.
-pub fn object(out: &StorePath) -> String {
-    let name = out.0.strip_prefix("/nix/store/").unwrap_or(&out.0);
-    format!("{name}.wasm")
-}
-
-/// A build's progress as the builder publishes it: how many derivations of the closure it has
-/// built, and the newest line of their logs.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Progress {
-    built: u64,
-    line: String,
-}
-
-impl Progress {
-    /// Takes in what the build reported, and returns whether the derivations built changed.
-    pub fn read(&mut self, building: Building) -> bool {
-        match building {
-            Building::Progress(builds) => {
-                let changed = builds.done != self.built;
-                self.built = builds.done;
-                changed
-            }
-            Building::Line(line) => {
-                self.line = line;
-                false
-            }
-        }
+/// Returns why the builder `host` does not serve `path`, which its store lacks, under
+/// `declaration`, `build` being the build of the derivation that makes it: `retry` while that
+/// build of the declaration's serial is due or under way, and `reject` where it failed or the
+/// builder does not make the path.
+pub fn unserved(
+    declaration: &Declaration,
+    host: &str,
+    path: &StorePath,
+    build: Option<&Build>,
+) -> locket::schema::Error {
+    use locket::schema::Error::{Reject, Retry};
+    let made = declaration.builds(host).any(|built| built.path == *path);
+    if !made {
+        return Reject(format!("`{path}` is not held"));
     }
-
-    /// Returns the run's state while the builder on `host` builds.
-    pub fn state(&self, host: &Name) -> State {
-        State::Building {
-            host: host.clone(),
-            built: self.built,
-            line: self.line.clone(),
-        }
+    let attempt = build.map(Build::attempt);
+    match (
+        due(declaration.serial, attempt),
+        attempt.and_then(|attempt| attempt.ended),
+    ) {
+        (Due::Begin | Due::Resume, _) => Retry(format!("`{path}` is being built")),
+        (Due::Done, Some(Err(why))) => Reject(format!("`{path}` failed to build: {why}")),
+        (Due::Done, _) => Reject(format!("`{path}` is not held")),
     }
 }
 
-/// The run of a derivation this builder has claimed: the event it published last, which the next
-/// is conditional on.
-#[derive(Debug)]
-pub struct Held {
-    runs: Topic<Run>,
-    run: Run,
-    lost: bool,
-}
-
-impl Held {
-    /// Returns the claim whose event is `run`.
-    pub fn new(runs: Topic<Run>, run: Run) -> Held {
-        Held {
-            runs,
-            run,
-            lost: false,
-        }
-    }
-
-    /// Publishes `state` as the run's, where the run's newest event is still the one this builder
-    /// published last; returns whether it was.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of reading or publishing the run.
-    pub async fn publish(&mut self, state: State) -> locket::schema::Result<bool> {
-        if self.lost {
-            return Ok(false);
-        }
-        let cas = self.runs.cas(&self.run.derivation).await?;
-        let next = Run {
-            derivation: self.run.derivation.clone(),
-            state,
-        };
-        self.lost = cas.current() != Some(&self.run) || self.runs.swap(cas, &next).await?.is_err();
-        if !self.lost {
-            self.run = next;
-        }
-        Ok(!self.lost)
-    }
-}
-
-/// Realises `derivation` on the builder `host` against `cache`, publishing its progress through
-/// `held`, and returns its run's outcome: [`State::Built`], or [`State::Failed`] with what nix
-/// reported where a step fails for good.
-///
-/// # Errors
-///
-/// Returns a failure that may pass ([`Error::is_transient`]).
-pub async fn realise(
-    cache: Cache,
-    host: &Name,
-    derivation: &StorePath,
-    held: &mut Held,
-) -> Result<State> {
-    match built(cache, host, derivation, held).await {
-        Err(error) if !error.is_transient() => Ok(State::Failed {
-            host: host.clone(),
-            reason: error.reason(),
-        }),
-        built => built,
-    }
-}
-
-/// Builds `derivation`, copies its outputs to `cache`, and writes the component its output
-/// [`OUT`] holds.
-async fn built(
-    cache: Cache,
-    host: &Name,
-    derivation: &StorePath,
-    held: &mut Held,
-) -> Result<State> {
-    let mut child = Child::spawn(proc::nix(arguments(cache, derivation))).await?;
-    let mut progress = Progress::default();
-    while let Some(building) = child.next().await {
-        if progress.read(building)
-            && let Err(error) = held.publish(progress.state(host)).await
-        {
-            eprintln!("progress of `{derivation}` not published: {error}");
-        }
-    }
-    let outputs = outputs(&child.wait().await?)?;
-    proc::output(proc::nix(cache.publish(outputs.values()))).await?;
-    let component = match outputs.get(OUT) {
-        Some(out) => component(out).await?,
-        None => None,
-    };
-    Ok(State::Built {
-        outputs: outputs.into_values().collect(),
-        component,
-    })
-}
-
-/// Writes the file [`FILE`] of `out` as the object [`object`] of the container
-/// [`COMPONENT`], and returns it; `None` where `out` holds no such file.
-async fn component(out: &StorePath) -> Result<Option<Object>> {
-    let unread = |file: &str, code| failed(&format!("read `{file}`"), code);
-    let store = directory(STORE)?;
-    let file = format!("{}/{FILE}", object(out).trim_end_matches(".wasm"));
-    let opened = store
-        .open_at(
-            PathFlags::SYMLINK_FOLLOW,
-            file.clone(),
-            OpenFlags::empty(),
-            DescriptorFlags::READ,
-        )
-        .await;
-    let opened = match opened {
-        Ok(opened) => opened,
-        Err(ErrorCode::NoEntry) => return Ok(None),
-        Err(code) => return Err(unread(&file, code).into()),
-    };
-    let (mut content, end) = opened.read_via_stream(0);
-    let container = Container::open(&COMPONENT).await?;
-    let mut writer = container.writer(&object(out));
-    let (mut hasher, mut size) = (blake3::Hasher::new(), 0);
-    loop {
-        let (result, chunk) = content.read(Vec::with_capacity(READ)).await;
-        if !chunk.is_empty() {
-            hasher.update(&chunk);
-            size += chunk.len() as u64;
-            writer.write(chunk).await?;
-        }
-        if matches!(result, StreamResult::Dropped | StreamResult::Cancelled) {
-            break;
-        }
-    }
-    end.await.map_err(|code| unread(&file, code))?;
-    writer.finish().await?;
-    Ok(Some(Object {
-        hash: Hash(hasher.finalize().into()),
-        size,
-    }))
+/// Returns the derivation that makes `path`, of what the builder `host` makes under
+/// `declaration`.
+pub fn making<'a>(declaration: &'a Declaration, host: &str, path: &StorePath) -> Option<&'a Built> {
+    declaration.builds(host).find(|built| built.path == *path)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use expect_test::expect;
-    use nix_store::log::Builds;
+    use locket::schema::Name;
+    use locket::schema::declaration::{Host, Platform};
+    use locket::schema::nix::BuildStage;
 
     use super::*;
 
-    #[test]
-    fn nix_realises_every_output_substituting_from_the_cache_and_nix_s_substituters() {
-        let derivation = StorePath("/nix/store/f29gzw946973303qhxmblni5lrc8s3pr-b.drv".into());
-        expect![[r#"
-            [
-                "build",
-                "--no-link",
-                "--json",
-                "--extra-substituters",
-                "http://127.0.0.1:5000?trusted=1",
-                "--option",
-                "narinfo-cache-positive-ttl",
-                "0",
-                "--option",
-                "narinfo-cache-negative-ttl",
-                "0",
-                "/nix/store/f29gzw946973303qhxmblni5lrc8s3pr-b.drv^*",
-            ]
-        "#]]
-        .assert_debug_eq(&arguments(Cache::new(5000), &derivation));
+    const OUT: &str = "/nix/store/jwq8navmnqrj8mpiy15cyrswz6h0v854-nixos-system-york";
+
+    fn built() -> Built {
+        Built {
+            path: StorePath(OUT.into()),
+            derivation: Derivation {
+                path: StorePath(format!("{OUT}.drv")),
+                platform: Platform::X86_64Linux,
+            },
+        }
     }
 
-    #[test]
-    fn the_outputs_are_read_by_name_from_nix_s_json() {
-        let json = br#"[{"drvPath":"/nix/store/f29gzw946973303qhxmblni5lrc8s3pr-b.drv","outputs":{"out":"/nix/store/jwq8navmnqrj8mpiy15cyrswz6h0v854-b","doc":"/nix/store/rgvx8qcw68vk0jy581zc2ij45vd3ihbd-b-doc"},"startTime":0,"stopTime":0}]"#;
-        let outputs = outputs(json).expect("outputs");
-        assert_eq!(
-            outputs,
-            BTreeMap::from([
-                (
-                    "doc".into(),
-                    StorePath("/nix/store/rgvx8qcw68vk0jy581zc2ij45vd3ihbd-b-doc".into())
-                ),
-                (
-                    "out".into(),
-                    StorePath("/nix/store/jwq8navmnqrj8mpiy15cyrswz6h0v854-b".into())
-                ),
-            ])
-        );
-        for invalid in [&b"building"[..], br#"[{"outputs":{"out":"b"}}]"#] {
-            assert!(matches!(
-                super::outputs(invalid),
-                Err(Error::Invalid { .. })
-            ));
+    /// Returns the declaration of serial 2 of `york`, a builder of its own system.
+    fn declaration() -> Declaration {
+        let host = Host {
+            id: iroh_base::SecretKey::from_bytes(&[0; 32])
+                .public()
+                .to_string()
+                .parse()
+                .expect("an endpoint id is a host's id"),
+            platform: Platform::X86_64Linux,
+            system: Some(built()),
+            machine: None,
+            network: BTreeMap::new(),
+        };
+        Declaration {
+            locket: Name::from_static("test"),
+            serial: 2,
+            hosts: BTreeMap::from([(Name::from_static("york"), host)]),
+            logs: Vec::new(),
+            objects: Vec::new(),
+            builders: vec![Name::from_static("york")],
+            edges: Vec::new(),
+            components: BTreeMap::new(),
+            topics: BTreeMap::new(),
+        }
+    }
+
+    fn build(serial: u64, stage: BuildStage) -> Build {
+        Build {
+            derivation: built().derivation.path,
+            serial,
+            stage,
         }
     }
 
     #[test]
-    fn a_component_s_object_is_its_output_s_name_as_a_wasm_file() {
-        let out = StorePath("/nix/store/jwq8navmnqrj8mpiy15cyrswz6h0v854-site".into());
-        assert_eq!(object(&out), "jwq8navmnqrj8mpiy15cyrswz6h0v854-site.wasm");
+    fn a_derivation_is_realised_whole_from_nix_s_own_substituters() {
+        expect![[r#"
+            [
+                "build",
+                "--no-link",
+                "/nix/store/jwq8navmnqrj8mpiy15cyrswz6h0v854-nixos-system-york.drv^*",
+            ]
+        "#]]
+        .assert_debug_eq(&arguments(&built().derivation));
     }
 
+    // A path the builder lacks is answered `retry` while its build of this serial is due, and
+    // `reject` once it failed or where the builder does not make it.
     #[test]
-    fn progress_is_published_as_the_derivations_built_change_with_the_newest_line() {
-        let mut progress = Progress::default();
-        let builds = |done| {
-            Building::Progress(Builds {
-                done,
-                expected: 2,
-                running: 1,
-                failed: 0,
-            })
-        };
-        assert!(!progress.read(builds(0)));
-        assert!(!progress.read(Building::Line("compiling".into())));
-        assert!(progress.read(builds(1)));
-        assert_eq!(
-            progress.state(&Name::from_static("exeter")),
-            State::Building {
-                host: Name::from_static("exeter"),
-                built: 1,
-                line: "compiling".into()
-            }
-        );
+    fn a_path_being_built_is_retried_and_one_that_failed_or_is_not_made_rejected() {
+        use locket::schema::Error::{Reject, Retry};
+        let declaration = declaration();
+        let path = StorePath(OUT.into());
+        let answer = |build: Option<Build>| unserved(&declaration, "york", &path, build.as_ref());
+        assert!(matches!(answer(None), Retry(_)));
+        assert!(matches!(
+            answer(Some(build(1, BuildStage::Done(Err("old".into()))))),
+            Retry(_)
+        ));
+        assert!(matches!(
+            answer(Some(build(2, BuildStage::Building))),
+            Retry(_)
+        ));
+        assert!(matches!(
+            answer(Some(build(2, BuildStage::Done(Err("exit 1".into()))))),
+            Reject(_)
+        ));
+        let other = StorePath("/nix/store/rgvx8qcw68vk0jy581zc2ij45vd3ihbd-a".into());
+        assert!(matches!(
+            unserved(&declaration, "york", &other, None),
+            Reject(_)
+        ));
+        assert!(matches!(
+            unserved(&declaration, "bath", &path, None),
+            Reject(_)
+        ));
+        assert_eq!(making(&declaration, "york", &path), Some(&built()));
     }
 }

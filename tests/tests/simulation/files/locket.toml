@@ -15,15 +15,15 @@ roles = ["builder"]
 modules = ["base"]
 users = ["dyl"]
 
-# The cloud machine: the store host and the edge, made by Google Cloud.
+# The cloud machine: the host of the log and the objects, and the edge, made by Google Cloud.
 [hosts.cloud]
 platform = "aarch64-linux"
 machine = { google-cloud = { account = "acme", zone = "australia-southeast1-b", machine-type = "c4a-standard-1" } }
-roles = ["store", "edge"]
+roles = ["log", "object", "edge"]
 modules = ["base", "mail/stalwart"]
 users = []
 
 [apps.site]
 source = "github:example/site"
 hosts = ["cloud"]
-names = ["example.org"]
+hostnames = ["example.org"]

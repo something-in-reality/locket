@@ -29,7 +29,7 @@ ssh.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 # A request answered `retry`, sent again with backoff.
-backon.workspace = true
+backon = { workspace = true, features = ["tokio-sleep"] }
 # The bytes of a shell session's output.
 bytes.workspace = true
 clap.workspace = true
@@ -41,6 +41,7 @@ jiff.workspace = true
 rpassword.workspace = true
 # The node name of the machine the command runs on, which names the Mac it brings in.
 rustix = { workspace = true, features = ["system"] }
+serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 wit-parser.workspace = true
@@ -54,3 +55,5 @@ tokio-util.workspace = true
 iroh-base.workspace = true
 expect-test.workspace = true
 tempfile.workspace = true
+# A locket's file as nix reads it, in the tests.
+toml.workspace = true

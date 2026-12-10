@@ -138,9 +138,9 @@ impl Routes {
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::declaration::{Component, Grants, Host, Platform, Source, World};
+    use locket::schema::declaration::{Built, Component, Grants, Host, Platform, Source, World};
     use locket::schema::identity::{Root, Seed};
-    use locket::schema::nix::StorePath;
+    use locket::schema::nix::{Derivation, StorePath};
 
     use super::*;
 
@@ -172,9 +172,13 @@ mod tests {
     /// holds.
     fn declaration() -> Declaration {
         let site = Component {
-            source: Source::Store(StorePath(
-                "/nix/store/1b5mx3nqzqvzkl2x6a2rld8hs0m2d3gx-site".into(),
-            )),
+            source: Source::Store(Built {
+                path: StorePath("/nix/store/1b5mx3nqzqvzkl2x6a2rld8hs0m2d3gx-site".into()),
+                derivation: Derivation {
+                    path: StorePath("/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-site.drv".into()),
+                    platform: Platform::Aarch64Linux,
+                },
+            }),
             world: World::default(),
             hosts: vec![name("edge")],
             names: vec!["Example.org".into()],
@@ -195,7 +199,9 @@ mod tests {
                     host(&[("git.example.org", &[(22, 2222), (443, 3443)])]),
                 ),
             ]),
-            stores: Vec::new(),
+            logs: Vec::new(),
+            objects: Vec::new(),
+            builders: Vec::new(),
             edges: vec![name("edge")],
             components: BTreeMap::from([(name("site"), site)]),
             topics: BTreeMap::new(),

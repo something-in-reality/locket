@@ -1,18 +1,19 @@
 //! `nixos`: switches a NixOS host to the system the declaration states, with a trial that reverts
 //! a switch not confirmed, and confirms each counted boot of the host.
 //!
-//! Told each declaration of `locket:declaration@1`, it reads its host's newest switch on
-//! `locket:switch@1` and observes the host: the systems its links name, its boot id and the
+//! Told each declaration of `locket:declaration@2`, it reads its host's newest switch on
+//! `locket:switch@2` and what is due of it ([`system::target`]), and observes the host: the systems its links name, its boot id and the
 //! assessment of its boot, the trial's units and the one that confirms a counted boot, and the
 //! layouts of the system it runs and of the one switched to. It takes the step
 //! [`switch::next`] returns through `proc`, and observes again, until there is none. Each switch it
 //! publishes is conditional on the one it read. A step that fails for good is the switch's
-//! failure, published with what the program wrote last. A substitution never fails for good: one
-//! that fails is taken again after a backoff, the switch still `Substituting`. A confirmation that
-//! fails ends the round and publishes nothing: the boot it would have confirmed falls back.
+//! failure, published with what the program wrote last. A switch first fetches what the
+//! declaration places on the host, from nix's substituters and then the builder: a fetch that may
+//! pass is taken again after a backoff, the switch still `Fetching`, and a builder's refusal ends
+//! it. A confirmation that fails ends the round and publishes nothing: the boot it would have
+//! confirmed falls back.
 //!
-//! Its setting [`PORT`] is the port of the host's cache, which it substitutes from, and its
-//! setting [`PERIOD`] the trial's period.
+//! Its setting [`PERIOD`] is the trial's period.
 
 pub mod command;
 pub mod layout;
@@ -25,12 +26,11 @@ use locket::keyvalue::store::Bucket;
 use locket::schema::nix::{Stage, StorePath};
 use locket::schema::{Name, Report};
 use locket::{open, setting};
-use nix_store::cache::PORT;
 use nix_store::file;
 use nix_store::proc::output;
 use nix_store::reconcile::{retry, sleep};
 use nix_store::system::{self, Links, PROFILE, Switches};
-use nix_store::{Cache, Error, Result};
+use nix_store::{Error, Result};
 
 use crate::command::Checks;
 use crate::layout::Layout;
@@ -56,7 +56,7 @@ struct Nixos;
 
 impl watcher::Guest for Nixos {
     async fn on_set(_: Bucket, _: String, value: Vec<u8>) {
-        if let Err(error) = retry("switching the host", async || told(&value).await).await {
+        if let Err(error) = retry("switching the host", || told(&value)).await {
             eprintln!("host not switched: {}", Report::new(&error));
         }
     }
@@ -68,18 +68,22 @@ impl watcher::Guest for Nixos {
 /// locket's key signed it, until it has no step to take.
 async fn told(value: &[u8]) -> Result<()> {
     let host: Name = setting(locket::schema::setting::HOST)?;
-    let cache: Cache = setting(PORT)?;
     let period: Period = setting(PERIOD)?;
     let declaration = open(&locket::schema::decode(value)?)?;
-    let declared = system::declared(&declaration, &host);
-    let mut substituted = None;
+    let mut fetched = None;
     loop {
         let switches = Switches::read(&host).await?;
-        let Some(target) = system::target(declared.as_ref(), switches.last()).cloned() else {
+        let Some(toward) = system::target(&declaration, &host, switches.last()) else {
             return Ok(());
         };
-        let stage = system::stage(&target, switches.last()).cloned();
-        let observed = observe(&target, substituted.as_ref() == Some(&target)).await?;
+        let stage = system::stage(&toward, switches.last()).cloned();
+        let Some(target) = toward.system.clone() else {
+            if system::imaged(&declaration, &host, &toward, stage.as_ref(), switches).await? {
+                continue;
+            }
+            return Ok(());
+        };
+        let observed = observe(&target, fetched == Some(toward.serial)).await?;
         let acted = match switch::next(&target, stage.as_ref(), &observed) {
             Step::Wait => return Ok(()),
             Step::Poll => {
@@ -87,12 +91,12 @@ async fn told(value: &[u8]) -> Result<()> {
                 continue;
             }
             Step::Publish(stage) => {
-                switches.publish(&target, stage).await?;
+                switches.publish(&toward, stage).await?;
                 continue;
             }
             Step::Commit { previous } => {
                 let outcome = undone(commit(&target, Checks::Run).await, &previous, true).await?;
-                switches.publish(&target, Stage::Done(outcome)).await?;
+                switches.publish(&toward, Stage::Done(outcome)).await?;
                 continue;
             }
             Step::Boot { previous } => {
@@ -100,7 +104,7 @@ async fn told(value: &[u8]) -> Result<()> {
                 if outcome.is_ok() {
                     return std::future::pending().await;
                 }
-                switches.publish(&target, Stage::Done(outcome)).await?;
+                switches.publish(&toward, Stage::Done(outcome)).await?;
                 continue;
             }
             Step::Confirm => {
@@ -108,8 +112,8 @@ async fn told(value: &[u8]) -> Result<()> {
                 continue;
             }
             Step::Restore => commit(&observed.current, Checks::Skip).await,
-            Step::Substitute => system::substitute(cache, &target).await.map(|()| {
-                substituted = Some(target.clone());
+            Step::Fetch => system::fetch(&declaration, &host).await.map(|()| {
+                fetched = Some(toward.serial);
             }),
             Step::Reset(units) => ran(command::reset(&units)).await,
             Step::Try => ran(command::trial(period)).await,
@@ -122,7 +126,7 @@ async fn told(value: &[u8]) -> Result<()> {
                 return Err(error);
             }
             switches
-                .publish(&target, Stage::Done(Err(error.reason())))
+                .publish(&toward, Stage::Done(Err(error.reason())))
                 .await?;
         }
     }
@@ -185,9 +189,9 @@ async fn undone(
 }
 
 /// Observes the host: the systems its links name, its boot, the trial's units and the one that
-/// confirms a counted boot, and whether `target` reboots; `substituted` is whether this round
-/// substituted `target`.
-async fn observe(target: &StorePath, substituted: bool) -> Result<Observed> {
+/// confirms a counted boot, and whether `target` reboots; `fetched` is whether this round
+/// fetched what the host holds.
+async fn observe(target: &StorePath, fetched: bool) -> Result<Observed> {
     let Links { current, profile } = Links::read().await?;
     let shown = output(command::show()).await?;
     let mut units = switch::units(&String::from_utf8_lossy(&shown));
@@ -199,7 +203,7 @@ async fn observe(target: &StorePath, substituted: bool) -> Result<Observed> {
         current,
         profile,
         boot_id: boot_id().await?,
-        substituted,
+        fetched,
         reboots: reboots(target).await?,
         timer,
         revert,
@@ -282,6 +286,7 @@ mod bindings {
             "locket:keyvalue/store@0.1.0": ::locket::keyvalue::store,
             "locket:keyvalue/atomics@0.1.0": ::locket::keyvalue::atomics,
             "locket:proc/proc@1.0.0": ::locket::proc::proc,
+            "locket:nix/store@1.0.0": ::nix_store::store::nix::store,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,

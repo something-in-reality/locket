@@ -41,8 +41,8 @@ pub fn nix(arguments: impl IntoIterator<Item = String>) -> Command {
     command(NIX, options.map(str::to_owned).into_iter().chain(arguments))
 }
 
-/// A program running: its standard error read a line at a time as nix's [`Log`], and its
-/// standard output collected.
+/// A program running: its standard error read a line at a time as nix's [`Log`]. Its standard
+/// output is its caller's, handed back as it starts.
 pub struct Child {
     program: String,
     /// Its standard error; `None` once it ends.
@@ -50,7 +50,6 @@ pub struct Child {
     /// The bytes of standard error read and not yet a line.
     read: Vec<u8>,
     log: Log,
-    stdout: JoinHandle<Vec<u8>>,
     status: FutureReader<i32>,
 }
 
@@ -64,23 +63,36 @@ impl fmt::Debug for Child {
 }
 
 impl Child {
-    /// Starts `command`, its standard input closed.
+    /// Starts `command`, fed `stdin` where given and else with its standard input closed; returns
+    /// it and its standard output.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Locket`] where the program does not start: the component's grant does
     /// not name it, or `proc` refuses it now.
-    pub async fn spawn(command: Command) -> Result<Child> {
+    pub async fn spawn(
+        command: Command,
+        stdin: Option<StreamReader<u8>>,
+    ) -> Result<(Child, StreamReader<u8>)> {
         let program = command.program.clone();
-        let process = Process::start(command).await?;
-        Ok(Child {
+        let (stdout, stderr, status) = match stdin {
+            Some(stdin) => {
+                let ran = locket::proc::proc::run(command, stdin).await;
+                ran.map_err(locket::schema::Error::from)?
+            }
+            None => {
+                let process = Process::start(command).await?;
+                (process.stdout, process.stderr, process.status)
+            }
+        };
+        let child = Child {
             program,
-            stderr: Some(process.stderr),
+            stderr: Some(stderr),
             read: Vec::new(),
             log: Log::default(),
-            stdout: wit_bindgen::spawn_local(process.stdout.collect()),
-            status: process.status,
-        })
+            status,
+        };
+        Ok((child, stdout))
     }
 
     /// Returns the next thing its standard error reports of a build; `None` once it ends.
@@ -93,19 +105,17 @@ impl Child {
         }
     }
 
-    /// Waits for it to exit, reading the rest of its standard error, and returns its standard
-    /// output.
+    /// Waits for it to exit, reading the rest of its standard error.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Exited`] with what its standard error reported last where it exits with
     /// a status other than 0.
-    pub async fn wait(mut self) -> Result<Vec<u8>> {
+    pub async fn wait(mut self) -> Result<()> {
         while self.next().await.is_some() {}
         let status = self.status.await;
-        let stdout = self.stdout.await.unwrap_or_default();
         if status == 0 {
-            return Ok(stdout);
+            return Ok(());
         }
         Err(Error::Exited {
             program: self.program,
@@ -135,13 +145,16 @@ impl Child {
     }
 }
 
-/// Runs `command` to its exit, and returns its standard output.
+/// Runs `command` to its exit, its standard input closed, and returns its standard output.
 ///
 /// # Errors
 ///
 /// As [`Child::spawn`] and [`Child::wait`].
 pub async fn output(command: Command) -> Result<Vec<u8>> {
-    Child::spawn(command).await?.wait().await
+    let (child, stdout) = Child::spawn(command, None).await?;
+    let stdout: JoinHandle<Vec<u8>> = wit_bindgen::spawn_local(stdout.collect());
+    child.wait().await?;
+    Ok(stdout.await.unwrap_or_default())
 }
 
 #[cfg(test)]

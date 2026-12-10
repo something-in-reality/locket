@@ -8,19 +8,25 @@
 # with each input its modules take. The flake's directory is the locket's: `locket.toml`, or a
 # chain's `chain/<name>.toml`; `modules/<module>/`; `users/<user>/`. The outputs are nix's standard
 # ones, `nixosConfigurations` and `darwinConfigurations`: each host's system, by the host's name,
-# or in a chain by `<locket>/<host>` where another locket of the chain states a host of that name.
+# or in a chain by `<locket>/<host>` where another locket of the chain states a host of that name;
+# and `locket`, what the `locket` command evaluates of the directory, once.
 #
 # A host's system is nixpkgs' `nixosSystem` or nix-darwin's `darwinSystem`, by its platform's
 # class, of: locket's module of the class (`nixosModules.default`, `darwinModules.default`); its
-# name, platform and roles as the file states them, its locket's name and relay, each of its users
-# as an account of its class, and the ports its vendor's firewall admits; the module of each class
-# of each part its `modules` names, and of each of its users' part, `users/<user>`, each given its
-# class as `_class`, so the module system refuses a part's module of another class or of a class
-# that is none; and each file of those parts' `home/`, placed in the home of each of its users, and
-# of a user's `home/`, placed in that user's. Every module takes `inputs`, the flake's inputs.
+# name, platform, roles and users as the file states them, its locket's name and relay, each of
+# its users as an account of its class, and the ports its vendor's firewall admits; the module of
+# each class of each part its `modules` names, and of each of its users' part, `users/<user>`,
+# each given its class as `_class`, so the module system refuses a part's module of another class
+# or of a class that is none; and each file of those parts' `home/`, placed in the home of each of
+# its users, and of a user's `home/`, placed in that user's. Every module takes `inputs`, the
+# flake's inputs.
 #
-# `deploy` reads of each configuration `config.system.build.toplevel.drvPath`, the host's system,
-# and `config.locket.requirements`, what it asks of locket.
+# `locket` is `{ lockets; hosts; }`: each locket's file as nix reads it, `{ file; stated; }`, by
+# the locket's name; and each host of each locket as nix evaluates it, by the locket's name and
+# then the host's: the name of its configuration, its system's store path and derivation, its
+# platform, `locket.hostnames`, the sealed files it reads and the ports its vendor's firewall
+# admits. The command reads the files' rules from `stated`; nix reads only what composing a
+# system takes.
 { self }:
 inputs:
 let
@@ -32,17 +38,16 @@ let
   # The TOML file `relative` of the locket's directory.
   read = relative: builtins.fromTOML (builtins.readFile "${directory}/${relative}");
 
-  # The lockets of the directory, by name, each as `{ file; relay; hosts; }`: the locket of
-  # `locket.toml`, by its `[locket] name`, or each locket of a chain, `chain/<name>.toml`, by its
-  # stem.
+  # The lockets of the directory, by name, each as `{ file; stated; }`: its file's path in the
+  # directory, and the file as nix reads it. The locket of `locket.toml` is named by its
+  # `[locket] name`; each locket of a chain, `chain/<name>.toml`, by its stem.
   lockets =
     let
       single = builtins.pathExists "${directory}/locket.toml";
       chained = builtins.pathExists "${directory}/chain";
-      stated = file: {
+      of = file: {
         inherit file;
-        relay = (read file).locket.relay or null;
-        hosts = (read file).hosts or { };
+        stated = read file;
       };
       files = lib.filterAttrs (name: type: type == "regular" && lib.hasSuffix ".toml" name) (
         builtins.readDir "${directory}/chain"
@@ -51,17 +56,20 @@ let
     if single && chained then
       throw "the locket's directory holds `locket.toml` and `chain/`: expected one"
     else if single then
-      { ${(read "locket.toml").locket.name} = stated "locket.toml"; }
+      { ${(read "locket.toml").locket.name} = of "locket.toml"; }
     else if chained then
       lib.mapAttrs' (
-        name: _: lib.nameValuePair (lib.removeSuffix ".toml" name) (stated "chain/${name}")
+        name: _: lib.nameValuePair (lib.removeSuffix ".toml" name) (of "chain/${name}")
       ) files
     else
       throw "the locket's directory holds no `locket.toml` or `chain/`";
 
+  # The hosts of the locket `locket`, as its file states them.
+  hostsOf = locket: lockets.${locket}.stated.hosts or { };
+
   # The lockets that state each host's name, by the name.
   stating = lib.zipAttrs (
-    lib.mapAttrsToList (locket: stated: lib.mapAttrs (_: _: locket) stated.hosts) lockets
+    lib.mapAttrsToList (locket: _: lib.mapAttrs (_: _: locket) (hostsOf locket)) lockets
   );
 
   # The name of the configuration of the host `host` of the locket `locket`: the host's, or
@@ -171,7 +179,7 @@ let
 
   # The ports the vendor's firewall of the host `host` admits, of the locket whose systems are
   # `composed`, by host: on the edge, HTTP and HTTPS, which `reverse-proxy` listens on, each port
-  # of every host's `locket.ingress`, which it forwards, and the UDP port of the host's endpoint;
+  # of every host's `locket.hostnames`, which it forwards, and the UDP port of the host's endpoint;
   # on any other host, none. The relay's module adds its own port on an edge (relay.nix).
   firewall =
     composed: host:
@@ -180,8 +188,8 @@ let
       edge = lib.elem "edge" host.roles;
       forwarded = lib.concatMap (
         other:
-        lib.concatMap (network: map lib.toInt (lib.attrNames network.ports)) (
-          lib.attrValues other.config.locket.ingress
+        lib.concatMap (hostname: map lib.toInt (lib.attrNames hostname.ports)) (
+          lib.attrValues other.config.locket.hostnames
         )
       ) (lib.attrValues composed);
     in
@@ -198,12 +206,12 @@ let
       };
     };
 
-  # The system of the host `name`, which the locket `locket`, `stated`, states as `host`, of the
-  # locket whose systems are `composed`, by host.
+  # The system of the host `name`, which the locket `locket`, read as `read`, states as `host`, of
+  # the locket whose systems are `composed`, by host.
   system =
-    locket: stated: composed: name: host:
+    locket: read: composed: name: host:
     let
-      inherit (stated) file;
+      inherit (read) file;
       class = classOf host.platform;
       compose =
         {
@@ -223,8 +231,9 @@ let
           nixpkgs.hostPlatform = host.platform;
           networking.hostName = name;
           locket.roles = host.roles;
+          locket.users = host.users;
           locket.name = locket;
-          locket.relay = stated.relay;
+          locket.relay = read.stated.locket.relay or null;
           users.users = lib.genAttrs host.users (
             user:
             {
@@ -245,9 +254,9 @@ let
 
   # The systems of each locket, by the locket's name and then the host's.
   systems = lib.mapAttrs (
-    locket: stated:
+    locket: read:
     let
-      composed = lib.mapAttrs (system locket stated composed) stated.hosts;
+      composed = lib.mapAttrs (system locket read composed) (hostsOf locket);
     in
     composed
   ) lockets;
@@ -258,15 +267,46 @@ let
     lib.listToAttrs (
       lib.concatLists (
         lib.mapAttrsToList (
-          locket: stated:
+          locket: _:
           lib.mapAttrsToList (host: _: lib.nameValuePair (named locket host) systems.${locket}.${host}) (
-            lib.filterAttrs (_: host: classOf host.platform == class) stated.hosts
+            lib.filterAttrs (_: host: classOf host.platform == class) (hostsOf locket)
           )
         ) lockets
       )
     );
+
+  # The host `host` of the locket `locket` as the command reads it: the name of its configuration,
+  # its system's store path and derivation, its platform, its hostnames, each with the ports the
+  # edge forwards and its records, the sealed files it reads, and the ports its vendor's firewall
+  # admits.
+  evaluated =
+    locket: host:
+    let
+      inherit (systems.${locket}.${host}) config;
+      toplevel = config.system.build.toplevel;
+    in
+    {
+      configuration = named locket host;
+      system = {
+        path = toplevel.outPath;
+        derivation = toplevel.drvPath;
+      };
+      platform = config.nixpkgs.hostPlatform.system;
+      hostnames = lib.mapAttrs (_: hostname: {
+        inherit (hostname) ports;
+        records = map (record: { inherit (record) type value; }) hostname.records;
+      }) config.locket.hostnames;
+      secrets = config.locket.requirements.secrets;
+      firewall = config.locket.requirements.firewall;
+    };
 in
 {
   nixosConfigurations = configurations "nixos";
   darwinConfigurations = configurations "darwin";
+  locket = {
+    inherit lockets;
+    hosts = lib.mapAttrs (
+      locket: _: lib.mapAttrs (host: _: evaluated locket host) (hostsOf locket)
+    ) lockets;
+  };
 }

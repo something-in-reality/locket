@@ -196,7 +196,7 @@ impl Hosts {
     /// Returns the store hosts, in the newest declaration's order; none without one.
     pub(crate) fn stores(&self) -> Vec<String> {
         let declaration = self.declaration.borrow();
-        let stores = declaration.as_ref().map(|declaration| declaration.stores());
+        let stores = declaration.as_ref().map(|declaration| declaration.logs());
         stores
             .unwrap_or_default()
             .into_iter()

@@ -34,10 +34,12 @@ use identity::{Credential, EndpointId, Locket as Level, Names, RelayUrl, Root, S
 use net::{Loopback, Network};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
-use schema::declaration::{Component, Declaration, Grants, Host, Platform, Signed, Source, World};
+use schema::declaration::{
+    Built, Component, Declaration, Grants, Host, Platform, Signed, Source, World,
+};
 use schema::interface::HTTP_HANDLER;
 use schema::kernel::State;
-use schema::nix::StorePath;
+use schema::nix::{Derivation, StorePath};
 use schema::{Hash, Keep, Name, Topic, native};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio_util::task::AbortOnDropHandle;
@@ -88,6 +90,8 @@ pub struct Builder {
     iroh: bool,
     /// The store hosts, in order.
     stores: Vec<Name>,
+    /// The builders, in order.
+    builders: Vec<Name>,
     /// The edges, in order.
     edges: Vec<Name>,
     /// The names each host's modules serve: each name's public ports, and the port of the host
@@ -264,6 +268,16 @@ impl Builder {
         self
     }
 
+    /// Makes `hosts`, in order, the builders; none where unset.
+    ///
+    /// # Panics
+    ///
+    /// Panics where a host is no [`Name`].
+    pub fn builders(mut self, hosts: &[&str]) -> Builder {
+        self.builders = hosts.iter().map(|&host| name(host)).collect();
+        self
+    }
+
     /// Makes `hosts`, in order, the edges; none where unset.
     ///
     /// # Panics
@@ -358,7 +372,9 @@ impl Builder {
             locket: NAME,
             serial: 1,
             hosts: BTreeMap::new(),
-            stores: self.stores.clone(),
+            logs: self.stores.clone(),
+            objects: self.stores.clone(),
+            builders: self.builders.clone(),
             edges: self.edges.clone(),
             components: BTreeMap::new(),
             topics: schema::keep().into_iter().chain(self.topics).collect(),
@@ -391,7 +407,7 @@ impl Builder {
                 Some(Wasm::App(path)) => {
                     let app = App::read(name.as_str(), &path).await;
                     component.world = app.world.clone();
-                    component.source = Source::Store(app.path.clone());
+                    component.source = Source::Store(app.built());
                     for host in &component.hosts {
                         app.write(&directories(directory.path(), host).root);
                     }
@@ -943,6 +959,17 @@ impl App {
         }
     }
 
+    /// Returns its store path, made by a derivation of its name on `aarch64-linux`.
+    pub fn built(&self) -> Built {
+        Built {
+            path: self.path.clone(),
+            derivation: Derivation {
+                path: StorePath(format!("{}.drv", self.path)),
+                platform: Platform::Aarch64Linux,
+            },
+        }
+    }
+
     /// Writes its `component.wasm` in its store path under `root`.
     ///
     /// # Panics
@@ -986,6 +1013,7 @@ impl Locket {
             programs: Programs::default(),
             iroh: false,
             stores: Vec::new(),
+            builders: Vec::new(),
             edges: Vec::new(),
             networks: BTreeMap::new(),
             relay: None,

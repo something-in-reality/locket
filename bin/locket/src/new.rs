@@ -21,8 +21,8 @@ use anyhow::{Context as _, Result, bail, ensure};
 use manifest::Files;
 use schema::Name;
 
-use crate::key;
 use crate::release::Release;
+use crate::{Machine, Refusal, key};
 
 /// The word `locket new` takes to make the locket here a chain.
 const CHAIN: &str = "chain";
@@ -52,7 +52,7 @@ fn template(name: Option<&Name>) -> String {
     format!(
         "[locket]\n{name}# relay = \"relay.example.org\"\n\n\
          # [hosts.server]\n# platform = \"x86_64-linux\"\n\
-         # roles    = [\"store\", \"builder\", \"edge\"]\n\
+         # roles    = [\"log\", \"object\", \"builder\", \"edge\"]\n\
          # modules  = [\"base\"]\n# users    = [\"alice\"]\n"
     )
 }
@@ -117,12 +117,14 @@ pub fn decide(directory: &Path, name: Option<Name>) -> Result<New, Unwritten> {
 }
 
 /// Does what `new` is in the locket's directory `directory`, and makes the key where there is
-/// none for a locket started; returns what a person reads of it.
+/// none for a locket started; returns what a person reads of it. Nix on `machine` reads the name
+/// of the locket made a chain.
 ///
 /// # Errors
 ///
-/// Returns an error where a file is there already, or does not read, write or move.
-pub fn locket(directory: &Path, new: &New) -> Result<String> {
+/// Returns an error where a file is there already, or does not read, write or move, and
+/// [`Refusal::Nix`] where nix does not read the locket made a chain.
+pub async fn locket(directory: &Path, new: &New, machine: &Machine) -> Result<String> {
     match new {
         New::Single(name) => {
             write(&directory.join(Files::LOCKET), &template(Some(name)))?;
@@ -142,13 +144,13 @@ pub fn locket(directory: &Path, new: &New) -> Result<String> {
             let from = directory.join(Files::LOCKET);
             let text = std::fs::read_to_string(&from)
                 .with_context(|| format!("failed to read `{}`", from.display()))?;
-            let files = Files::parse([(Files::LOCKET, text.as_str())], [])
-                .map_err(crate::Refusal::Manifest)?;
-            let name = files
-                .locket(None)
-                .map_err(crate::Refusal::Manifest)?
-                .name
-                .clone();
+            let lockets = machine
+                .nix()
+                .lockets(directory)
+                .await
+                .map_err(Refusal::Nix)?;
+            let files = Files::parse(&lockets, [], []).map_err(Refusal::Manifest)?;
+            let name = files.locket(None).map_err(Refusal::Manifest)?.name.clone();
             let file = format!("{}/{name}.toml", Files::CHAIN);
             write(&directory.join(&file), &unnamed(&text))?;
             std::fs::remove_file(&from)
@@ -510,13 +512,21 @@ mod tests {
     #[test]
     fn a_new_locket_s_file_states_its_name_and_no_host() {
         let name = Name::from_static("home");
+        let read = |file: &str, locket: &str, text: &str| {
+            let stated = toml::from_str(text).expect("TOML");
+            let read = manifest::Read {
+                file: file.to_owned(),
+                stated,
+            };
+            BTreeMap::from([(locket.to_owned(), read)])
+        };
         let text = template(Some(&name));
-        let files = Files::parse([(Files::LOCKET, text.as_str())], []).expect("the files");
+        let files = Files::parse(&read(Files::LOCKET, "home", &text), [], []).expect("the files");
         let locket = files.locket(None).expect("the locket");
         assert_eq!(locket.name, name);
         assert!(locket.hosts.is_empty());
-        let chained = template(None);
-        let files = Files::parse([("chain/work.toml", chained.as_str())], []).expect("a chain");
+        let chained = read("chain/work.toml", "work", &template(None));
+        let files = Files::parse(&chained, [], []).expect("a chain");
         assert!(files.locket(Some(&Name::from_static("work"))).is_ok());
     }
 

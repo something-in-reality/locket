@@ -1,64 +1,40 @@
-//! The `locket` command: the operator's kernel, with a person in front of it.
+//! The `locket` command: the operator, with a person in front of it.
 //!
-//! The command is run by the operator, on any machine. It reads the key, the locket's files
-//! ([`files`]) and the release it is installed with ([`Release`]), and runs a kernel of its own in
-//! its process: the operator's kernel, which is no host and is in no declaration. Its endpoint's
-//! key is the locket's, which every host admits. It runs the components the files state of the
-//! command ([`manifest::Declared::command`]): `deploy`, the provider of each vendor whose accounts
-//! the files state, with its token opened as a setting, and `nix-cache` on a loopback port the
-//! command chooses. Its state is kept under the command's state directory by the locket's name.
+//! The command is run by the operator, on any machine ([`Machine`]). It reads the key, the
+//! locket's files as nix reads them ([`files`]) and the release it is installed with
+//! ([`Release`]), and runs a kernel of its own in its process: the operator's kernel
+//! ([`Operator`]), which is no host and is in no declaration, whose endpoint's key is the
+//! locket's, which every host admits.
 //!
-//! [`Command::deploy`] is the deploy: a sequence of decisions over what was observed, each
-//! refusing with a [`Refusal`] before anything outside the locket changes ([`deploy`]); run on
-//! a Mac the files name as a host, it brings that Mac in ([`darwin`]).
-//! [`Command::status`] and [`Command::logs`] read the log, [`Command::ssh`] opens a shell on a
-//! host, [`Command::cost`] asks each account's provider what the account cost, and
-//! [`files::seal`] seals a secret at its path in the locket's directory. A deploy holds each
-//! account under `accounts/` to its file through its vendor's provider. What a person reads is
-//! [`render`]'s.
+//! [`deploy`] states the declaration once, shows the [`Plan`](plan::Plan), and on consent applies
+//! it, signs and publishes the declaration, copies each builder the derivations it lacks, and
+//! follows every host to it ([`watch`]). [`watch::status`] and [`watch::logs`] read the log,
+//! [`ssh::ssh`] opens a shell on a host, [`cost::cost`] asks each account's provider what it
+//! cost, and [`files::seal`] seals a secret at its path in the locket's directory.
 
-use std::collections::BTreeMap;
 use std::fmt;
-use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use futures::future::BoxFuture;
-use identity::{Locket, RelayUrl, Root, Seed};
-use kernel::Directories;
+use anstyle::{AnsiColor, Style};
 use schema::Name;
-use schema::declaration::Component;
 
-mod cost;
+pub mod cost;
 pub mod darwin;
 pub mod deploy;
 pub mod files;
-pub mod follow;
 pub mod key;
 pub mod new;
+mod nix;
+pub mod operator;
+pub mod plan;
 pub mod release;
-pub mod render;
-mod send;
-pub mod status;
+pub mod ssh;
 pub mod update;
+pub mod watch;
 
-pub use crate::darwin::Machine;
-pub use crate::deploy::{Options, Refusal};
+pub use crate::deploy::{Consent, Refusal, deploy};
+pub use crate::operator::{Address, Kernels, Machine, Opened, Operator, Running, Within};
 pub use crate::release::Release;
-
-/// Returns the builder of the operator's kernel of the locket named, whose key is the seed given,
-/// running the components given, in the directories given, its endpoint bound on the locket's
-/// relay where it states one: what differs on the machine the command runs on, which a test
-/// replaces.
-pub type Operator = Box<
-    dyn FnOnce(
-            Name,
-            Seed<Locket>,
-            Option<RelayUrl>,
-            BTreeMap<Name, Component>,
-            Directories,
-        ) -> BoxFuture<'static, anyhow::Result<kernel::Builder>>
-        + Send,
->;
 
 /// A host as a command names it: `[LOCKET/]HOST`, its locket named where the directory is a
 /// chain whose lockets state hosts of that name.
@@ -131,59 +107,83 @@ impl From<Exit> for ExitCode {
     }
 }
 
-/// A run of the command: the key, the locket's directory and the locket named in it, the release
-/// the command is installed with, how the operator's kernel is made on this machine, and the
-/// machine.
-pub struct Command {
-    /// The key.
-    pub root: Seed<Root>,
-    /// Where the command finds the locket.
-    pub directory: Within,
-    /// The locket the command acts on; the one locket the directory states where `None`.
-    pub locket: Option<Name>,
-    /// The release.
-    pub release: Release,
-    /// The directories of the operator's kernel: a path a `filesystem` grant names is under
-    /// `root`, and each locket's state is `state/<locket>`.
-    pub directories: Directories,
-    /// Makes the operator's kernel.
-    pub operator: Operator,
-    /// The machine the command runs on, which a deploy brings in where it is a Mac the files name
-    /// as a host.
-    pub machine: Machine,
+/// What a line says of its subject.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// `+`, green: new.
+    New,
+    /// `~`, yellow: changed.
+    Change,
+    /// `±`, yellow: replaced.
+    Replace,
+    /// `-`, red: removed.
+    Remove,
+    /// `=`, dimmed: unchanged.
+    Same,
+    /// `✓`, green: done.
+    Done,
+    /// `…`, dimmed: in progress.
+    Working,
+    /// `✗`, red: failed.
+    Failed,
+    /// `○`, dimmed: does not answer.
+    Silent,
+    /// `!`, yellow: a note, which changes nothing.
+    Note,
 }
 
-/// Where a command finds the locket: the directory it runs in, the current one or the one `-C`
-/// names, each absolute.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Within {
-    /// The current directory. `deploy`, `diff` and `cost` read the locket's files in it or the
-    /// nearest directory above it that holds them; `status`, `logs` and `ssh` read this machine's
-    /// membership, as the host's system installs it.
-    Current(PathBuf),
-    /// The directory `-C` names. Every command reads the locket's files in it or the nearest
-    /// directory above it that holds them.
-    Named(PathBuf),
-}
-
-impl Within {
-    /// Returns the directory.
-    #[must_use]
-    pub fn path(&self) -> &Path {
+impl Mark {
+    /// Returns the mark's symbol and style.
+    fn glyph(self) -> (char, Style) {
+        let (green, yellow, red) = (AnsiColor::Green, AnsiColor::Yellow, AnsiColor::Red);
         match self {
-            Within::Current(path) | Within::Named(path) => path,
+            Mark::New => ('+', green.on_default()),
+            Mark::Change => ('~', yellow.on_default()),
+            Mark::Replace => ('±', yellow.on_default()),
+            Mark::Remove => ('-', red.on_default()),
+            Mark::Same => ('=', Style::new().dimmed()),
+            Mark::Done => ('✓', green.on_default()),
+            Mark::Working => ('…', Style::new().dimmed()),
+            Mark::Failed => ('✗', red.on_default()),
+            Mark::Silent => ('○', Style::new().dimmed()),
+            Mark::Note => ('!', yellow.on_default()),
         }
     }
 }
 
-impl fmt::Debug for Command {
+/// A line a command writes: a [`Mark`], one symbol in its colour, and its text. `anstream`
+/// writes the colour, and strips it where the stream is no terminal or `NO_COLOR` is set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    /// What the line says of its subject.
+    pub mark: Mark,
+    /// The subject and what is said of it.
+    pub text: String,
+}
+
+impl Line {
+    /// Returns the line of `mark` and `text`.
+    pub fn new(mark: Mark, text: impl Into<String>) -> Line {
+        Line {
+            mark,
+            text: text.into(),
+        }
+    }
+}
+
+impl fmt::Display for Line {
+    /// Writes the mark in its style, a space and the text.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Command")
-            .field("directory", &self.directory)
-            .field("locket", &self.locket)
-            .field("release", &self.release)
-            .field("directories", &self.directories)
-            .field("machine", &self.machine)
-            .finish_non_exhaustive()
+        let (glyph, style) = self.mark.glyph();
+        write!(f, "{style}{glyph}{style:#} {}", self.text)
+    }
+}
+
+/// Returns `<count> <noun>`, the noun agreeing in number.
+#[must_use]
+pub fn counted(count: usize, noun: &str) -> String {
+    match count {
+        1 => format!("1 {noun}"),
+        _ => format!("{count} {noun}s"),
     }
 }

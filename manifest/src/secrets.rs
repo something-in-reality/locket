@@ -9,10 +9,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use schema::Name;
-use schema::deploy::{Evaluated, Secrets};
 use schema::interface::OPENER;
 
-use crate::{Error, Files, Host, Locket, SecretFile, SecretName, Stated, UserName, declare};
+use crate::{
+    Error, Evaluated, Files, Host, Locket, SecretFile, SecretName, Secrets, Stated, UserName,
+    declare,
+};
 
 /// A sealed file a host reads, as the setting of the component that places it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -57,8 +59,8 @@ impl fmt::Display for Note {
     }
 }
 
-/// Returns each sealed file each host of `locket`, which `files` state, reads as `evaluated`
-/// states, placed by the component of `release` on the host that exports
+/// Returns each sealed file each host of `locket`, of `files`, reads as `evaluated` states,
+/// placed by the component of `release` on the host that exports
 /// `locket:secrets/opener`; and the notes of each user's secret no file holds and each file no
 /// host of any locket of `files` reads.
 ///
@@ -73,17 +75,12 @@ pub fn secrets(
     release: &BTreeMap<Name, Stated>,
     evaluated: &Evaluated,
 ) -> Result<(Vec<Secret>, Vec<Note>), Error> {
-    let evaluations = declare::evaluations(files, locket, evaluated);
+    let evaluations = declare::evaluations(locket, evaluated);
     let placed = declare::placements(locket, release, &evaluations);
     let mut secrets = Vec::new();
     let mut notes = Vec::new();
     for (name, host) in &locket.hosts {
-        let configuration = files.configuration(&locket.name, name);
-        let Some((_, evaluation)) = evaluated
-            .hosts
-            .iter()
-            .find(|(evaluated, _)| *evaluated == configuration)
-        else {
+        let Some(evaluation) = evaluations.get(name) else {
             continue;
         };
         let read = &evaluation.secrets;
@@ -148,12 +145,7 @@ pub fn secrets(
         .filter(|other| other.name != locket.name)
     {
         for (name, host) in &other.hosts {
-            let configuration = files.configuration(&other.name, name);
-            let evaluation = evaluated
-                .hosts
-                .iter()
-                .find(|(evaluated, _)| *evaluated == configuration);
-            if let Some((_, evaluation)) = evaluation {
+            if let Some(evaluation) = evaluated.host(&other.name, name) {
                 read.extend(reads(&files.sealed, host, &evaluation.secrets));
             }
         }

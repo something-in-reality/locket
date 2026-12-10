@@ -3,12 +3,15 @@
 # - `evaluation`: lib.outputs over the fixture locket in checks/fixture/ and the fixture chain in
 #   checks/chain/. Each host is a configuration of its platform's class by its name, or by its
 #   locket and its name where a chain states the name twice; its system evaluates to its toplevel's
-#   derivation; its roles and its locket's name reach its configuration; its `modules` names a part,
-#   or each part of a module, a directory or a file; what it asks of locket is its requirements, a
-#   name's records from each module that states them; the edge admits HTTP, HTTPS, each port of
-#   every host's names and the endpoint's UDP port in its requirements, and HTTP, HTTPS and those
-#   ports in its firewall, and no other host admits them; each NixOS host's firewall admits its
-#   endpoint's UDP port; a name two modules serve is refused; on Linux, the base image evaluates.
+#   derivation; its roles, its users and its locket's name reach its configuration; its `modules`
+#   names a part, or each part of a module, a directory or a file; the flake's `locket` is each
+#   locket's file as nix reads it and each host as it evaluates, as fixture/locket.json states
+#   them, a hostname's records from each module that states them, the edge's vendor's firewall
+#   admitting HTTP, HTTPS, each port of every host's hostnames and the endpoint's UDP port, and no
+#   other host's; each host's system in it is its toplevel's store path and derivation; the edge's
+#   own firewall admits HTTP, HTTPS and those ports, and no other host's does; each NixOS host's
+#   firewall admits its endpoint's UDP port; a hostname two modules serve is refused; on Linux, the
+#   base image evaluates.
 # - `modules`: the modules of a locket's host over the fixture. Each host's system installs its
 #   membership: its locket's name, its own and its locket's relay. Each host's users are its
 #   accounts; each part's home is placed in each user's home and each user's in their own; a NixOS
@@ -46,20 +49,33 @@
       # Whether `path` is the derivation of a system named by `pattern`.
       system = pattern: path: builtins.match "/nix/store/[0-9a-z]{32}-${pattern}\\.drv" path != null;
 
-      # The TCP ports the edge admits for the fixture, in order, and the endpoint's UDP port.
+      # The TCP ports the edge admits for the fixture, in order.
       forwarded = [
         25
         80
         443
         8443
       ];
-      endpoint = exeter.locket.port;
 
-      # The ports a host that is no edge admits.
-      none = {
-        tcp = [ ];
-        udp = [ ];
-      };
+      # The flake's `locket` less each host's system, which nix's version decides, and with each
+      # hostname's records in order of their values, as modules merge them in any order.
+      normal =
+        evaluated:
+        evaluated
+        // {
+          hosts = lib.mapAttrs (
+            _:
+            lib.mapAttrs (
+              _: host:
+              removeAttrs host [ "system" ]
+              // {
+                hostnames = lib.mapAttrs (
+                  _: hostname: hostname // { records = lib.sort (a: b: a.value < b.value) hostname.records; }
+                ) host.hostnames;
+              }
+            )
+          ) evaluated.hosts;
+        };
 
       # The check that holds where each of `holds` does, and otherwise names each that does not.
       verdict =
@@ -111,15 +127,18 @@
           ];
         }
         {
-          rule = "a host's roles reach its configuration";
+          rule = "a host's roles and users reach its configuration";
           held =
             exeter.locket.roles == [
-              "store"
+              "log"
+              "object"
               "edge"
             ]
             && arm.locket.roles == [ "builder" ]
-            && mac.locket.roles == [ ];
-          got = map (config: config.locket.roles) [
+            && mac.locket.roles == [ ]
+            && exeter.locket.users == [ "alice" ]
+            && arm.locket.users == [ ];
+          got = map (config: { inherit (config.locket) roles users; }) [
             exeter
             arm
             mac
@@ -141,87 +160,41 @@
         }
         {
           rule = "a host's `modules` names a part, or every part of a module, a directory or a file";
-          held = lib.all (name: exeter.locket.ingress ? ${name}) [
+          held = lib.all (name: exeter.locket.hostnames ? ${name}) [
             "mail.example.org"
             "_dmarc.example.org"
           ];
-          got = lib.attrNames exeter.locket.ingress;
+          got = lib.attrNames exeter.locket.hostnames;
         }
         {
-          rule = "what a host asks of locket is its names, with their ports and records from each module, the ports its vendor's firewall admits, and the sealed files it reads";
+          rule = "the flake's `locket` is each locket's file as nix reads it and each host as it evaluates: its configuration's name, its platform, its hostnames with their ports and each module's records, the sealed files it reads, and the ports its vendor's firewall admits, as fixture/locket.json states them";
+          held = normal fixture.locket == normal (lib.importJSON ./checks/fixture/locket.json);
+          got = normal fixture.locket;
+        }
+        {
+          rule = "each host's system in the flake's `locket` is its toplevel's store path and derivation";
           held =
-            let
-              mail = exeter.locket.requirements.network."mail.example.org";
-            in
-            removeAttrs exeter.locket.requirements.network [ "mail.example.org" ] == {
-              "_dmarc.example.org" = {
-                ports = { };
-                records = [
-                  {
-                    type = "TXT";
-                    value = "v=DMARC1; p=reject";
-                  }
-                ];
-              };
-            }
-            &&
-              mail.ports == {
-                "25" = 10025;
-                "443" = 10443;
-              }
-            &&
-              lib.sort (a: b: a.value < b.value) mail.records == [
-                {
-                  type = "MX";
-                  value = "10 mail.example.org";
-                }
-                {
-                  type = "TXT";
-                  value = "v=spf1 mx -all";
-                }
-              ]
-            &&
-              exeter.locket.requirements.firewall == {
-                tcp = forwarded;
-                udp = [ endpoint ];
-              }
-            &&
-              exeter.locket.requirements.secrets == {
-                services = [
-                  "backup-key"
-                  "resend-key"
-                ];
-                users.alice = [ "token" ];
-              }
-            &&
-              arm.locket.requirements == {
-                network."site.example.org" = {
-                  ports."8443" = 3000;
-                  records = [ ];
-                };
-                firewall = none;
-                secrets = {
-                  services = [ ];
-                  users = { };
-                };
-              }
-            &&
-              mac.locket.requirements == {
-                network = { };
-                firewall = none;
-                secrets = {
-                  services = [ "sync-key" ];
-                  users.alice = [ "token" ];
-                };
-              };
-          got = map (config: config.locket.requirements) [
-            exeter
-            arm
-            mac
-          ];
+            lib.all
+              (
+                host:
+                let
+                  evaluated = fixture.locket.hosts.fixture.${host}.system;
+                  toplevel =
+                    fixture.${
+                      if host == "mac" then "darwinConfigurations" else "nixosConfigurations"
+                    }.${host}.config.system.build.toplevel;
+                in
+                evaluated.path == toplevel.outPath && evaluated.derivation == toplevel.drvPath
+              )
+              [
+                "exeter"
+                "arm"
+                "mac"
+              ];
+          got = lib.mapAttrs (_: host: host.system) fixture.locket.hosts.fixture;
         }
         {
-          rule = "the edge admits HTTP, HTTPS and each port of every host's names, and no other host admits them; each NixOS host admits its endpoint's UDP port";
+          rule = "the edge admits HTTP, HTTPS and each port of every host's hostnames, and no other host admits them; each NixOS host admits its endpoint's UDP port";
           held =
             lib.all (port: lib.elem port exeter.networking.firewall.allowedTCPPorts) forwarded
             && !lib.any (port: lib.elem port arm.networking.firewall.allowedTCPPorts) forwarded
@@ -235,12 +208,12 @@
           };
         }
         {
-          rule = "a name two modules serve is refused";
+          rule = "a hostname two modules serve on ports is refused";
           held =
             let
-              network = chain.nixosConfigurations."two/exeter".config.locket.requirements.network;
+              hostnames = chain.nixosConfigurations."two/exeter".config.locket.hostnames;
             in
-            !(builtins.tryEval (builtins.deepSeq network network)).success;
+            !(builtins.tryEval (builtins.deepSeq hostnames hostnames)).success;
           got = null;
         }
       ]

@@ -14,12 +14,12 @@ use std::process::ExitCode;
 use anstyle::{AnsiColor, Style};
 use anyhow::{Context as _, Result, anyhow};
 use clap::{Args, Parser, Subcommand};
-use futures::FutureExt as _;
-use kernel::{Directories, Kernel};
-use locket_cli::files::{self, Directory};
+use locket_cli::files;
 use locket_cli::new::{self, New};
-use locket_cli::status::{Moment, Query, Shown};
-use locket_cli::{Command, Exit, HostRef, Machine, Options, Refusal, Release, Within, key, update};
+use locket_cli::watch::{self, Moment, Query, Shown};
+use locket_cli::{
+    Consent, Exit, HostRef, Machine, Operator, Refusal, Release, Within, cost, key, ssh, update,
+};
 use manifest::SecretFile;
 use schema::{Name, Report};
 
@@ -186,24 +186,41 @@ async fn run(arguments: Arguments) -> Result<Exit> {
     let mut out = anstream::stdout();
     match arguments.command {
         Verb::Deploy { locket, yes } => {
-            let options = Options { diff: false, yes };
-            let deploy = command(named, locket)?.deploy(options, &mut out);
+            let consent = if yes { Consent::Yes } else { Consent::Ask };
+            let (root, within) = (key::read()?, within(named)?);
+            let deploy = locket_cli::deploy(
+                &root,
+                &within,
+                locket.as_ref(),
+                machine()?,
+                consent,
+                &mut out,
+            );
             interruptible(deploy).await
         }
         Verb::Diff { locket } => {
-            let options = Options {
-                diff: true,
-                yes: false,
-            };
-            command(named, locket)?.deploy(options, &mut out).await
+            let (root, within) = (key::read()?, within(named)?);
+            let diff = locket_cli::deploy(
+                &root,
+                &within,
+                locket.as_ref(),
+                machine()?,
+                Consent::Diff,
+                &mut out,
+            );
+            interruptible(diff).await
         }
         Verb::Status {
             locket,
-            watch,
+            watch: watched,
             long,
         } => {
-            let status = command(named, locket)?.status(Shown { long, watch }, &mut out);
-            interruptible(status).await
+            let operator = operator(named, locket.as_ref()).await?;
+            let shown = Shown {
+                long,
+                watch: watched,
+            };
+            interruptible(watch::status(&operator, shown, &mut out)).await
         }
         Verb::Logs {
             host,
@@ -212,6 +229,7 @@ async fn run(arguments: Arguments) -> Result<Exit> {
             until,
             follow,
         } => {
+            let operator = operator(named, host.locket.as_ref()).await?;
             let query = Query {
                 host: host.host,
                 component,
@@ -219,8 +237,7 @@ async fn run(arguments: Arguments) -> Result<Exit> {
                 until,
                 follow,
             };
-            let logs = command(named, host.locket)?.logs(&query, &mut out);
-            interruptible(logs).await
+            interruptible(watch::logs(&operator, &query, &mut out)).await
         }
         Verb::Ssh {
             target,
@@ -234,9 +251,8 @@ async fn run(arguments: Arguments) -> Result<Exit> {
             let host: HostRef = host
                 .parse()
                 .with_context(|| format!("invalid host `{host}`"))?;
-            let code = command(named, host.locket)?
-                .ssh(&host.host, &user, &argv)
-                .await?;
+            let operator = operator(named, host.locket.as_ref()).await?;
+            let code = ssh::ssh(&operator, &host.host, &user, &argv).await?;
             std::process::exit(code.into());
         }
         Verb::New {
@@ -250,7 +266,7 @@ async fn run(arguments: Arguments) -> Result<Exit> {
         Verb::New { name, app: None } => {
             let directory = absolute(directory)?;
             let new: New = new::decide(&directory, name)?;
-            anstream::eprintln!("{}", new::locket(&directory, &new)?);
+            anstream::eprintln!("{}", new::locket(&directory, &new, &machine()?).await?);
             Ok(Exit::Converged)
         }
         Verb::Seal { path, from } => {
@@ -278,19 +294,20 @@ async fn run(arguments: Arguments) -> Result<Exit> {
         Verb::Key {
             action: KeyAction::Credential { host, path },
         } => {
-            let read = Directory::read(&absolute(directory)?)?;
-            let locket = read
-                .files
-                .locket(host.locket.as_ref())
-                .map_err(Refusal::Manifest)?;
-            key::credential(&key::read()?, locket, &host.host, &path)?;
+            let within = Within::Named(absolute(directory)?);
+            let opened = within.opened(&machine()?, host.locket.as_ref()).await?;
+            key::credential(&key::read()?, &opened.locket, &host.host, &path)?;
             anstream::eprintln!("wrote the credential of `{host}` to {}", path.display());
             Ok(Exit::Converged)
         }
-        Verb::Update { input } => update::run(&absolute(directory)?, &input, &mut out)
+        Verb::Update { input } => update::run(&machine()?, &absolute(directory)?, &input, &mut out)
             .await
             .map(|()| Exit::Converged),
-        Verb::Cost { locket } => interruptible(command(named, locket)?.cost(&mut out)).await,
+        Verb::Cost { locket } => {
+            let (root, within) = (key::read()?, within(named)?);
+            let cost = cost::cost(&root, &within, locket.as_ref(), machine()?, &mut out);
+            interruptible(cost).await
+        }
     }
 }
 
@@ -311,6 +328,29 @@ fn absolute(directory: &Path) -> Result<PathBuf> {
         .with_context(|| format!("failed to resolve `{}`", directory.display()))
 }
 
+/// Returns where the command finds the locket: the directory `-C` names, `named`, or else the
+/// current one.
+fn within(named: Option<&Path>) -> Result<Within> {
+    Ok(match named {
+        Some(named) => Within::Named(absolute(named)?),
+        None => Within::Current(absolute(Path::new("."))?),
+    })
+}
+
+/// Returns the operator of the locket `locket` this machine reaches: by the files `-C` names,
+/// `named`, or else by this machine's membership.
+async fn operator(named: Option<&Path>, locket: Option<&Name>) -> Result<Operator> {
+    let (root, machine) = (key::read()?, machine()?);
+    let address = within(named)?.address(&machine, locket).await?;
+    Ok(Operator::new(&root, address, machine))
+}
+
+/// Returns this machine, with the release this build of `locket` is installed with and its
+/// kernels' state in the user's state directory.
+fn machine() -> Result<Machine> {
+    Ok(Machine::this(release()?, state()?))
+}
+
 /// Returns the release this build of `locket` is installed with: the directories
 /// `LOCKET_COMPONENTS` and `LOCKET_IMAGES` name, as built or else as set.
 fn release() -> Result<Release> {
@@ -323,46 +363,6 @@ fn release() -> Result<Release> {
     Ok(Release {
         components: named(option_env!("LOCKET_COMPONENTS"), "LOCKET_COMPONENTS")?,
         images: named(option_env!("LOCKET_IMAGES"), "LOCKET_IMAGES")?,
-    })
-}
-
-/// Returns the command of the locket `locket` on this machine, among its files in the directory
-/// `-C` names, `named`, or else in the current one: its kernel's state in the user's state
-/// directory, its root the machine's, its endpoint on iroh, on any port, on the locket's relay,
-/// and this machine's programs.
-fn command(named: Option<&Path>, locket: Option<Name>) -> Result<Command> {
-    let directory = match named {
-        Some(named) => Within::Named(absolute(named)?),
-        None => Within::Current(absolute(Path::new("."))?),
-    };
-    let operator: locket_cli::Operator = Box::new(|name, seed, relay, components, directories| {
-        async move {
-            let endpoint = net::Endpoint::builder(seed.endpoint_key())
-                .relay(relay)
-                .alpns(kernel::ALPNS)
-                .bind()
-                .await?;
-            Ok(Kernel::operator(
-                name,
-                seed,
-                components,
-                endpoint,
-                directories,
-            ))
-        }
-        .boxed()
-    });
-    Ok(Command {
-        root: key::read()?,
-        directory,
-        locket,
-        release: release()?,
-        directories: Directories {
-            root: "/".into(),
-            state: state()?,
-        },
-        operator,
-        machine: Machine::this(),
     })
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "nix-store"
-description = "What the nix components share: nix run through locket:proc, against the host's binary cache"
+description = "What the nix components share: nix run through locket:proc, and a store path moved between hosts"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -14,13 +14,15 @@ workspace = true
 locket = { workspace = true, features = ["filesystem"] }
 # The streams of a program `locket:proc` runs, and the task that collects its standard output.
 wit-bindgen.workspace = true
-# `reconcile`'s wait, on `wasi:clocks`.
+# `reconcile`'s wait, on `wasi:clocks`, and the filesystem of the roots.
 wasip3.workspace = true
 # nix's log under `--log-format internal-json`.
 serde.workspace = true
 serde_json.workspace = true
 # Strips the ANSI styling nix writes into its messages.
 anstream.workspace = true
+# `reconcile`'s backoff.
+backon.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

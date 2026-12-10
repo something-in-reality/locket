@@ -152,7 +152,7 @@ mod tests {
 
     use super::*;
     use crate::declaration::{Component, Declaration, Host, Platform, Source};
-    use crate::interface::{BUCKET, DEPLOY, DNS, MACHINE};
+    use crate::interface::{BUCKET, DNS, MACHINE};
     use crate::{Placement, Principal};
 
     fn name(text: &str) -> Name {
@@ -174,7 +174,7 @@ mod tests {
     #[test]
     fn native_components_on_every_host_are_served_and_reach_each_other() {
         let every = ["exeter", "york"];
-        let mut components: BTreeMap<Name, Component> = components([&crate::blob::COMPONENT])
+        let mut components: BTreeMap<Name, Component> = components([&crate::blob::BACKUP])
             .into_iter()
             .map(|(native, world, grants)| {
                 (native, component(Source::Native, world, grants, &every))
@@ -182,7 +182,7 @@ mod tests {
             .collect();
         let wasm = Source::Release;
         let wasm_components: [(&str, &[&str], &[&str]); 3] = [
-            ("deploy", &[crate::interface::PROC], &[DEPLOY]),
+            ("nix", &[crate::interface::PROC], &[crate::nix::STORE]),
             ("cloudflare", &[], &[DNS, BUCKET]),
             ("google-cloud", &[], &[MACHINE, BUCKET]),
         ];
@@ -208,13 +208,15 @@ mod tests {
             hosts: every
                 .map(|host_name| (name(host_name), host(host_name)))
                 .into(),
-            stores: vec![name("exeter")],
+            logs: vec![name("exeter")],
+            objects: vec![name("exeter")],
+            builders: Vec::new(),
             edges: Vec::new(),
             components,
             topics: crate::keep().into_iter().collect(),
         };
         assert_eq!(declaration.problems(), Vec::new());
-        assert_eq!(declaration.stores(), ["exeter"]);
+        assert_eq!(declaration.logs(), ["exeter"]);
         let placed = |component: &str, host: &str| Placement {
             component: name(component),
             host: name(host),
@@ -222,8 +224,8 @@ mod tests {
         assert!(declaration.uses(&placed(KERNEL, "york"), &Status::TOPIC, Use::Produce));
         assert!(declaration.uses(&placed(KERNEL, "york"), &Signed::TOPIC, Use::Read));
         assert!(!declaration.uses(&placed(KERNEL, "york"), &Signed::TOPIC, Use::Produce));
-        assert!(declaration.uses(&placed(BLOB, "york"), &crate::blob::COMPONENT, Use::Read));
-        assert!(!declaration.uses(&placed(BLOB, "york"), &crate::blob::COMPONENT, Use::Produce));
+        assert!(declaration.uses(&placed(BLOB, "york"), &crate::blob::BACKUP, Use::Read));
+        assert!(!declaration.uses(&placed(BLOB, "york"), &crate::blob::BACKUP, Use::Produce));
         let operator = Principal::Operator;
         assert!(declaration.grants(&operator, &Signed::TOPIC, Use::Produce));
         assert!(!declaration.grants(&Principal::Anonymous, &Signed::TOPIC, Use::Read));

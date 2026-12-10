@@ -1,4 +1,4 @@
-//! The key, the root seed, in the file at `$LOCKET_KEY` or `~/.config/locket/key`: `locket key export` prints it as 24 words, for a copy on paper, and `locket key
+//! The key, the root seed, in the file at `$LOCKET_KEY_FILE` or `~/.config/locket/key`: `locket key export` prints it as 24 words, for a copy on paper, and `locket key
 //! import` restores it from them. The words are printed to a terminal alone and read from one
 //! without echo, so they reach no log, pipe or file; a key is never replaced. `locket new` makes
 //! the key where there is none ([`ensure`]). `locket key credential` writes a host's credential,
@@ -12,21 +12,19 @@ use identity::{Credential, Names, Root, Seed};
 use schema::Name;
 use zeroize::Zeroizing;
 
-use crate::render;
-
 /// The variable that names the key's file.
-const VARIABLE: &str = "LOCKET_KEY";
+const VARIABLE: &str = "LOCKET_KEY_FILE";
 
-/// Returns the path of the key's file: `$LOCKET_KEY`, or `~/.config/locket/key`.
+/// Returns the path of the key's file: `$LOCKET_KEY_FILE`, or `~/.config/locket/key`.
 ///
 /// # Errors
 ///
-/// Returns an error where neither `$LOCKET_KEY` nor the home directory is known.
+/// Returns an error where neither `$LOCKET_KEY_FILE` nor the home directory is known.
 pub fn path() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os(VARIABLE) {
         return Ok(path.into());
     }
-    let home = std::env::home_dir().context("no home directory, and no `$LOCKET_KEY`")?;
+    let home = std::env::home_dir().context("no home directory, and no `$LOCKET_KEY_FILE`")?;
     Ok(home.join(".config/locket/key"))
 }
 
@@ -120,7 +118,7 @@ fn words(path: &Path, out: Option<impl io::Write>) -> Result<()> {
     };
     let key = Seed::<Root>::read(path)
         .with_context(|| format!("failed to read the key `{}`", path.display()))?;
-    out.write_all(render::words(&key.words()).as_bytes())?;
+    out.write_all(rows(&key.words()).as_bytes())?;
     out.flush()?;
     eprintln!("id {}", key.id());
     Ok(())
@@ -150,11 +148,49 @@ fn restore(path: &Path, terminal: Option<rpassword::Config>) -> Result<()> {
     Ok(())
 }
 
+/// The words of a key on each line of [`rows`].
+const ROW: usize = 6;
+
+/// Returns `words`, separated by spaces, as lines of [`ROW`] words numbered from 1.
+fn rows(words: &str) -> Zeroizing<String> {
+    let mut text = Zeroizing::new(String::new());
+    for (index, word) in words.split(' ').enumerate() {
+        let column = index % ROW;
+        if column > 0 {
+            text.push(' ');
+        }
+        text.push_str(&format!("{:>2} {word:<8}", index + 1));
+        if column == ROW - 1 {
+            while text.ends_with(' ') {
+                text.pop();
+            }
+            text.push('\n');
+        }
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use expect_test::expect;
     use identity::Host;
 
     use super::*;
+
+    // The 24 words print as four rows of six, numbered.
+    #[test]
+    fn words_print_as_numbered_rows() {
+        let words: Vec<String> = (1..=24).map(|n| format!("w{n}")).collect();
+        expect![[r#"
+             1 w1        2 w2        3 w3        4 w4        5 w5        6 w6
+             7 w7        8 w8        9 w9       10 w10      11 w11      12 w12
+            13 w13      14 w14      15 w15      16 w16      17 w17      18 w18
+            19 w19      20 w20      21 w21      22 w22      23 w23      24 w24
+        "#]]
+        .assert_eq(&rows(&words.join(" ")));
+    }
 
     /// A terminal that types `line`.
     fn typing(line: &str) -> Option<rpassword::Config> {
@@ -171,13 +207,19 @@ mod tests {
     #[test]
     fn a_host_s_credential_is_written_once_and_only_for_a_host_of_the_locket() {
         let directory = tempfile::tempdir().expect("a directory");
-        let text = "[locket]\nname = \"home\"\nrelay = \"relay.example.org\"\n\
-                    [hosts.exeter]\nplatform = \"x86_64-linux\"\nroles = [\"store\"]\n\
-                    modules = []\nusers = []\n\
-                    [hosts.laptop]\nplatform = \"aarch64-darwin\"\nroles = []\n\
-                    modules = []\nusers = []\n";
-        let files =
-            manifest::Files::parse([(manifest::Files::LOCKET, text)], []).expect("the locket");
+        let stated = serde_json::json!({
+            "locket": { "name": "home", "relay": "relay.example.org" },
+            "hosts": {
+                "exeter": { "platform": "x86_64-linux", "roles": ["log"], "modules": [], "users": [] },
+                "laptop": { "platform": "aarch64-darwin", "roles": [], "modules": [], "users": [] },
+            },
+        });
+        let read = manifest::Read {
+            file: manifest::Files::LOCKET.to_owned(),
+            stated,
+        };
+        let lockets = BTreeMap::from([("home".to_owned(), read)]);
+        let files = manifest::Files::parse(&lockets, [], []).expect("the locket");
         let locket = files.locket(None).expect("the locket");
         let root = Seed::<Root>::generate();
         let path = directory.path().join("laptop/locket");

@@ -7,7 +7,7 @@
 #   fmt     Formats the Rust and the nix in place, and names each file it changed.
 #   tree    Each crate's dependencies on the tree against nix/tree.toml (nix/tree).
 #   nix     The flake's checks evaluated, each nix check holding where it evaluates
-#           (nix/checks.nix), with nothing built. Skipped where no file the checks read has
+#           (nix/checks.nix), each an empty file once it evaluates. Skipped where no file the checks read has
 #           changed since the last gate that passed.
 #   wasm    The components and the examples for wasm32-wasip3 as a release builds them, into
 #           target/wasm32-wasip3/release where the tests load them from, and each component as
@@ -70,7 +70,8 @@ step_nix() {
     echo "unchanged since the last gate that passed"
     return
   fi
-  nix flake check --no-build "$top"
+  system=$(nix config show system)
+  nix build --no-link "$top#checks.$system.evaluation" "$top#checks.$system.modules"
 }
 
 step_wasm() {

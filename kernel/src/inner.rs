@@ -64,7 +64,9 @@ impl Identity {
             locket,
             serial: 0,
             hosts: BTreeMap::new(),
-            stores: Vec::new(),
+            logs: Vec::new(),
+            objects: Vec::new(),
+            builders: Vec::new(),
             edges: Vec::new(),
             components,
             topics: BTreeMap::new(),
@@ -757,8 +759,8 @@ mod tests {
     use std::time::Duration;
 
     use identity::{Names, Root};
-    use schema::declaration::{Grants, Host, Platform, World};
-    use schema::nix::StorePath;
+    use schema::declaration::{Built, Grants, Host, Platform, World};
+    use schema::nix::{Derivation, StorePath};
     use wasmtime::AsContextMut as _;
 
     use super::*;
@@ -845,7 +847,9 @@ mod tests {
             locket: names.locket.clone(),
             serial: 1,
             hosts: BTreeMap::from([(names.host.clone(), host)]),
-            stores: Vec::new(),
+            logs: Vec::new(),
+            objects: Vec::new(),
+            builders: Vec::new(),
             edges: Vec::new(),
             components: BTreeMap::from([(app.clone(), component)]),
             topics: BTreeMap::new(),
@@ -877,7 +881,13 @@ mod tests {
             .components
             .get_mut(&app)
             .expect("`app` is placed");
-        restated.source = Source::Store(StorePath(path.into()));
+        restated.source = Source::Store(Built {
+            path: StorePath(path.into()),
+            derivation: Derivation {
+                path: StorePath(format!("{path}.drv")),
+                platform: Platform::Aarch64Linux,
+            },
+        });
         kernel
             .declare(Signed::sign(&declaration, &locket))
             .expect("the declaration applies");

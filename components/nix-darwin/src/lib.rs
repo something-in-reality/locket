@@ -1,17 +1,17 @@
-//! `nix-darwin`: switches a Mac to the system the declaration states, as `darwin-rebuild switch`
-//! does, with no trial.
+//! `nix-darwin`: switches a Mac to the declaration, as `darwin-rebuild switch` does, with no
+//! trial.
 //!
-//! Told each declaration of `locket:declaration@1`, it reads its host's newest switch on
-//! `locket:switch@1`, the system the Mac runs and the activation's launchd job, takes the step
-//! [`switch::next`] returns through `proc`, and observes again, until there is none. The
-//! activation runs as the launchd job [`LABEL`], which the host's module loads, so it outlives a
-//! reload of the kernel's own job; `launchctl kickstart` starts it and `launchctl print` observes
-//! it, and a failed run's reason is the last lines of the output the job writes. Each switch it
-//! publishes is conditional on the one it read. A step that fails for good is the switch's
-//! failure, published with what the program wrote last. A substitution never fails for good: one
-//! that fails is taken again after a backoff, the switch still `Substituting`.
-//!
-//! Its setting [`PORT`] is the port of the host's cache, which it substitutes from.
+//! Told each declaration of `locket:declaration@2`, it reads its host's newest switch on
+//! `locket:switch@2` and what is due of it ([`system::target`]), the system the Mac runs and the
+//! activation's launchd job, takes the step [`switch::next`] returns through `proc`, and observes
+//! again, until there is none. It first fetches what the declaration places on the Mac: its
+//! system and each app, from nix's substituters and then the builder. The activation runs as the
+//! launchd job [`LABEL`], which the host's module loads, so it outlives a reload of the kernel's
+//! own job; `launchctl kickstart` starts it and `launchctl print` observes it, and a failed run's
+//! reason is the last lines of the output the job writes. Each switch it publishes is conditional
+//! on the one it read. A step that fails for good is the switch's failure, published with what
+//! the program wrote last. A fetch that may pass is taken again after a backoff, the switch still
+//! `Fetching`; a builder's refusal ends it.
 
 pub mod switch;
 
@@ -23,13 +23,12 @@ use locket::proc::proc::Command;
 use locket::schema::nix::{Stage, StorePath};
 use locket::schema::{Name, Report};
 use locket::{open, setting};
-use nix_store::cache::PORT;
+use nix_store::Result;
 use nix_store::file;
 use nix_store::log::LINES;
 use nix_store::proc::{command, output};
 use nix_store::reconcile::{retry, sleep};
 use nix_store::system::{self, Links, Switches};
-use nix_store::{Cache, Result};
 
 use crate::switch::{Job, LABEL, Observed, Step};
 
@@ -50,7 +49,7 @@ struct NixDarwin;
 
 impl watcher::Guest for NixDarwin {
     async fn on_set(_: Bucket, _: String, value: Vec<u8>) {
-        if let Err(error) = retry("switching the host", async || told(&value).await).await {
+        if let Err(error) = retry("switching the host", || told(&value)).await {
             eprintln!("host not switched: {}", Report::new(&error));
         }
     }
@@ -62,23 +61,27 @@ impl watcher::Guest for NixDarwin {
 /// locket's key signed it, until it has no step to take.
 async fn told(value: &[u8]) -> Result<()> {
     let host: Name = setting(locket::schema::setting::HOST)?;
-    let cache: Cache = setting(PORT)?;
     let declaration = open(&locket::schema::decode(value)?)?;
-    let declared = system::declared(&declaration, &host);
-    let (mut substituted, mut activated) = (None, None);
+    let (mut fetched, mut activated) = (None, None);
     loop {
         let switches = Switches::read(&host).await?;
-        let Some(target) = system::target(declared.as_ref(), switches.last()).cloned() else {
+        let Some(target) = system::target(&declaration, &host, switches.last()) else {
             return Ok(());
         };
         let stage = system::stage(&target, switches.last()).cloned();
+        let Some(system) = target.system.clone() else {
+            if system::imaged(&declaration, &host, &target, stage.as_ref(), switches).await? {
+                continue;
+            }
+            return Ok(());
+        };
         let observed = Observed {
             current: Links::read().await?.current,
-            substituted: substituted.as_ref() == Some(&target),
-            activated: activated.as_ref() == Some(&target),
+            fetched: fetched == Some(target.serial),
+            activated: activated == Some(target.serial),
             job: job().await?,
         };
-        let acted = match switch::next(&target, stage.as_ref(), &observed) {
+        let acted = match switch::next(&system, stage.as_ref(), &observed) {
             Step::Wait => return Ok(()),
             Step::Poll => {
                 sleep(POLL).await;
@@ -88,11 +91,11 @@ async fn told(value: &[u8]) -> Result<()> {
                 switches.publish(&target, stage).await?;
                 continue;
             }
-            Step::Substitute => system::substitute(cache, &target).await.map(|()| {
-                substituted = Some(target.clone());
+            Step::Fetch => system::fetch(&declaration, &host).await.map(|()| {
+                fetched = Some(target.serial);
             }),
-            Step::Activate => activate(&target).await.map(|()| {
-                activated = Some(target.clone());
+            Step::Activate => activate(&system).await.map(|()| {
+                activated = Some(target.serial);
             }),
         };
         if let Err(error) = acted {
@@ -158,6 +161,7 @@ mod bindings {
             "locket:keyvalue/store@0.1.0": ::locket::keyvalue::store,
             "locket:keyvalue/atomics@0.1.0": ::locket::keyvalue::atomics,
             "locket:proc/proc@1.0.0": ::locket::proc::proc,
+            "locket:nix/store@1.0.0": ::nix_store::store::nix::store,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,

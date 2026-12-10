@@ -1,21 +1,20 @@
-//! The DNS records of the locket's names, and the zone each goes to.
+//! The DNS records of the locket's hostnames, and the zone each goes to.
 //!
-//! Each name the locket serves, an app's or one a module serves by its ports, points at each
+//! Each hostname the locket serves, an app's or one a module serves by its ports, points at each
 //! edge: an `A` record to each of the host's public IPv4 addresses and an `AAAA` record to each
 //! public IPv6 one, as its machine's provider lists them. A host this deploy makes has none yet:
-//! its names are [`Pending`], and their records are derived again once it is made. Each record a
-//! module states is published beside them. A record goes to the zone whose name is its name's
-//! longest suffix: an account of a vendor whose provider publishes names.
+//! its hostnames are [`Pending`], and their records are derived again once it is made. Each
+//! record a module states is published beside them. A record goes to the zone whose name is its
+//! name's longest suffix: an account of a vendor whose provider publishes records.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
 use schema::Name;
-use schema::deploy::Evaluated;
 use schema::interface::DNS;
 use schema::provider::dns::{Kind, Record};
 
-use crate::{Error, Files, Locket, Role, Stated};
+use crate::{Error, Evaluated, Files, Locket, Role, Stated, declare};
 
 /// A name that points at a host this deploy makes, whose address is known once it is made.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -41,10 +40,10 @@ pub struct Addressed {
     pub pending: Vec<Pending>,
 }
 
-/// Returns the records of the names of the locket `locket` of `files`, as `evaluated` states
-/// its hosts', each name an app or a module serves and the relay's pointing at each edge from the
-/// addresses `addresses` holds of it; an edge `made` holds is pending. `release` holds what each component of locket's release states,
-/// whose worlds name the vendors that publish names.
+/// Returns the records of the hostnames of the locket `locket` of `files`, as `evaluated` states
+/// its hosts', each hostname an app or a module serves and the relay's pointing at each edge from
+/// the addresses `addresses` holds of it; an edge `made` holds is pending. `release` holds what
+/// each component of locket's release states, whose worlds name the vendors that publish records.
 ///
 /// # Errors
 ///
@@ -58,20 +57,12 @@ pub fn records(
     addresses: &BTreeMap<Name, Vec<String>>,
     made: &BTreeSet<Name>,
 ) -> Result<Addressed, Error> {
-    let networks = locket.hosts.keys().filter_map(|name| {
-        let configuration = files.configuration(&locket.name, name);
-        let (_, evaluation) = evaluated
-            .hosts
-            .iter()
-            .find(|(evaluated, _)| *evaluated == configuration)?;
-        Some(&evaluation.network)
-    });
-    let networks: Vec<_> = networks.flatten().collect();
-    let apps = locket.apps.values().flat_map(|app| app.names.iter());
-    let served = networks
-        .iter()
-        .filter(|network| !network.ports.is_empty())
-        .map(|network| &network.name);
+    let evaluations = declare::evaluations(locket, evaluated);
+    let apps = locket.apps.values().flat_map(|app| app.hostnames.iter());
+    let served = evaluations
+        .values()
+        .flat_map(|evaluation| evaluation.served())
+        .map(|(name, _)| name);
     let relay = locket.relay.as_ref().and_then(|relay| relay.host_str());
     let relay = relay.map(str::to_owned);
     let names: BTreeSet<&String> = apps.chain(served).chain(&relay).collect();
@@ -126,9 +117,9 @@ pub fn records(
         }
     }
     stated.extend(
-        networks
-            .iter()
-            .flat_map(|network| network.records.iter().cloned()),
+        evaluations
+            .values()
+            .flat_map(|evaluation| evaluation.records()),
     );
     let mut records: BTreeMap<Name, BTreeMap<String, Vec<Record>>> = BTreeMap::new();
     for (vendor, zone) in &zones {

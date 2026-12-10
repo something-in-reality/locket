@@ -6,12 +6,12 @@ relay = "relay.example.org"
 
 [hosts.exeter]
 platform = "x86_64-linux"
-roles    = ["store"]
+roles    = ["log"]
 modules  = []
 users    = []
 
 [hosts.york]
 platform = "x86_64-linux"
-roles    = ["store"]
+roles    = ["log"]
 modules  = []
 users    = []

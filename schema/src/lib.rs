@@ -3,9 +3,8 @@
 //! The [`Declaration`](declaration::Declaration) and the routes it derives; the [`Topic`]s of the
 //! log and what each [`Keep`]s; the [`Principal`] of a request; the [`Event`]s of locket's topics
 //! ([`blob`], [`certificate`], [`kernel`], [`log`], [`nix`]); the requests native components send
-//! each other ([`native`], [`ssh`]); and the values of the providers' interfaces ([`provider`])
-//! and of `deploy`'s ([`deploy`]). Each is postcard on the wire and at rest, and a test beside
-//! each pins its [`schema_hash`].
+//! each other ([`native`], [`ssh`]); and the values of the providers' interfaces ([`provider`]).
+//! Each is postcard on the wire and at rest, and a test beside each pins its [`schema_hash`].
 //!
 //! The [`Name`]s of lockets, hosts and components, and the ids and seeds the declaration is
 //! signed with and its settings sealed to, are [`identity`]'s.
@@ -44,7 +43,6 @@ macro_rules! schemas {
 pub mod blob;
 pub mod certificate;
 pub mod declaration;
-pub mod deploy;
 pub mod kernel;
 pub mod log;
 pub mod native;
@@ -88,8 +86,8 @@ pub mod interface {
     pub const ACCOUNT: &str = "locket:account/provider@1.0.0";
     /// `locket:cost/provider`: a provider that answers what an account cost.
     pub const COST: &str = "locket:cost/provider@1.0.0";
-    /// `locket:deploy/deploy`: evaluates the locket's files.
-    pub const DEPLOY: &str = "locket:deploy/deploy@1.0.0";
+    /// `locket:nix/store`: a nix store, read and added in nix's export format.
+    pub const NIX_STORE: &str = crate::nix::STORE;
     /// `locket:secrets/opener`: exported by the component that places its host's secrets, which
     /// are its settings.
     pub const OPENER: &str = "locket:secrets/opener@1.0.0";
@@ -184,16 +182,13 @@ pub mod setting {
         matches!(name, HOST | LOCKET | LOCKET_ID | KEY | RELAY)
     }
 
-    /// The locket's directory on the host the `locket` command runs on: set where a component's
-    /// `filesystem` grant names it.
-    pub const DIRECTORY: &str = "directory";
     /// The directory of the images of the `locket` command's release, each `<platform>.raw.zst`:
     /// set where a component's `filesystem` grant names it.
     pub const IMAGES: &str = "images";
 
     /// Returns whether `name` is a setting the `locket` command gives, which no file states.
     pub fn is_commands(name: &str) -> bool {
-        matches!(name, DIRECTORY | IMAGES)
+        name == IMAGES
     }
 }
 
@@ -233,7 +228,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// event of a changed shape is published on a new topic; a test beside each event pins its
 /// [`schema_hash`].
 pub trait Event: Serialize + DeserializeOwned + Schema {
-    /// The topic, by name and major version: `locket:run@1`.
+    /// The topic, by name and major version: `locket:build@1`.
     const TOPIC: Topic;
 
     /// The key the topic holds its newest event by: a type written and parsed as a string,
@@ -248,15 +243,11 @@ pub trait Event: Serialize + DeserializeOwned + Schema {
 const PERIOD: u64 = 30 * 24 * 60 * 60;
 
 /// Returns each of locket's own topics, and what it keeps.
-pub fn keep() -> [(Topic, Keep); 11] {
+pub fn keep() -> [(Topic, Keep); 7] {
     [
         (Signed::TOPIC, Keep::Every),
-        (nix::Derivation::TOPIC, Keep::Period(PERIOD)),
-        (nix::Run::TOPIC, Keep::Period(PERIOD)),
-        (blob::COMPONENT, Keep::Newest),
+        (nix::Build::TOPIC, Keep::Period(PERIOD)),
         (blob::BACKUP, Keep::Newest),
-        (nix::NAR, Keep::Newest),
-        (nix::Narinfo::TOPIC, Keep::Newest),
         (nix::Switch::TOPIC, Keep::Period(PERIOD)),
         (kernel::Status::TOPIC, Keep::Newest),
         (kernel::Diagnostic::TOPIC, Keep::Period(PERIOD)),

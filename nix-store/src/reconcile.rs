@@ -1,11 +1,12 @@
 //! A round of a component's work, run again until it is done: after a failure that may pass, with
-//! a backoff; a failure for good is returned.
+//! `backon`'s exponential backoff on `wasi:clocks`; a failure for good is returned.
 
 use std::time::Duration;
 
+use backon::{ExponentialBuilder, Retryable as _};
 use locket::schema::Report;
 
-use crate::Result;
+use crate::{Error, Result};
 
 /// The wait after a first failure; it doubles with each failure after, up to [`LONGEST`].
 pub const FIRST: Duration = Duration::from_secs(1);
@@ -14,25 +15,27 @@ pub const FIRST: Duration = Duration::from_secs(1);
 pub const LONGEST: Duration = Duration::from_secs(5 * 60);
 
 /// Runs `round` until it succeeds or fails for good. A failure that may pass
-/// ([`is_transient`](crate::Error::is_transient)) is written to standard error after `what`, and
-/// the round runs again after its [`backoff`](locket::schema::backoff) from [`FIRST`] up to
-/// [`LONGEST`].
+/// ([`is_transient`](Error::is_transient)) is written to standard error after `what`, and the
+/// round runs again after a wait from [`FIRST`] up to [`LONGEST`], without end.
 ///
 /// # Errors
 ///
 /// Returns the first failure of `round` that is not transient.
-pub async fn retry<T>(what: &str, mut round: impl AsyncFnMut() -> Result<T>) -> Result<T> {
-    let mut failures = 0;
-    loop {
-        match round().await {
-            Err(error) if error.is_transient() => {
-                failures += 1;
-                eprintln!("{what} failed: {}", Report::new(&error));
-                sleep(locket::schema::backoff(FIRST, LONGEST, failures)).await;
-            }
-            done => return done,
-        }
-    }
+pub async fn retry<T, F, Fut>(what: &str, round: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T>>,
+{
+    let backoff = ExponentialBuilder::new()
+        .with_min_delay(FIRST)
+        .with_max_delay(LONGEST)
+        .without_max_times();
+    round
+        .retry(backoff)
+        .sleep(sleep)
+        .when(Error::is_transient)
+        .notify(|error, wait| eprintln!("{what} failed: {}; again in {wait:?}", Report::new(error)))
+        .await
 }
 
 /// Waits `duration` on `wasi:clocks`.

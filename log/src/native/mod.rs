@@ -278,11 +278,7 @@ impl Shared {
     /// store hosts the client asks. Returns whether it holds all of it: false where
     /// this host's store did not open, which [`converging`] opens again.
     async fn converge(&self, declaration: &Declaration) -> bool {
-        let stores: Vec<String> = declaration
-            .stores()
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        let stores: Vec<String> = declaration.logs().into_iter().map(str::to_owned).collect();
         let host = self
             .host
             .as_ref()
@@ -321,7 +317,7 @@ impl Shared {
         let declaration = self.declaration.borrow().clone();
         let named = declaration.is_some_and(|declaration| {
             let host = self.host.as_ref().map(Name::as_str);
-            host.is_some_and(|host| declaration.stores().contains(&host))
+            host.is_some_and(|host| declaration.logs().contains(&host))
         });
         let mut local = self.local.subscribe();
         if named {

@@ -18,7 +18,7 @@ use crate::{Error, Result};
 const MAX_TOPIC: usize = 228;
 
 /// A topic: a WIT package's name, `namespace:name`, with its major version where it has one, as
-/// `locket:status` or `locket:run@1`, at most 228 bytes. A container is a topic.
+/// `locket:status` or `locket:build@1`, at most 228 bytes. A container is a topic.
 ///
 /// Each of the namespace and the name is a WIT label: words of lowercase letters and digits, each
 /// beginning with a letter, joined by `-`. It is written and read as its text, and its postcard is
@@ -31,7 +31,7 @@ const MAX_TOPIC: usize = 228;
 ///
 /// const STATUS: Topic = Topic::from_static("locket:status");
 /// assert_eq!("locket:status".parse::<Topic>()?, STATUS);
-/// assert!("locket:run@1".parse::<Topic>().is_ok());
+/// assert!("locket:build@1".parse::<Topic>().is_ok());
 /// for refused in ["", "status", "Locket:status", "locket:-status", "locket:status@", "a:b:c"] {
 ///     assert!(refused.parse::<Topic>().is_err(), "{refused}");
 /// }

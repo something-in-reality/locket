@@ -11,10 +11,11 @@
 //! each host's machine.
 //!
 //! The kernels are one process: the edge's ports are free ports of loopback, its public mail
-//! ports too, and `nix-cache` runs in the command alone, since every host's would hold one port of
-//! loopback. Each scenario ends with the same three checks ([`Simulation::converged`]): every host
-//! runs the newest declaration, `locket status` exits 0 and shows it, and every event the ledger
-//! appended and was acknowledged is in the log once, in order.
+//! ports too. A deploy states one declaration, and each host fetches and switches to what it
+//! names as the builders make it. Each scenario ends with the same three checks
+//! ([`Simulation::converged`]): every host runs the newest declaration, `locket status` exits 0
+//! and shows it, and every event the ledger appended and was acknowledged is in the log once, in
+//! order.
 
 mod common;
 mod vendors;
@@ -35,16 +36,14 @@ use futures::FutureExt as _;
 use identity::{Root, Seed};
 use kernel::Directories;
 use kernel::test::{Hosts, Locket, Programs};
-use locket_cli::files;
-use locket_cli::follow::QUIET;
-use locket_cli::status::Shown;
-use locket_cli::{Command, Exit, Machine, Options, Release, Within};
+use locket_cli::watch::{self, QUIET, Shown};
+use locket_cli::{Consent, Exit, Kernels, Machine, Operator, Release, Within, files};
 use log::{Offset, Put};
 use manifest::SecretFile;
 use schema::certificate::{self, Certificate};
 use schema::declaration::Signed;
 use schema::kernel::{Diagnostic, Status};
-use schema::nix::{Run, Switch};
+use schema::nix::{Build, Switch};
 use schema::{Event as _, Principal};
 use serde_json::{Value, json};
 use tokio_util::task::AbortOnDropHandle;
@@ -70,10 +69,8 @@ const MAIL: &str = "mail.example.org";
 const FLAKE: &str = "github:example/site";
 
 /// The components of the release.
-const RELEASE: [&str; 9] = [
-    "deploy",
+const RELEASE: [&str; 7] = [
     "nix",
-    "nix-cache",
     "nixos",
     "nix-darwin",
     "secrets",
@@ -146,17 +143,23 @@ impl Written {
     }
 }
 
-/// Returns `configuration` as nix prints it of a host: its system's derivation `system`,
-/// `platform`, the names it serves, the ports its firewall admits, and the sealed files it reads.
-fn configuration(system: &str, platform: &str, network: Value, services: &[&str]) -> Value {
+/// Returns a host as nix evaluates it, the configuration `host`: its system's derivation
+/// `derivation` and its output, `platform`, the hostnames it serves, the ports its firewall
+/// admits, and the sealed files it reads.
+fn configuration(
+    host: &str,
+    derivation: &str,
+    platform: &str,
+    hostnames: Value,
+    services: &[&str],
+) -> Value {
     json!({
-        "system": system,
+        "configuration": host,
+        "system": { "path": output(derivation), "derivation": derivation },
         "platform": platform,
-        "requirements": {
-            "network": network,
-            "firewall": { "tcp": [], "udp": [] },
-            "secrets": { "services": services, "users": {} },
-        },
+        "hostnames": hostnames,
+        "secrets": { "services": services, "users": {} },
+        "firewall": { "tcp": [], "udp": [] },
     })
 }
 
@@ -308,9 +311,9 @@ impl Simulation {
         simulation
     }
 
-    /// Writes the release: each component of [`RELEASE`] as its source states it, but that
-    /// `nix-cache` runs in the command alone and the edge listens on `https` and `http`, orders
-    /// certificates from the ACME directory's stand-in, and is granted to reach it.
+    /// Writes the release: each component of [`RELEASE`] as its source states it, but that the
+    /// edge listens on `https` and `http`, orders certificates from the ACME directory's stand-in,
+    /// and is granted to reach it.
     fn release(&self, https: u16, http: u16) {
         for name in RELEASE {
             let to = self.release_of().components.join(name);
@@ -319,12 +322,6 @@ impl Simulation {
                 .expect("the world is copied");
             let mut stated = std::fs::read_to_string(source(name).join(manifest::Component::FILE))
                 .expect("the component's file");
-            if name == "nix-cache" {
-                stated = stated.replace(
-                    "runs = [\"nixos\", \"darwin\", \"command\"]",
-                    "runs = [\"command\"]",
-                );
-            }
             if name == "reverse-proxy" {
                 stated = stated
                     .replace("https = \"443\"", &format!("https = \"{https}\""))
@@ -377,35 +374,39 @@ impl Simulation {
         }
     }
 
-    /// Makes `hosts` the store hosts, in the order `locket.toml` states its hosts.
-    fn stores(&self, hosts: &[&str]) {
+    /// Makes `hosts` the hosts of the log, which keep it in the order of their names.
+    fn logs(&self, hosts: &[&str]) {
         let file = self.files_of().join("locket.toml");
         let text = std::fs::read_to_string(&file).expect("locket.toml");
-        let mut stated = text.replace("roles = [\"store\", \"edge\"]", "roles = [\"edge\"]");
+        let mut stated = text.replace(
+            "roles = [\"log\", \"object\", \"edge\"]",
+            "roles = [\"object\", \"edge\"]",
+        );
         for host in hosts {
             let header = format!("[hosts.{host}]\n");
             let at = stated.find(&header).expect("the host's table") + header.len();
             let rest = &stated[at..];
             let roles = rest.find("roles = [").expect("the host's roles") + at + "roles = [".len();
-            stated.insert_str(roles, "\"store\", ");
+            stated.insert_str(roles, "\"log\", ");
         }
         std::fs::write(file, stated).expect("locket.toml");
     }
 
-    /// Has nix evaluate `host` to the system `system` of `platform`; the cloud machine serves the
-    /// mail server's name on its public ports and reads its sealed file.
-    fn evaluate(&self, host: &str, system: &str, platform: &str) {
+    /// Has nix evaluate `host` to the system of the derivation `derivation` of `platform`; the
+    /// cloud machine serves the mail server's hostname on its public ports and reads its sealed
+    /// file.
+    fn evaluate(&self, host: &str, derivation: &str, platform: &str) {
         let configuration = if host == CLOUD {
             let [smtp, imap] = self.mail;
-            let network = json!({
+            let hostnames = json!({
                 MAIL: {
                     "ports": { smtp.to_string(): 10025, imap.to_string(): 10993 },
                     "records": [{ "type": "MX", "value": "10 mail.example.org" }],
                 },
             });
-            configuration(system, platform, network, &["resend-key"])
+            configuration(host, derivation, platform, hostnames, &["resend-key"])
         } else {
-            configuration(system, platform, json!({}), &[])
+            configuration(host, derivation, platform, json!({}), &[])
         };
         self.nix.evaluate(host, configuration);
     }
@@ -453,60 +454,54 @@ impl Simulation {
         Seed::<Root>::from_words(&self.locket.root().words()).expect("a seed")
     }
 
-    /// Returns the command, run on the Mac, its kernels' state in `state`.
-    fn command(&self, state: &str) -> Command {
-        self.command_in(self.files_of(), state)
-    }
-
-    /// Returns the command of the locket's files in `files`, run on the Mac, its kernels' state
-    /// in `state`.
-    fn command_in(&self, files: PathBuf, state: &str) -> Command {
+    /// Returns the Mac the command runs on, its kernels' state in `state`.
+    fn machine(&self, state: &str) -> Machine {
         let test = Arc::clone(&self.locket);
         let programs = Programs::default();
         let nix = self.nix.clone();
-        for program in ["nix", "sudo"] {
+        for program in ["nix", "nix-store", "sudo"] {
             let nix = nix.clone();
             programs.insert(program, move |command, _| nix.clone().mac(MAC, command));
         }
-        Command {
-            root: self.key(),
-            directory: Within::Named(files),
-            locket: None,
-            release: self.release_of(),
+        let kernels: Kernels = Arc::new(move |_, _, _, components, directories| {
+            let test = Arc::clone(&test);
+            async move { Ok(test.operator(components, directories).await) }.boxed()
+        });
+        Machine {
+            name: MAC.to_owned(),
+            system: "aarch64-darwin".to_owned(),
+            proc: Arc::new(programs),
             directories: Directories {
                 root: self.root(),
                 state: self.directory.path().join(state),
             },
-            operator: Box::new(move |_, _, _, components, directories| {
-                async move { Ok(test.operator(components, directories).await) }.boxed()
-            }),
-            machine: Machine {
-                name: MAC.to_owned(),
-                system: "aarch64-darwin".to_owned(),
-                proc: Arc::new(programs),
-            },
+            release: self.release_of(),
+            kernels,
         }
     }
 
     /// Runs `deploy --yes` from the state directory `state`, and returns how it ended and what
     /// it wrote, without colour.
     async fn deploy(&self, state: &str) -> (Exit, String) {
-        let (exit, out) = self.run(self.command(state)).await;
+        let (exit, out) = self.run(self.files_of(), state).await;
         (exit.expect("the deploy runs"), out)
     }
 
-    /// Runs `deploy --yes` of `command`, and returns how it ended, a refusal among them, and what
-    /// it wrote, without colour.
-    async fn run(&self, command: Command) -> (anyhow::Result<Exit>, String) {
-        let options = Options {
-            diff: false,
-            yes: true,
-        };
+    /// Runs `deploy --yes` of the locket's files in `files` on the Mac, its kernels' state in
+    /// `state`, and returns how it ended, a refusal among them, and what it wrote, without colour.
+    async fn run(&self, files: PathBuf, state: &str) -> (anyhow::Result<Exit>, String) {
         let mut out = Written::default();
         *self.written.lock().expect("the output") = out.clone();
-        let exit = self
-            .waited("the deploy", command.deploy(options, &mut out))
-            .await;
+        let (root, within) = (self.key(), Within::Named(files));
+        let deploy = locket_cli::deploy(
+            &root,
+            &within,
+            None,
+            self.machine(state),
+            Consent::Yes,
+            &mut out,
+        );
+        let exit = self.waited("the deploy", deploy).await;
         let out = out.text();
         println!("{out}");
         (exit, out)
@@ -549,12 +544,14 @@ impl Simulation {
         };
         let mut out = Written::default();
         *self.written.lock().expect("the output") = out.clone();
-        let exit = self
-            .waited(
-                "`locket status`",
-                self.command(state).status(shown, &mut out),
-            )
-            .await;
+        let machine = self.machine(state);
+        let status = async {
+            let within = Within::Named(self.files_of());
+            let address = within.address(&machine, None).await?;
+            let operator = Operator::new(&self.key(), address, machine);
+            watch::status(&operator, shown, &mut out).await
+        };
+        let exit = self.waited("`locket status`", status).await;
         (exit.expect("the status runs"), out.text())
     }
 
@@ -569,7 +566,7 @@ impl Simulation {
 
     /// Returns where the simulation stands: what the command running wrote, and for each host
     /// whether its kernel runs, the serial it holds, and what `locket:status` and `locket:switch`
-    /// last hold of it; then what `locket:run` last holds of each derivation.
+    /// last hold of it; then what `locket:build` last holds of each derivation.
     async fn stood(&self) -> String {
         let mut lines = vec![
             "the command wrote:".to_owned(),
@@ -593,16 +590,16 @@ impl Simulation {
             lines.push(format!("  switch: {switch:?}"));
         }
         if let Some(log) = &log {
-            let keys =
-                tokio::time::timeout(Duration::from_secs(5), log.keys(&Run::TOPIC, None, 64)).await;
-            match keys {
+            let topic = Build::TOPIC;
+            let keys = log.keys(&topic, None, 64);
+            match tokio::time::timeout(Duration::from_secs(5), keys).await {
                 Ok(Ok(keys)) => {
                     for key in keys {
-                        let run = newest::<Run>(log, &key).await;
-                        lines.push(format!("run {key}: {run:?}"));
+                        let build = newest::<Build>(log, &key).await;
+                        lines.push(format!("build {key}: {build:?}"));
                     }
                 }
-                read => lines.push(format!("runs not read: {read:?}")),
+                read => lines.push(format!("builds not read: {read:?}")),
             }
         }
         lines.join("\n")
@@ -772,12 +769,15 @@ async fn a_first_deploy_makes_the_cloud_machine_builds_and_switches_every_host_a
         let (exit, out) = simulation.deploy("state").await;
         assert_eq!(exit, Exit::Converged, "{out}");
         let declaration = simulation.newest().await;
-        assert_eq!(declaration.serial, 2, "serial 1 handed, then the built one");
+        assert_eq!(
+            declaration.serial, 1,
+            "one declaration, stated before anything is built"
+        );
         for host in [MAC, GUEST, CLOUD] {
             let system = declaration.hosts[host].system.clone().expect("a system");
             assert_eq!(
                 simulation.nix.machine_of(host).current,
-                system.0,
+                system.path.0,
                 "`{host}` switched"
             );
         }
@@ -820,11 +820,13 @@ async fn a_first_deploy_makes_the_cloud_machine_builds_and_switches_every_host_a
             .await;
         assert_eq!(certificate.name, SITE);
         assert!(!simulation.acme.issued().is_empty());
-        simulation.converged(expect![[r#"
-            ✓ cloud: 1.0.0, serial 2, 9 of 9 components running, system /nix/store/ackw47y0j2nhzkdl49lsa5n7ga3bqicm-system-cloud-1-built
-            ✓ guest: 1.0.0, serial 2, 8 of 8 components running, system /nix/store/kb1jz7i2pdrr4h2pwrx07lhyp85k9z8b-system-guest-1-built
-            ✓ mac: 1.0.0, serial 2, 8 of 8 components running, system /nix/store/dg9hga6hmj3kxc0idkpa7s3f03gk8awg-system-mac-1-built
-        "#]]).await;
+        simulation
+            .converged(expect![[r#"
+            ✓ cloud: 1.0.0, serial 1, 9 of 9 components running
+            ✓ guest: 1.0.0, serial 1, 8 of 8 components running
+            ✓ mac: 1.0.0, serial 1, 8 of 8 components running
+        "#]])
+            .await;
     })
     .await;
 }
@@ -844,11 +846,13 @@ async fn a_deploy_that_changes_one_host_s_module_switches_that_host_alone() {
         for host in [MAC, CLOUD] {
             assert_eq!(after[host], before[host], "`{host}` did not switch");
         }
-        simulation.converged(expect![[r#"
-            ✓ cloud: 1.0.0, serial 3, 9 of 9 components running, system /nix/store/ackw47y0j2nhzkdl49lsa5n7ga3bqicm-system-cloud-1-built
-            ✓ guest: 1.0.0, serial 3, 8 of 8 components running, system /nix/store/67ym1aiabra09p5liv9dky0a10rhr5hc-system-guest-2-built
-            ✓ mac: 1.0.0, serial 3, 8 of 8 components running, system /nix/store/dg9hga6hmj3kxc0idkpa7s3f03gk8awg-system-mac-1-built
-        "#]]).await;
+        simulation
+            .converged(expect![[r#"
+            ✓ cloud: 1.0.0, serial 2, 9 of 9 components running
+            ✓ guest: 1.0.0, serial 2, 8 of 8 components running
+            ✓ mac: 1.0.0, serial 2, 8 of 8 components running
+        "#]])
+            .await;
     })
     .await;
 }
@@ -866,7 +870,7 @@ async fn a_deploy_with_a_host_stopped_is_unfinished_and_the_host_started_converg
         let quiet = simulation.quiet("the cloud's switch", |nix| {
             nix.machine_of(CLOUD).current == cloud
         });
-        let ((exit, out), ()) = tokio::join!(simulation.run(simulation.command("state")), quiet);
+        let ((exit, out), ()) = tokio::join!(simulation.run(simulation.files_of(), "state"), quiet);
         assert_eq!(exit.expect("the deploy runs"), Exit::Unfinished, "{out}");
         assert_eq!(simulation.nix.machine_of(CLOUD).current, cloud);
         let declaration = simulation.newest().await;
@@ -889,11 +893,13 @@ async fn a_deploy_with_a_host_stopped_is_unfinished_and_the_host_started_converg
                 },
             )
             .await;
-        simulation.converged(expect![[r#"
-            ✓ cloud: 1.0.0, serial 3, 9 of 9 components running, system /nix/store/z43vd698jxjr04j0lf1fd1fawi30lrkz-system-cloud-2-built
-            ✓ guest: 1.0.0, serial 3, 8 of 8 components running, system /nix/store/kb1jz7i2pdrr4h2pwrx07lhyp85k9z8b-system-guest-1-built
-            ✓ mac: 1.0.0, serial 3, 8 of 8 components running, system /nix/store/dg9hga6hmj3kxc0idkpa7s3f03gk8awg-system-mac-1-built
-        "#]]).await;
+        simulation
+            .converged(expect![[r#"
+            ✓ cloud: 1.0.0, serial 2, 9 of 9 components running
+            ✓ guest: 1.0.0, serial 2, 8 of 8 components running
+            ✓ mac: 1.0.0, serial 2, 8 of 8 components running
+        "#]])
+            .await;
     })
     .await;
 }
@@ -913,7 +919,8 @@ async fn the_store_host_restarted_during_a_deploy_loses_nothing_acknowledged_and
             tokio::time::sleep(Duration::from_secs(2)).await;
             simulation.locket.start(CLOUD).await;
         };
-        let ((exit, out), ()) = tokio::join!(simulation.run(simulation.command("state")), restart);
+        let ((exit, out), ()) =
+            tokio::join!(simulation.run(simulation.files_of(), "state"), restart);
         match exit.expect("the deploy runs") {
             Exit::Converged => {}
             Exit::Unfinished => {
@@ -922,11 +929,13 @@ async fn the_store_host_restarted_during_a_deploy_loses_nothing_acknowledged_and
             }
             exit => panic!("the deploy ended {exit:?}: {out}"),
         }
-        simulation.converged(expect![[r#"
-            ✓ cloud: 1.0.0, serial 3, 9 of 9 components running, system /nix/store/ackw47y0j2nhzkdl49lsa5n7ga3bqicm-system-cloud-1-built
-            ✓ guest: 1.0.0, serial 3, 8 of 8 components running, system /nix/store/67ym1aiabra09p5liv9dky0a10rhr5hc-system-guest-2-built
-            ✓ mac: 1.0.0, serial 3, 8 of 8 components running, system /nix/store/dg9hga6hmj3kxc0idkpa7s3f03gk8awg-system-mac-1-built
-        "#]]).await;
+        simulation
+            .converged(expect![[r#"
+            ✓ cloud: 1.0.0, serial 2, 9 of 9 components running
+            ✓ guest: 1.0.0, serial 2, 8 of 8 components running
+            ✓ mac: 1.0.0, serial 2, 8 of 8 components running
+        "#]])
+            .await;
     })
     .await;
 }
@@ -970,7 +979,7 @@ async fn a_host_partitioned_from_the_store_host_keeps_running_what_it_ran_revert
             simulation.pass(QUIET + Duration::from_secs(1)).await;
         };
         let ((exit, out), ()) =
-            tokio::join!(simulation.run(simulation.command("state")), partitioned);
+            tokio::join!(simulation.run(simulation.files_of(), "state"), partitioned);
         // The switch the guest could not confirm reverted, which the deploy shows as failed.
         match exit.expect("the deploy runs") {
             Exit::Unfinished | Exit::Failed => {}
@@ -993,11 +1002,13 @@ async fn a_host_partitioned_from_the_store_host_keeps_running_what_it_ran_revert
         let (exit, out) = simulation.deploy("state").await;
         assert_eq!(exit, Exit::Converged, "the next change converges it: {out}");
         assert_eq!(simulation.nix.machine_of(GUEST).current, changed);
-        simulation.converged(expect![[r#"
-            ✓ cloud: 1.0.0, serial 4, 9 of 9 components running, system /nix/store/ackw47y0j2nhzkdl49lsa5n7ga3bqicm-system-cloud-1-built
-            ✓ guest: 1.0.0, serial 4, 8 of 8 components running, system /nix/store/xlqp5ywj97pnjl4b7jir6r80c2hrpnfg-system-guest-3-built
-            ✓ mac: 1.0.0, serial 4, 8 of 8 components running, system /nix/store/dg9hga6hmj3kxc0idkpa7s3f03gk8awg-system-mac-1-built
-        "#]]).await;
+        simulation
+            .converged(expect![[r#"
+            ✓ cloud: 1.0.0, serial 3, 9 of 9 components running
+            ✓ guest: 1.0.0, serial 3, 8 of 8 components running
+            ✓ mac: 1.0.0, serial 3, 8 of 8 components running
+        "#]])
+            .await;
     })
     .await;
 }
@@ -1027,7 +1038,7 @@ async fn a_builder_lost_while_it_builds_is_made_again_and_builds_and_the_derivat
             tokio::time::sleep(Duration::from_secs(1)).await;
             simulation.pass(QUIET + Duration::from_secs(1)).await;
         };
-        let ((exit, out), ()) = tokio::join!(simulation.run(simulation.command("state")), lost);
+        let ((exit, out), ()) = tokio::join!(simulation.run(simulation.files_of(), "state"), lost);
         // The deploy under way may converge, wait, or end with the build the lost machine
         // failed; the next hands the machine made again the declaration, and it builds.
         match exit.expect("the deploy runs") {
@@ -1042,11 +1053,13 @@ async fn a_builder_lost_while_it_builds_is_made_again_and_builds_and_the_derivat
             .filter(|(_, built)| *built == derivation)
             .count();
         assert_eq!(once, 1, "built once: {completed:?}");
-        simulation.converged(expect![[r#"
-            ✓ cloud: 1.0.0, serial 3, 9 of 9 components running, system /nix/store/ackw47y0j2nhzkdl49lsa5n7ga3bqicm-system-cloud-1-built
-            ✓ guest: 1.0.0, serial 3, 8 of 8 components running, system /nix/store/67ym1aiabra09p5liv9dky0a10rhr5hc-system-guest-2-built
-            ✓ mac: 1.0.0, serial 3, 8 of 8 components running, system /nix/store/dg9hga6hmj3kxc0idkpa7s3f03gk8awg-system-mac-1-built
-        "#]]).await;
+        simulation
+            .converged(expect![[r#"
+            ✓ cloud: 1.0.0, serial 2, 9 of 9 components running
+            ✓ guest: 1.0.0, serial 2, 8 of 8 components running
+            ✓ mac: 1.0.0, serial 2, 8 of 8 components running
+        "#]])
+            .await;
     })
     .await;
 }
@@ -1055,7 +1068,7 @@ async fn a_builder_lost_while_it_builds_is_made_again_and_builds_and_the_derivat
 async fn the_cloud_machine_made_again_keeps_its_address_and_its_name_s_certificate_is_not_ordered_again()
  {
     each(|simulation| async move {
-        simulation.stores(&[MAC, GUEST, CLOUD]);
+        simulation.logs(&[MAC, GUEST, CLOUD]);
         let (exit, out) = simulation.deploy("state").await;
         assert_eq!(exit, Exit::Converged, "{out}");
         let issued = simulation.acme.issued().len();
@@ -1082,20 +1095,22 @@ async fn the_cloud_machine_made_again_keeps_its_address_and_its_name_s_certifica
             issued,
             "no certificate is ordered again"
         );
-        simulation.converged(expect![[r#"
-            ✓ cloud: 1.0.0, serial 2, 9 of 9 components running, system /nix/store/ackw47y0j2nhzkdl49lsa5n7ga3bqicm-system-cloud-1-built
-            ✓ guest: 1.0.0, serial 2, 8 of 8 components running, system /nix/store/kb1jz7i2pdrr4h2pwrx07lhyp85k9z8b-system-guest-1-built
-            ✓ mac: 1.0.0, serial 2, 8 of 8 components running, system /nix/store/dg9hga6hmj3kxc0idkpa7s3f03gk8awg-system-mac-1-built
-        "#]]).await;
+        simulation
+            .converged(expect![[r#"
+            ✓ cloud: 1.0.0, serial 1, 9 of 9 components running
+            ✓ guest: 1.0.0, serial 1, 8 of 8 components running
+            ✓ mac: 1.0.0, serial 1, 8 of 8 components running
+        "#]])
+            .await;
     })
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn with_three_store_hosts_one_lost_then_the_leader_stopped_a_new_leader_acknowledges_throughout_and_the_lost_host_rejoins_holding_every_event()
+async fn with_three_log_hosts_one_lost_then_the_leader_stopped_a_new_leader_acknowledges_throughout_and_the_lost_host_rejoins_holding_every_event()
  {
     each(|simulation| async move {
-        simulation.stores(&[MAC, GUEST, CLOUD]);
+        simulation.logs(&[MAC, GUEST, CLOUD]);
         let (exit, out) = simulation.deploy("state").await;
         assert_eq!(exit, Exit::Converged, "{out}");
         simulation.ledger();
@@ -1131,7 +1146,12 @@ async fn with_three_store_hosts_one_lost_then_the_leader_stopped_a_new_leader_ac
                 }
             })
             .await;
-        assert!(simulation.locket.stop(MAC).await, "the leader ran");
+        let leader = newest.logs[0].clone();
+        assert_ne!(leader.as_str(), GUEST, "the host lost does not lead");
+        assert!(
+            simulation.locket.stop(leader.as_str()).await,
+            "the leader ran"
+        );
         let acknowledged = || {
             let ledger = simulation.ledger.lock().expect("the ledger");
             ledger
@@ -1146,18 +1166,22 @@ async fn with_three_store_hosts_one_lost_then_the_leader_stopped_a_new_leader_ac
                 }
             })
             .await;
-        simulation.locket.start(MAC).await;
-        simulation.converged(expect![[r#"
-            ✓ cloud: 1.0.0, serial 2, 9 of 9 components running, system /nix/store/ackw47y0j2nhzkdl49lsa5n7ga3bqicm-system-cloud-1-built
-            ✓ guest: 1.0.0, serial 2, 8 of 8 components running, system /nix/store/kb1jz7i2pdrr4h2pwrx07lhyp85k9z8b-system-guest-1-built
-            ✓ mac: 1.0.0, serial 2, 8 of 8 components running, system /nix/store/dg9hga6hmj3kxc0idkpa7s3f03gk8awg-system-mac-1-built
-        "#]]).await;
+        simulation.locket.start(leader.as_str()).await;
+        simulation
+            .converged(expect![[r#"
+            ✓ cloud: 1.0.0, serial 1, 9 of 9 components running
+            ✓ guest: 1.0.0, serial 1, 8 of 8 components running
+            ✓ mac: 1.0.0, serial 1, 8 of 8 components running
+        "#]])
+            .await;
     })
     .await;
 }
 
+// The first deploy has published its declaration before its build begins, so a second deploy of
+// the same files reads it running, signs nothing, and follows the hosts to it beside the first.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_deploy_from_a_second_machine_while_the_first_waits_on_a_build_is_refused_or_publishes_and_the_hosts_run_one_declaration()
+async fn a_deploy_from_a_second_machine_while_the_first_s_build_runs_signs_nothing_and_both_converge_on_one_declaration()
  {
     each(|simulation| async move {
         let (exit, out) = simulation.deploy("state").await;
@@ -1166,47 +1190,48 @@ async fn a_deploy_from_a_second_machine_while_the_first_waits_on_a_build_is_refu
         let derivation = path("system-guest-2.drv");
         simulation.evaluate(GUEST, &derivation, "aarch64-linux");
         simulation.nix.hold();
-        let first = simulation.run(simulation.command("first"));
+        let first = simulation.run(simulation.files_of(), "first");
         let second = async {
             simulation
                 .until("the first deploy's build", |nix| {
                     nix.builds().iter().any(|(_, built)| *built == derivation)
                 })
                 .await;
+            let published = simulation.newest().await.serial;
             let mut out = Written::default();
-            let options = Options {
-                diff: false,
-                yes: true,
-            };
-            let second = simulation.command("second").deploy(options, &mut out);
+            let (root, within) = (simulation.key(), Within::Named(simulation.files_of()));
+            let second = locket_cli::deploy(
+                &root,
+                &within,
+                None,
+                simulation.machine("second"),
+                Consent::Yes,
+                &mut out,
+            );
             let released = async {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 simulation.nix.release(false);
             };
             let (exit, ()) = tokio::join!(second, released);
-            (exit, out.text())
+            (exit, out.text(), published)
         };
-        let ((first, first_out), (second, second_out)) = tokio::join!(first, second);
-        let ended = [&first, &second].map(|exit| match exit {
-            Ok(Exit::Converged) => "converged",
-            Err(error) if matches!(error.downcast_ref(), Some(locket_cli::Refusal::Superseded)) => {
-                "superseded"
-            }
-            Ok(exit) => panic!("a deploy ended {exit:?}: {first_out}\n{second_out}"),
-            Err(error) => panic!("a deploy failed: {error:#}: {first_out}\n{second_out}"),
-        });
-        let mut ended = ended.to_vec();
-        ended.sort_unstable();
+        let ((first, first_out), (second, second_out, published)) = tokio::join!(first, second);
+        for exit in [first, second] {
+            let exit = exit.expect("each deploy runs");
+            assert_eq!(exit, Exit::Converged, "{first_out}\n{second_out}");
+        }
         assert_eq!(
-            ended,
-            ["converged", "superseded"],
-            "{first_out}\n{second_out}"
+            simulation.newest().await.serial,
+            published,
+            "the second signed nothing"
         );
-        simulation.converged(expect![[r#"
-            ✓ cloud: 1.0.0, serial 3, 9 of 9 components running, system /nix/store/ackw47y0j2nhzkdl49lsa5n7ga3bqicm-system-cloud-1-built
-            ✓ guest: 1.0.0, serial 3, 8 of 8 components running, system /nix/store/67ym1aiabra09p5liv9dky0a10rhr5hc-system-guest-2-built
-            ✓ mac: 1.0.0, serial 3, 8 of 8 components running, system /nix/store/dg9hga6hmj3kxc0idkpa7s3f03gk8awg-system-mac-1-built
-        "#]]).await;
+        simulation
+            .converged(expect![[r#"
+            ✓ cloud: 1.0.0, serial 2, 9 of 9 components running
+            ✓ guest: 1.0.0, serial 2, 8 of 8 components running
+            ✓ mac: 1.0.0, serial 2, 8 of 8 components running
+        "#]])
+            .await;
     })
     .await;
 }
@@ -1221,9 +1246,7 @@ async fn the_locket_moved_with_its_key_and_files_to_a_new_directory_and_state_de
         let moved = simulation.root().join("moved");
         copy(&simulation.files_of(), &moved);
         simulation.ledger();
-        let (exit, out) = simulation
-            .run(simulation.command_in(moved, "moved-state"))
-            .await;
+        let (exit, out) = simulation.run(moved, "moved-state").await;
         assert_eq!(exit.expect("the deploy runs"), Exit::Converged, "{out}");
         let changed: Vec<&str> = out
             .lines()
@@ -1242,11 +1265,13 @@ async fn the_locket_moved_with_its_key_and_files_to_a_new_directory_and_state_de
             declared.serial,
             "no declaration is signed again"
         );
-        simulation.converged(expect![[r#"
-            ✓ cloud: 1.0.0, serial 2, 9 of 9 components running, system /nix/store/ackw47y0j2nhzkdl49lsa5n7ga3bqicm-system-cloud-1-built
-            ✓ guest: 1.0.0, serial 2, 8 of 8 components running, system /nix/store/kb1jz7i2pdrr4h2pwrx07lhyp85k9z8b-system-guest-1-built
-            ✓ mac: 1.0.0, serial 2, 8 of 8 components running, system /nix/store/dg9hga6hmj3kxc0idkpa7s3f03gk8awg-system-mac-1-built
-        "#]]).await;
+        simulation
+            .converged(expect![[r#"
+            ✓ cloud: 1.0.0, serial 1, 9 of 9 components running
+            ✓ guest: 1.0.0, serial 1, 8 of 8 components running
+            ✓ mac: 1.0.0, serial 1, 8 of 8 components running
+        "#]])
+            .await;
     })
     .await;
 }

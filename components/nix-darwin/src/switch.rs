@@ -1,13 +1,13 @@
 //! What a Mac does next toward a system: a pure function of the stage of its switch to it and of
 //! what is observed of the Mac.
 //!
-//! A switch does what `darwin-rebuild switch` does, with no trial: `Substituting`, the system and
-//! its closure are substituted from the cache; `Switching`, the profile is set to it and the
-//! launchd job [`LABEL`] started, which runs the profile's `activate` apart from the kernel; once
-//! the job has exited, the outcome is published: the Mac runs the system, or why it does not. A
-//! switch whose round did not start the job, as after a restart of the component, starts it
-//! again. A switch begins as [`system::begin`] states: a Mac that runs the system with no switch
-//! to it, as one `deploy` brought in, publishes that it runs it.
+//! A switch does what `darwin-rebuild switch` does, with no trial: `Fetching`, what the Mac holds
+//! is fetched, its system among it; `Switching`, the profile is set to the system and the launchd
+//! job [`LABEL`] started, which runs the profile's `activate` apart from the kernel; once the job
+//! has exited, the outcome is published: the Mac runs the system, or why it does not. A switch
+//! whose round did not start the job, as after a restart of the component, starts it again. A
+//! switch begins `Fetching`; a Mac that runs the system once it has fetched, as one `deploy`
+//! brought in, publishes that it runs it.
 //!
 //! A Mac has no trial: nix-darwin counts no boot, and nothing reverts an activation. A failed
 //! activation leaves the profile naming the system switched to, and the Mac as far as `activate`
@@ -15,7 +15,6 @@
 //! the job's last lines, and the Mac changes again only at a switch to another system.
 
 use locket::schema::nix::{Stage, StorePath};
-use nix_store::system;
 
 /// The label of the launchd job that runs the activation of the system the profile names.
 pub const LABEL: &str = "org.nixos.locket-activate";
@@ -38,8 +37,8 @@ pub enum Job {
 pub struct Observed {
     /// The system the Mac runs.
     pub current: StorePath,
-    /// Whether the store holds the system switched to and its closure, as substituted this round.
-    pub substituted: bool,
+    /// Whether the store holds the system switched to and its closure, as fetched this round.
+    pub fetched: bool,
     /// Whether this round started the activation of the system switched to.
     pub activated: bool,
     /// The activation's job.
@@ -55,8 +54,8 @@ pub enum Step {
     Poll,
     /// Publishes the switch at this stage.
     Publish(Stage),
-    /// Substitutes the system and its closure from the cache.
-    Substitute,
+    /// Fetches what the Mac holds: its system and each app placed on it.
+    Fetch,
     /// Sets the profile to the system and starts the activation's job.
     Activate,
 }
@@ -66,9 +65,10 @@ pub enum Step {
 pub fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step {
     let running = observed.current == *target;
     match stage {
-        None => Step::Publish(system::begin(target, &observed.current)),
-        Some(Stage::Substituting) if observed.substituted => Step::Publish(Stage::Switching),
-        Some(Stage::Substituting) => Step::Substitute,
+        None => Step::Publish(Stage::Fetching),
+        Some(Stage::Fetching) if !observed.fetched => Step::Fetch,
+        Some(Stage::Fetching) if running => Step::Publish(Stage::Done(Ok(()))),
+        Some(Stage::Fetching) => Step::Publish(Stage::Switching),
         Some(Stage::Done(_)) => Step::Wait,
         Some(_) => match (&observed.job, running, observed.activated) {
             (Job::Running, _, _) => Step::Poll,
@@ -110,10 +110,10 @@ mod tests {
     const NEW: &str = "/nix/store/11111111111111111111111111111111-darwin-system-mac";
     const OLD: &str = "/nix/store/22222222222222222222222222222222-darwin-system-mac";
 
-    fn observed(current: &str, substituted: bool, activated: bool, job: Job) -> Observed {
+    fn observed(current: &str, fetched: bool, activated: bool, job: Job) -> Observed {
         Observed {
             current: StorePath(current.into()),
-            substituted,
+            fetched,
             activated,
             job,
         }
@@ -127,23 +127,27 @@ mod tests {
     fn a_mac_begins_a_switch_to_a_system_it_does_not_run_and_publishes_that_it_runs_one_no_switch_is_to()
      {
         let old = observed(OLD, false, false, Job::Ended);
-        assert_eq!(step(None, old), Step::Publish(Stage::Substituting));
+        assert_eq!(step(None, old), Step::Publish(Stage::Fetching));
         assert_eq!(
             step(None, observed(NEW, false, false, Job::Ended)),
+            Step::Publish(Stage::Fetching)
+        );
+        assert_eq!(
+            step(
+                Some(Stage::Fetching),
+                observed(NEW, true, false, Job::Ended)
+            ),
             Step::Publish(Stage::Done(Ok(())))
         );
     }
 
     #[test]
-    fn a_substituted_system_s_job_is_started_observed_and_its_outcome_published() {
-        let substituting = || Some(Stage::Substituting);
-        let old = |substituted, activated, job| observed(OLD, substituted, activated, job);
+    fn a_fetched_system_s_job_is_started_observed_and_its_outcome_published() {
+        let fetching = || Some(Stage::Fetching);
+        let old = |fetched, activated, job| observed(OLD, fetched, activated, job);
+        assert_eq!(step(fetching(), old(false, false, Job::Ended)), Step::Fetch);
         assert_eq!(
-            step(substituting(), old(false, false, Job::Ended)),
-            Step::Substitute
-        );
-        assert_eq!(
-            step(substituting(), old(true, false, Job::Ended)),
+            step(fetching(), old(true, false, Job::Ended)),
             Step::Publish(Stage::Switching)
         );
         let switching = || Some(Stage::Switching);
@@ -175,14 +179,14 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_substitution_leaves_the_switch_substituting_and_is_taken_again() {
+    fn a_failed_fetch_leaves_the_switch_fetching_and_is_taken_again() {
         for _ in 0..3 {
             assert_eq!(
                 step(
-                    Some(Stage::Substituting),
+                    Some(Stage::Fetching),
                     observed(OLD, false, false, Job::Ended)
                 ),
-                Step::Substitute
+                Step::Fetch
             );
         }
     }

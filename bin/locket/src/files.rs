@@ -13,7 +13,7 @@ use std::path::{Component as PathComponent, Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use identity::{Format as _, Host, Locket, Root, Sealed, Seed};
-use manifest::{Files, Secret, SecretFile};
+use manifest::{Files, Read, Secret, SecretFile};
 use schema::Name;
 use schema::declaration::Setting;
 use zeroize::Zeroizing;
@@ -42,7 +42,7 @@ impl Directory {
         })
     }
 
-    /// Reads the locket in `path`: the text of `locket.toml`, each `chain/<name>.toml` and each
+    /// Reads the locket in `path`, whose lockets' files nix read as `lockets`: the text of each
     /// `accounts/<vendor>/<account>.toml`, and the path of each sealed file under `modules/`,
     /// `users/` and `accounts/`.
     ///
@@ -50,18 +50,9 @@ impl Directory {
     ///
     /// Returns an error where a file or a directory does not read, and [`Refusal::Manifest`]
     /// where `manifest` refuses the files.
-    pub fn read(path: &Path) -> Result<Directory> {
+    pub fn read(path: &Path, lockets: &BTreeMap<String, Read>) -> Result<Directory> {
         let mut toml = Vec::new();
         let mut sealed = Vec::new();
-        let locket = path.join(Files::LOCKET);
-        if locket.is_file() {
-            toml.push((Files::LOCKET.to_owned(), text(&locket)?));
-        }
-        for (name, file) in entries(&path.join(Files::CHAIN))? {
-            if name.ends_with(".toml") {
-                toml.push((format!("{}/{name}", Files::CHAIN), text(&file)?));
-            }
-        }
         for (vendor, directory) in entries(&path.join(Files::ACCOUNTS))? {
             for (name, file) in entries(&directory)? {
                 let relative = format!("{}/{vendor}/{name}", Files::ACCOUNTS);
@@ -90,8 +81,8 @@ impl Directory {
         let toml = toml
             .iter()
             .map(|(path, text)| (path.as_str(), text.as_str()));
-        let files =
-            Files::parse(toml, sealed.iter().map(String::as_str)).map_err(Refusal::Manifest)?;
+        let files = Files::parse(lockets, toml, sealed.iter().map(String::as_str))
+            .map_err(Refusal::Manifest)?;
         Ok(Directory {
             path: path.to_owned(),
             files,
@@ -282,7 +273,25 @@ mod tests {
     use super::*;
 
     const LOCKET: &str = "[locket]\nname = \"home\"\n[hosts.exeter]\nplatform = \"x86_64-linux\"\n\
-                          roles = [\"store\"]\nmodules = [\"mail\"]\nusers = [\"dyl\"]\n";
+                          roles = [\"log\"]\nmodules = [\"mail\"]\nusers = [\"dyl\"]\n";
+
+    /// Returns [`LOCKET`] as nix reads it.
+    fn lockets() -> BTreeMap<String, Read> {
+        let stated = serde_json::json!({
+            "locket": { "name": "home" },
+            "hosts": { "exeter": {
+                "platform": "x86_64-linux",
+                "roles": ["log"],
+                "modules": ["mail"],
+                "users": ["dyl"],
+            } },
+        });
+        let read = Read {
+            file: Files::LOCKET.to_owned(),
+            stated,
+        };
+        BTreeMap::from([("home".to_owned(), read)])
+    }
 
     fn directory() -> (tempfile::TempDir, PathBuf) {
         let directory = tempfile::tempdir().expect("a directory");
@@ -322,7 +331,7 @@ mod tests {
         let token = file("accounts/cloudflare/token.secret");
         seal(&root, &path, &token, b"cf_456").expect("sealed");
         std::fs::write(path.join("accounts/cloudflare/example.org.toml"), "").expect("an account");
-        let read = Directory::read(&path).expect("the directory");
+        let read = Directory::read(&path, &lockets()).expect("the directory");
         assert_eq!(
             read.files.sealed.iter().cloned().collect::<Vec<_>>(),
             [resend.clone(), token]
@@ -333,7 +342,7 @@ mod tests {
         assert_eq!(tokens[&Name::from_static("cloudflare")], "cf_456");
         assert_eq!(*read.open(&root, &resend).expect("it opens"), "re_123");
         std::fs::write(path.join("accounts/cloudflare/key.secret"), "").expect("a file");
-        let refused = Directory::read(&path).expect_err("no sealed file's path");
+        let refused = Directory::read(&path, &lockets()).expect_err("no sealed file's path");
         assert!(
             matches!(
                 refused.downcast_ref::<Refusal>(),
@@ -351,7 +360,7 @@ mod tests {
         let root = Seed::<Root>::generate();
         let netrc = file("users/dyl/secrets/netrc.secret");
         seal(&root, &path, &netrc, b"machine example.org").expect("sealed");
-        let read = Directory::read(&path).expect("the directory");
+        let read = Directory::read(&path, &lockets()).expect("the directory");
         let locket = root.child(&Name::from_static("home"));
         let secrets = [Secret {
             host: Name::from_static("exeter"),
@@ -387,7 +396,7 @@ mod tests {
         let new = file("modules/mail/stalwart/secrets/netrc.secret");
         let from = Path::new("users/dyl/secrets/netrc.secret");
         moved(&root, &path, from, &new).expect("moved");
-        let read = Directory::read(&path).expect("the directory");
+        let read = Directory::read(&path, &lockets()).expect("the directory");
         assert_eq!(
             *read.open(&root, &new).expect("it opens"),
             "machine example.org"

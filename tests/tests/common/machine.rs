@@ -2,7 +2,7 @@
 //! one its profile names, the trial's units as systemd keeps them, the activation, which a test
 //! holds, finishes or fails, the boot's assessment, and nix-darwin's activation job. It answers
 //! `readlink`, `nix-env`, `systemctl`, `systemd-run`, `journalctl`, `systemd-bless-boot` and
-//! `launchctl`, and `nix` with no output, each at once, and records each command. A reboot it is told of is the caller's to
+//! `launchctl`, and `nix` and `nix-store` with no output, a store that holds every path, each at once, and records each command. A reboot it is told of is the caller's to
 //! carry out ([`Machine::rebooted`], [`Machine::boot`]).
 
 use std::path::PathBuf;
@@ -161,7 +161,7 @@ impl Machine {
                 }
                 ok(String::new())
             }
-            ("nix", _) => ok(String::new()),
+            ("nix" | "nix-store", _) => ok(String::new()),
             ("journalctl", _) if self.fails => ok(format!("{LINES}\n")),
             ("journalctl", _) => ok(String::new()),
             ("nix-env", [.., "--set", system]) => {

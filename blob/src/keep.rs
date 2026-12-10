@@ -24,7 +24,7 @@ const LAST: Duration = Duration::from_mins(1);
 /// Returns the containers `host` follows under `declaration`: every one granted where it is a
 /// store host, and none elsewhere.
 pub(crate) fn followed(declaration: &Declaration, host: &str) -> BTreeSet<Topic> {
-    if !declaration.stores().contains(&host) {
+    if !declaration.objects().contains(&host) {
         return BTreeSet::new();
     }
     declaration.containers().into_iter().cloned().collect()
@@ -43,7 +43,7 @@ fn kept(shared: &Shared) -> Result<HashSet<Hash>, Error> {
     let Some(host) = shared
         .host
         .as_ref()
-        .filter(|host| declaration.stores().contains(&host.as_str()))
+        .filter(|host| declaration.objects().contains(&host.as_str()))
     else {
         return Ok(HashSet::new());
     };

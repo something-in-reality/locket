@@ -1,6 +1,6 @@
 [package]
 name = "nix"
-description = "Realises each derivation of its host's platform once among the builders"
+description = "Makes what the declaration states of its builder's platforms, and serves its store"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -18,9 +18,6 @@ locket = { workspace = true, features = ["filesystem"] }
 nix-store.workspace = true
 wit-bindgen.workspace = true
 wasip3.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-blake3.workspace = true
 
 [dev-dependencies]
 # A host's id in the declarations of the tests.

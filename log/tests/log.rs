@@ -81,7 +81,9 @@ fn declaration(hosts: &[String], stores: &[String]) -> Arc<Declaration> {
         locket: name("test"),
         serial: 1,
         hosts: hosts.iter().map(listed).collect(),
-        stores: stores.iter().map(|store| name(store)).collect(),
+        logs: stores.iter().map(|store| name(store)).collect(),
+        objects: stores.iter().map(|store| name(store)).collect(),
+        builders: Vec::new(),
         edges: Vec::new(),
         components: BTreeMap::from([
             (name("writer"), placed(Use::Produce)),

@@ -14,9 +14,9 @@ workspace = true
 identity.workspace = true
 schema.workspace = true
 bytesize.workspace = true
-# The hosts of a locket's file, in the order it states them.
-indexmap.workspace = true
 serde.workspace = true
+# The locket's files as nix reads them, and what it evaluates of them.
+serde_json.workspace = true
 serde_path_to_error.workspace = true
 # The contract's words through their `Display` and `FromStr`.
 serde_with.workspace = true

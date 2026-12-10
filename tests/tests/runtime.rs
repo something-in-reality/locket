@@ -424,7 +424,7 @@ async fn an_app_restated_serves_from_its_old_instance_until_its_new_file_is_held
         .components
         .get_mut("app")
         .expect("`app` is declared");
-    component.source = Source::Store(web.path.clone());
+    component.source = Source::Store(web.built());
     component.world = web.world.clone();
     component.world.exports.push(PROVER.into());
     locket.declare(&restated);

@@ -1,9 +1,9 @@
 {
   nixos = { config, ... }: {
     services.stalwart-mail.enable = true;
-    # The edge forwards each public port of the name to the port of this host Stalwart listens
+    # The edge forwards each public port of the hostname to the port of this host Stalwart listens
     # on; the simulation states the public ports its test chooses in place of 25 and 993.
-    locket.network."mail.example.org" = {
+    locket.hostnames."mail.example.org" = {
       ports = {
         "25" = 10025;
         "993" = 10993;

@@ -1,57 +1,52 @@
-//! The nix components on the test locket, each test named as the rule it states.
+//! `nix` and the store's operations, each test named as the rule it states.
 //!
-//! `store` is the store host and `other` a second host; `log`, `blob` and the test's own
-//! component run on both. `nix-cache` listens on a free port of loopback, and the real `nix` of
-//! the dev shell publishes to it and substitutes from it with the arguments `nix-store` states,
-//! each nix with its store, configuration and caches in a directory of its own and no substituter
-//! but the cache. `nix` runs against the test locket's stand-in program `nix`. Each component is
-//! declared with the memory and grants its `component.toml` states; the components are built
-//! first, by `nix/gate`, and read from `target/wasm32-wasip3/release`.
+//! `builder` is the store host and the first builder of its platform, and `host` the host whose
+//! system it makes; `log`, `blob` and the test's own component run on both, and `nix` on
+//! `builder`. Its programs are the stand-in [`Store`]: a store that holds a set of paths, a build
+//! that makes [`OUT`] or fails as nix does, and the roots it is told of. The store's own
+//! operations run the real `nix-store` of the dev shell, as `nix-store`'s commands state them,
+//! each on a store of its own with no substituter. `nix` is declared with the memory and grants
+//! its `component.toml` states; it is built first, by `nix/gate`, and read from
+//! `target/wasm32-wasip3/release`.
 
 mod common;
 
 use std::collections::BTreeSet;
-use std::fmt::Debug;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{TEST, free, granted, once, place, source, until, within, worlds};
+use common::{TEST, granted, once, place, source, within, worlds};
 use kernel::Command;
-use kernel::test::{Builder, Locket, Output};
-use log::Offset;
-use nix_store::Cache;
-use nix_store::cache::PORT;
-use nix_store::proc::nix;
-use schema::blob::{COMPONENT, Object};
-use schema::declaration::{Platform, Setting, Signed, Use, World};
-use schema::nix::{Derivation, NAR, Narinfo as Published, Run, State, StorePath};
-use schema::{Event as _, Hash};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use kernel::test::{Locket, Output};
+use nix_store::store::{NIX_STORE, nix_store};
+use schema::Event as _;
+use schema::declaration::{Built, Signed, Use, World};
+use schema::nix::{Build, BuildStage, Derivation, StorePath};
+use tokio::io::AsyncWriteExt as _;
 
-/// The store host.
-const STORE: &str = "store";
+/// The store host and builder.
+const BUILDER: &str = "builder";
 
-/// The host beside it.
-const OTHER: &str = "other";
+/// The host whose system the builder makes.
+const HOST: &str = "host";
 
 /// The hosts.
-const HOSTS: [&str; 2] = [STORE, OTHER];
+const HOSTS: [&str; 2] = [BUILDER, HOST];
 
-/// The cache's component.
-const CACHE: &str = "nix-cache";
-
-/// The builder's component, and the program it runs.
+/// The builder's component.
 const NIX: &str = "nix";
 
-/// The derivation the builders are told of.
-const DRV: &str = "/nix/store/dddddddddddddddddddddddddddddddd-app.drv";
+/// The derivation of [`HOST`]'s system.
+const DRV: &str = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-host.drv";
 
-/// The output the stand-in `nix` builds it to.
-const OUT: &str = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-app";
+/// The system the stand-in builds it to.
+const OUT: &str = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-host";
 
-/// The derivations the tests build with the real nix: `c` refers to `b` and `b` to `a`, and
-/// `large` is a file of 50 MiB.
+/// The line of nix's log the stand-in's failed build ends with.
+const FAILED: &str = "error: builder for '/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-host.drv' failed with exit code 1";
+
+/// The derivations the tests build with the real nix: `c` refers to `b` and `b` to `a`.
 const CLOSURE: &str = r#"
 let
   link = name: text: derivation {
@@ -64,165 +59,220 @@ in rec {
   a = link "a" "a";
   b = link "b" "${a}";
   c = link "c" "${b}";
-  large = derivation {
-    name = "large";
-    system = builtins.currentSystem;
-    builder = "/bin/sh";
-    args = [ "-c" "s=x; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do s=$s$s; done; i=0; while [ $i -lt 50 ]; do printf %s $s >> $out; i=$((i+1)); done" ];
-  };
 }
 "#;
 
-/// Returns `arguments` as owned strings.
-fn strings(arguments: &[&str]) -> Vec<String> {
-    arguments
-        .iter()
-        .map(|&argument| argument.to_owned())
-        .collect()
+/// The builder's stand-in store, which its `nix` and `nix-store` reach. Clones share it.
+#[derive(Debug, Clone, Default)]
+struct Store(Arc<Mutex<Held>>);
+
+/// What a stand-in store holds, and what it was told.
+#[derive(Debug, Default)]
+struct Held {
+    /// The paths it holds.
+    paths: BTreeSet<String>,
+    /// Whether each build fails.
+    fails: bool,
+    /// Each command, its program first.
+    commands: Vec<Vec<String>>,
 }
 
-/// Returns the status `cache` answers `GET path` with.
-async fn asked(cache: Cache, path: &str) -> std::io::Result<u16> {
-    let mut stream = tokio::net::TcpStream::connect(cache.address()).await?;
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nhost: {}\r\nconnection: close\r\n\r\n",
-        cache.address()
-    );
-    stream.write_all(request.as_bytes()).await?;
-    let mut response = Vec::new();
-    stream.read_to_end(&mut response).await?;
-    let response = String::from_utf8_lossy(&response);
-    let status = response
-        .split(' ')
-        .nth(1)
-        .and_then(|status| status.parse().ok());
-    status.ok_or_else(|| std::io::Error::other(format!("no status line: {response}")))
+impl Store {
+    /// Returns a store that holds `paths`, whose builds fail where `fails`.
+    fn new(paths: &[&str], fails: bool) -> Store {
+        let held = Held {
+            paths: paths.iter().map(|&path| path.to_owned()).collect(),
+            fails,
+            commands: Vec::new(),
+        };
+        Store(Arc::new(Mutex::new(held)))
+    }
+
+    /// Runs `command` as nix does on this store.
+    fn run(&self, command: &Command) -> Output {
+        let mut held = self.0.lock().expect("the store");
+        let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
+        let mut recorded = vec![command.program.clone()];
+        recorded.extend(command.arguments.iter().cloned());
+        held.commands.push(recorded);
+        let flag = |flag: &str| words.contains(&flag);
+        let paths = || words.iter().filter(|word| word.starts_with("/nix/store/"));
+        let ok = |stdout: String| Output {
+            stdout: stdout.into_bytes(),
+            ..Output::default()
+        };
+        match command.program.as_str() {
+            "nix" if flag("build") && held.fails => Output {
+                stderr: format!(r#"@nix {{"action":"msg","level":0,"msg":"{FAILED}"}}"#).into(),
+                status: 1,
+                ..Output::default()
+            },
+            "nix" if flag("build") => {
+                held.paths.insert(OUT.to_owned());
+                ok(String::new())
+            }
+            "nix-store" if flag("--print-invalid") => {
+                let invalid = paths().filter(|path| !held.paths.contains(**path));
+                ok(invalid.map(|path| format!("{path}\n")).collect())
+            }
+            _ => ok(String::new()),
+        }
+    }
+
+    /// Returns how many commands named each of `words`.
+    fn count(&self, words: &[&str]) -> usize {
+        let held = self.0.lock().expect("the store");
+        let named = |command: &&Vec<String>| {
+            words
+                .iter()
+                .all(|word| command.iter().any(|argument| argument == word))
+        };
+        held.commands.iter().filter(named).count()
+    }
 }
 
-/// A test locket running `nix-cache`, `nix` or both.
+/// A test locket running `nix` on [`BUILDER`].
 type Test = common::Test;
 
-/// Returns the running test locket with `nix-cache` on `caches` and `nix` on `builders`, each as
-/// its `component.toml` states with its setting [`PORT`] a free port, and `build` applied to its
-/// builder.
-async fn built(caches: &[&str], builders: &[&str], build: impl FnOnce(Builder) -> Builder) -> Test {
+/// Returns the running test locket with `nix` on [`BUILDER`] as its `component.toml` states it,
+/// whose programs are `store`'s.
+async fn built(store: &Store) -> Test {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let mut builder = Locket::builder().seed(13);
     for host in HOSTS {
         builder = builder.host(host);
     }
-    builder = builder
-        .stores(&[STORE])
+    for program in ["nix", NIX_STORE] {
+        let store = store.clone();
+        builder = builder.program(program, move |command, _| {
+            std::future::ready(store.run(&command))
+        });
+    }
+    let builder = builder
+        .stores(&[BUILDER])
+        .builders(&[BUILDER])
         .principal(TEST, &HOSTS, World::default())
         .edit(TEST, |test| {
             test.grants.topics = granted(&[
                 (Signed::TOPIC, &[Use::Read, Use::Produce]),
-                (Published::TOPIC, &[Use::Read]),
-                (NAR, &[Use::Read, Use::Produce]),
-                (Run::TOPIC, &[Use::Read, Use::Produce]),
-                (Derivation::TOPIC, &[Use::Produce]),
-                (COMPONENT, &[Use::Read]),
+                (Build::TOPIC, &[Use::Read]),
             ]);
         });
-    let port = free().to_string();
-    for (name, hosts) in [(CACHE, caches), (NIX, builders)] {
-        if hosts.is_empty() {
-            continue;
-        }
-        builder = place(builder, name, &source(name), hosts, &[(PORT, &port)]);
-    }
-    let locket = build(builder).build().await;
-    for host in HOSTS {
-        let store = locket.directories(host).root.join("nix/store");
-        std::fs::create_dir_all(store).expect("the store directory is created");
-    }
+    let locket = place(builder, NIX, &source(NIX), &[BUILDER], &[])
+        .build()
+        .await;
     within(60, locket.running()).await;
     Test::new(locket, directory, ())
 }
 
 impl Test {
-    /// Returns the cache the components reach: on the port of their setting [`PORT`].
-    fn cache(&self) -> Cache {
-        let mut ported = self.declaration.components.values();
-        let port = ported.find_map(|component| match component.settings.get(PORT)? {
-            Setting::Value(port) => port.parse().ok(),
-            Setting::Sealed(_) => None,
+    /// States [`OUT`], made by [`DRV`] on the builder's platform, as [`HOST`]'s system at the
+    /// next serial, and publishes the declaration signed.
+    async fn state(&mut self) {
+        self.declare(|declaration| {
+            let platform = declaration.hosts[BUILDER].platform;
+            let host = declaration.hosts.get_mut(HOST).expect("the host");
+            host.system = Some(Built {
+                path: StorePath(OUT.into()),
+                derivation: Derivation {
+                    path: StorePath(DRV.into()),
+                    platform,
+                },
+            });
         });
-        Cache::new(port.expect("a component on the cache's port"))
+        self.publish(&self.signed()).await;
     }
 
-    /// Returns the narinfo of `path` on `locket:narinfo@1`.
-    async fn narinfo(&self, path: &StorePath) -> Option<nix_store::Narinfo> {
-        let value = self.newest(&Published::TOPIC, path.hash_part()).await?;
-        let published: Published = schema::decode(&value).expect("a narinfo event");
-        Some(published.text.parse().expect("a narinfo"))
+    /// Returns the newest build of [`DRV`].
+    async fn build(&self) -> Option<Build> {
+        let value = self.newest(&Build::TOPIC, DRV).await?;
+        Some(schema::decode(&value).expect("a build"))
     }
 
-    /// Returns the object `name` of `container`.
-    async fn object(&self, container: &str, name: &str) -> Option<Object> {
-        let value = self.newest(container, name).await?;
-        Some(schema::decode(&value).expect("an object event"))
+    /// Returns the newest build of [`DRV`] once one of the declaration's serial has ended.
+    async fn ended(&self) -> Build {
+        let serial = self.declaration.serial;
+        let ended = |build: &Option<Build>| matches!(build, Some(Build { serial: of, stage: BuildStage::Done(_), .. }) if *of == serial);
+        once(|| self.build(), ended).await.expect("a build")
     }
 
-    /// Waits until the cache answers.
-    async fn served(&self) {
-        let status = until(|| asked(self.cache(), "/nix-cache-info")).await;
-        assert_eq!(status, 200);
-    }
-
-    /// Waits until `component` runs on `to` and no longer on `from`.
-    async fn moved(&self, component: &str, from: &str, to: &str) {
-        let placed = || {
-            let (from, to) = (
-                self.locket.host(from).status(),
-                self.locket.host(to).status(),
-            );
-            let running = to.components.get(component) == Some(&schema::kernel::State::Running);
-            std::future::ready(running && !from.components.contains_key(component))
-        };
-        once(placed, |moved| *moved).await;
-    }
-
-    /// Publishes [`DRV`] on `locket:derivation@1`.
-    async fn derive(&self) {
-        let derivation = Derivation {
-            path: StorePath(DRV.into()),
-            platform: Platform::X86_64Linux,
-        };
-        self.put(&Derivation::TOPIC, DRV, Some(schema::encode(&derivation)))
-            .await;
-    }
-
-    /// Returns the newest run of [`DRV`].
-    async fn run(&self) -> Option<Run> {
-        let value = self.newest(&Run::TOPIC, DRV).await?;
-        Some(schema::decode(&value).expect("a run"))
-    }
-
-    /// Returns every run of [`DRV`], in order.
-    async fn runs(&self) -> Vec<Run> {
-        let events = self.events(&Run::TOPIC).await;
+    /// Returns every build of [`DRV`], in order.
+    async fn builds(&self) -> Vec<Build> {
+        let events = self.events(&Build::TOPIC).await;
         let of = events.into_iter().filter(|event| event.key == DRV);
-        let decode = |value: Vec<u8>| schema::decode(&value).expect("a run");
+        let decode = |value: Vec<u8>| schema::decode(&value).expect("a build");
         of.filter_map(|event| event.value).map(decode).collect()
     }
+}
 
-    /// Returns whether the store of `host` holds the blob `hash` whole.
-    async fn holds(&self, host: &str, hash: Hash) -> bool {
-        let holds = self.locket.blob(host).holds(hash).await;
-        holds.expect("the store answers")
-    }
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_builder_of_a_platform_makes_what_the_declaration_states_once_roots_it_and_publishes_it_built_for_its_serial()
+ {
+    let store = Store::new(&[], false);
+    let mut test = built(&store).await;
+    test.state().await;
+    let build = test.ended().await;
+    assert_eq!(build.stage, BuildStage::Done(Ok(())));
+    let realised = format!("{DRV}^*");
+    assert_eq!(store.count(&["nix", "build", &realised]), 1);
+    let root = format!("/nix/var/nix/gcroots/locket/built-{}", "b".repeat(32));
+    assert!(store.count(&["--add-root", &root, OUT]) > 0, "it is rooted");
+    let stages: Vec<BuildStage> = test
+        .builds()
+        .await
+        .into_iter()
+        .map(|build| build.stage)
+        .collect();
+    assert_eq!(stages, [BuildStage::Building, BuildStage::Done(Ok(()))]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_that_fails_is_published_with_nix_s_last_lines_and_begun_again_at_the_next_serial_alone()
+ {
+    let store = Store::new(&[], true);
+    let mut test = built(&store).await;
+    test.state().await;
+    let build = test.ended().await;
+    assert_eq!(build.stage, BuildStage::Done(Err(FAILED.into())));
+    test.publish(&test.signed()).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(store.count(&["nix", "build"]), 1);
+    assert_eq!(store.count(&["--add-root"]), 0);
+    test.state().await;
+    let again = test.ended().await;
+    assert_eq!(again.serial, build.serial + 1);
+    assert_eq!(store.count(&["nix", "build"]), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_path_the_builder_holds_is_rooted_and_not_built() {
+    let store = Store::new(&[OUT], false);
+    let mut test = built(&store).await;
+    test.state().await;
+    let rooted = {
+        let store = store.clone();
+        move || std::future::ready(store.count(&["--add-root", OUT]))
+    };
+    once(rooted, |rooted| *rooted > 0).await;
+    assert_eq!(store.count(&["nix", "build"]), 0);
+    assert!(test.builds().await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_built_component_imports_and_exports_exactly_what_its_world_wit_states() {
+    worlds(&[(NIX, source(NIX))]).await;
 }
 
 /// How a run of the real nix ended.
 #[derive(Debug)]
 struct Ran {
     success: bool,
-    stdout: String,
+    stdout: Vec<u8>,
     stderr: String,
 }
 
-/// The real nix: its configuration, caches, store and temporary files in a directory of its own.
+/// The real nix: its configuration, caches, store and temporary files in a directory of its own,
+/// and no substituter.
 #[derive(Debug)]
 struct Nix {
     directory: tempfile::TempDir,
@@ -248,10 +298,11 @@ impl Nix {
         self.directory.path().join(name).display().to_string()
     }
 
-    /// Runs `nix` with `arguments` on its store, and prints it and how it ended.
-    async fn run(&self, arguments: Vec<String>) -> Ran {
-        let mut command = tokio::process::Command::new(NIX);
-        command
+    /// Runs `program` with `arguments` on its store, fed `stdin`, and prints it and how it
+    /// ended.
+    async fn run(&self, program: &str, arguments: &[String], stdin: &[u8]) -> Ran {
+        let mut process = tokio::process::Command::new(program);
+        process
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", self.path("home"))
@@ -261,24 +312,42 @@ impl Nix {
             .env("XDG_DATA_HOME", self.path("data"))
             .env("XDG_STATE_HOME", self.path("state"))
             .env("TMPDIR", self.path("tmp"))
-            .args(&arguments)
+            .args(arguments)
             .args(["--store", &self.path("store")])
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let output = within(300, command.output()).await.expect("nix runs");
+        let mut child = process.spawn().expect("nix starts");
+        let mut input = child.stdin.take().expect("its standard input");
+        let stdin = stdin.to_vec();
+        let fed = tokio::spawn(async move {
+            drop(input.write_all(&stdin).await);
+        });
+        let output = within(300, child.wait_with_output())
+            .await
+            .expect("nix runs");
+        drop(fed.await);
         let ran = Ran {
             success: output.status.success(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stdout: output.stdout,
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         };
         println!(
-            "$ nix {}\n{}\n{}{}",
+            "$ {} {}\n{}\n{}",
+            program,
             arguments.join(" "),
             output.status,
-            ran.stdout,
             ran.stderr
         );
         ran
+    }
+
+    /// Runs `nix-store` with `arguments` on its store, fed `stdin`.
+    async fn store(&self, arguments: &[&str], stdin: &[u8]) -> Ran {
+        let arguments = arguments.iter().map(|&argument| argument.to_owned());
+        let command = nix_store(arguments);
+        self.run(&command.program, &command.arguments, stdin).await
     }
 
     /// Builds `attribute` of `closure.nix`, and returns its output's path.
@@ -291,430 +360,68 @@ impl Nix {
             "--print-out-paths",
             "--file",
             &file,
+            attribute,
         ];
-        let ran = self
-            .run(
-                nix(strings(&arguments)
-                    .into_iter()
-                    .chain([attribute.to_owned()]))
-                .arguments,
-            )
-            .await;
+        let arguments = arguments.iter().map(|&argument| argument.to_owned());
+        let command = nix_store::proc::nix(arguments);
+        let ran = self.run(&command.program, &command.arguments, &[]).await;
         assert!(ran.success, "`{attribute}` builds");
-        ran.stdout.trim().parse().expect("a store path")
+        String::from_utf8_lossy(&ran.stdout)
+            .trim()
+            .parse()
+            .expect("a store path")
     }
 
-    /// Publishes `paths` to `cache` as the nix components do.
-    async fn publish(&self, cache: Cache, paths: &[&StorePath]) -> Ran {
-        self.run(nix(cache.publish(paths.iter().copied())).arguments)
-            .await
-    }
-
-    /// Substitutes `path` from `cache` as the nix components do.
-    async fn substitute(&self, cache: Cache, path: &StorePath) -> Ran {
-        let mut arguments = strings(&["build", "--no-link"]);
-        arguments.extend(cache.substitute());
-        arguments.push(path.to_string());
-        self.run(nix(arguments).arguments).await
-    }
-
-    /// Returns the bytes of the file `path` in its store.
-    fn read(&self, path: &StorePath) -> Option<Vec<u8>> {
-        std::fs::read(format!("{}{path}", self.path("store"))).ok()
+    /// Returns those of `paths` its store does not hold.
+    async fn missing(&self, paths: &[&str]) -> Vec<StorePath> {
+        let words = ["--check-validity", "--print-invalid"]
+            .into_iter()
+            .chain(paths.iter().copied());
+        let ran = self.store(&words.collect::<Vec<_>>(), &[]).await;
+        assert!(ran.success, "the store answers");
+        nix_store::store::paths(&ran.stdout).expect("store paths")
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn nix_copy_publishes_each_path_as_a_narinfo_event_and_its_nar_as_an_object_of_its_size() {
-    let test = built(&[STORE], &[], |builder| builder).await;
-    test.served().await;
-    let source = Nix::new();
-    let (a, b) = (source.build("a").await, source.build("b").await);
-    assert!(source.publish(test.cache(), &[&b]).await.success);
-    for path in [&a, &b] {
-        let narinfo = test.narinfo(path).await.expect("a narinfo event");
-        assert_eq!(&narinfo.path, path);
-        let object = test.object(&NAR, &narinfo.nar).await.expect("an object");
-        assert_eq!(object.size, narinfo.size);
-    }
-    let narinfo = test.narinfo(&b).await.expect("the narinfo of `b`");
-    assert_eq!(narinfo.references, [a]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_empty_store_substitutes_a_published_path_from_the_cache() {
-    let test = built(&[STORE], &[], |builder| builder).await;
-    test.served().await;
-    let source = Nix::new();
-    let b = source.build("b").await;
-    assert!(source.publish(test.cache(), &[&b]).await.success);
-    let empty = Nix::new();
-    assert!(empty.substitute(test.cache(), &b).await.success);
-    assert_eq!(empty.read(&b), source.read(&b));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_path_the_cache_lacks_is_not_found_and_nix_builds_it_itself() {
-    let test = built(&[STORE], &[], |builder| builder).await;
-    test.served().await;
-    let a = Nix::new().build("a").await;
-    let narinfo = format!("/{}.narinfo", a.hash_part());
-    assert_eq!(asked(test.cache(), &narinfo).await.expect("an answer"), 404);
-    let other = Nix::new();
-    let file = other.path("closure.nix");
-    let mut arguments = strings(&[
-        "build",
-        "--impure",
-        "--no-link",
-        "--print-out-paths",
-        "--file",
-        &file,
-        "a",
-    ]);
-    arguments.extend(test.cache().substitute());
-    let ran = other.run(nix(arguments).arguments).await;
-    assert!(ran.success);
-    assert_eq!(ran.stdout.trim(), a.to_string());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_narinfo_whose_nar_is_missing_fails_the_substitution_with_nix_s_error() {
-    let test = built(&[STORE], &[], |builder| builder).await;
-    test.served().await;
-    let source = Nix::new();
-    let b = source.build("b").await;
-    assert!(source.publish(test.cache(), &[&b]).await.success);
-    let narinfo = test.narinfo(&b).await.expect("a narinfo event");
-    test.put(&NAR, &narinfo.nar, None).await;
-    let empty = Nix::new();
-    let ran = empty.substitute(test.cache(), &b).await;
-    assert!(!ran.success);
-    assert_eq!(empty.read(&b), None);
-    assert!(ran.stderr.contains(&narinfo.nar), "{}", ran.stderr);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn publishing_a_path_twice_puts_nothing_the_second_time() {
-    let test = built(&[STORE], &[], |builder| builder).await;
-    test.served().await;
-    let source = Nix::new();
-    let b = source.build("b").await;
-    assert!(source.publish(test.cache(), &[&b]).await.success);
-    let counted = async || {
-        let (narinfos, nars) = (
-            test.events(&Published::TOPIC).await,
-            test.events(&NAR).await,
-        );
-        (narinfos.len(), nars.len())
-    };
-    let first = counted().await;
-    assert_eq!(first, (2, 2));
-    assert!(source.publish(test.cache(), &[&b]).await.success);
-    assert_eq!(counted().await, first);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_closure_s_narinfos_are_published_after_their_references() {
-    let test = built(&[STORE], &[], |builder| builder).await;
-    test.served().await;
-    let source = Nix::new();
+async fn a_closure_one_store_exports_is_imported_whole_by_another_each_path_after_its_references() {
+    let (source, target) = (Nix::new(), Nix::new());
     let c = source.build("c").await;
-    let (a, b) = (source.build("a").await, source.build("b").await);
-    assert!(source.publish(test.cache(), &[&c]).await.success);
-    let events = test.events(&Published::TOPIC).await;
-    let at = |path: &StorePath| -> Vec<Offset> {
-        let of = events.iter().filter(|event| event.key == path.hash_part());
-        of.map(|event| event.offset).collect()
-    };
-    let (a, b, c) = (at(&a), at(&b), at(&c));
-    assert_eq!((a.len(), b.len(), c.len()), (1, 1, 1), "each path once");
-    assert!(a[0] < b[0] && b[0] < c[0], "{a:?} {b:?} {c:?}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_path_published_through_the_cache_on_one_host_is_substituted_from_the_cache_on_another() {
-    let mut test = built(&[STORE], &[], |builder| builder).await;
-    test.served().await;
-    let source = Nix::new();
-    let b = source.build("b").await;
-    assert!(source.publish(test.cache(), &[&b]).await.success);
-    test.declare(|declaration| {
-        let cache = declaration
-            .components
-            .get_mut(CACHE)
-            .expect("the cache is declared");
-        cache.hosts = vec![schema::Name::from_static(OTHER)];
-    });
-    test.moved(CACHE, STORE, OTHER).await;
-    test.served().await;
-    let empty = Nix::new();
-    assert!(empty.substitute(test.cache(), &b).await.success);
-    assert_eq!(empty.read(&b), source.read(&b));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_nar_larger_than_nix_cache_s_memory_passes_through_it_both_ways() {
-    const MEMORY: u64 = 32 << 20;
-    let test = built(&[STORE], &[], |builder| {
-        builder.edit(CACHE, |cache| cache.memory = MEMORY)
-    })
-    .await;
-    test.served().await;
-    let source = Nix::new();
-    let large = source.build("large").await;
-    assert!(source.publish(test.cache(), &[&large]).await.success);
-    let narinfo = test.narinfo(&large).await.expect("a narinfo event");
-    assert!(narinfo.size > MEMORY, "{}", narinfo.size);
-    let empty = Nix::new();
-    assert!(empty.substitute(test.cache(), &large).await.success);
-    let read = empty.read(&large).expect("the path is substituted");
-    assert_eq!(read.len(), 50 << 20);
-    assert_eq!(Some(read), source.read(&large));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn after_a_declaration_that_no_longer_reaches_a_path_its_narinfo_and_nar_are_removed_and_one_still_reached_is_kept()
- {
-    let mut test = built(&[STORE], &[], |builder| builder).await;
-    test.served().await;
-    let source = Nix::new();
-    let c = source.build("c").await;
-    let (a, b) = (source.build("a").await, source.build("b").await);
-    assert!(source.publish(test.cache(), &[&c]).await.success);
-    let nar = test.narinfo(&c).await.expect("the narinfo of `c`").nar;
-    test.declare(|declaration| {
-        let host = declaration.hosts.get_mut(OTHER).expect("a host");
-        host.system = Some(b.clone());
-    });
-    test.publish(&test.signed()).await;
-    once(|| test.narinfo(&c), Option::is_none).await;
-    let nars = NAR;
-    once(|| test.object(&nars, &nar), Option::is_none).await;
-    for path in [&a, &b] {
-        let narinfo = test.narinfo(path).await.expect("a narinfo still reached");
-        assert!(test.object(&NAR, &narinfo.nar).await.is_some(), "{path}");
-    }
-    let status = async |path: &StorePath| {
-        asked(test.cache(), &format!("/{}.narinfo", path.hash_part()))
-            .await
-            .expect("an answer")
-    };
-    assert_eq!((status(&b).await, status(&c).await), (200, 404));
-}
-
-/// The test locket's stand-in `nix`: it records each command, builds [`DRV`] to [`OUT`] or fails
-/// as nix does, and copies.
-#[derive(Debug, Clone, Default)]
-struct StandIn {
-    commands: Arc<Mutex<Vec<Vec<String>>>>,
-}
-
-impl StandIn {
-    /// Returns the program, which fails each build where `fails`.
-    fn program(
-        &self,
-        fails: bool,
-    ) -> impl Fn(Command, Vec<u8>) -> std::future::Ready<Output> + Send + Sync + 'static {
-        let commands = Arc::clone(&self.commands);
-        move |command: Command, _| {
-            let building = command.arguments.iter().any(|argument| argument == "build");
-            commands
-                .lock()
-                .expect("the commands")
-                .push(command.arguments);
-            let output = match (building, fails) {
-                (true, false) => Output {
-                    stdout: format!(r#"[{{"drvPath":"{DRV}","outputs":{{"out":"{OUT}"}}}}]"#).into(),
-                    stderr: [
-                        r#"@nix {"action":"start","id":1,"level":0,"parent":0,"text":"","type":104}"#,
-                        r#"@nix {"action":"result","fields":[0,1,1,0],"id":1,"type":105}"#,
-                        r#"@nix {"action":"result","fields":[1,1,0,0],"id":1,"type":105}"#,
-                        r#"@nix {"action":"stop","id":1}"#,
-                    ]
-                    .join("\n")
-                    .into(),
-                    status: 0,
-                },
-                (true, true) => Output {
-                    stdout: Vec::new(),
-                    stderr: format!(
-                        r#"@nix {{"action":"msg","level":0,"msg":"error: builder for '{DRV}' failed with exit code 1"}}"#
-                    )
-                    .into(),
-                    status: 1,
-                },
-                (false, _) => Output::default(),
-            };
-            std::future::ready(output)
-        }
-    }
-
-    /// Returns how many commands named `subcommand`.
-    fn count(&self, subcommand: &str) -> usize {
-        let commands = self.commands.lock().expect("the commands");
-        let named =
-            |arguments: &&Vec<String>| arguments.iter().any(|argument| argument == subcommand);
-        commands.iter().filter(named).count()
-    }
-}
-
-/// Returns whether `run` is the outcome of a build.
-fn ended(run: &Option<Run>) -> bool {
-    matches!(
-        run,
-        Some(Run {
-            state: State::Built { .. } | State::Failed { .. },
-            ..
-        })
-    )
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn two_builders_told_one_derivation_realise_it_once_and_publish_its_outcome_once() {
-    let stand_in = StandIn::default();
-    let test = built(&[], &HOSTS, |builder| {
-        builder.program(NIX, stand_in.program(false))
-    })
-    .await;
-    test.publish(&test.signed()).await;
-    test.derive().await;
-    let run = once(|| test.run(), ended).await;
-    assert!(
-        matches!(
-            run,
-            Some(Run {
-                state: State::Built { .. },
-                ..
-            })
-        ),
-        "{run:?}"
-    );
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(stand_in.count("build"), 1);
-    let runs = test.runs().await;
-    let built = runs
-        .iter()
-        .filter(|run| matches!(run.state, State::Built { .. }));
-    assert_eq!(built.count(), 1, "{runs:?}");
-    let builders: BTreeSet<&str> = runs
-        .iter()
-        .filter_map(|run| match &run.state {
-            State::Building { host, .. } => Some(host.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(builders.len(), 1, "{runs:?}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_derivation_whose_claim_s_builder_is_no_longer_declared_is_taken_over() {
-    let stand_in = StandIn::default();
-    let test = built(&[], &[STORE], |builder| {
-        builder.program(NIX, stand_in.program(false))
-    })
-    .await;
-    test.publish(&test.signed()).await;
-    let gone = Run {
-        derivation: StorePath(DRV.into()),
-        state: State::Building {
-            host: schema::Name::from_static("gone"),
-            built: 0,
-            line: String::new(),
-        },
-    };
-    test.put(&Run::TOPIC, DRV, Some(schema::encode(&gone)))
+    let requisites = source.store(&["--query", "--requisites", &c.0], &[]).await;
+    let closure = nix_store::store::paths(&requisites.stdout).expect("store paths");
+    assert_eq!(closure.len(), 3);
+    let paths: Vec<&str> = closure.iter().rev().map(|path| path.0.as_str()).collect();
+    let exported = source
+        .store(&[&["--export"], paths.as_slice()].concat(), &[])
         .await;
-    test.derive().await;
-    let run = once(|| test.run(), ended).await;
+    assert!(exported.success);
+    let all: Vec<&str> = closure.iter().map(|path| path.0.as_str()).collect();
+    assert_eq!(target.missing(&all).await.len(), 3);
+    assert!(target.store(&["--import"], &exported.stdout).await.success);
+    assert_eq!(target.missing(&all).await, []);
     assert!(
-        matches!(
-            run,
-            Some(Run {
-                state: State::Built { .. },
-                ..
-            })
-        ),
-        "{run:?}"
-    );
-    let runs = test.runs().await;
-    assert_eq!(runs.first(), Some(&gone));
-    assert!(
-        runs.iter()
-            .any(|run| matches!(&run.state, State::Building { host, .. } if host == STORE)),
-        "{runs:?}"
-    );
-    assert_eq!(stand_in.count("build"), 1);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_build_that_fails_publishes_failed_with_nix_s_last_lines_and_changes_nothing_else() {
-    let stand_in = StandIn::default();
-    let test = built(&[], &[STORE], |builder| {
-        builder.program(NIX, stand_in.program(true))
-    })
-    .await;
-    test.publish(&test.signed()).await;
-    test.derive().await;
-    let run = once(|| test.run(), ended).await;
-    let Some(Run {
-        state: State::Failed { host, reason },
-        ..
-    }) = run
-    else {
-        panic!("the build fails: {run:?}");
-    };
-    assert_eq!(host, STORE);
-    assert_eq!(
-        reason,
-        format!("error: builder for '{DRV}' failed with exit code 1")
-    );
-    assert_eq!(stand_in.count("copy"), 0);
-    assert!(test.events(&COMPONENT).await.is_empty());
-    assert!(test.events(&Published::TOPIC).await.is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_built_component_is_an_object_of_locket_component_whose_bytes_are_the_output_s_file() {
-    let stand_in = StandIn::default();
-    let test = built(&[], &[STORE], |builder| {
-        builder.program(NIX, stand_in.program(false))
-    })
-    .await;
-    let bytes = b"\0asm\x0d\0\x01\0 a component".to_vec();
-    let name = OUT.trim_start_matches("/nix/store/");
-    let directory = test
-        .locket
-        .directories(STORE)
-        .root
-        .join("nix/store")
-        .join(name);
-    std::fs::create_dir_all(&directory).expect("the output's directory is created");
-    std::fs::write(directory.join("component.wasm"), &bytes).expect("the file is written");
-    test.publish(&test.signed()).await;
-    test.derive().await;
-    let run = once(|| test.run(), ended).await;
-    let Some(Run {
-        state: State::Built { outputs, component },
-        ..
-    }) = run
-    else {
-        panic!("the build succeeds: {run:?}");
-    };
-    let object = Object {
-        hash: Hash::of(&bytes),
-        size: bytes.len() as u64,
-    };
-    assert_eq!(outputs, [StorePath(OUT.into())]);
-    assert_eq!(component, Some(object));
-    let held = test.object(&COMPONENT, &format!("{name}.wasm")).await;
-    assert_eq!(held, Some(object));
-    assert!(
-        test.holds(STORE, object.hash).await,
-        "the builder's store holds the blob"
+        target.store(&["--import"], &exported.stdout).await.success,
+        "again, it adds nothing"
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn each_built_component_imports_and_exports_exactly_what_its_world_wit_states() {
-    worlds(&[CACHE, NIX].map(|name| (name, source(name)))).await;
+async fn an_import_of_a_path_whose_references_the_store_lacks_is_refused() {
+    let (source, target) = (Nix::new(), Nix::new());
+    let c = source.build("c").await;
+    let exported = source.store(&["--export", &c.0], &[]).await;
+    assert!(exported.success);
+    assert!(!target.store(&["--import"], &exported.stdout).await.success);
+    assert_eq!(target.missing(&[&c.0]).await, [c]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_substitution_passes_over_a_path_no_substituter_holds() {
+    let (source, target) = (Nix::new(), Nix::new());
+    let c = source.build("c").await;
+    let ran = target
+        .store(&["--realise", "--ignore-unknown", &c.0], &[])
+        .await;
+    assert!(ran.success, "{}", ran.stderr);
+    assert_eq!(target.missing(&[&c.0]).await, [c]);
 }

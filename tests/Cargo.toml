@@ -24,6 +24,8 @@ blob = { workspace = true, features = ["test-utils"] }
 verify.workspace = true
 nix-store.workspace = true
 serde_json.workspace = true
+# A locket's file as nix reads it, which the command's stand-in nix prints.
+toml.workspace = true
 url.workspace = true
 bytes.workspace = true
 futures.workspace = true

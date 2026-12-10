@@ -1,7 +1,0 @@
-memory = "128 MiB"
-runs = ["command"]
-
-[grants]
-filesystem = { "/nix/store" = "read", "directory" = "read" }
-proc = ["nix"]
-topics = { "locket:derivation@1" = ["read", "produce"] }

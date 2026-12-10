@@ -5,16 +5,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use expect_test::expect;
 use identity::{Credential, Names, Root, Seed};
 use schema::Name;
-use schema::declaration::{Platform, Problem, Setting, Source, World};
-use schema::deploy::{App, Derivation, Evaluated, Forward, Host, Network, Secrets};
-use schema::interface::{DEPLOY, DNS, HTTP_HANDLER, MACHINE, OPENER};
-use schema::provider::dns::{Kind, Record};
-use schema::provider::machine;
+use schema::declaration::{Built, Platform, Problem, Setting, Source as Running, World};
+use schema::interface::{DNS, HTTP_HANDLER, MACHINE, OPENER};
+use schema::nix::{Derivation, StorePath};
+use schema::provider::dns::Kind;
+use schema::provider::machine::Ports;
 
 use super::*;
+use crate::evaluated::Stated as Record;
+use crate::files::tests::read;
 
-/// The locket of the tests: `exeter`, a store host and the edge, made by Google Cloud; `forge`,
-/// a builder of its platform; `laptop`, a Mac and a builder of its own; and the app `site`.
+/// The locket of the tests: `exeter`, a host of the log and the objects and the edge, made by
+/// Google Cloud; `forge`, a builder of its platform; `laptop`, a Mac and a builder of its own; and
+/// the app `site`.
 const LOCKET: &str = r#"
     [locket]
     name = "home"
@@ -22,7 +25,7 @@ const LOCKET: &str = r#"
     [hosts.exeter]
     platform = "x86_64-linux"
     machine = { google-cloud = { account = "project-1", zone = "australia-southeast1-b" } }
-    roles = ["store", "edge"]
+    roles = ["log", "object", "edge"]
     modules = ["base", "mail/stalwart"]
     users = ["dyl"]
 
@@ -41,7 +44,7 @@ const LOCKET: &str = r#"
     [apps.site]
     source = "github:example/site"
     hosts = ["exeter"]
-    names = ["example.org"]
+    hostnames = ["example.org"]
 "#;
 
 /// The locket's sealed files.
@@ -50,6 +53,12 @@ const SEALED: [&str; 4] = [
     "modules/dev/git/secrets/git-token.secret",
     "users/dyl/secrets/mail-password.secret",
     "accounts/cloudflare/token.secret",
+];
+
+/// The locket's accounts.
+const ACCOUNTS: [(&str, &str); 2] = [
+    ("accounts/cloudflare/example.org.toml", ""),
+    ("accounts/google-cloud/project-1.toml", ""),
 ];
 
 fn name(text: &str) -> Name {
@@ -62,15 +71,7 @@ fn files() -> Files {
 
 /// Returns the files of the locket `text` states, with the accounts and sealed files of the tests.
 fn stating(text: &str) -> Files {
-    Files::parse(
-        [
-            (Files::LOCKET, text),
-            ("accounts/cloudflare/example.org.toml", ""),
-            ("accounts/google-cloud/project-1.toml", ""),
-        ],
-        SEALED,
-    )
-    .expect("the files")
+    Files::parse(&read(&[(Files::LOCKET, text)]), ACCOUNTS, SEALED).expect("the files")
 }
 
 /// A component of the release, running at `runs`, importing `imports` and exporting `exports`,
@@ -94,18 +95,9 @@ fn release() -> BTreeMap<Name, Stated> {
         (name("nix-darwin"), stated(r#"["darwin"]"#, &[], &[], "")),
         (name("nix"), stated(r#"["builder"]"#, &[], &[], "")),
         (
-            name("nix-cache"),
-            stated(
-                r#"["nixos", "darwin", "command"]"#,
-                &[],
-                &[],
-                "[settings]\nport = \"5000\"\n[grants]\nsockets = { loopback = [\"port\"] }",
-            ),
-        ),
-        (
             name("reverse-proxy"),
             stated(
-                r#"["edge", "network"]"#,
+                r#"["edge", "hostnames"]"#,
                 &[HTTP_HANDLER],
                 &[HTTP_HANDLER],
                 "",
@@ -113,12 +105,12 @@ fn release() -> BTreeMap<Name, Stated> {
         ),
         (name("secrets"), stated(r#"["nixos"]"#, &[], &[OPENER], "")),
         (
-            name("deploy"),
+            name("hypervisor"),
             stated(
                 r#"["command"]"#,
                 &[],
-                &[DEPLOY],
-                "[grants]\nfilesystem = { \"directory\" = \"read\" }",
+                &[MACHINE],
+                "[grants]\nfilesystem = { \"images\" = \"read\" }",
             ),
         ),
         (
@@ -133,30 +125,50 @@ fn release() -> BTreeMap<Name, Stated> {
     ])
 }
 
-fn derivation(path: &str, platform: machine::Platform) -> Derivation {
-    Derivation {
-        path: format!("/nix/store/{path}.drv"),
-        platform,
-    }
+/// Returns the store path of `name`.
+fn path(name: &str) -> StorePath {
+    StorePath(format!(
+        "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-{name}"
+    ))
 }
 
+/// A hostname as a test states it: the name, its ports with each one's port on the host, and its
+/// records.
+type Served<'a> = (&'a str, &'a [(u16, u16)], &'a [(Kind, &'a str)]);
+
+/// A host's evaluation: its system on `platform`, its hostnames, the TCP ports its vendor's
+/// firewall admits, and the sealed files its units and users read.
 fn host(
-    network: Vec<Network>,
+    platform: Platform,
+    hostnames: &[Served<'_>],
     firewall: &[u16],
     services: &[&str],
     users: &[(&str, &[&str])],
-) -> Host {
+) -> Evaluation {
     let owned = |items: &[&str]| items.iter().map(|&item| item.to_owned()).collect();
-    Host {
-        system: derivation(
-            "0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system",
-            machine::Platform::X8664Linux,
-        ),
-        network,
-        firewall: machine::Ports {
-            tcp: firewall.to_vec(),
-            udp: Vec::new(),
+    Evaluation {
+        configuration: String::new(),
+        system: System {
+            path: path("system"),
+            derivation: path("system.drv"),
         },
+        platform,
+        hostnames: hostnames
+            .iter()
+            .map(|&(name, ports, records)| {
+                let hostname = Hostname {
+                    ports: ports.iter().copied().collect(),
+                    records: records
+                        .iter()
+                        .map(|&(kind, value)| Record {
+                            kind,
+                            value: value.to_owned(),
+                        })
+                        .collect(),
+                };
+                (name.to_owned(), hostname)
+            })
+            .collect(),
         secrets: Secrets {
             services: owned(services),
             users: users
@@ -164,56 +176,72 @@ fn host(
                 .map(|&(user, names)| (user.to_owned(), owned(names)))
                 .collect(),
         },
+        firewall: Ports {
+            tcp: firewall.to_vec(),
+            udp: Vec::new(),
+        },
+    }
+}
+
+/// The site, as nix evaluates its flake.
+fn site() -> Flake {
+    Flake {
+        locked: "github:example/site/0c7ydlc".into(),
+        built: Built {
+            path: path("site"),
+            derivation: Derivation {
+                path: path("site.drv"),
+                platform: Platform::X86_64Linux,
+            },
+        },
+        world: World {
+            imports: Vec::new(),
+            exports: vec![HTTP_HANDLER.into()],
+        },
+        component: None,
     }
 }
 
 /// What nix states of the locket: `exeter` serves mail on 443 and 25 and reads sealed files;
-/// `site` is built.
+/// the site is evaluated.
 fn evaluated() -> Evaluated {
-    let mail = Network {
-        name: "mail.example.org".into(),
-        ports: vec![
-            Forward {
-                port: 443,
-                to: 10443,
-            },
-            Forward {
-                port: 25,
-                to: 10025,
-            },
-        ],
-        records: vec![Record {
-            name: "mail.example.org".into(),
-            kind: Kind::Mx,
-            value: "10 mail.example.org".into(),
-        }],
-    };
+    let mail: &[Served<'_>] = &[(
+        "mail.example.org",
+        &[(443, 10443), (25, 10025)],
+        &[(Kind::Mx, "10 mail.example.org")],
+    )];
     let exeter = host(
-        vec![mail],
+        Platform::X86_64Linux,
+        mail,
         &[25, 80, 443],
         &["resend-key"],
         &[("dyl", &["mail-password", "git-token"])],
     );
-    let site = App {
-        locked: "github:example/site/0c7ydlc".into(),
-        derivation: derivation("site", machine::Platform::X8664Linux),
-        imports: Vec::new(),
-        exports: vec![HTTP_HANDLER.into()],
-        requirements: None,
-    };
+    let hosts = BTreeMap::from([
+        (name("exeter"), exeter),
+        (
+            name("forge"),
+            host(Platform::X86_64Linux, &[], &[], &[], &[]),
+        ),
+        (
+            name("laptop"),
+            host(Platform::Aarch64Darwin, &[], &[], &[], &[]),
+        ),
+    ]);
     Evaluated {
-        hosts: vec![
-            ("exeter".into(), exeter),
-            ("forge".into(), host(Vec::new(), &[], &[], &[])),
-            ("laptop".into(), host(Vec::new(), &[], &[], &[])),
-        ],
-        apps: vec![("site".into(), site)],
+        hosts: BTreeMap::from([(name("home"), hosts)]),
+        apps: BTreeMap::from([(name("site"), site())]),
     }
 }
 
-/// What exists: a key for each host, `exeter`'s system, the site's output, each sealed file
-/// sealed, the command's settings and the Cloudflare token.
-fn exists() -> Exists {
+/// Returns the evaluation of the host `host` of `evaluated`, to change.
+fn of<'a>(evaluated: &'a mut Evaluated, host: &str) -> &'a mut Evaluation {
+    let hosts = evaluated.hosts.get_mut("home").expect("the locket");
+    hosts.get_mut(host).expect("the host")
+}
+
+/// What the key derives: a credential for each host, and each sealed file sealed.
+fn keys() -> Keys {
     let root = Seed::<Root>::generate();
     let hosts = ["exeter", "forge", "laptop"].map(name);
     let (secrets, _) =
@@ -225,40 +253,22 @@ fn exists() -> Exists {
             .or_default();
         to.insert(secret.host, vec![7]);
     }
-    Exists {
-        serial: 1,
+    Keys {
         credentials: hosts
             .iter()
             .map(|host| (host.clone(), credential(&root, host)))
             .collect(),
-        systems: BTreeMap::from([(
-            name("exeter"),
-            "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system"
-                .parse()
-                .expect("a path"),
-        )]),
-        apps: BTreeMap::from([(
-            name("site"),
-            "/nix/store/1b5mx3nqzqvzkl2x6a2rld8hs0m2d3gx-site"
-                .parse()
-                .expect("a path"),
-        )]),
         sealed,
-        given: BTreeMap::from([
-            ("directory".to_owned(), "/home/dyl/locket".to_owned()),
-            ("port".to_owned(), "5011".to_owned()),
-        ]),
-        tokens: BTreeMap::from([(name("cloudflare"), "cf-token".to_owned())]),
     }
 }
 
-/// Returns the bytes of the credential of the host `host` of the locket `home` under `root`.
-fn credential(root: &Seed<Root>, host: &Name) -> Vec<u8> {
+/// Returns the credential of the host `host` of the locket `home` under `root`.
+fn credential(root: &Seed<Root>, host: &Name) -> Credential<identity::Host> {
     let names = Names {
         locket: name("home"),
         host: host.clone(),
     };
-    Credential::new(root, names, None).to_bytes().to_vec()
+    Credential::new(root, names, None)
 }
 
 fn locket_of(files: &Files) -> &Locket {
@@ -267,18 +277,19 @@ fn locket_of(files: &Files) -> &Locket {
 
 fn declared() -> Declared {
     let files = files();
-    declare(
+    let declared = declare(
         &files,
         locket_of(&files),
         &release(),
         &evaluated(),
-        &exists(),
-    )
-    .expect("the declaration")
+        &keys(),
+        1,
+    );
+    declared.expect("the declaration")
 }
 
-fn refusal(files: &Files, evaluated: &Evaluated, exists: &Exists) -> Error {
-    declare(files, locket_of(files), &release(), evaluated, exists).expect_err("a refusal")
+fn refusal(files: &Files, evaluated: &Evaluated, keys: &Keys) -> Error {
+    declare(files, locket_of(files), &release(), evaluated, keys, 1).expect_err("a refusal")
 }
 
 fn hosts(component: &schema::declaration::Component) -> Vec<&str> {
@@ -292,66 +303,62 @@ fn a_component_of_the_release_runs_on_each_host_of_its_class_and_its_roles() {
     assert_eq!(hosts(&components["nixos"]), ["exeter", "forge"]);
     assert_eq!(hosts(&components["nix-darwin"]), ["laptop"]);
     assert_eq!(hosts(&components["nix"]), ["forge", "laptop"]);
-    assert_eq!(
-        hosts(&components["nix-cache"]),
-        ["exeter", "forge", "laptop"]
-    );
     assert_eq!(hosts(&components["reverse-proxy"]), ["exeter"]);
     assert!(
-        !components.contains_key("deploy"),
-        "deploy runs in the command alone"
+        !components.contains_key("hypervisor"),
+        "it runs in the command alone"
     );
     let log = &components[schema::native::LOG];
     assert_eq!(
         (&log.source, hosts(log)),
-        (&Source::Native, vec!["exeter", "forge", "laptop"])
+        (&Running::Native, vec!["exeter", "forge", "laptop"])
     );
-    assert_eq!(declared.declaration.stores, [name("exeter")]);
-    let exeter = &declared.declaration.hosts["exeter"];
-    assert!(exeter.system.is_some());
-    assert_eq!(declared.declaration.hosts["forge"].system, None);
+    let declaration = &declared.declaration;
+    assert_eq!(declaration.logs, [name("exeter")]);
+    assert_eq!(declaration.objects, [name("exeter")]);
+    assert_eq!(declaration.builders, [name("forge"), name("laptop")]);
+}
+
+// A host's system is the store path nix evaluates and the derivation that makes it, of its
+// platform, stated before anything is built.
+#[test]
+fn each_host_s_system_is_its_evaluated_store_path_and_derivation() {
+    let declaration = declared().declaration;
+    let laptop = declaration.hosts[&name("laptop")].system.clone();
+    let built = laptop.expect("a system");
+    assert_eq!(built.path, path("system"));
+    assert_eq!(built.derivation.path, path("system.drv"));
+    assert_eq!(built.derivation.platform, Platform::Aarch64Darwin);
 }
 
 #[test]
 fn the_command_runs_its_components_and_the_provider_of_each_account_with_its_settings() {
-    let declared = declared();
-    let command: Vec<&str> = declared.command.keys().map(Name::as_str).collect();
-    assert_eq!(
-        command,
-        ["cloudflare", "deploy", "google-cloud", "nix-cache"]
-    );
-    let cloudflare = &declared.command["cloudflare"].settings;
+    let files = files();
+    let tokens = BTreeMap::from([(name("cloudflare"), "cf-token".to_owned())]);
+    let given = BTreeMap::from([("images".to_owned(), "/release/images".to_owned())]);
+    let command = command(&files, &release(), &tokens, &given).expect("the command");
+    let names: Vec<&str> = command.keys().map(Name::as_str).collect();
+    assert_eq!(names, ["cloudflare", "google-cloud", "hypervisor"]);
+    let cloudflare = &command["cloudflare"].settings;
     assert_eq!(cloudflare["token"], Setting::Value("cf-token".into()));
-    assert!(!cloudflare.contains_key("example.org.toml"));
-    let cache = &declared.command["nix-cache"];
-    assert_eq!(cache.settings["port"], Setting::Value("5011".into()));
-    assert_eq!(cache.grants.sockets.loopback, [5011]);
-    let on_hosts = &declared.declaration.components["nix-cache"];
-    assert_eq!(on_hosts.grants.sockets.loopback, [5000]);
-    let deploy = &declared.command["deploy"];
-    assert!(deploy.grants.filesystem.contains_key("/home/dyl/locket"));
-    assert!(deploy.hosts.is_empty());
+    let hypervisor = &command["hypervisor"];
+    assert!(hypervisor.grants.filesystem.contains_key("/release/images"));
+    assert!(hypervisor.hosts.is_empty());
 }
 
 #[test]
-fn an_app_runs_where_the_locket_places_it_once_built_and_serves_its_names() {
+fn an_app_runs_where_the_locket_places_it_from_its_evaluated_output_and_serves_its_hostnames() {
     let declared = declared();
     let site = &declared.declaration.components["site"];
     assert_eq!(hosts(site), ["exeter"]);
     assert_eq!(site.names, ["example.org"]);
     assert_eq!(site.memory, Component::MEMORY);
-    let mut unbuilt = exists();
-    unbuilt.apps.remove("site");
-    let files = files();
-    let declared = declare(
-        &files,
-        locket_of(&files),
-        &release(),
-        &evaluated(),
-        &unbuilt,
-    )
-    .expect("declared");
-    assert!(!declared.declaration.components.contains_key("site"));
+    assert_eq!(site.source, Running::Store(site_built()));
+}
+
+/// The site's output and derivation.
+fn site_built() -> Built {
+    site().built
 }
 
 #[test]
@@ -404,7 +411,10 @@ fn a_unit_reads_its_part_s_file_and_a_user_their_own_or_else_a_part_s() {
 #[test]
 fn a_unit_s_secret_no_part_of_its_host_holds_is_refused() {
     let mut read = evaluated();
-    read.hosts[0].1.secrets.services.push("api-key".into());
+    of(&mut read, "exeter")
+        .secrets
+        .services
+        .push("api-key".into());
     let files = files();
     assert!(matches!(
         secrets(&files, locket_of(&files), &release(), &read),
@@ -415,11 +425,8 @@ fn a_unit_s_secret_no_part_of_its_host_holds_is_refused() {
 #[test]
 fn a_host_that_reads_sealed_files_and_runs_no_opener_is_refused() {
     let mut read = evaluated();
-    read.hosts[2]
-        .1
-        .secrets
-        .users
-        .push(("dyl".into(), vec!["mail-password".into()]));
+    let laptop = &mut of(&mut read, "laptop").secrets.users;
+    laptop.insert("dyl".into(), vec!["mail-password".into()]);
     let files = files();
     assert_eq!(
         secrets(&files, locket_of(&files), &release(), &read),
@@ -428,7 +435,8 @@ fn a_host_that_reads_sealed_files_and_runs_no_opener_is_refused() {
 }
 
 #[test]
-fn a_host_s_network_is_each_name_its_modules_serve_on_a_port_and_the_edges_are_its_edge_hosts() {
+fn a_host_s_network_is_each_hostname_its_modules_serve_on_a_port_and_the_edges_are_its_edge_hosts()
+{
     let declaration = declared().declaration;
     let mail = BTreeMap::from([(443, 10443), (25, 10025)]);
     assert_eq!(
@@ -439,32 +447,49 @@ fn a_host_s_network_is_each_name_its_modules_serve_on_a_port_and_the_edges_are_i
     assert_eq!(declaration.edges, [name("exeter")]);
 }
 
+/// Adds to `host` of `evaluated` the hostname `hostname`, served on `ports`, with `records`.
+fn serve(
+    evaluated: &mut Evaluated,
+    host: &str,
+    hostname: &str,
+    ports: &[(u16, u16)],
+    records: &[(Kind, &str)],
+) {
+    let served = Hostname {
+        ports: ports.iter().copied().collect(),
+        records: records
+            .iter()
+            .map(|&(kind, value)| Record {
+                kind,
+                value: value.to_owned(),
+            })
+            .collect(),
+    };
+    of(evaluated, host)
+        .hostnames
+        .insert(hostname.to_owned(), served);
+}
+
 #[test]
-fn network_places_a_component_on_each_host_whose_modules_serve_a_name_on_a_port() {
+fn hostnames_places_a_component_on_each_host_whose_modules_serve_a_hostname_on_a_port() {
     let mut served = evaluated();
-    served.hosts[1].1.network.push(Network {
-        name: "git.example.org".into(),
-        ports: vec![Forward { port: 22, to: 2222 }],
-        records: Vec::new(),
-    });
-    served.hosts[2].1.network.push(Network {
-        name: "notes.example.org".into(),
-        ports: Vec::new(),
-        records: vec![Record {
-            name: "notes.example.org".into(),
-            kind: Kind::Txt,
-            value: "v=spf1 -all".into(),
-        }],
-    });
+    serve(&mut served, "forge", "git.example.org", &[(22, 2222)], &[]);
+    serve(
+        &mut served,
+        "laptop",
+        "notes.example.org",
+        &[],
+        &[(Kind::Txt, "v=spf1 -all")],
+    );
     let files = files();
-    let declared = declare(&files, locket_of(&files), &release(), &served, &exists())
+    let declared = declare(&files, locket_of(&files), &release(), &served, &keys(), 1)
         .expect("the declaration");
     let proxy = &declared.declaration.components["reverse-proxy"];
     assert_eq!(hosts(proxy), ["exeter", "forge"]);
 }
 
 #[test]
-fn the_relay_s_name_points_at_the_edge() {
+fn the_relay_s_hostname_points_at_the_edge() {
     let text = LOCKET.replace(
         "name = \"home\"",
         "name = \"home\"\n    relay = \"relay.example.org\"",
@@ -490,59 +515,65 @@ fn the_relay_s_name_points_at_the_edge() {
 }
 
 #[test]
-fn a_module_s_name_on_a_port_or_the_relay_on_a_locket_with_no_edge_is_refused() {
-    let text = LOCKET.replace("[\"store\", \"edge\"]", "[\"store\"]");
+fn a_module_s_hostname_on_a_port_or_the_relay_on_a_locket_with_no_edge_is_refused() {
+    let text = LOCKET.replace("[\"log\", \"object\", \"edge\"]", "[\"log\", \"object\"]");
     assert_eq!(
-        refusal(&stating(&text), &evaluated(), &exists()),
+        refusal(&stating(&text), &evaluated(), &keys()),
         Error::Edgeless("mail.example.org".into())
     );
     let mut unserved = evaluated();
-    unserved.hosts[0].1.network.clear();
+    of(&mut unserved, "exeter").hostnames.clear();
     let text = text.replace(
         "name = \"home\"",
         "name = \"home\"\n    relay = \"relay.example.org\"",
     );
     assert_eq!(
-        refusal(&stating(&text), &unserved, &exists()),
+        refusal(&stating(&text), &unserved, &keys()),
         Error::Edgeless("relay.example.org".into())
     );
 }
 
 #[test]
-fn a_module_s_name_on_port_80_is_refused() {
+fn a_module_s_hostname_on_port_80_is_refused() {
     let mut redirected = evaluated();
-    redirected.hosts[0].1.network[0]
-        .ports
-        .push(Forward { port: 80, to: 8080 });
+    let mail = of(&mut redirected, "exeter")
+        .hostnames
+        .get_mut("mail.example.org")
+        .expect("mail");
+    mail.ports.insert(80, 8080);
     assert_eq!(
-        refusal(&files(), &redirected, &exists()),
+        refusal(&files(), &redirected, &keys()),
         Error::Redirected("mail.example.org".into())
     );
 }
 
 #[test]
-fn an_address_record_of_a_name_something_serves_is_refused() {
+fn an_address_record_of_a_hostname_something_serves_is_refused() {
     let mut addressed = evaluated();
-    addressed.hosts[0].1.network[0].records.push(Record {
-        name: "mail.example.org".into(),
+    let mail = of(&mut addressed, "exeter")
+        .hostnames
+        .get_mut("mail.example.org")
+        .expect("mail");
+    mail.records.push(Record {
         kind: Kind::A,
         value: "192.0.2.1".into(),
     });
     assert_eq!(
-        refusal(&files(), &addressed, &exists()),
+        refusal(&files(), &addressed, &keys()),
         Error::Addressed("mail.example.org".into())
     );
 }
 
 #[test]
 fn a_machine_is_held_by_its_vendor_s_provider_with_the_host_s_firewall() {
-    let (files, existing) = (files(), exists());
+    let (files, keys) = (files(), keys());
     let declared = declare(
         &files,
         locket_of(&files),
         &release(),
         &evaluated(),
-        &existing,
+        &keys,
+        1,
     )
     .expect("the declaration");
     let held = &declared.machines[&name("google-cloud")]["project-1"];
@@ -550,20 +581,18 @@ fn a_machine_is_held_by_its_vendor_s_provider_with_the_host_s_firewall() {
     assert_eq!(held[0].host, "exeter");
     assert_eq!(held[0].image, "x86_64-linux.raw.zst");
     assert_eq!(held[0].ports.tcp, [25, 80, 443]);
-    assert_eq!(held[0].credential, existing.credentials[&name("exeter")]);
+    let credential = keys.credentials[&name("exeter")].to_bytes().to_vec();
+    assert_eq!(held[0].credential, credential);
     assert_eq!(held[0].settings, r#"{ zone = "australia-southeast1-b" }"#);
     let text = LOCKET.replace("google-cloud", "hypervisor-cloud");
-    let files = Files::parse(
-        [
-            (Files::LOCKET, text.as_str()),
-            ("accounts/cloudflare/example.org.toml", ""),
-            ("accounts/hypervisor-cloud/project-1.toml", ""),
-        ],
-        SEALED,
-    )
-    .expect("the files");
+    let accounts = [
+        ("accounts/cloudflare/example.org.toml", ""),
+        ("accounts/hypervisor-cloud/project-1.toml", ""),
+    ];
+    let files = Files::parse(&read(&[(Files::LOCKET, text.as_str())]), accounts, SEALED)
+        .expect("the files");
     assert_eq!(
-        refusal(&files, &evaluated(), &exists()),
+        refusal(&files, &evaluated(), &self::keys()),
         Error::Unprovided {
             host: name("exeter"),
             vendor: name("hypervisor-cloud"),
@@ -572,40 +601,32 @@ fn a_machine_is_held_by_its_vendor_s_provider_with_the_host_s_firewall() {
 }
 
 #[test]
-fn a_name_served_twice_is_refused() {
+fn a_hostname_served_twice_is_refused() {
     let mut twice = evaluated();
-    twice.hosts[1].1.network.push(Network {
-        name: "example.org".into(),
-        ports: vec![Forward {
-            port: 443,
-            to: 8443,
-        }],
-        records: Vec::new(),
-    });
+    serve(&mut twice, "forge", "example.org", &[(443, 8443)], &[]);
     assert_eq!(
-        refusal(&files(), &twice, &exists()),
+        refusal(&files(), &twice, &keys()),
         Error::ServedTwice("example.org".into())
     );
     let mut records = evaluated();
-    records.hosts[1].1.network.push(Network {
-        name: "example.org".into(),
-        ports: Vec::new(),
-        records: vec![Record {
-            name: "example.org".into(),
-            kind: Kind::Txt,
-            value: "v=spf1 -all".into(),
-        }],
-    });
+    serve(
+        &mut records,
+        "forge",
+        "example.org",
+        &[],
+        &[(Kind::Txt, "v=spf1 -all")],
+    );
     let files = files();
-    assert!(declare(&files, locket_of(&files), &release(), &records, &exists()).is_ok());
+    let declared = declare(&files, locket_of(&files), &release(), &records, &keys(), 1);
+    assert!(declared.is_ok());
 }
 
 #[test]
-fn a_locket_with_no_store_host_or_a_host_with_no_key_is_refused() {
-    let text = LOCKET.replace("[\"store\", \"edge\"]", "[\"edge\"]");
+fn a_locket_with_no_log_host_or_a_host_with_no_key_is_refused() {
+    let text = LOCKET.replace("[\"log\", \"object\", \"edge\"]", "[\"edge\"]");
     let files = stating(&text);
-    assert_eq!(refusal(&files, &evaluated(), &exists()), Error::NoStores);
-    let mut lacking = exists();
+    assert_eq!(refusal(&files, &evaluated(), &keys()), Error::NoLogs);
+    let mut lacking = keys();
     lacking.credentials.remove("laptop");
     assert_eq!(
         refusal(&self::files(), &evaluated(), &lacking),
@@ -618,7 +639,7 @@ fn an_app_named_as_a_component_of_locket_is_refused() {
     let text = LOCKET.replace("[apps.site]", "[apps.nix]");
     let files = stating(&text);
     assert_eq!(
-        refusal(&files, &evaluated(), &exists()),
+        refusal(&files, &evaluated(), &keys()),
         Error::Reserved(name("nix"))
     );
 }
@@ -626,11 +647,12 @@ fn an_app_named_as_a_component_of_locket_is_refused() {
 #[test]
 fn a_topic_two_components_state_is_refused() {
     let mut evaluated = evaluated();
-    evaluated.apps[0].1.requirements =
-        Some("memory = \"1 MiB\"\n[topics.\"locket:run@1\"]\nkeep = \"newest\"".into());
-    let topic: schema::Topic = "locket:run@1".parse().expect("a topic");
+    let site = evaluated.apps.get_mut("site").expect("the site");
+    site.component =
+        Some("memory = \"1 MiB\"\n[topics.\"locket:build@1\"]\nkeep = \"newest\"".into());
+    let topic: schema::Topic = "locket:build@1".parse().expect("a topic");
     assert_eq!(
-        refusal(&files(), &evaluated, &exists()),
+        refusal(&files(), &evaluated, &keys()),
         Error::StatedTwice(topic)
     );
 }
@@ -640,34 +662,30 @@ fn a_host_named_by_an_app_that_the_locket_lacks_is_a_problem() {
     let text = LOCKET.replace("hosts = [\"exeter\"]", "hosts = [\"bath\"]");
     let files = stating(&text);
     assert!(matches!(
-        refusal(&files, &evaluated(), &exists()),
+        refusal(&files, &evaluated(), &keys()),
         Error::Problem(Problem::UnknownHost { .. })
     ));
 }
 
 #[test]
-fn each_host_is_evaluated_and_each_app_on_the_first_platform_of_a_builder() {
+fn each_app_is_built_on_the_first_platform_of_a_builder_and_each_host_s_platform_has_one() {
     let files = files();
-    let evaluate = evaluation(&files, locket_of(&files)).expect("the evaluation");
-    assert_eq!(evaluate.hosts, ["exeter", "forge", "laptop"]);
-    let [(app, source)] = &evaluate.apps[..] else {
-        panic!("{:?}", evaluate.apps);
-    };
-    assert_eq!(app, "site");
-    assert_eq!(Platform::from(source.platform), Platform::X86_64Linux);
+    let apps = apps(locket_of(&files)).expect("the apps");
+    let site = &apps[&name("site")];
+    assert_eq!(site.address, "github:example/site");
+    assert_eq!(site.platform, Platform::X86_64Linux);
     let text = LOCKET.replace(
         "roles = [\"builder\"]\n    modules = [\"base\"]\n    users = []",
         "roles = []\n    modules = [\"base\"]\n    users = []",
     );
-    let files = stating(&text);
     assert_eq!(
-        evaluation(&files, locket_of(&files)),
-        Err(Error::Unbuildable(name("exeter")))
+        refusal(&stating(&text), &evaluated(), &keys()),
+        Error::Unbuildable(name("exeter"))
     );
 }
 
 #[test]
-fn each_name_points_at_each_public_address_of_the_edge_and_goes_to_its_zone() {
+fn each_hostname_points_at_each_public_address_of_the_edge_and_goes_to_its_zone() {
     let files = files();
     let addresses = BTreeMap::from([(
         name("exeter"),
@@ -695,15 +713,16 @@ fn each_name_points_at_each_public_address_of_the_edge_and_goes_to_its_zone() {
     "#]]
     .assert_debug_eq(&written);
     let made = BTreeSet::from([name("exeter")]);
+    let none = BTreeMap::new();
     let pending = records(
         &files,
         locket_of(&files),
         &release(),
         &evaluated(),
-        &BTreeMap::new(),
+        &none,
         &made,
-    )
-    .expect("the records");
+    );
+    let pending = pending.expect("the records");
     assert_eq!(pending.pending.len(), 2);
     assert!(
         pending
@@ -711,22 +730,21 @@ fn each_name_points_at_each_public_address_of_the_edge_and_goes_to_its_zone() {
             .iter()
             .all(|pending| pending.vendor == "cloudflare" && pending.account == "example.org")
     );
+    let unmade = BTreeSet::new();
     assert_eq!(
         records(
             &files,
             locket_of(&files),
             &release(),
             &evaluated(),
-            &BTreeMap::new(),
-            &BTreeSet::new()
+            &none,
+            &unmade
         ),
         Err(Error::Unaddressed("example.org".into()))
     );
     let unzoned = Files::parse(
-        [
-            (Files::LOCKET, LOCKET),
-            ("accounts/google-cloud/project-1.toml", ""),
-        ],
+        &read(&[(Files::LOCKET, LOCKET)]),
+        [("accounts/google-cloud/project-1.toml", "")],
         SEALED,
     )
     .expect("the files");
@@ -737,7 +755,7 @@ fn each_name_points_at_each_public_address_of_the_edge_and_goes_to_its_zone() {
             &release(),
             &evaluated(),
             &addresses,
-            &BTreeSet::new()
+            &unmade
         ),
         Err(Error::Unzoned("example.org".into()))
     );
@@ -748,7 +766,7 @@ fn what_a_person_reads_of_a_refusal() {
     let errors = [
         Error::Lockets,
         Error::Several(vec![name("one"), name("two")]),
-        Error::NoStores,
+        Error::NoLogs,
         Error::Unbuildable(name("laptop")),
         Error::Reserved(name("nix")),
         Error::ServedTwice("example.org".into()),
@@ -772,10 +790,10 @@ fn what_a_person_reads_of_a_refusal() {
     expect![[r#"
         expected `locket.toml` or a chain of `chain/<name>.toml`
         several lockets: one, two
-        no host is a store host
+        no host is of the role `log`
         `laptop`'s platform has no builder
         `nix` is a component of locket, which an app is not named as
-        the name `example.org` is served twice
+        the hostname `example.org` is served twice
         `laptop` reads sealed files, and no component on it places them
         `exeter`'s machine is made by `google-cloud`, which no account under `accounts/google-cloud/` provides
         `exeter`'s machine is made in `other`, which is no file `accounts/google-cloud/other.toml` and no host
@@ -790,46 +808,71 @@ fn what_a_person_reads_of_a_refusal() {
 fn a_sealed_file_another_locket_of_the_chain_reads_is_read() {
     let stated = |name: &str, modules: &str| {
         format!(
-            "[hosts.{name}]\nplatform = \"x86_64-linux\"\nroles = [\"store\", \"builder\"]\n\
+            "[hosts.{name}]\nplatform = \"x86_64-linux\"\nroles = [\"log\", \"builder\"]\n\
              modules = [{modules}]\nusers = []\n"
         )
     };
     let (one, two) = (stated("exeter", ""), stated("york", "\"dev\""));
-    let files = Files::parse(
-        [
-            ("chain/one.toml", one.as_str()),
-            ("chain/two.toml", two.as_str()),
-        ],
-        ["modules/dev/git/secrets/git-token.secret"],
-    )
-    .expect("the chain");
+    let chain = read(&[
+        ("chain/one.toml", one.as_str()),
+        ("chain/two.toml", two.as_str()),
+    ]);
+    let files =
+        Files::parse(&chain, [], ["modules/dev/git/secrets/git-token.secret"]).expect("the chain");
     let one = files.locket(Some(&name("one"))).expect("the locket");
-    let evaluate = evaluation(&files, one).expect("the evaluation");
-    assert_eq!(evaluate.hosts, ["exeter", "york"]);
-    let unread = Evaluated {
-        hosts: vec![("exeter".into(), reading(&[]))],
-        apps: Vec::new(),
-    };
+    let reading = |services: &[&str]| host(Platform::X86_64Linux, &[], &[], services, &[]);
+    let mut unread = Evaluated::default();
+    unread.hosts.insert(
+        name("one"),
+        BTreeMap::from([(name("exeter"), reading(&[]))]),
+    );
     let (_, notes) = secrets(&files, one, &release(), &unread).expect("the secrets");
     assert_eq!(notes.len(), 1, "{notes:?}");
-    let read = Evaluated {
-        hosts: vec![
-            ("exeter".into(), reading(&[])),
-            ("york".into(), reading(&["git-token"])),
-        ],
-        apps: Vec::new(),
-    };
+    let mut read = unread.clone();
+    read.hosts.insert(
+        name("two"),
+        BTreeMap::from([(name("york"), reading(&["git-token"]))]),
+    );
     let (_, notes) = secrets(&files, one, &release(), &read).expect("the secrets");
     assert_eq!(notes, []);
 }
 
-/// A host whose units read the sealed files `services`.
-fn reading(services: &[&str]) -> Host {
-    host(Vec::new(), &[], services, &[])
+// What nix prints of the locket's flake is each locket's file as it read it and each host as it
+// evaluates.
+#[test]
+fn what_nix_prints_of_the_flake_is_each_file_and_each_host() {
+    let printed = serde_json::json!({
+        "lockets": { "home": { "file": "locket.toml", "stated": { "locket": { "name": "home" } } } },
+        "hosts": { "home": { "exeter": {
+            "configuration": "exeter",
+            "system": {
+                "path": "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-nixos-system-exeter",
+                "derivation": "/nix/store/1c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-nixos-system-exeter.drv",
+            },
+            "platform": "x86_64-linux",
+            "hostnames": { "mail.example.org": {
+                "ports": { "25": 10025 },
+                "records": [{ "type": "MX", "value": "10 mail.example.org" }],
+            } },
+            "secrets": { "services": ["resend-key"], "users": { "dyl": ["git-token"] } },
+            "firewall": { "tcp": [25, 80, 443], "udp": [23566] },
+        } } },
+    });
+    let printed: Printed = serde_json::from_value(printed).expect("what nix prints");
+    let evaluated = Evaluated::hosts(&printed).expect("the hosts");
+    let exeter = evaluated
+        .host(&name("home"), &name("exeter"))
+        .expect("exeter");
+    assert_eq!(exeter.built().derivation.platform, Platform::X86_64Linux);
+    assert_eq!(exeter.hostnames["mail.example.org"].ports[&25], 10025);
+    let records: Vec<String> = exeter.records().map(|record| record.to_string()).collect();
+    assert_eq!(records, ["mail.example.org MX 10 mail.example.org"]);
+    let files = Files::parse(&printed.lockets, [], []).expect("the files");
+    assert_eq!(locket_of(&files).name, name("home"));
 }
 
-// A host's membership is its locket's name, its own and the locket's relay, a DNS name as the
-// locket's file states it, or none; a key it does not know, a relay that is no DNS name and a
+// A host's membership is its locket's name, its own and the locket's relay, a hostname as the
+// locket's file states it, or none; a key it does not know, a relay that is no hostname and a
 // membership with no locket are refused.
 #[test]
 fn a_membership_is_the_locket_s_name_the_host_s_and_the_locket_s_relay() {

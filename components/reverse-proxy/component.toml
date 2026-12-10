@@ -1,5 +1,5 @@
 memory = "64 MiB"
-runs = ["edge", "network"]
+runs = ["edge", "hostnames"]
 
 [settings]
 acme = "https://acme-v02.api.letsencrypt.org/directory"

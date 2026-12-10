@@ -11,7 +11,7 @@
 //! boot id, running the system its profile names from a counted entry. `sudo` brings a Mac in.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures::future::BoxFuture;
@@ -38,6 +38,54 @@ pub(crate) fn path(name: &str) -> String {
         .map(|byte| char::from(ALPHABET[usize::from(byte % 32)]))
         .collect();
     format!("/nix/store/{digest}-{name}")
+}
+
+/// Returns what `nix eval --json <directory>#<attribute>` prints of a locket's flake whose hosts
+/// evaluate as `hosts` holds them, by name: the attribute `locket.lockets`, each locket's file in
+/// `directory` as nix reads it, `locket.toml` by its name or each `chain/<name>.toml` by its stem;
+/// or `locket`, those and each host each states, as `hosts` holds it.
+pub(crate) fn locket(directory: &Path, attribute: &str, hosts: &BTreeMap<String, Value>) -> String {
+    let read = |file: &str| -> Value {
+        let text = std::fs::read_to_string(directory.join(file)).expect("a locket's file");
+        toml::from_str(&text).expect("TOML")
+    };
+    let mut lockets = serde_json::Map::new();
+    if directory.join("locket.toml").is_file() {
+        let stated = read("locket.toml");
+        let name = stated["locket"]["name"]
+            .as_str()
+            .expect("a name")
+            .to_owned();
+        lockets.insert(name, json!({ "file": "locket.toml", "stated": stated }));
+    }
+    if let Ok(chain) = std::fs::read_dir(directory.join("chain")) {
+        for entry in chain {
+            let file = entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned();
+            let stem = file.trim_end_matches(".toml").to_owned();
+            let file = format!("chain/{file}");
+            lockets.insert(stem, json!({ "file": file, "stated": read(&file) }));
+        }
+    }
+    let evaluated: serde_json::Map<String, Value> = (lockets.iter())
+        .map(|(locket, read)| {
+            let stated = read["stated"]["hosts"]
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            let evaluated: serde_json::Map<String, Value> = (stated.keys())
+                .filter_map(|host| Some((host.clone(), hosts.get(host)?.clone())))
+                .collect();
+            (locket.clone(), Value::Object(evaluated))
+        })
+        .collect();
+    match attribute {
+        "locket.lockets" => Value::Object(lockets).to_string(),
+        _ => json!({ "lockets": lockets, "hosts": evaluated }).to_string(),
+    }
 }
 
 /// Returns the path of the output `out` of the derivation `derivation`.
@@ -113,8 +161,8 @@ impl Nix {
         builder.program("nix", move |command, _| nix.clone().run(None, command))
     }
 
-    /// Has the configuration `name` evaluate to `configuration`: `{ system; platform;
-    /// requirements }`, as `deploy` asks nix to print it.
+    /// Has the host `name` evaluate to `configuration`, as the attribute `locket` of a locket's
+    /// flake states a host ([`locket`]).
     pub(crate) fn evaluate(&self, name: &str, configuration: Value) {
         self.state()
             .configurations
@@ -283,20 +331,16 @@ impl Nix {
     async fn nix(&self, host: Option<&str>, words: &[&str]) -> Output {
         let has = |word: &str| words.contains(&word);
         if has("eval") && has("--json") {
-            let darwin = words
-                .iter()
-                .any(|word| word.ends_with("#darwinConfigurations"));
+            let flake = words.iter().find_map(|word| word.split_once('#'));
+            let Some((directory, attribute)) = flake else {
+                return failed("error: no flake", 1);
+            };
             let state = self.state();
-            let printed: serde_json::Map<String, Value> = state
-                .configurations
-                .iter()
-                .filter(|(_, configuration)| {
-                    let platform = configuration["platform"].as_str().unwrap_or_default();
-                    platform.ends_with("-darwin") == darwin
-                })
-                .map(|(name, configuration)| (name.clone(), configuration.clone()))
-                .collect();
-            return ok(Value::Object(printed).to_string());
+            return ok(locket(
+                Path::new(directory),
+                attribute,
+                &state.configurations,
+            ));
         }
         if has("flake") && has("metadata") {
             let address = words.last().copied().unwrap_or_default();
@@ -323,6 +367,7 @@ impl Nix {
                 .values()
                 .find(|app| installable.starts_with(&format!("{}#", app.locked)));
             return match app {
+                Some(app) if installable.ends_with(".outPath") => ok(output(&app.derivation)),
                 Some(app) => ok(app.derivation.clone()),
                 None => failed("error: no derivation", 1),
             };
@@ -407,6 +452,10 @@ impl Nix {
         let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
         match (command.program.as_str(), words.as_slice()) {
             ("nix", _) => self.nix(None, &words).await,
+            ("nix-store", ["--query", "--requisites", paths @ ..]) => {
+                ok(paths.iter().map(|path| format!("{path}\n")).collect())
+            }
+            ("nix-store", ["--export", ..]) => ok(String::new()),
             ("sudo", [set, "--profile", _, "--set", system])
                 if set.ends_with("/sw/bin/nix-env") =>
             {

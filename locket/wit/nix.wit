@@ -1,0 +1,29 @@
+package locket:nix@1.0.0;
+
+/// A nix store: what it holds, read and added as `nix-store --export` writes it. A builder's
+/// `nix` exports it; each host's `nixos` or `nix-darwin` fetches through it what its own store
+/// lacks.
+interface store {
+    use locket:component/types@1.0.0.{error};
+
+    /// A store path: `/nix/store/<digest>-<name>`.
+    type store-path = string;
+
+    /// Store objects as `nix-store --export` writes them, each after the paths it refers to, and
+    /// how the stream ended.
+    type exported = tuple<stream<u8>, future<result<_, error>>>;
+
+    /// Returns the closure of `paths`: each path and every path it refers to, directly or not, as
+    /// `nix-store --query --requisites` prints it. Answers `retry` for a path the store is
+    /// making, and `reject` for one it does not hold and will not make.
+    requisites: async func(paths: list<store-path>) -> result<list<store-path>, error>;
+
+    /// Returns those of `paths` the store does not hold.
+    missing: async func(paths: list<store-path>) -> result<list<store-path>, error>;
+
+    /// Returns `paths`, each after the paths it refers to.
+    %export: async func(paths: list<store-path>) -> result<exported, error>;
+
+    /// Adds each store object of `content` the store does not hold.
+    %import: async func(content: exported) -> result<_, error>;
+}

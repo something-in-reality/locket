@@ -63,7 +63,7 @@ pub struct Component {
 }
 
 /// Where a component of locket's release runs: on each host of a class or a role, on each host
-/// whose modules serve a name, or in the command's kernel.
+/// whose modules serve a hostname, or in the command's kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, DeserializeFromStr)]
 pub enum Place {
     /// Each host of the class.
@@ -74,8 +74,8 @@ pub enum Place {
     Command,
     /// The command's kernel, where `accounts/<component>/` states an account.
     Account,
-    /// Each host whose modules serve a name on a port: `locket.network`.
-    Network,
+    /// Each host whose modules serve a hostname on a port: `locket.hostnames`.
+    Hostnames,
 }
 
 impl FromStr for Place {
@@ -86,15 +86,15 @@ impl FromStr for Place {
         match text {
             "command" => Ok(Place::Command),
             "account" => Ok(Place::Account),
-            "network" => Ok(Place::Network),
+            "hostnames" => Ok(Place::Hostnames),
             _ => text
                 .parse()
                 .map(Place::Class)
                 .or_else(|_| text.parse().map(Place::Role))
                 .map_err(|_| {
                     Error::Grammar(format!(
-                        "expected `nixos`, `darwin`, `store`, `builder`, `edge`, `network`, \
-                         `command` or `account`, found `{text}`"
+                        "expected `nixos`, `darwin`, `log`, `object`, `builder`, `edge`, \
+                         `hostnames`, `command` or `account`, found `{text}`"
                     ))
                 }),
         }
@@ -108,7 +108,7 @@ impl fmt::Display for Place {
             Place::Role(role) => role.fmt(f),
             Place::Command => f.write_str("command"),
             Place::Account => f.write_str("account"),
-            Place::Network => f.write_str("network"),
+            Place::Hostnames => f.write_str("hostnames"),
         }
     }
 }

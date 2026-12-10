@@ -473,8 +473,8 @@ fn file(inner: &Inner, name: &Name, source: &Source) -> std::result::Result<Path
             let release = inner.release.as_ref().ok_or(Ended::Unreleased)?;
             Ok(release.join(name.as_str()).join(WASM))
         }
-        Source::Store(path) => {
-            let path = path.0.trim_start_matches('/');
+        Source::Store(built) => {
+            let path = built.path.0.trim_start_matches('/');
             Ok(inner.directories.root.join(path).join(WASM))
         }
     }

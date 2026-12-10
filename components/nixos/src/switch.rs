@@ -5,7 +5,8 @@
 //! the system, and reverted where it is not confirmed: in place by a transient timer, and booted
 //! by systemd-boot's boot counting, each entry the profile installs counted for one boot.
 //!
-//! 1. `Substituting`: the system and its closure are substituted from the cache. A system that
+//! 1. `Fetching`: what the host holds is fetched, its system among it. A host that then runs the
+//!    system publishes the switch's success. A system that
 //!    changes the kernel or a filesystem ([`reboots`](Observed::reboots)) is booted into:
 //!    `Rebooting` is published with the boot id the host reboots from, the profile set, the
 //!    system's counted boot entry installed, and the host rebooted. Any other system is tried in
@@ -29,15 +30,15 @@
 //! first boot of a system it was switched to in place, once a round has read the log.
 //!
 //! Each step is taken from what is observed, so a component restarted at any step resumes there.
-//! A switch begins as [`system::begin`] states: a host that runs the system with no switch to it
-//! publishes that it runs it.
+//! A switch begins `Fetching`, as the host fetches what the declaration places on it whether or
+//! not its system changes.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::time::Duration;
 
 use locket::schema::nix::{Stage, StorePath};
-use nix_store::{Error, system};
+use nix_store::Error;
 
 /// The transient unit of a trial: its timer, and the service the timer starts, which reverts.
 pub const TRIAL: &str = "locket-trial";
@@ -141,8 +142,8 @@ pub struct Observed {
     pub profile: StorePath,
     /// The boot the host runs: Linux's `/proc/sys/kernel/random/boot_id`.
     pub boot_id: String,
-    /// Whether the store holds the system switched to and its closure, as substituted this round.
-    pub substituted: bool,
+    /// Whether the store holds the system switched to and its closure, as fetched this round.
+    pub fetched: bool,
     /// Whether the system switched to boots another kernel, initrd or command line than the one
     /// the host runs, or drops or changes a mount of it.
     pub reboots: bool,
@@ -167,8 +168,8 @@ pub enum Step {
     Poll,
     /// Publishes the switch at this stage.
     Publish(Stage),
-    /// Substitutes the system and its closure from the cache.
-    Substitute,
+    /// Fetches what the host holds: its system and each app placed on it.
+    Fetch,
     /// Resets these units, which an earlier switch left failed.
     Reset(Vec<&'static str>),
     /// Starts the trial's timer.
@@ -212,16 +213,16 @@ pub fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> S
     match stage {
         Some(Stage::Done(_)) => Step::Wait,
         _ if changing => Step::Poll,
-        None => Step::Publish(system::begin(target, &observed.current)),
-        Some(Stage::Substituting) => substituting(observed),
+        None => Step::Publish(Stage::Fetching),
+        Some(Stage::Fetching) => fetching(observed, running),
         Some(Stage::Switching) => switching(observed, running),
         Some(Stage::Rebooting { boot_id }) => rebooting(observed, running, boot_id),
         Some(Stage::Confirming) => confirming(target, observed, running),
     }
 }
 
-/// Returns the step of a switch whose system is being substituted.
-fn substituting(observed: &Observed) -> Step {
+/// Returns the step of a switch whose system is being fetched.
+fn fetching(observed: &Observed, running: bool) -> Step {
     let units = [
         (ACTIVATION, &observed.activation),
         (REVERT, &observed.revert),
@@ -231,8 +232,10 @@ fn substituting(observed: &Observed) -> Step {
         .filter(|(_, unit)| matches!(unit, Unit::Failed(_)))
         .map(|(name, _)| name)
         .collect();
-    if !observed.substituted {
-        Step::Substitute
+    if !observed.fetched {
+        Step::Fetch
+    } else if running {
+        done(Ok(()))
     } else if !failed.is_empty() {
         Step::Reset(failed)
     } else if observed.reboots {
@@ -353,14 +356,14 @@ mod tests {
         StorePath(path.into())
     }
 
-    /// Returns a host that runs and boots `OLD` from a boot no counter counts, has substituted
+    /// Returns a host that runs and boots `OLD` from a boot no counter counts, has fetched
     /// `NEW`, which it reaches in place, and has every unit inactive.
     fn old() -> Observed {
         Observed {
             current: path(OLD),
             profile: path(OLD),
             boot_id: "1".into(),
-            substituted: true,
+            fetched: true,
             reboots: false,
             timer: Unit::Inactive,
             revert: Unit::Inactive,
@@ -411,12 +414,13 @@ mod tests {
     #[test]
     fn a_host_begins_a_switch_to_a_system_it_does_not_run_and_publishes_that_it_runs_one_no_switch_is_to()
      {
-        assert_eq!(step(None, old()), Step::Publish(Stage::Substituting));
+        assert_eq!(step(None, old()), Step::Publish(Stage::Fetching));
         let running = Observed {
             current: path(NEW),
             ..old()
         };
-        assert_eq!(step(None, running), done(Ok(())));
+        assert_eq!(step(None, running.clone()), Step::Publish(Stage::Fetching));
+        assert_eq!(step(Some(Stage::Fetching), running), done(Ok(())));
         let reverting = Observed {
             revert: Unit::Active,
             ..old()
@@ -437,45 +441,39 @@ mod tests {
     }
 
     #[test]
-    fn a_substituted_system_is_tried_once_earlier_failures_are_reset() {
-        let substituting = || Some(Stage::Substituting);
-        let unsubstituted = Observed {
-            substituted: false,
+    fn a_fetched_system_is_tried_once_earlier_failures_are_reset() {
+        let fetching = || Some(Stage::Fetching);
+        let unfetched = Observed {
+            fetched: false,
             ..old()
         };
-        assert_eq!(step(substituting(), unsubstituted), Step::Substitute);
+        assert_eq!(step(fetching(), unfetched), Step::Fetch);
         let left = Observed {
             activation: Unit::Failed("exit-code".into()),
             revert: Unit::Failed("signal".into()),
             ..old()
         };
         assert_eq!(
-            step(substituting(), left),
+            step(fetching(), left),
             Step::Reset(vec![ACTIVATION, REVERT])
         );
-        assert_eq!(step(substituting(), old()), Step::Try);
+        assert_eq!(step(fetching(), old()), Step::Try);
         let started = Observed {
             timer: Unit::Active,
             ..old()
         };
-        assert_eq!(
-            step(substituting(), started),
-            Step::Publish(Stage::Switching)
-        );
+        assert_eq!(step(fetching(), started), Step::Publish(Stage::Switching));
     }
 
     #[test]
-    fn a_failed_substitution_leaves_the_switch_substituting_and_is_taken_again() {
-        let unsubstituted = Observed {
-            substituted: false,
+    fn a_failed_fetch_leaves_the_switch_fetching_and_is_taken_again() {
+        let unfetched = Observed {
+            fetched: false,
             activation: Unit::Failed("exit-code".into()),
             ..old()
         };
         for _ in 0..3 {
-            assert_eq!(
-                step(Some(Stage::Substituting), unsubstituted.clone()),
-                Step::Substitute
-            );
+            assert_eq!(step(Some(Stage::Fetching), unfetched.clone()), Step::Fetch);
         }
     }
 
@@ -488,7 +486,7 @@ mod tests {
         let publish = Step::Publish(Stage::Rebooting {
             boot_id: "1".into(),
         });
-        assert_eq!(step(Some(Stage::Substituting), reboots.clone()), publish);
+        assert_eq!(step(Some(Stage::Fetching), reboots.clone()), publish);
         assert_eq!(
             step(rebooting(), reboots),
             Step::Boot {
@@ -552,7 +550,7 @@ mod tests {
         };
         for stage in [
             None,
-            Some(Stage::Substituting),
+            Some(Stage::Fetching),
             rebooting(),
             Some(Stage::Done(Ok(()))),
             Some(Stage::Done(Err("reverted".into()))),

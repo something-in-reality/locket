@@ -9,15 +9,16 @@ use std::collections::BTreeMap;
 use std::io::Write;
 
 use anyhow::Result;
+use identity::{Root, Seed};
 use kernel::Kernel;
 use schema::Name;
 use schema::declaration::Component;
 use schema::interface::COST;
 use schema::provider::cost::{Charge, Cost, Month};
 
-use crate::deploy::{self, Asked, accounts};
-use crate::send::{self, ASK};
-use crate::{Command, Exit};
+use crate::deploy::Refusal;
+use crate::plan::{self, Asked, accounts};
+use crate::{Address, Exit, Machine, Operator, Within};
 
 /// The least amount a charge is shown of, in millionths: half a cent.
 const SHOWN: i64 = 5_000;
@@ -26,44 +27,36 @@ const SHOWN: i64 = 5_000;
 /// answered none.
 type Costs = Vec<(Asked, schema::Result<Option<Vec<Month>>>)>;
 
-impl Command {
-    /// Writes to `out` what each account of the locket's files cost in its current and previous
-    /// invoice month, as its provider answers it, or that its file names no billing export.
-    /// Exits failed where a provider answered none.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of the files, the release, the kernel and `out`.
-    pub async fn cost(self, out: &mut (dyn Write + Send)) -> Result<Exit> {
-        let opened = self.open()?;
-        let (_, _, declared) = self.before(&opened)?;
-        let _held = deploy::lock(&self.directories, &opened.locket.name)?;
-        let Command {
-            root,
-            release,
-            directories,
-            operator,
-            ..
-        } = self;
-        let command = declared.command;
-        let kernel = deploy::start(
-            &root,
-            &deploy::Reach::from(&opened.locket),
-            operator,
-            directories,
-            Some(&release),
-            command.clone(),
-        )
-        .await?;
-        let costs = costs(&kernel, &command, &opened.directory.files.accounts).await;
-        write!(out, "{}", render(&costs))?;
-        let failed = costs.iter().any(|(_, cost)| cost.is_err());
-        Ok(if failed {
-            Exit::Failed
-        } else {
-            Exit::Converged
-        })
-    }
+/// Writes to `out` what each account of the files `within` finds cost in its current and previous
+/// invoice month, as its provider answers it, or that its file names no billing export. Exits
+/// failed where a provider answered none.
+///
+/// # Errors
+///
+/// Returns the errors of the files, the release, the kernel and `out`.
+pub async fn cost(
+    root: &Seed<Root>,
+    within: &Within,
+    locket: Option<&Name>,
+    machine: Machine,
+    out: &mut (dyn Write + Send),
+) -> Result<Exit> {
+    let opened = within.opened(&machine, locket).await?;
+    let release = machine.release.stated()?;
+    let tokens = opened.directory.tokens(root)?;
+    let files = &opened.directory.files;
+    let given = crate::deploy::given(&machine)?;
+    let command = manifest::command(files, &release, &tokens, &given).map_err(Refusal::Manifest)?;
+    let operator = Operator::new(root, Address::from(&opened.locket), machine);
+    let kernel = operator.kernel(command.clone()).await?;
+    let costs = costs(&kernel, &command, &files.accounts).await;
+    write!(out, "{}", render(&costs))?;
+    let failed = costs.iter().any(|(_, cost)| cost.is_err());
+    Ok(if failed {
+        Exit::Failed
+    } else {
+        Exit::Converged
+    })
 }
 
 /// Returns the cost of each account of `accounts` whose vendor's component of `command` exports
@@ -78,7 +71,7 @@ async fn costs(
         let request = Cost {
             account: asked.account.clone(),
         };
-        let answer = send::request(kernel, None, &asked.provider, &request, ASK).await;
+        let answer = plan::ask(kernel, None, &asked.provider, &request).await;
         costs.push((asked, answer));
     }
     costs

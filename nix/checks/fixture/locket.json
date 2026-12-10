@@ -1,0 +1,75 @@
+{
+  "lockets": {
+    "fixture": {
+      "file": "locket.toml",
+      "stated": {
+        "locket": { "name": "fixture" },
+        "hosts": {
+          "exeter": {
+            "platform": "x86_64-linux",
+            "roles": ["log", "object", "edge"],
+            "modules": ["base/host", "mail"],
+            "users": ["alice"]
+          },
+          "arm": {
+            "platform": "aarch64-linux",
+            "roles": ["builder"],
+            "modules": ["base/host", "web/site"],
+            "users": []
+          },
+          "mac": {
+            "platform": "aarch64-darwin",
+            "roles": [],
+            "modules": ["base/host"],
+            "users": ["alice"]
+          }
+        }
+      }
+    }
+  },
+  "hosts": {
+    "fixture": {
+      "exeter": {
+        "configuration": "exeter",
+        "platform": "x86_64-linux",
+        "hostnames": {
+          "_dmarc.example.org": {
+            "ports": {},
+            "records": [{ "type": "TXT", "value": "v=DMARC1; p=reject" }]
+          },
+          "mail.example.org": {
+            "ports": { "25": 10025, "443": 10443 },
+            "records": [
+              { "type": "MX", "value": "10 mail.example.org" },
+              { "type": "TXT", "value": "v=spf1 mx -all" }
+            ]
+          }
+        },
+        "secrets": {
+          "services": ["backup-key", "resend-key"],
+          "users": { "alice": ["token"] }
+        },
+        "firewall": { "tcp": [25, 80, 443, 8443], "udp": [23566] }
+      },
+      "arm": {
+        "configuration": "arm",
+        "platform": "aarch64-linux",
+        "hostnames": {
+          "site.example.org": { "ports": { "8443": 3000 }, "records": [] }
+        },
+        "secrets": { "services": [], "users": {} },
+        "firewall": { "tcp": [], "udp": [] }
+      },
+      "mac": {
+        "configuration": "mac",
+        "platform": "aarch64-darwin",
+        "hostnames": {},
+        "secrets": {
+          "services": ["sync-key"],
+          "users": { "alice": ["token"] }
+        },
+        "firewall": { "tcp": [], "udp": [] }
+      }
+    }
+  }
+}

@@ -1,4 +1,4 @@
-//! `locket:declaration@1`: the whole system as stated, signed by the locket's key.
+//! `locket:declaration@2`: the whole system as stated, signed by the locket's key.
 //!
 //! A [`Declaration`] is `locket.toml` and the worlds, evaluated and built: every host, every
 //! component, every topic, and what each component may reach. The `locket` command publishes it
@@ -77,7 +77,7 @@ impl Signed {
 }
 
 impl Event for Signed {
-    const TOPIC: Topic = Topic::from_static("locket:declaration@1");
+    const TOPIC: Topic = Topic::from_static("locket:declaration@2");
     type Key = ();
 
     fn key(&self) {}
@@ -93,8 +93,15 @@ pub struct Declaration {
     pub serial: u64,
     /// Each host, by name.
     pub hosts: BTreeMap<Name, Host>,
-    /// The store hosts, which keep the log and the blobs it names, in order: the first leads.
-    pub stores: Vec<Name>,
+    /// The hosts of the role `log`, which keep the log, in the order the locket's file states
+    /// them: the first leads.
+    pub logs: Vec<Name>,
+    /// The hosts of the role `object`, which keep the objects the log names, in the order the
+    /// locket's file states them.
+    pub objects: Vec<Name>,
+    /// The builders, in the order the locket's file states them: the first of a platform
+    /// realises each derivation of that platform ([`Declaration::builds`]).
+    pub builders: Vec<Name>,
     /// The edges, in order: the hosts the locket's names point at, whose components that import
     /// `wasi:http/handler` listen on the ports the hosts' [`network`](Host::network) states.
     pub edges: Vec<Name>,
@@ -111,10 +118,9 @@ pub struct Host {
     pub id: Id<identity::Host>,
     /// What it runs on.
     pub platform: Platform,
-    /// The system its modules evaluate to, which the cache holds and `nixos` or `nix-darwin`
-    /// switches it to. `None` for a host that runs its image as it is: one with no modules, or
-    /// whose system is not built yet.
-    pub system: Option<nix::StorePath>,
+    /// The system its modules evaluate to, which `nixos` or `nix-darwin` fetches and switches it
+    /// to. `None` for a host that runs its image as it is.
+    pub system: Option<Built>,
     /// What makes the machine. `None` for a machine that exists.
     pub machine: Option<Machine>,
     /// The names its modules serve, as nix states them of its system: each name's public ports,
@@ -130,6 +136,15 @@ impl Host {
             .flat_map(|ports| ports.values().copied())
             .collect()
     }
+}
+
+/// A store path and the derivation that makes it: a host's system, or an app.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
+pub struct Built {
+    /// The store path.
+    pub path: nix::StorePath,
+    /// The derivation that makes it.
+    pub derivation: nix::Derivation,
 }
 
 /// The platform of a host, in nix's names.
@@ -227,6 +242,14 @@ impl Component {
     pub fn runs_on(&self, host: &str) -> bool {
         self.hosts.iter().any(|placed| placed == host)
     }
+
+    /// Returns the store path and derivation of its WebAssembly, where it is an app.
+    pub fn built(&self) -> Option<&Built> {
+        match &self.source {
+            Source::Store(built) => Some(built),
+            Source::Native | Source::Release => None,
+        }
+    }
 }
 
 /// What a component runs as.
@@ -236,8 +259,8 @@ pub enum Source {
     Native,
     /// WebAssembly of the kernel's own release: `<release>/<name>/component.wasm`.
     Release,
-    /// WebAssembly in the host's store: `<path>/component.wasm`, an app's build output.
-    Store(nix::StorePath),
+    /// WebAssembly in the host's store: `<path>/component.wasm`, an app.
+    Store(Built),
 }
 
 /// A component's world: the interfaces it imports and exports, each as WIT names it, with its
@@ -580,8 +603,8 @@ impl Declaration {
         }
     }
 
-    /// Returns the host that serves a request for `component` sent from `from`: `from` itself
-    /// where the component runs there, or else the first of its hosts.
+    /// Returns the host that serves a request for `component` sent from `from`: `from` where it
+    /// runs there; else its first host of `from`'s platform; else its first.
     ///
     /// Returns `None` for a component no host runs.
     pub fn host<'a>(&'a self, component: &str, from: &'a str) -> Option<&'a str> {
@@ -589,7 +612,44 @@ impl Declaration {
         if component.runs_on(from) {
             return Some(from);
         }
-        component.hosts.first().map(Name::as_str)
+        let platform = |host: &str| self.hosts.get(host).map(|host| host.platform);
+        let from = platform(from);
+        let same = component
+            .hosts
+            .iter()
+            .find(|host| from.is_some() && platform(host) == from);
+        same.or(component.hosts.first()).map(Name::as_str)
+    }
+
+    /// Returns what `host` holds in its store: its system and each app placed on it.
+    pub fn holds<'a>(&'a self, host: &str) -> impl Iterator<Item = &'a Built> {
+        let system = self.hosts.get(host).and_then(|host| host.system.as_ref());
+        let apps = self
+            .components
+            .values()
+            .filter(move |component| component.runs_on(host))
+            .filter_map(Component::built);
+        system.into_iter().chain(apps)
+    }
+
+    /// Returns what the builder `host` makes: each [`Built`] the declaration states whose
+    /// derivation builds on a platform `host` is the first builder of.
+    pub fn builds<'a>(&'a self, host: &str) -> impl Iterator<Item = &'a Built> {
+        let first = |platform: Platform| {
+            self.builders
+                .iter()
+                .find(|builder| self.hosts.get(*builder).map(|b| b.platform) == Some(platform))
+        };
+        let builds = move |built: &&Built| {
+            first(built.derivation.platform).is_some_and(|builder| builder == host)
+        };
+        let systems = self.hosts.values().filter_map(|host| host.system.as_ref());
+        let apps = self.components.values().filter_map(Component::built);
+        let mut seen = BTreeSet::new();
+        systems
+            .chain(apps)
+            .filter(builds)
+            .filter(move |built| seen.insert(&built.path))
     }
 
     /// Returns whether the declaration places `placement`'s component on its host.
@@ -720,9 +780,14 @@ impl Declaration {
             .collect()
     }
 
-    /// Returns the store hosts, the first leading.
-    pub fn stores(&self) -> Vec<&str> {
-        self.stores.iter().map(Name::as_str).collect()
+    /// Returns the hosts that keep the log, the first leading.
+    pub fn logs(&self) -> Vec<&str> {
+        self.logs.iter().map(Name::as_str).collect()
+    }
+
+    /// Returns the hosts that keep the objects the log names.
+    pub fn objects(&self) -> Vec<&str> {
+        self.objects.iter().map(Name::as_str).collect()
     }
 
     /// Returns what keeps the declaration from being applied, in order.
@@ -732,9 +797,7 @@ impl Declaration {
     /// `wasi:http/handler` by each request's name. A native component sends to the exporters of
     /// its imports by name, topic or resource, and may have none to send to.
     pub fn problems(&self) -> Vec<Problem> {
-        let mut problems: Vec<Problem> = self
-            .stores
-            .iter()
+        let mut problems: Vec<Problem> = (self.logs.iter().chain(&self.objects))
             .filter(|store| !self.hosts.contains_key(*store))
             .map(|store| Problem::UnknownStore(store.clone()))
             .collect();
@@ -906,7 +969,9 @@ mod tests {
             hosts: ["exeter", "york", "wells"]
                 .map(|host| (name(host), self::host()))
                 .into(),
-            stores: vec![name("exeter"), name("york")],
+            logs: vec![name("exeter"), name("york")],
+            objects: vec![name("exeter")],
+            builders: Vec::new(),
             edges: vec![name("exeter")],
             components: components
                 .into_iter()
@@ -933,7 +998,8 @@ mod tests {
     #[test]
     fn the_declaration_of_the_tests_has_no_problem() {
         assert_eq!(declaration().problems(), Vec::new());
-        assert_eq!(declaration().stores(), ["exeter", "york"]);
+        assert_eq!(declaration().logs(), ["exeter", "york"]);
+        assert_eq!(declaration().objects(), ["exeter"]);
     }
 
     #[test]
@@ -1047,7 +1113,7 @@ mod tests {
     #[test]
     fn a_store_host_the_declaration_does_not_state_is_a_problem() {
         let mut declaration = declaration();
-        declaration.stores.push(name("bath"));
+        declaration.logs.push(name("bath"));
         assert_eq!(
             declaration.problems(),
             [Problem::UnknownStore(name("bath"))]
@@ -1143,6 +1209,76 @@ mod tests {
         );
     }
 
+    fn built(name: &str, platform: Platform) -> Built {
+        let path =
+            |suffix: &str| nix::StorePath(format!("/nix/store/{}-{name}{suffix}", "0".repeat(32)));
+        Built {
+            path: path(""),
+            derivation: nix::Derivation {
+                path: path(".drv"),
+                platform,
+            },
+        }
+    }
+
+    /// Returns the declaration of the tests with `york` and `wells` on another platform than
+    /// `exeter`, the builders `wells`, `york` and `exeter` in that order, a system for each host,
+    /// and `board` an app built on `york`'s platform.
+    fn built_declaration() -> Declaration {
+        let mut declaration = declaration();
+        for (host, platform) in [
+            ("exeter", Platform::Aarch64Linux),
+            ("york", Platform::X86_64Linux),
+            ("wells", Platform::X86_64Linux),
+        ] {
+            let held = declaration.hosts.get_mut(host).expect("the host");
+            held.platform = platform;
+            held.system = Some(built(host, platform));
+        }
+        declaration.builders = vec![name("wells"), name("york"), name("exeter")];
+        get(&mut declaration, "board").source =
+            Source::Store(built("board", Platform::X86_64Linux));
+        declaration
+    }
+
+    // A request is served on its sender's host, else on a host of its sender's platform, else on
+    // the component's first.
+    #[test]
+    fn a_request_is_served_on_a_host_of_its_sender_s_platform_first() {
+        let mut declaration = built_declaration();
+        get(&mut declaration, "board").hosts = vec![name("exeter"), name("wells")];
+        assert_eq!(declaration.host("board", "wells"), Some("wells"));
+        assert_eq!(declaration.host("board", "york"), Some("wells"));
+        assert_eq!(declaration.host("notes", "york"), Some("exeter"));
+        assert_eq!(declaration.host("board", "bath"), Some("exeter"));
+        assert_eq!(declaration.host("none", "york"), None);
+    }
+
+    // A host holds its system and each app placed on it.
+    #[test]
+    fn a_host_holds_its_system_and_its_apps() {
+        let declaration = built_declaration();
+        let held = |host: &str| declaration.holds(host).cloned().collect::<Vec<_>>();
+        assert_eq!(
+            held("york"),
+            [
+                built("york", Platform::X86_64Linux),
+                built("board", Platform::X86_64Linux)
+            ]
+        );
+        assert_eq!(held("exeter"), [built("exeter", Platform::Aarch64Linux)]);
+    }
+
+    // The first builder of a platform makes everything of that platform; another makes none.
+    #[test]
+    fn the_first_builder_of_a_platform_builds_all_of_it() {
+        let declaration = built_declaration();
+        let builds = |host: &str| declaration.builds(host).count();
+        assert_eq!(builds("wells"), 3);
+        assert_eq!(builds("york"), 0);
+        assert_eq!(builds("exeter"), 1);
+    }
+
     #[test]
     fn each_word_is_written_and_parsed() {
         for platform in [
@@ -1181,7 +1317,9 @@ mod tests {
             locket: name("home"),
             serial,
             hosts: BTreeMap::new(),
-            stores: Vec::new(),
+            logs: Vec::new(),
+            objects: Vec::new(),
+            builders: Vec::new(),
             edges: Vec::new(),
             components: BTreeMap::new(),
             topics: BTreeMap::new(),

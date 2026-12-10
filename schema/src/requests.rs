@@ -14,7 +14,7 @@ use wit_parser::{Resolve, Type, TypeDefKind};
 
 use crate::native::Request;
 use crate::provider::{Apply, Plan, bucket, cost, dns, machine};
-use crate::{deploy, kernel, ssh};
+use crate::{kernel, nix, ssh};
 
 /// A value as postcard lays it out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,9 +181,9 @@ const PACKAGES: [&str; 10] = [
     "bucket.wit",
     "account.wit",
     "cost.wit",
-    "deploy.wit",
     "kernel.wit",
     "ssh.wit",
+    "nix.wit",
 ];
 
 /// Returns the packages of locket's own interfaces.
@@ -247,7 +247,7 @@ fn check<R: Request>(resolve: &Resolve) -> Option<String> {
 #[test]
 fn each_request_is_laid_out_as_its_function_in_the_wit() {
     let resolve = resolve();
-    let checks: [fn(&Resolve) -> Option<String>; 16] = [
+    let checks: [fn(&Resolve) -> Option<String>; 18] = [
         check::<Plan<Vec<machine::Machine>>>,
         check::<Apply<Vec<machine::Machine>>>,
         check::<machine::Machines>,
@@ -259,11 +259,13 @@ fn each_request_is_laid_out_as_its_function_in_the_wit() {
         check::<Plan<()>>,
         check::<Apply<()>>,
         check::<cost::Cost>,
-        check::<deploy::Evaluate>,
-        check::<deploy::Build>,
         check::<kernel::Declare>,
         check::<kernel::Declared>,
         check::<ssh::Open>,
+        check::<nix::Requisites>,
+        check::<nix::Missing>,
+        check::<nix::Export>,
+        check::<nix::Import>,
     ];
     let differs: Vec<String> = checks.iter().filter_map(|check| check(&resolve)).collect();
     assert!(differs.is_empty(), "{}", differs.join("\n"));

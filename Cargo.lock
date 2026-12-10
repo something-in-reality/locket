@@ -1343,21 +1343,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "deploy"
-version = "1.0.0"
-dependencies = [
- "expect-test",
- "locket",
- "nix-store",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "wasip3",
- "wit-bindgen",
- "wit-parser 0.264.0",
-]
-
-[[package]]
 name = "der"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3310,12 +3295,14 @@ dependencies = [
  "rpassword",
  "rustix",
  "schema",
+ "serde",
  "serde_json",
  "ssh",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "toml",
  "tracing",
  "wit-parser 0.264.0",
  "zeroize",
@@ -3328,9 +3315,9 @@ dependencies = [
  "bytesize",
  "expect-test",
  "identity",
- "indexmap 2.14.2",
  "schema",
  "serde",
+ "serde_json",
  "serde_path_to_error",
  "serde_with",
  "thiserror 2.0.21",
@@ -3794,30 +3781,10 @@ dependencies = [
 name = "nix"
 version = "1.0.0"
 dependencies = [
- "blake3",
  "expect-test",
  "iroh-base",
  "locket",
  "nix-store",
- "serde",
- "serde_json",
- "wasip3",
- "wit-bindgen",
-]
-
-[[package]]
-name = "nix-cache"
-version = "1.0.0"
-dependencies = [
- "bytes",
- "futures",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "locket",
- "nix-store",
- "thiserror 2.0.21",
  "wasip3",
  "wit-bindgen",
 ]
@@ -3837,6 +3804,7 @@ name = "nix-store"
 version = "1.0.0"
 dependencies = [
  "anstream",
+ "backon",
  "expect-test",
  "iroh-base",
  "locket",
@@ -6120,6 +6088,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+ "toml",
  "url",
  "verify",
  "wasmtime",

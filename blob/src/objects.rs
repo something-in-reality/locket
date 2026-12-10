@@ -206,7 +206,7 @@ pub(crate) fn providers(
     declaration: Option<&Declaration>,
     first: Option<&Principal>,
 ) -> Vec<Principal> {
-    let stores = declaration.map(Declaration::stores).unwrap_or_default();
+    let stores = declaration.map(Declaration::objects).unwrap_or_default();
     let stores = stores.into_iter().filter_map(|host| {
         let host: Name = host.parse().ok()?;
         Some(Principal::Component(Placement {

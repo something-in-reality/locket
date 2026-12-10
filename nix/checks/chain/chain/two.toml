@@ -2,6 +2,6 @@
 
 [hosts.exeter]
 platform = "x86_64-linux"
-roles    = ["store"]
+roles    = ["log"]
 modules  = ["mail/server", "mail/again"]
 users    = []

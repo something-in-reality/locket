@@ -27,7 +27,7 @@ use crate::native::Request;
 use crate::{Error, Schema};
 
 /// wit-bindgen's types of the interfaces `types` of `locket:provider`, `locket:machine`,
-/// `locket:dns`, `locket:bucket`, `locket:cost` and `locket:deploy`.
+/// `locket:dns`, `locket:bucket` and `locket:cost`.
 #[allow(
     missing_docs,
     missing_debug_implementations,
@@ -47,7 +47,6 @@ pub(crate) mod bindings {
                 import locket:dns/types@1.0.0;
                 import locket:bucket/types@1.0.0;
                 import locket:cost/types@1.0.0;
-                import locket:deploy/types@1.0.0;
             }
         "#,
         path: [
@@ -58,7 +57,6 @@ pub(crate) mod bindings {
             "../locket/wit/bucket.wit",
             "../locket/wit/account.wit",
             "../locket/wit/cost.wit",
-            "../locket/wit/deploy.wit",
         ],
         additional_derives: [
             serde::Serialize,

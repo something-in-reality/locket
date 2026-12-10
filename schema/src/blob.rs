@@ -11,10 +11,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result, Topic};
 
-/// The container of built components, by file name. `nix` writes each it builds, and the
-/// declaration names one by its [`Object`].
-pub const COMPONENT: Topic = Topic::from_static("locket:component@1");
-
 /// The container of each host's restic repository, by each file's path below the repository's
 /// root: `<host>/config`, or `<host>/<type>/<name>`. `rest-server` writes it.
 pub const BACKUP: Topic = Topic::from_static("locket:backup@1");

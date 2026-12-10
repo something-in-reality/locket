@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use serde_json::Value;
 
-use crate::render::{Line, Mark};
+use crate::{Line, Machine, Mark};
 
 /// The flake's lock file in the locket's directory.
 const LOCK: &str = "flake.lock";
@@ -20,29 +20,14 @@ const LOCK: &str = "flake.lock";
 /// # Errors
 ///
 /// Returns an error where nix fails, or `flake.lock` does not read as JSON.
-pub async fn run(directory: &Path, inputs: &[String], out: &mut (dyn Write + Send)) -> Result<()> {
+pub async fn run(
+    machine: &Machine,
+    directory: &Path,
+    inputs: &[String],
+    out: &mut (dyn Write + Send),
+) -> Result<()> {
     let before = locked(directory)?;
-    let mut command = tokio::process::Command::new("nix");
-    command
-        .args([
-            "--extra-experimental-features",
-            "nix-command flakes",
-            "flake",
-            "update",
-        ])
-        .args(inputs)
-        .arg("--flake")
-        .arg(directory)
-        .kill_on_drop(true);
-    let output = command.output().await.context("failed to run nix")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let last: Vec<&str> = stderr.lines().rev().take(10).collect();
-        bail!(
-            "nix failed to lock the flake: {}",
-            last.into_iter().rev().collect::<Vec<_>>().join("\n")
-        );
-    }
+    (machine.nix().update(directory, inputs).await).context("nix failed to lock the flake")?;
     let lines = moved(&before, &locked(directory)?);
     if lines.is_empty() {
         writeln!(out, "every input is locked as it was")?;

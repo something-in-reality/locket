@@ -1,82 +1,182 @@
-//! `nix`: realises each derivation of its host's platform once among the builders.
+//! `nix`: makes what the declaration states of its builder's platforms, and serves its store.
 //!
-//! Told each derivation of `locket:derivation@1`, it reads the newest declaration and the
-//! derivation's run on `locket:run@1`, and where it claims the derivation ([`claim::claims`])
-//! publishes [`State::Building`] conditional on the run it read, so of builders that race one
-//! claims it. It realises the derivation through `proc` against the host's cache, its setting
-//! [`PORT`], publishing its progress ([`build`]), and publishes the outcome conditional on its
-//! claim. A failure is the outcome; a failure that may pass is tried again, and its own claim
-//! taken over.
+//! Told each declaration of `locket:declaration@2`, it takes each store path the builder makes
+//! ([`Declaration::builds`]) that its store lacks, in turn, as [`due`] states of the path's
+//! build on `locket:build@1`: a build of the declaration's serial that ended stands, and any
+//! other is begun or resumed. It realises the derivation with nix's own substituters
+//! ([`build::arguments`]), roots the output, and publishes the build's end: done, or why it
+//! failed. Then the links of [`ROOTS`](nix_store::store::ROOTS) it owns are brought to what it
+//! makes, so nix's collector may delete what no declaration needs.
+//!
+//! It exports `locket:nix/store` over its host's store: a path its store lacks is answered as
+//! [`build::unserved`] states, `retry` while it is being built and `reject` once its build
+//! failed.
 
 pub mod build;
-pub mod claim;
 
 use bindings::exports::locket::keyvalue::watcher;
-use build::Held;
+use bindings::exports::locket::nix::store::{self as served, Exported};
+use locket::component::types::Error;
 use locket::keyvalue::store::Bucket;
-use locket::schema::declaration::Declaration;
-use locket::schema::nix::{Derivation, Run, State};
+use locket::schema::declaration::{Built, Declaration};
+use locket::schema::nix::{Build, BuildStage, Due, StorePath, due};
 use locket::schema::{Name, Report};
-use locket::{Topic, setting};
-use nix_store::cache::PORT;
+use locket::{Topic, open, setting};
+use nix_store::proc::{self, output};
 use nix_store::reconcile::retry;
-use nix_store::{Cache, Result};
+use nix_store::{Result, store};
 
-/// The component: it exports `locket:keyvalue/watcher`.
+use crate::build::BUILT;
+
+/// The component: it exports `locket:keyvalue/watcher` and `locket:nix/store`.
 struct Nix;
 
 impl watcher::Guest for Nix {
     async fn on_set(_: Bucket, _: String, value: Vec<u8>) {
-        if let Err(error) = retry("realising a derivation", async || told(&value).await).await {
-            eprintln!("derivation not realised: {}", Report::new(&error));
+        if let Err(error) = retry("making what the declaration states", || told(&value)).await {
+            eprintln!("not made: {}", Report::new(&error));
         }
     }
 
     async fn on_delete(_: Bucket, _: String) {}
 }
 
-/// Claims and realises the derivation `value` encodes, where this builder claims it.
+/// Makes each store path the declaration `value` encodes states of this builder, where the
+/// locket's key signed it, and roots what it makes.
 async fn told(value: &[u8]) -> Result<()> {
-    let derivation: Derivation = locket::schema::decode(value)?;
     let host: Name = setting(locket::schema::setting::HOST)?;
-    let cache: Cache = setting(PORT)?;
-    let declaration = declaration().await?;
-    let runs = Topic::<Run>::open().await?;
-    let cas = runs.cas(&derivation.path).await?;
-    if !claim::claims(&declaration, &host, &derivation, cas.current()) {
-        return Ok(());
+    let declaration = open(&locket::schema::decode(value)?)?;
+    let builds = Topic::<Build>::open().await?;
+    let made: Vec<&Built> = declaration.builds(&host).collect();
+    let paths: Vec<StorePath> = made.iter().map(|built| built.path.clone()).collect();
+    let lacking = store::missing(&paths).await?;
+    for built in made
+        .into_iter()
+        .filter(|built| lacking.contains(&built.path))
+    {
+        make(&declaration, &builds, built).await?;
     }
-    let claimed = Run {
-        derivation: derivation.path.clone(),
-        state: State::Building {
-            host: host.clone(),
-            built: 0,
-            line: String::new(),
+    let held = store::missing(&paths).await?;
+    let kept: Vec<StorePath> = paths
+        .into_iter()
+        .filter(|path| !held.contains(path))
+        .collect();
+    store::keep(BUILT, &kept).await
+}
+
+/// Makes `built` for `declaration` where its build of the declaration's serial is due, and
+/// publishes the build's end.
+async fn make(declaration: &Declaration, builds: &Topic<Build>, built: &Built) -> Result<()> {
+    let derivation = &built.derivation.path;
+    let cas = builds.cas(derivation).await?;
+    let publish = |stage| Build {
+        derivation: derivation.clone(),
+        serial: declaration.serial,
+        stage,
+    };
+    let cas = match due(declaration.serial, cas.current().map(Build::attempt)) {
+        Due::Done => return Ok(()),
+        Due::Resume => cas,
+        Due::Begin => match builds.swap(cas, &publish(BuildStage::Building)).await? {
+            Ok(()) => builds.cas(derivation).await?,
+            Err(_) => return Ok(()),
         },
     };
-    if runs.swap(cas, &claimed).await?.is_err() {
-        return Ok(());
-    }
-    let mut held = Held::new(runs, claimed);
-    let outcome = build::realise(cache, &host, &derivation.path, &mut held).await?;
-    if !held.publish(outcome).await? {
-        eprintln!(
-            "outcome of `{}` not published: its claim was taken over",
-            derivation.path
-        );
+    let outcome = match realise(built).await {
+        Err(error) if error.is_transient() => return Err(error),
+        Err(error) => Err(error.reason()),
+        Ok(()) => Ok(()),
+    };
+    if builds
+        .swap(cas, &publish(BuildStage::Done(outcome)))
+        .await?
+        .is_err()
+    {
+        eprintln!("the build of `{derivation}` was published by another round");
     }
     Ok(())
 }
 
-/// Returns the newest declaration.
-///
-/// # Errors
-///
-/// Returns [`locket::schema::Error::Retry`] where none is published yet.
-async fn declaration() -> Result<Declaration> {
+/// Realises `built`'s derivation and roots its path.
+async fn realise(built: &Built) -> Result<()> {
+    output(proc::nix(build::arguments(&built.derivation))).await?;
+    store::root(&format!("{BUILT}-{}", built.path.hash_part()), &built.path).await
+}
+
+impl served::Guest for Nix {
+    async fn requisites(paths: Vec<String>) -> std::result::Result<Vec<String>, Error> {
+        let paths = parsed(paths)?;
+        serves(&paths).await?;
+        let closure = store::requisites(&paths).await.map_err(answered)?;
+        Ok(strings(closure))
+    }
+
+    async fn missing(paths: Vec<String>) -> std::result::Result<Vec<String>, Error> {
+        let missing = store::missing(&parsed(paths)?).await.map_err(answered)?;
+        Ok(strings(missing))
+    }
+
+    async fn export(paths: Vec<String>) -> std::result::Result<Exported, Error> {
+        let paths = parsed(paths)?;
+        serves(&paths).await?;
+        let (content, child) = store::export(&paths).await.map_err(answered)?;
+        let (end, ended) = bindings::wit_future::new::<std::result::Result<(), Error>>(cut);
+        wit_bindgen::spawn_local(async move {
+            drop(end.write(child.wait().await.map_err(answered)).await);
+        });
+        Ok((content, ended))
+    }
+
+    async fn import(content: Exported) -> std::result::Result<(), Error> {
+        let (content, end) = content;
+        let imported = store::import(content).await;
+        end.await?;
+        imported.map_err(answered)
+    }
+}
+
+/// Returns why this builder does not serve `paths` now, where its store lacks one.
+async fn serves(paths: &[StorePath]) -> std::result::Result<(), Error> {
+    let lacking = store::missing(paths).await.map_err(answered)?;
+    let Some(path) = lacking.first() else {
+        return Ok(());
+    };
+    let host: Name = setting(locket::schema::setting::HOST)?;
     let declaration = locket::declaration().await?;
-    Ok(declaration
-        .ok_or_else(|| locket::schema::Error::Retry("no declaration is published".into()))?)
+    let declaration = declaration
+        .ok_or_else(|| locket::schema::Error::Retry("no declaration is published".into()))?;
+    let build = match build::making(&declaration, &host, path) {
+        Some(built) => {
+            Topic::<Build>::open()
+                .await?
+                .get(&built.derivation.path)
+                .await?
+        }
+        None => None,
+    };
+    Err(build::unserved(&declaration, &host, path, build.as_ref()).into())
+}
+
+/// Returns `error` as a request answers it.
+fn answered(error: nix_store::Error) -> Error {
+    locket::schema::Error::from(error).into()
+}
+
+/// Returns the end of an export whose program's end was not written.
+fn cut() -> std::result::Result<(), Error> {
+    Err(locket::schema::Error::Retry("the export ended unfinished".into()).into())
+}
+
+/// Returns `paths` as store paths.
+fn parsed(paths: Vec<String>) -> std::result::Result<Vec<StorePath>, Error> {
+    let parsed: locket::schema::Result<Vec<StorePath>> =
+        paths.iter().map(|path| path.parse()).collect();
+    parsed.map_err(Error::from)
+}
+
+/// Returns `paths` as `locket:nix/store` carries them.
+fn strings(paths: Vec<StorePath>) -> Vec<String> {
+    paths.into_iter().map(|path| path.0).collect()
 }
 
 /// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Nix`].
@@ -92,9 +192,6 @@ mod bindings {
             "locket:component/types@1.0.0": ::locket::component::types,
             "locket:keyvalue/store@0.1.0": ::locket::keyvalue::store,
             "locket:keyvalue/atomics@0.1.0": ::locket::keyvalue::atomics,
-            "locket:blobstore/types@0.1.0": ::locket::blobstore::types,
-            "locket:blobstore/container@0.1.0": ::locket::blobstore::container,
-            "locket:blobstore/blobstore@0.1.0": ::locket::blobstore::blobstore,
             "locket:proc/proc@1.0.0": ::locket::proc::proc,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,

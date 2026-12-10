@@ -93,7 +93,7 @@ expect-test = "1"
 trybuild = "1"
 tracing = "0.1"
 # A request answered `retry`, sent again with backoff.
-backon = { version = "1.7", default-features = false, features = ["std", "tokio-sleep"] }
+backon = { version = "1.7", default-features = false, features = ["std"] }
 
 # The root key, and sealing.
 aes-siv = { version = "0.8", default-features = false, features = ["alloc", "zeroize"] }
