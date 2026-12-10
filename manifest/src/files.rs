@@ -38,7 +38,7 @@ pub struct Files {
 ///
 /// [hosts.exeter]
 /// platform = "aarch64-linux"
-/// machine  = { google-cloud = { zone = "australia-southeast1-b", machine-type = "c4a-standard-1" } }
+/// machine  = { google-cloud = { account = "acme", zone = "australia-southeast1-b", machine-type = "c4a-standard-1" } }
 /// roles    = ["store", "edge"]
 /// modules  = ["base", "mail-server/stalwart"]
 /// users    = ["dyl"]
@@ -69,8 +69,8 @@ pub struct Host {
     /// Nix's system.
     #[serde_as(as = "DisplayFromStr")]
     pub platform: Platform,
-    /// The provider that makes its machine, and its settings for it; `None` for a machine a
-    /// person brings.
+    /// The provider that makes its machine, the account it makes it in, and its settings for it;
+    /// `None` for a machine a person brings.
     #[serde(default, deserialize_with = "machine")]
     pub machine: Option<Machine>,
     /// Its roles.
@@ -218,8 +218,9 @@ impl Files {
     /// Returns [`Error::Lockets`] where the directory states both `locket.toml` and a chain, or
     /// neither; [`Error::Unknown`] for a path of no file of the locket; [`Error::Syntax`] and
     /// [`Error::Value`] for a file its grammar refuses; [`Error::Named`] for a chain's file that
-    /// states a name, or `locket.toml` that states none; and [`Error::Grammar`] for a sealed file
-    /// at no place of one.
+    /// states a name, or `locket.toml` that states none; [`Error::Unaccounted`] for a machine
+    /// whose account is no file under `accounts/<vendor>/` and no host of its locket; and
+    /// [`Error::Grammar`] for a sealed file at no place of one.
     pub fn parse<'a>(
         toml: impl IntoIterator<Item = (&'a str, &'a str)>,
         sealed: impl IntoIterator<Item = &'a str>,
@@ -267,6 +268,9 @@ impl Files {
                 }
             }
             _ => return Err(Error::Lockets),
+        }
+        for locket in lockets.values() {
+            locket.accounted(&accounts)?;
         }
         let sealed = sealed
             .into_iter()
@@ -353,6 +357,28 @@ pub(crate) fn relay(name: &str, file: &str, key: &str) -> Result<RelayUrl, Error
 }
 
 impl Locket {
+    /// Checks that each machine's account is a file of its vendor's under `accounts`, or a host
+    /// of the locket.
+    fn accounted(&self, accounts: &BTreeMap<Name, BTreeMap<String, String>>) -> Result<(), Error> {
+        for (host, stated) in &self.hosts {
+            let Some(machine) = &stated.machine else {
+                continue;
+            };
+            let filed = (accounts.get(&machine.provider))
+                .is_some_and(|files| files.contains_key(&machine.account));
+            let hosted = (machine.account.parse::<Name>().ok())
+                .is_some_and(|account| self.hosts.contains_key(&account));
+            if !filed && !hosted {
+                return Err(Error::Unaccounted {
+                    host: host.clone(),
+                    vendor: machine.provider.clone(),
+                    account: machine.account.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Returns the store hosts, in the order the file states them.
     pub fn stores(&self) -> Vec<Name> {
         self.with(Role::Store).cloned().collect()
@@ -367,19 +393,31 @@ impl Locket {
     }
 }
 
-/// Reads a host's `machine`: one provider, and its table of settings, kept as the text of the
-/// table in the order the file states its entries.
+/// Reads a host's `machine`: one provider, its `account`, and the rest of its table, its
+/// settings, kept as the text of the table in the order the file states its entries.
 fn machine<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Machine>, D::Error> {
     let stated = IndexMap::<Name, toml::Table>::deserialize(deserializer)?;
     let mut providers = stated.into_iter();
-    let (Some((provider, settings)), None) = (providers.next(), providers.next()) else {
+    let (Some((provider, mut settings)), None) = (providers.next(), providers.next()) else {
         return Err(de::Error::custom("expected one vendor and its settings"));
+    };
+    let account = match settings.remove(ACCOUNT) {
+        Some(toml::Value::String(account)) => account,
+        _ => {
+            return Err(de::Error::custom(format!(
+                "expected `{ACCOUNT}`, the account of `{provider}` that makes the machine"
+            )));
+        }
     };
     Ok(Some(Machine {
         provider,
+        account,
         settings: toml::Value::Table(settings).to_string(),
     }))
 }
+
+/// The key of a machine's table that names its account.
+const ACCOUNT: &str = "account";
 
 #[cfg(test)]
 mod tests {
@@ -393,7 +431,7 @@ mod tests {
 
         [hosts.exeter]
         platform = "aarch64-linux"
-        machine = { google-cloud = { zone = "australia-southeast1-b", machine-type = "c4a-standard-1" } }
+        machine = { google-cloud = { account = "acme", zone = "australia-southeast1-b", machine-type = "c4a-standard-1" } }
         roles = ["store", "edge"]
         modules = ["base", "mail-server/stalwart"]
         users = ["dyl"]
@@ -420,6 +458,7 @@ mod tests {
             [
                 (Files::LOCKET, LOCKET),
                 ("accounts/cloudflare/example.org.toml", "settings = {}"),
+                ("accounts/google-cloud/acme.toml", ""),
             ],
             ["accounts/cloudflare/token.secret"],
         )
@@ -436,8 +475,8 @@ mod tests {
             exeter
                 .machine
                 .as_ref()
-                .map(|machine| machine.provider.as_str()),
-            Some("google-cloud")
+                .map(|machine| (machine.provider.as_str(), machine.account.as_str())),
+            Some(("google-cloud", "acme"))
         );
         assert_eq!(
             exeter.modules,
@@ -512,38 +551,65 @@ mod tests {
         )
     }
 
-    // A machine's table is kept as the file states it, in its order and whatever its values,
-    // for its vendor alone to read.
+    /// The file of the account `acme` of Google Cloud.
+    const ACME: (&str, &str) = ("accounts/google-cloud/acme.toml", "");
+
+    // A machine's table is kept as the file states it, less its account, in its order and
+    // whatever its values, for its vendor alone to read.
     #[test]
     fn a_machine_s_table_is_kept_as_its_file_states_it() {
         let text = machined(
-            "{ google-cloud = { zone = \"us-central1-a\", disk = \"50GiB\", \
+            "{ google-cloud = { zone = \"us-central1-a\", account = \"acme\", disk = \"50GiB\", \
              snapshots = { every = \"1d\", keep = \"14d\" }, cores = 4 } }",
         );
-        let files = Files::parse([(Files::LOCKET, text.as_str())], []).expect("the files");
+        let files = Files::parse([(Files::LOCKET, text.as_str()), ACME], []).expect("the files");
         let machine = files.locket(None).expect("the locket").hosts["exeter"]
             .machine
             .clone()
             .expect("a machine");
         assert_eq!(machine.provider, name("google-cloud"));
+        assert_eq!(machine.account, "acme");
         expect_test::expect![[r#"{ zone = "us-central1-a", disk = "50GiB", snapshots = { every = "1d", keep = "14d" }, cores = 4 }"#]]
             .assert_eq(&machine.settings);
     }
 
-    // A machine is one vendor and its table: none, several, or a vendor's value that is no
-    // table is refused.
+    // A machine is one vendor and its table, which names its account: none, several, a
+    // vendor's value that is no table, or a table with no account is refused.
     #[test]
     fn a_machine_is_one_vendor_and_its_table() {
         for machine in [
             "{}",
-            "{ google-cloud = {}, hypervisor = {} }",
+            "{ google-cloud = { account = \"acme\" }, hypervisor = { account = \"acme\" } }",
             "{ google-cloud = \"us-central1-a\" }",
+            "{ google-cloud = { zone = \"us-central1-a\" } }",
+            "{ google-cloud = { account = 1 } }",
         ] {
             let text = machined(machine);
-            let refused = Files::parse([(Files::LOCKET, text.as_str())], []);
+            let refused = Files::parse([(Files::LOCKET, text.as_str()), ACME], []);
             assert!(
                 matches!(&refused, Err(Error::Value { key, .. }) if key.starts_with("hosts.exeter")),
                 "{machine}: {refused:?}"
+            );
+        }
+    }
+
+    // A machine's account is a file of its vendor's under `accounts/`, or a host of its locket;
+    // any other is refused.
+    #[test]
+    fn a_machine_s_account_is_a_file_of_its_vendor_s_or_a_host() {
+        let filed = machined("{ google-cloud = { account = \"acme\" } }");
+        assert!(Files::parse([(Files::LOCKET, filed.as_str()), ACME], []).is_ok());
+        let hosted = machined("{ hypervisor = { account = \"exeter\" } }");
+        assert!(Files::parse([(Files::LOCKET, hosted.as_str())], []).is_ok());
+        for unaccounted in [
+            "{ google-cloud = { account = \"other\" } }",
+            "{ hypervisor = { account = \"acme\" } }",
+        ] {
+            let text = machined(unaccounted);
+            let refused = Files::parse([(Files::LOCKET, text.as_str()), ACME], []);
+            assert!(
+                matches!(&refused, Err(Error::Unaccounted { host, .. }) if host.as_str() == "exeter"),
+                "{unaccounted}: {refused:?}"
             );
         }
     }

@@ -407,13 +407,11 @@ async fn diff_of_a_first_deploy_shows_the_declaration_and_what_is_built_and_chan
         + topic locket:backup@1: keeps the newest of each key
         + topic locket:certificate@1: keeps the newest of each key
         + topic locket:component@1: keeps the newest of each key
-        + topic locket:dead-letter@1: keeps 30 days
         + topic locket:declaration@1: keeps every event
         + topic locket:derivation@1: keeps 30 days
         + topic locket:diagnostic@1: keeps 30 days
         + topic locket:nar@1: keeps the newest of each key
         + topic locket:narinfo@1: keeps the newest of each key
-        + topic locket:position@1: keeps the newest of each key
         + topic locket:run@1: keeps 30 days
         + topic locket:status@1: keeps the newest of each key
         + topic locket:switch@1: keeps 30 days
@@ -499,7 +497,7 @@ async fn a_deploy_from_a_second_state_directory_learns_the_declaration_from_a_ho
     expect![[r#"
         = 1 host unchanged
         = 6 components unchanged
-        = 13 topics unchanged
+        = 11 topics unchanged
         = nix reaches filesystem /nix/store read; proc nix; topics locket:declaration@1 read, locket:derivation@1 watch, locket:run@1 produce+read; containers locket:component@1 write
         + build system of exeter: /nix/store/1c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-nixos-system-exeter.drv on x86_64-linux
     "#]]
@@ -644,7 +642,7 @@ async fn a_sealed_file_a_host_reads_is_a_setting_of_its_placer_sealed_to_that_ho
 #[tokio::test(flavor = "multi_thread")]
 async fn a_name_s_record_waits_for_the_machine_its_provider_makes() {
     let edge = "platform = \"x86_64-linux\"\nroles = [\"edge\"]\nmodules = []\nusers = []\n\
-                machine = { google-cloud = { zone = \"us-central1-a\", machine-type = \"c4a-standard-1\" } }";
+                machine = { google-cloud = { account = \"acme\", zone = \"us-central1-a\", machine-type = \"c4a-standard-1\" } }";
     let test = built(
         &[EXETER, "edge"],
         &["deploy", "cloudflare", "google-cloud"],
@@ -685,11 +683,11 @@ async fn a_name_s_record_waits_for_the_machine_its_provider_makes() {
     let (exit, shown) = test.diff("state").await;
     assert_eq!(exit.expect("the diff runs"), Exit::Converged);
     assert!(
-        shown.contains("+ cloudflare: www.example.org -> edge, once it is made\n"),
+        shown.contains("+ cloudflare example.org: www.example.org -> edge, once it is made\n"),
         "{shown}"
     );
     assert!(
-        shown.contains("+ google-cloud: edge x86_64-linux"),
+        shown.contains("+ google-cloud acme: machine edge x86_64-linux"),
         "{shown}"
     );
     let cloudflare = test.cloudflare.lock().expect("the account");

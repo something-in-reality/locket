@@ -1,32 +1,42 @@
-//! A zone as an account: its settings and its bot management, as one request reaches them.
+//! A zone as an account: its DNS records ([`Records`]), and its settings and its bot management
+//! as its file states them ([`Things`]), as one request reaches them.
 
 use std::cell::RefCell;
 
-use locket::schema::provider::account::{Change, Outcome, Resource, Update};
+use locket::schema::identity::{Id, Locket};
+use locket::schema::provider::Resource;
+use locket::schema::provider::dns::Record;
 use locket::schema::{Error, Result};
-use provider::Account;
-use provider::account::{as_stated, resource, state};
+use provider::account::{read, resource, state};
+use provider::{Held, Kind};
 use serde_json::Value;
 
 use crate::client::Client;
+use crate::dns;
 use crate::file::{self, BOT_MANAGEMENT, SETTING};
-use crate::wire::Setting;
+use crate::wire::{DnsRecord, Setting};
 
-/// The zone, for one request: its client, its name, and its id, looked up once.
+/// The zone, for one request: its client, its name, the locket's id, its id, looked up once, and
+/// its records as a plan read them.
 #[derive(Debug)]
 pub(crate) struct Zone {
     client: Client,
     name: String,
+    locket: Id<Locket>,
     id: RefCell<Option<String>>,
+    /// The records read, less those a change has taken.
+    records: RefCell<Vec<DnsRecord>>,
 }
 
 impl Zone {
-    /// Returns the zone `name` the API token `token` reaches.
-    pub(crate) fn new(token: String, name: &str) -> Zone {
+    /// Returns the zone `name` the API token `token` reaches, for the locket `locket`.
+    pub(crate) fn new(token: String, name: &str, locket: Id<Locket>) -> Zone {
         Zone {
             client: Client::new(token),
             name: name.trim_end_matches('.').to_ascii_lowercase(),
+            locket,
             id: RefCell::default(),
+            records: RefCell::default(),
         }
     }
 
@@ -43,6 +53,18 @@ impl Zone {
         let id = self.client.zone(&self.name).await?.id;
         *self.id.borrow_mut() = Some(id.clone());
         Ok(id)
+    }
+
+    /// Takes the id of the locket's record `record`, which the records read hold.
+    fn take(&self, record: &Record) -> Result<String> {
+        let mut records = self.records.borrow_mut();
+        let found = records
+            .iter()
+            .position(|held| dns::is(held, record, &self.locket));
+        let found = found.ok_or_else(|| {
+            Error::Reject(format!("record `{record}` is not held as the locket's"))
+        })?;
+        Ok(records.remove(found).id)
     }
 
     /// Returns the value of each setting of `stated` the zone holds: those its list holds, and
@@ -64,62 +86,147 @@ impl Zone {
         Ok(settings)
     }
 
-    /// Returns `value`, which Cloudflare answered of the thing `thing`, as `thing` states it.
-    fn made(thing: &Resource, value: &Value) -> Result<Outcome> {
-        let value = as_stated(value, &state(thing)?);
-        Ok(Outcome::Made(resource(&thing.kind, &thing.name, &value)))
-    }
-}
-
-impl Account<Resource> for Zone {
-    async fn plan(&self, stated: Vec<Resource>) -> Result<Vec<Change>> {
+    /// Sets the thing `to`, held as `from` where it is held, and returns it as Cloudflare then
+    /// holds it.
+    async fn set(&self, from: Option<&Resource>, to: &Resource) -> Result<Resource> {
         let id = self.id().await?;
-        let settings = self.settings(&id, &stated).await?;
-        let bot = if stated.iter().any(|thing| thing.kind == BOT_MANAGEMENT) {
-            Some(file::bot_management(self.client.bot_management(&id).await?))
-        } else {
-            None
-        };
-        let held = provider::account::held(&stated, |thing| match thing.kind.as_str() {
-            SETTING => settings
-                .iter()
-                .find(|setting| setting.id == thing.name)
-                .map(|setting| setting.value.clone().unwrap_or(Value::Null)),
-            _ => bot.clone(),
-        })?;
-        Ok(provider::account::plan(stated, held))
-    }
-
-    async fn apply(&self, change: Change) -> Result<Outcome> {
-        let (from, to) = match change {
-            Change::Create(to) => (None, to),
-            Change::Update(Update { from, to }) => (Some(from), to),
-            Change::Delete(thing) => {
-                return Err(Error::Reject(format!(
-                    "{} `{}` exists with its zone and is not deleted",
-                    thing.kind, thing.name
-                )));
-            }
-        };
-        let id = self.id().await?;
-        let stated = state(&to)?;
-        match to.kind.as_str() {
+        let stated = state(to)?;
+        let value = match to.kind.as_str() {
             SETTING => {
                 let set = self.client.set_setting(&id, &to.name, &stated).await?;
-                Zone::made(&to, &set.value.unwrap_or(Value::Null))
+                set.value.unwrap_or(Value::Null)
             }
             BOT_MANAGEMENT => {
                 let held = file::bot_management(self.client.bot_management(&id).await?);
-                let from = from.as_ref().map(state).transpose()?;
+                let from = from.map(state).transpose()?;
                 let from = from.unwrap_or_else(|| Value::Object(serde_json::Map::new()));
                 let fields = file::put(&held, &from, &stated);
                 let put = self.client.put_bot_management(&id, &fields).await?;
-                Zone::made(&to, &file::bot_management(put))
+                file::bot_management(put)
             }
-            _ => Err(Error::Reject(format!(
-                "zone `{}` holds no {} `{}`",
-                self.name, to.kind, to.name
-            ))),
+            _ => {
+                return Err(Error::Reject(format!(
+                    "zone `{}` holds no {} `{}`",
+                    self.name, to.kind, to.name
+                )));
+            }
+        };
+        Ok(resource(&to.kind, &to.name, &value))
+    }
+}
+
+/// The zone's DNS records: those whose comment is the locket's mark are the locket's.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Records;
+
+impl Kind for Records {
+    type Account = Zone;
+    type Thing = Record;
+
+    fn resource(record: &Record) -> Resource {
+        dns::resource(record)
+    }
+
+    async fn list(zone: &Zone, stated: &[Record]) -> Result<Vec<Held<Record>>> {
+        if let Some(record) = stated
+            .iter()
+            .find(|record| !dns::within(&zone.name, &record.name))
+        {
+            return Err(Error::Reject(format!(
+                "zone `{}` holds no `{}`",
+                zone.name, record.name
+            )));
         }
+        let records = zone.client.records(&zone.id().await?).await?;
+        let held = records.iter().filter_map(|record| {
+            Some(Held {
+                thing: dns::held(record)?,
+                marked: dns::marked(record, &zone.locket),
+            })
+        });
+        let held = held.collect();
+        *zone.records.borrow_mut() = records;
+        Ok(held)
+    }
+
+    async fn create(zone: &Zone, record: &Record) -> Result<Record> {
+        let write = dns::write(record, &provider::mark(&zone.locket))?;
+        made(&zone.client.create_record(&zone.id().await?, &write).await?)
+    }
+
+    async fn update(zone: &Zone, from: &Record, to: &Record) -> Result<Record> {
+        let id = zone.take(from)?;
+        let write = dns::write(to, &provider::mark(&zone.locket))?;
+        made(
+            &zone
+                .client
+                .change_record(&zone.id().await?, &id, &write)
+                .await?,
+        )
+    }
+
+    async fn delete(zone: &Zone, record: &Record) -> Result<()> {
+        let id = zone.take(record)?;
+        zone.client.delete_record(&zone.id().await?, &id).await
+    }
+}
+
+/// Returns the record Cloudflare answers it holds.
+fn made(record: &DnsRecord) -> Result<Record> {
+    dns::held(record)
+        .ok_or_else(|| Error::Reject(format!("unreadable record `{}` answered", record.name)))
+}
+
+/// The things a zone's file states: each setting and the bot management, each of which exists
+/// with its zone, is read only where the file states it, and is never deleted.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Things;
+
+impl Kind for Things {
+    type Account = Zone;
+    type Thing = Resource;
+
+    fn resource(thing: &Resource) -> Resource {
+        thing.clone()
+    }
+
+    fn as_stated(held: &Resource, stated: &Resource) -> Resource {
+        read(held, stated)
+    }
+
+    async fn list(zone: &Zone, stated: &[Resource]) -> Result<Vec<Held<Resource>>> {
+        let id = zone.id().await?;
+        let settings = zone.settings(&id, stated).await?;
+        let bot = if stated.iter().any(|thing| thing.kind == BOT_MANAGEMENT) {
+            Some(file::bot_management(zone.client.bot_management(&id).await?))
+        } else {
+            None
+        };
+        let held = stated.iter().filter_map(|thing| {
+            let value = match thing.kind.as_str() {
+                SETTING => settings
+                    .iter()
+                    .find(|setting| setting.id == thing.name)
+                    .map(|setting| setting.value.clone().unwrap_or(Value::Null)),
+                _ => bot.clone(),
+            }?;
+            Some(Held::marked(resource(&thing.kind, &thing.name, &value)))
+        });
+        Ok(held.collect())
+    }
+
+    async fn create(zone: &Zone, thing: &Resource) -> Result<Resource> {
+        zone.set(None, thing).await
+    }
+
+    async fn update(zone: &Zone, from: &Resource, to: &Resource) -> Result<Resource> {
+        zone.set(Some(from), to).await
+    }
+
+    async fn delete(_: &Zone, thing: &Resource) -> Result<()> {
+        Err(Error::Reject(format!(
+            "{} `{}` exists with its zone and is not deleted",
+            thing.kind, thing.name
+        )))
     }
 }

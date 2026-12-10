@@ -1,6 +1,7 @@
 package locket:machine@1.0.0;
 
-/// The values of `provider`: a machine, and a change to an account's machines and its outcome.
+/// The values of `provider`: a host's machine as the locket states it, and as an account holds
+/// it.
 interface types {
     /// The platform of a host, in nix's names.
     enum platform {
@@ -23,7 +24,7 @@ interface types {
         udp: list<u16>,
     }
 
-    /// A host's machine.
+    /// A host's machine, as the locket states it.
     ///
     /// A provider makes it from the image, with the credential where the image's kernel reads it:
     /// the machine boots as the host.
@@ -35,9 +36,9 @@ interface types {
         platform: platform,
 
         /// The provider's settings for it: the table `locket.toml` states under the provider's
-        /// name, as a TOML inline table, `{ zone = "us-central1-a", machine-type = "c4a-standard-1" }`.
-        /// The provider alone reads it, in its own grammar. Of a machine the account holds, the
-        /// provider writes in the same grammar what the account holds of it.
+        /// name, less its `account`, as a TOML inline table,
+        /// `{ zone = "us-central1-a", machine-type = "c4a-standard-1" }`. The provider alone
+        /// reads it, in its own grammar.
         settings: string,
 
         /// The file name of the image its disk is made from, in the provider's `images`
@@ -48,50 +49,19 @@ interface types {
         /// inside the machine.
         credential: list<u8>,
 
-        /// The addresses the account assigned it. Empty in what is stated.
-        addresses: list<string>,
-
         /// The ports its firewall admits from anywhere, as the host's system states them: on the
         /// edge, HTTP, HTTPS, each port the edge forwards and the endpoint's UDP port; none
         /// elsewhere.
         ports: ports,
     }
 
-    /// A machine as the account holds it, and as it is stated.
-    record update {
-        /// The machine as the account holds it.
-        %from: machine,
+    /// A machine as the account holds it.
+    record held {
+        /// The host's name.
+        host: string,
 
-        /// The machine as stated.
-        to: machine,
-    }
-
-    /// One change to an account.
-    variant change {
-        /// Makes a machine the account lacks.
-        create(machine),
-
-        /// Changes a machine the account holds.
-        update(update),
-
-        /// Replaces a machine the account holds that does not change in place: removes it, then
-        /// makes it as stated.
-        replace(update),
-
-        /// Removes a machine the provider made that is not stated.
-        delete(machine),
-    }
-
-    /// The outcome of one change.
-    variant outcome {
-        /// The machine as the account now holds it, with what the account assigned it.
-        made(machine),
-
-        /// The machine is removed.
-        deleted,
-
-        /// The change failed, and why.
-        failed(string),
+        /// The addresses the account assigned it: its external ones, then its internal one.
+        addresses: list<string>,
     }
 }
 
@@ -100,17 +70,19 @@ interface types {
 /// A provider changes only what it made for this locket.
 interface provider {
     use locket:component/types@1.0.0.{error};
-    use types.{machine, change, outcome};
+    use locket:provider/types@1.0.0.{account, change, outcome};
+    use types.{machine, held};
 
-    /// Reads what the account holds and returns the changes that make it hold `machines`: every
+    /// Reads what `account` holds and returns the changes that make it hold `machines`: every
     /// machine stated, and none the provider made for this locket that is not. Returns none where
     /// it holds what is stated.
-    plan: async func(machines: list<machine>) -> result<list<change>, error>;
+    plan: async func(account: account, machines: list<machine>) -> result<list<change>, error>;
 
-    /// Makes `changes`, which a plan returned, and returns the outcome of each, in order.
-    apply: async func(changes: list<change>) -> result<list<outcome>, error>;
+    /// Plans `machines` again and makes each change of `consented` the plan holds as consented,
+    /// in order; answers `left` for one it no longer holds.
+    apply: async func(account: account, machines: list<machine>, consented: list<change>) -> result<list<outcome>, error>;
 
-    /// Returns each machine the provider made for this locket, as the account holds it: with
-    /// the addresses the account assigned it, and no credential.
-    machines: async func() -> result<list<machine>, error>;
+    /// Returns each machine the provider made for this locket in `account`, with the addresses
+    /// the account assigned it.
+    machines: async func(account: account) -> result<list<held>, error>;
 }

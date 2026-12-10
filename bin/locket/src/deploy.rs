@@ -42,19 +42,18 @@ use log::{Offset, Put, When};
 use manifest::{Declared, Exists, Membership, Stated};
 use schema::declaration::{Component, Declaration, Signed};
 use schema::deploy::{self, Build, Evaluated};
-use schema::interface::{DEPLOY, DNS, MACHINE};
+use schema::interface::{ACCOUNT, DEPLOY, MACHINE};
 use schema::kernel::{Declare, Declared as Kept};
 use schema::native::Request;
 use schema::nix::{Run, State, StorePath};
-use schema::provider::{dns, machine};
-use schema::{Event as _, Name, native, setting};
+use schema::provider::{self as providers, Apply, Change, Outcome, Plan, Update, dns, machine};
+use schema::{Name, native, setting};
 
-use crate::accounts;
 use crate::darwin::{self, Machine};
 use crate::files::Directory;
 use crate::follow::{self, QUIET};
-use crate::render::{self, Line, Mark, Planned};
-use crate::send::{self, ASK, newest};
+use crate::render::{self, Line, Mark};
+use crate::send::{self, ASK};
 use crate::{Command, Exit, Operator, Release, Within};
 
 /// What a person asked of a deploy.
@@ -520,14 +519,14 @@ pub(crate) async fn running(
     let Some(kept) = kernel.declaration() else {
         return Ok((None, serials));
     };
-    let log = kernel.log();
-    let published = send::reached(REACH, || newest::<Signed>(log, ""))
+    let declarations = kernel.log().topic::<Signed>();
+    let published = send::reached(REACH, || declarations.newest())
         .await
         .map_err(Refusal::Unreachable)?;
-    let running = match published {
-        Some((event, signed)) => Running {
+    let running = match published.and_then(|event| Some((event.offset, event.value?))) {
+        Some((offset, signed)) => Running {
             declaration: signed.open(id).unwrap_or_else(|_| (*kept).clone()),
-            offset: Some(event.offset),
+            offset: Some(offset),
         },
         None => Running {
             declaration: (*kept).clone(),
@@ -773,8 +772,51 @@ fn behind(declaration: &Declaration, kept: &BTreeMap<Name, Option<u64>>) -> Vec<
     hosts.filter(|host| !current(host)).cloned().collect()
 }
 
-/// Each provider's answer to one request, by the provider.
-type Answers<T> = BTreeMap<Name, schema::Result<T>>;
+/// A provider's account, as the command asks it: the vendor's component, and the account.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Asked {
+    /// The vendor, whose provider is the component of its name.
+    pub(crate) provider: Name,
+    /// The account, with its file's text.
+    pub(crate) account: providers::Account,
+}
+
+impl std::fmt::Display for Asked {
+    /// Writes the vendor and the account: `cloudflare example.org`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.provider, self.account.name)
+    }
+}
+
+/// Returns each account of `accounts`, each vendor's files by account, whose vendor's component
+/// of `command` exports `interface`, with its file's text.
+pub(crate) fn accounts(
+    command: &BTreeMap<Name, Component>,
+    accounts: &BTreeMap<Name, BTreeMap<String, String>>,
+    interface: &str,
+) -> Vec<Asked> {
+    let exporting: BTreeSet<&Name> = exporters(command, interface).into_iter().collect();
+    accounts
+        .iter()
+        .filter(|(vendor, _)| exporting.contains(vendor))
+        .flat_map(|(vendor, files)| {
+            files.iter().map(|(name, file)| Asked {
+                provider: vendor.clone(),
+                account: providers::Account {
+                    name: name.clone(),
+                    file: file.clone(),
+                },
+            })
+        })
+        .collect()
+}
+
+/// An account's plan of what is stated of it, or why its provider answered none.
+struct Planned<S> {
+    asked: Asked,
+    stated: S,
+    plan: schema::Result<Vec<Change>>,
+}
 
 /// A deploy under way.
 struct Deploy<'a> {
@@ -803,9 +845,9 @@ impl Deploy<'_> {
         Ok(())
     }
 
-    /// Writes that `provider` failed to answer, and why.
-    fn failed(&mut self, provider: &Name, error: &schema::Error) -> Result<()> {
-        self.show([Line::new(Mark::Failed, format!("{provider}: {error}"))])
+    /// Writes that the provider of `asked` failed to answer, and why.
+    fn failed(&mut self, asked: &Asked, error: &schema::Error) -> Result<()> {
+        self.show([Line::new(Mark::Failed, format!("{asked}: {error}"))])
     }
 
     /// Returns the declaration the files state with `evaluated` and `exists`.
@@ -813,68 +855,108 @@ impl Deploy<'_> {
         declare(self.opened, self.stated, evaluated, exists)
     }
 
-    /// Returns each provider's answer to the request `requests` holds for it.
-    async fn ask<R: Request + Clone>(&self, requests: BTreeMap<Name, R>) -> Answers<R::Response> {
-        let mut answers = BTreeMap::new();
-        for (provider, request) in requests {
-            let answer = send::request(self.kernel, None, &provider, &request, ASK).await;
-            answers.insert(provider, answer);
-        }
-        answers
-    }
-
-    /// Returns each machine provider's plan of the machines `declared` states for it: each
-    /// component of the command that exports `locket:machine/provider`, and each vendor
-    /// `declared` names.
-    async fn machines(&self, declared: &Declared) -> Answers<Vec<machine::Change>> {
-        let providers = exporters(self.command, MACHINE).into_iter().cloned();
-        let providers: BTreeSet<Name> =
-            providers.chain(declared.machines.keys().cloned()).collect();
-        let requests = providers.into_iter().map(|provider| {
-            let machines = declared
-                .machines
-                .get(&provider)
-                .cloned()
-                .unwrap_or_default();
-            (provider, machine::Plan { machines })
-        });
-        self.ask(requests.collect()).await
-    }
-
-    /// Returns each DNS provider's plan of the records `addressed` holds for it.
-    async fn records(&self, addressed: &manifest::Addressed) -> Answers<Vec<dns::Change>> {
-        let providers = exporters(self.command, DNS).into_iter().cloned();
-        let providers: BTreeSet<Name> =
-            providers.chain(addressed.records.keys().cloned()).collect();
-        let requests = providers.into_iter().map(|provider| {
-            let records = addressed
-                .records
-                .get(&provider)
-                .cloned()
-                .unwrap_or_default();
-            (provider, dns::Plan { records })
-        });
-        self.ask(requests.collect()).await
-    }
-
-    /// Returns the addresses of each host whose machine one of `providers` lists, and each
-    /// provider whose list failed, with why.
-    async fn listed(
+    /// Returns the answer of the provider of `asked` to `request`: of the component of the
+    /// command's own kernel, or else of the one on the host its account names.
+    async fn ask<R: Request + Clone>(
         &self,
-        providers: impl Iterator<Item = &Name>,
-    ) -> (BTreeMap<Name, Vec<String>>, Vec<(Name, schema::Error)>) {
-        let requests = providers.map(|provider| (provider.clone(), machine::Machines));
+        asked: &Asked,
+        request: &R,
+    ) -> schema::Result<R::Response> {
+        let host = if self.command.contains_key(&asked.provider) {
+            None
+        } else {
+            asked.account.name.parse::<Name>().ok()
+        };
+        send::request(self.kernel, host.as_ref(), &asked.provider, request, ASK).await
+    }
+
+    /// Returns the plan of each account of `stated` of what is stated of it.
+    async fn plan<S>(&self, stated: Vec<(Asked, S)>) -> Vec<Planned<S>>
+    where
+        Plan<S>: Request<Response = Vec<Change>> + Clone,
+    {
+        let mut plans = Vec::with_capacity(stated.len());
+        for (asked, stated) in stated {
+            let request = Plan {
+                account: asked.account.clone(),
+                stated,
+            };
+            let plan = self.ask(&asked, &request).await;
+            plans.push(Planned {
+                asked,
+                stated: request.stated,
+                plan,
+            });
+        }
+        plans
+    }
+
+    /// Returns each account of a machine provider, with the machines `declared` states of it:
+    /// each account of each vendor whose component of the command exports
+    /// `locket:machine/provider`, and each account `declared` names.
+    fn machines(&self, declared: &Declared) -> Vec<(Asked, Vec<machine::Machine>)> {
+        let files = &self.opened.directory.files.accounts;
+        let listed = accounts(self.command, files, MACHINE).into_iter();
+        let mut stated: BTreeMap<Asked, Vec<machine::Machine>> =
+            listed.map(|asked| (asked, Vec::new())).collect();
+        for (provider, held) in &declared.machines {
+            for (account, machines) in held {
+                let file = (files.get(provider).and_then(|files| files.get(account))).cloned();
+                let asked = Asked {
+                    provider: provider.clone(),
+                    account: providers::Account {
+                        name: account.clone(),
+                        file: file.unwrap_or_default(),
+                    },
+                };
+                stated
+                    .entry(asked)
+                    .or_default()
+                    .extend(machines.iter().cloned());
+            }
+        }
+        stated.into_iter().collect()
+    }
+
+    /// Returns each zone of `addressed` with the records it holds for it.
+    fn records(&self, addressed: &manifest::Addressed) -> Vec<(Asked, Vec<dns::Record>)> {
+        let files = &self.opened.directory.files.accounts;
+        let zones = addressed.records.iter().flat_map(|(provider, zones)| {
+            zones.iter().map(move |(zone, records)| {
+                let file = (files.get(provider).and_then(|files| files.get(zone))).cloned();
+                let asked = Asked {
+                    provider: provider.clone(),
+                    account: providers::Account {
+                        name: zone.clone(),
+                        file: file.unwrap_or_default(),
+                    },
+                };
+                (asked, records.clone())
+            })
+        });
+        zones.collect()
+    }
+
+    /// Returns the addresses of each host whose machine the account of one of `asked` lists, and
+    /// each account whose list failed, with why.
+    async fn listed<'a>(
+        &self,
+        asked: impl Iterator<Item = &'a Asked>,
+    ) -> (BTreeMap<Name, Vec<String>>, Vec<(Asked, schema::Error)>) {
         let mut addresses = BTreeMap::new();
         let mut unlisted = Vec::new();
-        for (provider, answer) in self.ask(requests.collect()).await {
-            match answer {
+        for asked in asked {
+            let request = machine::Machines {
+                account: asked.account.clone(),
+            };
+            match self.ask(asked, &request).await {
                 Ok(machines) => {
                     let held = machines.into_iter().filter_map(|machine| {
                         Some((machine.host.parse().ok()?, machine.addresses))
                     });
                     addresses.extend(held);
                 }
-                Err(error) => unlisted.push((provider, error)),
+                Err(error) => unlisted.push((asked.clone(), error)),
             }
         }
         (addresses, unlisted)
@@ -882,78 +964,78 @@ impl Deploy<'_> {
 
     /// Shows each plan of `plans`; returns whether one changes something, and whether one
     /// failed.
-    fn plans<C: Planned>(&mut self, plans: &Answers<Vec<C>>) -> Result<(bool, bool)> {
+    fn plans<S>(&mut self, plans: &[Planned<S>]) -> Result<(bool, bool)> {
         let (mut planned, mut failed) = (false, false);
-        for (provider, plan) in plans {
+        for Planned { asked, plan, .. } in plans {
             match plan {
                 Ok(changes) => {
                     planned |= !changes.is_empty();
-                    self.show(render::plan(provider.as_str(), changes))?;
+                    self.show(render::plan(&asked.to_string(), changes))?;
                 }
                 Err(error) => {
                     failed = true;
-                    self.failed(provider, error)?;
+                    self.failed(asked, error)?;
                 }
             }
         }
         Ok((planned, failed))
     }
 
-    /// Has each provider make the changes of its plan of `plans`, by the request `apply` makes
-    /// of them, showing the outcome of each; returns whether each was made, and the outcomes.
-    async fn apply<C, A, O>(
-        &mut self,
-        plans: &Answers<Vec<C>>,
-        apply: impl Fn(Vec<C>) -> A,
-    ) -> Result<(bool, Vec<O>)>
+    /// Has the provider of each account of `plans` plan it again and make the changes of its
+    /// plan, showing the outcome of each; returns whether each was made.
+    async fn apply<S: Clone>(&mut self, plans: &[Planned<S>]) -> Result<bool>
     where
-        C: Clone,
-        A: Request<Response = Vec<O>> + Clone,
-        O: Planned,
+        Apply<S>: Request<Response = Vec<Outcome>> + Clone,
     {
-        let requests = plans.iter().filter_map(|(provider, plan)| {
-            let changes = plan.as_ref().ok().filter(|changes| !changes.is_empty())?;
-            Some((provider.clone(), apply(changes.clone())))
-        });
         let mut made = true;
-        let mut all = Vec::new();
-        for (provider, outcomes) in self.ask(requests.collect()).await {
-            match outcomes {
+        for Planned {
+            asked,
+            stated,
+            plan,
+        } in plans
+        {
+            let Some(changes) = plan.as_ref().ok().filter(|changes| !changes.is_empty()) else {
+                continue;
+            };
+            let request = Apply {
+                account: asked.account.clone(),
+                stated: stated.clone(),
+                consented: changes.clone(),
+            };
+            match self.ask(asked, &request).await {
                 Ok(outcomes) => {
-                    made &= outcomes
-                        .iter()
-                        .all(|outcome| outcome.mark() != Mark::Failed);
+                    made &= outcomes.iter().all(render::made);
+                    let label = asked.to_string();
                     let lines = outcomes
                         .iter()
-                        .map(|outcome| render::outcome(provider.as_str(), outcome));
+                        .map(|outcome| render::outcome(&label, outcome));
                     self.show(lines.collect::<Vec<_>>())?;
-                    all.extend(outcomes);
                 }
                 Err(error) => {
                     made = false;
-                    self.failed(&provider, &error)?;
+                    self.failed(asked, &error)?;
                 }
             }
         }
-        Ok((made, all))
+        Ok(made)
     }
 
-    /// Returns the newest run of each of `derivations` the log holds, by its path.
+    /// Returns the newest run of each of `derivations` the log holds, by its path: the table of
+    /// `locket:run`, read once.
     async fn runs(
         &self,
         derivations: &[(String, deploy::Derivation)],
     ) -> Result<BTreeMap<String, Run>> {
-        let log = self.kernel.log();
-        let mut runs = BTreeMap::new();
-        for (_, derivation) in derivations {
-            let newest = send::reached(REACH, || newest::<Run>(log, &derivation.path))
-                .await
-                .map_err(Refusal::Unreachable)?;
-            if let Some((_, run)) = newest {
-                runs.insert(derivation.path.clone(), run);
-            }
-        }
-        Ok(runs)
+        let topic = self.kernel.log().topic::<Run>();
+        let table = send::reached(REACH, || topic.table())
+            .await
+            .map_err(Refusal::Unreachable)?;
+        let table = table.borrow();
+        let runs = derivations.iter().filter_map(|(_, derivation)| {
+            let run = table.get(&derivation.path)?.value.clone()?;
+            Some((derivation.path.clone(), run))
+        });
+        Ok(runs.collect())
     }
 
     /// Hands each of `hosts` the signed declaration `signed`, at once; returns whether each of
@@ -1063,42 +1145,46 @@ impl Deploy<'_> {
             .into_iter()
             .filter(|(_, derivation)| !built(&runs, &derivation.path))
             .collect();
-        let machines = self.machines(&declared).await;
+        let machines = self.plan(self.machines(&declared)).await;
         // A name's address is its machine's: a machine's plan that failed is shown, and the
         // deploy ends there.
-        if machines.values().any(Result::is_err) {
+        if machines.iter().any(|planned| planned.plan.is_err()) {
             self.plans(&machines)?;
             return Ok(Exit::Failed);
         }
         let making: BTreeSet<Name> = machines
-            .values()
-            .filter_map(|plan| plan.as_ref().ok())
+            .iter()
+            .filter_map(|planned| planned.plan.as_ref().ok())
             .flatten()
             .filter_map(|change| match change {
-                machine::Change::Create(machine)
-                | machine::Change::Replace(machine::Update { to: machine, .. }) => {
-                    machine.host.parse().ok()
+                Change::Create(made) | Change::Replace(Update { to: made, .. }) => {
+                    made.name.parse().ok()
                 }
-                machine::Change::Update(_) | machine::Change::Delete(_) => None,
+                Change::Update(_) | Change::Delete(_) => None,
             })
             .collect();
-        let (mut addresses, unlisted) = self.listed(machines.keys()).await;
+        let (addresses, unlisted) = self
+            .listed(machines.iter().map(|planned| &planned.asked))
+            .await;
         let addressed = manifest::records(files, locket, stated, &evaluated, &addresses, &making)
             .map_err(Refusal::Manifest)?;
-        let records = self.records(&addressed).await;
-        let accounts = accounts::Plans::read(kernel, self.command, &files.accounts).await;
+        let records = self.plan(self.records(&addressed)).await;
+        let accounted = accounts(self.command, &files.accounts, ACCOUNT);
+        let accounts = self
+            .plan(accounted.into_iter().map(|asked| (asked, ())).collect())
+            .await;
         let changed = !held.is_some_and(|held| same(held, &declared.declaration));
         self.show(declared.notes.iter().map(render::note))?;
         self.show(render::changes(held, &declared.declaration))?;
         self.show(render::grants(held, &declared.declaration))?;
         let mut failed = !unlisted.is_empty();
-        for (provider, error) in &unlisted {
-            self.failed(provider, error)?;
+        for (asked, error) in &unlisted {
+            self.failed(asked, error)?;
         }
         let (machined, unplanned) = self.plans(&machines)?;
         let (recorded, unrecorded) = self.plans(&records)?;
-        self.show(accounts.lines())?;
-        failed |= unplanned || unrecorded || accounts.failed();
+        let (accounted, unaccounted) = self.plans(&accounts)?;
+        failed |= unplanned || unrecorded || unaccounted;
         self.show(addressed.pending.iter().map(render::pending))?;
         self.show(render::builds(&unbuilt))?;
         self.show(brought.iter().map(|(host, _)| darwin::planned(host)))?;
@@ -1109,7 +1195,7 @@ impl Deploy<'_> {
                 Exit::Converged
             });
         }
-        let planned = machined || recorded || accounts.changes() || !addressed.pending.is_empty();
+        let planned = machined || recorded || accounted || !addressed.pending.is_empty();
         if (changed || planned || !unbuilt.is_empty() || brought.is_some())
             && !options.yes
             && !ask("make these changes?").await?
@@ -1126,22 +1212,14 @@ impl Deploy<'_> {
                 return Ok(Exit::Failed);
             }
         }
-        let (made, outcomes) = self
-            .apply(&machines, |changes| machine::Apply { changes })
-            .await?;
-        if !made {
+        if !self.apply(&machines).await? {
             return Ok(Exit::Failed);
         }
         let records = if addressed.pending.is_empty() {
             records
         } else {
-            for outcome in outcomes {
-                if let machine::Outcome::Made(machine) = outcome
-                    && let Ok(host) = machine.host.parse()
-                {
-                    addresses.insert(host, machine.addresses);
-                }
-            }
+            let listed = machines.iter().map(|planned| &planned.asked);
+            let (addresses, _) = self.listed(listed).await;
             let addressed = manifest::records(
                 files,
                 locket,
@@ -1151,22 +1229,13 @@ impl Deploy<'_> {
                 &BTreeSet::new(),
             )
             .map_err(Refusal::Manifest)?;
-            let records = self.records(&addressed).await;
+            let records = self.plan(self.records(&addressed)).await;
             if self.plans(&records)?.1 {
                 return Ok(Exit::Failed);
             }
             records
         };
-        if !self
-            .apply(&records, |changes| dns::Apply { changes })
-            .await?
-            .0
-        {
-            return Ok(Exit::Failed);
-        }
-        let (made, lines) = accounts.apply(kernel).await;
-        self.show(lines)?;
-        if !made {
+        if !self.apply(&records).await? || !self.apply(&accounts).await? {
             return Ok(Exit::Failed);
         }
         let handed = match &running {
@@ -1270,12 +1339,7 @@ impl Deploy<'_> {
 /// Returns [`Refusal::Superseded`] where another declaration was published after `after`, and the
 /// log's error.
 async fn publish(log: &log::Log, signed: &Signed, after: Option<Offset>) -> Result<Offset> {
-    let put = Put {
-        topic: Signed::TOPIC,
-        key: String::new(),
-        value: Some(schema::encode(signed)),
-        when: Some(after.map_or(When::Absent, When::At)),
-    };
+    let put = Put::publish(signed).when(after.map_or(When::Absent, When::At));
     match send::reached(QUIET, || log.append(vec![put.clone()])).await {
         Ok(offsets) => Ok(offsets.start),
         Err(log::Error::Conflict { .. }) => Err(Refusal::Superseded.into()),
@@ -1312,6 +1376,7 @@ async fn ask(question: &'static str) -> Result<bool> {
 mod tests {
     use schema::declaration::{Grants, Host, Platform, Source, World};
     use schema::deploy::{App, Secrets};
+    use schema::interface::DNS;
     use schema::provider::machine::Ports;
 
     use super::*;

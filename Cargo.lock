@@ -510,6 +510,7 @@ dependencies = [
  "futures",
  "iroh",
  "iroh-blobs",
+ "log 1.0.0",
  "rustix",
  "schema",
  "thiserror 2.0.21",

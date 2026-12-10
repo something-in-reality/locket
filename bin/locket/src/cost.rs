@@ -12,10 +12,10 @@ use anyhow::Result;
 use kernel::Kernel;
 use schema::Name;
 use schema::declaration::Component;
-use schema::provider::cost::{self, Charge, Month};
+use schema::interface::COST;
+use schema::provider::cost::{Charge, Cost, Month};
 
-use crate::accounts::{Account, answering};
-use crate::deploy;
+use crate::deploy::{self, Asked, accounts};
 use crate::send::{self, ASK};
 use crate::{Command, Exit};
 
@@ -24,7 +24,7 @@ const SHOWN: i64 = 5_000;
 
 /// Each account's cost, `None` where its file names no billing export, or why its provider
 /// answered none.
-type Costs = Vec<(Account, schema::Result<Option<Vec<Month>>>)>;
+type Costs = Vec<(Asked, schema::Result<Option<Vec<Month>>>)>;
 
 impl Command {
     /// Writes to `out` what each account of the locket's files cost in its current and previous
@@ -76,13 +76,12 @@ async fn costs(
     accounts: &BTreeMap<Name, BTreeMap<String, String>>,
 ) -> Costs {
     let mut costs = Vec::new();
-    for (account, text) in answering(command, accounts, cost::INTERFACE) {
-        let request = cost::Cost {
-            account: account.name.clone(),
-            settings: text.to_owned(),
+    for asked in self::accounts(command, accounts, COST) {
+        let request = Cost {
+            account: asked.account.clone(),
         };
-        let answer = send::request(kernel, None, &account.vendor, &request, ASK).await;
-        costs.push((account, answer));
+        let answer = send::request(kernel, None, &asked.provider, &request, ASK).await;
+        costs.push((asked, answer));
     }
     costs
 }
@@ -138,7 +137,7 @@ fn lines(rows: &[Row<'_>]) -> String {
 /// its file names no billing export with the file that names one, or why its provider answered
 /// none; then, with several accounts read, a `total` heading with each month's total across them,
 /// in each currency, newest first.
-fn render(costs: &[(Account, schema::Result<Option<Vec<Month>>>)]) -> String {
+fn render(costs: &[(Asked, schema::Result<Option<Vec<Month>>>)]) -> String {
     let mut text = String::new();
     let mut totals: BTreeMap<(&str, &str), i64> = BTreeMap::new();
     let mut read = 0;
@@ -147,7 +146,7 @@ fn render(costs: &[(Account, schema::Result<Option<Vec<Month>>>)]) -> String {
         match cost {
             Ok(None) => text.push_str(&format!(
                 "  no billing export\n  help: name it in `accounts/{}/{}.toml`\n",
-                account.vendor, account.name
+                account.provider, account.account.name
             )),
             Ok(Some(months)) => {
                 read += 1;
@@ -205,10 +204,13 @@ mod tests {
         }
     }
 
-    fn account(name: &str) -> Account {
-        Account {
-            vendor: Name::from_static("google-cloud"),
-            name: name.into(),
+    fn account(name: &str) -> Asked {
+        Asked {
+            provider: Name::from_static("google-cloud"),
+            account: schema::provider::Account {
+                name: name.into(),
+                file: String::new(),
+            },
         }
     }
 

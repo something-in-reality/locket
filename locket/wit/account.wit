@@ -1,68 +1,18 @@
 package locket:account@1.0.0;
 
-/// The values of `provider`: a thing an account holds that its file states, and a change to an
-/// account and its outcome.
-interface types {
-    /// A thing an account holds, as its vendor's provider names it and its file states it.
-    record %resource {
-        /// What it is, in the vendor's terms: `setting`, `member`, `repository`.
-        kind: string,
-
-        /// Its name in the account: `ssl`, `alice`, `website`.
-        name: string,
-
-        /// Its state, as JSON of the fields the account's file states of it:
-        /// `{"visibility":"private"}`.
-        value: string,
-    }
-
-    /// A thing as the account holds it, and as it is stated.
-    record update {
-        /// The thing as the account holds it.
-        %from: %resource,
-
-        /// The thing as stated.
-        to: %resource,
-    }
-
-    /// One change to an account.
-    variant change {
-        /// Makes a thing the account lacks.
-        create(%resource),
-
-        /// Changes a thing the account holds.
-        update(update),
-
-        /// Removes a thing the account holds that its file no longer states.
-        delete(%resource),
-    }
-
-    /// The outcome of one change.
-    variant outcome {
-        /// The thing as the account now holds it.
-        made(%resource),
-
-        /// The thing is removed.
-        deleted,
-
-        /// The change failed, and why.
-        failed(string),
-    }
-}
-
 /// A vendor's account, held to its file `accounts/<vendor>/<account>.toml`: plan, then apply.
 ///
 /// The vendor's provider alone knows the file's grammar. It changes nothing its file does not
 /// state.
 interface provider {
     use locket:component/types@1.0.0.{error};
-    use types.{change, outcome};
+    use locket:provider/types@1.0.0.{account, change, outcome};
 
-    /// Reads what the account `account` holds and returns the changes that make it hold what its
-    /// file, whose text is `settings`, states. Returns none where it holds what is stated.
-    plan: async func(account: string, settings: string) -> result<list<change>, error>;
+    /// Reads what `account` holds and returns the changes that make it hold what its file states.
+    /// Returns none where it holds what is stated.
+    plan: async func(account: account) -> result<list<change>, error>;
 
-    /// Makes `changes`, which a plan of the account `account` returned, and returns the outcome
-    /// of each, in order.
-    apply: async func(account: string, changes: list<change>) -> result<list<outcome>, error>;
+    /// Plans `account` again and makes each change of `consented` the plan holds as consented,
+    /// in order; answers `left` for one it no longer holds.
+    apply: async func(account: account, consented: list<change>) -> result<list<outcome>, error>;
 }

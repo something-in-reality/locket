@@ -14,11 +14,9 @@ use serde::de::DeserializeOwned;
 use crate::declaration::{Grants, Mode, Signed, Use, World};
 use crate::interface::{
     BLOBSTORE, BLOBSTORE_CONTAINER, BLOBSTORE_TYPES, KEYVALUE_ATOMICS, KEYVALUE_BATCH,
-    KEYVALUE_STORE, KEYVALUE_WATCHER, MESSAGING_INCOMING_HANDLER, MESSAGING_PRODUCER,
-    MESSAGING_TYPES,
+    KEYVALUE_STORE, KEYVALUE_WATCHER,
 };
 use crate::kernel::{Declare, Diagnostic, Status};
-use crate::log::{DeadLetter, Position};
 use crate::ssh::Open;
 use crate::{Event, Name, Topic};
 
@@ -55,8 +53,7 @@ pub trait Request: Serialize + DeserializeOwned + Schema + Send + 'static {
 /// Returns each native component's name, its world, and what its imports reach.
 ///
 /// The kernel reads `locket:declaration` and publishes `locket:status` and `locket:diagnostic`.
-/// `log` keeps `locket:position` and publishes `locket:dead-letter`. `blob` reads each of
-/// `containers`.
+/// `blob` reads each of `containers`.
 pub fn components<'a>(
     containers: impl IntoIterator<Item = &'a Topic>,
 ) -> [(Name, World, Grants); 5] {
@@ -75,14 +72,7 @@ pub fn components<'a>(
                 (Diagnostic::TOPIC, &[Produce]),
             ]),
         ),
-        (
-            Name::from_static(LOG),
-            log(),
-            topics(&[
-                (Position::TOPIC, &[Read, Produce]),
-                (DeadLetter::TOPIC, &[Produce]),
-            ]),
-        ),
+        (Name::from_static(LOG), log(), Grants::default()),
         (
             Name::from_static(BLOB),
             blob(),
@@ -116,27 +106,16 @@ fn topics(uses: &[(Topic, &[Use])]) -> Grants {
 /// Returns the kernel's world: it reads `locket:declaration`, publishes `locket:status` and
 /// `locket:diagnostic`, and handles and sends [`Declare`].
 pub fn kernel() -> World {
-    world(
-        &[KEYVALUE_STORE, MESSAGING_PRODUCER, Declare::INTERFACE],
-        &[Declare::INTERFACE],
-    )
+    world(&[KEYVALUE_STORE, Declare::INTERFACE], &[Declare::INTERFACE])
 }
 
-/// Returns `log`'s world: it serves the topics as buckets and as messages, tells each watcher
-/// and consumer their events, and handles and sends its own requests between hosts
-/// ([`log::Request`](crate::log::Request)).
+/// Returns `log`'s world: it serves the topics as buckets, tells each watcher its events, and
+/// handles and sends its own requests between hosts ([`log::Request`](crate::log::Request)).
 pub fn log() -> World {
     let between = crate::log::Request::INTERFACE;
     world(
-        &[KEYVALUE_WATCHER, MESSAGING_INCOMING_HANDLER, between],
-        &[
-            KEYVALUE_STORE,
-            KEYVALUE_ATOMICS,
-            KEYVALUE_BATCH,
-            MESSAGING_TYPES,
-            MESSAGING_PRODUCER,
-            between,
-        ],
+        &[KEYVALUE_WATCHER, between],
+        &[KEYVALUE_STORE, KEYVALUE_ATOMICS, KEYVALUE_BATCH, between],
     )
 }
 
@@ -254,7 +233,6 @@ mod tests {
         assert!(declaration.uses(&placed(KERNEL, "york"), &Status::TOPIC, Use::Produce));
         assert!(declaration.uses(&placed(KERNEL, "york"), &Signed::TOPIC, Use::Read));
         assert!(!declaration.uses(&placed(KERNEL, "york"), &Signed::TOPIC, Use::Produce));
-        assert!(declaration.uses(&placed(LOG, "york"), &Position::TOPIC, Use::Produce));
         assert!(declaration.uses(&placed(BLOB, "york"), &crate::blob::COMPONENT, Use::Read));
         assert!(!declaration.uses(&placed(BLOB, "york"), &crate::blob::COMPONENT, Use::Produce));
         let operator = Principal::Operator;

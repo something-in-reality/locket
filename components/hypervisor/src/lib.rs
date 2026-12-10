@@ -8,19 +8,19 @@
 //! A guest is made by writing its disk in its own directory of the guests' directory: the image
 //! decompressed, with the guest's credential on its ESP, and the locket's
 //! [mark](provider::mark), of its id, the setting `locket-id`, beside it, with the guest's settings as they were stated: its table in
-//! `locket.toml`, `{ host, memory, disk, nested-virtualization }`, read in its grammar before the
-//! guest is made. The Mac's hypervisor runs a guest once its disk exists. A guest is deleted with
-//! its directory. A guest has no address.
+//! `locket.toml` less its `account`, the Mac it runs on, `{ memory, disk, nested-virtualization }`,
+//! read in its grammar before the guest is made. The Mac's hypervisor runs a guest once its disk
+//! exists. A guest is deleted with its directory. A guest has no address.
 
 use bindings::exports::locket::machine::provider::Guest;
 use locket::component::types;
 use locket::schema::Result;
-use locket::schema::provider::machine::{Change, Machine, Outcome};
+use locket::schema::provider::machine::{Held, Machine};
+use locket::schema::provider::{Account, Change, Outcome};
 use locket::setting;
-use provider::Account as _;
 use provider::image::IMAGES;
 
-use crate::guests::Guests;
+use crate::guests::{Guests, Mac};
 
 mod guest;
 mod guests;
@@ -32,22 +32,34 @@ pub const GUESTS: &str = "guests";
 struct Component;
 
 impl Guest for Component {
-    async fn plan(machines: Vec<Machine>) -> std::result::Result<Vec<Change>, types::Error> {
-        Ok(guests()?.plan(machines).await?)
+    async fn plan(
+        _: Account,
+        machines: Vec<Machine>,
+    ) -> std::result::Result<Vec<Change>, types::Error> {
+        Ok(provider::plan::<Guests>(&mac()?, &machines).await?)
     }
 
-    async fn apply(changes: Vec<Change>) -> std::result::Result<Vec<Outcome>, types::Error> {
-        Ok(provider::apply(&guests()?, changes).await?)
+    async fn apply(
+        _: Account,
+        machines: Vec<Machine>,
+        consented: Vec<Change>,
+    ) -> std::result::Result<Vec<Outcome>, types::Error> {
+        Ok(provider::apply::<Guests>(&mac()?, &machines, &consented).await?)
     }
 
-    async fn machines() -> std::result::Result<Vec<Machine>, types::Error> {
-        Ok(guests()?.list().await?)
+    async fn machines(_: Account) -> std::result::Result<Vec<Held>, types::Error> {
+        let hosts = mac()?.hosts().await?;
+        let held = hosts.into_iter().map(|host| Held {
+            host,
+            addresses: Vec::new(),
+        });
+        Ok(held.collect())
     }
 }
 
-/// Returns the guests the settings name.
-fn guests() -> Result<Guests> {
-    Guests::new(
+/// Returns the Mac the settings name: its directory of guests and of images.
+fn mac() -> Result<Mac> {
+    Mac::new(
         &setting::<String>(GUESTS)?,
         &setting::<String>(IMAGES)?,
         setting(locket::schema::setting::LOCKET_ID)?,
@@ -65,6 +77,7 @@ mod bindings {
         world: "locket:hypervisor-component/hypervisor",
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
+            "locket:provider/types@1.0.0": ::locket::schema::provider,
             "locket:machine/types@1.0.0": ::locket::schema::provider::machine,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,

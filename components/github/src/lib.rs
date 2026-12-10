@@ -8,12 +8,11 @@
 
 use bindings::exports::locket::account::provider::Guest;
 use locket::component::types;
-use locket::schema::provider::account::{Change, Outcome};
+use locket::schema::provider::{Account, Change, Outcome};
 use locket::setting;
-use provider::Account as _;
 
 use crate::file::File;
-use crate::owner::Owner;
+use crate::owner::{Owner, Things};
 
 mod client;
 mod file;
@@ -30,16 +29,18 @@ pub const TOKEN: &str = "token";
 struct Component;
 
 impl Guest for Component {
-    async fn plan(account: String, settings: String) -> Result<Vec<Change>, types::Error> {
-        let file: File = settings.parse()?;
-        let stated = file.stated(&account);
-        let owner = Owner::new(setting(TOKEN)?, &account, file);
-        Ok(owner.plan(stated).await?)
+    async fn plan(account: Account) -> Result<Vec<Change>, types::Error> {
+        let file: File = account.file.parse()?;
+        let stated = file.stated(&account.name);
+        let owner = Owner::new(setting(TOKEN)?, &account.name, file);
+        Ok(provider::plan::<Things>(&owner, &stated).await?)
     }
 
-    async fn apply(account: String, changes: Vec<Change>) -> Result<Vec<Outcome>, types::Error> {
-        let owner = Owner::new(setting(TOKEN)?, &account, File::default());
-        Ok(provider::apply(&owner, changes).await?)
+    async fn apply(account: Account, consented: Vec<Change>) -> Result<Vec<Outcome>, types::Error> {
+        let file: File = account.file.parse()?;
+        let stated = file.stated(&account.name);
+        let owner = Owner::new(setting(TOKEN)?, &account.name, file);
+        Ok(provider::apply::<Things>(&owner, &stated, &consented).await?)
     }
 }
 
@@ -54,7 +55,7 @@ mod bindings {
         world: "locket:github-component/github",
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
-            "locket:account/types@1.0.0": ::locket::schema::provider::account,
+            "locket:provider/types@1.0.0": ::locket::schema::provider,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:http/types@0.3.2": ::wasip3::http::types,
             "wasi:http/client@0.3.2": ::wasip3::http::client,

@@ -458,7 +458,7 @@ impl Builder {
         }
         for name in &self.hosts {
             machines.grant(&declaration, name);
-            machines.start(name).await;
+            machines.start(name, &[]).await;
         }
         drop(self.machines.0.set(machines));
         let locket = Locket {
@@ -534,12 +534,13 @@ impl Machines {
     }
 
     /// Starts the kernel of the host `name` from its directories, as at boot: it runs the
-    /// declaration it kept.
+    /// declaration it kept. `booted` are the files of this boot alone, each an absolute path of
+    /// the host and its contents, written after the image's.
     ///
     /// # Panics
     ///
     /// Panics where the host has no boot, is running, or does not start.
-    async fn start(&self, name: &Name) {
+    async fn start(&self, name: &Name, booted: &[(String, Vec<u8>)]) {
         assert!(
             !lock(&self.running).contains_key(name),
             "`{name}` is running"
@@ -564,7 +565,7 @@ impl Machines {
         };
         let directories = directories(&self.directory, name);
         made(&directories.root, &self.paths);
-        for (path, contents) in &self.files {
+        for (path, contents) in self.files.iter().chain(booted) {
             let file = directories.root.join(path.trim_start_matches('/'));
             if let Some(parent) = file.parent() {
                 std::fs::create_dir_all(parent).expect("the file's directory is made");
@@ -696,7 +697,25 @@ impl Hosts {
     ///
     /// Panics where the locket has no such host, or it runs.
     pub async fn start(&self, name: &str) {
-        self.machines().start(&self::name(name)).await;
+        self.machines().start(&self::name(name), &[]).await;
+    }
+
+    /// Reboots the host `name`: stops its kernel and starts it again from its directories, with
+    /// `booted`, each an absolute path of the host and its contents, written as this boot's own
+    /// files after the image's, as a boot's `/proc/sys/kernel/random/boot_id`.
+    ///
+    /// # Panics
+    ///
+    /// Panics as [`Hosts::start`] does.
+    pub async fn reboot(&self, name: &str, booted: &[(&str, &[u8])]) {
+        let machines = self.machines();
+        let name = self::name(name);
+        machines.stop(&name).await;
+        let booted: Vec<(String, Vec<u8>)> = booted
+            .iter()
+            .map(|&(path, contents)| (path.to_owned(), contents.to_vec()))
+            .collect();
+        machines.start(&name, &booted).await;
     }
 
     /// Stops the host `name`, empties its directories, and starts it again: a machine made
@@ -719,7 +738,7 @@ impl Hosts {
             .cloned()
             .unwrap_or_default();
         made(&directories.root, &granted);
-        machines.start(&name).await;
+        machines.start(&name, &[]).await;
     }
 
     /// Starts the host `name`, which no declaration names yet, with its credential, as a machine
@@ -734,7 +753,7 @@ impl Hosts {
             free: u64::MAX,
             natives: Vec::new(),
         });
-        machines.start(&name).await;
+        machines.start(&name, &[]).await;
     }
 
     /// Returns the kernel of the host `name`, where it runs.

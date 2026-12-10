@@ -1,13 +1,13 @@
 //! `google-cloud`: makes machines and buckets in a Google Cloud project, and reads what it cost.
 //!
-//! It exports `locket:machine/provider`, `locket:bucket/provider` and `locket:cost/provider`. It
+//! It exports `locket:machine/provider`, `locket:bucket/provider` and `locket:cost/provider`. Its
+//! account is a project, `accounts/google-cloud/<project>.toml`, whose file names the export to
+//! BigQuery its cost is read from and where its buckets are made ([`File`](cost::File)). It
 //! reaches Google's APIs through `wasi:http/client`, granted [`HOSTS`] alone, as the service
 //! account whose JSON key its setting [`TOKEN`] holds, with Compute Admin and Storage Admin in
-//! its account's project; it takes the account's access token for each request. A project's cost
-//! is read from the export to BigQuery its file names. Its account is its one setting whose name
-//! ends [`ACCOUNT`], `<project>.toml`, which holds the account's file and names the project. A machine's
-//! image is a file of the directory its setting [`IMAGES`](provider::image::IMAGES) names, which
-//! its `wasi:filesystem` grant reads.
+//! each project; it takes the service account's access token for each request. A machine's image
+//! is a file of the directory its setting [`IMAGES`](provider::image::IMAGES) names, which its
+//! `wasi:filesystem` grant reads.
 //!
 //! A machine is a Compute Engine instance, `<locket>-<host>`, on the locket's network,
 //! `<locket>`, in auto mode with an MTU of 1500, made before the locket's first machine and
@@ -21,10 +21,10 @@
 //! as `<locket>-<hash>`, the hash of the image file, once imported: a new one replaces each other
 //! the locket keeps of its architecture, and those it keeps are deleted with its network. Its
 //! credential is on a second disk, a FAT volume labelled `locket`, which the host takes it from
-//! at its first boot. An image is imported through a staging bucket, `<project>-<locket>-<host>`, deleted once
-//! the instance is made. Its ports are admitted from anywhere by its firewall rule,
-//! `<locket>-<host>`. A bucket is a Cloud Storage bucket. What
-//! the provider makes is labelled `locket` with the locket's id in z-base-32, its setting
+//! at its first boot. An image is imported through a staging bucket, `<project>-<locket>-<host>`,
+//! deleted once the instance is made. Its ports are admitted from anywhere by its firewall rule,
+//! `<locket>-<host>`. A host's bucket is a Cloud Storage bucket, `<project>-<locket>-<host>-<name>`.
+//! What the provider makes is labelled `locket` with the locket's id in z-base-32, its setting
 //! `locket-id`, or carries the locket's [mark](provider::mark) as its description: what carries
 //! it is what a plan holds, and a stated name the project holds without it is refused.
 
@@ -32,17 +32,19 @@ use bindings::exports::locket::bucket::provider::Guest as Buckets;
 use bindings::exports::locket::cost::provider::Guest as Costs;
 use bindings::exports::locket::machine::provider::Guest as Machines;
 use locket::component::types;
-use locket::config::store;
+use locket::schema::provider::bucket::{Bucket, BucketAccess};
 use locket::schema::provider::cost::Month;
-use locket::schema::provider::{bucket as buckets, machine as machines};
+use locket::schema::provider::machine::{Held, Machine};
+use locket::schema::provider::{Account, Change, Outcome};
 use locket::schema::{Error, Result};
 use locket::setting;
-use provider::Account;
 use provider::image::IMAGES;
 
+use crate::bucket::Stored;
 use crate::client::Client;
+use crate::cost::File;
 use crate::machine::Locket;
-use crate::project::Project;
+use crate::project::{Instances, Project};
 
 mod archive;
 mod auth;
@@ -65,118 +67,98 @@ pub const HOSTS: [&str; 4] = [
 /// The setting that holds the service account's key.
 pub const TOKEN: &str = "token";
 
-/// The end of the name of an account's setting, `<project>.toml`, which holds its file.
-pub const ACCOUNT: &str = ".toml";
-
 /// The component: it exports `locket:machine/provider`, `locket:bucket/provider` and
 /// `locket:cost/provider`.
 struct Component;
 
 impl Costs for Component {
-    async fn cost(
-        account: String,
-        settings: String,
-    ) -> std::result::Result<Option<Vec<Month>>, types::Error> {
-        let file: cost::File = settings.parse()?;
-        let client = Client::new(account.clone(), auth::key(&setting::<String>(TOKEN)?)?);
-        Ok(cost::cost(&client, &account, &file).await?)
+    async fn cost(account: Account) -> std::result::Result<Option<Vec<Month>>, types::Error> {
+        let file: File = account.file.parse()?;
+        let client = Client::new(account.name.clone(), auth::key(&setting::<String>(TOKEN)?)?);
+        Ok(cost::cost(&client, &account.name, &file).await?)
     }
 }
 
 impl Machines for Component {
     async fn plan(
-        stated: Vec<machines::Machine>,
-    ) -> std::result::Result<Vec<machines::Change>, types::Error> {
-        Ok(Account::<machines::Machine>::plan(&project()?, stated).await?)
+        account: Account,
+        machines: Vec<Machine>,
+    ) -> std::result::Result<Vec<Change>, types::Error> {
+        Ok(provider::plan::<Instances>(&project(&account)?, &machines).await?)
     }
 
     async fn apply(
-        changes: Vec<machines::Change>,
-    ) -> std::result::Result<Vec<machines::Outcome>, types::Error> {
-        Ok(provider::apply::<machines::Machine>(&project()?, changes).await?)
+        account: Account,
+        machines: Vec<Machine>,
+        consented: Vec<Change>,
+    ) -> std::result::Result<Vec<Outcome>, types::Error> {
+        let project = project(&account)?;
+        Ok(provider::apply::<Instances>(&project, &machines, &consented).await?)
     }
 
-    async fn machines() -> std::result::Result<Vec<machines::Machine>, types::Error> {
-        Ok(project()?.machines().await?)
+    async fn machines(account: Account) -> std::result::Result<Vec<Held>, types::Error> {
+        Ok(project(&account)?.machines().await?)
     }
 }
 
 impl Buckets for Component {
     async fn plan(
-        stated: Vec<buckets::Bucket>,
-    ) -> std::result::Result<Vec<buckets::Change>, types::Error> {
-        Ok(Account::<buckets::Bucket>::plan(&project()?, stated).await?)
+        account: Account,
+        buckets: Vec<Bucket>,
+    ) -> std::result::Result<Vec<Change>, types::Error> {
+        let (project, stored) = stored(&account, &buckets)?;
+        Ok(provider::plan::<project::Buckets>(&project, &stored).await?)
     }
 
     async fn apply(
-        changes: Vec<buckets::Change>,
-    ) -> std::result::Result<Vec<buckets::Outcome>, types::Error> {
-        Ok(provider::apply::<buckets::Bucket>(&project()?, changes).await?)
+        account: Account,
+        buckets: Vec<Bucket>,
+        consented: Vec<Change>,
+    ) -> std::result::Result<Vec<Outcome>, types::Error> {
+        let (project, stored) = stored(&account, &buckets)?;
+        Ok(provider::apply::<project::Buckets>(&project, &stored, &consented).await?)
+    }
+
+    async fn access(
+        _: Account,
+        _: Vec<Bucket>,
+    ) -> std::result::Result<Vec<BucketAccess>, types::Error> {
+        Err(Error::Reject("`google-cloud` answers no bucket's access".into()).into())
     }
 }
 
-/// Returns the project the settings name.
-fn project() -> Result<Project> {
-    let key = auth::key(&setting::<String>(TOKEN)?)?;
-    let locket = Locket {
+/// Returns the locket the settings name.
+fn locket() -> Result<Locket> {
+    Ok(Locket {
         name: setting(locket::schema::setting::LOCKET)?,
         id: setting(locket::schema::setting::LOCKET_ID)?,
-    };
+    })
+}
+
+/// Returns the project `account`, reached as the service account the settings hold.
+fn project(account: &Account) -> Result<Project> {
+    let key = auth::key(&setting::<String>(TOKEN)?)?;
     Ok(Project::new(
-        account(store::get_all()?)?,
+        account.name.clone(),
         key,
-        locket,
+        locket()?,
         setting(IMAGES)?,
     ))
 }
 
-/// Returns the id of the project of `settings`: the stem of the name of its one account's
-/// setting, `<project>.toml`.
+/// Returns the project `account`, and the Cloud Storage bucket each of `buckets` is in it.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] where the settings hold no account, or more than one.
-fn account(settings: Vec<(String, String)>) -> Result<String> {
-    let mut accounts = settings
-        .into_iter()
-        .filter_map(|(name, _)| Some(name.strip_suffix(ACCOUNT)?.to_owned()));
-    match (accounts.next(), accounts.next()) {
-        (Some(project), None) => Ok(project),
-        (None, _) => Err(Error::Reject("no account of google cloud".into())),
-        (Some(_), Some(_)) => Err(Error::Reject(
-            "more than one account of google cloud".into(),
-        )),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Returns settings of the names `names`.
-    fn settings(names: &[&str]) -> Vec<(String, String)> {
-        names
-            .iter()
-            .map(|&name| (name.into(), String::new()))
-            .collect()
-    }
-
-    // The project is the stem of the one setting of an account; none, or several, is refused.
-    #[test]
-    fn the_project_is_the_one_account() {
-        assert_eq!(
-            account(settings(&["token", "acme-prod.toml", "locket"])),
-            Ok("acme-prod".into())
-        );
-        assert!(matches!(
-            account(settings(&["token"])),
-            Err(Error::Reject(_))
-        ));
-        assert!(matches!(
-            account(settings(&["a.toml", "b.toml"])),
-            Err(Error::Reject(_))
-        ));
-    }
+/// [`Error::Reject`] where its file is out of its grammar, or states no `buckets` and `buckets`
+/// is not empty.
+fn stored(account: &Account, buckets: &[Bucket]) -> Result<(Project, Vec<Stored>)> {
+    let file: File = account.file.parse()?;
+    let locket = locket()?;
+    let stored = buckets
+        .iter()
+        .map(|stated| bucket::stated(stated, &account.name, &locket, file.buckets.as_ref()));
+    Ok((project(account)?, stored.collect::<Result<_>>()?))
 }
 
 /// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Component`].
@@ -190,6 +172,7 @@ mod bindings {
         world: "locket:google-cloud-component/google-cloud",
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
+            "locket:provider/types@1.0.0": ::locket::schema::provider,
             "locket:machine/types@1.0.0": ::locket::schema::provider::machine,
             "locket:bucket/types@1.0.0": ::locket::schema::provider::bucket,
             "locket:cost/types@1.0.0": ::locket::schema::provider::cost,

@@ -1,100 +1,92 @@
-//! A bucket as a Cloud Storage bucket: its settings, the bucket it is held as, its creation's
-//! body, and the plan.
+//! A host's bucket as a Cloud Storage bucket: its name, its location and storage class, the
+//! bucket the project holds, and its creation's body.
 //!
-//! A bucket's settings are its `location`, a region or multi-region, and the default
-//! `storage-class` of its objects, `STANDARD` where none is stated, each in Cloud Storage's
-//! names. Its location is fixed when it is made. It is labelled with the locket's id, and a
-//! staging bucket, which is also labelled with a host, is none of the locket's buckets.
+//! The bucket `<name>` of the host `<host>` is `<project>-<locket>-<host>-<name>`, in the
+//! location and of the default storage class its project's file states (`buckets`), each in
+//! Cloud Storage's names. Its location is fixed when it is made. It is labelled with the locket's
+//! id; a staging bucket, which is also labelled with a host, is none of the locket's buckets.
 
-use locket::schema::provider::bucket::{Bucket, Change};
+use locket::schema::provider::Resource;
+use locket::schema::provider::bucket::{Bucket, KIND};
 use locket::schema::{Error, Result};
+use provider::Held;
 use serde_json::{Value, json};
 
+use crate::cost::Buckets;
 use crate::machine::{HOST, LOCKET, Locket};
 use crate::wire;
 
-/// The setting of a bucket's location.
-pub(crate) const LOCATION: &str = "location";
-
-/// The setting of a bucket's default storage class.
-pub(crate) const STORAGE_CLASS: &str = "storage-class";
-
-/// The storage class of a bucket that states none.
+/// The storage class of a bucket whose project's file states none.
 const STANDARD: &str = "STANDARD";
 
-/// Returns `bucket` with its storage class at its default where it states none, and its
-/// settings in upper case, as Cloud Storage writes them, in the order of their names.
+/// A Cloud Storage bucket, as stated and as held: its name, its location and its default storage
+/// class, in upper case as Cloud Storage writes them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Stored {
+    pub(crate) name: String,
+    pub(crate) location: String,
+    pub(crate) class: String,
+}
+
+/// Returns the bucket `bucket` is in the project `project`, for the locket `locket`, whose file
+/// states `buckets`.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] where it states no location, or a setting Cloud Storage has none of.
-pub(crate) fn stated(bucket: &Bucket) -> Result<Bucket> {
-    let what = format!("bucket `{}`", bucket.name);
-    provider::known(&bucket.settings, &[LOCATION, STORAGE_CLASS], &what)?;
-    let location = provider::setting(&bucket.settings, LOCATION)
-        .ok_or_else(|| Error::Reject(format!("{what} states no `{LOCATION}`")))?;
-    let class = provider::setting(&bucket.settings, STORAGE_CLASS).unwrap_or(STANDARD);
-    Ok(Bucket {
-        name: bucket.name.clone(),
-        settings: settings(location, class),
-    })
-}
-
-/// Returns the settings of a bucket in `location` whose storage class is `class`, in upper
-/// case.
-fn settings(location: &str, class: &str) -> Vec<(String, String)> {
-    vec![
-        (LOCATION.into(), location.to_ascii_uppercase()),
-        (STORAGE_CLASS.into(), class.to_ascii_uppercase()),
-    ]
-}
-
-/// Returns the bucket `held` is, where `locket` made it.
-pub(crate) fn held(held: &wire::Bucket, locket: &Locket) -> Option<Bucket> {
-    let ours = locket.labels(&held.labels) && !held.labels.contains_key(HOST);
-    ours.then(|| Bucket {
-        name: held.name.clone(),
-        settings: settings(&held.location, &held.storage_class),
-    })
-}
-
-/// Returns the changes that make a project, whose buckets are `buckets`, hold `stated`, each as
-/// [`stated`] writes it, for `locket`.
-///
-/// # Errors
-///
-/// [`Error::Reject`] where the project holds a bucket of a stated name that the locket did not
-/// make.
-pub(crate) fn plan(
-    stated: Vec<Bucket>,
-    buckets: &[wire::Bucket],
+/// [`Error::Reject`] where the project's file states no `buckets`.
+pub(crate) fn stated(
+    bucket: &Bucket,
+    project: &str,
     locket: &Locket,
-) -> Result<Vec<Change>> {
-    provider::unmarked(&stated, |bucket| {
-        let unmarked = buckets
-            .iter()
-            .any(|held| held.name == bucket.name && self::held(held, locket).is_none());
-        unmarked.then(|| format!("bucket `{}`", bucket.name))
+    buckets: Option<&Buckets>,
+) -> Result<Stored> {
+    let buckets = buckets.ok_or_else(|| {
+        Error::Reject(format!(
+            "the file of project `{project}` states no `buckets` for bucket `{}` of `{}`",
+            bucket.name, bucket.host
+        ))
     })?;
-    let held = buckets
-        .iter()
-        .filter_map(|held| self::held(held, locket))
-        .collect();
-    Ok(provider::diff(
-        stated,
-        held,
-        |bucket| bucket.name.clone(),
-        |held, stated| provider::holds(&held.settings, &stated.settings),
-    ))
+    let class = buckets.storage_class.as_deref().unwrap_or(STANDARD);
+    Ok(Stored {
+        name: format!("{project}-{}-{}-{}", locket.name, bucket.host, bucket.name),
+        location: buckets.location.to_ascii_uppercase(),
+        class: class.to_ascii_uppercase(),
+    })
 }
 
-/// Returns the body of the creation of `bucket`, as [`stated`] writes it, in `locket`: labelled
-/// with the locket's id, its objects reached by IAM alone.
-pub(crate) fn insert(bucket: &Bucket, locket: &Locket) -> Value {
+/// Returns `held`, a bucket the project holds, and whether `locket` made it: labelled with its id
+/// and with no host, as a staging bucket is.
+pub(crate) fn held(held: &wire::Bucket, locket: &Locket) -> Held<Stored> {
+    Held {
+        thing: Stored {
+            name: held.name.clone(),
+            location: held.location.to_ascii_uppercase(),
+            class: held.storage_class.to_ascii_uppercase(),
+        },
+        marked: locket.labels(&held.labels) && !held.labels.contains_key(HOST),
+    }
+}
+
+/// Returns `bucket` as a plan shows it: the kind `bucket`, its name, and its location and storage
+/// class.
+pub(crate) fn resource(bucket: &Stored) -> Resource {
+    Resource {
+        kind: KIND.to_owned(),
+        name: bucket.name.clone(),
+        state: format!(
+            "location={} storage-class={}",
+            bucket.location, bucket.class
+        ),
+    }
+}
+
+/// Returns the body of the creation of `bucket` in `locket`: labelled with the locket's id, its
+/// objects reached by IAM alone.
+pub(crate) fn insert(bucket: &Stored, locket: &Locket) -> Value {
     json!({
         "name": bucket.name,
-        "location": provider::setting(&bucket.settings, LOCATION),
-        "storageClass": provider::setting(&bucket.settings, STORAGE_CLASS),
+        "location": bucket.location,
+        "storageClass": bucket.class,
         "labels": { LOCKET: locket.label() },
         "iamConfiguration": {
             "uniformBucketLevelAccess": { "enabled": true },
@@ -105,18 +97,17 @@ pub(crate) fn insert(bucket: &Bucket, locket: &Locket) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::provider::bucket::Update;
+    use locket::schema::provider::{Change, Update};
 
     use super::*;
+    use crate::project::Buckets as Kind;
 
-    fn bucket(name: &str, settings: &[(&str, &str)]) -> Bucket {
-        let settings = settings
-            .iter()
-            .map(|(name, value)| ((*name).into(), (*value).into()))
-            .collect();
+    fn bucket(host: &str, name: &str) -> Bucket {
         Bucket {
+            host: host.into(),
             name: name.into(),
-            settings,
+            key: Vec::new(),
+            directory: format!("/run/secrets/buckets/{name}"),
         }
     }
 
@@ -132,13 +123,28 @@ mod tests {
         }
     }
 
-    // Only the locket's buckets are held, not its staging buckets; one of another storage class
-    // is updated, one not stated deleted.
+    fn settings(location: &str, class: Option<&str>) -> Buckets {
+        Buckets {
+            location: location.into(),
+            storage_class: class.map(Into::into),
+        }
+    }
+
+    /// Returns the changes that make a project of `buckets` hold `stated`, for the locket `home`.
+    fn plan(stated: &[Stored], buckets: &[wire::Bucket]) -> Result<Vec<Change>> {
+        let home = Locket::home();
+        let held = buckets.iter().map(|held| self::held(held, &home)).collect();
+        provider::changes::<Kind>(stated, held)
+    }
+
+    // A host's bucket is named for its project, its locket and its host; only the locket's
+    // buckets are held, not its staging buckets; one of another storage class is updated, one not
+    // stated deleted.
     #[test]
     fn a_plan_changes_the_lockets_buckets() {
         let (home, work) = (Locket::home().label(), Locket::work().label());
         let buckets = [
-            listed("acme-backups", "EU", &[("locket", &home)]),
+            listed("acme-home-vm-backup", "EU", &[("locket", &home)]),
             listed(
                 "acme-home-forge",
                 "US-CENTRAL1",
@@ -146,33 +152,31 @@ mod tests {
             ),
             listed("acme-other", "EU", &[("locket", &work)]),
         ];
-        let home = Locket::home();
-        let held = bucket(
-            "acme-backups",
-            &[("location", "EU"), ("storage-class", "STANDARD")],
-        );
-        let backups = stated(&bucket("acme-backups", &[("location", "eu")])).expect("a bucket");
-        assert_eq!(plan(vec![backups], &buckets, &home), Ok(Vec::new()));
-        let nearline = stated(&bucket(
-            "acme-backups",
-            &[("location", "eu"), ("storage-class", "nearline")],
-        ))
-        .expect("a bucket");
+        let stated = |class: Option<&str>| {
+            let backup = bucket("vm", "backup");
+            let settings = settings("eu", class);
+            stated(&backup, "acme", &Locket::home(), Some(&settings)).expect("a bucket")
+        };
+        let backup = stated(None);
+        assert_eq!(backup.name, "acme-home-vm-backup");
         assert_eq!(
-            plan(vec![nearline.clone()], &buckets, &home),
+            plan(std::slice::from_ref(&backup), &buckets),
+            Ok(Vec::new())
+        );
+        let nearline = stated(Some("nearline"));
+        assert_eq!(
+            plan(std::slice::from_ref(&nearline), &buckets),
             Ok(vec![Change::Update(Update {
-                from: held.clone(),
-                to: nearline
+                from: resource(&backup),
+                to: resource(&nearline)
             })])
         );
         assert_eq!(
-            plan(Vec::new(), &buckets, &home),
-            Ok(vec![Change::Delete(held)])
+            plan(&[], &buckets),
+            Ok(vec![Change::Delete(resource(&backup))])
         );
-        assert!(matches!(
-            stated(&bucket("acme-backups", &[])),
-            Err(Error::Reject(_))
-        ));
+        let unstated = super::stated(&bucket("vm", "backup"), "acme", &Locket::home(), None);
+        assert!(matches!(unstated, Err(Error::Reject(_))));
     }
 
     // A stated bucket the project holds without the locket's id as its label, or as a staging
@@ -181,27 +185,38 @@ mod tests {
     fn a_plan_refuses_a_bucket_held_unmarked() {
         let (home, work) = (Locket::home().label(), Locket::work().label());
         let buckets = [
-            listed("acme-other", "EU", &[("locket", &work)]),
-            listed("acme-named", "EU", &[("locket", "home")]),
+            listed("acme-home-vm-other", "EU", &[("locket", &work)]),
+            listed("acme-home-vm-named", "EU", &[("locket", "home")]),
             listed(
-                "acme-home-forge",
+                "acme-home-vm-forge",
                 "US-CENTRAL1",
                 &[("locket", &home), ("locket-host", "forge")],
             ),
         ];
-        for name in ["acme-other", "acme-named", "acme-home-forge"] {
-            let stated = stated(&bucket(name, &[("location", "eu")])).expect("a bucket");
-            assert!(matches!(
-                plan(vec![stated], &buckets, &Locket::home()),
-                Err(Error::Reject(_))
-            ));
+        for name in ["other", "named", "forge"] {
+            let settings = settings("eu", None);
+            let stated = stated(
+                &bucket("vm", name),
+                "acme",
+                &Locket::home(),
+                Some(&settings),
+            )
+            .expect("a bucket");
+            assert!(matches!(plan(&[stated], &buckets), Err(Error::Reject(_))));
         }
     }
 
     #[test]
     fn a_bucket_is_made_labelled_with_the_locket_s_id_and_private() {
-        let backups = stated(&bucket("acme-backups", &[("location", "eu")])).expect("a bucket");
-        let body = insert(&backups, &Locket::home());
+        let settings = settings("eu", None);
+        let backup = stated(
+            &bucket("vm", "backup"),
+            "acme",
+            &Locket::home(),
+            Some(&settings),
+        )
+        .expect("a bucket");
+        let body = insert(&backup, &Locket::home());
         assert_eq!(body["location"], "EU");
         assert_eq!(body["storageClass"], "STANDARD");
         assert_eq!(

@@ -18,7 +18,7 @@ users = ["dyl"]
 # The cloud machine: the store host and the edge, made by Google Cloud.
 [hosts.cloud]
 platform = "aarch64-linux"
-machine = { google-cloud = { zone = "australia-southeast1-b", machine-type = "c4a-standard-1" } }
+machine = { google-cloud = { account = "acme", zone = "australia-southeast1-b", machine-type = "c4a-standard-1" } }
 roles = ["store", "edge"]
 modules = ["base", "mail/stalwart"]
 users = []

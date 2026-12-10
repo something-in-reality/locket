@@ -239,24 +239,11 @@ impl From<Schedule> for Stated {
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::provider::machine::{Machine, Platform, Ports};
-
     use super::*;
 
     /// Returns the settings the table `table` states.
     fn read(table: &str) -> Result<Settings> {
-        provider::settings(&Machine {
-            host: "forge".into(),
-            platform: Platform::Aarch64Linux,
-            settings: table.into(),
-            image: "aarch64-linux.raw.zst".into(),
-            credential: Vec::new(),
-            addresses: Vec::new(),
-            ports: Ports {
-                tcp: Vec::new(),
-                udp: Vec::new(),
-            },
-        })
+        provider::table("machine `forge`", table)
     }
 
     // A machine's table states its zone and machine type, a disk of whole GiB and a schedule of

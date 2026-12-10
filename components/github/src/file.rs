@@ -34,9 +34,9 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
-use locket::schema::provider::account::{Change, Resource};
+use locket::schema::provider::Resource;
 use locket::schema::{Error, Result};
-use provider::account::{as_stated, resource, state};
+use provider::account::{read, resource, state};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -260,21 +260,13 @@ fn archived(value: &Value) -> bool {
     value[ARCHIVED] == json!(true)
 }
 
-/// Returns the changes that make an owner holding `held` hold `stated`, the things its file
-/// states, whose tables `tables` are.
-///
-/// A member or a repository `held` holds that a stated table does not list is deleted. A stated
-/// repository `held` holds archived that the file states archived is compared by its `archived`
-/// alone.
-///
-/// # Errors
-///
-/// [`Error::Reject`] where a stated thing's value is no JSON.
-pub(crate) fn plan(mut stated: Vec<Resource>, tables: Tables, held: &Held) -> Result<Vec<Change>> {
+/// Returns what an owner holding `held` holds of `stated`, the things its file states, whose
+/// tables are `tables`: each stated thing it holds, by the name the file states it in, and each
+/// member or repository a stated table does not list.
+pub(crate) fn holds(stated: &[Resource], tables: Tables, held: &Held) -> Vec<Resource> {
     let mut holds = Vec::new();
-    for thing in &mut stated {
-        let value = state(thing)?;
-        let held = match thing.kind.as_str() {
+    for thing in stated {
+        let value = match thing.kind.as_str() {
             ORGANIZATION => held.organization.clone(),
             MEMBER => (held.members.iter())
                 .find(|(user, _)| user.eq_ignore_ascii_case(&thing.name))
@@ -283,35 +275,40 @@ pub(crate) fn plan(mut stated: Vec<Resource>, tables: Tables, held: &Held) -> Re
                 .find(|(name, _)| name.eq_ignore_ascii_case(&thing.name))
                 .map(|(_, held)| held.clone()),
         };
-        let Some(held) = held else { continue };
-        if thing.kind == REPOSITORY && archived(&held) && archived(&value) {
-            *thing = resource(&thing.kind, &thing.name, &json!({ ARCHIVED: true }));
+        if let Some(value) = value {
+            holds.push(resource(&thing.kind, &thing.name, &value));
         }
-        let value = state(thing)?;
-        holds.push(resource(
-            &thing.kind,
-            &thing.name,
-            &as_stated(&held, &value),
-        ));
     }
     if tables.members {
         let unlisted = (held.members.iter())
-            .filter(|(user, _)| !listed(&stated, MEMBER, user))
+            .filter(|(user, _)| !listed(stated, MEMBER, user))
             .map(|(user, role)| resource(MEMBER, user, &json!({ "role": role })));
         holds.extend(unlisted);
     }
     if tables.repositories {
         let unlisted = (held.repositories.iter())
-            .filter(|(name, _)| !listed(&stated, REPOSITORY, name))
+            .filter(|(name, _)| !listed(stated, REPOSITORY, name))
             .map(|(name, held)| resource(REPOSITORY, name, held));
         holds.extend(unlisted);
     }
-    Ok(provider::account::plan(stated, holds))
+    holds
+}
+
+/// Returns `held` as `stated`, the thing the file states of its name, reads it: a repository held
+/// archived that the file states archived by its `archived` alone, so as stated; any other thing
+/// by the fields the file states ([`read`]).
+pub(crate) fn as_stated(held: &Resource, stated: &Resource) -> Resource {
+    let stated_archived = |thing: &Resource| state(thing).is_ok_and(|value| archived(&value));
+    if held.kind == REPOSITORY && stated_archived(held) && stated_archived(stated) {
+        return stated.clone();
+    }
+    read(held, stated)
 }
 
 #[cfg(test)]
 mod tests {
     use expect_test::expect;
+    use locket::schema::provider::Change;
 
     use super::*;
 
@@ -339,6 +336,14 @@ mod tests {
 
         [repositories.revived]
     "#;
+
+    /// Returns the changes that make an owner holding `held` hold what `file` states.
+    fn plan(file: &File, held: &Held) -> Vec<Change> {
+        let stated = file.stated("example");
+        let holds = holds(&stated, file.tables(), held);
+        let holds = holds.into_iter().map(provider::Held::marked).collect();
+        provider::changes::<crate::owner::Things>(&stated, holds).expect("a plan")
+    }
 
     fn held() -> Held {
         Held {
@@ -383,7 +388,7 @@ mod tests {
     #[test]
     fn a_plan_holds_the_owner_to_its_file_and_deletes_what_a_stated_table_does_not_list() {
         let file: File = FILE.parse().expect("an owner's file");
-        let changes = plan(file.stated("example"), file.tables(), &held()).expect("a plan");
+        let changes = plan(&file, &held());
         let lines: Vec<String> = changes.iter().map(ToString::to_string).collect();
         expect![[r#"
             ~ organization example {"blog":""} -> organization example {"blog":"example.org"}
@@ -410,8 +415,7 @@ mod tests {
                 repositories: false
             }
         );
-        let changes = plan(file.stated("example"), file.tables(), &held());
-        assert_eq!(changes, Ok(Vec::new()));
+        assert_eq!(plan(&file, &held()), Vec::new());
         for refused in [
             "[members.a]\nrole = \"owner\"",
             "[repositories.a]\ndeploy-keys = {}",

@@ -1,62 +1,62 @@
 package locket:bucket@1.0.0;
 
-/// The values of `provider`: a bucket, and a change to an account's buckets and its outcome.
+/// The values of `provider`: a bucket a host's services write, and what they write it with.
 interface types {
-    /// A bucket of object storage.
+    /// A bucket a host's module states: `locket.buckets.<name>`.
     record bucket {
-        /// Its name in the account.
+        /// The host whose services write it.
+        host: string,
+
+        /// Its name on the host.
         name: string,
 
-        /// The provider's settings for it, as its module states them, by name.
-        settings: list<tuple<string, string>>,
+        /// The SEC1 public key of the P-256 key the host derives by `<host>-<name>`: the
+        /// bucket's one writer.
+        key: list<u8>,
+
+        /// Where the host places the bucket's files.
+        directory: string,
     }
 
-    /// A bucket as the account holds it, and as it is stated.
-    record update {
-        /// The bucket as the account holds it.
-        %from: bucket,
+    /// What a host's services need to write a bucket, through its vendor's token exchange.
+    record bucket-access {
+        /// The host whose services write it.
+        host: string,
 
-        /// The bucket as stated.
-        to: bucket,
-    }
+        /// Its name on the host.
+        name: string,
 
-    /// One change to an account.
-    variant change {
-        /// Makes a bucket the account lacks.
-        create(bucket),
+        /// The bucket in its vendor's URL scheme: `gs://acme-home-vm-backup`.
+        url: string,
 
-        /// Changes a bucket the account holds.
-        update(update),
+        /// The audience of the host's tokens, which the vendor's exchange admits.
+        audience: string,
 
-        /// Removes a bucket the provider made that is not stated.
-        delete(bucket),
-    }
+        /// The vendor's own environment variables of its SDKs: `GOOGLE_APPLICATION_CREDENTIALS`.
+        environment: list<tuple<string, string>>,
 
-    /// The outcome of one change.
-    variant outcome {
-        /// The bucket as the account now holds it.
-        made(bucket),
-
-        /// The bucket is removed.
-        deleted,
-
-        /// The change failed, and why.
-        failed(string),
+        /// The files the environment names, by name in the bucket's directory.
+        files: list<tuple<string, string>>,
     }
 }
 
-/// The buckets of object storage a provider makes in its account: plan, then apply.
+/// The buckets of object storage a provider makes in its account for hosts' services: plan, then
+/// apply.
 ///
 /// A provider changes only what it made for this locket.
 interface provider {
     use locket:component/types@1.0.0.{error};
-    use types.{bucket, change, outcome};
+    use locket:provider/types@1.0.0.{account, change, outcome};
+    use types.{bucket, bucket-access};
 
-    /// Reads what the account holds and returns the changes that make it hold `buckets`: every
-    /// bucket stated, and none the provider made for this locket that is not. Returns none where
-    /// it holds what is stated.
-    plan: async func(buckets: list<bucket>) -> result<list<change>, error>;
+    /// Reads what `account` holds and returns the changes that make it hold `buckets`. Returns
+    /// none where it holds what is stated.
+    plan: async func(account: account, buckets: list<bucket>) -> result<list<change>, error>;
 
-    /// Makes `changes`, which a plan returned, and returns the outcome of each, in order.
-    apply: async func(changes: list<change>) -> result<list<outcome>, error>;
+    /// Plans `buckets` again and makes each change of `consented` the plan holds as consented,
+    /// in order; answers `left` for one it no longer holds.
+    apply: async func(account: account, buckets: list<bucket>, consented: list<change>) -> result<list<outcome>, error>;
+
+    /// Returns what the hosts' services need to write each of `buckets`.
+    access: async func(account: account, buckets: list<bucket>) -> result<list<bucket-access>, error>;
 }

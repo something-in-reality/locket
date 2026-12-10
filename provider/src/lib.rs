@@ -1,23 +1,17 @@
-//! What locket's providers share.
+//! What locket's providers share: a vendor's account held to what is stated, plan then apply.
 //!
-//! A provider exports a resource's interface for one vendor account. A plan reads the account and
-//! returns the changes that make it hold what is stated, changing nothing; an apply makes exactly
-//! the changes a plan returned. A [`Resource`] is the value of one of those interfaces,
-//! `locket:machine`, `locket:dns`, `locket:bucket` or `locket:account`, with its package's
-//! `change` and `outcome`.
-//! [`Account`] is the account as a provider reaches it, and [`apply`] makes a plan's changes in
-//! it, one outcome each.
+//! A provider exports a resource's interface for its vendor's accounts. Each thing an account
+//! holds is of a [`Kind`]: the kind lists what the account holds, each [`Held`] with whether the
+//! locket marked it, and makes, changes and deletes one. [`plan`] reads the account and returns
+//! the changes that make it hold what is stated, changing nothing: the [`diff`] of the things
+//! stated and those the locket marked, each as a [`Resource`] a plan shows, refused where the
+//! account holds, unmarked, a thing of a stated name. [`apply`] plans again and makes each change
+//! consented to that the plan still holds, in order, one outcome each.
 //!
 //! A provider marks what it makes with the locket's [`mark`], `locket <id>` with the locket's id
-//! in z-base-32, and changes or deletes nothing that lacks it: [`is_mark`] tells the locket's
-//! mark, alone or followed by more, from another's. A label holds the id alone. A plan is a pure
-//! function of what is stated and what was read: [`diff`] of what is stated and what the account
-//! holds that the provider marked, refused by [`unmarked`] where the account holds, unmarked, a
-//! thing of a stated resource's name. A bucket's settings are pairs of
-//! a name and a value: [`setting`] reads one, [`known`] checks their names, and [`holds`]
-//! compares what is held with what is stated. A machine's settings are a TOML inline table in
-//! its vendor's grammar: [`settings`] reads them as the vendor's type, and [`written`] writes
-//! that type as a table again.
+//! in z-base-32: [`is_mark`] tells the locket's mark, alone or followed by more, from another's.
+//! A machine's settings are a TOML inline table in its vendor's grammar: [`table`] reads them as
+//! the vendor's type, and [`written`] writes that type as a table again.
 //!
 //! A provider sends a vendor's API its requests through `locket::http`. [`image`] reads a
 //! machine's image, decompressed, from the directory the setting [`image::IMAGES`] names, and
@@ -25,7 +19,7 @@
 //! to its file: the things the file states, each a state in JSON compared as the file states it.
 
 use locket::schema::identity::{Id, Locket};
-use locket::schema::provider::{account as accounts, bucket, dns, machine};
+use locket::schema::provider::{Change, Outcome, Resource, Update};
 use locket::schema::{Error, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -37,127 +31,328 @@ pub mod image;
 /// The text a mark starts with, before the locket's id.
 const MARK: &str = "locket ";
 
-/// A value of a provider's interface, and the change and outcome of its package: a machine, a
-/// DNS record, a bucket, or a thing an account's file states.
-pub trait Resource: Sized {
-    /// The package's `change`.
-    type Change;
-
-    /// The package's `outcome`.
-    type Outcome;
-
-    /// Returns the change that makes `self`.
-    fn create(self) -> Self::Change;
-
-    /// Returns the change of `from`, as the account holds it, to `to`.
-    fn update(from: Self, to: Self) -> Self::Change;
-
-    /// Returns the change that removes `self`.
-    fn delete(self) -> Self::Change;
-
-    /// Returns the outcome of a change that failed, and why.
-    fn failed(reason: String) -> Self::Outcome;
-}
-
-/// Implements [`Resource`] for the value of a package of `schema::provider`.
-macro_rules! resource {
-    ($package:ident :: $resource:ident) => {
-        impl Resource for $package::$resource {
-            type Change = $package::Change;
-            type Outcome = $package::Outcome;
-
-            fn create(self) -> $package::Change {
-                $package::Change::Create(self)
-            }
-
-            fn update(from: Self, to: Self) -> $package::Change {
-                $package::Change::Update($package::Update { from, to })
-            }
-
-            fn delete(self) -> $package::Change {
-                $package::Change::Delete(self)
-            }
-
-            fn failed(reason: String) -> $package::Outcome {
-                $package::Outcome::Failed(reason)
-            }
-        }
-    };
-}
-
-resource!(machine::Machine);
-resource!(dns::Record);
-resource!(bucket::Bucket);
-resource!(accounts::Resource);
-
-/// A vendor's account as a provider reaches it, holding resources `R`.
+/// A kind of thing a vendor's account holds, which a provider makes, changes and deletes.
+///
+/// A thing is named by its [`Resource`]'s kind and name, and agrees with a stated one of its
+/// name where their resources' states are equal once the held one is read as the stated one
+/// states it ([`Kind::as_stated`]).
 #[allow(
     async_fn_in_trait,
     reason = "a component's futures stay on its one thread"
 )]
-pub trait Account<R: Resource> {
-    /// Reads what the account holds and returns the changes that make it hold `stated`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Reject`] where `stated` is no resource the account can hold, the account holds
-    /// one of its names unmarked, or the account refuses a read; [`Error::Retry`] where the
-    /// account cannot answer now.
-    async fn plan(&self, stated: Vec<R>) -> Result<Vec<R::Change>>;
+pub trait Kind {
+    /// The account, as one request reaches it.
+    type Account;
 
-    /// Makes `change`, and returns its outcome.
+    /// A thing of the kind, as stated and as held.
+    type Thing: Clone;
+
+    /// Returns `thing` as a plan shows it: its kind, its name, and its state.
+    fn resource(thing: &Self::Thing) -> Resource;
+
+    /// Returns `held` as `stated`, the thing stated of its name, reads it: by default, as held.
+    fn as_stated(held: &Self::Thing, _stated: &Self::Thing) -> Self::Thing {
+        held.clone()
+    }
+
+    /// Returns whether changing `from` to `to` makes the thing again: by default, never.
+    fn replaces(_from: &Self::Thing, _to: &Self::Thing) -> bool {
+        false
+    }
+
+    /// Lists what `account` holds of the kind that `stated` may name or the locket made, each
+    /// with whether it carries the locket's mark.
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] where the account refuses the change, and [`Error::Retry`] where it
-    /// cannot answer now.
-    async fn apply(&self, change: R::Change) -> Result<R::Outcome>;
+    /// [`Error::Reject`] where `stated` is no thing the account can hold, or the account refuses
+    /// the read; [`Error::Retry`] where the account cannot answer now.
+    async fn list(
+        account: &Self::Account,
+        stated: &[Self::Thing],
+    ) -> Result<Vec<Held<Self::Thing>>>;
+
+    /// Makes `thing`, and returns it as the account then holds it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Reject`] where the account refuses it, and [`Error::Retry`] where it cannot
+    /// answer now.
+    async fn create(account: &Self::Account, thing: &Self::Thing) -> Result<Self::Thing>;
+
+    /// Changes `from`, as the account holds it, to `to`, and returns it as the account then holds
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Kind::create`].
+    async fn update(
+        account: &Self::Account,
+        from: &Self::Thing,
+        to: &Self::Thing,
+    ) -> Result<Self::Thing>;
+
+    /// Deletes `from` and makes `to`, and returns it as the account then holds it: by default,
+    /// [`Kind::delete`] then [`Kind::create`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Kind::create`].
+    async fn replace(
+        account: &Self::Account,
+        from: &Self::Thing,
+        to: &Self::Thing,
+    ) -> Result<Self::Thing> {
+        Self::delete(account, from).await?;
+        Self::create(account, to).await
+    }
+
+    /// Deletes `thing`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Kind::create`].
+    async fn delete(account: &Self::Account, thing: &Self::Thing) -> Result<()>;
 }
 
-/// Makes `changes` in `account`, in order, and returns the outcome of each.
-///
-/// A change the account refuses is [`Resource::failed`], with the account's reason, and the
-/// changes after it are still made.
+/// A thing an account holds, and whether the locket marked it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held<T> {
+    /// The thing.
+    pub thing: T,
+    /// Whether it carries the locket's mark.
+    pub marked: bool,
+}
+
+impl<T> Held<T> {
+    /// Returns `thing`, marked by the locket.
+    pub fn marked(thing: T) -> Held<T> {
+        Held {
+            thing,
+            marked: true,
+        }
+    }
+}
+
+/// The things a plan pairs, as its resources show them, and its changes.
+struct Planned<T> {
+    stated: Vec<(Resource, T)>,
+    held: Vec<(Resource, T)>,
+    changes: Vec<Change>,
+}
+
+/// Returns whether `a` and `b` name the same thing: their kinds and names are equal.
+fn named(a: &Resource, b: &Resource) -> bool {
+    a.kind == b.kind && a.name == b.name
+}
+
+/// Returns the thing of `things` that `resource` shows.
+fn thing<'t, T>(things: &'t [(Resource, T)], resource: &Resource) -> Result<&'t T> {
+    let found = things.iter().find(|(shown, _)| shown == resource);
+    found.map(|(_, thing)| thing).ok_or_else(|| {
+        Error::Reject(format!(
+            "{} `{}` is not as planned",
+            resource.kind, resource.name
+        ))
+    })
+}
+
+/// Returns the plan of `stated` in `account`, with the things it pairs.
+async fn planned<K: Kind>(account: &K::Account, stated: &[K::Thing]) -> Result<Planned<K::Thing>> {
+    let listed = K::list(account, stated).await?;
+    paired::<K>(stated, listed)
+}
+
+/// Returns the plan of `stated` in an account that holds `listed`, with the things it pairs.
+fn paired<K: Kind>(stated: &[K::Thing], listed: Vec<Held<K::Thing>>) -> Result<Planned<K::Thing>> {
+    let stated: Vec<(Resource, K::Thing)> = stated
+        .iter()
+        .map(|thing| (K::resource(thing), thing.clone()))
+        .collect();
+    let unmarked = listed.iter().filter(|held| !held.marked);
+    let unmarked: Vec<Resource> = unmarked.map(|held| K::resource(&held.thing)).collect();
+    let taken = stated.iter().find_map(|(resource, _)| {
+        unmarked
+            .iter()
+            .any(|held| named(held, resource))
+            .then_some(resource)
+    });
+    if let Some(resource) = taken {
+        return Err(Error::Reject(format!(
+            "{} `{}` is held and was not made by this locket",
+            resource.kind, resource.name
+        )));
+    }
+    let held: Vec<(Resource, K::Thing)> = listed
+        .into_iter()
+        .filter(|held| held.marked)
+        .map(|held| {
+            let shown = K::resource(&held.thing);
+            let of = stated.iter().find(|(resource, _)| named(resource, &shown));
+            let thing = match of {
+                Some((_, stated)) => K::as_stated(&held.thing, stated),
+                None => held.thing,
+            };
+            (K::resource(&thing), thing)
+        })
+        .collect();
+    let changes = diff(
+        stated
+            .iter()
+            .map(|(resource, _)| resource.clone())
+            .collect(),
+        held.iter().map(|(resource, _)| resource.clone()).collect(),
+    );
+    let mut replaced = Vec::with_capacity(changes.len());
+    for change in changes {
+        replaced.push(match change {
+            Change::Update(update) => {
+                let (from, to) = (thing(&held, &update.from)?, thing(&stated, &update.to)?);
+                if K::replaces(from, to) {
+                    Change::Replace(update)
+                } else {
+                    Change::Update(update)
+                }
+            }
+            change => change,
+        });
+    }
+    Ok(Planned {
+        stated,
+        held,
+        changes: replaced,
+    })
+}
+
+/// Returns the changes that make `account` hold `stated` of the kind `K`: the [`changes`] of what
+/// [`Kind::list`] reads.
 ///
 /// # Errors
 ///
-/// [`Error::Retry`] where the account cannot answer a change now: the changes before it are
-/// made, and a new plan holds the rest.
-pub async fn apply<R: Resource>(
-    account: &impl Account<R>,
-    changes: Vec<R::Change>,
-) -> Result<Vec<R::Outcome>> {
-    let mut outcomes = Vec::with_capacity(changes.len());
-    for change in changes {
-        outcomes.push(match account.apply(change).await {
+/// As [`changes`], and the errors of [`Kind::list`].
+pub async fn plan<K: Kind>(account: &K::Account, stated: &[K::Thing]) -> Result<Vec<Change>> {
+    Ok(planned::<K>(account, stated).await?.changes)
+}
+
+/// Returns the changes that make an account that holds `listed` of the kind `K` hold `stated`:
+/// the [`diff`] of the things stated and those the locket marked, each held one read as the
+/// stated one of its name reads it, an update its kind makes again a replacement.
+///
+/// # Errors
+///
+/// [`Error::Reject`] where `listed` holds, unmarked, a thing of a stated thing's name.
+pub fn changes<K: Kind>(stated: &[K::Thing], listed: Vec<Held<K::Thing>>) -> Result<Vec<Change>> {
+    Ok(paired::<K>(stated, listed)?.changes)
+}
+
+/// Plans `stated` in `account` again and makes each change of `consented` the plan holds, in
+/// order; returns the outcome of each.
+///
+/// A change the plan no longer holds is [`Outcome::Left`], and made nothing. A change the account
+/// refuses is [`Outcome::Failed`] with the account's reason, and the changes after it are still
+/// made; where the plan itself is refused, each change fails with its reason.
+///
+/// # Errors
+///
+/// [`Error::Retry`] where the account cannot answer now: the changes before it are made, and a
+/// new plan holds the rest.
+pub async fn apply<K: Kind>(
+    account: &K::Account,
+    stated: &[K::Thing],
+    consented: &[Change],
+) -> Result<Vec<Outcome>> {
+    let planned = match planned::<K>(account, stated).await {
+        Ok(planned) => planned,
+        Err(Error::Reject(reason)) => {
+            return Ok(consented
+                .iter()
+                .map(|_| Outcome::Failed(reason.clone()))
+                .collect());
+        }
+        Err(retry @ Error::Retry(_)) => return Err(retry),
+    };
+    let mut planning = planned.changes.clone();
+    let mut outcomes = Vec::with_capacity(consented.len());
+    for change in consented {
+        let Some(at) = planning.iter().position(|planned| planned == change) else {
+            outcomes.push(Outcome::Left(format!(
+                "a plan made now no longer holds {} `{}` as consented",
+                change.resource().kind,
+                change.resource().name
+            )));
+            continue;
+        };
+        planning.remove(at);
+        let made = make::<K>(account, &planned, change).await;
+        outcomes.push(match made {
             Ok(outcome) => outcome,
-            Err(Error::Reject(reason)) => R::failed(reason),
+            Err(Error::Reject(reason)) => Outcome::Failed(reason),
             Err(retry @ Error::Retry(_)) => return Err(retry),
         });
     }
     Ok(outcomes)
 }
 
-/// Returns the changes that make an account that holds `held` of what the provider marked hold
+/// Makes `change`, a change of `planned`, in `account`, and returns its outcome.
+async fn make<K: Kind>(
+    account: &K::Account,
+    planned: &Planned<K::Thing>,
+    change: &Change,
+) -> Result<Outcome> {
+    let made = |made: K::Thing, stated: &K::Thing| {
+        Outcome::Made(K::resource(&K::as_stated(&made, stated)))
+    };
+    match change {
+        Change::Create(resource) => {
+            let to = thing(&planned.stated, resource)?;
+            Ok(made(K::create(account, to).await?, to))
+        }
+        Change::Update(Update { from, to }) => {
+            let (from, to) = (thing(&planned.held, from)?, thing(&planned.stated, to)?);
+            Ok(made(K::update(account, from, to).await?, to))
+        }
+        Change::Replace(Update { from, to }) => {
+            let (from, to) = (thing(&planned.held, from)?, thing(&planned.stated, to)?);
+            Ok(made(K::replace(account, from, to).await?, to))
+        }
+        Change::Delete(resource) => {
+            K::delete(account, thing(&planned.held, resource)?).await?;
+            Ok(Outcome::Deleted)
+        }
+    }
+}
+
+/// Returns the changes that make an account holding `held` of what the locket marked hold
 /// `stated`.
 ///
-/// `key` names the resource a value is: a held value of the key of a stated one is updated to
-/// it, unless `agrees(held, stated)`, and a held value of no stated key is deleted. Each stated
-/// value is paired first with a held value of its key that agrees, so of several values of one
-/// key only those that differ change. The changes follow the order of `stated`, then of `held`.
-pub fn diff<R: Resource, K: PartialEq>(
-    stated: Vec<R>,
-    held: Vec<R>,
-    key: impl Fn(&R) -> K,
-    agrees: impl Fn(&R, &R) -> bool,
-) -> Vec<R::Change> {
-    let mut held: Vec<Option<R>> = held.into_iter().map(Some).collect();
+/// A thing is its kind and its name: a held thing of a stated one's name is updated to it, unless
+/// their states are equal, and a held thing of no stated name is deleted. Each stated thing is
+/// paired first with a held thing of its name and state, so of several things of one name only
+/// those that differ change. The changes follow the order of `stated`, then of `held`.
+///
+/// # Examples
+///
+/// ```
+/// use locket::schema::provider::{Change, Resource};
+///
+/// let thing = |name: &str, state: &str| Resource {
+///     kind: "setting".into(),
+///     name: name.into(),
+///     state: state.into(),
+/// };
+/// let changes = locket_provider::diff(vec![thing("ssl", "strict")], vec![thing("ipv6", "on")]);
+/// assert_eq!(
+///     changes,
+///     [Change::Create(thing("ssl", "strict")), Change::Delete(thing("ipv6", "on"))]
+/// );
+/// ```
+pub fn diff(stated: Vec<Resource>, held: Vec<Resource>) -> Vec<Change> {
+    let mut held: Vec<Option<Resource>> = held.into_iter().map(Some).collect();
     let mut unpaired = Vec::new();
     for stated in stated {
-        let agreeing = held.iter_mut().find(|held| {
-            held.as_ref()
-                .is_some_and(|held| key(held) == key(&stated) && agrees(held, &stated))
-        });
+        let agreeing = held
+            .iter_mut()
+            .find(|held| held.as_ref().is_some_and(|held| *held == stated));
         match agreeing {
             Some(held) => *held = None,
             None => unpaired.push(stated),
@@ -167,108 +362,46 @@ pub fn diff<R: Resource, K: PartialEq>(
     for to in unpaired {
         let from = held
             .iter_mut()
-            .find(|held| held.as_ref().is_some_and(|held| key(held) == key(&to)))
+            .find(|held| held.as_ref().is_some_and(|held| named(held, &to)))
             .and_then(Option::take);
         changes.push(match from {
-            Some(from) => R::update(from, to),
-            None => to.create(),
+            Some(from) => Change::Update(Update { from, to }),
+            None => Change::Create(to),
         });
     }
-    changes.extend(held.into_iter().flatten().map(R::delete));
+    changes.extend(held.into_iter().flatten().map(Change::Delete));
     changes
 }
 
-/// Checks that the account holds, unmarked, nothing of the name of any of `stated`.
-///
-/// `held` returns what the account holds unmarked of a stated resource's name, as a person
-/// names it (`record \`www.example.org A\``), or `None`. A provider adopts nothing it did not
-/// mark.
+/// Returns `table`, the TOML inline table of the settings of `what`, read as its vendor's grammar
+/// `T`.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] naming the first such thing.
-pub fn unmarked<R>(stated: &[R], held: impl Fn(&R) -> Option<String>) -> Result<()> {
-    match stated.iter().find_map(held) {
-        Some(thing) => Err(Error::Reject(format!(
-            "{thing} is held and was not made by this locket"
-        ))),
-        None => Ok(()),
-    }
-}
-
-/// Returns the value of the setting `name` of `settings`, or `None` where they state none.
-pub fn setting<'a>(settings: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    settings
-        .iter()
-        .find_map(|(setting, value)| (setting == name).then_some(value.as_str()))
-}
-
-/// Returns whether `held` holds each of `stated`'s settings at its stated value.
-pub fn holds(held: &[(String, String)], stated: &[(String, String)]) -> bool {
-    stated
-        .iter()
-        .all(|(name, value)| setting(held, name) == Some(value.as_str()))
-}
-
-/// Checks that each of `settings`, the settings of `what`, is one of `names`.
-///
-/// # Errors
-///
-/// [`Error::Reject`] naming the first setting that is not.
-pub fn known(settings: &[(String, String)], names: &[&str], what: &str) -> Result<()> {
-    match settings
-        .iter()
-        .find(|(name, _)| !names.contains(&name.as_str()))
-    {
-        Some((name, _)) => Err(Error::Reject(format!("unknown setting `{name}` of {what}"))),
-        None => Ok(()),
-    }
-}
-
-/// Returns the settings of `machine`, the TOML inline table its `settings` holds, read as its
-/// vendor's grammar `T`.
-///
-/// # Errors
-///
-/// [`Error::Reject`] naming the machine and what the grammar refuses: text that is no TOML
-/// inline table, a field `T` does not know, or a value it does not parse.
+/// [`Error::Reject`] naming `what` and what the grammar refuses: text that is no TOML inline
+/// table, a field `T` does not know, or a value it does not parse.
 ///
 /// # Examples
 ///
 /// ```
-/// use locket::schema::provider::machine::{Machine, Platform, Ports};
-///
 /// #[derive(serde::Deserialize)]
 /// #[serde(deny_unknown_fields)]
 /// struct Settings {
 ///     zone: String,
 /// }
 ///
-/// let mut forge = Machine {
-///     host: "forge".into(),
-///     platform: Platform::Aarch64Linux,
-///     settings: r#"{ zone = "us-central1-a" }"#.into(),
-///     image: "aarch64-linux.raw.zst".into(),
-///     credential: Vec::new(),
-///     addresses: Vec::new(),
-///     ports: Ports { tcp: Vec::new(), udp: Vec::new() },
-/// };
-/// let settings: Settings = locket_provider::settings(&forge)?;
+/// let settings: Settings = locket_provider::table("machine `forge`", r#"{ zone = "us-central1-a" }"#)?;
 /// assert_eq!(settings.zone, "us-central1-a");
-/// forge.settings = r#"{ zone = "us-central1-a", cores = 4 }"#.into();
-/// assert!(locket_provider::settings::<Settings>(&forge).is_err());
+/// let refused = locket_provider::table::<Settings>("machine `forge`", r#"{ zone = "a", cores = 4 }"#);
+/// assert!(refused.is_err());
 /// # Ok::<(), locket::schema::Error>(())
 /// ```
-pub fn settings<T: DeserializeOwned>(machine: &machine::Machine) -> Result<T> {
+pub fn table<T: DeserializeOwned>(what: &str, table: &str) -> Result<T> {
     let refused = |error: toml::de::Error| {
-        Error::Reject(format!(
-            "invalid settings of machine `{}`: {}",
-            machine.host,
-            error.message()
-        ))
+        Error::Reject(format!("invalid settings of {what}: {}", error.message()))
     };
-    let table = toml::de::ValueDeserializer::parse(&machine.settings).map_err(refused)?;
-    T::deserialize(table).map_err(refused)
+    let value = toml::de::ValueDeserializer::parse(table).map_err(refused)?;
+    T::deserialize(value).map_err(refused)
 }
 
 /// Returns `settings` as a machine's `settings` holds them: a TOML inline table of its fields, in
@@ -315,122 +448,130 @@ pub fn is_mark(text: &str, locket: &Id<Locket>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::provider::dns::{Change, Kind, Outcome, Record, Update};
+    use std::cell::RefCell;
 
     use super::*;
 
-    /// Returns the record of the name `name` whose value is `value`.
-    fn value(name: &str, value: u32) -> Record {
-        Record {
+    /// Returns the setting `name` whose state is `state`.
+    fn setting(name: &str, state: u32) -> Resource {
+        Resource {
+            kind: "setting".into(),
             name: name.into(),
-            kind: Kind::Txt,
-            value: value.to_string(),
+            state: state.to_string(),
         }
     }
 
-    fn plan(stated: &[Record], held: &[Record]) -> Vec<Change> {
-        diff(
-            stated.to_vec(),
-            held.to_vec(),
-            |record| record.name.clone(),
-            |held, stated| held == stated,
-        )
-    }
-
-    /// An account whose changes of a value of 0 are refused, of 1 not answered, and of any
-    /// other made.
-    struct Values;
-
-    impl Account<Record> for Values {
-        async fn plan(&self, _: Vec<Record>) -> Result<Vec<Change>> {
-            Ok(Vec::new())
-        }
-
-        async fn apply(&self, change: Change) -> Result<Outcome> {
-            match change {
-                Change::Create(record) if record.value == "0" => {
-                    Err(Error::Reject("refused".into()))
-                }
-                Change::Create(record) if record.value == "1" => Err(Error::Retry("busy".into())),
-                Change::Create(record) | Change::Update(Update { to: record, .. }) => {
-                    Ok(Outcome::Made(record))
-                }
-                Change::Delete(_) => Ok(Outcome::Deleted),
-            }
-        }
-    }
-
-    // A value stated and not held is created, held and not stated deleted, and held of its key
-    // with another number updated; a value held as stated is left.
+    // A thing stated and not held is created, held and not stated deleted, and held of its name
+    // with another state updated; a thing held as stated is left.
     #[test]
-    fn a_plan_creates_updates_and_deletes() {
-        let changes = plan(
-            &[value("a", 1), value("b", 2), value("c", 3)],
-            &[value("a", 1), value("b", 1), value("d", 4)],
+    fn a_diff_creates_updates_and_deletes() {
+        let changes = diff(
+            vec![setting("a", 1), setting("b", 2), setting("c", 3)],
+            vec![setting("a", 1), setting("b", 1), setting("d", 4)],
         );
         assert_eq!(
             changes,
             [
                 Change::Update(Update {
-                    from: value("b", 1),
-                    to: value("b", 2)
+                    from: setting("b", 1),
+                    to: setting("b", 2)
                 }),
-                Change::Create(value("c", 3)),
-                Change::Delete(value("d", 4)),
+                Change::Create(setting("c", 3)),
+                Change::Delete(setting("d", 4)),
             ]
         );
-        assert_eq!(plan(&[value("a", 1)], &[value("a", 1)]), []);
+        assert_eq!(diff(vec![setting("a", 1)], vec![setting("a", 1)]), []);
     }
 
-    // Of several values of one key, a stated value pairs first with the held value that agrees,
+    // Of several things of one name, a stated thing pairs first with the held thing that agrees,
     // so only the one that differs is updated.
     #[test]
-    fn a_plan_pairs_agreeing_values_first() {
-        let changes = plan(
-            &[value("a", 2), value("a", 1)],
-            &[value("a", 1), value("a", 3)],
+    fn a_diff_pairs_agreeing_things_first() {
+        let changes = diff(
+            vec![setting("a", 2), setting("a", 1)],
+            vec![setting("a", 1), setting("a", 3)],
         );
         assert_eq!(
             changes,
             [Change::Update(Update {
-                from: value("a", 3),
-                to: value("a", 2)
+                from: setting("a", 3),
+                to: setting("a", 2)
             })]
         );
-        let changes = plan(&[value("a", 1), value("a", 2)], &[value("a", 1)]);
-        assert_eq!(changes, [Change::Create(value("a", 2))]);
-    }
-
-    #[test]
-    fn a_stated_name_held_unmarked_is_refused() {
-        let stated = [value("a", 1), value("b", 2)];
-        let held =
-            |record: &Record| (record.name == "b").then(|| format!("value `{}`", record.name));
-        assert!(matches!(unmarked(&stated, held), Err(Error::Reject(_))));
-        assert_eq!(unmarked(&stated, |_| None), Ok(()));
-    }
-
-    // A refused change fails and the rest are made; one the account cannot answer ends the apply
-    // with a retry.
-    #[test]
-    fn an_apply_fails_a_refused_change_and_retries_an_unanswered_one() {
-        let changes = vec![
-            Change::Create(value("a", 0)),
-            Change::Create(value("b", 2)),
-            Change::Delete(value("c", 3)),
-        ];
-        let outcomes = ready(apply(&Values, changes));
-        assert_eq!(
-            outcomes,
-            Ok(vec![
-                Outcome::Failed("refused".into()),
-                Outcome::Made(value("b", 2)),
-                Outcome::Deleted
-            ])
+        let changes = diff(
+            vec![setting("a", 1), setting("a", 2)],
+            vec![setting("a", 1)],
         );
-        let unanswered = vec![Change::Create(value("a", 1)), Change::Create(value("b", 2))];
-        let outcomes = ready(apply(&Values, unanswered));
-        assert!(matches!(outcomes, Err(Error::Retry(_))));
+        assert_eq!(changes, [Change::Create(setting("a", 2))]);
+    }
+
+    /// An account in memory: each value by its name, whether the locket marked it, and each
+    /// change made.
+    #[derive(Default)]
+    struct Values {
+        held: RefCell<Vec<(String, u32, bool)>>,
+        made: RefCell<Vec<String>>,
+    }
+
+    /// Values of a name: a value of 0 is refused, of 1 not answered, of 9 replaced.
+    struct Value;
+
+    impl Kind for Value {
+        type Account = Values;
+        type Thing = (String, u32);
+
+        fn resource((name, value): &(String, u32)) -> Resource {
+            setting(name, *value)
+        }
+
+        fn replaces(_: &(String, u32), (_, to): &(String, u32)) -> bool {
+            *to == 9
+        }
+
+        async fn list(account: &Values, _: &[(String, u32)]) -> Result<Vec<Held<(String, u32)>>> {
+            let held = account.held.borrow();
+            let held = held.iter().map(|(name, value, marked)| Held {
+                thing: (name.clone(), *value),
+                marked: *marked,
+            });
+            Ok(held.collect())
+        }
+
+        async fn create(account: &Values, (name, value): &(String, u32)) -> Result<(String, u32)> {
+            match value {
+                0 => Err(Error::Reject("refused".into())),
+                1 => Err(Error::Retry("busy".into())),
+                _ => {
+                    account.held.borrow_mut().push((name.clone(), *value, true));
+                    account.made.borrow_mut().push(format!("+ {name}"));
+                    Ok((name.clone(), *value))
+                }
+            }
+        }
+
+        async fn update(
+            account: &Values,
+            _: &(String, u32),
+            (name, value): &(String, u32),
+        ) -> Result<(String, u32)> {
+            for held in account.held.borrow_mut().iter_mut() {
+                if held.0 == *name {
+                    held.1 = *value;
+                }
+            }
+            account.made.borrow_mut().push(format!("~ {name}"));
+            Ok((name.clone(), *value))
+        }
+
+        async fn delete(account: &Values, (name, _): &(String, u32)) -> Result<()> {
+            account.held.borrow_mut().retain(|held| held.0 != *name);
+            account.made.borrow_mut().push(format!("- {name}"));
+            Ok(())
+        }
+    }
+
+    fn thing(name: &str, value: u32) -> (String, u32) {
+        (name.into(), value)
     }
 
     /// Returns what `future`, which never waits, resolves to.
@@ -442,27 +583,62 @@ mod tests {
         }
     }
 
-    /// Returns `pairs` as settings.
-    fn settings(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-        pairs
-            .iter()
-            .map(|&(name, value)| (name.into(), value.into()))
-            .collect()
+    // A stated name the account holds unmarked is refused, and a thing another holds is neither
+    // changed nor deleted.
+    #[test]
+    fn a_plan_refuses_a_stated_name_held_unmarked_and_leaves_what_it_did_not_mark() {
+        let account = Values::default();
+        account.held.borrow_mut().push(("b".into(), 2, false));
+        let refused = ready(plan::<Value>(&account, &[thing("b", 3)]));
+        assert!(matches!(refused, Err(Error::Reject(_))), "{refused:?}");
+        assert_eq!(ready(plan::<Value>(&account, &[])), Ok(Vec::new()));
     }
 
+    // An update whose stated thing the kind makes again is a replacement.
     #[test]
-    fn settings_are_read_held_and_known() {
-        let held = settings(&[("a", "1"), ("b", "2")]);
-        assert_eq!(setting(&held, "b"), Some("2"));
-        assert_eq!(setting(&held, "c"), None);
-        assert!(holds(&held, &settings(&[("a", "1")])));
-        assert!(!holds(&held, &settings(&[("a", "2")])));
-        assert!(!holds(&held, &settings(&[("c", "1")])));
-        assert_eq!(known(&held, &["a", "b"], "bucket `x`"), Ok(()));
-        assert!(matches!(
-            known(&held, &["a"], "bucket `x`"),
-            Err(Error::Reject(_))
+    fn a_plan_replaces_what_its_kind_makes_again() {
+        let account = Values::default();
+        account.held.borrow_mut().push(("a".into(), 2, true));
+        let planned = ready(plan::<Value>(&account, &[thing("a", 9)]));
+        assert_eq!(
+            planned,
+            Ok(vec![Change::Replace(Update {
+                from: setting("a", 2),
+                to: setting("a", 9)
+            })])
+        );
+    }
+
+    // An apply makes the consented changes the plan still holds; one it no longer holds is left,
+    // one the account refuses fails and the rest are made, and one it cannot answer ends the
+    // apply with a retry.
+    #[test]
+    fn an_apply_makes_what_the_plan_still_holds_and_leaves_the_rest() {
+        let account = Values::default();
+        account.held.borrow_mut().push(("c".into(), 3, true));
+        account.held.borrow_mut().push(("x".into(), 5, false));
+        let stated = [thing("a", 0), thing("b", 2)];
+        let consented = vec![
+            Change::Create(setting("a", 0)),
+            Change::Create(setting("b", 2)),
+            Change::Delete(setting("c", 3)),
+            Change::Delete(setting("x", 5)),
+        ];
+        let outcomes = ready(apply::<Value>(&account, &stated, &consented));
+        let Ok(outcomes) = outcomes else {
+            panic!("{outcomes:?}")
+        };
+        assert_eq!(outcomes[0], Outcome::Failed("refused".into()));
+        assert_eq!(outcomes[1], Outcome::Made(setting("b", 2)));
+        assert_eq!(outcomes[2], Outcome::Deleted);
+        assert!(matches!(outcomes[3], Outcome::Left(_)), "{outcomes:?}");
+        assert_eq!(*account.made.borrow(), ["+ b", "- c"]);
+        let unanswered = ready(apply::<Value>(
+            &account,
+            &[thing("d", 1)],
+            &[Change::Create(setting("d", 1))],
         ));
+        assert!(matches!(unanswered, Err(Error::Retry(_))));
     }
 
     /// A vendor's grammar of the tests.
@@ -479,27 +655,16 @@ mod tests {
     // know and text that is no table; they are written as a table of the fields stated, in order,
     // which reads as them again.
     #[test]
-    fn a_machine_s_settings_are_read_in_its_vendor_s_grammar_and_written_as_a_table() {
-        let machine = |settings: &str| machine::Machine {
-            host: "forge".into(),
-            platform: machine::Platform::Aarch64Linux,
-            settings: settings.into(),
-            image: "aarch64-linux.raw.zst".into(),
-            credential: Vec::new(),
-            addresses: Vec::new(),
-            ports: machine::Ports {
-                tcp: Vec::new(),
-                udp: Vec::new(),
-            },
-        };
-        let stated = machine(r#"{ machine-type = "e2-micro", zone = "us-central1-a" }"#);
-        let read: Grammar = super::settings(&stated).expect("the settings");
+    fn settings_are_read_in_their_vendor_s_grammar_and_written_as_a_table() {
+        let what = "machine `forge`";
+        let stated = r#"{ machine-type = "e2-micro", zone = "us-central1-a" }"#;
+        let read: Grammar = table(what, stated).expect("the settings");
         let written = written(&read);
         assert_eq!(
             written,
             r#"{ zone = "us-central1-a", machine-type = "e2-micro" }"#
         );
-        assert_eq!(super::settings::<Grammar>(&machine(&written)), Ok(read));
+        assert_eq!(table::<Grammar>(what, &written), Ok(read));
         for refused in [
             r#"{ zone = "a", machine-type = "b", cores = 4 }"#,
             r#"{ zone = "a" }"#,
@@ -507,10 +672,7 @@ mod tests {
             "",
         ] {
             assert!(
-                matches!(
-                    super::settings::<Grammar>(&machine(refused)),
-                    Err(Error::Reject(_))
-                ),
+                matches!(table::<Grammar>(what, refused), Err(Error::Reject(_))),
                 "{refused}"
             );
         }

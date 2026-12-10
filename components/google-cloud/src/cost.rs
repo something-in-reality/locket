@@ -34,12 +34,31 @@ const BILLED: &str = "1073741824";
 /// How long one call waits for the query to finish, in milliseconds.
 const WAIT: u32 = 30_000;
 
-/// A project's file, as far as its cost.
+/// A project's file, `accounts/google-cloud/<project>.toml`: the dataset its billing account
+/// exports its cost to, and where the buckets of hosts' services are made.
+///
+/// ```toml
+/// billing-export = "acme-infra.billing"
+/// buckets = { location = "australia-southeast1", storage-class = "NEARLINE" }
+/// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct File {
     /// The dataset its billing account exports its cost to.
     billing_export: Option<Dataset>,
+    /// Where the project makes the buckets hosts' services write; none where it makes none.
+    pub(crate) buckets: Option<Buckets>,
+}
+
+/// `buckets`: the location of the buckets of hosts' services, a region or multi-region, and
+/// their default storage class, each in Cloud Storage's names; `STANDARD` where none is stated.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub(crate) struct Buckets {
+    /// Their location.
+    pub(crate) location: String,
+    /// Their default storage class.
+    pub(crate) storage_class: Option<String>,
 }
 
 impl FromStr for File {
@@ -311,6 +330,13 @@ mod tests {
         let dataset = file.billing_export.expect("an export");
         assert_eq!(dataset.to_string(), "acme-infra.billing");
         assert_eq!("".parse::<File>(), Ok(File::default()));
+        let file: File = "buckets = { location = \"eu\" }"
+            .parse()
+            .expect("a project's file");
+        assert_eq!(
+            file.buckets.map(|buckets| buckets.location),
+            Some("eu".into())
+        );
         for refused in ["billing-export = \"billing\"", "number = 1"] {
             assert!(
                 matches!(refused.parse::<File>(), Err(Error::Reject(_))),

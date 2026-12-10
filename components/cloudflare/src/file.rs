@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
-use locket::schema::provider::account::Resource;
+use locket::schema::provider::Resource;
 use locket::schema::{Error, Result};
 use provider::account::resource;
 use serde::{Deserialize, Serialize};

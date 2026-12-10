@@ -1,0 +1,66 @@
+package locket:provider@1.0.0;
+
+/// What every provider's interface shares: the account a request reaches, and a plan's change
+/// and its outcome.
+interface types {
+    /// An account of a vendor, `accounts/<vendor>/<name>.toml`; for a provider placed on hosts,
+    /// the host it runs on, with no file.
+    record account {
+        /// Its name: its file's stem, or the host's name.
+        name: string,
+
+        /// Its file's text, in its vendor's grammar; empty for a host.
+        file: string,
+    }
+
+    /// A thing an account holds, as a plan shows it.
+    record %resource {
+        /// Its kind, in the vendor's terms: `machine`, `record`, `bucket`, `setting`, `member`.
+        kind: string,
+
+        /// Its name in the account, unique within its kind: `forge`, `www.example.org A`, `ssl`.
+        name: string,
+
+        /// Its state as held or stated, as the vendor writes it: `"strict"`.
+        state: string,
+    }
+
+    /// A thing as the account holds it, and as it is stated.
+    record update {
+        /// The thing as the account holds it.
+        %from: %resource,
+
+        /// The thing as stated.
+        to: %resource,
+    }
+
+    /// One change to an account.
+    variant change {
+        /// Makes a thing the account lacks.
+        create(%resource),
+
+        /// Changes a thing in place.
+        update(update),
+
+        /// Deletes a thing, then makes it as stated.
+        replace(update),
+
+        /// Deletes a thing the locket marked and no longer states.
+        delete(%resource),
+    }
+
+    /// The outcome of one consented change.
+    variant outcome {
+        /// Made; the thing as the account now holds it.
+        made(%resource),
+
+        /// Deleted.
+        deleted,
+
+        /// Not made: a plan made now no longer holds the change as consented.
+        left(string),
+
+        /// Failed, and why.
+        failed(string),
+    }
+}

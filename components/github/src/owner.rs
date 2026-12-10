@@ -2,14 +2,14 @@
 //! reaches them.
 
 use http::Method;
-use locket::schema::provider::account::{Change, Outcome, Resource, Update};
+use locket::schema::provider::Resource;
 use locket::schema::{Error, Result};
-use provider::Account;
-use provider::account::{as_stated, resource, state};
+use provider::account::{resource, state};
+use provider::{Held, Kind};
 use serde_json::{Map, Value, json};
 
 use crate::client::Client;
-use crate::file::{self, ARCHIVED, File, Held, MEMBER, ORGANIZATION, REPOSITORY, VISIBILITY};
+use crate::file::{self, ARCHIVED, File, MEMBER, ORGANIZATION, REPOSITORY, VISIBILITY};
 use crate::wire;
 
 /// The owner, for one request: its client, its login, and its file.
@@ -105,7 +105,7 @@ impl Owner {
     /// # Errors
     ///
     /// [`Error::Reject`] where the file states an organization's tables of a user.
-    async fn read(&self, stated: &[Resource]) -> Result<Held> {
+    async fn read(&self, stated: &[Resource]) -> Result<file::Held> {
         let owner = self.owner().await?;
         if self.file.is_organization() && !owner.is_organization() {
             return Err(Error::Reject(format!(
@@ -113,7 +113,7 @@ impl Owner {
                 self.login
             )));
         }
-        let mut held = Held::default();
+        let mut held = file::Held::default();
         if stated.iter().any(|thing| thing.kind == ORGANIZATION) {
             let route = format!("orgs/{}", self.login);
             let organization: wire::Organization =
@@ -212,35 +212,51 @@ impl Owner {
     }
 }
 
-impl Account<Resource> for Owner {
-    async fn plan(&self, stated: Vec<Resource>) -> Result<Vec<Change>> {
-        let held = self.read(&stated).await?;
-        file::plan(stated, self.file.tables(), &held)
+/// The things an owner's file states: its organization, which exists with its owner, each
+/// member and each repository; a member or a repository a stated table does not list is deleted.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Things;
+
+impl Kind for Things {
+    type Account = Owner;
+    type Thing = Resource;
+
+    fn resource(thing: &Resource) -> Resource {
+        thing.clone()
     }
 
-    async fn apply(&self, change: Change) -> Result<Outcome> {
-        let (from, to) = match change {
-            Change::Create(to) => (None, to),
-            Change::Update(Update { from, to }) => (Some(from), to),
-            Change::Delete(thing) if thing.kind == MEMBER => {
-                let route = format!("orgs/{}/memberships/{}", self.login, thing.name);
-                let _: Value = self.client.call(Method::DELETE, &route, None).await?;
-                return Ok(Outcome::Deleted);
-            }
-            Change::Delete(thing) if thing.kind == REPOSITORY => {
-                let route = format!("repos/{}/{}", self.login, thing.name);
-                let _: Value = self.client.call(Method::DELETE, &route, None).await?;
-                return Ok(Outcome::Deleted);
-            }
-            Change::Delete(thing) => {
+    fn as_stated(held: &Resource, stated: &Resource) -> Resource {
+        file::as_stated(held, stated)
+    }
+
+    async fn list(owner: &Owner, stated: &[Resource]) -> Result<Vec<Held<Resource>>> {
+        let held = owner.read(stated).await?;
+        let holds = file::holds(stated, owner.file.tables(), &held);
+        Ok(holds.into_iter().map(Held::marked).collect())
+    }
+
+    async fn create(owner: &Owner, thing: &Resource) -> Result<Resource> {
+        let held = owner.make(None, thing).await?;
+        Ok(resource(&thing.kind, &thing.name, &held))
+    }
+
+    async fn update(owner: &Owner, from: &Resource, to: &Resource) -> Result<Resource> {
+        let held = owner.make(Some(from), to).await?;
+        Ok(resource(&to.kind, &to.name, &held))
+    }
+
+    async fn delete(owner: &Owner, thing: &Resource) -> Result<()> {
+        let route = match thing.kind.as_str() {
+            MEMBER => format!("orgs/{}/memberships/{}", owner.login, thing.name),
+            REPOSITORY => format!("repos/{}/{}", owner.login, thing.name),
+            _ => {
                 return Err(Error::Reject(format!(
                     "{} `{}` is not deleted",
                     thing.kind, thing.name
                 )));
             }
         };
-        let held = self.make(from.as_ref(), &to).await?;
-        let value = as_stated(&held, &state(&to)?);
-        Ok(Outcome::Made(resource(&to.kind, &to.name, &value)))
+        let _: Value = owner.client.call(Method::DELETE, &route, None).await?;
+        Ok(())
     }
 }

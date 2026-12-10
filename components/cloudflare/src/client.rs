@@ -87,11 +87,6 @@ impl Client {
         }
     }
 
-    /// Returns the zones the token reaches.
-    pub(crate) async fn zones(&self) -> Result<Vec<Zone>> {
-        self.pages("zones").await
-    }
-
     /// Returns the zone named `name` the token reaches.
     ///
     /// # Errors

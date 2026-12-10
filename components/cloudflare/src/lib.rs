@@ -1,35 +1,31 @@
-//! `cloudflare`: publishes the locket's DNS records in a Cloudflare account, and holds each zone
-//! the locket states to its file.
+//! `cloudflare`: publishes the locket's DNS records in a Cloudflare zone, and holds each zone the
+//! locket states to its file.
 //!
-//! It exports `locket:dns/provider` and `locket:account/provider`. It reaches Cloudflare's API
-//! through `wasi:http/client`, granted [`HOST`] alone, with its setting [`TOKEN`], an API token
-//! with Zone Read and DNS Write on each zone the locket names, and Zone Settings Write and Bot
-//! Management Write on a zone whose file states either.
+//! It exports `locket:dns/provider` and `locket:account/provider`. Its account is a zone,
+//! `accounts/cloudflare/<zone>.toml`, found by its name; locket makes and deletes none. It
+//! reaches Cloudflare's API through `wasi:http/client`, granted [`HOST`] alone, with its setting
+//! [`TOKEN`], an API token with Zone Read and DNS Write on each zone the locket names, and Zone
+//! Settings Write and Bot Management Write on a zone whose file states either.
 //!
-//! A DNS record is in the zone of the longest name that ends its name, of the zones the token
-//! reaches; its TTL is automatic and Cloudflare does not proxy it. A record the provider makes
-//! carries the locket's [mark](provider::mark), of its id, the setting `locket-id`, as its
-//! comment: the records whose comment is the mark, alone or followed by a host's name, are the
-//! ones a plan holds, and a stated record whose type and name a record without it holds is
-//! refused.
+//! A DNS record of a zone is one whose name is the zone's or ends with it; its TTL is automatic
+//! and Cloudflare does not proxy it. A record the provider makes carries the locket's
+//! [mark](provider::mark), of its id, the setting `locket-id`, as its comment: the records whose
+//! comment is the mark, alone or followed by a host's name, are the ones a plan holds, and a
+//! stated record whose type and name a record without it holds is refused.
 //!
-//! An account is a zone, `accounts/cloudflare/<zone>.toml`, which states the zone's settings and
-//! its bot management; a zone is found by its name, and locket makes and deletes none.
+//! A zone's file states the zone's settings and its bot management.
 
 use bindings::exports::locket::account::provider::Guest as Accounts;
 use bindings::exports::locket::dns::provider::Guest as Records;
 use locket::component::types;
 use locket::schema::Result;
-use locket::schema::provider::account as accounts;
-use locket::schema::provider::dns as records;
+use locket::schema::provider::dns::Record;
+use locket::schema::provider::{Account, Change, Outcome};
 use locket::setting;
-use provider::Account as _;
 
-use crate::account::Cloudflare;
 use crate::file::File;
-use crate::zone::Zone;
+use crate::zone::{Things, Zone};
 
-mod account;
 mod client;
 mod dns;
 mod file;
@@ -47,41 +43,63 @@ struct Component;
 
 impl Records for Component {
     async fn plan(
-        records: Vec<records::Record>,
-    ) -> std::result::Result<Vec<records::Change>, types::Error> {
-        Ok(cloudflare()?.plan(records).await?)
+        account: Account,
+        records: Vec<Record>,
+    ) -> std::result::Result<Vec<Change>, types::Error> {
+        let records = canonical(&records)?;
+        Ok(provider::plan::<zone::Records>(&zone(&account)?, &records).await?)
     }
 
     async fn apply(
-        changes: Vec<records::Change>,
-    ) -> std::result::Result<Vec<records::Outcome>, types::Error> {
-        Ok(provider::apply(&cloudflare()?, changes).await?)
+        account: Account,
+        records: Vec<Record>,
+        consented: Vec<Change>,
+    ) -> std::result::Result<Vec<Outcome>, types::Error> {
+        let records = canonical(&records)?;
+        let zone = zone(&account)?;
+        Ok(provider::apply::<zone::Records>(&zone, &records, &consented).await?)
     }
 }
 
 impl Accounts for Component {
-    async fn plan(
-        account: String,
-        settings: String,
-    ) -> std::result::Result<Vec<accounts::Change>, types::Error> {
-        let file: File = settings.parse()?;
-        let zone = Zone::new(setting(TOKEN)?, &account);
-        Ok(zone.plan(file.stated(zone.name())).await?)
+    async fn plan(account: Account) -> std::result::Result<Vec<Change>, types::Error> {
+        let file: File = account.file.parse()?;
+        let zone = zone(&account)?;
+        Ok(provider::plan::<Things>(&zone, &file.stated(zone.name())).await?)
     }
 
     async fn apply(
-        account: String,
-        changes: Vec<accounts::Change>,
-    ) -> std::result::Result<Vec<accounts::Outcome>, types::Error> {
-        let zone = Zone::new(setting(TOKEN)?, &account);
-        Ok(provider::apply(&zone, changes).await?)
+        account: Account,
+        consented: Vec<Change>,
+    ) -> std::result::Result<Vec<Outcome>, types::Error> {
+        let file: File = account.file.parse()?;
+        let zone = zone(&account)?;
+        let stated = file.stated(zone.name());
+        Ok(provider::apply::<Things>(&zone, &stated, &consented).await?)
     }
 }
 
-/// Returns the account the settings name, as its DNS records reach it.
-fn cloudflare() -> Result<Cloudflare> {
-    Ok(Cloudflare::new(
+/// Returns each of `records` in its canonical form, once.
+///
+/// # Errors
+///
+/// [`Error::Reject`](locket::schema::Error::Reject) where a record's data is not of its type.
+fn canonical(records: &[Record]) -> Result<Vec<Record>> {
+    let mut canonical: Vec<Record> = Vec::with_capacity(records.len());
+    for record in records {
+        let record = dns::canonical(record)?;
+        if !canonical.contains(&record) {
+            canonical.push(record);
+        }
+    }
+    Ok(canonical)
+}
+
+/// Returns the zone `account`, as the settings reach it.
+fn zone(account: &Account) -> Result<Zone> {
+    Ok(Zone::new(
         setting(TOKEN)?,
+        &account.name,
         setting(locket::schema::setting::LOCKET_ID)?,
     ))
 }
@@ -97,8 +115,8 @@ mod bindings {
         world: "locket:cloudflare-component/cloudflare",
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
+            "locket:provider/types@1.0.0": ::locket::schema::provider,
             "locket:dns/types@1.0.0": ::locket::schema::provider::dns,
-            "locket:account/types@1.0.0": ::locket::schema::provider::account,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:http/types@0.3.2": ::wasip3::http::types,
             "wasi:http/client@0.3.2": ::wasip3::http::client,

@@ -1,11 +1,10 @@
 //! An account held to its file: each thing the file states is a [`Resource`], its kind, its name
-//! and its state in JSON, and a plan is the [`diff`](crate::diff) of what the file states and
-//! what the account holds of it.
+//! and its state in JSON, which a provider's [`Kind`](crate::Kind) of the file's things plans.
 //!
-//! A held state is compared as the file states it ([`as_stated`]): an object by the fields the
-//! file states, a field the vendor's answer lacks as stated, and a number by its value.
+//! A held state is compared as the file states it ([`as_stated`], [`read`]): an object by the
+//! fields the file states, a field the vendor's answer lacks as stated, and a number by its value.
 
-use locket::schema::provider::account::{Change, Resource};
+use locket::schema::provider::Resource;
 use locket::schema::{Error, Result};
 use serde_json::Value;
 
@@ -14,7 +13,7 @@ pub fn resource(kind: &str, name: &str, value: &Value) -> Resource {
     Resource {
         kind: kind.to_owned(),
         name: name.to_owned(),
-        value: value.to_string(),
+        state: value.to_string(),
     }
 }
 
@@ -22,9 +21,9 @@ pub fn resource(kind: &str, name: &str, value: &Value) -> Resource {
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] where its value is no JSON.
+/// [`Error::Reject`] where its state is no JSON.
 pub fn state(resource: &Resource) -> Result<Value> {
-    serde_json::from_str(&resource.value).map_err(|_| {
+    serde_json::from_str(&resource.state).map_err(|_| {
         Error::Reject(format!(
             "the state of {} `{}` is no JSON",
             resource.kind, resource.name
@@ -63,43 +62,22 @@ pub fn as_stated(held: &Value, stated: &Value) -> Value {
     }
 }
 
-/// Returns what an account holds of `stated`: each thing of it whose state `held` reads, as the
-/// thing states it ([`as_stated`]).
-///
-/// # Errors
-///
-/// [`Error::Reject`] where a stated thing's value is no JSON.
-pub fn held(
-    stated: &[Resource],
-    held: impl Fn(&Resource) -> Option<Value>,
-) -> Result<Vec<Resource>> {
-    let mut things = Vec::new();
-    for thing in stated {
-        if let Some(value) = held(thing) {
-            let value = as_stated(&value, &state(thing)?);
-            things.push(resource(&thing.kind, &thing.name, &value));
-        }
+/// Returns the thing `held` as the thing `stated` of its name reads it ([`as_stated`]), its
+/// state written as JSON is: compact, its fields in order. A thing whose state is no JSON is as
+/// held.
+pub fn read(held: &Resource, stated: &Resource) -> Resource {
+    match (state(held), state(stated)) {
+        (Ok(held_state), Ok(stated_state)) => resource(
+            &held.kind,
+            &held.name,
+            &as_stated(&held_state, &stated_state),
+        ),
+        _ => held.clone(),
     }
-    Ok(things)
-}
-
-/// Returns the changes that make an account holding `held` hold `stated`.
-///
-/// A thing is its kind and its name: one held of a stated thing's whose state differs is
-/// updated, and one held of no stated thing's is deleted. The changes follow the order of
-/// `stated`, then of `held`.
-pub fn plan(stated: Vec<Resource>, held: Vec<Resource>) -> Vec<Change> {
-    crate::diff(
-        stated,
-        held,
-        |resource| (resource.kind.clone(), resource.name.clone()),
-        |held, stated| state(held).ok() == state(stated).ok(),
-    )
 }
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::provider::account::Update;
     use serde_json::json;
 
     use super::*;
@@ -117,34 +95,11 @@ mod tests {
         assert_eq!(as_stated(&json!("on"), &json!("off")), json!("on"));
     }
 
-    // A thing of a stated kind and name is updated where its state differs; one stated alone is
-    // made, and one held alone deleted.
+    // A thing is read as the stated thing reads it, whatever the order of its fields.
     #[test]
-    fn a_plan_changes_each_thing_by_its_kind_and_name() {
-        let setting = |name: &str, value: Value| resource("setting", name, &value);
-        let changes = plan(
-            vec![
-                setting("ssl", json!("strict")),
-                setting("ipv6", json!("on")),
-            ],
-            vec![
-                setting("ssl", json!("off")),
-                resource("member", "ipv6", &json!("on")),
-            ],
-        );
-        assert_eq!(
-            changes,
-            [
-                Change::Update(Update {
-                    from: setting("ssl", json!("off")),
-                    to: setting("ssl", json!("strict")),
-                }),
-                Change::Create(setting("ipv6", json!("on"))),
-                Change::Delete(resource("member", "ipv6", &json!("on"))),
-            ]
-        );
-        let unchanged = vec![setting("ssl", json!({ "a": 1, "b": 2 }))];
-        let reordered = vec![resource("setting", "ssl", &json!({ "b": 2, "a": 1 }))];
-        assert_eq!(plan(unchanged, reordered), []);
+    fn a_held_thing_reads_as_its_stated_thing() {
+        let stated = resource("setting", "ssl", &json!({ "a": 1, "b": 2 }));
+        let held = resource("setting", "ssl", &json!({ "b": 2, "c": 3, "a": 1.0 }));
+        assert_eq!(read(&held, &stated), stated);
     }
 }

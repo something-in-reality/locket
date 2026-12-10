@@ -29,7 +29,6 @@ use kernel::{Clock, Directories};
 use schema::Name;
 use schema::declaration::Component;
 
-mod accounts;
 mod cost;
 pub mod darwin;
 pub mod deploy;

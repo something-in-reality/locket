@@ -143,6 +143,19 @@ pub enum Error {
         /// The vendor.
         vendor: Name,
     },
+    /// A host's machine names an account that is no file under `accounts/<vendor>/` and no host
+    /// of its locket.
+    #[error(
+        "`{host}`'s machine is made in `{account}`, which is no file `accounts/{vendor}/{account}.toml` and no host"
+    )]
+    Unaccounted {
+        /// The host.
+        host: Name,
+        /// The vendor.
+        vendor: Name,
+        /// The account it names.
+        account: String,
+    },
     /// A DNS name's records go to no zone: no account of a vendor that publishes names is a
     /// suffix of it.
     #[error("no zone holds `{0}`: state its zone under `accounts/<vendor>/`")]

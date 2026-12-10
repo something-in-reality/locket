@@ -1,30 +1,33 @@
 //! The values of the providers' interfaces, generated from their WIT, and the request of each of
 //! their functions.
 //!
-//! `locket:machine/provider` ([`machine`]), `locket:dns/provider` ([`dns`]),
-//! `locket:bucket/provider` ([`bucket`]) and `locket:account/provider` ([`account`]) each plan:
-//! read a vendor's account and return the changes that make it hold what is stated. Each then
-//! applies: makes the changes a plan returned and answers an outcome for each.
-//! `locket:machine/provider` also lists the machines it made, as the account holds them, with the
-//! addresses the account assigned them. `locket:cost/provider` ([`cost`]) answers what an account
-//! was charged.
+//! Every provider's interface names the [`Account`] a request reaches, and plans and applies in
+//! the shared [`Change`] and [`Outcome`] of `locket:provider/types`, each over a [`Resource`], a
+//! thing an account holds as a plan shows it. A plan, [`Plan`], reads an account and returns the
+//! changes that make it hold what is stated; an apply, [`Apply`], plans again and makes each
+//! change consented to that the plan still holds. `locket:machine/provider` ([`machine`]),
+//! `locket:dns/provider` ([`dns`]), `locket:bucket/provider` ([`bucket`]) and
+//! `locket:account/provider` each plan and apply what they state; `locket:machine/provider` also
+//! lists the machines it made ([`machine::Machines`]), `locket:bucket/provider` what a bucket's
+//! writers need ([`bucket::Access`]), and `locket:cost/provider` ([`cost`]) answers what an
+//! account was charged.
 //!
 //! Each package's values are its interface `types`, which its `provider` uses: wit-bindgen
 //! generates them here once, serde-derived, and a component that exports the interface takes
 //! them through its bindings' `with`. A value's postcard is the value the kernel carries.
-//!
-//! Each writes itself as a person reads it in a plan: a change as `+`, `~`, `±` or `-` and its
-//! resource.
 
 use std::fmt;
 use std::str::FromStr;
 
-use crate::Error;
-use crate::declaration;
-use crate::native::Request;
+use serde::{Deserialize, Serialize};
 
-/// wit-bindgen's types of the interfaces `types` of `locket:machine`, `locket:dns`,
-/// `locket:bucket`, `locket:account`, `locket:cost` and `locket:deploy`.
+use crate::declaration;
+use crate::interface::{ACCOUNT, BUCKET, DNS, MACHINE};
+use crate::native::Request;
+use crate::{Error, Schema};
+
+/// wit-bindgen's types of the interfaces `types` of `locket:provider`, `locket:machine`,
+/// `locket:dns`, `locket:bucket`, `locket:cost` and `locket:deploy`.
 #[allow(
     missing_docs,
     missing_debug_implementations,
@@ -39,16 +42,17 @@ pub(crate) mod bindings {
             package locket:schema;
 
             world values {
+                import locket:provider/types@1.0.0;
                 import locket:machine/types@1.0.0;
                 import locket:dns/types@1.0.0;
                 import locket:bucket/types@1.0.0;
-                import locket:account/types@1.0.0;
                 import locket:cost/types@1.0.0;
                 import locket:deploy/types@1.0.0;
             }
         "#,
         path: [
             "../locket/wit/component.wit",
+            "../locket/wit/provider.wit",
             "../locket/wit/machine.wit",
             "../locket/wit/dns.wit",
             "../locket/wit/bucket.wit",
@@ -71,181 +75,138 @@ pub(crate) mod bindings {
     });
 }
 
+pub use bindings::locket::provider::types::{Account, Change, Outcome, Resource, Update};
+
+/// `plan`: the changes that make `account` hold `stated`.
+///
+/// `stated` is the machines, the records or the buckets a provider's interface takes, or `()`
+/// for `locket:account/provider`, whose account's file states what it holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Plan<S> {
+    /// The account.
+    pub account: Account,
+    /// What is stated of it.
+    pub stated: S,
+}
+
+/// `apply`: plans `stated` again and makes each change of `consented` the plan holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Apply<S> {
+    /// The account.
+    pub account: Account,
+    /// What is stated of it, as its plan stated it.
+    pub stated: S,
+    /// The changes a person consented to, in order.
+    pub consented: Vec<Change>,
+}
+
+impl Request for Plan<Vec<machine::Machine>> {
+    const INTERFACE: &'static str = MACHINE;
+    const FUNCTION: &'static str = "plan";
+    type Response = Vec<Change>;
+}
+
+impl Request for Apply<Vec<machine::Machine>> {
+    const INTERFACE: &'static str = MACHINE;
+    const FUNCTION: &'static str = "apply";
+    type Response = Vec<Outcome>;
+}
+
+impl Request for Plan<Vec<dns::Record>> {
+    const INTERFACE: &'static str = DNS;
+    const FUNCTION: &'static str = "plan";
+    type Response = Vec<Change>;
+}
+
+impl Request for Apply<Vec<dns::Record>> {
+    const INTERFACE: &'static str = DNS;
+    const FUNCTION: &'static str = "apply";
+    type Response = Vec<Outcome>;
+}
+
+impl Request for Plan<Vec<bucket::Bucket>> {
+    const INTERFACE: &'static str = BUCKET;
+    const FUNCTION: &'static str = "plan";
+    type Response = Vec<Change>;
+}
+
+impl Request for Apply<Vec<bucket::Bucket>> {
+    const INTERFACE: &'static str = BUCKET;
+    const FUNCTION: &'static str = "apply";
+    type Response = Vec<Outcome>;
+}
+
+impl Request for Plan<()> {
+    const INTERFACE: &'static str = ACCOUNT;
+    const FUNCTION: &'static str = "plan";
+    type Response = Vec<Change>;
+}
+
+impl Request for Apply<()> {
+    const INTERFACE: &'static str = ACCOUNT;
+    const FUNCTION: &'static str = "apply";
+    type Response = Vec<Outcome>;
+}
+
 /// `locket:machine/provider`: the machines hosts run on.
 pub mod machine {
-    pub use super::bindings::locket::machine::types::{
-        Change, Machine, Outcome, Platform, Ports, Update,
-    };
+    pub use super::bindings::locket::machine::types::{Held, Machine, Platform, Ports};
 
-    use super::Request;
+    use serde::{Deserialize, Serialize};
 
-    /// The interface, as a world names it.
-    pub const INTERFACE: &str = "locket:machine/provider@1.0.0";
+    use super::{Account, Request, Schema};
+    use crate::interface::MACHINE;
 
-    /// `plan`: the changes that make the account hold `machines`.
-    #[derive(
-        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
-    )]
-    pub struct Plan {
-        /// The machines stated.
-        pub machines: Vec<Machine>,
+    /// The kind of a machine, as a plan names it.
+    pub const KIND: &str = "machine";
+
+    /// `machines`: each machine the provider made for this locket in `account`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+    pub struct Machines {
+        /// The account.
+        pub account: Account,
     }
-
-    impl Request for Plan {
-        const INTERFACE: &'static str = INTERFACE;
-        const FUNCTION: &'static str = "plan";
-        type Response = Vec<Change>;
-    }
-
-    /// `apply`: makes the changes a plan returned.
-    #[derive(
-        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
-    )]
-    pub struct Apply {
-        /// The changes, in order.
-        pub changes: Vec<Change>,
-    }
-
-    impl Request for Apply {
-        const INTERFACE: &'static str = INTERFACE;
-        const FUNCTION: &'static str = "apply";
-        type Response = Vec<Outcome>;
-    }
-
-    /// `machines`: each machine the provider made for this locket, as the account holds it.
-    #[derive(
-        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
-    )]
-    pub struct Machines;
 
     impl Request for Machines {
-        const INTERFACE: &'static str = INTERFACE;
+        const INTERFACE: &'static str = MACHINE;
         const FUNCTION: &'static str = "machines";
-        type Response = Vec<Machine>;
+        type Response = Vec<Held>;
     }
 }
 
 /// `locket:dns/provider`: the DNS records of the locket's names.
 pub mod dns {
-    pub use super::bindings::locket::dns::types::{Change, Kind, Outcome, Record, Update};
+    pub use super::bindings::locket::dns::types::{Kind, Record};
 
-    use super::Request;
-
-    /// The interface, as a world names it.
-    pub const INTERFACE: &str = "locket:dns/provider@1.0.0";
-
-    /// `plan`: the changes that make the account hold `records`.
-    #[derive(
-        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
-    )]
-    pub struct Plan {
-        /// The records stated.
-        pub records: Vec<Record>,
-    }
-
-    impl Request for Plan {
-        const INTERFACE: &'static str = INTERFACE;
-        const FUNCTION: &'static str = "plan";
-        type Response = Vec<Change>;
-    }
-
-    /// `apply`: makes the changes a plan returned.
-    #[derive(
-        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
-    )]
-    pub struct Apply {
-        /// The changes, in order.
-        pub changes: Vec<Change>,
-    }
-
-    impl Request for Apply {
-        const INTERFACE: &'static str = INTERFACE;
-        const FUNCTION: &'static str = "apply";
-        type Response = Vec<Outcome>;
-    }
+    /// The kind of a record, as a plan names it.
+    pub const KIND: &str = "record";
 }
 
-/// `locket:bucket/provider`: the buckets of object storage.
+/// `locket:bucket/provider`: the buckets of object storage hosts' services write.
 pub mod bucket {
-    pub use super::bindings::locket::bucket::types::{Bucket, Change, Outcome, Update};
+    pub use super::bindings::locket::bucket::types::{Bucket, BucketAccess};
 
-    use super::Request;
+    use serde::{Deserialize, Serialize};
 
-    /// The interface, as a world names it.
-    pub const INTERFACE: &str = "locket:bucket/provider@1.0.0";
+    use super::{Account, Request, Schema};
+    use crate::interface::BUCKET;
 
-    /// `plan`: the changes that make the account hold `buckets`.
-    #[derive(
-        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
-    )]
-    pub struct Plan {
-        /// The buckets stated.
+    /// The kind of a bucket, as a plan names it.
+    pub const KIND: &str = "bucket";
+
+    /// `access`: what the hosts' services need to write each of `buckets`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+    pub struct Access {
+        /// The account.
+        pub account: Account,
+        /// The buckets.
         pub buckets: Vec<Bucket>,
     }
 
-    impl Request for Plan {
-        const INTERFACE: &'static str = INTERFACE;
-        const FUNCTION: &'static str = "plan";
-        type Response = Vec<Change>;
-    }
-
-    /// `apply`: makes the changes a plan returned.
-    #[derive(
-        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
-    )]
-    pub struct Apply {
-        /// The changes, in order.
-        pub changes: Vec<Change>,
-    }
-
-    impl Request for Apply {
-        const INTERFACE: &'static str = INTERFACE;
-        const FUNCTION: &'static str = "apply";
-        type Response = Vec<Outcome>;
-    }
-}
-
-/// `locket:account/provider`: a vendor's account, held to its file.
-pub mod account {
-    pub use super::bindings::locket::account::types::{Change, Outcome, Resource, Update};
-
-    use super::Request;
-
-    /// The interface, as a world names it.
-    pub const INTERFACE: &str = "locket:account/provider@1.0.0";
-
-    /// `plan`: the changes that make the account hold what its file states.
-    #[derive(
-        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
-    )]
-    pub struct Plan {
-        /// The account's name: its file's stem.
-        pub account: String,
-        /// The text of its file.
-        pub settings: String,
-    }
-
-    impl Request for Plan {
-        const INTERFACE: &'static str = INTERFACE;
-        const FUNCTION: &'static str = "plan";
-        type Response = Vec<Change>;
-    }
-
-    /// `apply`: makes the changes a plan of the account returned.
-    #[derive(
-        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
-    )]
-    pub struct Apply {
-        /// The account's name.
-        pub account: String,
-        /// The changes, in order.
-        pub changes: Vec<Change>,
-    }
-
-    impl Request for Apply {
-        const INTERFACE: &'static str = INTERFACE;
-        const FUNCTION: &'static str = "apply";
-        type Response = Vec<Outcome>;
+    impl Request for Access {
+        const INTERFACE: &'static str = BUCKET;
+        const FUNCTION: &'static str = "access";
+        type Response = Vec<BucketAccess>;
     }
 }
 
@@ -253,25 +214,21 @@ pub mod account {
 pub mod cost {
     pub use super::bindings::locket::cost::types::{Charge, Month};
 
-    use super::Request;
+    use serde::{Deserialize, Serialize};
 
-    /// The interface, as a world names it.
-    pub const INTERFACE: &str = "locket:cost/provider@1.0.0";
+    use super::{Account, Request, Schema};
+    use crate::interface::COST;
 
-    /// `cost`: what the account was charged in its current and its previous invoice month; none
+    /// `cost`: what `account` was charged in its current and its previous invoice month; none
     /// where its file names no billing export.
-    #[derive(
-        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
-    )]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
     pub struct Cost {
-        /// The account's name: its file's stem.
-        pub account: String,
-        /// The text of its file.
-        pub settings: String,
+        /// The account.
+        pub account: Account,
     }
 
     impl Request for Cost {
-        const INTERFACE: &'static str = INTERFACE;
+        const INTERFACE: &'static str = COST;
         const FUNCTION: &'static str = "cost";
         type Response = Option<Vec<Month>>;
     }
@@ -362,37 +319,6 @@ impl FromStr for dns::Kind {
     }
 }
 
-/// Writes each of `settings` as ` <name>=<value>`.
-fn settings(f: &mut fmt::Formatter<'_>, settings: &[(String, String)]) -> fmt::Result {
-    settings
-        .iter()
-        .try_for_each(|(name, value)| write!(f, " {name}={value}"))
-}
-
-/// Writes ` <protocol> <port>,<port>` where `ports` is not empty.
-fn ports(f: &mut fmt::Formatter<'_>, protocol: &str, ports: &[u16]) -> fmt::Result {
-    if ports.is_empty() {
-        return Ok(());
-    }
-    let ports: Vec<String> = ports.iter().map(u16::to_string).collect();
-    write!(f, " {protocol} {}", ports.join(","))
-}
-
-impl fmt::Display for machine::Machine {
-    /// Writes the host, its platform, its settings as their table, its ports and its addresses:
-    /// `forge aarch64-linux { zone = "us-central1-a" } tcp 22,443 at 203.0.113.7`. Its credential
-    /// is never written.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {} {}", self.host, self.platform, self.settings)?;
-        ports(f, "tcp", &self.ports.tcp)?;
-        ports(f, "udp", &self.ports.udp)?;
-        if !self.addresses.is_empty() {
-            write!(f, " at {}", self.addresses.join(", "))?;
-        }
-        Ok(())
-    }
-}
-
 impl fmt::Display for dns::Record {
     /// Writes the record as a zone file's line without its TTL: `example.org MX 10 mail.example.org`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -400,59 +326,52 @@ impl fmt::Display for dns::Record {
     }
 }
 
-impl fmt::Display for account::Resource {
+impl fmt::Display for Resource {
     /// Writes what the thing is, its name and its state: `setting ssl "strict"`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {} {}", self.kind, self.name, self.value)
+        write!(f, "{} {}", self.kind, self.name)?;
+        if !self.state.is_empty() {
+            write!(f, " {}", self.state)?;
+        }
+        Ok(())
     }
 }
 
-impl fmt::Display for bucket::Bucket {
-    /// Writes the bucket's name and its settings: `backups location=EU`.
+impl fmt::Display for Change {
+    /// Writes `+` and the thing made, `~` and the thing as held and as stated, `±` and the thing
+    /// replaced as held and as stated, or `-` and the thing removed.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.name)?;
-        settings(f, &self.settings)
+        match self {
+            Change::Create(resource) => write!(f, "+ {resource}"),
+            Change::Update(update) => write!(f, "~ {} -> {}", update.from, update.to),
+            Change::Replace(update) => write!(f, "± {} -> {}", update.from, update.to),
+            Change::Delete(resource) => write!(f, "- {resource}"),
+        }
     }
 }
 
-/// Implements `Display` for a package's `change`, with its case `$replace` where it has one, and
-/// its `outcome`.
-macro_rules! written {
-    ($package:ident $(, $replace:ident)?) => {
-        impl fmt::Display for $package::Change {
-            /// Writes `+` and the resource made, `~` and the resource as held and as stated, `±`
-            /// and the resource replaced as held and as stated, or `-` and the resource removed.
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                match self {
-                    $package::Change::Create(resource) => write!(f, "+ {resource}"),
-                    $package::Change::Update(update) => {
-                        write!(f, "~ {} -> {}", update.from, update.to)
-                    }
-                    $($package::Change::$replace(update) => {
-                        write!(f, "± {} -> {}", update.from, update.to)
-                    })?
-                    $package::Change::Delete(resource) => write!(f, "- {resource}"),
-                }
-            }
+impl fmt::Display for Outcome {
+    /// Writes `made` and the thing, `deleted`, `left` and why, or `failed` and why.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Outcome::Made(resource) => write!(f, "made {resource}"),
+            Outcome::Deleted => f.write_str("deleted"),
+            Outcome::Left(reason) => write!(f, "left: {reason}"),
+            Outcome::Failed(reason) => write!(f, "failed: {reason}"),
         }
-
-        impl fmt::Display for $package::Outcome {
-            /// Writes `made` and the resource, `deleted`, or `failed` and why.
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                match self {
-                    $package::Outcome::Made(resource) => write!(f, "made {resource}"),
-                    $package::Outcome::Deleted => f.write_str("deleted"),
-                    $package::Outcome::Failed(reason) => write!(f, "failed: {reason}"),
-                }
-            }
-        }
-    };
+    }
 }
 
-written!(machine, Replace);
-written!(dns);
-written!(bucket);
-written!(account);
+impl Change {
+    /// Returns the thing the change makes, or deletes: the stated one, or the held one of a
+    /// deletion.
+    pub fn resource(&self) -> &Resource {
+        match self {
+            Change::Create(resource) | Change::Delete(resource) => resource,
+            Change::Update(update) | Change::Replace(update) => &update.to,
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -460,19 +379,11 @@ mod tests {
 
     use super::*;
 
-    fn record(name: &str, kind: dns::Kind, value: &str) -> dns::Record {
-        dns::Record {
+    fn resource(kind: &str, name: &str, state: &str) -> Resource {
+        Resource {
+            kind: kind.into(),
             name: name.into(),
-            kind,
-            value: value.into(),
-        }
-    }
-
-    fn setting(value: &str) -> account::Resource {
-        account::Resource {
-            kind: "setting".into(),
-            name: "ssl".into(),
-            value: value.into(),
+            state: state.into(),
         }
     }
 
@@ -486,55 +397,43 @@ mod tests {
 
     #[test]
     fn a_plan_is_written_as_a_person_reads_it() {
-        let machine = machine::Machine {
-            host: "forge".into(),
-            platform: machine::Platform::Aarch64Linux,
-            settings: r#"{ zone = "us-central1-a", disk = "50GiB" }"#.into(),
-            image: "aarch64-linux.raw.zst".into(),
-            credential: b"credential".to_vec(),
-            addresses: vec!["203.0.113.7".into()],
-            ports: machine::Ports {
-                tcp: vec![22, 443],
-                udp: vec![41641],
-            },
+        let record = |state: &str| resource("record", "www.example.org A", state);
+        let forge = |zone: &str| {
+            resource(
+                "machine",
+                "forge",
+                &format!(r#"aarch64-linux {{ zone = "{zone}" }} tcp 22,443"#),
+            )
         };
-        let backups = bucket::Bucket {
-            name: "backups".into(),
-            settings: vec![("location".into(), "EU".into())],
-        };
+        let setting = |state: &str| resource("setting", "ssl", state);
         let lines = [
-            dns::Change::Create(record("example.org", dns::Kind::Mx, "10 mail.example.org"))
-                .to_string(),
-            dns::Change::Update(dns::Update {
-                from: record("www.example.org", dns::Kind::A, "192.0.2.1"),
-                to: record("www.example.org", dns::Kind::A, "192.0.2.2"),
+            Change::Create(resource("record", "example.org MX", "10 mail.example.org")).to_string(),
+            Change::Update(Update {
+                from: record("192.0.2.1"),
+                to: record("192.0.2.2"),
             })
             .to_string(),
-            bucket::Change::Delete(backups).to_string(),
-            machine::Change::Create(machine.clone()).to_string(),
-            machine::Change::Replace(machine::Update {
-                from: machine.clone(),
-                to: machine::Machine {
-                    settings: r#"{ zone = "us-central1-b", disk = "50GiB" }"#.into(),
-                    addresses: Vec::new(),
-                    ..machine
-                },
+            Change::Replace(Update {
+                from: forge("us-central1-a"),
+                to: forge("us-central1-b"),
             })
             .to_string(),
-            account::Change::Update(account::Update {
+            Change::Delete(resource("bucket", "vm backup", "")).to_string(),
+            Change::Update(Update {
                 from: setting("\"off\""),
                 to: setting("\"strict\""),
             })
             .to_string(),
-            dns::Outcome::Failed("api.example.org answered 403: no".into()).to_string(),
+            Outcome::Left("the plan no longer holds it".into()).to_string(),
+            Outcome::Failed("api.example.org answered 403: no".into()).to_string(),
         ];
         expect![[r#"
-            + example.org MX 10 mail.example.org
-            ~ www.example.org A 192.0.2.1 -> www.example.org A 192.0.2.2
-            - backups location=EU
-            + forge aarch64-linux { zone = "us-central1-a", disk = "50GiB" } tcp 22,443 udp 41641 at 203.0.113.7
-            ± forge aarch64-linux { zone = "us-central1-a", disk = "50GiB" } tcp 22,443 udp 41641 at 203.0.113.7 -> forge aarch64-linux { zone = "us-central1-b", disk = "50GiB" } tcp 22,443 udp 41641
+            + record example.org MX 10 mail.example.org
+            ~ record www.example.org A 192.0.2.1 -> record www.example.org A 192.0.2.2
+            ± machine forge aarch64-linux { zone = "us-central1-a" } tcp 22,443 -> machine forge aarch64-linux { zone = "us-central1-b" } tcp 22,443
+            - bucket vm backup
             ~ setting ssl "off" -> setting ssl "strict"
+            left: the plan no longer holds it
             failed: api.example.org answered 403: no"#]]
         .assert_eq(&lines.join("\n"));
     }
@@ -543,9 +442,9 @@ mod tests {
     // an update's `from` before its `to`.
     #[test]
     fn a_change_is_laid_out_as_its_wit_variant() {
-        let from = record("a.example.org", dns::Kind::A, "192.0.2.1");
-        let to = record("a.example.org", dns::Kind::A, "192.0.2.2");
-        let update = dns::Change::Update(dns::Update {
+        let from = resource("record", "a.example.org A", "192.0.2.1");
+        let to = resource("record", "a.example.org A", "192.0.2.2");
+        let update = Change::Update(Update {
             from: from.clone(),
             to: to.clone(),
         });

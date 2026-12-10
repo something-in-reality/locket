@@ -68,13 +68,6 @@ pub mod interface {
     /// `locket:keyvalue/watcher`: exported by a component told each change of the topics it
     /// watches.
     pub const KEYVALUE_WATCHER: &str = "locket:keyvalue/watcher@0.1.0";
-    /// `locket:messaging/types`: the messaging interfaces' types.
-    pub const MESSAGING_TYPES: &str = "locket:messaging/types@0.1.0";
-    /// `locket:messaging/producer`: publishes an event with no key.
-    pub const MESSAGING_PRODUCER: &str = "locket:messaging/producer@0.1.0";
-    /// `locket:messaging/incoming-handler`: exported by a component handed each event of the
-    /// topics it consumes, once.
-    pub const MESSAGING_INCOMING_HANDLER: &str = "locket:messaging/incoming-handler@0.1.0";
     /// `locket:blobstore/types`: the blobstore interfaces' types.
     pub const BLOBSTORE_TYPES: &str = "locket:blobstore/types@0.1.0";
     /// `locket:blobstore/container`: a container's objects.
@@ -91,6 +84,10 @@ pub mod interface {
     pub const DNS: &str = "locket:dns/provider@1.0.0";
     /// `locket:bucket/provider`: a provider of buckets.
     pub const BUCKET: &str = "locket:bucket/provider@1.0.0";
+    /// `locket:account/provider`: a provider that holds an account to its file.
+    pub const ACCOUNT: &str = "locket:account/provider@1.0.0";
+    /// `locket:cost/provider`: a provider that answers what an account cost.
+    pub const COST: &str = "locket:cost/provider@1.0.0";
     /// `locket:deploy/deploy`: evaluates the locket's files.
     pub const DEPLOY: &str = "locket:deploy/deploy@1.0.0";
     /// `locket:secrets/opener`: exported by the component that places its host's secrets, which
@@ -253,7 +250,7 @@ pub trait Event: Serialize + DeserializeOwned + Schema {
 const PERIOD: u64 = 30 * 24 * 60 * 60;
 
 /// Returns each of locket's own topics, and what it keeps.
-pub fn keep() -> [(Topic, Keep); 13] {
+pub fn keep() -> [(Topic, Keep); 11] {
     [
         (Signed::TOPIC, Keep::Every),
         (nix::Derivation::TOPIC, Keep::Period(PERIOD)),
@@ -266,8 +263,6 @@ pub fn keep() -> [(Topic, Keep); 13] {
         (kernel::Status::TOPIC, Keep::Newest),
         (kernel::Diagnostic::TOPIC, Keep::Period(PERIOD)),
         (certificate::Certificate::TOPIC, Keep::Newest),
-        (log::Position::TOPIC, Keep::Newest),
-        (log::DeadLetter::TOPIC, Keep::Period(PERIOD)),
     ]
 }
 

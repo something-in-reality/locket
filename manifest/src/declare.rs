@@ -47,8 +47,8 @@ pub struct Declared {
     /// release that runs in the command, and each vendor's provider where an account of it is
     /// stated.
     pub command: BTreeMap<Name, declaration::Component>,
-    /// The machines each vendor's provider must hold, by the vendor.
-    pub machines: BTreeMap<Name, Vec<machine::Machine>>,
+    /// The machines each vendor's provider must hold, by the vendor, then by the account.
+    pub machines: BTreeMap<Name, BTreeMap<String, Vec<machine::Machine>>>,
     /// What a person reads of the files.
     pub notes: Vec<Note>,
 }
@@ -235,13 +235,6 @@ pub fn declare(
         if commands {
             let mut values = component.settings.clone();
             values.extend(exists.given.clone());
-            if let Some(accounts) = files.accounts.get(name) {
-                values.extend(
-                    accounts
-                        .iter()
-                        .map(|(account, text)| (format!("{account}.toml"), text.clone())),
-                );
-            }
             if let Some(token) = exists.tokens.get(name) {
                 values.insert(TOKEN.to_owned(), token.clone());
             }
@@ -319,7 +312,7 @@ pub fn declare(
         components.insert(name, component);
     }
     let mut hosts = BTreeMap::new();
-    let mut machines: BTreeMap<Name, Vec<machine::Machine>> = BTreeMap::new();
+    let mut machines: BTreeMap<Name, BTreeMap<String, Vec<machine::Machine>>> = BTreeMap::new();
     for (name, host) in &locket.hosts {
         let credential = exists.credentials.get(name).map(Vec::as_slice);
         let id = credential
@@ -345,8 +338,9 @@ pub fn declare(
                     tcp: Vec::new(),
                     udp: Vec::new(),
                 });
-            machines
-                .entry(vendor.clone())
+            let account = machines.entry(vendor.clone()).or_default();
+            account
+                .entry(made.account.clone())
                 .or_default()
                 .push(machine::Machine {
                     host: name.to_string(),
@@ -354,7 +348,6 @@ pub fn declare(
                     settings: made.settings.clone(),
                     image: image(host.platform),
                     credential: exists.credentials.get(name).cloned().unwrap_or_default(),
-                    addresses: Vec::new(),
                     ports,
                 });
         }

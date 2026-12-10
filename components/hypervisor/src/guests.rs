@@ -6,33 +6,34 @@ use std::pin::Pin;
 
 use locket::filesystem::failed;
 use locket::schema::identity::{Id, Locket};
-use locket::schema::provider::machine::{Change, Machine, Outcome};
+use locket::schema::provider::Resource;
+use locket::schema::provider::machine::Machine;
 use locket::schema::{Error, Result};
 use provider::disk::Stamp;
-use provider::{Account, image};
+use provider::{Held, Kind, image};
 use wasip3::filesystem::types::{
     Descriptor, DescriptorFlags, DescriptorType, DirectoryEntry, ErrorCode, OpenFlags, PathFlags,
 };
 
 use crate::guest::{self, DISK, Found, MADE, Made, PART};
 
-/// The Mac's guests, for one request: their directory, the images, and the locket's id.
+/// The Mac, for one request: its directory of guests, the images, and the locket's id.
 #[derive(Debug)]
-pub(crate) struct Guests {
+pub(crate) struct Mac {
     guests: Descriptor,
     images: Descriptor,
     locket: Id<Locket>,
 }
 
-impl Guests {
+impl Mac {
     /// Returns the guests in the directory granted at `guests`, made from the images in the one
     /// granted at `images`, for the locket `locket`.
     ///
     /// # Errors
     ///
     /// [`Error::Reject`] where either directory is not granted.
-    pub(crate) fn new(guests: &str, images: &str, locket: Id<Locket>) -> Result<Guests> {
-        Ok(Guests {
+    pub(crate) fn new(guests: &str, images: &str, locket: Id<Locket>) -> Result<Mac> {
+        Ok(Mac {
             guests: locket::filesystem::directory(guests)?,
             images: locket::filesystem::directory(images)?,
             locket,
@@ -55,9 +56,11 @@ impl Guests {
         Ok(found)
     }
 
-    /// Returns each guest the locket made, as it was made.
-    pub(crate) async fn list(&self) -> Result<Vec<Machine>> {
-        Ok(guest::held(&self.found().await?, &self.locket))
+    /// Returns the host of each guest the locket made.
+    pub(crate) async fn hosts(&self) -> Result<Vec<String>> {
+        let held = guest::held(&self.found().await?, &self.locket);
+        let made = held.into_iter().filter(|held| held.marked);
+        Ok(made.map(|held| held.thing.host).collect())
     }
 
     /// Makes the guest `machine`, and returns it as made.
@@ -127,23 +130,42 @@ impl Guests {
     }
 }
 
-impl Account<Machine> for Guests {
-    async fn plan(&self, stated: Vec<Machine>) -> Result<Vec<Change>> {
-        guest::plan(stated, &self.found().await?, &self.locket)
+/// The Mac's guests: each made once, and deleted with its directory.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Guests;
+
+impl Kind for Guests {
+    type Account = Mac;
+    type Thing = Machine;
+
+    fn resource(machine: &Machine) -> Resource {
+        guest::resource(machine)
     }
 
-    async fn apply(&self, change: Change) -> Result<Outcome> {
-        match change {
-            Change::Create(machine) => Ok(Outcome::Made(self.make(machine).await?)),
-            Change::Update(update) | Change::Replace(update) => Err(Error::Reject(format!(
-                "guest `{}` is made once, and its Mac's system changes it",
-                update.to.host
-            ))),
-            Change::Delete(machine) => {
-                self.delete(&machine.host).await?;
-                Ok(Outcome::Deleted)
-            }
-        }
+    /// Returns `stated`: what a guest runs, and how much of the Mac, its systems decide, so a
+    /// guest held is left whatever is stated of it.
+    fn as_stated(_: &Machine, stated: &Machine) -> Machine {
+        stated.clone()
+    }
+
+    async fn list(mac: &Mac, stated: &[Machine]) -> Result<Vec<Held<Machine>>> {
+        guest::check(stated)?;
+        Ok(guest::held(&mac.found().await?, &mac.locket))
+    }
+
+    async fn create(mac: &Mac, machine: &Machine) -> Result<Machine> {
+        mac.make(machine.clone()).await
+    }
+
+    async fn update(_: &Mac, _: &Machine, to: &Machine) -> Result<Machine> {
+        Err(Error::Reject(format!(
+            "guest `{}` is made once, and its Mac's system changes it",
+            to.host
+        )))
+    }
+
+    async fn delete(mac: &Mac, machine: &Machine) -> Result<()> {
+        mac.delete(&machine.host).await
     }
 }
 

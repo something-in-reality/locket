@@ -1,6 +1,6 @@
 package locket:dns@1.0.0;
 
-/// The values of `provider`: a DNS record, and a change to an account's records and its outcome.
+/// The values of `provider`: a DNS record.
 interface types {
     /// The type of a DNS record.
     enum kind {
@@ -44,54 +44,23 @@ interface types {
         /// is `10 mail.example.com`, a `TXT` record's its text.
         value: string,
     }
-
-    /// A record as the account holds it, and as it is stated.
-    record update {
-        /// The record as the account holds it.
-        %from: %record,
-
-        /// The record as stated.
-        to: %record,
-    }
-
-    /// One change to an account.
-    variant change {
-        /// Makes a record the account lacks.
-        create(%record),
-
-        /// Changes a record the account holds.
-        update(update),
-
-        /// Removes a record the provider made that is not stated.
-        delete(%record),
-    }
-
-    /// The outcome of one change.
-    variant outcome {
-        /// The record as the account now holds it.
-        made(%record),
-
-        /// The record is removed.
-        deleted,
-
-        /// The change failed, and why.
-        failed(string),
-    }
 }
 
-/// The DNS records of the locket's names, which a provider publishes in its account: plan, then
-/// apply.
+/// The DNS records of the locket's names in a zone, which a provider publishes in its account:
+/// plan, then apply.
 ///
 /// A provider changes only what it made for this locket.
 interface provider {
     use locket:component/types@1.0.0.{error};
-    use types.{%record, change, outcome};
+    use locket:provider/types@1.0.0.{account, change, outcome};
+    use types.{%record};
 
-    /// Reads what the account holds and returns the changes that make it hold `records`: every
-    /// record stated, and none the provider made for this locket that is not. Returns none where
-    /// it holds what is stated.
-    plan: async func(records: list<%record>) -> result<list<change>, error>;
+    /// Reads what the zone `account` holds and returns the changes that make it hold `records`:
+    /// every record stated, and none the provider made for this locket that is not. Returns none
+    /// where it holds what is stated.
+    plan: async func(account: account, records: list<%record>) -> result<list<change>, error>;
 
-    /// Makes `changes`, which a plan returned, and returns the outcome of each, in order.
-    apply: async func(changes: list<change>) -> result<list<outcome>, error>;
+    /// Plans `records` again and makes each change of `consented` the plan holds as consented,
+    /// in order; answers `left` for one it no longer holds.
+    apply: async func(account: account, records: list<%record>, consented: list<change>) -> result<list<outcome>, error>;
 }

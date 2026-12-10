@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, IfIsHumanReadable, serde_as};
 
 use crate::blob::Object;
-use crate::interface::{HTTP_HANDLER, KEYVALUE_WATCHER, MESSAGING_INCOMING_HANDLER};
+use crate::interface::{HTTP_HANDLER, KEYVALUE_WATCHER};
 use crate::{Error, Event, Keep, Name, Placement, Principal, Result, Topic, nix};
 
 /// The declaration as published: its encoding, and the locket's key's signature of it.
@@ -188,14 +188,18 @@ impl FromStr for Platform {
     }
 }
 
-/// What makes a host's machine: a component that exports `locket:machine/provider`, and the
-/// settings it makes the machine by.
+/// What makes a host's machine: a component that exports `locket:machine/provider`, the account
+/// it makes the machine in, and the settings it makes the machine by.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Machine {
     /// The component: `google-cloud`, `hypervisor`.
     pub provider: Name,
+    /// The account: a file's stem under `accounts/<provider>/`, or, for a provider placed on
+    /// hosts, the host it runs on.
+    pub account: String,
     /// The provider's settings for the machine: the table `locket.toml` states under the
-    /// provider's name, as a TOML inline table, which the provider alone reads.
+    /// provider's name, less its `account`, as a TOML inline table, which the provider alone
+    /// reads.
     pub settings: String,
 }
 
@@ -331,7 +335,7 @@ pub struct Grants<P = u16> {
     pub proc: Vec<String>,
     /// The key its host derives for it, which it reads as the setting `key`.
     pub key: bool,
-    /// `locket:keyvalue` and `locket:messaging`: the topics it uses, and how.
+    /// `locket:keyvalue`: the topics it uses, and how.
     #[serde_as(as = "BTreeMap<_, BTreeSet<IfIsHumanReadable<DisplayFromStr>>>")]
     pub topics: BTreeMap<Topic, BTreeSet<Use>>,
     /// `locket:blobstore`: the containers it reads or writes.
@@ -448,8 +452,6 @@ pub enum Use {
     Read,
     /// It is told each key's newest event, through its export `locket:keyvalue/watcher`.
     Watch,
-    /// It is handed each event once, through its export `locket:messaging/incoming-handler`.
-    Consume,
 }
 
 impl Use {
@@ -459,19 +461,17 @@ impl Use {
         match self {
             Use::Produce | Use::Read => None,
             Use::Watch => Some(KEYVALUE_WATCHER),
-            Use::Consume => Some(MESSAGING_INCOMING_HANDLER),
         }
     }
 }
 
 impl fmt::Display for Use {
-    /// Writes the use as a verb: `produce`, `read`, `watch`, `consume`.
+    /// Writes the use as a verb: `produce`, `read`, `watch`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Use::Produce => "produce",
             Use::Read => "read",
             Use::Watch => "watch",
-            Use::Consume => "consume",
         })
     }
 }
@@ -485,12 +485,12 @@ impl FromStr for Use {
     ///
     /// Returns [`Error::Reject`] for any other word.
     fn from_str(text: &str) -> Result<Use> {
-        [Use::Produce, Use::Read, Use::Watch, Use::Consume]
+        [Use::Produce, Use::Read, Use::Watch]
             .into_iter()
             .find(|how| how.to_string() == text)
             .ok_or_else(|| {
                 Error::Reject(format!(
-                    "expected `produce`, `read`, `watch` or `consume`, found `{text}`"
+                    "expected `produce`, `read` or `watch`, found `{text}`"
                 ))
             })
     }
@@ -533,8 +533,8 @@ pub enum Problem {
         /// The topic.
         topic: Topic,
     },
-    /// A component is granted to watch or consume a topic, and does not export the handler it
-    /// would be told the topic's events through.
+    /// A component is granted to watch a topic, and does not export the handler it would be told
+    /// the topic's events through.
     #[error("`{component}` is granted to {how} `{topic}`, and does not export its handler")]
     Unhandled {
         /// The component.
@@ -544,9 +544,6 @@ pub enum Problem {
         /// How it is granted the topic.
         how: Use,
     },
-    /// Two components consume one topic.
-    #[error("two components consume `{0}`")]
-    ConsumedTwice(Topic),
 }
 
 impl Declaration {
@@ -645,11 +642,6 @@ impl Declaration {
             Principal::Component(placement) => self.uses(placement, topic, how),
             Principal::Anonymous => false,
         }
-    }
-
-    /// Returns the components that consume `topic`.
-    pub fn consumers(&self, topic: &Topic) -> Vec<&str> {
-        self.using(topic, Use::Consume)
     }
 
     /// Returns the components that watch `topic`.
@@ -814,9 +806,6 @@ impl Declaration {
                         });
                     }
                 }
-                if self.consumers(topic).len() > 1 {
-                    problems.push(Problem::ConsumedTwice(topic.clone()));
-                }
             }
         }
         problems.sort();
@@ -838,7 +827,7 @@ mod tests {
 
     use super::*;
     use crate::Hash;
-    use crate::interface::{DNS, KEYVALUE_STORE, MACHINE, MESSAGING_PRODUCER};
+    use crate::interface::{DNS, KEYVALUE_BATCH, KEYVALUE_STORE, MACHINE};
 
     const NOTES: Topic = Topic::from_static("app:notes@1");
 
@@ -895,24 +884,24 @@ mod tests {
         }
     }
 
-    /// Three hosts, two of them store hosts, with a log on each; a component that publishes and
-    /// consumes a topic, one that watches it, and two providers of DNS beside the command.
+    /// Three hosts, two of them store hosts, with a log on each; a component that publishes a
+    /// topic, one that watches it, and two providers of DNS beside the command.
     fn declaration() -> Declaration {
         let log = native(
             &["exeter", "york", "wells"],
-            &[KEYVALUE_WATCHER, MESSAGING_INCOMING_HANDLER],
-            &[KEYVALUE_STORE, MESSAGING_PRODUCER],
+            &[KEYVALUE_WATCHER],
+            &[KEYVALUE_STORE, KEYVALUE_BATCH],
         );
         let mut notes = component(
             &["exeter"],
             &[
                 KEYVALUE_STORE,
-                MESSAGING_PRODUCER,
+                KEYVALUE_BATCH,
                 "wasi:clocks/monotonic-clock@0.3.2",
             ],
-            &[MESSAGING_INCOMING_HANDLER],
+            &[],
         );
-        grant(&mut notes, &NOTES, &[Use::Produce, Use::Consume]);
+        grant(&mut notes, &NOTES, &[Use::Produce]);
         let mut board = component(&["york"], &[KEYVALUE_STORE], &[KEYVALUE_WATCHER]);
         grant(&mut board, &NOTES, &[Use::Read, Use::Watch]);
         let components = [
@@ -963,17 +952,14 @@ mod tests {
     fn a_route_binds_an_import_to_the_one_component_that_exports_it() {
         let declaration = declaration();
         assert_eq!(declaration.route("notes", KEYVALUE_STORE), Some("log"));
-        assert_eq!(
-            declaration.route("log", MESSAGING_INCOMING_HANDLER),
-            Some("notes")
-        );
+        assert_eq!(declaration.route("log", KEYVALUE_WATCHER), Some("board"));
         assert_eq!(
             declaration.route("locket", DNS),
             None,
             "two components export it"
         );
         assert_eq!(
-            declaration.route("board", MESSAGING_PRODUCER),
+            declaration.route("board", KEYVALUE_BATCH),
             None,
             "not imported"
         );
@@ -988,7 +974,7 @@ mod tests {
         assert!(declaration.admits(&component(at("locket", "exeter")), "porkbun", DNS));
         assert!(!declaration.admits(&component(at("notes", "york")), "log", KEYVALUE_STORE));
         assert!(!declaration.admits(&component(at("notes", "exeter")), "board", KEYVALUE_STORE));
-        assert!(!declaration.admits(&component(at("board", "york")), "log", MESSAGING_PRODUCER));
+        assert!(!declaration.admits(&component(at("board", "york")), "log", KEYVALUE_BATCH));
         assert!(!declaration.admits(&component(at("notes", "exeter")), "porkbun", DNS));
         assert!(!declaration.admits(&Principal::Anonymous, "log", KEYVALUE_STORE));
     }
@@ -998,7 +984,7 @@ mod tests {
         let declaration = declaration();
         assert!(declaration.admits(&Principal::Operator, "log", KEYVALUE_STORE));
         assert!(declaration.admits(&Principal::Operator, "porkbun", DNS));
-        assert!(declaration.admits(&Principal::Operator, "board", MESSAGING_PRODUCER));
+        assert!(declaration.admits(&Principal::Operator, "board", KEYVALUE_BATCH));
     }
 
     #[test]
@@ -1006,13 +992,11 @@ mod tests {
         let declaration = declaration();
         let other = Topic::from_static("app:other@1");
         assert!(declaration.uses(&at("notes", "exeter"), &NOTES, Use::Produce));
-        assert!(declaration.uses(&at("notes", "exeter"), &NOTES, Use::Consume));
         assert!(!declaration.uses(&at("notes", "exeter"), &NOTES, Use::Read));
         assert!(!declaration.uses(&at("notes", "york"), &NOTES, Use::Produce));
         assert!(declaration.uses(&at("board", "york"), &NOTES, Use::Watch));
         assert!(!declaration.uses(&at("board", "york"), &NOTES, Use::Produce));
         assert!(!declaration.uses(&at("board", "york"), &other, Use::Read));
-        assert_eq!(declaration.consumers(&NOTES), ["notes"]);
         assert_eq!(declaration.watchers(&NOTES), ["board"]);
     }
 
@@ -1041,8 +1025,10 @@ mod tests {
             .push(MACHINE.into());
         declaration.components.remove("notes");
         declaration.topics.clear();
-        get(&mut declaration, "board").grants.topics.clear();
-        assert_eq!(declaration.route("log", MESSAGING_INCOMING_HANDLER), None);
+        let board = get(&mut declaration, "board");
+        board.grants.topics.clear();
+        board.world.exports.clear();
+        assert_eq!(declaration.route("log", KEYVALUE_WATCHER), None);
         assert_eq!(declaration.problems(), Vec::new());
     }
 
@@ -1155,34 +1141,18 @@ mod tests {
     }
 
     #[test]
-    fn watching_or_consuming_without_exporting_the_handler_is_a_problem() {
-        let other = Topic::from_static("app:other@1");
+    fn watching_without_exporting_the_handler_is_a_problem() {
         let mut declaration = declaration();
-        declaration.topics.insert(other.clone(), Keep::Newest);
         let notes = get(&mut declaration, "notes");
-        grant(notes, &NOTES, &[Use::Produce, Use::Consume, Use::Watch]);
-        grant(get(&mut declaration, "board"), &other, &[Use::Consume]);
-        let unhandled = |component: &str, topic: &Topic, how| Problem::Unhandled {
-            component: name(component),
-            topic: topic.clone(),
-            how,
-        };
+        grant(notes, &NOTES, &[Use::Produce, Use::Watch]);
         assert_eq!(
             declaration.problems(),
-            [
-                unhandled("board", &other, Use::Consume),
-                unhandled("notes", &NOTES, Use::Watch)
-            ]
+            [Problem::Unhandled {
+                component: name("notes"),
+                topic: NOTES,
+                how: Use::Watch,
+            }]
         );
-    }
-
-    #[test]
-    fn a_topic_two_components_consume_is_a_problem() {
-        let mut declaration = declaration();
-        let board = get(&mut declaration, "board");
-        board.world.exports.push(MESSAGING_INCOMING_HANDLER.into());
-        grant(board, &NOTES, &[Use::Read, Use::Watch, Use::Consume]);
-        assert_eq!(declaration.problems(), [Problem::ConsumedTwice(NOTES)]);
     }
 
     #[test]
@@ -1197,7 +1167,7 @@ mod tests {
         for mode in [Mode::Read, Mode::Write] {
             assert_eq!(mode.to_string().parse(), Ok(mode));
         }
-        for how in [Use::Produce, Use::Read, Use::Watch, Use::Consume] {
+        for how in [Use::Produce, Use::Read, Use::Watch] {
             assert_eq!(how.to_string().parse(), Ok(how));
         }
         assert!("arm".parse::<Platform>().is_err());
@@ -1269,18 +1239,18 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Signed f080ca28107b4521
-            Declaration 716448ea484615db
-            Host 0952a7fb5cef25e5
+            Declaration d0c19ea6b8b3c958
+            Host 9f630f9df5c4025e
             Platform 91d79741f9eda383
-            Machine dec114d174b077ec
-            Component 3c2bb0222486214f
+            Machine b8be30b0b91c6c78
+            Component dfc1af8551405156
             Source 096cf8ae1557bbd5
             World 8f906a1f47187c91
             Setting 7abaeaeaa71feb77
-            Grants e27bfa4d19d4b60e
+            Grants 1b4ed38ee044887c
             Mode 1d104b3630824737
             Sockets 7f32677b2720ea37
-            Use 256b50f9fb9645b3
+            Use 0cb41a13f2146c8d
         "#]]
         .assert_eq(&schemas!(
             Signed,

@@ -22,7 +22,7 @@ const LOCKET: &str = r#"
 
     [hosts.exeter]
     platform = "x86_64-linux"
-    machine = { google-cloud = { zone = "australia-southeast1-b" } }
+    machine = { google-cloud = { account = "project-1", zone = "australia-southeast1-b" } }
     roles = ["store", "edge"]
     modules = ["base", "mail/stalwart"]
     users = ["dyl"]
@@ -331,10 +331,7 @@ fn the_command_runs_its_components_and_the_provider_of_each_account_with_its_set
     );
     let cloudflare = &declared.command["cloudflare"].settings;
     assert_eq!(cloudflare["token"], Setting::Value("cf-token".into()));
-    assert_eq!(
-        cloudflare["example.org.toml"],
-        Setting::Value(String::new())
-    );
+    assert!(!cloudflare.contains_key("example.org.toml"));
     let cache = &declared.command["nix-cache"];
     assert_eq!(cache.settings["port"], Setting::Value("5011".into()));
     assert_eq!(cache.grants.sockets.loopback, [5011]);
@@ -495,6 +492,7 @@ fn the_relay_s_name_points_at_the_edge() {
     let pointed = addressed
         .records
         .values()
+        .flat_map(BTreeMap::values)
         .flatten()
         .any(|record| record.name == "relay.example.org" && record.value == "203.0.113.7");
     assert!(pointed, "{:?}", addressed.records);
@@ -556,16 +554,23 @@ fn a_machine_is_held_by_its_vendor_s_provider_with_the_host_s_firewall() {
         &existing,
     )
     .expect("the declaration");
-    let held = &declared.machines[&name("google-cloud")];
+    let held = &declared.machines[&name("google-cloud")]["project-1"];
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].host, "exeter");
     assert_eq!(held[0].image, "x86_64-linux.raw.zst");
     assert_eq!(held[0].ports.tcp, [25, 80, 443]);
     assert_eq!(held[0].credential, existing.credentials[&name("exeter")]);
     assert_eq!(held[0].settings, r#"{ zone = "australia-southeast1-b" }"#);
-    let mut text = LOCKET.replace("google-cloud", "hypervisor-cloud");
-    text.push('\n');
-    let files = stating(&text);
+    let text = LOCKET.replace("google-cloud", "hypervisor-cloud");
+    let files = Files::parse(
+        [
+            (Files::LOCKET, text.as_str()),
+            ("accounts/cloudflare/example.org.toml", ""),
+            ("accounts/hypervisor-cloud/project-1.toml", ""),
+        ],
+        SEALED,
+    )
+    .expect("the files");
     assert_eq!(
         refusal(&files, &evaluated(), &exists()),
         Error::Unprovided {
@@ -686,7 +691,7 @@ fn each_name_points_at_each_public_address_of_the_edge_and_goes_to_its_zone() {
         &BTreeSet::new(),
     )
     .expect("the records");
-    let written: Vec<String> = addressed.records[&name("cloudflare")]
+    let written: Vec<String> = addressed.records[&name("cloudflare")]["example.org"]
         .iter()
         .map(ToString::to_string)
         .collect();
@@ -713,7 +718,7 @@ fn each_name_points_at_each_public_address_of_the_edge_and_goes_to_its_zone() {
         pending
             .pending
             .iter()
-            .all(|pending| pending.vendor == "cloudflare")
+            .all(|pending| pending.vendor == "cloudflare" && pending.account == "example.org")
     );
     assert_eq!(
         records(
@@ -726,7 +731,14 @@ fn each_name_points_at_each_public_address_of_the_edge_and_goes_to_its_zone() {
         ),
         Err(Error::Unaddressed("example.org".into()))
     );
-    let unzoned = Files::parse([(Files::LOCKET, LOCKET)], SEALED).expect("the files");
+    let unzoned = Files::parse(
+        [
+            (Files::LOCKET, LOCKET),
+            ("accounts/google-cloud/project-1.toml", ""),
+        ],
+        SEALED,
+    )
+    .expect("the files");
     assert_eq!(
         records(
             &unzoned,
@@ -754,6 +766,11 @@ fn what_a_person_reads_of_a_refusal() {
             host: name("exeter"),
             vendor: name("google-cloud"),
         },
+        Error::Unaccounted {
+            host: name("exeter"),
+            vendor: name("google-cloud"),
+            account: "other".into(),
+        },
         Error::Unzoned("example.org".into()),
         Error::Unset {
             component: name("hypervisor"),
@@ -770,6 +787,7 @@ fn what_a_person_reads_of_a_refusal() {
         the name `example.org` is served twice
         `laptop` reads sealed files, and no component on it places them
         `exeter`'s machine is made by `google-cloud`, which no account under `accounts/google-cloud/` provides
+        `exeter`'s machine is made in `other`, which is no file `accounts/google-cloud/other.toml` and no host
         no zone holds `example.org`: state its zone under `accounts/<vendor>/`
         `hypervisor`'s grant names `images`, which is not set
     "#]]

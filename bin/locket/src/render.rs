@@ -12,7 +12,7 @@ use schema::declaration::{Component, Declaration, Grants, Host, Mode, Source};
 use schema::deploy::Derivation;
 use schema::kernel::{Diagnostic, State, Status};
 use schema::nix::{Stage, Switch};
-use schema::provider::{account, dns, machine};
+use schema::provider::{Change, Outcome};
 use schema::{Keep, Name};
 use zeroize::Zeroizing;
 
@@ -274,9 +274,10 @@ fn component_changes(old: &Component, new: &Component) -> Vec<&'static str> {
 fn host_summary(host: &Host) -> String {
     match &host.machine {
         Some(machine) => format!(
-            "{}, made by `{}` {}",
+            "{}, made by `{}` in `{}` {}",
             host.platform.as_str(),
             machine.provider,
+            machine.account,
             machine.settings
         ),
         None => host.platform.as_str().to_owned(),
@@ -386,64 +387,24 @@ fn reached(grants: &Grants) -> String {
     }
 }
 
-/// A change of a provider's plan, or the outcome of one, as a line shows it.
-pub trait Planned {
-    /// Returns what the line says of the resource.
-    fn mark(&self) -> Mark;
-    /// Returns the resource, or what became of it.
-    fn subject(&self) -> String;
-}
-
-/// Implements [`Planned`] for a package's `change`, with its case `$replace` where it has one,
-/// and its `outcome`.
-macro_rules! planned {
-    ($package:ident $(, $replace:ident)?) => {
-        impl Planned for $package::Change {
-            fn mark(&self) -> Mark {
-                match self {
-                    $package::Change::Create(_) => Mark::New,
-                    $package::Change::Update(_) => Mark::Change,
-                    $($package::Change::$replace(_) => Mark::Replace,)?
-                    $package::Change::Delete(_) => Mark::Remove,
-                }
-            }
-
-            fn subject(&self) -> String {
-                match self {
-                    $package::Change::Create(resource) | $package::Change::Delete(resource) => {
-                        resource.to_string()
-                    }
-                    $package::Change::Update(update) $(| $package::Change::$replace(update))? => {
-                        format!("{} -> {}", update.from, update.to)
-                    }
-                }
-            }
-        }
-
-        impl Planned for $package::Outcome {
-            fn mark(&self) -> Mark {
-                match self {
-                    $package::Outcome::Made(_) | $package::Outcome::Deleted => Mark::Done,
-                    $package::Outcome::Failed(_) => Mark::Failed,
-                }
-            }
-
-            fn subject(&self) -> String {
-                self.to_string()
-            }
-        }
-    };
-}
-
-planned!(machine, Replace);
-planned!(dns);
-planned!(account);
-
-/// Returns a line for each change of the plan of `provider`: none where it changes nothing.
-pub fn plan<C: Planned>(provider: &str, changes: &[C]) -> Vec<Line> {
+/// Returns a line for each change of the plan of `account`, a provider's account as a person
+/// names it: none where it changes nothing.
+pub fn plan(account: &str, changes: &[Change]) -> Vec<Line> {
     changes
         .iter()
-        .map(|change| Line::new(change.mark(), format!("{provider}: {}", change.subject())))
+        .map(|change| {
+            let (mark, subject) = match change {
+                Change::Create(resource) => (Mark::New, resource.to_string()),
+                Change::Update(update) => {
+                    (Mark::Change, format!("{} -> {}", update.from, update.to))
+                }
+                Change::Replace(update) => {
+                    (Mark::Replace, format!("{} -> {}", update.from, update.to))
+                }
+                Change::Delete(resource) => (Mark::Remove, resource.to_string()),
+            };
+            Line::new(mark, format!("{account}: {subject}"))
+        })
         .collect()
 }
 
@@ -453,15 +414,26 @@ pub fn pending(pending: &Pending) -> Line {
     Line::new(
         Mark::New,
         format!(
-            "{}: {} -> {}, once it is made",
-            pending.vendor, pending.name, pending.host
+            "{} {}: {} -> {}, once it is made",
+            pending.vendor, pending.account, pending.name, pending.host
         ),
     )
 }
 
-/// Returns the line of the outcome of a change `provider` made.
-pub fn outcome<O: Planned>(provider: &str, outcome: &O) -> Line {
-    Line::new(outcome.mark(), format!("{provider}: {}", outcome.subject()))
+/// Returns whether `outcome` made its change.
+pub fn made(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::Made(_) | Outcome::Deleted)
+}
+
+/// Returns the line of the outcome of a change made in `account`, a provider's account as a
+/// person names it: done, left as a note, or failed.
+pub fn outcome(account: &str, outcome: &Outcome) -> Line {
+    let mark = match outcome {
+        Outcome::Made(_) | Outcome::Deleted => Mark::Done,
+        Outcome::Left(_) => Mark::Note,
+        Outcome::Failed(_) => Mark::Failed,
+    };
+    Line::new(mark, format!("{account}: {outcome}"))
 }
 
 /// Returns the line of `note`, a note of the files.
@@ -601,6 +573,7 @@ mod tests {
     use schema::blob::Object;
     use schema::declaration::{Machine, Platform, Use, World};
     use schema::nix::StorePath;
+    use schema::provider::{Resource, Update, machine};
 
     use super::*;
 
@@ -684,6 +657,7 @@ mod tests {
         next.serial = 2;
         let machine = Machine {
             provider: Name::from_static("google-cloud"),
+            account: "acme".into(),
             settings: r#"{ zone = "europe-west4-a", disk = "50GiB" }"#.into(),
         };
         next.hosts.insert(
@@ -712,7 +686,7 @@ mod tests {
             &changes(Some(&first), &next),
             expect![[r#"
                 ~ host exeter: network
-                + host rome: aarch64-linux, made by `google-cloud` { zone = "europe-west4-a", disk = "50GiB" }
+                + host rome: aarch64-linux, made by `google-cloud` in `acme` { zone = "europe-west4-a", disk = "50GiB" }
                 - component log
                 ~ component site: hosts, memory
                 ~ edges: exeter
@@ -753,19 +727,20 @@ mod tests {
     }
 
     // A plan is a line for each change, a replacement's as `±`, and no line where the provider
-    // changes nothing.
+    // changes nothing; a change left is a note, and one that failed a failure.
     #[test]
     fn a_plan_is_a_line_for_each_change() {
-        let record = |value: &str| dns::Record {
-            name: "example.org".into(),
-            kind: dns::Kind::A,
-            value: value.into(),
+        let resource = |kind: &str, name: &str, state: &str| Resource {
+            kind: kind.into(),
+            name: name.into(),
+            state: state.into(),
         };
+        let record = |state: &str| resource("record", "example.org A", state);
         let mut lines = plan(
-            "cloudflare",
+            "cloudflare example.org",
             &[
-                dns::Change::Create(record("192.0.2.1")),
-                dns::Change::Update(dns::Update {
+                Change::Create(record("192.0.2.1")),
+                Change::Update(Update {
                     from: record("192.0.2.2"),
                     to: record("192.0.2.3"),
                 }),
@@ -775,36 +750,34 @@ mod tests {
             name: "www.example.org".into(),
             host: Name::from_static("edge"),
             vendor: Name::from_static("cloudflare"),
+            account: "example.org".into(),
         }));
-        lines.extend(plan::<machine::Change>("google-cloud", &[]));
-        let forge = |zone: &str| machine::Machine {
-            host: "forge".into(),
-            platform: machine::Platform::Aarch64Linux,
-            settings: format!(
-                r#"{{ zone = "{zone}", snapshots = {{ every = "1d", keep = "14d" }} }}"#
-            ),
-            image: "aarch64-linux.raw.zst".into(),
-            credential: Vec::new(),
-            addresses: Vec::new(),
-            ports: machine::Ports {
-                tcp: vec![22],
-                udp: Vec::new(),
-            },
+        lines.extend(plan("google-cloud acme", &[]));
+        let forge = |zone: &str| {
+            resource(
+                "machine",
+                "forge",
+                &format!(r#"aarch64-linux {{ zone = "{zone}" }} tcp 22"#),
+            )
         };
         lines.extend(plan(
-            "google-cloud",
-            &[machine::Change::Replace(machine::Update {
+            "google-cloud acme",
+            &[Change::Replace(Update {
                 from: forge("us-central1-a"),
                 to: forge("us-central1-b"),
             })],
         ));
         lines.push(outcome(
-            "cloudflare",
-            &dns::Outcome::Made(record("192.0.2.1")),
+            "cloudflare example.org",
+            &Outcome::Made(record("192.0.2.1")),
         ));
         lines.push(outcome(
-            "cloudflare",
-            &dns::Outcome::Failed("answered 403".into()),
+            "cloudflare example.org",
+            &Outcome::Left("a plan made now no longer holds it".into()),
+        ));
+        lines.push(outcome(
+            "cloudflare example.org",
+            &Outcome::Failed("answered 403".into()),
         ));
         let derivation = Derivation {
             path: "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system.drv".into(),
@@ -814,12 +787,13 @@ mod tests {
         check(
             &lines,
             expect![[r#"
-                + cloudflare: example.org A 192.0.2.1
-                ~ cloudflare: example.org A 192.0.2.2 -> example.org A 192.0.2.3
-                + cloudflare: www.example.org -> edge, once it is made
-                ± google-cloud: forge aarch64-linux { zone = "us-central1-a", snapshots = { every = "1d", keep = "14d" } } tcp 22 -> forge aarch64-linux { zone = "us-central1-b", snapshots = { every = "1d", keep = "14d" } } tcp 22
-                ✓ cloudflare: made example.org A 192.0.2.1
-                ✗ cloudflare: failed: answered 403
+                + cloudflare example.org: record example.org A 192.0.2.1
+                ~ cloudflare example.org: record example.org A 192.0.2.2 -> record example.org A 192.0.2.3
+                + cloudflare example.org: www.example.org -> edge, once it is made
+                ± google-cloud acme: machine forge aarch64-linux { zone = "us-central1-a" } tcp 22 -> machine forge aarch64-linux { zone = "us-central1-b" } tcp 22
+                ✓ cloudflare example.org: made record example.org A 192.0.2.1
+                ! cloudflare example.org: left: a plan made now no longer holds it
+                ✗ cloudflare example.org: failed: answered 403
                 + build system of exeter: /nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system.drv on x86_64-linux
             "#]],
         );

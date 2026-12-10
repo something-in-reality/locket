@@ -1,16 +1,17 @@
 //! The Google Cloud project, as one request reaches it: its machines and its buckets.
 
 use http::Method;
-use locket::schema::provider::bucket::{self as buckets, Bucket};
+use locket::schema::provider::Resource;
 use locket::schema::provider::machine::{self as machines, Machine};
 use locket::schema::{Error, Result};
-use provider::Account;
 use provider::image::{self, File, Image};
+use provider::{Held, Kind};
 use serde::de::IgnoredAny;
 use serde_json::json;
 use wasip3::filesystem::types::Descriptor;
 
 use crate::archive::Archive;
+use crate::bucket::Stored;
 use crate::client::{Client, STORAGE, Upload};
 use crate::machine::{HOST, LOCKET, Locket};
 use crate::settings::{Settings, Zone};
@@ -476,7 +477,7 @@ impl Project {
     /// Changes the machine `from` to `to`: its machine type, with the instance stopped, the
     /// size of its boot disk, which only grows, its snapshot schedule, and its ports.
     async fn change(&self, from: Machine, to: Machine) -> Result<Machine> {
-        let held: Settings = provider::settings(&from)?;
+        let held = machine::settings(&from)?;
         let settings = machine::stated(&to)?;
         let (zone, host) = (&settings.zone, &to.host);
         let name = machine::instance(&self.locket.name, host);
@@ -528,7 +529,7 @@ impl Project {
     /// Deletes the instance of `machine`, then its snapshot schedule, where the locket made
     /// them.
     async fn remove(&self, machine: &Machine) -> Result<()> {
-        let zone = provider::settings::<Settings>(machine)?.zone;
+        let zone = machine::settings(machine)?.zone;
         let name = machine::instance(&self.locket.name, &machine.host);
         let url = self
             .client
@@ -556,7 +557,7 @@ impl Project {
     /// releases its address where `to` is in another region, then makes `to`, which takes the
     /// address its region holds.
     async fn replace(&self, from: Machine, to: Machine) -> Result<Machine> {
-        let held = provider::settings::<Settings>(&from)?.zone;
+        let held = machine::settings(&from)?.zone;
         let moved = held.region() != machine::stated(&to)?.zone.region();
         self.remove(&from).await?;
         if moved {
@@ -588,99 +589,141 @@ impl Project {
         held.ok_or_else(|| Error::Retry(format!("the project lists no machine `{host}` yet")))
     }
 
-    /// Returns each machine the locket made, as the project holds it, with its addresses.
+    /// Returns each machine the locket made, with the addresses the project assigned it.
     ///
     /// # Errors
     ///
     /// [`Error::Retry`] where the project cannot answer now, and [`Error::Reject`] where it
     /// refuses the read.
-    pub(crate) async fn machines(&self) -> Result<Vec<Machine>> {
-        Ok(machine::machines(&self.listed().await?, &self.locket))
-    }
-}
-
-impl Account<Machine> for Project {
-    async fn plan(&self, stated: Vec<Machine>) -> Result<Vec<machines::Change>> {
-        machine::plan(stated, &self.listed().await?, &self.locket)
+    pub(crate) async fn machines(&self) -> Result<Vec<machines::Held>> {
+        Ok(machine::addressed(&self.listed().await?, &self.locket))
     }
 
-    async fn apply(&self, change: machines::Change) -> Result<machines::Outcome> {
-        use machines::{Change, Outcome, Update};
+    /// Deletes `machine`: its instance and its snapshot schedule, its firewall rule and its
+    /// address, then the locket's network and its images where it was the locket's last.
+    async fn delete(&self, machine: &Machine) -> Result<()> {
+        let zone = machine::settings(machine)?.zone;
+        self.remove(machine).await?;
+        if self.rule(&machine.host).await?.is_some() {
+            self.client.delete(&self.firewall(&machine.host)).await?;
+        }
+        self.release(&zone, &machine.host).await?;
+        self.remove_network().await
+    }
 
-        match change {
-            Change::Create(machine) => Ok(Outcome::Made(self.make(machine).await?)),
-            Change::Update(Update { from, to }) => Ok(Outcome::Made(self.change(from, to).await?)),
-            Change::Replace(Update { from, to }) => {
-                Ok(Outcome::Made(self.replace(from, to).await?))
-            }
-            Change::Delete(machine) => {
-                let zone = provider::settings::<Settings>(&machine)?.zone;
-                self.remove(&machine).await?;
-                if self.rule(&machine.host).await?.is_some() {
-                    self.client.delete(&self.firewall(&machine.host)).await?;
-                }
-                self.release(&zone, &machine.host).await?;
-                self.remove_network().await?;
-                Ok(Outcome::Deleted)
-            }
+    /// Returns the bucket `name`, where the locket made it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Reject`] where the project holds a bucket of its name the locket did not make.
+    async fn bucket(&self, name: &str) -> Result<Option<wire::Bucket>> {
+        let url = format!("{STORAGE}b/{name}");
+        match self.client.find::<wire::Bucket>(&url).await? {
+            Some(found) if !bucket::held(&found, &self.locket).marked => Err(Error::Reject(
+                format!("bucket `{name}` was not made by this locket"),
+            )),
+            found => Ok(found),
         }
     }
 }
 
-impl Account<Bucket> for Project {
-    async fn plan(&self, stated: Vec<Bucket>) -> Result<Vec<buckets::Change>> {
-        let stated = stated
+/// The project's machines: each a Compute Engine instance with its network, its address, its
+/// firewall rule and its snapshot schedule.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Instances;
+
+impl Kind for Instances {
+    type Account = Project;
+    type Thing = Machine;
+
+    fn resource(machine: &Machine) -> Resource {
+        machine::resource(machine)
+    }
+
+    fn as_stated(held: &Machine, stated: &Machine) -> Machine {
+        machine::as_stated(held, stated)
+    }
+
+    fn replaces(from: &Machine, to: &Machine) -> bool {
+        machine::replaced(from, to)
+    }
+
+    async fn list(project: &Project, stated: &[Machine]) -> Result<Vec<Held<Machine>>> {
+        let listed = project.listed().await?;
+        machine::check(stated, &listed, &project.locket)?;
+        let held = machine::machines(&listed, &project.locket);
+        Ok(held.into_iter().map(Held::marked).collect())
+    }
+
+    async fn create(project: &Project, machine: &Machine) -> Result<Machine> {
+        project.make(machine.clone()).await
+    }
+
+    async fn update(project: &Project, from: &Machine, to: &Machine) -> Result<Machine> {
+        project.change(from.clone(), to.clone()).await
+    }
+
+    async fn replace(project: &Project, from: &Machine, to: &Machine) -> Result<Machine> {
+        project.replace(from.clone(), to.clone()).await
+    }
+
+    async fn delete(project: &Project, machine: &Machine) -> Result<()> {
+        project.delete(machine).await
+    }
+}
+
+/// The project's buckets of hosts' services: each a Cloud Storage bucket.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Buckets;
+
+impl Kind for Buckets {
+    type Account = Project;
+    type Thing = Stored;
+
+    fn resource(stored: &Stored) -> Resource {
+        bucket::resource(stored)
+    }
+
+    async fn list(project: &Project, _: &[Stored]) -> Result<Vec<Held<Stored>>> {
+        let buckets = project.client.buckets().await?;
+        let held = buckets
             .iter()
-            .map(bucket::stated)
-            .collect::<Result<Vec<_>>>()?;
-        bucket::plan(stated, &self.client.buckets().await?, &self.locket)
+            .map(|held| bucket::held(held, &project.locket));
+        Ok(held.collect())
     }
 
-    async fn apply(&self, change: buckets::Change) -> Result<buckets::Outcome> {
-        use buckets::{Change, Outcome, Update};
+    async fn create(project: &Project, stored: &Stored) -> Result<Stored> {
+        let url = format!("{STORAGE}b?project={}", project.client.project());
+        let body = bucket::insert(stored, &project.locket);
+        let made: wire::Bucket = project.client.call(Method::POST, &url, Some(&body)).await?;
+        Ok(bucket::held(&made, &project.locket).thing)
+    }
 
-        let unheld =
-            |name: &str| Error::Reject(format!("bucket `{name}` was not made by this locket"));
-        match change {
-            Change::Create(stated) => {
-                let stated = bucket::stated(&stated)?;
-                let url = format!("{STORAGE}b?project={}", self.client.project());
-                let body = bucket::insert(&stated, &self.locket);
-                let made: wire::Bucket = self.client.call(Method::POST, &url, Some(&body)).await?;
-                bucket::held(&made, &self.locket)
-                    .map(Outcome::Made)
-                    .ok_or_else(|| unheld(&made.name))
-            }
-            Change::Update(Update { from, to }) => {
-                let to = bucket::stated(&to)?;
-                let location = provider::setting(&to.settings, bucket::LOCATION);
-                if provider::setting(&from.settings, bucket::LOCATION) != location {
-                    return Err(Error::Reject(format!(
-                        "bucket `{}` keeps the location it was made in",
-                        to.name
-                    )));
-                }
-                let url = format!("{STORAGE}b/{}", to.name);
-                let found = self.client.find::<wire::Bucket>(&url).await?;
-                found
-                    .and_then(|found| bucket::held(&found, &self.locket))
-                    .ok_or_else(|| unheld(&to.name))?;
-                let class = provider::setting(&to.settings, bucket::STORAGE_CLASS);
-                let class = json!({ "storageClass": class });
-                let made: wire::Bucket =
-                    self.client.call(Method::PATCH, &url, Some(&class)).await?;
-                bucket::held(&made, &self.locket)
-                    .map(Outcome::Made)
-                    .ok_or_else(|| unheld(&made.name))
-            }
-            Change::Delete(held) => {
-                let url = format!("{STORAGE}b/{}", held.name);
-                if let Some(found) = self.client.find::<wire::Bucket>(&url).await? {
-                    bucket::held(&found, &self.locket).ok_or_else(|| unheld(&found.name))?;
-                    self.client.remove(&url).await?;
-                }
-                Ok(Outcome::Deleted)
-            }
+    async fn update(project: &Project, from: &Stored, to: &Stored) -> Result<Stored> {
+        if from.location != to.location {
+            return Err(Error::Reject(format!(
+                "bucket `{}` keeps the location it was made in",
+                to.name
+            )));
         }
+        project
+            .bucket(&to.name)
+            .await?
+            .ok_or_else(|| Error::Reject(format!("no bucket `{}`", to.name)))?;
+        let url = format!("{STORAGE}b/{}", to.name);
+        let class = json!({ "storageClass": to.class });
+        let made: wire::Bucket = project
+            .client
+            .call(Method::PATCH, &url, Some(&class))
+            .await?;
+        Ok(bucket::held(&made, &project.locket).thing)
+    }
+
+    async fn delete(project: &Project, stored: &Stored) -> Result<()> {
+        if project.bucket(&stored.name).await?.is_some() {
+            let url = format!("{STORAGE}b/{}", stored.name);
+            project.client.remove(&url).await?;
+        }
+        Ok(())
     }
 }

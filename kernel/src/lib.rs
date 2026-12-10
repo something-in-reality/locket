@@ -54,7 +54,7 @@ use identity::{Credential, EndpointId, Host, Locket, Seed};
 use schema::declaration::{Component, Declaration, Signed};
 use schema::kernel::{Diagnostic, Status};
 use schema::native::{self, Request};
-use schema::{Name, Result};
+use schema::{Name, Placement, Principal, Result};
 use tokio::sync::mpsc;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -401,10 +401,15 @@ impl Builder {
             runtime: handle.clone(),
             endpoint,
         };
-        let topics = join::Topics(log.clone());
+        let blob_principal = host.clone().map_or(Principal::Operator, |host| {
+            Principal::Component(Placement {
+                component: Name::from_static(native::BLOB),
+                host,
+            })
+        });
         let blob = blob::Component::open(
             host.clone(),
-            topics,
+            log.log(blob_principal),
             pull,
             room,
             join::Clock(clock),

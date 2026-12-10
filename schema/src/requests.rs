@@ -13,7 +13,7 @@ use postcard_schema::schema::{DataModelType, DataModelVariant, NamedType};
 use wit_parser::{Resolve, Type, TypeDefKind};
 
 use crate::native::Request;
-use crate::provider::{account, bucket, cost, dns, machine};
+use crate::provider::{Apply, Plan, bucket, cost, dns, machine};
 use crate::{deploy, kernel, log, ssh};
 
 /// A value as postcard lays it out.
@@ -173,8 +173,9 @@ fn layout(resolve: &Resolve, ty: &Type) -> Layout {
 }
 
 /// The WIT packages of the requests, in the order each is resolved after those it uses.
-const PACKAGES: [&str; 10] = [
+const PACKAGES: [&str; 11] = [
     "component.wit",
+    "provider.wit",
     "machine.wit",
     "dns.wit",
     "bucket.wit",
@@ -247,16 +248,17 @@ fn check<R: Request>(resolve: &Resolve) -> Option<String> {
 #[test]
 fn each_request_is_laid_out_as_its_function_in_the_wit() {
     let resolve = resolve();
-    let checks: [fn(&Resolve) -> Option<String>; 16] = [
-        check::<machine::Plan>,
-        check::<machine::Apply>,
+    let checks: [fn(&Resolve) -> Option<String>; 17] = [
+        check::<Plan<Vec<machine::Machine>>>,
+        check::<Apply<Vec<machine::Machine>>>,
         check::<machine::Machines>,
-        check::<dns::Plan>,
-        check::<dns::Apply>,
-        check::<bucket::Plan>,
-        check::<bucket::Apply>,
-        check::<account::Plan>,
-        check::<account::Apply>,
+        check::<Plan<Vec<dns::Record>>>,
+        check::<Apply<Vec<dns::Record>>>,
+        check::<Plan<Vec<bucket::Bucket>>>,
+        check::<Apply<Vec<bucket::Bucket>>>,
+        check::<bucket::Access>,
+        check::<Plan<()>>,
+        check::<Apply<()>>,
         check::<cost::Cost>,
         check::<deploy::Evaluate>,
         check::<deploy::Build>,

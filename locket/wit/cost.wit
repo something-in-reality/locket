@@ -27,10 +27,10 @@ interface types {
 /// What a vendor's account cost, as the vendor's billing states it.
 interface provider {
     use locket:component/types@1.0.0.{error};
+    use locket:provider/types@1.0.0.{account};
     use types.{month};
 
-    /// Returns what the account `account`, whose file's text is `settings`, was charged in its
-    /// current and its previous invoice month, newest first; none where its file names no
-    /// billing export to read the charges from.
-    cost: async func(account: string, settings: string) -> result<option<list<month>>, error>;
+    /// Returns what `account` was charged in its current and its previous invoice month, newest
+    /// first; none where its file names no billing export to read the charges from.
+    cost: async func(account: account) -> result<option<list<month>>, error>;
 }

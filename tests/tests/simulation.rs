@@ -971,7 +971,7 @@ async fn a_host_partitioned_from_the_store_host_keeps_running_what_it_ran_revert
         let partitioned = async {
             simulation
                 .until("the guest's activation to begin", |nix| {
-                    nix.machine_of(GUEST).activating.as_deref() == Some(next.as_str())
+                    nix.machine_of(GUEST).activating() == Some(next.as_str())
                 })
                 .await;
             simulation.locket.network().partition(guest, cloud);

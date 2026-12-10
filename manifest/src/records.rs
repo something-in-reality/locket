@@ -26,14 +26,17 @@ pub struct Pending {
     pub host: Name,
     /// The vendor whose zone holds the name, which publishes its records once the host is made.
     pub vendor: Name,
+    /// The zone: the account of the vendor's that holds the name.
+    pub account: String,
 }
 
-/// The records of the locket's names, by the vendor whose zone holds each, and the names that
-/// wait for a host to be made.
+/// The records of the locket's names, by the vendor and the zone that holds each, and the names
+/// that wait for a host to be made.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Addressed {
-    /// Each record, by the vendor that publishes it, in order.
-    pub records: BTreeMap<Name, Vec<Record>>,
+    /// Each record, by the vendor that publishes it and then its zone, in order: each zone of a
+    /// vendor that publishes names, with none where it holds no record.
+    pub records: BTreeMap<Name, BTreeMap<String, Vec<Record>>>,
     /// Each name that points at a host `made` holds.
     pub pending: Vec<Pending>,
 }
@@ -82,14 +85,14 @@ pub fn records(
         })
         .flat_map(|(vendor, accounts)| accounts.keys().map(move |zone| (vendor, zone)))
         .collect();
-    // The vendor whose zone is the longest suffix of `name`.
-    let zone = |name: &str| -> Result<Name, Error> {
+    // The vendor and the zone that is the longest suffix of `name`.
+    let zone = |name: &str| -> Result<(Name, String), Error> {
         let held = zones
             .iter()
             .filter(|(_, zone)| name == zone.as_str() || name.ends_with(&format!(".{zone}")))
             .max_by_key(|(_, zone)| zone.len());
-        let (vendor, _) = held.ok_or_else(|| Error::Unzoned(name.to_owned()))?;
-        Ok((*vendor).clone())
+        let (vendor, zone) = held.ok_or_else(|| Error::Unzoned(name.to_owned()))?;
+        Ok(((*vendor).clone(), (*zone).clone()))
     };
     let edges: Vec<&Name> = locket.with(Role::Edge).collect();
     let mut stated = Vec::new();
@@ -98,10 +101,12 @@ pub fn records(
         let mut pointed = false;
         for &host in &edges {
             if made.contains(host) {
+                let (vendor, account) = zone(name)?;
                 pending.push(Pending {
                     name: name.clone(),
                     host: host.clone(),
-                    vendor: zone(name)?,
+                    vendor,
+                    account,
                 });
                 pointed = true;
                 continue;
@@ -125,9 +130,15 @@ pub fn records(
             .iter()
             .flat_map(|network| network.records.iter().cloned()),
     );
-    let mut records: BTreeMap<Name, Vec<Record>> = BTreeMap::new();
+    let mut records: BTreeMap<Name, BTreeMap<String, Vec<Record>>> = BTreeMap::new();
+    for (vendor, zone) in &zones {
+        let vendor = records.entry((*vendor).clone()).or_default();
+        vendor.entry((*zone).clone()).or_default();
+    }
     for record in stated {
-        records.entry(zone(&record.name)?).or_default().push(record);
+        let (vendor, account) = zone(&record.name)?;
+        let vendor = records.entry(vendor).or_default();
+        vendor.entry(account).or_default().push(record);
     }
     Ok(Addressed { records, pending })
 }
