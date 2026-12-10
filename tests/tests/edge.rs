@@ -30,8 +30,7 @@ use common::acme::{
     ACME, Answer, Directory, First, Trusted, client_hello, exchange, leaf, presented, tls, url,
 };
 use common::{
-    Probe, TEST, example, free, granted, once, place, requirements, source, until, wasm, within,
-    worlds,
+    TEST, example, free, granted, once, place, requirements, source, until, wasm, within, worlds,
 };
 use http::header::{HOST, LOCATION};
 use http::{Method, StatusCode};
@@ -157,7 +156,7 @@ async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
         .stores(&[STORE])
         .edges(&[EDGE, WEST]);
     let mut builder = builder
-        .native(&HOSTS, World::default(), |_, _| Probe)
+        .principal(TEST, &HOSTS, World::default())
         .edit(TEST, |test| {
             test.grants.topics = granted(&[
                 (Signed::TOPIC, &[Use::Produce]),

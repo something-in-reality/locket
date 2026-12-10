@@ -15,8 +15,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures::future::BoxFuture;
+use kernel::Command;
 use kernel::test::{Builder, Hosts, Output};
-use runtime::Command;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
@@ -76,6 +76,8 @@ struct State {
     held: Vec<oneshot::Sender<bool>>,
     /// Each build completed: the host that built, and the derivation.
     completed: Vec<(String, String)>,
+    /// Each app's output built, by its path: the store every host substitutes from.
+    outputs: BTreeMap<String, Vec<u8>>,
 }
 
 /// nix in memory, for each host of a test locket and its command. Clones share it.
@@ -204,7 +206,8 @@ impl Nix {
         self.hosts.directories(host).root
     }
 
-    /// Realises `path`, the output of `derivation`, in the store of `host`.
+    /// Realises `path`, the output of `derivation`, in the store of `host`; an app's output also
+    /// in the store of each other host ([`Nix::shared`]).
     fn realise(&self, host: &str, path: &str) {
         let directory = self.root(host).join(path.trim_start_matches('/'));
         std::fs::create_dir_all(&directory).expect("the output's directory");
@@ -217,7 +220,10 @@ impl Nix {
             app.map(|app| app.wasm.clone())
         };
         match wasm {
-            Some(wasm) => std::fs::write(directory.join("component.wasm"), wasm),
+            Some(wasm) => {
+                self.shared(path, &wasm);
+                std::fs::write(directory.join("component.wasm"), wasm)
+            }
             None => std::fs::write(directory.join("boot.json"), BOOTSPEC)
                 .and_then(|()| std::fs::create_dir_all(directory.join("etc")))
                 .and_then(|()| std::fs::write(directory.join("etc/fstab"), FSTAB)),
@@ -225,11 +231,44 @@ impl Nix {
         .expect("the output's file");
     }
 
+    /// Models a store every host substitutes from: keeps `wasm` as the app's output `path`, and
+    /// writes it under the root of each host that runs or has a machine.
+    fn shared(&self, path: &str, wasm: &[u8]) {
+        self.state().outputs.insert(path.to_owned(), wasm.to_vec());
+        let machines: Vec<String> = self.state().machines.keys().cloned().collect();
+        let running = self
+            .hosts
+            .running()
+            .into_iter()
+            .map(|host| host.to_string());
+        let hosts: std::collections::BTreeSet<String> = running.chain(machines).collect();
+        for host in hosts {
+            self.substitute(&host);
+        }
+    }
+
+    /// Writes under the root of `host` each app's output the shared store holds that the host
+    /// lacks, as a host made again substitutes what its declaration names.
+    fn substitute(&self, host: &str) {
+        let outputs = self.state().outputs.clone();
+        for (path, wasm) in outputs {
+            let directory = self.root(host).join(path.trim_start_matches('/'));
+            let file = directory.join("component.wasm");
+            if !file.exists() {
+                std::fs::create_dir_all(&directory).expect("the output's directory");
+                std::fs::write(file, wasm).expect("the output's file");
+            }
+        }
+    }
+
     /// Runs `command` as nix and the machine of `host` do, or the command's machine where `host`
     /// is `None`.
     fn run(self, host: Option<String>, command: Command) -> BoxFuture<'static, Output> {
         Box::pin(async move {
             let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
+            if let Some(host) = &host {
+                self.substitute(host);
+            }
             match command.program.as_str() {
                 "nix" => self.nix(host.as_deref(), &words).await,
                 program => match host {

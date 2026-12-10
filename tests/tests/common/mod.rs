@@ -21,16 +21,9 @@ use schema::declaration::{Declaration, Setting, Signed, Use};
 use schema::{Event as _, Name, Placement, Principal, Topic};
 use wit_parser::{Resolve, WorldItem, WorldKey};
 
-/// The test's own component.
+/// The test's own component, a principal: it reads and publishes the topics the tests assert on,
+/// and sends the requests the tests make.
 pub(crate) const TEST: &str = "test";
-
-/// The test's own component: it reads and publishes the topics the tests assert on, and sends
-/// the requests the tests make.
-pub(crate) struct Probe;
-
-impl runtime::Native for Probe {
-    const NAME: &'static str = TEST;
-}
 
 /// Awaits `future`, failing past `seconds`.
 pub(crate) async fn within<T>(seconds: u64, future: impl Future<Output = T>) -> T {

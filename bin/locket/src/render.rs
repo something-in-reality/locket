@@ -525,6 +525,7 @@ pub fn status(
                 State::Running => continue,
                 State::Waiting(reason) => (Mark::Working, format!("is waiting: {reason}")),
                 State::Restarting(reason) => (Mark::Failed, format!("is restarting: {reason}")),
+                State::Replacing(reason) => (Mark::Working, format!("is being replaced: {reason}")),
             };
             if mark == Mark::Done || state == Mark::Failed {
                 mark = state;
@@ -569,8 +570,6 @@ pub fn words(words: &str) -> Zeroizing<String> {
 #[cfg(test)]
 mod tests {
     use expect_test::{Expect, expect};
-    use schema::Hash;
-    use schema::blob::Object;
     use schema::declaration::{Machine, Platform, Use, World};
     use schema::nix::StorePath;
     use schema::provider::{Resource, Update, machine};
@@ -591,10 +590,7 @@ mod tests {
 
     fn component(hosts: &[&str]) -> Component {
         Component {
-            source: Source::Blob(Object {
-                hash: Hash([1; 32]),
-                size: 1,
-            }),
+            source: Source::Release,
             world: World::default(),
             hosts: hosts
                 .iter()

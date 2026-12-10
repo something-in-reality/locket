@@ -109,13 +109,11 @@ pub fn kernel() -> World {
     world(&[KEYVALUE_STORE, Declare::INTERFACE], &[Declare::INTERFACE])
 }
 
-/// Returns `log`'s world: it serves the topics as buckets, tells each watcher its events, and
-/// handles and sends its own requests between hosts ([`log::Request`](crate::log::Request)).
+/// Returns `log`'s world: it serves the topics as buckets, and tells each watcher its events.
 pub fn log() -> World {
-    let between = crate::log::Request::INTERFACE;
     world(
-        &[KEYVALUE_WATCHER, between],
-        &[KEYVALUE_STORE, KEYVALUE_ATOMICS, KEYVALUE_BATCH, between],
+        &[KEYVALUE_WATCHER],
+        &[KEYVALUE_STORE, KEYVALUE_ATOMICS, KEYVALUE_BATCH],
     )
 }
 
@@ -153,8 +151,6 @@ mod tests {
     use identity::{Root, Seed};
 
     use super::*;
-    use crate::Hash;
-    use crate::blob::Object;
     use crate::declaration::{Component, Declaration, Host, Platform, Source};
     use crate::interface::{BUCKET, DEPLOY, DNS, MACHINE};
     use crate::{Placement, Principal};
@@ -184,10 +180,7 @@ mod tests {
                 (native, component(Source::Native, world, grants, &every))
             })
             .collect();
-        let wasm = Source::Blob(Object {
-            hash: Hash([0; 32]),
-            size: 0,
-        });
+        let wasm = Source::Release;
         let wasm_components: [(&str, &[&str], &[&str]); 3] = [
             ("deploy", &[crate::interface::PROC], &[DEPLOY]),
             ("cloudflare", &[], &[DNS, BUCKET]),
@@ -226,10 +219,6 @@ mod tests {
             component: name(component),
             host: name(host),
         };
-        let log = |host: &str| Principal::Component(placed(LOG, host));
-        let between = crate::log::Request::INTERFACE;
-        assert!(declaration.admits(&log("york"), LOG, between));
-        assert!(declaration.admits(&log("exeter"), LOG, between));
         assert!(declaration.uses(&placed(KERNEL, "york"), &Status::TOPIC, Use::Produce));
         assert!(declaration.uses(&placed(KERNEL, "york"), &Signed::TOPIC, Use::Read));
         assert!(!declaration.uses(&placed(KERNEL, "york"), &Signed::TOPIC, Use::Produce));

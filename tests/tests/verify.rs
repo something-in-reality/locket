@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use bytes::Bytes;
-use common::{Probe, TEST, example, once, place, within, worlds};
+use common::{TEST, example, once, place, within, worlds};
 use http::header::{CONTENT_TYPE, LOCATION};
 use http::{HeaderMap, StatusCode};
 use http_body_util::{BodyExt as _, Full};
@@ -69,7 +69,7 @@ async fn built(collect: Option<Duration>) -> Test {
     let reads = BTreeMap::from([(Proof::TOPIC.to_owned(), BTreeSet::from([Use::Read]))]);
     builder = builder
         .stores(&[STORE])
-        .native(&[EDGE], edge, |_, _| Probe)
+        .principal(TEST, &[EDGE], edge)
         .edit(TEST, move |test| test.grants.topics = reads);
     for (name, host) in [("site", EDGE), ("prover", WORKER)] {
         builder = place(builder, name, &example(name), &[host], &[]);

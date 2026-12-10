@@ -11,8 +11,8 @@ use std::time::Duration;
 use kernel::Kernel;
 use kernel::test::{Builder, Locket};
 use schema::Schema;
-use schema::declaration::{Mode, Source};
-use schema::native::Request;
+use schema::declaration::Mode;
+use schema::native::{KERNEL, Request};
 use schema::{Error, Hash, Keep, Name, Topic};
 use serde::{Deserialize, Serialize};
 
@@ -199,7 +199,8 @@ async fn ask<R: Request>(run: &Run, host: &str, request: R) -> Result<R::Respons
         host.parse::<Name>().expect("a host's name"),
         Name::from_static("app"),
     );
-    let response = run.operator.request(Some(&host), &app, request);
+    let kernel = Name::from_static(KERNEL);
+    let response = run.operator.request(&kernel, Some(&host), &app, request);
     within(120, response).await.map(|response| response.value)
 }
 
@@ -324,13 +325,6 @@ async fn a_store_host_keeps_what_the_log_names_and_a_sweep_removes_a_blob_no_eve
         holds(&locket, STORE, written(SIZE + 1)).await,
         "an object pulled from `two`"
     );
-    let Source::Blob(app) = locket.declaration().components["app"].source else {
-        panic!("the app is WebAssembly");
-    };
-    assert!(
-        holds(&locket, STORE, app.hash).await,
-        "a component of the declaration"
-    );
     assert!(
         !holds(&locket, STORE, unnamed).await,
         "a blob no event names"
@@ -429,7 +423,8 @@ async fn a_host_pulls_a_blob_the_operator_wrote() {
     let run = Run { locket, operator };
     let app = Name::from_static("app");
     let request = Write(FILES.into(), "large".into(), SIZE, true);
-    let written_here = run.operator.request(None, &app, request);
+    let kernel = Name::from_static(KERNEL);
+    let written_here = run.operator.request(&kernel, None, &app, request);
     assert_eq!(
         within(120, written_here).await.map(|answer| answer.value),
         Ok(())

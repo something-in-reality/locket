@@ -17,10 +17,7 @@ use wasmtime::component::types::{ComponentFunc, ComponentItem, Type};
 use wasmtime::component::{Accessor, Component, Func, Linker, Val};
 use wasmtime::{Engine, bail, format_err};
 
-use crate::{codec, pipe};
-
-/// A message whose value is the postcard of its values' tuple.
-type Message = crate::Message<Vec<u8>>;
+use crate::{Message, codec, pipe};
 
 /// What answers the requests of one interface a component imports: an export on this host or on
 /// another, or a native component.
@@ -278,7 +275,7 @@ mod tests {
 
     #[test]
     fn an_interface_with_a_resource_is_refused_when_it_is_linked() {
-        let engine = crate::runtime::engine();
+        let engine = crate::engine::engine();
         let keys = Component::new(
             engine,
             r#"

@@ -35,10 +35,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use identity::{Credential, Id, Locket, Names, RelayUrl, Root, Seed};
-use std::sync::Arc;
-
-use kernel::{Clock, Directories, Kernel};
-use log::{Offset, Put, When};
+use kernel::{Directories, Kernel};
+use log::{Offset, Put, Table, When};
 use manifest::{Declared, Exists, Membership, Stated};
 use schema::declaration::{Component, Declaration, Signed};
 use schema::deploy::{self, Build, Evaluated};
@@ -48,6 +46,8 @@ use schema::native::Request;
 use schema::nix::{Run, State, StorePath};
 use schema::provider::{self as providers, Apply, Change, Outcome, Plan, Update, dns, machine};
 use schema::{Name, native, setting};
+use tokio::sync::watch;
+use tokio::time::Instant;
 
 use crate::darwin::{self, Machine};
 use crate::files::Directory;
@@ -126,12 +126,13 @@ pub enum Refusal {
     Locked(Name),
 }
 
-/// Where the operator's kernel keeps `blob`'s store.
+/// Where the operator's kernel keeps `blob`'s store, and whether it runs the release.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Store {
-    /// In memory, holding nothing: the kernel of `status` and `logs`, which takes no lock.
+    /// In memory, holding nothing, with no release: the kernel of `status` and `logs`, which
+    /// takes no lock.
     Memory,
-    /// On disk under the locket's state, holding the release, under the lock [`lock`] takes: the
+    /// On disk under the locket's state, under the lock [`lock`] takes, with the release: the
     /// kernel of `deploy`, `diff` and `cost`, the NARs of whose cache outlive the command.
     Disk,
 }
@@ -303,7 +304,6 @@ impl Command {
             release,
             directories,
             operator,
-            clock,
             ..
         } = self;
         let kernel = start(
@@ -315,7 +315,6 @@ impl Command {
                 Store::Memory => None,
                 Store::Disk => Some(&release),
             },
-            clock,
             components,
         )
         .await?;
@@ -348,7 +347,6 @@ impl Command {
             loopback()?,
         )?;
         let exists = Exists {
-            sources: self.release.objects()?,
             tokens: opened.directory.tokens(&self.root)?,
             given,
             ..keys(&self.root, &opened.locket)
@@ -374,7 +372,6 @@ impl Command {
         let _held = lock(&self.directories, &opened.locket.name)?;
         let command = first.command.clone();
         let machine = self.machine.clone();
-        let clock = Arc::clone(&self.clock);
         let Started {
             root,
             kernel,
@@ -392,7 +389,6 @@ impl Command {
             command: &command,
             kernel: &kernel,
             machine: &machine,
-            clock: &*clock,
             out,
         }
         .run(options, running, &kept)
@@ -401,28 +397,23 @@ impl Command {
 }
 
 /// Starts the operator's kernel of the locket `reach` reaches, made by `operator` under `root`
-/// in `directories`, its state that of the locket's name, reading `clock`, running `components`:
-/// its store on disk holding the components of `release` where it is given ([`Store::Disk`]),
-/// and else in memory ([`Store::Memory`]).
+/// in `directories`, its state that of the locket's name, running `components`: with `release`
+/// as its release and its store on disk where it is given ([`Store::Disk`]), and else with no
+/// release and its store in memory ([`Store::Memory`]).
 pub(crate) async fn start(
     root: &Seed<Root>,
     reach: &Reach,
     operator: Operator,
     directories: Directories,
     release: Option<&Release>,
-    clock: Arc<dyn Clock>,
     components: BTreeMap<Name, Component>,
 ) -> Result<Kernel> {
     let builder = builder(root, reach, operator, directories, components).await?;
     let builder = match release {
         Some(release) => builder.release(&release.components),
-        None => builder.memory(),
+        None => builder.room(kernel::Room::Memory(0)),
     };
-    builder
-        .clock(clock)
-        .start()
-        .await
-        .context("failed to start the kernel")
+    builder.start().await.context("failed to start the kernel")
 }
 
 /// Returns the builder of the operator's kernel of the locket `reach` reaches, made by `operator`
@@ -490,7 +481,7 @@ pub(crate) async fn running(
     let asked = hosts.iter().map(|host| {
         let component = &component;
         async move {
-            let asked = kernel.request(Some(host), component, Kept);
+            let asked = kernel.request(component, Some(host), component, Kept);
             let answered = tokio::time::timeout(ASKED, asked).await;
             Some((host.clone(), answered.ok()?.ok()?.value))
         }
@@ -706,29 +697,26 @@ fn built_systems(
     systems.collect()
 }
 
-/// Returns `exists` with each app `evaluated` holds that `runs` holds built, by the WebAssembly
-/// its build wrote.
+/// Returns `exists` with each app `evaluated` holds that `runs` holds built, by its build's
+/// output.
 fn with_apps(mut exists: Exists, evaluated: &Evaluated, runs: &BTreeMap<String, Run>) -> Exists {
     for (name, app) in &evaluated.apps {
         let Ok(name) = name.parse::<Name>() else {
             continue;
         };
         if let Some(Run {
-            state:
-                State::Built {
-                    component: Some(object),
-                    ..
-                },
+            state: State::Built { outputs, .. },
             ..
         }) = runs.get(&app.derivation.path)
+            && let Some(output) = outputs.first()
         {
-            exists.sources.insert(name, *object);
+            exists.apps.insert(name, output.clone());
         }
     }
     exists
 }
 
-/// Checks that `exists` holds a system for each host and a source for each app of `evaluated`:
+/// Checks that `exists` holds a system for each host and an output for each app of `evaluated`:
 /// every derivation is built.
 ///
 /// # Errors
@@ -744,7 +732,7 @@ fn check(opened: &Opened, evaluated: &Evaluated, exists: &Exists) -> Result<(), 
         .iter()
         .filter(|(name, _)| {
             name.parse::<Name>()
-                .map_or(true, |name| !exists.sources.contains_key(&name))
+                .map_or(true, |name| !exists.apps.contains_key(&name))
         })
         .map(|(name, _)| format!("app {name}"));
     let unbuilt: Vec<String> = systems.chain(apps).collect();
@@ -831,8 +819,6 @@ struct Deploy<'a> {
     kernel: &'a Kernel,
     /// The machine the command runs on.
     machine: &'a Machine,
-    /// The clock the waits are measured on.
-    clock: &'a dyn Clock,
     out: &'a mut (dyn Write + Send),
 }
 
@@ -1026,16 +1012,21 @@ impl Deploy<'_> {
         &self,
         derivations: &[(String, deploy::Derivation)],
     ) -> Result<BTreeMap<String, Run>> {
+        let table = self.runs_table().await?;
+        Ok(runs_of(&table.borrow(), derivations))
+    }
+
+    /// Reads the table of `locket:run`, kept current.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refusal::Unreachable`] where the log does not answer within [`REACH`].
+    async fn runs_table(&self) -> Result<watch::Receiver<Table<Run>>> {
         let topic = self.kernel.log().topic::<Run>();
         let table = send::reached(REACH, || topic.table())
             .await
             .map_err(Refusal::Unreachable)?;
-        let table = table.borrow();
-        let runs = derivations.iter().filter_map(|(_, derivation)| {
-            let run = table.get(&derivation.path)?.value.clone()?;
-            Some((derivation.path.clone(), run))
-        });
-        Ok(runs.collect())
+        Ok(table)
     }
 
     /// Hands each of `hosts` the signed declaration `signed`, at once; returns whether each of
@@ -1057,7 +1048,7 @@ impl Deploy<'_> {
             let component = &component;
             async move {
                 if !making.contains(host) {
-                    let once = kernel.request(Some(host), component, request);
+                    let once = kernel.request(component, Some(host), component, request);
                     let _reached = tokio::time::timeout(ASKED, once).await;
                     return (host, Ok(()));
                 }
@@ -1276,7 +1267,7 @@ impl Deploy<'_> {
         if !same(&current.declaration, &last.declaration) {
             current = self.publish(&last.declaration, current.offset).await?;
         }
-        let exit = follow::follow(kernel.log(), &current.declaration, self.clock, self.out).await?;
+        let exit = follow::follow(kernel.log(), &current.declaration, self.out).await?;
         Ok(match exit {
             Exit::Converged if unfinished => Exit::Unfinished,
             exit => exit,
@@ -1290,9 +1281,10 @@ impl Deploy<'_> {
         unbuilt: &[(String, deploy::Derivation)],
     ) -> Result<Result<BTreeMap<String, Run>, Exit>> {
         let mut shown: BTreeMap<String, Line> = BTreeMap::new();
-        let mut moved = self.clock.monotonic();
+        let mut table = self.runs_table().await?;
+        let mut quiet = Instant::now() + QUIET;
         loop {
-            let runs = self.runs(unbuilt).await?;
+            let runs = runs_of(&table.borrow_and_update(), unbuilt);
             let mut done = 0;
             for (of, derivation) in unbuilt {
                 let line = match runs.get(&derivation.path).map(|run| &run.state) {
@@ -1316,18 +1308,34 @@ impl Deploy<'_> {
                 if shown.get(&derivation.path) != Some(&line) {
                     self.show([line.clone()])?;
                     shown.insert(derivation.path.clone(), line);
-                    moved = self.clock.monotonic();
+                    quiet = Instant::now() + QUIET;
                 }
             }
             if done == unbuilt.len() {
                 return Ok(Ok(runs));
             }
-            if self.clock.monotonic().saturating_sub(moved) > QUIET {
-                return Ok(Err(Exit::Unfinished));
+            tokio::select! {
+                changed = table.changed() => {
+                    if changed.is_err() {
+                        table = self.runs_table().await?;
+                    }
+                }
+                () = tokio::time::sleep_until(quiet) => return Ok(Err(Exit::Unfinished)),
             }
-            tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
+}
+
+/// Returns the run of each of `derivations` that `table` holds, by the derivation's path.
+fn runs_of(
+    table: &Table<Run>,
+    derivations: &[(String, deploy::Derivation)],
+) -> BTreeMap<String, Run> {
+    let runs = derivations.iter().filter_map(|(_, derivation)| {
+        let run = table.get(&derivation.path)?.value.clone()?;
+        Some((derivation.path.clone(), run))
+    });
+    runs.collect()
 }
 
 /// Appends `signed` to `locket:declaration@1`, conditional on its newest event being at
@@ -1337,12 +1345,21 @@ impl Deploy<'_> {
 /// # Errors
 ///
 /// Returns [`Refusal::Superseded`] where another declaration was published after `after`, and the
-/// log's error.
+/// log's error. A conflict with `signed` itself, an append acknowledged whose answer was lost, is
+/// its publication.
 async fn publish(log: &log::Log, signed: &Signed, after: Option<Offset>) -> Result<Offset> {
     let put = Put::publish(signed).when(after.map_or(When::Absent, When::At));
     match send::reached(QUIET, || log.append(vec![put.clone()])).await {
         Ok(offsets) => Ok(offsets.start),
-        Err(log::Error::Conflict { .. }) => Err(Refusal::Superseded.into()),
+        Err(log::Error::Conflict { .. }) => {
+            let topic = <Signed as schema::Event>::TOPIC;
+            let newest = send::reached(QUIET, || log.get(&topic, "")).await;
+            let newest = newest.context("failed to read the declaration published")?;
+            match newest {
+                Some(event) if event.value == put.value => Ok(event.offset),
+                _ => Err(Refusal::Superseded.into()),
+            }
+        }
         Err(error) => Err(anyhow!(error).context("failed to publish the declaration")),
     }
 }
@@ -1460,12 +1477,12 @@ mod tests {
         }
     }
 
-    fn built_run(path: &str, component: Option<schema::blob::Object>) -> Run {
+    fn built_run(path: &str) -> Run {
         Run {
             derivation: StorePath(path.into()),
             state: State::Built {
                 outputs: vec![StorePath(path.trim_end_matches(".drv").into())],
-                component,
+                component: None,
             },
         }
     }
@@ -1524,15 +1541,11 @@ mod tests {
             matches!(&refused, Err(Refusal::Unbuilt(unbuilt)) if unbuilt == &["system of exeter", "app site"]),
             "{refused:?}"
         );
-        let object = schema::blob::Object {
-            hash: schema::Hash::of(b"\0asm"),
-            size: 4,
-        };
         let system = derivation("system").path;
         let site = derivation("site").path;
         let runs = BTreeMap::from([
-            (system.clone(), built_run(&system, None)),
-            (site.clone(), built_run(&site, Some(object))),
+            (system.clone(), built_run(&system)),
+            (site.clone(), built_run(&site)),
         ]);
         let exists = Exists {
             systems: built_systems(&opened, &evaluated, &runs),
@@ -1542,7 +1555,10 @@ mod tests {
             exists.systems[&Name::from_static("exeter")],
             StorePath(system.trim_end_matches(".drv").into())
         );
-        assert_eq!(exists.sources[&Name::from_static("site")], object);
+        assert_eq!(
+            exists.apps[&Name::from_static("site")],
+            StorePath(site.trim_end_matches(".drv").into())
+        );
         assert!(check(&opened, &evaluated, &exists).is_ok());
     }
 

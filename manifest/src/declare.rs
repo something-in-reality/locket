@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use identity::Credential;
-use schema::blob::Object;
 use schema::declaration::{self, Declaration, Platform, Setting, Source, World};
 use schema::deploy::{Evaluate, Evaluated, Host as Evaluation, Source as AppSource};
 use schema::nix::StorePath;
@@ -26,8 +25,9 @@ pub struct Exists {
     pub credentials: BTreeMap<Name, Vec<u8>>,
     /// The system each host runs, by its name; a host it lacks runs its image as it is.
     pub systems: BTreeMap<Name, StorePath>,
-    /// The WebAssembly of each component that exists: each of the release, and each app built.
-    pub sources: BTreeMap<Name, Object>,
+    /// The output of each app built, by the app's name: the store path whose `component.wasm` is
+    /// its WebAssembly.
+    pub apps: BTreeMap<Name, StorePath>,
     /// Each sealed file a host reads ([`secrets`](crate::secrets())), sealed to that host: by the
     /// component that places it and its setting, the bytes sealed to each host.
     pub sealed: BTreeMap<(Name, String), BTreeMap<Name, Vec<u8>>>,
@@ -215,9 +215,6 @@ pub fn declare(
     let mut components = BTreeMap::new();
     let mut command = BTreeMap::new();
     for (name, release) in release {
-        let Some(&source) = exists.sources.get(name) else {
-            continue;
-        };
         let component = &release.component;
         let hosts = &placements[name];
         let commands = component.runs.contains(&Place::Command)
@@ -229,7 +226,14 @@ pub fn declare(
         if !hosts.is_empty() {
             let values = component.settings.clone();
             let sealed = sealed.remove(name).unwrap_or_default();
-            let placed = placed(name, release, source, hosts.clone(), values, sealed)?;
+            let placed = placed(
+                name,
+                release,
+                Source::Release,
+                hosts.clone(),
+                values,
+                sealed,
+            )?;
             components.insert(name.clone(), placed);
         }
         if commands {
@@ -244,7 +248,7 @@ pub fn declare(
                 .map(|(setting, value)| (setting, Setting::Value(value)))
                 .collect();
             let run = declaration::Component {
-                source: Source::Blob(source),
+                source: Source::Release,
                 world: release.world.clone(),
                 hosts: Vec::new(),
                 names: Vec::new(),
@@ -275,7 +279,7 @@ pub fn declare(
             return Err(Error::Runs(name.clone()));
         }
         produce(&component.topics)?;
-        let Some(&source) = exists.sources.get(name) else {
+        let Some(path) = exists.apps.get(name) else {
             continue;
         };
         let world = World {
@@ -286,7 +290,7 @@ pub fn declare(
         let mut placed = placed(
             name,
             &stated,
-            source,
+            Source::Store(path.clone()),
             app.hosts.clone(),
             stated.component.settings.clone(),
             BTreeMap::new(),
@@ -387,7 +391,7 @@ pub fn declare(
 /// The setting of a provider that holds its vendor's token.
 const TOKEN: &str = "token";
 
-/// Returns the component `name`, stated as `stated`, of the blob `source`, on `hosts`, with the
+/// Returns the component `name`, stated as `stated`, run as `source`, on `hosts`, with the
 /// settings `values` and the sealed settings `sealed`.
 ///
 /// # Errors
@@ -397,7 +401,7 @@ const TOKEN: &str = "token";
 fn placed(
     name: &Name,
     stated: &Stated,
-    source: Object,
+    source: Source,
     hosts: Vec<Name>,
     values: BTreeMap<String, String>,
     sealed: BTreeMap<String, BTreeMap<Name, Vec<u8>>>,
@@ -420,7 +424,7 @@ fn placed(
             .map(|(setting, to)| (setting, Setting::Sealed(to))),
     );
     Ok(declaration::Component {
-        source: Source::Blob(source),
+        source,
         world: stated.world.clone(),
         hosts,
         names: Vec::new(),

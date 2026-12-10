@@ -1,6 +1,5 @@
-//! The native component `blob`: the host's store of blobs on iroh-blobs, from which a kernel
-//! loads its components ([`Component::read`]), served to components through `locket:blobstore`
-//! ([`add_to_linker`]).
+//! The native component `blob`: the host's store of blobs on iroh-blobs, served to components
+//! through `locket:blobstore` ([`add_to_linker`]).
 //!
 //! A container is a topic of the log, and an object an event of it: the key is the object's name,
 //! the value the postcard of an [`Object`](schema::blob::Object), the blob the name is bound to.
@@ -12,34 +11,32 @@
 //!
 //! A component reaches only the containers its grant states: `Read`, or `Write`, which also reads.
 //!
-//! Every host holds what it wrote, read or pulled for a day, and the components of its kernel's
-//! release. A store host keeps, beside that, the blobs the newest objects of every container the
-//! declaration grants name, and the newest declaration's components: it holds each container as
-//! a [`Table`](log::Table) and pulls each blob an event names from the kernel of the event's
+//! Every host holds what it wrote, read or pulled for a day. A store host keeps, beside that, the
+//! blobs the newest objects of every container the declaration grants name: it holds each
+//! container as a [`Table`](log::Table) and pulls each blob an event names from the kernel of the event's
 //! author. Before each sweep of iroh-blobs' collector it reads what the tables name, and the
 //! collector deletes the rest.
 //!
-//! `blob` reads and appends a container's events through [`log::Log`]. What else it needs of the
-//! rest it states: a stream of iroh-blobs' protocol to another kernel ([`Network`]), and the time
-//! ([`Clock`]).
+//! `blob` reads and appends a container's events through [`log::Log`], holds by the time of a
+//! [`HostWallClock`], and reaches another kernel's store on the kernel's endpoint: a stream of
+//! iroh-blobs' protocol to the id the declaration lists for a component's host, or to the
+//! locket's for the operator's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
-use std::path::Path;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use bytes::Bytes;
-use futures::future::BoxFuture;
 use log::{Log, Table};
+use net::Stream;
 use schema::blob::Object;
 use schema::declaration::{Declaration, Mode};
+use schema::identity::{Id, Locket};
 use schema::{Hash, Name, Principal, Topic};
-use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
+use wasmtime_wasi::HostWallClock;
 
 use objects::Objects;
 use store::Store;
@@ -55,34 +52,41 @@ mod objects;
 mod store;
 mod streams;
 
-/// How `blob` reaches another kernel's store.
-pub trait Network: Send + Sync + 'static {
+/// The other kernels' stores, reached on the kernel's endpoint.
+#[derive(Debug, Clone)]
+pub(crate) struct Kernels {
+    endpoint: net::Endpoint,
+    /// The locket's id: the operator's endpoint's.
+    locket: Id<Locket>,
+    /// The declaration the kernel applies, which lists each host's id.
+    declaration: watch::Receiver<Option<Arc<Declaration>>>,
+}
+
+impl Kernels {
     /// Opens a stream of iroh-blobs' protocol to the store of the kernel `kernel` acts from: a
-    /// component's host's, or the operator's.
+    /// component's host's, as the declaration lists its id, or the operator's.
     ///
     /// # Errors
     ///
-    /// The error of a kernel not reached.
-    fn open(&self, kernel: &Principal) -> BoxFuture<'static, io::Result<Stream>>;
-}
-
-/// The time a store holds what it writes and reads by.
-pub trait Clock: Send + Sync + 'static {
-    /// Returns the time since the Unix epoch.
-    fn now(&self) -> Duration;
-}
-
-/// A stream of bytes each way between two stores.
-pub struct Stream {
-    /// What this side writes. Dropping it ends what the peer reads.
-    pub send: Pin<Box<dyn AsyncWrite + Send + Sync>>,
-    /// What the peer writes.
-    pub recv: Pin<Box<dyn AsyncRead + Send + Sync>>,
-}
-
-impl fmt::Debug for Stream {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Stream").finish_non_exhaustive()
+    /// [`io::ErrorKind::NotFound`] where no declaration lists the host, or `kernel` is nobody;
+    /// the endpoint's error where the kernel is not reached.
+    pub(crate) async fn open(&self, kernel: &Principal) -> io::Result<Stream> {
+        let peer = match kernel {
+            Principal::Component(placement) => {
+                let declaration = self.declaration.borrow();
+                let declaration = declaration.as_ref();
+                let host =
+                    declaration.and_then(|declaration| declaration.hosts.get(&placement.host));
+                host.map(|host| host.id.into())
+            }
+            Principal::Operator => Some(self.locket.into()),
+            Principal::Anonymous => None,
+        };
+        let peer = peer.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, format!("no endpoint of {kernel}"))
+        })?;
+        let stream = self.endpoint.open(peer, iroh_blobs::ALPN).await;
+        stream.map_err(io::Error::other)
     }
 }
 
@@ -140,10 +144,11 @@ impl Shared {
 }
 
 impl Component {
-    /// Opens `blob` of the kernel of `host`, `None` for the operator's: its store in `room`,
-    /// pulling through `network`, its objects events of `log`, whose author, `blob` of the host
-    /// or the operator, is its own principal; holding what it writes and reads for a day by
-    /// `clock`'s time, swept each `collect` ([`COLLECT`] on a host).
+    /// Opens `blob` of the kernel of `host`, `None` for the operator's, of the locket `locket`:
+    /// its store in `room`, pulling from the other kernels' on `endpoint`, its objects events of
+    /// `log`, whose author, `blob` of the host or the operator, is its own principal; holding
+    /// what it writes and reads for a day by `clock`'s time, swept each `collect` ([`COLLECT`] on
+    /// a host).
     ///
     /// # Errors
     ///
@@ -154,21 +159,26 @@ impl Component {
     /// Panics outside a tokio runtime.
     pub async fn open(
         host: Option<Name>,
+        locket: Id<Locket>,
         log: Log,
-        network: impl Network,
+        endpoint: net::Endpoint,
         room: Room,
-        clock: impl Clock,
+        clock: Arc<dyn HostWallClock + Send + Sync>,
         collect: Duration,
     ) -> io::Result<Component> {
         let own = log.author().clone();
-        let network: Arc<dyn Network> = Arc::new(network);
-        let clock: Arc<dyn Clock> = Arc::new(clock);
-        let (store, asked) = Store::open(room, own, network, clock, collect).await?;
+        let declaration = watch::Sender::new(None);
+        let kernels = Kernels {
+            endpoint,
+            locket,
+            declaration: declaration.subscribe(),
+        };
+        let (store, asked) = Store::open(room, own, kernels, clock, collect).await?;
         let shared = Arc::new(Shared {
             host,
             log,
             store,
-            declaration: watch::Sender::new(None),
+            declaration,
             followed: watch::Sender::new(BTreeSet::new()),
             tables: Mutex::default(),
         });
@@ -209,27 +219,6 @@ impl Component {
             shared: self.shared.clone(),
             grants: Arc::new(containers),
         })
-    }
-
-    /// Adds each component of the release in `dir`, `<name>/component.wasm`, held in place of an
-    /// earlier release's.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a file that does not read, or of the store.
-    pub async fn release(&self, dir: &Path) -> io::Result<()> {
-        self.shared.store.release(dir).await
-    }
-
-    /// Returns the bytes of the blob `hash`: the host's, or pulled from a store host where this
-    /// host lacks it.
-    ///
-    /// # Errors
-    ///
-    /// As [`Error`] states; [`Error::Unheld`] where no store host serves it.
-    pub async fn read(&self, hash: Hash) -> Result<Bytes, Error> {
-        let providers = self.shared.providers(None);
-        self.shared.store.bytes(hash, &providers).await
     }
 
     /// Serves `stream`, one request of iroh-blobs' protocol from another kernel's store.

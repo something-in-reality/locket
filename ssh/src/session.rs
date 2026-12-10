@@ -37,10 +37,9 @@ const SSH_VDISABLE: u32 = 255;
 /// An SSH connection to a host's sshd, as one of its users.
 ///
 /// [`Session::connect`] speaks SSH over any stream to the host's sshd: a session opened through
-/// the kernels ([`schema::ssh::Open`]), or a guest's channel from its hypervisor. It accepts the
-/// host key the host's seed derives and no other, and authenticates with the user key the seed
-/// derives, which the host's sshd authorizes for each user, so it reads no `known_hosts`, agent
-/// or key file.
+/// the kernels, or a guest's channel from its hypervisor. It accepts the host key the host's seed
+/// derives and no other, and authenticates with the user key the seed derives, which the host's
+/// sshd authorizes for each user, so it reads no `known_hosts`, agent or key file.
 ///
 /// # Examples
 ///

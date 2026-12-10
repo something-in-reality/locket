@@ -14,7 +14,7 @@ use wit_parser::{Resolve, Type, TypeDefKind};
 
 use crate::native::Request;
 use crate::provider::{Apply, Plan, bucket, cost, dns, machine};
-use crate::{deploy, kernel, log, ssh};
+use crate::{deploy, kernel, ssh};
 
 /// A value as postcard lays it out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,7 +173,7 @@ fn layout(resolve: &Resolve, ty: &Type) -> Layout {
 }
 
 /// The WIT packages of the requests, in the order each is resolved after those it uses.
-const PACKAGES: [&str; 11] = [
+const PACKAGES: [&str; 10] = [
     "component.wit",
     "provider.wit",
     "machine.wit",
@@ -184,7 +184,6 @@ const PACKAGES: [&str; 11] = [
     "deploy.wit",
     "kernel.wit",
     "ssh.wit",
-    "log.wit",
 ];
 
 /// Returns the packages of locket's own interfaces.
@@ -248,7 +247,7 @@ fn check<R: Request>(resolve: &Resolve) -> Option<String> {
 #[test]
 fn each_request_is_laid_out_as_its_function_in_the_wit() {
     let resolve = resolve();
-    let checks: [fn(&Resolve) -> Option<String>; 17] = [
+    let checks: [fn(&Resolve) -> Option<String>; 16] = [
         check::<Plan<Vec<machine::Machine>>>,
         check::<Apply<Vec<machine::Machine>>>,
         check::<machine::Machines>,
@@ -265,7 +264,6 @@ fn each_request_is_laid_out_as_its_function_in_the_wit() {
         check::<kernel::Declare>,
         check::<kernel::Declared>,
         check::<ssh::Open>,
-        check::<log::Request>,
     ];
     let differs: Vec<String> = checks.iter().filter_map(|check| check(&resolve)).collect();
     assert!(differs.is_empty(), "{}", differs.join("\n"));

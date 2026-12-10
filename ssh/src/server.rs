@@ -1,20 +1,13 @@
 //! [`Server`]: the native component `ssh`, one `sshd -i` per session.
 
 use std::fs::Permissions;
-use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use futures::{StreamExt as _, TryStreamExt as _, stream};
-use schema::Principal;
-use tokio::io::{AsyncBufReadExt as _, BufReader};
-use tokio_util::io::{ReaderStream, StreamReader};
-use tracing::debug;
-
 use crate::error::Result;
 use crate::keys::Keys;
-use crate::{Child, OPENSSH, Pipe, Spawn, program, write};
+use crate::{OPENSSH, write};
 
 /// The host key's file in the server's directory.
 const HOST_KEY: &str = "ssh_host_ed25519_key";
@@ -25,9 +18,9 @@ const AUTHORIZED_KEYS: &str = "authorized_keys";
 /// sshd's configuration file in the server's directory.
 const CONFIG: &str = "sshd_config";
 
-/// The native component `ssh`: it answers each [`schema::ssh::Open`] with one `sshd -i`, run
-/// through a [`Spawn`], whose standard input is the request's stream and whose standard output is
-/// the response's ([`Server::open`]).
+/// The files of the native component `ssh`, which answers each session with one `sshd -i`
+/// ([`sshd`] with [`Server::arguments`]), whose standard input is the request's stream and whose
+/// standard output is the response's.
 ///
 /// [`Server::new`] writes the host key, the authorized user key and `sshd_config` into one
 /// directory; sshd reads nothing under `/etc/ssh` and authenticates by the user key alone.
@@ -39,41 +32,37 @@ const CONFIG: &str = "sshd_config";
 ///
 /// # Examples
 ///
-/// A host's server, its sshd run as the operating system runs a program:
+/// A host's server, and the command of one session:
 ///
 /// ```no_run
 /// use identity::{Credential, Host};
 ///
-/// # fn serve(credential: Credential<Host>, spawn: impl ssh::Spawn) -> ssh::Result<()> {
+/// # fn serve(credential: Credential<Host>) -> Result<(), Box<dyn std::error::Error>> {
 /// let keys = ssh::Keys::from(credential.seed());
-/// let server = ssh::Server::new("/var/lib/locket/ssh", &keys, spawn)?;
+/// let server = ssh::Server::new("/var/lib/locket/ssh", &keys)?;
+/// let session = std::process::Command::new(ssh::sshd())
+///     .args(server.arguments())
+///     .spawn()?;
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Clone)]
+///
+/// [`sshd`]: crate::sshd
+#[derive(Debug, Clone)]
 pub struct Server {
     config: Arc<Path>,
-    spawn: Arc<dyn Spawn>,
-}
-
-impl std::fmt::Debug for Server {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Server")
-            .field("config", &self.config)
-            .finish_non_exhaustive()
-    }
 }
 
 impl Server {
     /// Writes the host key, the authorized user key and `sshd_config` into `directory`, mode
-    /// 0755, and returns the server that reads them and runs sshd through `spawn`.
+    /// 0755, and returns the server that reads them.
     ///
     /// sshd admits each user by the user key, and root where this process runs as root.
     ///
     /// # Errors
     ///
     /// [`Error::Write`](crate::Error::Write) and [`Error::Key`](crate::Error::Key).
-    pub fn new(directory: impl Into<PathBuf>, keys: &Keys, spawn: impl Spawn) -> Result<Server> {
+    pub fn new(directory: impl Into<PathBuf>, keys: &Keys) -> Result<Server> {
         let directory = directory.into();
         fs_err::create_dir_all(&directory)?;
         fs_err::set_permissions(&directory, Permissions::from_mode(0o755))?;
@@ -96,7 +85,6 @@ impl Server {
         )?;
         Ok(Server {
             config: Arc::from(directory.join(CONFIG)),
-            spawn: Arc::new(spawn),
         })
     }
 
@@ -111,55 +99,6 @@ impl Server {
             "-f".to_owned(),
             self.config.display().to_string(),
         ]
-    }
-
-    /// Starts `sshd -i` for a session `principal` opened, fed `input`, and returns sshd's
-    /// standard output, ended with an error where sshd exits other than with status 0.
-    ///
-    /// # Errors
-    ///
-    /// [`schema::Error::Retry`] where sshd does not start.
-    pub fn open(&self, principal: &Principal, input: Pipe) -> schema::Result<Pipe> {
-        let Child {
-            mut stdin,
-            stdout,
-            stderr,
-            status,
-        } = (self.spawn.spawn(&program("sshd"), &self.arguments()))
-            .map_err(|error| schema::Error::Retry(format!("sshd failed to start: {error}")))?;
-        let principal = principal.clone();
-        tokio::spawn(async move {
-            // An input that ends with an error closes sshd's standard input as its end does.
-            let mut input = StreamReader::new(input.map_err(io::Error::other));
-            if let Err(error) = tokio::io::copy(&mut input, &mut stdin).await {
-                debug!(%error, "session input ended");
-            }
-        });
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                debug!(%principal, "sshd: {line}");
-            }
-        });
-        let output = ReaderStream::new(stdout).map_err(|error| {
-            schema::Error::Retry(format!("sshd's output failed to read: {error}"))
-        });
-        let end = stream::once(async move { exited(status.await).map(Err) });
-        Ok(Box::pin(output.chain(end.filter_map(std::future::ready))))
-    }
-}
-
-/// Returns the error a session's stream ends with after sshd's output, from sshd's exit status:
-/// none for status 0.
-fn exited(status: io::Result<i32>) -> Option<schema::Error> {
-    match status {
-        Ok(0) => None,
-        Ok(status) => Some(schema::Error::Reject(format!(
-            "sshd exited with status {status}"
-        ))),
-        Err(error) => Some(schema::Error::Retry(format!(
-            "sshd's status failed to read: {error}"
-        ))),
     }
 }
 

@@ -1,19 +1,20 @@
 //! [`Component`], `log` as a native component of a kernel: the client everywhere, the store on the
-//! store hosts, `locket:keyvalue` for each importer ([`add_to_linker`]), and delivery to watchers.
+//! store hosts, and `locket:keyvalue` for each importer ([`add_to_linker`]); [`tell`] calls a
+//! watcher's export.
 //!
 //! The store hosts are the declaration's `stores`; a host among them opens its [`Server`] and
 //! applies the declaration's members and topics to it. The kernel's log follows the declaration:
 //! its store hosts, and its own server where it has one. Every request between kernels, a
-//! client's and Raft's alike, is a [`schema::log::Request`] from `log` to `log`, carried by
-//! [`Peers`]; the kernel that delivers it names who sent it ([`Component::handle`]). A store host
-//! admits an append or a read by the author's grant in the declaration.
+//! client's and Raft's alike, is one stream of the protocol [`ALPN`](crate::ALPN) on the
+//! kernel's endpoint, to the host the declaration lists; the kernel that accepts it names who
+//! opened it ([`Component::serve`]). A store host admits an append or a read by the author's
+//! grant in the declaration.
 //!
 //! A bucket is a topic. An importer's [`Context`] holds its principal and its grant, and every
 //! use of a topic outside the grant is `access-denied`; every event an import appends is its
 //! importer's.
 
 mod bindings;
-mod delivery;
 pub(crate) mod keyvalue;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,33 +24,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use futures::future::BoxFuture;
 use schema::declaration::{Declaration, Use};
 use schema::native::LOG;
 use schema::{Name, Placement, Principal, Topic};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime::component::{Accessor, HasData, Instance, Linker, ResourceTable};
+use wasmtime_wasi::HostWallClock;
 
 use crate::server::{DEADLINE, Inner};
-use crate::{Admit, Configuration, Event, Log, Offset, Peers, Put, Server};
+use crate::wire::Hosts;
+use crate::{Configuration, Event, Log, Offset, Put, Server};
 
 use bindings::exports::locket::keyvalue::watcher;
 
 /// The most keys `list-keys` answers.
 const PAGE: usize = 256;
-
-/// How `log` reaches the instances of its kernel: it tells a watcher each change of its topics.
-/// The kernel implements it, calling the export with [`tell`].
-pub trait Instances: Send + Sync + 'static {
-    /// Tells the watcher `watcher` of this kernel that `event`'s key holds its value, or, where
-    /// it has none, was removed.
-    ///
-    /// # Errors
-    ///
-    /// [`schema::Error::Retry`] where the instance is not running, traps or ends first.
-    fn tell(&self, watcher: &Name, event: Event) -> BoxFuture<'static, schema::Result<()>>;
-}
 
 /// The native component `log` of one kernel. Clones share the component.
 #[derive(Clone)]
@@ -65,12 +55,10 @@ struct Shared {
     /// The host of its kernel; `None` for the operator's.
     host: Option<Name>,
     dir: PathBuf,
-    now: Arc<dyn Fn() -> u64 + Send + Sync>,
-    peers: Arc<dyn PeersDyn>,
-    instances: Arc<dyn Instances>,
+    clock: Arc<dyn HostWallClock + Send + Sync>,
+    /// The kernel's endpoint, on which the logs of other kernels are reached.
+    endpoint: net::Endpoint,
     declaration: watch::Sender<Option<Arc<Declaration>>>,
-    /// The store hosts, as the newest declaration lists them.
-    stores: watch::Sender<Configuration>,
     /// Whether this host was told the locket's first declaration, which begins a new log.
     first: AtomicBool,
     /// This host's server, while it is open.
@@ -78,14 +66,13 @@ struct Shared {
     /// The log as `log` reaches it, following `stores` and `local`.
     log: Log,
     server: Mutex<Option<Arc<Server>>>,
-    deliveries: Mutex<delivery::Deliveries>,
 }
 
 impl Component {
     /// Returns `log` of the kernel of `host`, `None` for the operator's, which reaches the other
-    /// kernels' through `peers` and this kernel's instances through `instances`; opens the store
-    /// under `dir` where the declaration it is told names this host a store host; stamps events
-    /// with the time `now` returns, in milliseconds since the Unix epoch.
+    /// kernels' on `endpoint`, at the ids the declaration it is told lists; opens the store under
+    /// `dir` where the declaration names this host a store host; stamps events with `clock`'s
+    /// time.
     ///
     /// # Panics
     ///
@@ -93,34 +80,28 @@ impl Component {
     pub fn new(
         host: Option<Name>,
         dir: PathBuf,
-        now: impl Fn() -> u64 + Send + Sync + 'static,
-        peers: impl Peers,
-        instances: impl Instances,
+        endpoint: net::Endpoint,
+        clock: Arc<dyn HostWallClock + Send + Sync>,
     ) -> Component {
-        let stores = watch::Sender::new(Configuration::default());
+        let declaration = watch::Sender::new(None);
         let local = watch::Sender::new(Weak::new());
-        let peers: Arc<dyn PeersDyn> = Arc::new(peers);
         let author = own(host.as_ref());
         let log = Log::following(
             author,
             host.as_ref().map(Name::as_str),
-            stores.subscribe(),
-            Arc::new(Wire(peers.clone())),
+            Hosts::new(endpoint.clone(), declaration.subscribe()),
             local.subscribe(),
         );
         let shared = Arc::new(Shared {
             host,
             dir,
-            now: Arc::new(now),
-            peers,
-            instances: Arc::new(instances),
-            declaration: watch::Sender::new(None),
-            stores,
+            clock,
+            endpoint,
+            declaration,
             first: AtomicBool::new(false),
             local,
             log,
             server: Mutex::default(),
-            deliveries: Mutex::default(),
         });
         let converging = tokio::spawn(converging(
             Arc::downgrade(&shared),
@@ -157,19 +138,11 @@ impl Component {
         }
     }
 
-    /// Brings the component to `declaration`: its store hosts, its topics, its deliveries.
+    /// Brings the component to `declaration`: its store hosts and its topics.
     pub fn apply(&self, declaration: &Arc<Declaration>) {
         if declaration.serial == 1 {
             self.shared.first.store(true, Ordering::Relaxed);
         }
-        self.shared.stores.send_replace(Configuration {
-            members: declaration
-                .stores()
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
-            ..Configuration::default()
-        });
         self.shared
             .declaration
             .send_replace(Some(declaration.clone()));
@@ -185,16 +158,14 @@ impl Component {
         }
     }
 
-    /// Answers `request`, which `from` sent, with this host's store: the `log` of a host, or the
-    /// operator, as the kernel that delivered it names them.
-    ///
-    /// # Errors
-    ///
-    /// [`schema::Error::Retry`] where this host keeps no store now.
-    pub async fn handle(&self, from: &Principal, request: Vec<u8>) -> schema::Result<Vec<u8>> {
-        let store = self.shared.store().await;
-        let store = store.ok_or_else(|| schema::Error::Retry("no store here".into()))?;
-        Ok(store.handle(from, request).await)
+    /// Answers the one request `stream` carries, a stream of [`ALPN`](crate::ALPN), with this
+    /// host's store: `from` opened it, the `log` of a host or the operator, as the kernel that
+    /// accepted it names them. Where this host keeps no store, the stream ends unanswered, as
+    /// from a host not reached.
+    pub async fn serve(&self, from: Principal, stream: net::Stream) {
+        if let Some(store) = self.shared.store().await {
+            store.serve(&from, stream).await;
+        }
     }
 }
 
@@ -303,8 +274,8 @@ async fn converging(
 const OPENED: Duration = Duration::from_millis(100);
 
 impl Shared {
-    /// Brings the component to `declaration`: the store where this host is a store host, the
-    /// store hosts the client asks, and delivery. Returns whether it holds all of it: false where
+    /// Brings the component to `declaration`: the store where this host is a store host, and the
+    /// store hosts the client asks. Returns whether it holds all of it: false where
     /// this host's store did not open, which [`converging`] opens again.
     async fn converge(&self, declaration: &Declaration) -> bool {
         let stores: Vec<String> = declaration
@@ -328,9 +299,6 @@ impl Shared {
                 .as_ref()
                 .map_or_else(Weak::new, |server| server.downgrade()),
         );
-        if let Some(host) = &self.host {
-            lock(&self.deliveries).bring(declaration, host, &self.instances, &self.log);
-        }
         let Some(server) = server else {
             return host.is_none();
         };
@@ -369,10 +337,13 @@ impl Shared {
         if held.is_some() {
             return held;
         }
-        let now = self.now.clone();
-        let admit = Admitted(self.declaration.subscribe());
-        let wire = Wire(self.peers.clone());
-        let opened = Server::open(&self.dir, host.as_str(), wire, admit, move || now());
+        let opened = Server::open(
+            &self.dir,
+            host.as_str(),
+            self.endpoint.clone(),
+            self.declaration.subscribe(),
+            self.clock.clone(),
+        );
         match opened.await {
             Ok(server) => {
                 let server = Arc::new(server);
@@ -384,63 +355,6 @@ impl Shared {
                 None
             }
         }
-    }
-}
-
-/// [`Peers`] as the component holds them, whatever their type.
-trait PeersDyn: Send + Sync + 'static {
-    /// As [`Peers::request`].
-    fn request<'a>(
-        &'a self,
-        host: &'a str,
-        request: Vec<u8>,
-    ) -> BoxFuture<'a, std::io::Result<Vec<u8>>>;
-}
-
-impl<P: Peers> PeersDyn for P {
-    fn request<'a>(
-        &'a self,
-        host: &'a str,
-        request: Vec<u8>,
-    ) -> BoxFuture<'a, std::io::Result<Vec<u8>>> {
-        Box::pin(Peers::request(self, host, request))
-    }
-}
-
-/// The peers, as the log's client and server reach the log on another host.
-struct Wire(Arc<dyn PeersDyn>);
-
-impl Peers for Wire {
-    async fn request(&self, host: &str, request: Vec<u8>) -> std::io::Result<Vec<u8>> {
-        self.0.request(host, request).await
-    }
-}
-
-/// The store host's admission: an author's grant in the declaration it applies.
-struct Admitted(watch::Receiver<Option<Arc<Declaration>>>);
-
-impl Admitted {
-    /// Returns whether `author` is granted `topic` in one of the ways `uses` names.
-    fn uses(&self, author: &Principal, topic: &Topic, uses: &[Use]) -> bool {
-        let declaration = self.0.borrow();
-        let Some(declaration) = declaration.as_ref() else {
-            return false;
-        };
-        uses.iter()
-            .any(|&how| declaration.grants(author, topic, how))
-    }
-}
-
-impl Admit for Admitted {
-    fn appends(&self, author: &Principal, topic: &Topic) -> bool {
-        self.uses(author, topic, &[Use::Produce])
-    }
-
-    /// Returns whether the author uses the topic at all: an append reads what it is conditional
-    /// on, and each use is held to its grant where the author's import is linked.
-    fn reads(&self, author: &Principal, topic: &Topic) -> bool {
-        let uses = [Use::Read, Use::Watch, Use::Produce];
-        self.uses(author, topic, &uses)
     }
 }
 

@@ -12,14 +12,8 @@ workspace = true
 
 [dependencies]
 fs-err.workspace = true
-# A session's streams as `Pipe`s.
-futures.workspace = true
 # The SSH keys a host's seed derives.
 identity.workspace = true
-# The request of the remote shell, and how a session's stream ends.
-schema.workspace = true
-# A session's stream.
-bytes.workspace = true
 # The SSH client: a session over a stream to a host's sshd.
 russh.workspace = true
 # The process's effective user, which decides whom sshd logs in; the terminal a session attaches.
@@ -38,9 +32,6 @@ tokio = { workspace = true, features = [
   "signal",
   "sync",
 ] }
-# A `Pipe` as a reader, and a reader as a `Pipe`.
-tokio-util.workspace = true
-tracing.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]

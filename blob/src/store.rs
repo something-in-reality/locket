@@ -1,19 +1,16 @@
 //! [`Store`]: the host's blob store, iroh-blobs' own, served pull only on iroh-blobs' protocol
 //! and pulling what it lacks from other hosts through the kernel.
 //!
-//! A blob is kept while a tag holds it:
-//!
-//! - one tag per component of the kernel's release, `release/<name>`, set as the store opens;
-//! - one per blob written or read, `held/<until>/<hash>`, which is removed before a sweep once
-//!   `until`, a time in seconds since the Unix epoch, has passed: [`HELD`] after the write or the
-//!   read.
+//! A blob is kept while a tag holds it: one per blob written or read, `held/<until>/<hash>`, which
+//! is removed before a sweep once `until`, a time in seconds since the Unix epoch, has passed:
+//! [`HELD`] after the write or the read.
 //!
 //! Before each sweep the collector asks for the hashes to protect beside the tags, or whether to
 //! skip the sweep ([`Protect`]). iroh-blobs' collector deletes every blob nothing protects.
 
 use std::collections::HashSet;
 use std::io::{self, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,11 +30,13 @@ use iroh_blobs::util::{
     AsyncReadRecvStream, AsyncReadRecvStreamExtra, AsyncWriteSendStream, AsyncWriteSendStreamExtra,
 };
 use iroh_blobs::{Hash, HashAndFormat};
+use net::Stream as Wired;
 use schema::Principal;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch};
+use wasmtime_wasi::HostWallClock;
 
-use crate::{Clock, Error, Network, Stream as Wired};
+use crate::{Error, Kernels};
 
 /// How long a blob written or read is held: a day.
 const HELD: Duration = Duration::from_hours(24);
@@ -47,12 +46,6 @@ pub const COLLECT: Duration = Duration::from_hours(1);
 
 /// The prefix of a tag that holds a blob read until a time.
 const HELD_TAGS: &str = "held/";
-
-/// The prefix of a tag that holds a component of the kernel's release.
-const RELEASE_TAGS: &str = "release/";
-
-/// The file of a component in a release directory, under the component's name.
-const RELEASE_FILE: &str = "component.wasm";
 
 /// A question the collector asks before each sweep: the hashes to protect beside the tags, or
 /// `None` to skip the sweep.
@@ -68,15 +61,15 @@ pub enum Room {
 }
 
 /// A host's blob store: iroh-blobs' own, which pulls what it lacks from the stores of other
-/// kernels through `network`.
+/// kernels on the kernel's endpoint.
 #[derive(Clone)]
 pub(crate) struct Store {
     blobs: iroh_blobs::api::Store,
     room: Room,
     /// `blob`'s own principal, whose kernel is this one.
     own: Principal,
-    network: Arc<dyn Network>,
-    clock: Arc<dyn Clock>,
+    kernels: Kernels,
+    clock: Arc<dyn HostWallClock + Send + Sync>,
     /// The collector's runs begun.
     #[cfg(feature = "test-utils")]
     runs: Arc<watch::Sender<u64>>,
@@ -92,7 +85,7 @@ impl std::fmt::Debug for Store {
 
 impl Store {
     /// Opens or creates the store in `room` of the kernel `own` is of, which pulls through
-    /// `network`, holds by `clock`'s time, and sweeps each `every`; returns it, and the questions
+    /// `kernels`, holds by `clock`'s time, and sweeps each `every`; returns it, and the questions
     /// its collector asks.
     ///
     /// # Errors
@@ -101,8 +94,8 @@ impl Store {
     pub(crate) async fn open(
         room: Room,
         own: Principal,
-        network: Arc<dyn Network>,
-        clock: Arc<dyn Clock>,
+        kernels: Kernels,
+        clock: Arc<dyn HostWallClock + Send + Sync>,
         every: Duration,
     ) -> io::Result<(Store, mpsc::Receiver<Protect>)> {
         let (protect, asked) = mpsc::channel(1);
@@ -128,7 +121,7 @@ impl Store {
             blobs,
             room,
             own,
-            network,
+            kernels,
             clock,
             #[cfg(feature = "test-utils")]
             runs: counted,
@@ -142,51 +135,6 @@ impl Store {
         let mut runs = self.runs.subscribe();
         let begun = *runs.borrow_and_update();
         drop(runs.wait_for(|runs| *runs >= begun + 2).await);
-    }
-
-    /// Adds each component of the release in `dir`, `<name>/component.wasm`, and holds it by
-    /// the tag `release/<name>` in place of the tags of an earlier release.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a file that does not read, or of the store.
-    pub(crate) async fn release(&self, dir: &Path) -> io::Result<()> {
-        self.blobs
-            .tags()
-            .delete_prefix(RELEASE_TAGS)
-            .await
-            .map_err(io::Error::other)?;
-        for entry in std::fs::read_dir(dir)? {
-            let entry = entry?;
-            let path = std::path::absolute(entry.path().join(RELEASE_FILE))?;
-            if !path.is_file() {
-                continue;
-            }
-            let name = entry.file_name();
-            let tag = format!("{RELEASE_TAGS}{}", name.to_string_lossy());
-            self.blobs
-                .add_path(path)
-                .with_named_tag(tag)
-                .await
-                .map_err(io::Error::other)?;
-        }
-        Ok(())
-    }
-
-    /// Returns the bytes of the blob `hash`, pulled first from `providers` in order where the
-    /// store lacks it, and held for [`HELD`].
-    ///
-    /// # Errors
-    ///
-    /// As [`Store::fetch`], and [`Error::Store`] where the store fails to read it.
-    pub(crate) async fn bytes(
-        &self,
-        hash: schema::Hash,
-        providers: &[Principal],
-    ) -> Result<Bytes, Error> {
-        self.fetch(hash, providers).await?;
-        let bytes = self.blobs.get_bytes(iroh(hash)).await;
-        bytes.map_err(|error| Error::Store(error.into()))
     }
 
     /// Returns a reader of the `length` bytes of the blob `hash` from `start`, pulled first from
@@ -285,7 +233,7 @@ impl Store {
             hash,
             ChunkRangesSeq::from_ranges([ChunkRanges::last_chunk()]),
         );
-        let stream = self.network.open(provider).await.map_err(Error::Network)?;
+        let stream = self.kernels.open(provider).await.map_err(Error::Network)?;
         let got = self
             .blobs
             .remote()
@@ -297,7 +245,7 @@ impl Store {
         let local = self.blobs.remote().local(hash).await;
         let local = local.map_err(|error| Error::Store(error.into()))?;
         fits(size.saturating_sub(local.local_bytes()), self.available()?)?;
-        let stream = self.network.open(provider).await.map_err(Error::Network)?;
+        let stream = self.kernels.open(provider).await.map_err(Error::Network)?;
         let got = self.blobs.remote().fetch(pair(stream), hash).complete();
         got.await.map_err(|error| Error::Pull(error.into()))?;
         Ok(())

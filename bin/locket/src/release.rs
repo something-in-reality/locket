@@ -1,8 +1,8 @@
 //! [`Release`]: the components and the images the command is installed with.
 //!
 //! The release's directory of components holds, for each, `<name>/component.wasm` beside the
-//! `world.wit`, `deps/` and `component.toml` of its source: what it states ([`Release::stated`])
-//! and its WebAssembly, named by its hash ([`Release::objects`]). Its directory of images holds
+//! `world.wit`, `deps/` and `component.toml` of its source, which state it ([`Release::stated`]):
+//! the kernel reads the WebAssembly from there. Its directory of images holds
 //! each Linux platform's base image, named by [`manifest::image`], which a provider makes a
 //! machine from.
 
@@ -11,9 +11,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use manifest::{Component, Stated};
-use schema::blob::Object;
+use schema::Name;
 use schema::declaration::World;
-use schema::{Hash, Name};
 use wit_parser::{Resolve, WorldItem, WorldKey};
 
 /// The file of a component's WebAssembly in its directory of the release.
@@ -72,26 +71,6 @@ impl Release {
         }
         Ok(stated)
     }
-
-    /// Returns the blob of each component of the release: the hash and size of its WebAssembly.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error where a `component.wasm` does not read.
-    pub fn objects(&self) -> Result<BTreeMap<Name, Object>> {
-        let mut objects = BTreeMap::new();
-        for (name, directory) in self.each()? {
-            let path = directory.join(WASM);
-            let bytes = std::fs::read(&path)
-                .with_context(|| format!("failed to read `{}`", path.display()))?;
-            let object = Object {
-                hash: Hash::of(&bytes),
-                size: bytes.len() as u64,
-            };
-            objects.insert(name, object);
-        }
-        Ok(objects)
-    }
 }
 
 /// Returns the interfaces the one world of the package in `directory` imports and exports, as its
@@ -131,8 +110,8 @@ fn world(directory: &Path) -> Result<World> {
 mod tests {
     use super::*;
 
-    // A component of the release states the world of its source and its `component.toml`, and
-    // is named by the hash of its WebAssembly; a directory with no WebAssembly is none.
+    // A component of the release states the world of its source and its `component.toml`; a
+    // directory with no WebAssembly is none.
     #[test]
     fn a_component_of_the_release_states_its_world_and_component_toml() {
         let directory = tempfile::tempdir().expect("a directory");
@@ -166,15 +145,5 @@ mod tests {
             }
         );
         assert_eq!(greeter.component.memory, 1 << 20);
-        assert_eq!(
-            release.objects().expect("it reads"),
-            BTreeMap::from([(
-                Name::from_static("greeter"),
-                Object {
-                    hash: Hash::of(b"\0asm"),
-                    size: 4
-                }
-            )])
-        );
     }
 }

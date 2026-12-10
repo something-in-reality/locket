@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds the runtime's test components for wasm32-wasip3, release, into
-# runtime/guests/target/wasm32-wasip3/release, where the runtime's tests in tests/ read them.
+# Builds the kernel's test components for wasm32-wasip3, release, into
+# kernel/guests/target/wasm32-wasip3/release, where the kernel's tests in tests/ read them.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 exec "$here/../../nix/cg" build --manifest-path "$here/Cargo.toml" --target wasm32-wasip3 --release "$@"

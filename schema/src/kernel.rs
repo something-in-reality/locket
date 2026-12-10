@@ -53,7 +53,7 @@ pub struct Status {
 }
 
 impl Event for Status {
-    const TOPIC: Topic = Topic::from_static("locket:status@1");
+    const TOPIC: Topic = Topic::from_static("locket:status@2");
     type Key = Name;
 
     fn key(&self) -> Name {
@@ -61,7 +61,7 @@ impl Event for Status {
     }
 }
 
-/// Whether a component runs.
+/// Whether a component runs as the declaration states it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum State {
     /// It serves requests.
@@ -70,6 +70,9 @@ pub enum State {
     Waiting(String),
     /// It trapped or failed to load, and is restarted with backoff.
     Restarting(String),
+    /// Its instance of an earlier statement serves requests, and the instance of the statement
+    /// the declaration makes is not loaded yet, and why. It is loaded again with backoff.
+    Replacing(String),
 }
 
 /// A line a component wrote to standard error.
@@ -101,8 +104,8 @@ mod tests {
         expect![[r#"
             Declare 8fd021b5b77504b6
             Declared ae7e02864c3264af
-            Status 19631431df8dbee9
-            State 3c56316c0d52db97
+            Status 38521e8dc4cfc7c7
+            State 178a6a11b0fc9721
             Diagnostic 468167a47749db33
         "#]]
         .assert_eq(&schemas!(Declare, Declared, Status, State, Diagnostic));

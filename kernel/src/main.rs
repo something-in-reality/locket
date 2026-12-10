@@ -87,6 +87,7 @@ async fn run(arguments: Arguments) -> Result<(), Failure> {
     let endpoint = net::Endpoint::builder(credential.seed().endpoint_key())
         .relay(credential.relay().cloned())
         .port(arguments.port)
+        .alpns(kernel::ALPNS)
         .bind()
         .await
         .map_err(Failure::Endpoint)?;

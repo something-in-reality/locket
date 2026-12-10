@@ -9,9 +9,8 @@ use anyhow::{Context as _, Result, anyhow};
 use bytes::Bytes;
 use futures::stream::MapErr;
 use futures::{StreamExt as _, TryStreamExt as _};
-use identity::EndpointId;
 use jiff::{SignedDuration, Timestamp};
-use kernel::{Message, Pipe};
+use kernel::{Kernel, Message, Pipe};
 use log::{Item, Offset};
 use schema::declaration::Declaration;
 use schema::kernel::Diagnostic;
@@ -198,19 +197,18 @@ impl Command {
         Ok(Exit::Converged)
     }
 
-    /// Opens a stream to the sshd of the host `host`: derives the host's endpoint id from the key
-    /// and the locket's name, binds an endpoint under the locket's key on its relay, and sends
-    /// the host's `ssh` the request [`Open`]. Starts no kernel, and reads no log.
+    /// Opens a stream to the sshd of the host `host`: starts the operator's kernel with no
+    /// component and its store in memory, under the locket's key on its relay, and sends the
+    /// host's `ssh` the request [`Open`], to the endpoint id the key derives for the host. Reads
+    /// no log.
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`Command::reach`], of the endpoint, and of the request.
+    /// Returns the errors of [`Command::reach`], of the endpoint, the kernel and the request.
     pub async fn connect(self, host: &Name) -> Result<Connection> {
         let reach = self.reach()?;
-        let seed = reach.seed(&self.root).child(host);
-        let keys = ssh::Keys::from(&seed);
-        let peer = EndpointId::from(seed.id());
-        let endpoint = deploy::builder(
+        let keys = ssh::Keys::from(&reach.seed(&self.root).child(host));
+        let kernel = deploy::builder(
             &self.root,
             &reach,
             self.operator,
@@ -218,7 +216,10 @@ impl Command {
             BTreeMap::new(),
         )
         .await?
-        .into_endpoint();
+        .room(kernel::Room::Memory(0))
+        .start()
+        .await
+        .context("failed to start the kernel")?;
         let (input, writer) = tokio::io::simplex(BUFFER);
         let input: Pipe = Box::pin(
             ReaderStream::new(input).map_err(|error| schema::Error::Retry(error.to_string())),
@@ -227,8 +228,12 @@ impl Command {
             value: Open,
             streams: vec![input],
         };
-        let ssh = Name::from_static(native::SSH);
-        let response = kernel::call::<Open>(&endpoint, peer, &ssh, message)
+        let (sender, ssh) = (
+            Name::from_static(native::KERNEL),
+            Name::from_static(native::SSH),
+        );
+        let response = kernel
+            .request::<Open>(&sender, Some(host), &ssh, message)
             .await
             .map_err(|error| anyhow!(error).context(format!("failed to reach `{host}`")))?;
         let output = response
@@ -241,7 +246,7 @@ impl Command {
         Ok(Connection {
             stream: tokio::io::join(output, writer),
             keys,
-            endpoint,
+            kernel,
         })
     }
 
@@ -255,12 +260,12 @@ impl Command {
         let Connection {
             stream,
             keys,
-            endpoint,
+            kernel,
         } = self.connect(host).await?;
         let session = ssh::Session::connect(stream, &keys, user).await?;
         let exit = session.attach(argv).await?;
         session.close().await?;
-        endpoint.close().await;
+        kernel.stop().await;
         Ok(exit.code())
     }
 }
@@ -273,18 +278,19 @@ pub type Stream = tokio::io::Join<
 >;
 
 /// A host's sshd reached: the stream to it, the keys of its sshd and of the operator's session,
-/// which the key derives, and the endpoint the stream is carried on, open while it lives.
+/// which the key derives, and the operator's kernel the stream is carried by, running while it
+/// lives.
 pub struct Connection {
     /// The stream.
     pub stream: Stream,
     keys: ssh::Keys,
-    endpoint: net::Endpoint,
+    kernel: Kernel,
 }
 
 impl std::fmt::Debug for Connection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Connection")
-            .field("endpoint", &self.endpoint)
+            .field("kernel", &self.kernel)
             .finish_non_exhaustive()
     }
 }

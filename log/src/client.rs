@@ -11,18 +11,18 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use futures::stream::{self, Stream};
+use schema::declaration::Declaration;
 use schema::native::LOG;
 use schema::{Name, Placement, Principal, Topic};
 use serde::de::DeserializeOwned;
 use tokio::sync::watch;
 
-use crate::Peers;
 use crate::consensus::encode;
 use crate::error::{Error, Failure, Result};
-use crate::event::{Configuration, Event, Offset, Put};
-use crate::server::Inner;
+use crate::event::{Event, Offset, Put};
+use crate::server::{DEADLINE, Inner};
 use crate::table::{Item, Table};
-use crate::wire::{Operation, Request, Transport};
+use crate::wire::{Hosts, Operation, Request};
 
 /// The most events one read of a subscription takes.
 const PAGE: usize = 256;
@@ -49,9 +49,9 @@ pub struct Log {
 struct Client {
     /// The host the kernel is of; `None` for the operator's.
     host: Option<String>,
-    stores: watch::Receiver<Configuration>,
-    peers: Arc<dyn Transport>,
-    /// The server on this host, which is reached without `peers`, while it is open.
+    /// The store hosts, as the newest declaration lists them, and how they are reached.
+    hosts: Hosts,
+    /// The server on this host, which is reached directly, while it is open.
     local: watch::Receiver<Weak<Inner>>,
     /// The store host to ask first: the one that last answered, or the one after the store host
     /// that last could not be reached.
@@ -59,45 +59,43 @@ struct Client {
 }
 
 impl Log {
-    /// Returns the log as `author` reaches it, whose store hosts are `stores` in the
-    /// declaration's order, reached through `peers`.
+    /// Returns the log as `author` reaches it from a kernel that keeps no store: the store hosts
+    /// each declaration `declaration` holds lists, in its order, reached on `endpoint`.
     #[must_use]
-    pub fn new(author: Principal, stores: Vec<String>, peers: impl Peers) -> Log {
-        let configuration = Configuration {
-            members: stores,
-            ..Configuration::default()
-        };
+    pub fn new(
+        author: Principal,
+        endpoint: net::Endpoint,
+        declaration: watch::Receiver<Option<Arc<Declaration>>>,
+    ) -> Log {
         let local = watch::channel(Weak::new()).1;
-        let stores = watch::channel(configuration).1;
+        let hosts = Hosts::new(endpoint, declaration);
         Log {
-            inner: Client::following(None, stores, Arc::new(peers), local),
+            inner: Client::following(None, hosts, local),
             author,
         }
     }
 
     /// Returns the log as `author`, of the server's host, reaches it.
     pub(crate) fn local(inner: &Arc<Inner>, author: Principal) -> Log {
-        let stores = inner.configuration();
         let local = watch::channel(Arc::downgrade(inner)).1;
         let host = Some(inner.host().to_owned());
         Log {
-            inner: Client::following(host, stores, inner.peers(), local),
+            inner: Client::following(host, inner.hosts(), local),
             author,
         }
     }
 
     /// Returns the log of the kernel of `host`, `None` for the operator's, as `author` reaches
-    /// it: its store hosts are the members `stores` holds, and its own server the one `local`
-    /// holds, as each changes.
+    /// it: its store hosts are those `hosts` lists, and its own server the one `local` holds, as
+    /// each changes.
     pub(crate) fn following(
         author: Principal,
         host: Option<&str>,
-        stores: watch::Receiver<Configuration>,
-        peers: Arc<dyn Transport>,
+        hosts: Hosts,
         local: watch::Receiver<Weak<Inner>>,
     ) -> Log {
         Log {
-            inner: Client::following(host.map(str::to_owned), stores, peers, local),
+            inner: Client::following(host.map(str::to_owned), hosts, local),
             author,
         }
     }
@@ -266,24 +264,22 @@ impl fmt::Debug for Log {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Log")
             .field("author", &self.author)
-            .field("stores", &self.inner.stores.borrow().members)
+            .field("stores", &self.inner.hosts.stores())
             .finish_non_exhaustive()
     }
 }
 
 impl Client {
     /// Returns the client of the kernel of `host`, `None` for the operator's, whose store hosts
-    /// are the members `stores` holds, and whose own server is the one `local` holds.
+    /// are those `hosts` lists, and whose own server is the one `local` holds.
     fn following(
         host: Option<String>,
-        stores: watch::Receiver<Configuration>,
-        peers: Arc<dyn Transport>,
+        hosts: Hosts,
         local: watch::Receiver<Weak<Inner>>,
     ) -> Arc<Client> {
         Arc::new(Client {
             host,
-            stores,
-            peers,
+            hosts,
             local,
             first: Mutex::new(None),
         })
@@ -295,14 +291,14 @@ impl Client {
     /// failure ends the call, as the store may have done what it was asked. A store host that
     /// knows no leader did nothing, and is passed over.
     async fn call<T: DeserializeOwned>(&self, request: Vec<u8>, repeatable: bool) -> Result<T> {
-        let stores = self.stores.borrow().members.clone();
+        let stores = self.hosts.stores();
         let first = self.first().filter(|first| stores.contains(first));
         let order = first
             .iter()
             .chain(stores.iter().filter(|&store| Some(store) != first.as_ref()));
         let mut reason = String::from("no store host is configured");
         for host in order {
-            match self.send(host, request.clone()).await {
+            match self.send(host, &request).await {
                 Ok(answer) => {
                     let answer = postcard::from_bytes::<Result<T, Failure>>(&answer);
                     match answer.map_err(Error::Wire)? {
@@ -329,20 +325,27 @@ impl Client {
     }
 
     /// Sends `request` to the log on `host`: the server on this host directly, as this host's
-    /// `log`, any other through the peers.
-    async fn send(&self, host: &str, request: Vec<u8>) -> io::Result<Vec<u8>> {
-        let local = self.local.borrow().upgrade();
-        if let Some(own) = &self.host
-            && host == own
-            && let Some(server) = local
-        {
-            let from = Principal::Component(Placement {
-                component: Name::from_static(LOG),
-                host: own.parse().map_err(io::Error::other)?,
-            });
-            return Ok(server.handle(&from, request).await);
-        }
-        self.peers.send(host, request).await
+    /// `log`, once it is open, any other on the endpoint.
+    ///
+    /// # Errors
+    ///
+    /// [`io::ErrorKind::NotConnected`] where this host's server is not open within
+    /// [`DEADLINE`]; the endpoint's error where another host is not reached.
+    async fn send(&self, host: &str, request: &[u8]) -> io::Result<Vec<u8>> {
+        let Some(own) = self.host.as_deref().filter(|&own| own == host) else {
+            return self.hosts.send(host, request).await;
+        };
+        let mut local = self.local.clone();
+        let opened = local.wait_for(|server| server.strong_count() > 0);
+        drop(tokio::time::timeout(DEADLINE, opened).await);
+        let server = local.borrow().upgrade().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotConnected, "this host's store is not open")
+        })?;
+        let from = Principal::Component(Placement {
+            component: Name::from_static(LOG),
+            host: own.parse().map_err(io::Error::other)?,
+        });
+        Ok(server.handle(&from, request).await)
     }
 
     /// Returns the store host to ask first.

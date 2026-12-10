@@ -17,6 +17,8 @@ test-utils = ["dep:rand", "dep:tokio-util"]
 [dependencies]
 # An endpoint's key and id, and the locket's relay.
 identity.workspace = true
+# The error a stream ends with.
+schema.workspace = true
 iroh.workspace = true
 bytes.workspace = true
 futures.workspace = true

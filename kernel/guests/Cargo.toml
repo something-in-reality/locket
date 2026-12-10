@@ -1,5 +1,5 @@
-# The components the runtime's tests run, a workspace of its own outside the root's members:
-# `runtime/guests/build` builds them for wasm32-wasip3 into target/wasm32-wasip3/release here.
+# The components the kernel's tests run, a workspace of its own outside the root's members:
+# `kernel/guests/build` builds them for wasm32-wasip3 into target/wasm32-wasip3/release here.
 [workspace]
 resolver = "3"
 members = ["bind", "prover", "run", "settings", "site", "web"]

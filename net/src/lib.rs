@@ -1,13 +1,15 @@
 //! Hosts joined: an [`Endpoint`] on iroh, or in memory, between kernels.
 //!
 //! An endpoint carries two things to a peer, each named by the peer's [`EndpointId`]: a
-//! [`Message`], its bytes and its streams, whose answer is a message
+//! [`Message`], its value's bytes and its streams, whose answer is a message
 //! ([`Endpoint::call`]); and a [`Stream`] of another protocol, named by its ALPN
-//! ([`Endpoint::open`]). It hands each that arrives to its [`Handler`] ([`Endpoint::serve`]): a
-//! message from any peer, and a protocol's stream from a peer the handler answers is a member.
+//! ([`Endpoint::open`]). It hands over each that arrives, with the peer it is from, as an
+//! [`Incoming`] ([`Endpoint::accept`]): a message from any peer, and a stream of each protocol
+//! its builder names ([`Builder::alpns`]).
 //!
-//! `net` does not know what a message holds: its bytes, and how a stream among them ends with
-//! an error ([`Error::Ended`]), are the bytes the sender gave.
+//! `net` does not know what a message's value holds: its bytes are the bytes the sender gave. A
+//! stream among them ends with the [`schema::Error`] its writer ended it with, or with the
+//! transport's failure as one ([`Pipe`]).
 //!
 //! # Examples
 //!
@@ -26,9 +28,6 @@
 //! # }
 //! ```
 
-use futures::future::BoxFuture;
-use identity::EndpointId;
-
 mod endpoint;
 mod error;
 mod iroh;
@@ -36,25 +35,10 @@ mod iroh;
 mod memory;
 mod message;
 
-pub use endpoint::{Builder, Endpoint};
+pub use endpoint::{Builder, Endpoint, Incoming};
 pub use error::{Error, Result};
 #[cfg(feature = "test-utils")]
 pub use iroh::Loopback;
 #[cfg(feature = "test-utils")]
 pub use memory::Network;
 pub use message::{Message, Pipe, Stream};
-
-/// What an endpoint hands each message and each protocol's stream that arrives.
-pub trait Handler: Send + Sync + 'static {
-    /// Returns the ALPN of each protocol beside messages whose streams it is handed.
-    fn alpns(&self) -> &'static [&'static [u8]];
-
-    /// Answers `message` from `peer`.
-    fn call(&self, peer: EndpointId, message: Message) -> BoxFuture<'static, Message>;
-
-    /// Returns whether `peer` is a member, whose streams of a protocol it is handed.
-    fn member(&self, peer: EndpointId) -> bool;
-
-    /// Serves `stream`, one stream of the protocol `alpn` that `peer`, a member, opened.
-    fn open(&self, peer: EndpointId, alpn: &[u8], stream: Stream) -> BoxFuture<'static, ()>;
-}

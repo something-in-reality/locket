@@ -1,32 +1,28 @@
-//! The runtime on the test locket, each test named as the rule it states.
+//! The kernel on the test locket, each test named as the rule it states.
 //!
-//! The components are built first, by `runtime/guests/build`, and read from
-//! `runtime/guests/target/wasm32-wasip3/release`: `site` imports `verify:prover/prover`, which
-//! `prover` exports, and `web` exports `wasi:http/handler`.
+//! The components are built first, by `kernel/guests/build`, and read from
+//! `kernel/guests/target/wasm32-wasip3/release`: `site` imports `verify:prover/prover`, which
+//! `prover` exports, and `web` exports `wasi:http/handler`. The tests send as the principal
+//! [`TEST`], a native component declared with no code.
 
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Empty};
-use kernel::test::Locket;
-use kernel::{Kernel, Message};
+use kernel::test::{App, Locket, Output};
+use kernel::{Kernel, Message, Pipe};
 use log::{Offset, Put};
-use runtime::{Importer, Native, State};
 use schema::Schema;
-use schema::declaration::{Mode, Setting, Signed, World};
+use schema::declaration::{Mode, Setting, Signed, Source, World};
 use schema::interface::HTTP_HANDLER;
 use schema::kernel::{Declare, Diagnostic, State as Running, Status};
-use schema::native::KERNEL;
-use schema::native::Request;
+use schema::native::{KERNEL, Request, SSH};
+use schema::ssh::Open;
 use schema::{Error, Event as _, Name, Topic};
 use serde::{Deserialize, Serialize};
-use tokio::sync::oneshot;
-use tokio_util::task::AbortOnDropHandle;
-use wasmtime::component::{Accessor, ComponentType, FutureReader, Lift, Lower, StreamReader};
 
 /// The interface the site imports and the prover exports.
 const PROVER: &str = "verify:prover/prover@1.0.0";
@@ -34,7 +30,7 @@ const PROVER: &str = "verify:prover/prover@1.0.0";
 /// What the site exports to the tests.
 const RUN: &str = "link:site/run";
 
-/// The native component the tests send as.
+/// The principal the tests send as.
 const TEST: &str = "test";
 
 /// The bytes each guest's memory grows to at most.
@@ -59,10 +55,7 @@ struct Workload {
 }
 
 /// `verify:prover/prover`'s `proof`.
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, ComponentType, Lift, Lower,
-)]
-#[component(record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 struct Proof {
     digest: Vec<u8>,
     took: u64,
@@ -118,46 +111,11 @@ impl Request for ProverCheck {
     type Response = bool;
 }
 
-/// A locket of the tests, and the runtime's kernel of [`Test`] on each host, which the tests
-/// send as.
-struct Run {
-    locket: Locket,
-    senders: Senders,
-}
-
-impl std::ops::Deref for Run {
-    type Target = Locket;
-
-    fn deref(&self) -> &Locket {
-        &self.locket
-    }
-}
-
-/// The runtime's kernel of each host's [`Test`], by host.
-type Senders = Arc<Mutex<BTreeMap<String, runtime::Kernel>>>;
-
-/// Returns the native component [`Test`] of `host`, made with `kernel`, which `senders` keeps.
-fn test(senders: &Senders) -> impl Fn(&str, runtime::Kernel) -> Test + Send + Sync + 'static {
-    let senders = senders.clone();
-    move |host, kernel| {
-        let mut held = senders.lock().expect("the senders' lock");
-        held.insert(host.to_owned(), kernel);
-        Test
-    }
-}
-
 /// Returns the file of the guest `name`.
 fn guest(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../runtime/guests/target/wasm32-wasip3/release")
+        .join("../kernel/guests/target/wasm32-wasip3/release")
         .join(format!("guest_{name}.wasm"))
-}
-
-/// The native component the tests send as, which exports nothing.
-struct Test;
-
-impl Native for Test {
-    const NAME: &'static str = TEST;
 }
 
 /// Returns the world that imports `imports` and exports nothing.
@@ -169,9 +127,8 @@ fn importing(imports: &[&str]) -> World {
 }
 
 /// Returns a locket of `hosts`, with the site on `site` and the prover on `prover` where it is
-/// named, each bounded to [`MEMORY`], and [`Test`] on every host; joined by iroh where `iroh`.
-async fn built(hosts: &[&str], site: &str, prover: Option<&str>, iroh: bool) -> Run {
-    let senders = Senders::default();
+/// named, each bounded to [`MEMORY`], and [`TEST`] on every host; joined by iroh where `iroh`.
+async fn built(hosts: &[&str], site: &str, prover: Option<&str>, iroh: bool) -> Locket {
     let mut builder = Locket::builder().seed(3);
     for host in hosts {
         builder = builder.host(host);
@@ -179,7 +136,7 @@ async fn built(hosts: &[&str], site: &str, prover: Option<&str>, iroh: bool) -> 
     if iroh {
         builder = builder.iroh();
     }
-    builder = builder.native(hosts, importing(&[RUN]), test(&senders));
+    builder = builder.principal(TEST, hosts, importing(&[RUN]));
     builder = builder.component("site", guest("site"), &[site]);
     builder = builder.edit("site", |site| site.memory = MEMORY);
     if let Some(prover) = prover {
@@ -188,30 +145,23 @@ async fn built(hosts: &[&str], site: &str, prover: Option<&str>, iroh: bool) -> 
     }
     let locket = builder.build().await;
     within(60, locket.running()).await;
-    Run { locket, senders }
+    locket
 }
 
-/// Returns the runtime's kernel of [`Test`] on the host `one`, where the site runs.
-fn run(run: &Run) -> runtime::Kernel {
-    sender(run, "one")
+/// Returns the kernel of the host `one`, where the site runs.
+fn run(locket: &Locket) -> Kernel {
+    locket.host("one")
 }
 
-/// Returns the runtime's kernel of [`Test`] on `host`.
-fn sender(run: &Run, host: &str) -> runtime::Kernel {
-    let senders = run.senders.lock().expect("the senders' lock");
-    senders[host].clone()
-}
-
-/// Asks the site `request`, from [`Test`] on `kernel`'s host.
+/// Asks the site `request`, from [`TEST`] on `kernel`'s host.
 async fn ask<R: Request>(
-    kernel: &runtime::Kernel,
+    kernel: &Kernel,
     request: impl Into<Message<R>>,
 ) -> Result<R::Response, Error> {
     let (test, site) = (Name::from_static(TEST), Name::from_static("site"));
     let response = kernel.request(&test, None, &site, request).await;
     response.map(|response| response.value)
 }
-
 /// Returns a workload whose every field holds a value.
 fn workload(tags: &[&str]) -> Workload {
     Workload {
@@ -248,7 +198,7 @@ async fn within<T>(seconds: u64, future: impl Future<Output = T>) -> T {
 }
 
 /// Asks the site to check, and to prove over a kilobyte.
-async fn requests_are_answered(run: &runtime::Kernel) {
+async fn requests_are_answered(run: &Kernel) {
     let checked: Result<bool, Error> = ask(run, Check(proof(b"x"))).await;
     assert_eq!(checked, Ok(true));
     let workload = workload(&["a", "bc"]);
@@ -269,7 +219,7 @@ async fn requests_are_answered(run: &runtime::Kernel) {
 }
 
 /// Asks the site to prove over 5 MiB each way at once.
-async fn streams_flow(run: &runtime::Kernel) {
+async fn streams_flow(run: &Kernel) {
     let tally: Tally = within(60, ask(run, Prove(workload(&[]), FIVE_MIB)))
         .await
         .expect("the prover proves");
@@ -282,7 +232,7 @@ async fn streams_flow(run: &runtime::Kernel) {
 }
 
 /// Asks the site to prove over a kilobyte, its input ending `ok`, then `err(reject(..))`.
-async fn ends_are_carried(run: &runtime::Kernel) {
+async fn ends_are_carried(run: &Kernel) {
     let clean: Tally = within(10, ask(run, Prove(workload(&[]), 1024u64)))
         .await
         .expect("the prover proves");
@@ -417,12 +367,105 @@ async fn a_trapped_instance_is_restarted_and_its_requests_in_flight_are_answered
     assert!(within(10, restarted).await);
 }
 
+/// Returns the status and the body of the response to a `GET` of `http://app.test/` that
+/// [`TEST`] on `locket`'s host `one` sends through its imported `wasi:http/handler`.
+async fn fetched(locket: &Locket) -> (http::StatusCode, Bytes) {
+    let body = Empty::<Bytes>::new()
+        .map_err(|never| match never {})
+        .boxed_unsync();
+    let request = http::Request::get("http://app.test/served").body(body);
+    let request = request.expect("the request is whole");
+    let test = Name::from_static(TEST);
+    let response = within(10, locket.http_from("one", &test, request)).await;
+    let status = response.status();
+    let body = response.into_body().collect().await;
+    (status, body.expect("the body is read").to_bytes())
+}
+
+/// Asks the app `app` on `locket`'s host `one` to check a proof, from [`TEST`].
+async fn checked(locket: &Locket) -> Result<bool, Error> {
+    let (test, app) = (Name::from_static(TEST), Name::from_static("app"));
+    let checked = locket
+        .host("one")
+        .request(&test, None, &app, ProverCheck(proof(b"x")))
+        .await;
+    checked.map(|checked| checked.value)
+}
+
+/// Waits until `locket`'s host `one` shows `component` in a state `holds` is true of.
+async fn shown(locket: &Locket, component: &str, holds: impl Fn(&Running) -> bool) {
+    while !locket
+        .host("one")
+        .status()
+        .components
+        .get(component)
+        .is_some_and(&holds)
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_component_reaches_nothing_its_world_does_not_import() {
-    let senders = Senders::default();
+async fn an_app_restated_serves_from_its_old_instance_until_its_new_file_is_held_and_runs() {
     let locket = Locket::builder()
         .host("one")
-        .native(&["one"], importing(&[RUN]), test(&senders))
+        .principal(TEST, &["one"], importing(&[PROVER, HTTP_HANDLER]))
+        .app("app", guest("prover"), &["one"])
+        .edit("app", |app| app.names = vec!["app.test".into()])
+        .build()
+        .await;
+    within(60, locket.running()).await;
+    assert_eq!(checked(&locket).await, Ok(true));
+
+    let web = App::read("app", guest("web")).await;
+    let mut restated = locket.declaration().clone();
+    restated.serial = 2;
+    let component = restated
+        .components
+        .get_mut("app")
+        .expect("`app` is declared");
+    component.source = Source::Store(web.path.clone());
+    component.world = web.world.clone();
+    component.world.exports.push(PROVER.into());
+    locket.declare(&restated);
+    within(
+        30,
+        shown(&locket, "app", |state| {
+            matches!(state, Running::Replacing(_))
+        }),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let status = locket.host("one").status();
+    assert!(
+        matches!(status.components["app"], Running::Replacing(_)),
+        "its new file is absent: {status:?}"
+    );
+    assert_eq!(checked(&locket).await, Ok(true), "the old instance checks");
+    let (status, _) = fetched(&locket).await;
+    assert_eq!(
+        status,
+        http::StatusCode::NOT_FOUND,
+        "the old instance has no handler"
+    );
+
+    locket.place("one", &web);
+    within(
+        30,
+        shown(&locket, "app", |state| *state == Running::Running),
+    )
+    .await;
+    let (status, body) = fetched(&locket).await;
+    assert_eq!((status, &body[..]), (http::StatusCode::OK, &b"/served"[..]));
+    let checked = checked(&locket).await;
+    assert!(matches!(checked, Err(Error::Reject(_))), "{checked:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_component_reaches_nothing_its_world_does_not_import() {
+    let locket = Locket::builder()
+        .host("one")
+        .principal(TEST, &["one"], importing(&[RUN]))
         .component("site", guest("site"), &["one"])
         .component("prover", guest("prover"), &["one"])
         .edit("site", |site| {
@@ -430,7 +473,6 @@ async fn a_component_reaches_nothing_its_world_does_not_import() {
         })
         .build()
         .await;
-    let locket = Run { locket, senders };
     let refused = async {
         loop {
             let status = locket.host("one").status();
@@ -454,7 +496,8 @@ async fn a_request_from_a_host_the_declaration_does_not_place_the_sender_on_is_r
         Name::from_static("prover"),
     );
     for (host, admitted) in [("one", true), ("three", false)] {
-        let checked = sender(&locket, host)
+        let checked = locket
+            .host(host)
             .request(&site, Some(&two), &prover, ProverCheck(proof(b"x")))
             .await;
         if admitted {
@@ -474,7 +517,7 @@ async fn a_request_for_a_name_reaches_the_component_that_serves_it_on_another_ho
     let locket = Locket::builder()
         .host("one")
         .host("two")
-        .native(&["one"], edge, |_, _| Edge)
+        .principal("edge", &["one"], edge)
         .component("web", guest("web"), &["two"])
         .edit("web", |web| web.names = vec!["web.test".into()])
         .build()
@@ -499,90 +542,6 @@ async fn a_request_for_a_name_reaches_the_component_that_serves_it_on_another_ho
     );
 }
 
-/// A native component that imports `wasi:http/handler`, as `reverse-proxy` does.
-struct Edge;
-
-impl Native for Edge {
-    const NAME: &'static str = "edge";
-}
-
-/// `locket:component/types`'s `error`, as the native prover answers it.
-#[derive(Debug, ComponentType, Lift, Lower)]
-#[component(variant)]
-enum Fail {
-    /// It may be sent again.
-    #[component(name = "retry")]
-    Retry(String),
-    /// It may not be sent again.
-    #[component(name = "reject")]
-    Reject(String),
-}
-
-/// `verify:prover/prover`'s `workload`, as the native prover lifts it.
-#[derive(ComponentType, Lift, Lower)]
-#[component(record)]
-struct Lifted {
-    name: String,
-    steps: u32,
-    tags: Vec<String>,
-    seed: Option<u64>,
-}
-
-/// A stream and the future of how it ended.
-type Ended = (StreamReader<u8>, FutureReader<Result<(), Fail>>);
-
-/// `verify:prover/prover` in native code: it checks a proof as the guest does, and proves
-/// nothing.
-struct NativeProver;
-
-impl Native for NativeProver {
-    const NAME: &'static str = "prover";
-
-    fn link(&self, importer: &mut Importer<'_>) -> wasmtime::Result<()> {
-        let mut prover = importer.linker.instance(PROVER)?;
-        prover.func_wrap_concurrent("check", |_, (proof,): (Proof,)| {
-            Box::pin(async move { Ok((Ok::<bool, Fail>(proof.took > 0),)) })
-        })?;
-        prover.func_wrap_concurrent(
-            "prove",
-            |accessor: &Accessor<State>, (_, (mut input, mut ended)): (Lifted, Ended)| {
-                Box::pin(async move {
-                    input.close_with(accessor)?;
-                    ended.close_with(accessor)?;
-                    let refused = Fail::Reject("the native prover proves nothing".into());
-                    Ok((Err::<(Proof, Ended), Fail>(refused),))
-                })
-            },
-        )
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_native_components_interface_is_linked_like_any_other_and_a_caller_cannot_tell() {
-    let world = World {
-        imports: Vec::new(),
-        exports: vec![PROVER.into()],
-    };
-    let senders = Senders::default();
-    let native = Locket::builder()
-        .host("one")
-        .native(&["one"], importing(&[RUN]), test(&senders))
-        .component("site", guest("site"), &["one"])
-        .native(&["one"], world, |_, _| NativeProver)
-        .build()
-        .await;
-    within(60, native.running()).await;
-    let native = Run {
-        locket: native,
-        senders,
-    };
-    let wasm = built(&["one"], "one", Some("one"), false).await;
-    for locket in [&native, &wasm] {
-        let checked: Result<bool, Error> = ask(&run(locket), Check(proof(b"x"))).await;
-        assert_eq!(checked, Ok(true));
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn the_identical_declaration_handed_again_changes_nothing_and_a_lower_serial_is_refused() {
     let locket = built(&["one", "two"], "one", Some("two"), false).await;
@@ -599,11 +558,13 @@ async fn the_identical_declaration_handed_again_changes_nothing_and_a_lower_seri
     let mut forged = locket.sign(&newer);
     forged.signature[0] ^= 1;
     assert!(matches!(two.declare(forged), Err(Error::Reject(_))));
+    let kernel = Name::from_static(KERNEL);
     let declared = locket
         .host("one")
         .request(
+            &kernel,
             Some(&Name::from_static("two")),
-            &Name::from_static(KERNEL),
+            &kernel,
             Declare(locket.sign(&newer)),
         )
         .await;
@@ -623,26 +584,21 @@ async fn an_undeclared_host_applies_the_declaration_a_peer_hands_it() {
     let two = locket.host("two");
     assert_eq!(two.status().serial, None);
     let declare = Declare(locket.sign(locket.declaration()));
+    let kernel = Name::from_static(KERNEL);
     let declared = locket
         .host("one")
-        .request(
-            Some(&Name::from_static("two")),
-            &Name::from_static(KERNEL),
-            declare,
-        )
+        .request(&kernel, Some(&Name::from_static("two")), &kernel, declare)
         .await;
     assert!(declared.is_ok(), "{declared:?}");
     assert_eq!(two.status().serial, Some(1));
 }
 
-/// Returns the builder of a locket of the host `one`, its store host, with [`Test`] on it, which
-/// `senders` keeps.
-fn logged(senders: &Senders) -> kernel::test::Builder {
-    Locket::builder().host("one").stores(&["one"]).native(
-        &["one"],
-        importing(&[RUN]),
-        test(senders),
-    )
+/// Returns the builder of a locket of the host `one`, its store host, with [`TEST`] on it.
+fn logged() -> kernel::test::Builder {
+    Locket::builder()
+        .host("one")
+        .stores(&["one"])
+        .principal(TEST, &["one"], importing(&[RUN]))
 }
 
 /// Returns the running operator's kernel of `locket`, which runs `components`.
@@ -673,7 +629,7 @@ async fn published(locket: &Locket, topic: &Topic, holds: impl Fn(&[u8]) -> bool
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_newer_signed_declaration_published_on_its_topic_is_applied() {
-    let locket = logged(&Senders::default()).build().await;
+    let locket = logged().build().await;
     let operator = operator(&locket, []).await;
     operator
         .declare(locket.sign(locket.declaration()))
@@ -702,7 +658,7 @@ async fn a_newer_signed_declaration_published_on_its_topic_is_applied() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn status_is_published_when_what_the_host_runs_changes() {
-    let locket = logged(&Senders::default()).build().await;
+    let locket = logged().build().await;
     let serial = |serial: u64| {
         move |value: &[u8]| schema::decode::<Status>(value).is_ok_and(|s| s.serial == Some(serial))
     };
@@ -714,15 +670,51 @@ async fn status_is_published_when_what_the_host_runs_changes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_host_rebooted_with_the_store_host_publishes_once_its_components_run_again_a_status_that_shows_them_running()
+ {
+    let locket = Locket::builder()
+        .host("one")
+        .host("two")
+        .stores(&["one"])
+        .component("site", guest("site"), &["two"])
+        .component("prover", guest("prover"), &["two"])
+        .build()
+        .await;
+    within(60, locket.running()).await;
+    let hosts = locket.hosts();
+    tokio::join!(hosts.reboot("one", &[]), hosts.reboot("two", &[]));
+    within(60, locket.running()).await;
+    let shown = async {
+        loop {
+            let mut shown = true;
+            for host in ["one", "two"] {
+                let running = locket.host(host).status();
+                let statuses = locket.host("one").log().topic::<Status>();
+                let logged = statuses.get(&Name::from_static(host)).await;
+                let logged = logged.ok().flatten().and_then(|event| event.value);
+                let ran = running
+                    .components
+                    .values()
+                    .all(|state| *state == Running::Running);
+                shown &= ran && logged.as_ref() == Some(&running);
+            }
+            if shown {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    within(30, shown).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_guest_standard_error_line_is_published_as_a_diagnostic() {
-    let senders = Senders::default();
-    let locket = logged(&senders)
+    let locket = logged()
         .component("site", guest("site"), &["one"])
         .component("prover", guest("prover"), &["one"])
         .build()
         .await;
     within(60, locket.running()).await;
-    let locket = Run { locket, senders };
     let trapped: Result<bool, Error> = ask(&run(&locket), Check(proof(b""))).await;
     assert!(matches!(trapped, Err(Error::Retry(_))), "{trapped:?}");
     let panicked = |value: &[u8]| {
@@ -733,57 +725,30 @@ async fn a_guest_standard_error_line_is_published_as_a_diagnostic() {
     within(30, published(&locket, &Diagnostic::TOPIC, panicked)).await;
 }
 
-/// What the site's `check` answers.
-type Checked = schema::Result<bool>;
-
-/// A native component that, made with its kernel, asks the site's `check` from a task of its
-/// own until the site runs, and sends what it answers.
-struct Asker {
-    _asking: AbortOnDropHandle<()>,
-}
-
-impl Asker {
-    /// Returns the asker of the site through `kernel`, which sends what the site answers on
-    /// `answer`.
-    fn new(kernel: runtime::Kernel, answer: oneshot::Sender<Checked>) -> Asker {
-        let asking = tokio::spawn(async move {
-            loop {
-                let (asker, site) = (Name::from_static("asker"), Name::from_static("site"));
-                let checked = kernel
-                    .request(&asker, None, &site, Check(proof(b"x")))
-                    .await
-                    .map(|checked| checked.value);
-                match checked {
-                    Err(Error::Retry(_)) => tokio::time::sleep(Duration::from_millis(50)).await,
-                    checked => return drop(answer.send(checked)),
-                }
-            }
-        });
-        Asker {
-            _asking: AbortOnDropHandle::new(asking),
-        }
-    }
-}
-
-impl Native for Asker {
-    const NAME: &'static str = "asker";
-}
-
 #[tokio::test(flavor = "multi_thread")]
-async fn a_native_component_made_with_its_kernel_calls_a_guests_export() {
-    let (answer, answered) = oneshot::channel();
-    let answer = Arc::new(Mutex::new(Some(answer)));
-    let _locket = Locket::builder()
+async fn a_principal_s_request_reaches_a_guest_s_export_once_the_guest_runs() {
+    let locket = Locket::builder()
         .host("one")
         .component("site", guest("site"), &["one"])
         .component("prover", guest("prover"), &["one"])
-        .native(&["one"], importing(&[RUN]), move |_, kernel| {
-            let answer = answer.lock().expect("the answer's lock").take();
-            Asker::new(kernel, answer.expect("one host makes the asker"))
-        })
+        .principal("asker", &["one"], importing(&[RUN]))
         .build()
         .await;
-    let checked = within(60, answered).await.expect("the asker answers");
+    let (asker, site) = (Name::from_static("asker"), Name::from_static("site"));
+    let asked = async {
+        loop {
+            let checked = locket
+                .host("one")
+                .request(&asker, None, &site, Check(proof(b"x")))
+                .await
+                .map(|checked| checked.value);
+            match checked {
+                Err(Error::Retry(_)) => tokio::time::sleep(Duration::from_millis(50)).await,
+                checked => return checked,
+            }
+        }
+    };
+    let checked = within(60, asked).await;
     assert!(matches!(checked, Ok(true)), "{checked:?}");
 }
 
@@ -805,10 +770,13 @@ async fn an_operator_s_kernel_runs_its_components_with_no_declaration() {
     ];
     let operator = operator(&locket, components).await;
     assert_eq!(operator.declaration(), None);
-    let site = Name::from_static("site");
+    let (kernel, site) = (Name::from_static(KERNEL), Name::from_static("site"));
     let checked = async {
         loop {
-            match operator.request(None, &site, Check(proof(b"x"))).await {
+            match operator
+                .request(&kernel, None, &site, Check(proof(b"x")))
+                .await
+            {
                 Ok(checked) => return checked.value,
                 Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
             }
@@ -819,15 +787,16 @@ async fn an_operator_s_kernel_runs_its_components_with_no_declaration() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_of_the_operator_s_is_admitted_by_a_host_and_stamped_operator_in_the_log() {
-    let locket = logged(&Senders::default())
+    let locket = logged()
         .component("prover", guest("prover"), &["one"])
         .build()
         .await;
     within(60, locket.running()).await;
     let operator = operator(&locket, []).await;
     let (one, prover) = (Name::from_static("one"), Name::from_static("prover"));
+    let kernel = Name::from_static(KERNEL);
     let checked = operator
-        .request(Some(&one), &prover, ProverCheck(proof(b"x")))
+        .request(&kernel, Some(&one), &prover, ProverCheck(proof(b"x")))
         .await;
     assert_eq!(checked.map(|checked| checked.value), Ok(true));
     operator
@@ -871,9 +840,60 @@ async fn a_component_of_the_operator_s_kernel_reaches_nothing_its_world_does_not
         }
     };
     within(30, refused).await;
-    let site = Name::from_static("site");
-    let checked = operator.request(None, &site, Check(proof(b"x"))).await;
+    let (kernel, site) = (Name::from_static(KERNEL), Name::from_static("site"));
+    let checked = operator
+        .request(&kernel, None, &site, Check(proof(b"x")))
+        .await;
     assert!(matches!(checked, Err(Error::Retry(_))), "{checked:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_whose_key_is_the_locket_s_is_the_operator_and_is_admitted() {
+    let locket = Locket::builder()
+        .host("one")
+        .program(
+            &ssh::sshd().display().to_string(),
+            |_, stdout: Vec<u8>| async move {
+                Output {
+                    stdout,
+                    ..Output::default()
+                }
+            },
+        )
+        .build()
+        .await;
+    within(60, locket.running()).await;
+    let open = || {
+        let input: Pipe = Box::pin(futures::stream::empty());
+        Message {
+            value: Open,
+            streams: vec![input],
+        }
+    };
+    let (kernel, one, ssh) = (
+        Name::from_static(KERNEL),
+        Name::from_static("one"),
+        Name::from_static(SSH),
+    );
+    let operator = operator(&locket, []).await;
+    let admitted = operator
+        .request::<Open>(&kernel, Some(&one), &ssh, open())
+        .await;
+    assert!(admitted.is_ok(), "{:?}", admitted.err());
+
+    locket.join("stranger").await;
+    let stranger = locket.host("stranger");
+    stranger
+        .declare(locket.sign(locket.declaration()))
+        .expect("the stranger applies the declaration");
+    let refused = stranger
+        .request::<Open>(&kernel, Some(&one), &ssh, open())
+        .await;
+    assert!(
+        matches!(refused, Err(Error::Reject(_))),
+        "{:?}",
+        refused.err()
+    );
 }
 
 /// Returns the lines of `file`; none where it does not read.

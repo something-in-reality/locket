@@ -1,26 +1,32 @@
-//! [`Slot`]: a component placed on this kernel, and the task that runs its one instance at a
-//! time.
+//! [`Placed`]: a component placed on this kernel, as one [`Slot`] whose instance serves its
+//! requests and, while the declaration's newer statement of it loads, the slot of that one; and
+//! the task of a slot, which runs its one instance at a time.
 //!
-//! The task reads the component's WebAssembly from the host's store, compiles and links it, and
-//! runs an instance in one `run_concurrent` loop that runs each job it is handed concurrently with
+//! The task reads the component's WebAssembly from the file its source names, compiles and links
+//! it, and runs an instance in one `run_concurrent` loop that runs each job it is handed concurrently with
 //! the others: a call of an export, a request of its `wasi:http/handler`, or native code's call
 //! of an export with its own bindings. A trap ends the instance; the jobs in flight are
 //! dropped, so their requests are answered [`Error::Retry`], and a new instance starts after
-//! [`backoff`].
+//! [`backoff`]. A load that fails is tried again after the same wait.
+//!
+//! A newer statement's slot loads beside the serving one, which serves every request until the
+//! newer one's instance runs; then the newer one serves, and the older one's task ends.
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::io;
+use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use bytes::Bytes;
 use futures::future::BoxFuture;
 use futures::future::FusedFuture as _;
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt as _, StreamExt as _};
-use http::Extensions;
 use schema::declaration::{Component, Declaration, Source};
-use schema::{Error, Name, Result, kernel};
+use schema::{Error, Hash, Name, Result, kernel};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime::component::types::ComponentItem;
@@ -30,17 +36,20 @@ use wasmtime_wasi_http::WasiHttpView as _;
 use wasmtime_wasi_http::handler::{Prepared, Proxy};
 use wasmtime_wasi_http::p3::bindings::Service;
 
+use crate::Message;
 use crate::inner::{Inner, lock};
-use crate::message::Message;
 use crate::state::State;
 use crate::web::{self, HttpRequest, HttpResponse};
-use crate::{link, names, runtime, state};
+use crate::{engine, link, names, state};
 
 /// The wait after a first failure; it doubles with each failure after.
 pub(crate) const FIRST: Duration = Duration::from_secs(1);
 
 /// The longest wait between two instances.
 pub(crate) const LONGEST: Duration = Duration::from_secs(60);
+
+/// The file of a component's WebAssembly in its directory: of the release, or of its store path.
+const WASM: &str = "component.wasm";
 
 /// Returns the wait after the `failures`th failure in a row: from [`FIRST`] up to [`LONGEST`].
 pub(crate) fn backoff(failures: u32) -> Duration {
@@ -56,9 +65,18 @@ enum Ended {
     /// The component is native, and is not loaded.
     #[error("a native component is not loaded")]
     Native,
-    /// Its WebAssembly is not read from the store.
-    #[error("reading its WebAssembly failed")]
-    Read(#[source] Error),
+    /// The component is of the release, and the kernel has none.
+    #[error("the kernel has no release")]
+    Unreleased,
+    /// Its WebAssembly's file does not read.
+    #[error("reading `{}` failed", file.display())]
+    Read {
+        /// The file.
+        file: PathBuf,
+        /// Why it does not read.
+        #[source]
+        source: io::Error,
+    },
     /// Its WebAssembly is no component.
     #[error("compiling failed")]
     Compile(#[source] Box<dyn std::error::Error + Send + Sync>),
@@ -119,7 +137,9 @@ impl Jobs {
         let ended = || {
             let why = match lock(&self.shown.state).clone() {
                 kernel::State::Running => String::from("its instance ended"),
-                kernel::State::Waiting(why) | kernel::State::Restarting(why) => why,
+                kernel::State::Waiting(why)
+                | kernel::State::Restarting(why)
+                | kernel::State::Replacing(why) => why,
             };
             Error::Retry(format!("`{}` is not running: {why}", self.name))
         };
@@ -217,21 +237,88 @@ impl Slot {
     }
 
     /// Returns whether it runs.
-    pub(crate) fn state(&self) -> kernel::State {
+    fn state(&self) -> kernel::State {
         lock(&self.shown.state).clone()
+    }
+
+    /// Returns why its instance does not run.
+    fn why(&self) -> String {
+        match self.state() {
+            kernel::State::Waiting(why)
+            | kernel::State::Restarting(why)
+            | kernel::State::Replacing(why) => why,
+            kernel::State::Running => String::from("its instance runs"),
+        }
+    }
+}
+
+/// A component placed on this kernel: the slot whose instance serves its requests, and the slot
+/// of the declaration's newer statement of it while that one loads.
+pub(crate) struct Placed {
+    serving: Slot,
+    next: Option<Slot>,
+}
+
+impl Placed {
+    /// Returns the component placed as `slot` states it, which serves its requests.
+    pub(crate) fn new(slot: Slot) -> Placed {
+        Placed {
+            serving: slot,
+            next: None,
+        }
+    }
+
+    /// Brings it to `component`, as the declaration states it: a statement the serving slot
+    /// holds drops the next one, and one neither slot holds starts in the next slot, from
+    /// `start`, in place of the next one held.
+    pub(crate) fn restate(&mut self, component: &Component, start: impl FnOnce() -> Slot) {
+        if self.serving.component == *component {
+            self.next = None;
+        } else if self
+            .next
+            .as_ref()
+            .is_none_or(|next| next.component != *component)
+        {
+            self.next = Some(start());
+        }
+    }
+
+    /// Makes the next slot the serving one where it is the slot whose state `shown` holds; the
+    /// serving slot's task ends.
+    pub(crate) fn loaded(&mut self, shown: &Shown) {
+        let loaded = |next: &mut Slot| Arc::ptr_eq(&next.shown.state, &shown.state);
+        if let Some(next) = self.next.take_if(loaded) {
+            self.serving = next;
+        }
+    }
+
+    /// Returns the sending side of the serving slot's jobs.
+    pub(crate) fn jobs(&self) -> Jobs {
+        self.serving.jobs()
+    }
+
+    /// Returns whether it runs as the declaration states it: [`kernel::State::Replacing`] while
+    /// the serving slot runs and the next one does not, the next one's state where neither runs.
+    pub(crate) fn state(&self) -> kernel::State {
+        let serving = self.serving.state();
+        match &self.next {
+            None => serving,
+            Some(next) if serving == kernel::State::Running => kernel::State::Replacing(next.why()),
+            Some(next) => next.state(),
+        }
     }
 }
 
 /// The state a component shows, and what is notified at each change of it.
 #[derive(Clone)]
-struct Shown {
+pub(crate) struct Shown {
     state: Arc<Mutex<kernel::State>>,
     changed: Arc<Notify>,
 }
 
 impl Shown {
     /// Shows `state`.
-    fn set(&self, state: kernel::State) {
+    pub(crate) fn set(&self, state: kernel::State) {
         *lock(&self.state) = state;
         self.changed.notify_one();
     }
@@ -245,11 +332,10 @@ pub(crate) struct Exports {
     http: Option<Arc<Proxy>>,
 }
 
-/// A component linked, from which each instance starts, and the slots its natives put.
+/// A component linked, from which each instance starts.
 struct Loaded {
     pre: InstancePre<State>,
     component: Arc<wasmtime::component::Component>,
-    slots: Extensions,
 }
 
 /// The task of a component.
@@ -319,28 +405,28 @@ impl Task {
 
     /// Reads, compiles and links the component.
     fn load(&self) -> impl Future<Output = std::result::Result<Loaded, Ended>> + use<> {
-        let (inner, source) = (self.inner.clone(), self.component.source.clone());
+        let inner = self.inner.clone();
         let (name, declaration) = (self.name.clone(), self.declaration.clone());
+        let file = match inner.upgrade() {
+            Some(held) => file(&held, &name, &self.component.source),
+            None => Err(Ended::Stopped),
+        };
         async move {
-            let Source::Blob(object) = source else {
-                return Err(Ended::Native);
+            let file = file?;
+            let wasm = match tokio::fs::read(&file).await {
+                Ok(wasm) => Bytes::from(wasm),
+                Err(source) => return Err(Ended::Read { file, source }),
             };
-            let read = inner.upgrade().ok_or(Ended::Stopped)?.read(object.hash);
-            let wasm = read.await.map_err(Ended::Read)?;
-            let component = runtime::compile(object.hash, wasm)
+            let component = engine::compile(Hash::of(&wasm), wasm)
                 .await
                 .map_err(|error| Ended::Compile(error.into()))?;
             let inner = inner.upgrade().ok_or(Ended::Stopped)?;
-            let (linker, slots) = state::linker(&inner, &declaration, &name, &component)
+            let linker = state::linker(&inner, &declaration, &name, &component)
                 .map_err(|error| Ended::Link(error.into()))?;
             let pre = linker
                 .instantiate_pre(&component)
                 .map_err(|error| Ended::Link(error.into()))?;
-            Ok(Loaded {
-                pre,
-                component,
-                slots,
-            })
+            Ok(Loaded { pre, component })
         }
     }
 
@@ -353,10 +439,9 @@ impl Task {
             &self.name,
             &self.component,
             generation,
-            loaded.slots.clone(),
         )?;
         drop(inner);
-        let mut store = Store::new(runtime::engine(), state);
+        let mut store = Store::new(engine::engine(), state);
         store.limiter(|state| &mut state.memory);
         let instance = loaded
             .pre
@@ -365,7 +450,9 @@ impl Task {
             .map_err(|error| Ended::Instantiate(error.into()))?;
         let exports = exports(&loaded.component, instance, &mut store)
             .map_err(|error| Ended::Exports(error.into()))?;
-        self.shown.set(kernel::State::Running);
+        let inner = self.inner.upgrade().ok_or(Ended::Stopped)?;
+        inner.loaded(&self.name, &self.shown);
+        drop(inner);
         let jobs = &mut self.jobs;
         let served = store
             .run_concurrent(async |accessor| serve(accessor, &exports, jobs).await)
@@ -373,6 +460,23 @@ impl Task {
         served
             .and_then(|served| served)
             .map_err(|error| Ended::Trap(error.into()))
+    }
+}
+
+/// Returns the file of the WebAssembly of the component `name` of `inner`, whose source is
+/// `source`: `<release>/<name>/component.wasm` of the release, or `<path>/component.wasm` of a
+/// store path under the kernel's root.
+fn file(inner: &Inner, name: &Name, source: &Source) -> std::result::Result<PathBuf, Ended> {
+    match source {
+        Source::Native => Err(Ended::Native),
+        Source::Release => {
+            let release = inner.release.as_ref().ok_or(Ended::Unreleased)?;
+            Ok(release.join(name.as_str()).join(WASM))
+        }
+        Source::Store(path) => {
+            let path = path.0.trim_start_matches('/');
+            Ok(inner.directories.root.join(path).join(WASM))
+        }
     }
 }
 

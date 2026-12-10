@@ -3,7 +3,8 @@
 //!
 //! A program runs with the environment the command states and the kernel's `PATH`, its standard
 //! input fed from the component's stream, and its standard output, standard error and exit
-//! status handed back as two streams and a future.
+//! status handed back as two streams and a future. Native code pipes a program the same way
+//! ([`Process::output`]).
 
 use std::fmt;
 use std::io;
@@ -11,17 +12,19 @@ use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
 
-use futures::StreamExt as _;
 use futures::future::BoxFuture;
-use schema::{Error, native};
-use tokio::io::{AsyncRead, AsyncWrite};
+use futures::{StreamExt as _, TryStreamExt as _, stream};
+use net::Pipe;
+use schema::Error;
+use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, BufReader};
 use tokio_util::io::ReaderStream;
+use tracing::Instrument as _;
 use wasmtime::AsContextMut;
-use wasmtime::component::{Accessor, FutureReader, HasData, StreamReader};
+use wasmtime::component::{Accessor, FutureReader, HasData, Linker, StreamReader};
 
 use crate::bindings::component::types::Error as Failed;
 use crate::pipe::WriteConsumer;
-use crate::state::{Importer, State};
+use crate::state::State;
 use crate::{bindings, pipe};
 
 /// Runs the host's programs.
@@ -64,6 +67,56 @@ pub struct Process {
     /// Its exit status, once it exits: its code, or 128 and the number of the signal that ended
     /// it.
     pub status: BoxFuture<'static, io::Result<i32>>,
+}
+
+impl Process {
+    /// Feeds the program `input` and returns its standard output, which ends with an error where
+    /// the program exits other than with status 0. Each line of its standard error is logged at
+    /// debug level, in the current span. The program is ended where the output is dropped
+    /// unread, as its status is.
+    pub fn output(self, input: Pipe) -> Pipe {
+        let Process {
+            mut stdin,
+            stdout,
+            stderr,
+            status,
+        } = self;
+        let fed = async move {
+            // An input that ends with an error closes standard input as its end does.
+            let mut input = tokio_util::io::StreamReader::new(input.map_err(io::Error::other));
+            if let Err(error) = tokio::io::copy(&mut input, &mut stdin).await {
+                tracing::debug!(%error, "input ended");
+            }
+        };
+        tokio::spawn(fed.in_current_span());
+        let logged = async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                tracing::debug!("{line}");
+            }
+        };
+        tokio::spawn(logged.in_current_span());
+        let end = stream::once(async move { exited(status.await).map(Err) });
+        Box::pin(chunks(stdout).chain(end.filter_map(std::future::ready)))
+    }
+}
+
+/// Returns the error a program's output ends with after its last byte, from its exit status:
+/// none for status 0.
+fn exited(status: io::Result<i32>) -> Option<Error> {
+    match status {
+        Ok(0) => None,
+        Ok(status) => Some(Error::Reject(format!("exited with status {status}"))),
+        Err(error) => Some(Error::Retry(format!(
+            "failed to read the exit status: {error}"
+        ))),
+    }
+}
+
+/// Returns the bytes `read` reads, to its end or its first error.
+fn chunks(read: Pin<Box<dyn AsyncRead + Send>>) -> Pipe {
+    let chunks = ReaderStream::new(read).map_err(|error| Error::Retry(error.to_string()));
+    Box::pin(chunks)
 }
 
 impl fmt::Debug for Process {
@@ -120,31 +173,30 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 /// What `run` returns.
 type Ran = Result<(StreamReader<u8>, StreamReader<u8>, FutureReader<i32>), Failed>;
 
-/// The native component `proc`: `locket:proc/proc` through a [`Proc`].
-pub(crate) struct Runner(pub(crate) Arc<dyn Proc>);
-
-impl crate::Native for Runner {
-    const NAME: &'static str = native::PROC;
-
-    fn link(&self, importer: &mut Importer<'_>) -> wasmtime::Result<()> {
-        importer.slot(Granted {
-            programs: importer.component.grants.proc.clone().into(),
-            proc: self.0.clone(),
-        });
-        bindings::proc::proc::add_to_linker::<State, Programs>(importer.linker, granted)
-    }
-}
-
 /// What `proc` holds for one importer: the programs its grant names, and the host's programs.
 #[derive(Clone)]
-struct Granted {
+pub(crate) struct Granted {
     programs: Arc<[String]>,
     proc: Arc<dyn Proc>,
 }
 
-/// Returns what `proc` holds for the importer whose state is `state`.
-fn granted(state: &mut State) -> &Granted {
-    state.slot::<Granted>().1
+impl Granted {
+    /// Returns what `proc` holds for an importer granted `programs`, run through `proc`.
+    pub(crate) fn new(programs: &[String], proc: Arc<dyn Proc>) -> Granted {
+        Granted {
+            programs: programs.into(),
+            proc,
+        }
+    }
+}
+
+/// Defines `locket:proc/proc` in `linker`, over what `proc` holds for each importer.
+///
+/// # Errors
+///
+/// Returns wasmtime's error where `linker` defines the interface already.
+pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> {
+    bindings::proc::proc::add_to_linker::<State, Programs>(linker, |state: &mut State| &state.proc)
 }
 
 /// `locket:proc/proc` as bindgen links it: over what `proc` holds for the importer.
@@ -212,8 +264,6 @@ fn reader(
     mut store: impl AsContextMut,
     read: Pin<Box<dyn AsyncRead + Send>>,
 ) -> wasmtime::Result<StreamReader<u8>> {
-    let chunks =
-        ReaderStream::new(read).map(|chunk| chunk.map_err(|e| Error::Retry(e.to_string())));
-    let (stream, _) = pipe::into(&mut store, Box::pin(chunks), false)?;
+    let (stream, _) = pipe::into(&mut store, chunks(read), false)?;
     stream.try_into_stream_reader()
 }

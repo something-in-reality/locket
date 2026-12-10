@@ -22,7 +22,6 @@ use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, IfIsHumanReadable, serde_as};
 
-use crate::blob::Object;
 use crate::interface::{HTTP_HANDLER, KEYVALUE_WATCHER};
 use crate::{Error, Event, Keep, Name, Placement, Principal, Result, Topic, nix};
 
@@ -233,10 +232,12 @@ impl Component {
 /// What a component runs as.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Source {
-    /// WebAssembly, as the blob named.
-    Blob(Object),
     /// Native code linked into the kernel, named in [`native`](crate::native).
     Native,
+    /// WebAssembly of the kernel's own release: `<release>/<name>/component.wasm`.
+    Release,
+    /// WebAssembly in the host's store: `<path>/component.wasm`, an app's build output.
+    Store(nix::StorePath),
 }
 
 /// A component's world: the interfaces it imports and exports, each as WIT names it, with its
@@ -547,15 +548,6 @@ pub enum Problem {
 }
 
 impl Declaration {
-    /// Returns the blobs of its components' WebAssembly.
-    pub fn blobs(&self) -> Vec<Object> {
-        let blob = |component: &Component| match component.source {
-            Source::Blob(object) => Some(object),
-            Source::Native => None,
-        };
-        self.components.values().filter_map(blob).collect()
-    }
-
     /// Returns the components whose world exports `interface`.
     pub fn exporters(&self, interface: &str) -> Vec<&str> {
         self.components
@@ -826,7 +818,6 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::Hash;
     use crate::interface::{DNS, KEYVALUE_BATCH, KEYVALUE_STORE, MACHINE};
 
     const NOTES: Topic = Topic::from_static("app:notes@1");
@@ -838,10 +829,7 @@ mod tests {
     fn component(hosts: &[&str], imports: &[&str], exports: &[&str]) -> Component {
         let interfaces = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
         Component {
-            source: Source::Blob(Object {
-                hash: Hash([0; 32]),
-                size: 0,
-            }),
+            source: Source::Release,
             world: World {
                 imports: interfaces(imports),
                 exports: interfaces(exports),
@@ -1239,12 +1227,12 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Signed f080ca28107b4521
-            Declaration d0c19ea6b8b3c958
+            Declaration 9d7db31d51fc931f
             Host 9f630f9df5c4025e
             Platform 91d79741f9eda383
             Machine b8be30b0b91c6c78
-            Component dfc1af8551405156
-            Source 096cf8ae1557bbd5
+            Component 420db9d185f07b55
+            Source fe317421de31426f
             World 8f906a1f47187c91
             Setting 7abaeaeaa71feb77
             Grants 1b4ed38ee044887c

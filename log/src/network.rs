@@ -1,8 +1,7 @@
-//! [`Network`], Raft's RPCs between stores, carried by [`Peers`](crate::Peers) to each store's
-//! host and refused by any store but the one they are for. A snapshot's file is sent in chunks.
+//! [`Network`], Raft's RPCs between stores, carried to each store's host on the log's protocol
+//! and refused by any store but the one they are for. A snapshot's file is sent in chunks.
 
 use std::os::unix::fs::FileExt;
-use std::sync::Arc;
 use std::time::Duration;
 
 use openraft::errors::{RPCError, ReplicationClosed, StreamingError, Unreachable};
@@ -16,7 +15,7 @@ use serde::de::DeserializeOwned;
 use crate::consensus::{Member, Snapshot, Types, Vote, decode, encode, minted};
 use crate::error::{Error, Failure};
 use crate::machine::{SnapshotFile, blocking};
-use crate::wire::{AppendReply, Request, Rpc, Transport};
+use crate::wire::{AppendReply, Hosts, Request, Rpc};
 
 /// The most bytes of a snapshot's file one request carries.
 const CHUNK: usize = 1 << 20;
@@ -24,7 +23,7 @@ const CHUNK: usize = 1 << 20;
 /// Makes a [`Connection`] to each store Raft sends to.
 pub(crate) struct Network {
     /// How this host reaches the others.
-    pub(crate) peers: Arc<dyn Transport>,
+    pub(crate) hosts: Hosts,
 }
 
 impl RaftNetworkFactory<Types> for Network {
@@ -33,7 +32,7 @@ impl RaftNetworkFactory<Types> for Network {
     async fn new_client(&mut self, target: Member, _node: &EmptyNode) -> Connection {
         Connection {
             target,
-            peers: self.peers.clone(),
+            hosts: self.hosts.clone(),
         }
     }
 }
@@ -41,7 +40,7 @@ impl RaftNetworkFactory<Types> for Network {
 /// Raft's RPCs to one store.
 pub(crate) struct Connection {
     target: Member,
-    peers: Arc<dyn Transport>,
+    hosts: Hosts,
 }
 
 impl Connection {
@@ -60,7 +59,7 @@ impl Connection {
             to: self.target.clone(),
             rpc: Box::new(rpc),
         });
-        let answer = tokio::time::timeout(ttl, self.peers.send(&self.target.host, request))
+        let answer = tokio::time::timeout(ttl, self.hosts.send(&self.target.host, &request))
             .await
             .map_err(|elapsed| unreachable(&elapsed))?
             .map_err(|error| unreachable(&error))?;

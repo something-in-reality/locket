@@ -93,8 +93,6 @@ pub mod interface {
     /// `locket:secrets/opener`: exported by the component that places its host's secrets, which
     /// are its settings.
     pub const OPENER: &str = "locket:secrets/opener@1.0.0";
-    /// `locket:log/log`: `log`'s own requests between hosts.
-    pub const LOG: &str = "locket:log/log@1.0.0";
 }
 
 /// Who makes a request, as the kernel that delivers it has verified.

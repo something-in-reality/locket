@@ -4,17 +4,14 @@
 //! An event of one of locket's topics is put by [`Put::set`], [`Put::publish`] and
 //! [`Put::delete`], and read back as its type by [`Event::decode`].
 //!
-//! `log` runs on every host: a client everywhere, and the store on the store hosts. Its own
-//! traffic between hosts is a [`Request`].
+//! `log` runs on every host: a client everywhere, and the store on the store hosts.
 
 use std::fmt;
 
-use postcard_schema::Schema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::interface::LOG;
-use crate::{Principal, Result, Topic, native};
+use crate::{Principal, Result, Topic};
 
 /// A position in the log: one sequence across every topic, from zero. A topic's offsets
 /// therefore have gaps.
@@ -164,22 +161,9 @@ pub enum When {
     At(Offset),
 }
 
-/// A request of `log` on one host to `log` on another: the crate `log`'s own wire value, which
-/// this crate does not read. Gets the crate `log`'s answer, likewise.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Request(pub Vec<u8>);
-
-impl native::Request for Request {
-    const INTERFACE: &'static str = LOG;
-    const FUNCTION: &'static str = "request";
-    type Response = Vec<u8>;
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-
-    use expect_test::expect;
 
     use super::*;
     use crate::kernel::{Diagnostic, Status};
@@ -234,13 +218,5 @@ mod tests {
             appended(put).decode::<u8>(),
             Err(crate::Error::Reject(_))
         ));
-    }
-
-    #[test]
-    fn schemas() {
-        expect![[r#"
-            Request 44434f3d1b00a9d2
-        "#]]
-        .assert_eq(&schemas!(Request));
     }
 }

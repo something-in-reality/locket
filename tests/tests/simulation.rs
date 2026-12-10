@@ -34,7 +34,7 @@ use expect_test::{Expect, expect};
 use futures::FutureExt as _;
 use identity::{Root, Seed};
 use kernel::Directories;
-use kernel::test::{EPOCH, Hosts, Locket, Paused, Programs};
+use kernel::test::{Hosts, Locket, Programs};
 use locket_cli::files;
 use locket_cli::follow::QUIET;
 use locket_cli::status::Shown;
@@ -160,24 +160,6 @@ fn configuration(system: &str, platform: &str, network: Value, services: &[&str]
     })
 }
 
-/// The command's clock: tokio's time from the test locket's epoch, and ahead by each span a
-/// scenario passes ([`Simulation::pass`]), as quiet the command waits through.
-#[derive(Clone)]
-struct Passing {
-    paused: Paused,
-    ahead: Arc<Mutex<Duration>>,
-}
-
-impl kernel::Clock for Passing {
-    fn now(&self) -> Duration {
-        self.paused.now() + *self.ahead.lock().expect("the clock")
-    }
-
-    fn monotonic(&self) -> Duration {
-        self.paused.monotonic() + *self.ahead.lock().expect("the clock")
-    }
-}
-
 /// A ledger: an operator appending to `locket:diagnostic@1` while a scenario runs, each line its
 /// count, which records each append acknowledged.
 struct Ledger {
@@ -242,8 +224,6 @@ struct Simulation {
     written: Mutex<Written>,
     /// The operator's kernel the simulation reads the log and appends the ledger through.
     reader: kernel::Kernel,
-    /// The command's clock.
-    clock: Passing,
 }
 
 impl Simulation {
@@ -264,8 +244,8 @@ impl Simulation {
                 "/proc/sys/kernel/random/boot_id",
                 b"5f0bcc3a-1c8e-4c19-9c5e-6a2f1b8c0d11\n",
             );
-        // Each component of the release is in every host's store at each start, as its image's
-        // are; none is placed by the test locket's own declaration.
+        // Each component of the release is in every host's release, as its image's are; none is
+        // placed by the test locket's own declaration.
         for name in RELEASE {
             builder = builder.component(name, wasm(name), &[]);
         }
@@ -307,10 +287,6 @@ impl Simulation {
             acme,
             directory,
             reader,
-            clock: Passing {
-                paused: Paused::new(EPOCH),
-                ahead: Arc::default(),
-            },
             mail,
             ledger: Mutex::new(None),
             written: Mutex::default(),
@@ -435,7 +411,7 @@ impl Simulation {
     }
 
     /// Has nix evaluate the app's flake: its source in the command's store, its world the
-    /// fixture's `site`, its component the runtime's guest `web`.
+    /// fixture's `site`, its component the kernel's guest `web`.
     fn app(&self) {
         let source = path("source-site");
         let to = self.root().join(source.trim_start_matches('/'));
@@ -444,7 +420,7 @@ impl Simulation {
         let deps = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../locket/wit/deps");
         copy(&deps, &to.join("deps"));
         let wasm = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../runtime/guests/target/wasm32-wasip3/release/guest_web.wasm");
+            .join("../kernel/guests/target/wasm32-wasip3/release/guest_web.wasm");
         let app = App {
             locked: format!("{FLAKE}/0c7ydlc"),
             source,
@@ -509,7 +485,6 @@ impl Simulation {
                 system: "aarch64-darwin".to_owned(),
                 proc: Arc::new(programs),
             },
-            clock: Arc::new(self.clock.clone()),
         }
     }
 
@@ -547,9 +522,9 @@ impl Simulation {
         .await;
     }
 
-    /// Passes `span` on the command's clock at once: quiet the command waits through.
-    fn pass(&self, span: Duration) {
-        *self.clock.ahead.lock().expect("the clock") += span;
+    /// Passes `span` of tokio's paused time at once: quiet the command waits through.
+    async fn pass(&self, span: Duration) {
+        tokio::time::advance(span).await;
     }
 
     /// Passes the command's quiet, [`QUIET`], once `what` holds of nix in memory: a deploy that
@@ -557,7 +532,7 @@ impl Simulation {
     async fn quiet(&self, what: &str, holds: impl Fn(&Nix) -> bool) {
         self.until(what, holds).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
-        self.pass(QUIET + Duration::from_secs(1));
+        self.pass(QUIET + Duration::from_secs(1)).await;
     }
 
     /// Returns the endpoint ids of `a` and `b`, as the network names them.
@@ -878,7 +853,7 @@ async fn a_deploy_that_changes_one_host_s_module_switches_that_host_alone() {
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(start_paused = true)]
 async fn a_deploy_with_a_host_stopped_is_unfinished_and_the_host_started_converges_with_no_command()
 {
     each(|simulation| async move {
@@ -956,7 +931,7 @@ async fn the_store_host_restarted_during_a_deploy_loses_nothing_acknowledged_and
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(start_paused = true)]
 async fn a_host_partitioned_from_the_store_host_keeps_running_what_it_ran_reverts_a_switch_it_cannot_confirm_holds_the_newest_declaration_healed_and_the_next_change_of_its_system_converges_it()
  {
     each(|simulation| async move {
@@ -992,7 +967,7 @@ async fn a_host_partitioned_from_the_store_host_keeps_running_what_it_ran_revert
             );
             simulation.locket.network().heal(guest, cloud);
             tokio::time::sleep(Duration::from_secs(1)).await;
-            simulation.pass(QUIET + Duration::from_secs(1));
+            simulation.pass(QUIET + Duration::from_secs(1)).await;
         };
         let ((exit, out), ()) =
             tokio::join!(simulation.run(simulation.command("state")), partitioned);
@@ -1027,7 +1002,7 @@ async fn a_host_partitioned_from_the_store_host_keeps_running_what_it_ran_revert
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(start_paused = true)]
 async fn a_builder_lost_while_it_builds_is_made_again_and_builds_and_the_derivation_is_built_once()
 {
     each(|simulation| async move {
@@ -1050,7 +1025,7 @@ async fn a_builder_lost_while_it_builds_is_made_again_and_builds_and_the_derivat
             simulation.nix.release(true);
             // The deploy waits on a build whose builder is gone: its quiet passes.
             tokio::time::sleep(Duration::from_secs(1)).await;
-            simulation.pass(QUIET + Duration::from_secs(1));
+            simulation.pass(QUIET + Duration::from_secs(1)).await;
         };
         let ((exit, out), ()) = tokio::join!(simulation.run(simulation.command("state")), lost);
         // The deploy under way may converge, wait, or end with the build the lost machine

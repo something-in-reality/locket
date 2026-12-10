@@ -1,16 +1,18 @@
-//! [`Endpoint`], on iroh or in memory, and the [`Builder`] of one on iroh.
+//! [`Endpoint`], on iroh or in memory, the [`Builder`] of one on iroh, and what arrives at one
+//! ([`Incoming`]).
 
 use std::fmt;
 use std::sync::Arc;
 
 use identity::{EndpointId, RelayUrl, SecretKey};
+use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::iroh::Iroh;
 #[cfg(feature = "test-utils")]
 use crate::iroh::Loopback;
 #[cfg(feature = "test-utils")]
 use crate::memory::Port;
-use crate::{Handler, Message, Result, Stream};
+use crate::{Message, Result, Stream};
 
 /// An endpoint between kernels: on iroh, under a key, or on a [`Network`](crate::Network) in
 /// memory. Clones share the endpoint.
@@ -37,6 +39,63 @@ impl fmt::Debug for Endpoint {
     }
 }
 
+/// What arrives at an endpoint, from the peer it names.
+pub enum Incoming {
+    /// A message, whose answer is sent on `answer`. Dropping `answer` ends the peer's call with
+    /// an error.
+    Message {
+        /// The peer it is from.
+        peer: EndpointId,
+        /// The message.
+        message: Message,
+        /// Takes the answer.
+        answer: oneshot::Sender<Message>,
+    },
+    /// A stream of the protocol `alpn`, which the peer opened.
+    Stream {
+        /// The peer it is from.
+        peer: EndpointId,
+        /// The protocol's ALPN.
+        alpn: &'static [u8],
+        /// The stream.
+        stream: Stream,
+    },
+}
+
+impl fmt::Debug for Incoming {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Incoming::Message { peer, message, .. } => f
+                .debug_struct("Message")
+                .field("peer", peer)
+                .field("message", message)
+                .finish_non_exhaustive(),
+            Incoming::Stream { peer, alpn, .. } => f
+                .debug_struct("Stream")
+                .field("peer", peer)
+                .field("alpn", &String::from_utf8_lossy(alpn))
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
+/// What an endpoint hands over as it arrives, in order. Clones share the queue.
+#[derive(Debug, Clone)]
+pub(crate) struct Inbox(Arc<Mutex<mpsc::UnboundedReceiver<Incoming>>>);
+
+impl Inbox {
+    /// Returns the inbox, and what hands it what arrives.
+    pub(crate) fn new() -> (mpsc::UnboundedSender<Incoming>, Inbox) {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        (sender, Inbox(Arc::new(Mutex::new(receiver))))
+    }
+
+    /// Returns what arrives next; `None` once the endpoint is closed and what arrived is taken.
+    pub(crate) async fn next(&self) -> Option<Incoming> {
+        self.0.lock().await.recv().await
+    }
+}
+
 impl Endpoint {
     /// Returns the builder of an endpoint on iroh under `key`.
     pub fn builder(key: SecretKey) -> Builder {
@@ -44,6 +103,7 @@ impl Endpoint {
             key,
             relay: None,
             port: None,
+            alpns: &[],
             #[cfg(feature = "test-utils")]
             loopback: None,
         }
@@ -92,12 +152,13 @@ impl Endpoint {
         }
     }
 
-    /// Opens a stream of the protocol `alpn` to `peer`.
+    /// Opens a stream of the protocol `alpn` to `peer`. A peer that does not accept the
+    /// protocol ends the stream unanswered.
     ///
     /// # Errors
     ///
     /// As [`Endpoint::call`], where the peer is not reached or the connection is cut.
-    pub async fn open(&self, peer: EndpointId, alpn: &[u8]) -> Result<Stream> {
+    pub async fn open(&self, peer: EndpointId, alpn: &'static [u8]) -> Result<Stream> {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.open(peer, alpn).await,
             #[cfg(feature = "test-utils")]
@@ -105,14 +166,14 @@ impl Endpoint {
         }
     }
 
-    /// Hands `handler` each message from any peer, and each stream of its protocols from a peer
-    /// it answers is a member, in place of the handler it was handed before.
-    pub fn serve(&self, handler: impl Handler) {
-        let handler: Arc<dyn Handler> = Arc::new(handler);
+    /// Returns what arrives next: a message from any peer, or a stream of a protocol the
+    /// endpoint accepts. Returns `None` once the endpoint is closed. Concurrent callers each take
+    /// a different arrival.
+    pub async fn accept(&self) -> Option<Incoming> {
         match &self.0 {
-            Kind::Iroh(iroh) => iroh.serve(handler),
+            Kind::Iroh(iroh) => iroh.accept().await,
             #[cfg(feature = "test-utils")]
-            Kind::Memory(port) => port.serve(handler),
+            Kind::Memory(port) => port.accept().await,
         }
     }
 }
@@ -123,6 +184,7 @@ pub struct Builder {
     pub(crate) key: SecretKey,
     pub(crate) relay: Option<RelayUrl>,
     pub(crate) port: Option<u16>,
+    pub(crate) alpns: &'static [&'static [u8]],
     #[cfg(feature = "test-utils")]
     pub(crate) loopback: Option<Loopback>,
 }
@@ -133,6 +195,7 @@ impl fmt::Debug for Builder {
             .field("id", &self.key.public())
             .field("relay", &self.relay)
             .field("port", &self.port)
+            .field("alpns", &self.alpns.len())
             .finish_non_exhaustive()
     }
 }
@@ -147,6 +210,11 @@ impl Builder {
     /// firewall opens; any port the system picks where it is `None`.
     pub fn port(self, port: Option<u16>) -> Builder {
         Builder { port, ..self }
+    }
+
+    /// Accepts the streams of the protocols `alpns` beside messages; none where unset.
+    pub fn alpns(self, alpns: &'static [&'static [u8]]) -> Builder {
+        Builder { alpns, ..self }
     }
 
     /// Binds on loopback alone, finding and found by the other endpoints of `loopback`, with no

@@ -16,7 +16,7 @@ use kernel::test::Locket;
 use schema::declaration::{Setting, Signed, Use, World};
 use schema::{Event as _, Name};
 
-use common::{Probe, TEST, granted, name, once, place, requirements, source, within};
+use common::{TEST, granted, name, once, place, requirements, source, within};
 
 /// A host that runs `secrets`.
 const EDGE: &str = "edge";
@@ -41,7 +41,7 @@ async fn built() -> Test {
         .host(STORE)
         .stores(&[STORE]);
     let builder = builder
-        .native(&[EDGE], World::default(), |_, _| Probe)
+        .principal(TEST, &[EDGE], World::default())
         .edit(TEST, move |test| test.grants.topics = topics);
     let builder = place(builder, "secrets", &source("secrets"), &[EDGE, WEST], &[]);
     let locket = builder.build().await;

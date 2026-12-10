@@ -1,37 +1,99 @@
 //! The log's rules, each over servers in one process: each server on a runtime of its own, which
-//! is dropped to lose the server, and a network in memory that can cut and heal a host.
+//! is dropped to lose the server, and each host's endpoint on a network in memory that
+//! partitions a host from the others and heals it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
-use log::{Admit, Configuration, Error, Event, Item, Log, Offset, Peers, Put, Server, When};
+use identity::{EndpointId, Root, Seed};
+use log::{Configuration, Error, Event, Item, Log, Offset, Put, Server, When};
+use schema::declaration::{Component, Declaration, Grants, Host, Platform, Source, Use, World};
 use schema::{Keep, Name, Placement, Principal, Topic};
 use tokio::runtime::{Handle, Runtime};
+use tokio::sync::watch;
+use wasmtime_wasi::HostWallClock;
 
-/// The author every [`Authors`] refuses.
+/// The author no declaration places.
 const STRANGER: &str = "stranger";
 
-/// Admits every author but [`STRANGER`].
-struct Authors;
+/// The host of the logs that keep no store.
+const CLIENT: &str = "client";
 
-impl Admit for Authors {
-    fn appends(&self, author: &Principal, _topic: &Topic) -> bool {
-        *author != by(STRANGER)
-    }
+/// The topics the declaration grants: `writer` produces each, and `reader` reads each.
+const TOPICS: [&str; 5] = [
+    "test:notes",
+    "test:marks",
+    "test:runs",
+    "test:states",
+    "test:lines",
+];
 
-    fn reads(&self, author: &Principal, _topic: &Topic) -> bool {
-        *author != by(STRANGER)
-    }
+/// Returns the name `text`.
+fn name(text: &str) -> Name {
+    text.parse().expect("a name")
 }
 
-/// Returns the component `name` on the host `client`.
+/// Returns the id of `host`, derived from the test's seed.
+fn host_id(host: &str) -> identity::Id<identity::Host> {
+    let root = Seed::<Root>::from_hex(&"07".repeat(32)).expect("a seed");
+    root.child(&name("test")).child(&name(host)).id()
+}
+
+/// Returns the id of the endpoint of `host`.
+fn id(host: &str) -> EndpointId {
+    host_id(host).into()
+}
+
+/// Returns the declaration of `hosts`, each with its id, whose store hosts are `stores`, and
+/// which places `writer` and `reader` on every host.
+fn declaration(hosts: &[String], stores: &[String]) -> Arc<Declaration> {
+    let every: Vec<Name> = hosts.iter().map(|host| name(host)).collect();
+    let placed = |how: Use| Component {
+        source: Source::Native,
+        world: World::default(),
+        hosts: every.clone(),
+        names: Vec::new(),
+        settings: BTreeMap::new(),
+        grants: Grants {
+            topics: TOPICS
+                .iter()
+                .map(|text| (topic(text), BTreeSet::from([how])))
+                .collect(),
+            ..Grants::default()
+        },
+        memory: 0,
+    };
+    let listed = |host: &String| {
+        let listed = Host {
+            id: host_id(host),
+            platform: Platform::X86_64Linux,
+            system: None,
+            machine: None,
+            network: BTreeMap::new(),
+        };
+        (name(host), listed)
+    };
+    Arc::new(Declaration {
+        locket: name("test"),
+        serial: 1,
+        hosts: hosts.iter().map(listed).collect(),
+        stores: stores.iter().map(|store| name(store)).collect(),
+        edges: Vec::new(),
+        components: BTreeMap::from([
+            (name("writer"), placed(Use::Produce)),
+            (name("reader"), placed(Use::Read)),
+        ]),
+        topics: BTreeMap::new(),
+    })
+}
+
+/// Returns the component `name` on the host [`CLIENT`].
 fn by(name: &str) -> Principal {
-    on(name, "client")
+    on(name, CLIENT)
 }
 
 /// Returns the component `reader` on the host of `log`'s author, which `log` vouches for.
@@ -53,58 +115,33 @@ fn on(name: &str, host: &str) -> Principal {
     })
 }
 
-/// A server, and the runtime it runs on.
-type Running = (Arc<Server>, Handle);
+/// A wall clock the test sets: the milliseconds since the Unix epoch it holds.
+struct Millis(Arc<AtomicU64>);
 
-/// The servers of one process, each with its runtime, and the hosts cut off.
-#[derive(Clone, Default)]
-struct Network {
-    hosts: Arc<Mutex<HashMap<String, Running>>>,
-    cut: Arc<Mutex<HashSet<String>>>,
-}
-
-impl Network {
-    /// Returns the server of `to` and its runtime, where `from` reaches it.
-    fn route(&self, from: &str, to: &str) -> io::Result<(Arc<Server>, Handle)> {
-        let refused = |reason| io::Error::new(io::ErrorKind::ConnectionRefused, reason);
-        if self.is_cut(from) || self.is_cut(to) {
-            return Err(refused("host cut off"));
-        }
-        let hosts = self.hosts.lock().expect("the hosts");
-        hosts.get(to).cloned().ok_or_else(|| refused("host down"))
+impl HostWallClock for Millis {
+    fn resolution(&self) -> Duration {
+        Duration::from_millis(1)
     }
 
-    /// Returns whether `host` is cut off.
-    fn is_cut(&self, host: &str) -> bool {
-        self.cut.lock().expect("the cuts").contains(host)
+    fn now(&self) -> Duration {
+        Duration::from_millis(self.0.load(Ordering::SeqCst))
     }
 }
 
-/// The network as one host reaches it.
-struct Link {
-    network: Network,
-    from: String,
-}
+/// A server, the runtime it runs on, and its host's endpoint.
+type Running = (Arc<Server>, Handle, net::Endpoint);
 
-impl Peers for Link {
-    fn request(
-        &self,
-        host: &str,
-        request: Vec<u8>,
-    ) -> impl Future<Output = io::Result<Vec<u8>>> + Send {
-        let route = self.network.route(&self.from, host);
-        let (network, from, to) = (self.network.clone(), self.from.clone(), host.to_owned());
-        async move {
-            let (server, runtime) = route?;
-            let sender = on("log", &from);
-            let answer = runtime
-                .spawn(async move { server.handle(&sender, request).await })
-                .await
-                .map_err(io::Error::other)?;
-            // An answer sent as either end is cut off is lost.
-            network.route(&from, &to)?;
-            Ok(answer)
-        }
+/// Serves each stream that arrives at `endpoint` with `server`, with the `log` of the host of
+/// `hosts` whose id opened it as the sender, as a kernel names it; answers no message.
+async fn serve(endpoint: net::Endpoint, server: Arc<Server>, hosts: Vec<String>) {
+    while let Some(incoming) = endpoint.accept().await {
+        let net::Incoming::Stream { peer, stream, .. } = incoming else {
+            continue;
+        };
+        let host = hosts.iter().find(|host| id(host) == peer);
+        let from = host.map_or(Principal::Anonymous, |host| on("log", host));
+        let server = server.clone();
+        tokio::spawn(async move { server.serve(from, stream).await });
     }
 }
 
@@ -135,8 +172,14 @@ impl Held {
 
 /// Servers in one process, the runtime the test drives them from, and the clock they share.
 struct Cluster {
+    /// The hosts that run a server.
     hosts: Vec<String>,
-    network: Network,
+    /// The hosts that run a server, and [`CLIENT`].
+    listed: Vec<String>,
+    network: net::Network,
+    /// The declaration every server follows, whose store hosts are [`Cluster::hosts`].
+    declaration: Arc<Declaration>,
+    servers: Mutex<HashMap<String, Running>>,
     root: tempfile::TempDir,
     clock: Arc<AtomicU64>,
     runtimes: Mutex<HashMap<String, Runtime>>,
@@ -162,9 +205,15 @@ impl Cluster {
     /// Starts and configures servers as [`Cluster::new`] does, snapshotting as `snapshots`
     /// says.
     fn with(hosts: &[&str], members: &[&str], initialise: bool, snapshots: Option<u64>) -> Cluster {
+        let hosts: Vec<String> = hosts.iter().map(|&host| host.to_owned()).collect();
+        let mut listed = hosts.clone();
+        listed.push(CLIENT.to_owned());
         let cluster = Cluster {
-            hosts: hosts.iter().map(|&host| host.to_owned()).collect(),
-            network: Network::default(),
+            declaration: declaration(&listed, &hosts),
+            hosts,
+            listed,
+            network: net::Network::new(0),
+            servers: Mutex::default(),
             root: tempfile::tempdir().expect("a directory"),
             clock: Arc::new(AtomicU64::new(1_000_000)),
             runtimes: Mutex::default(),
@@ -172,7 +221,7 @@ impl Cluster {
             configuration: Mutex::default(),
             snapshots,
         };
-        for host in hosts {
+        for host in &cluster.hosts {
             cluster.start(host);
         }
         cluster.configure(Configuration {
@@ -188,30 +237,29 @@ impl Cluster {
         cluster
     }
 
-    /// Opens the server of `host` from its directory, on a runtime of its own.
+    /// Opens the server of `host` from its directory, on a runtime of its own, served on the
+    /// host's endpoint.
     fn start(&self, host: &str) {
         let runtime = runtime();
-        let link = Link {
-            network: self.network.clone(),
-            from: host.to_owned(),
-        };
-        let clock = self.clock.clone();
-        let now = move || clock.load(Ordering::SeqCst);
+        let endpoint = self.network.endpoint(id(host));
+        let followed = watch::channel(Some(self.declaration.clone())).1;
+        let clock: Arc<dyn HostWallClock + Send + Sync> = Arc::new(Millis(self.clock.clone()));
         let dir = self.root.path().join(host);
         let opened = runtime.block_on(async {
+            let endpoint = endpoint.clone();
             match self.snapshots {
-                None => Server::open(&dir, host, link, Authors, now).await,
+                None => Server::open(&dir, host, endpoint, followed, clock).await,
                 Some(entries) => {
-                    Server::open_snapshotting(&dir, host, link, Authors, now, entries).await
+                    Server::open_snapshotting(&dir, host, endpoint, followed, clock, entries).await
                 }
             }
         });
         let server = Arc::new(opened.expect("the server opens"));
-        let entry = (server, runtime.handle().clone());
-        self.network
-            .hosts
+        runtime.spawn(serve(endpoint.clone(), server.clone(), self.listed.clone()));
+        let entry = (server, runtime.handle().clone(), endpoint);
+        self.servers
             .lock()
-            .expect("the hosts")
+            .expect("the servers")
             .insert(host.to_owned(), entry);
         self.runtimes
             .lock()
@@ -219,12 +267,30 @@ impl Cluster {
             .insert(host.to_owned(), runtime);
     }
 
-    /// Loses the server of `host`: drops it and every task of its runtime.
+    /// Loses the server of `host`: closes its endpoint, and drops it and every task of its
+    /// runtime.
     fn stop(&self, host: &str) {
-        let server = self.network.hosts.lock().expect("the hosts").remove(host);
+        let server = self.servers.lock().expect("the servers").remove(host);
+        if let Some((_, _, endpoint)) = &server {
+            self.run(endpoint.close());
+        }
         drop(server);
         let runtime = self.runtimes.lock().expect("the runtimes").remove(host);
         drop(runtime);
+    }
+
+    /// Partitions `host` from every other host of the declaration.
+    fn cut(&self, host: &str) {
+        for other in self.listed.iter().filter(|other| *other != host) {
+            self.network.partition(id(host), id(other));
+        }
+    }
+
+    /// Heals the partitions of `host` from every other host of the declaration.
+    fn heal(&self, host: &str) {
+        for other in self.listed.iter().filter(|other| *other != host) {
+            self.network.heal(id(host), id(other));
+        }
     }
 
     /// Loses the server of `host` and its directory, then opens it again from an empty one.
@@ -249,15 +315,14 @@ impl Cluster {
     /// Configures every server with `configuration` at once, as each host's kernel does.
     fn configure(&self, configuration: Configuration) {
         *self.configuration.lock().expect("the configuration") = configuration.clone();
-        let hosts: Vec<String> = self
-            .network
-            .hosts
-            .lock()
-            .expect("the hosts")
-            .keys()
-            .cloned()
-            .collect();
+        let hosts = self.running();
         self.configure_hosts(&hosts, &configuration);
+    }
+
+    /// Returns the hosts whose server runs.
+    fn running(&self) -> Vec<String> {
+        let servers = self.servers.lock().expect("the servers");
+        servers.keys().cloned().collect()
     }
 
     /// Configures the servers of `hosts` with `configuration` at once.
@@ -281,8 +346,9 @@ impl Cluster {
 
     /// Returns the server of `host` and its runtime.
     fn server(&self, host: &str) -> (Arc<Server>, Handle) {
-        let hosts = self.network.hosts.lock().expect("the hosts");
-        hosts.get(host).cloned().expect("a server of the host")
+        let servers = self.servers.lock().expect("the servers");
+        let (server, runtime, _) = servers.get(host).expect("a server of the host");
+        (server.clone(), runtime.clone())
     }
 
     /// Returns the client of the server of `host`.
@@ -290,22 +356,21 @@ impl Cluster {
         self.server(host).0.log(on("writer", host))
     }
 
+    /// Returns the log of [`CLIENT`], which runs no store, following `declaration`.
+    fn following(&self, declaration: Arc<Declaration>) -> Log {
+        let endpoint = self.network.endpoint(id(CLIENT));
+        let followed = watch::channel(Some(declaration)).1;
+        Log::new(by("writer"), endpoint, followed)
+    }
+
     /// Returns the log of a host that runs no store.
     fn log(&self) -> Log {
-        let link = Link {
-            network: self.network.clone(),
-            from: String::from("client"),
-        };
-        Log::new(by("writer"), self.hosts.clone(), link)
+        self.following(self.declaration.clone())
     }
 
     /// Returns the log of a host that runs no store and knows only the store host `store`.
     fn reaching(&self, store: &str) -> Log {
-        let link = Link {
-            network: self.network.clone(),
-            from: String::from("client"),
-        };
-        Log::new(by("writer"), vec![store.to_owned()], link)
+        self.following(declaration(&self.listed, &[store.to_owned()]))
     }
 
     /// Runs `future` on the test's runtime.
@@ -348,14 +413,7 @@ impl Cluster {
 
     /// Stops every server, returns what each holds on disk, and starts them again.
     fn held(&self) -> BTreeMap<String, Held> {
-        let hosts: Vec<String> = self
-            .network
-            .hosts
-            .lock()
-            .expect("the hosts")
-            .keys()
-            .cloned()
-            .collect();
+        let hosts = self.running();
         for host in &hosts {
             self.stop(host);
         }
@@ -600,12 +658,7 @@ fn a_store_cut_off_answers_a_transient_error_and_holds_every_event_once_healed()
             .append(&log, vec![put(&notes, "k", "1", None)])
             .start,
     )];
-    cluster
-        .network
-        .cut
-        .lock()
-        .expect("the cuts")
-        .insert(String::from("c"));
+    cluster.cut("c");
     let cut = cluster.local("c");
     let answer = cluster.run(cut.append(vec![put(&notes, "k", "2", None)]));
     assert!(
@@ -621,7 +674,7 @@ fn a_store_cut_off_answers_a_transient_error_and_holds_every_event_once_healed()
                 .start,
         ));
     }
-    cluster.network.cut.lock().expect("the cuts").remove("c");
+    cluster.heal("c");
     cluster.eventually(|held| {
         let offsets = held["c"].offsets(&notes);
         acknowledged.iter().all(|offset| offsets.contains(offset))

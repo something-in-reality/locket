@@ -1,18 +1,28 @@
 //! What the log on one host sends the log on a store host: a [`Request`], answered with the
 //! postcard of `Result<T, Failure>`, where `T` is the answer each variant names.
 //!
+//! A request is one bidirectional stream of the protocol [`ALPN`](crate::ALPN) on the kernel's
+//! endpoint ([`Hosts`]): the client writes the postcard of the request and shuts its half; the
+//! server reads it to its end, writes the postcard of the answer, and shuts its half. A stream
+//! that ends unanswered is a host not reached.
+//!
 //! [`Failure`]: crate::error::Failure
 
 use std::io;
+use std::sync::Arc;
 
-use futures::future::BoxFuture;
 use openraft::raft::{AppendEntriesRequest, AppendError, AppendResult, ConflictHint, VoteRequest};
+use schema::declaration::Declaration;
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::sync::watch;
 
-use crate::Peers;
 use crate::consensus::{LogId, Member, SnapshotMeta, Types, Vote};
 use crate::event::{Offset, Put};
 use schema::{Principal, Topic};
+
+/// The most bytes of a request or an answer.
+const LIMIT: usize = 64 << 20;
 
 /// A request to the log on a store host.
 #[derive(Debug, Serialize, Deserialize)]
@@ -158,14 +168,94 @@ impl From<AppendReply> for AppendResult<Types> {
     }
 }
 
-/// [`Peers`] behind a pointer: one transport whatever the kernel's type of it.
-pub(crate) trait Transport: Send + Sync + 'static {
-    /// Sends `request` to the log on `host`, and returns its answer.
-    fn send<'a>(&'a self, host: &'a str, request: Vec<u8>) -> BoxFuture<'a, io::Result<Vec<u8>>>;
+/// The log on each other host: reached on the kernel's endpoint, at the id the declaration
+/// lists for the host. Clones reach the same hosts.
+#[derive(Debug, Clone)]
+pub(crate) struct Hosts {
+    endpoint: net::Endpoint,
+    declaration: watch::Receiver<Option<Arc<Declaration>>>,
 }
 
-impl<P: Peers> Transport for P {
-    fn send<'a>(&'a self, host: &'a str, request: Vec<u8>) -> BoxFuture<'a, io::Result<Vec<u8>>> {
-        Box::pin(self.request(host, request))
+impl Hosts {
+    /// Returns the hosts each declaration `declaration` holds lists, reached on `endpoint`.
+    pub(crate) fn new(
+        endpoint: net::Endpoint,
+        declaration: watch::Receiver<Option<Arc<Declaration>>>,
+    ) -> Hosts {
+        Hosts {
+            endpoint,
+            declaration,
+        }
     }
+
+    /// Returns the newest declaration, where there is one.
+    pub(crate) fn declaration(&self) -> Option<Arc<Declaration>> {
+        self.declaration.borrow().clone()
+    }
+
+    /// Returns the store hosts, in the newest declaration's order; none without one.
+    pub(crate) fn stores(&self) -> Vec<String> {
+        let declaration = self.declaration.borrow();
+        let stores = declaration.as_ref().map(|declaration| declaration.stores());
+        stores
+            .unwrap_or_default()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Sends `request` to the log on `host`, and returns its answer.
+    ///
+    /// # Errors
+    ///
+    /// [`io::ErrorKind::NotFound`] where the declaration lists no such host; the endpoint's or
+    /// the stream's error where the host is not reached; [`io::ErrorKind::UnexpectedEof`] where
+    /// the stream ends unanswered.
+    pub(crate) async fn send(&self, host: &str, request: &[u8]) -> io::Result<Vec<u8>> {
+        let id = self
+            .declaration
+            .borrow()
+            .as_ref()
+            .and_then(|declaration| declaration.hosts.get(host).map(|listed| listed.id));
+        let id = id.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no host `{host}` is declared"),
+            )
+        })?;
+        let opened = self.endpoint.open(id.into(), crate::ALPN).await;
+        let net::Stream { mut send, mut recv } = opened.map_err(io::Error::other)?;
+        write(&mut send, request).await?;
+        let answer = read(&mut recv).await?;
+        if answer.is_empty() {
+            let unanswered = "the stream ended unanswered";
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, unanswered));
+        }
+        Ok(answer)
+    }
+}
+
+/// Reads `recv` to its end: a request or an answer.
+///
+/// # Errors
+///
+/// The stream's error, or [`io::ErrorKind::InvalidData`] past [`LIMIT`] bytes.
+pub(crate) async fn read(recv: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    recv.take(LIMIT as u64 + 1).read_to_end(&mut bytes).await?;
+    if bytes.len() > LIMIT {
+        let past = format!("past the limit of {LIMIT} bytes");
+        return Err(io::Error::new(io::ErrorKind::InvalidData, past));
+    }
+    Ok(bytes)
+}
+
+/// Writes `bytes` to `send`, and shuts it.
+///
+/// # Errors
+///
+/// The stream's error.
+pub(crate) async fn write(send: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Result<()> {
+    send.write_all(bytes).await?;
+    send.shutdown().await
 }

@@ -17,20 +17,20 @@ use std::sync::{Arc, Mutex};
 
 use common::{free, name, requirements, source, until, wasm, within, worlds};
 use futures::future::BoxFuture;
+use kernel::Command;
 use kernel::Kernel;
 use kernel::test::{Locket, Output};
 use log::Offset;
 use nix_store::cache::PORT;
 use nix_store::proc::nix;
-use runtime::Command;
-use schema::blob::Object;
 use schema::declaration::{Component, Setting, Source, World};
 use schema::deploy::{Build, Derivation, Evaluate, Evaluated, Forward, Host, Network, Secrets};
+use schema::native::KERNEL;
 use schema::nix::{Narinfo, StorePath};
 use schema::provider::dns::{Kind, Record};
 use schema::provider::machine::{Platform, Ports};
 use schema::setting::DIRECTORY;
-use schema::{Error, Event as _, Hash};
+use schema::{Error, Event as _};
 use serde_json::{Value, json};
 use wit_parser::{Resolve, WorldItem, WorldKey};
 
@@ -272,8 +272,8 @@ fn world(name: &str) -> World {
     }
 }
 
-/// Returns the component `name` as the command states it in its kernel: its blob, its world,
-/// and the memory and grants its `component.toml` states, with its settings and `given`.
+/// Returns the component `name` as the command states it in its kernel: of the release, its
+/// world, and the memory and grants its `component.toml` states, with its settings and `given`.
 fn stated(name: &str, given: &BTreeMap<String, String>) -> Component {
     let requirements = requirements(&source(name));
     let mut values = requirements.settings.clone();
@@ -281,12 +281,8 @@ fn stated(name: &str, given: &BTreeMap<String, String>) -> Component {
     let grants = requirements
         .grants(&self::name(name), &values)
         .unwrap_or_else(|error| panic!("`{name}`: {error}"));
-    let bytes = std::fs::read(wasm(name)).expect("the WebAssembly");
     Component {
-        source: Source::Blob(Object {
-            hash: Hash::of(&bytes),
-            size: bytes.len() as u64,
-        }),
+        source: Source::Release,
         world: world(name),
         hosts: Vec::new(),
         names: Vec::new(),
@@ -366,7 +362,8 @@ impl Test {
             apps: Vec::new(),
         };
         let deploy = name(DEPLOY);
-        let response = self.operator.request(None, &deploy, evaluate);
+        let kernel = name(KERNEL);
+        let response = self.operator.request(&kernel, None, &deploy, evaluate);
         within(90, response).await.map(|response| response.value)
     }
 
@@ -376,7 +373,8 @@ impl Test {
             derivations: derivations.to_vec(),
         };
         let deploy = name(DEPLOY);
-        let response = self.operator.request(None, &deploy, build);
+        let kernel = name(KERNEL);
+        let response = self.operator.request(&kernel, None, &deploy, build);
         within(90, response).await.map(|response| response.value)
     }
 

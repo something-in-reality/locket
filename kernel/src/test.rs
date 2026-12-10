@@ -4,9 +4,15 @@
 //! [`Locket`] builds hosts from one seed: their keys, the locket's key that signs the
 //! declaration, and the randomness of the network and of each component all derive from it. Each
 //! host is a [`Kernel`] as [`Builder::start`](crate::Builder::start) makes one, with `log`,
-//! `blob` and `ssh`: `log`'s store under the host's state, `blob`'s in memory holding the
-//! components of WebAssembly as the release, `ssh` running the fake programs. Each host but an
+//! `blob` and `ssh`: `log`'s store under the host's state, `blob`'s in memory, `ssh` running the
+//! fake programs. A component of WebAssembly is of the locket's release, read by every kernel
+//! from one directory, or an app, read from its store path under the root of each host it is
+//! placed on ([`App`]). A principal is a native component declared with no code, which a test
+//! names as the sender of [`Kernel::request`] ([`Builder::principal`]). Each host but an
 //! undeclared one is handed the signed declaration.
+//!
+//! Beside the locket, a test takes fake programs ([`Programs`]), a clock of tokio's paused time
+//! ([`Paused`]), and stand-ins for vendors' hosts ([`Vendor`]).
 //!
 //! A host is a machine: it stops, as one powered off, and starts again from its directories as
 //! at boot; it is lost, and made again empty; a new one joins, as a machine a provider makes
@@ -15,8 +21,9 @@
 //! controls it: the network's drops and delays, the faults, the programs, the vendors, and the
 //! clock the components read.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
@@ -27,16 +34,18 @@ use identity::{Credential, EndpointId, Locket as Level, Names, RelayUrl, Root, S
 use net::{Loopback, Network};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
-use runtime::{Command, Compiled, Handler, Native};
-pub use runtime::{Output, Paused, Programs, Vendor};
-use schema::blob::Object;
 use schema::declaration::{Component, Declaration, Grants, Host, Platform, Signed, Source, World};
 use schema::interface::HTTP_HANDLER;
 use schema::kernel::State;
+use schema::nix::StorePath;
 use schema::{Hash, Keep, Name, Topic, native};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio_util::task::AbortOnDropHandle;
+use wasmtime::component::types::ComponentExtern;
+use wasmtime_wasi::{HostMonotonicClock, HostWallClock};
 
-use crate::{Directories, Kernel};
+pub use crate::web::Vendor;
+use crate::{Command, Directories, Kernel, Proc, Process, Room, engine, link};
 
 /// The time the test locket's clocks begin at: 2026-01-01T00:00:00Z.
 pub const EPOCH: Duration = Duration::from_secs(1_767_225_600);
@@ -47,12 +56,19 @@ pub const MEMORY: u64 = 256 << 20;
 /// The test locket's name.
 pub const NAME: Name = Name::from_static("test");
 
-/// Adds a host's instance of a native component the test supplies to the host's runtime, given
-/// the host.
-type Make = Arc<dyn Fn(&str, runtime::Builder) -> runtime::Builder + Send + Sync>;
-
 /// An edit of a component's declaration.
 type Edit = Box<dyn FnOnce(&mut Component) + Send>;
+
+/// The file of a component's WebAssembly in its directory: of the release, or of its store path.
+const WASM: &str = "component.wasm";
+
+/// The file of a component's WebAssembly the test names, and where the locket puts it.
+enum Wasm {
+    /// The release's: `<release>/<name>/component.wasm`.
+    Release(PathBuf),
+    /// An app's, in its store path on each host it is placed on.
+    App(PathBuf),
+}
 
 /// A fake program whose state is each host's: from the host, the command and the whole of its
 /// standard input, its output.
@@ -65,10 +81,8 @@ pub struct Builder {
     hosts: Vec<Name>,
     /// The hosts started without the declaration.
     undeclared: HashSet<Name>,
-    /// Each component, and the file of its WebAssembly; `None` for a native one.
-    components: BTreeMap<Name, (Component, Option<PathBuf>)>,
-    /// What makes each native component the test supplies, in the order the test adds them.
-    natives: Vec<(Name, Make)>,
+    /// Each component, and the file of its WebAssembly; `None` for a principal.
+    components: BTreeMap<Name, (Component, Option<Wasm>)>,
     edits: Vec<(Name, Edit)>,
     programs: Programs,
     iroh: bool,
@@ -138,67 +152,46 @@ impl Builder {
         self.host(name)
     }
 
-    /// Adds the component `name`, whose WebAssembly is the file at `wasm`, on `hosts`. Its world
-    /// is the interfaces it imports and exports; it has no grants and holds [`MEMORY`].
+    /// Adds the component `name` of the release, whose WebAssembly is the file at `wasm`, on
+    /// `hosts`. Its world is the interfaces it imports and exports; it has no grants and holds
+    /// [`MEMORY`].
     ///
     /// # Panics
     ///
     /// Panics where `name` or a host is no [`Name`].
     pub fn component(mut self, name: &str, wasm: impl Into<PathBuf>, hosts: &[&str]) -> Builder {
-        let component = component(Source::Native, World::default(), hosts);
+        let component = component(Source::Release, World::default(), hosts);
+        let wasm = Wasm::Release(wasm.into());
         self.components
-            .insert(self::name(name), (component, Some(wasm.into())));
+            .insert(self::name(name), (component, Some(wasm)));
         self
     }
 
-    /// Adds the native component `make` makes for each of `hosts`, given the host and its
-    /// runtime's kernel, whose world is `world`. One `schema` names holds the grants `schema`
-    /// states for it.
+    /// Adds the app `name`, whose WebAssembly is the file at `wasm`, on `hosts`: its source is
+    /// its store path ([`App::read`]), which each of `hosts` holds from the start. Its world is
+    /// the interfaces it imports and exports; it has no grants and holds [`MEMORY`].
     ///
     /// # Panics
     ///
-    /// Panics where a host or the component's name is no [`Name`].
-    pub fn native<N: Native>(
-        self,
-        hosts: &[&str],
-        world: World,
-        make: impl Fn(&str, runtime::Kernel) -> N + Send + Sync + 'static,
-    ) -> Builder {
-        let make: Make = Arc::new(move |host, builder| {
-            let native = make(host, builder.kernel());
-            builder.native(native)
-        });
-        self.placed(N::NAME, hosts, world, make)
+    /// Panics where `name` or a host is no [`Name`].
+    pub fn app(mut self, name: &str, wasm: impl Into<PathBuf>, hosts: &[&str]) -> Builder {
+        let component = component(Source::Release, World::default(), hosts);
+        let wasm = Wasm::App(wasm.into());
+        self.components
+            .insert(self::name(name), (component, Some(wasm)));
+        self
     }
 
-    /// Adds the native component `make` makes for each of `hosts`, given the host and its
-    /// runtime's kernel, which handles its requests, as [`Builder::native`] does.
+    /// Adds the principal `name` on `hosts`, whose world is `world`: a native component with no
+    /// code, which a test names as the sender of [`Kernel::request`] on a host's kernel. It has
+    /// no grants.
     ///
     /// # Panics
     ///
-    /// As [`Builder::native`].
-    pub fn handler<H: Handler>(
-        self,
-        hosts: &[&str],
-        world: World,
-        make: impl Fn(&str, runtime::Kernel) -> H + Send + Sync + 'static,
-    ) -> Builder {
-        let make: Make = Arc::new(move |host, builder| {
-            let handler = make(host, builder.kernel());
-            builder.handler(handler)
-        });
-        self.placed(H::NAME, hosts, world, make)
-    }
-
-    /// Places the native component `native`, whose world is `world`, on `hosts`, each made by
-    /// `make`.
-    fn placed(mut self, native: &str, hosts: &[&str], world: World, make: Make) -> Builder {
-        let native = name(native);
-        self.components.insert(
-            native.clone(),
-            (component(Source::Native, world, hosts), None),
-        );
-        self.natives.push((native, make));
+    /// Panics where `name` or a host is no [`Name`].
+    pub fn principal(mut self, name: &str, hosts: &[&str], world: World) -> Builder {
+        let principal = component(Source::Native, world, hosts);
+        self.components.insert(self::name(name), (principal, None));
         self
     }
 
@@ -349,8 +342,8 @@ impl Builder {
         self
     }
 
-    /// Starts the hosts, each with the components of WebAssembly as its release, and hands
-    /// each but the undeclared ones the declaration, signed.
+    /// Starts the hosts, each with the components of the release as its release and the apps
+    /// placed on it in its store, and hands each but the undeclared ones the declaration, signed.
     ///
     /// # Panics
     ///
@@ -386,23 +379,25 @@ impl Builder {
         std::fs::create_dir_all(&release).expect("the release directory is created");
         let mut compiled = Vec::new();
         for (name, (mut component, wasm)) in self.components {
-            if let Some(path) = wasm {
-                let bytes = std::fs::read(&path)
-                    .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()));
-                let wasm = Compiled::new(Bytes::from(bytes.clone())).await;
-                let wasm = wasm.unwrap_or_else(|error| {
-                    panic!("`{}` does not compile: {error:#}", path.display())
-                });
-                component.world = wasm.world();
-                component.source = Source::Blob(Object {
-                    hash: Hash::of(&bytes),
-                    size: bytes.len() as u64,
-                });
-                let file = release.join(name.as_str());
-                std::fs::create_dir_all(&file).expect("the release directory is created");
-                std::fs::write(file.join("component.wasm"), &bytes)
-                    .expect("the release is written");
-                compiled.push(wasm);
+            match wasm {
+                Some(Wasm::Release(path)) => {
+                    let app = App::read(name.as_str(), &path).await;
+                    component.world = app.world.clone();
+                    let file = release.join(name.as_str());
+                    std::fs::create_dir_all(&file).expect("the release directory is created");
+                    std::fs::write(file.join(WASM), &app.wasm).expect("the release is written");
+                    compiled.push(app.compiled);
+                }
+                Some(Wasm::App(path)) => {
+                    let app = App::read(name.as_str(), &path).await;
+                    component.world = app.world.clone();
+                    component.source = Source::Store(app.path.clone());
+                    for host in &component.hosts {
+                        app.write(&directories(directory.path(), host).root);
+                    }
+                    compiled.push(app.compiled);
+                }
+                None => {}
             }
             declaration.components.insert(name, component);
         }
@@ -418,14 +413,8 @@ impl Builder {
         }
         let mut boots = BTreeMap::new();
         for name in &self.hosts {
-            let natives: Vec<Make> = self
-                .natives
-                .iter()
-                .filter(|(native, _)| declaration.components[native].runs_on(name))
-                .map(|(_, make)| make.clone())
-                .collect();
             let free = self.free.get(name).copied().unwrap_or(u64::MAX);
-            boots.insert(name.clone(), Boot { free, natives });
+            boots.insert(name.clone(), Boot { free });
         }
         let machines = Arc::new(Machines {
             directory: directory.path().to_owned(),
@@ -480,13 +469,10 @@ impl Builder {
     }
 }
 
-/// What starts a host's kernel again: its store's room and the native components the test
-/// supplies it.
+/// What starts a host's kernel again: its store's room.
 struct Boot {
     /// The bytes free on its store; unbounded where `u64::MAX`.
     free: u64,
-    /// What makes each native component the test supplies the host.
-    natives: Vec<Make>,
 }
 
 /// The hosts of a test locket as machines: what starts each, and the kernel of each that runs.
@@ -545,18 +531,19 @@ impl Machines {
             !lock(&self.running).contains_key(name),
             "`{name}` is running"
         );
-        let (free, natives) = {
+        let free = {
             let boots = lock(&self.boots);
             let boot = boots
                 .get(name)
                 .unwrap_or_else(|| panic!("no host `{name}`"));
-            (boot.free, boot.natives.clone())
+            boot.free
         };
         let credential = self.credential(name);
         let endpoint = match &self.loopback {
             Some(loopback) => {
                 let key = credential.seed().endpoint_key();
-                let endpoint = net::Endpoint::builder(key).loopback(loopback).bind();
+                let endpoint = net::Endpoint::builder(key).loopback(loopback);
+                let endpoint = endpoint.alpns(crate::ALPNS).bind();
                 endpoint.await.expect("the endpoint binds")
             }
             None => self
@@ -581,22 +568,15 @@ impl Machines {
             own,
             shared: self.programs.clone(),
         };
-        let mut kernel = Kernel::host(credential, endpoint, directories)
+        let kernel = Kernel::host(credential, endpoint, directories)
             .release(&self.release)
             .proc(programs)
             .clock(Paused::new(EPOCH))
-            .room(blob::Room::Memory(free))
+            .room(Room::Memory(free))
             .vendors(self.vendors.clone())
-            .stderr();
-        kernel.collect = self.collect;
-        kernel.seed = Some(self.seed);
-        for make in natives {
-            let host = name.to_string();
-            kernel
-                .natives
-                .push(Box::new(move |builder| make(&host, builder)));
-        }
-        let kernel = kernel
+            .collect(self.collect)
+            .seed(self.seed)
+            .stderr()
             .start()
             .await
             .unwrap_or_else(|error| panic!("`{name}` does not start: {error}"));
@@ -627,12 +607,10 @@ struct HostPrograms {
     shared: Programs,
 }
 
-impl runtime::Proc for HostPrograms {
-    fn spawn(&self, command: Command) -> std::io::Result<runtime::Process> {
+impl Proc for HostPrograms {
+    fn spawn(&self, command: Command) -> io::Result<Process> {
         match self.own.spawn(command.clone()) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                self.shared.spawn(command)
-            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => self.shared.spawn(command),
             spawned => spawned,
         }
     }
@@ -749,10 +727,9 @@ impl Hosts {
         if lock(&machines.running).contains_key(&name) {
             return;
         }
-        lock(&machines.boots).entry(name.clone()).or_insert(Boot {
-            free: u64::MAX,
-            natives: Vec::new(),
-        });
+        lock(&machines.boots)
+            .entry(name.clone())
+            .or_insert(Boot { free: u64::MAX });
         machines.start(&name, &[]).await;
     }
 
@@ -918,6 +895,66 @@ fn component(source: Source, world: World, hosts: &[&str]) -> Component {
     }
 }
 
+/// An app's WebAssembly as the test locket states it: the store path it is in, and its world.
+#[derive(Clone)]
+pub struct App {
+    /// The store path: `/nix/store/<digest>-<name>`, its digest 32 characters of nix's base-32
+    /// alphabet that the WebAssembly's hash derives.
+    pub path: StorePath,
+    /// The interfaces it imports and exports.
+    pub world: World,
+    wasm: Vec<u8>,
+    /// The WebAssembly compiled, held while the app is, so each kernel shares the compilation.
+    compiled: Compiled,
+}
+
+impl fmt::Debug for App {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("App")
+            .field("path", &self.path)
+            .field("world", &self.world)
+            .finish_non_exhaustive()
+    }
+}
+
+impl App {
+    /// Reads the file `wasm`, the WebAssembly of the app `name`, and compiles it.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the file does not read or compile.
+    pub async fn read(name: &str, wasm: impl AsRef<Path>) -> App {
+        const ALPHABET: &[u8; 32] = b"0123456789abcdfghijklmnpqrsvwxyz";
+        let file = wasm.as_ref();
+        let wasm = std::fs::read(file)
+            .unwrap_or_else(|error| panic!("`{}` does not read: {error}", file.display()));
+        let compiled = Compiled::new(Bytes::from(wasm.clone())).await;
+        let compiled = compiled
+            .unwrap_or_else(|error| panic!("`{}` does not compile: {error:#}", file.display()));
+        let digest: String = blake3::hash(&wasm).as_bytes()[..32]
+            .iter()
+            .map(|byte| char::from(ALPHABET[usize::from(byte % 32)]))
+            .collect();
+        App {
+            path: StorePath(format!("/nix/store/{digest}-{name}")),
+            world: compiled.world(),
+            wasm,
+            compiled,
+        }
+    }
+
+    /// Writes its `component.wasm` in its store path under `root`.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the file is not written.
+    fn write(&self, root: &Path) {
+        let directory = root.join(self.path.0.trim_start_matches('/'));
+        std::fs::create_dir_all(&directory).expect("the store path's directory is made");
+        std::fs::write(directory.join(WASM), &self.wasm).expect("the app is written");
+    }
+}
+
 /// Hosts, in one process.
 pub struct Locket {
     hosts: Hosts,
@@ -945,7 +982,6 @@ impl Locket {
             hosts: Vec::new(),
             undeclared: HashSet::new(),
             components: BTreeMap::new(),
-            natives: Vec::new(),
             edits: Vec::new(),
             programs: Programs::default(),
             iroh: false,
@@ -981,7 +1017,7 @@ impl Locket {
     ///
     /// Panics where the host's kernel does not run.
     pub fn blob(&self, name: &str) -> blob::Component {
-        self.host(name).natives.1
+        self.host(name).natives().1.clone()
     }
 
     /// Returns `log` of the host `name`, as the kernel holds it.
@@ -990,7 +1026,7 @@ impl Locket {
     ///
     /// Panics where the host's kernel does not run.
     pub fn log(&self, name: &str) -> log::Component {
-        self.host(name).natives.0
+        self.host(name).natives().0.clone()
     }
 
     /// Returns the hosts, as machines that stop, start, are lost and join.
@@ -1049,7 +1085,7 @@ impl Locket {
 
     /// Returns the builder of an operator's kernel of the locket, running `components`, its
     /// files in `directories`: on the locket's network, under the locket's key, with the
-    /// locket's programs, clock, vendors and release, its `blob` store in memory, its
+    /// locket's programs, clock, vendors, seed and release, its `blob` store in memory, its
     /// components' standard error written at once.
     ///
     /// # Panics
@@ -1065,22 +1101,22 @@ impl Locket {
         let endpoint = match &machines.loopback {
             Some(loopback) => {
                 let endpoint = net::Endpoint::builder(key.endpoint_key()).loopback(loopback);
-                endpoint.bind().await.expect("the endpoint binds")
+                let endpoint = endpoint.alpns(crate::ALPNS).bind();
+                endpoint.await.expect("the endpoint binds")
             }
             None => machines.network.endpoint(EndpointId::from(key.id())),
         };
         for path in [&directories.root, &directories.state] {
             std::fs::create_dir_all(path).expect("the operator's directories are created");
         }
-        let mut builder = Kernel::operator(NAME, key, components, endpoint, directories)
+        Kernel::operator(NAME, key, components, endpoint, directories)
             .release(&machines.release)
             .proc(machines.programs.clone())
             .clock(Paused::new(EPOCH))
-            .room(blob::Room::Memory(u64::MAX))
+            .room(Room::Memory(u64::MAX))
             .vendors(machines.vendors.clone())
-            .stderr();
-        builder.seed = Some(machines.seed);
-        builder
+            .seed(machines.seed)
+            .stderr()
     }
 
     /// Returns the root seed every key of the locket derives from.
@@ -1096,6 +1132,31 @@ impl Locket {
     /// Returns the declaration the locket was built with.
     pub fn declaration(&self) -> &Declaration {
         &self.declaration
+    }
+
+    /// Writes `app` in its store path under the root of the host `host`, as the host's nix
+    /// fetches it.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the file is not written.
+    pub fn place(&self, host: &str, app: &App) {
+        app.write(&self.directories(host).root);
+    }
+
+    /// Removes the store path of `app` from under the root of the host `host`.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the host holds the store path and it is not removed.
+    pub fn remove(&self, host: &str, app: &App) {
+        let root = self.directories(host).root;
+        let directory = root.join(app.path.0.trim_start_matches('/'));
+        if let Err(error) = std::fs::remove_dir_all(&directory)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            panic!("`{}` is not removed: {error}", directory.display());
+        }
     }
 
     /// Returns the directories of the host `name`. A path a component's `filesystem` grant names
@@ -1158,8 +1219,8 @@ impl Locket {
         sender: &Name,
         request: http::Request<wasmtime_wasi_http::WasiBody>,
     ) -> http::Response<wasmtime_wasi_http::WasiBody> {
-        let response = self.host(host).runtime.http(sender, request).await;
-        response.expect("a started kernel runs")
+        let response = self.host(host).http(sender, request).await;
+        response.expect("a request through `wasi:http/handler` is answered its status")
     }
 
     /// Waits until every component of every host that runs runs.
@@ -1188,6 +1249,142 @@ impl Locket {
                 "components do not run: {waiting:?}"
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+/// A clock of tokio's time, paused in a test: the wall clock begins at `epoch`.
+#[derive(Debug, Clone, Copy)]
+pub struct Paused {
+    epoch: Duration,
+    start: tokio::time::Instant,
+}
+
+impl Paused {
+    /// Returns the clock, its wall clock at `epoch` since the Unix epoch now.
+    pub fn new(epoch: Duration) -> Paused {
+        Paused {
+            epoch,
+            start: tokio::time::Instant::now(),
+        }
+    }
+}
+
+impl HostWallClock for Paused {
+    fn resolution(&self) -> Duration {
+        Duration::from_nanos(1)
+    }
+
+    fn now(&self) -> Duration {
+        self.epoch + self.start.elapsed()
+    }
+}
+
+impl HostMonotonicClock for Paused {
+    fn resolution(&self) -> u64 {
+        1
+    }
+
+    fn now(&self) -> u64 {
+        u64::try_from(self.start.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+}
+
+/// What a fake program writes and the status it exits with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Output {
+    /// Its standard output.
+    pub stdout: Vec<u8>,
+    /// Its standard error.
+    pub stderr: Vec<u8>,
+    /// Its exit status.
+    pub status: i32,
+}
+
+/// A fake program: from the command and the whole of its standard input, its output.
+type Program = Arc<dyn Fn(Command, Vec<u8>) -> BoxFuture<'static, Output> + Send + Sync>;
+
+/// A table of fake programs by name, in place of the host's. Clones share the table.
+#[derive(Clone, Default)]
+pub struct Programs(Arc<Mutex<HashMap<String, Program>>>);
+
+impl fmt::Debug for Programs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_set().entries(lock(&self.0).keys()).finish()
+    }
+}
+
+impl Programs {
+    /// Runs `program` for the program `name`: it reads the whole of its standard input, then
+    /// writes its output.
+    pub fn insert<F, R>(&self, name: &str, program: F)
+    where
+        F: Fn(Command, Vec<u8>) -> R + Send + Sync + 'static,
+        R: Future<Output = Output> + Send + 'static,
+    {
+        let program: Program = Arc::new(move |command, stdin| Box::pin(program(command, stdin)));
+        lock(&self.0).insert(name.to_owned(), program);
+    }
+}
+
+impl Proc for Programs {
+    fn spawn(&self, command: Command) -> io::Result<Process> {
+        let program = lock(&self.0).get(&command.program).cloned();
+        let program = program.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        let (stdin, mut input) = tokio::io::duplex(1 << 16);
+        let (mut output, stdout) = tokio::io::duplex(1 << 16);
+        let (mut error, stderr) = tokio::io::duplex(1 << 16);
+        let ran = tokio::spawn(async move {
+            let mut read = Vec::new();
+            input.read_to_end(&mut read).await?;
+            let ran = program(command, read).await;
+            let (out, err) =
+                tokio::join!(output.write_all(&ran.stdout), error.write_all(&ran.stderr));
+            out?;
+            err?;
+            io::Result::Ok(ran.status)
+        });
+        Ok(Process {
+            stdin: Box::pin(stdin),
+            stdout: Box::pin(stdout),
+            stderr: Box::pin(stderr),
+            status: Box::pin(async move { ran.await.map_err(io::Error::other)? }),
+        })
+    }
+}
+
+/// A component compiled, held while a test runs it: each kernel of the process that loads it
+/// while this is held shares the compilation.
+#[derive(Clone)]
+struct Compiled(Arc<wasmtime::component::Component>);
+
+impl fmt::Debug for Compiled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Compiled").finish_non_exhaustive()
+    }
+}
+
+impl Compiled {
+    /// Compiles `wasm`, a component, as a kernel compiles it.
+    ///
+    /// # Errors
+    ///
+    /// Returns wasmtime's error where `wasm` is no component.
+    async fn new(wasm: Bytes) -> wasmtime::Result<Compiled> {
+        let hash = Hash::of(&wasm);
+        engine::compile(hash, wasm).await.map(Compiled)
+    }
+
+    /// Returns the component's world: the interfaces it imports and exports, but those of types
+    /// alone.
+    fn world(&self) -> World {
+        let (ty, engine) = (self.0.component_type(), engine::engine());
+        let named = |(name, item): (&str, ComponentExtern<'_>)| {
+            (!link::types_only(&item.ty, engine)).then(|| name.to_owned())
+        };
+        World {
+            imports: ty.imports(engine).filter_map(named).collect(),
+            exports: ty.exports(engine).filter_map(named).collect(),
         }
     }
 }

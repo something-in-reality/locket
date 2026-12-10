@@ -25,6 +25,7 @@ use common::{copy, name, source, wasm, within};
 use expect_test::expect;
 use futures::FutureExt as _;
 use identity::{Credential, Names, Root, Seed};
+use kernel::Command as Program;
 use kernel::Directories;
 use kernel::test::{Locket, Output, Programs};
 use locket_cli::files;
@@ -32,7 +33,6 @@ use locket_cli::status::Shown;
 use locket_cli::{Command, Exit, Machine, Options, Refusal, Release, Within};
 use log::Offset;
 use manifest::{Membership, SecretFile};
-use runtime::Command as Program;
 use schema::Event as _;
 use schema::declaration::{Declaration, Setting, Signed};
 use serde_json::{Value, json};
@@ -306,7 +306,6 @@ impl Test {
                 async move { Ok(test.operator(components, directories).await) }.boxed()
             }),
             machine: self.machine.clone(),
-            clock: Arc::new(kernel::test::Paused::new(kernel::test::EPOCH)),
         }
     }
 
@@ -413,7 +412,7 @@ async fn diff_of_a_first_deploy_shows_the_declaration_and_what_is_built_and_chan
         + topic locket:nar@1: keeps the newest of each key
         + topic locket:narinfo@1: keeps the newest of each key
         + topic locket:run@1: keeps 30 days
-        + topic locket:status@1: keeps the newest of each key
+        + topic locket:status@2: keeps the newest of each key
         + topic locket:switch@1: keeps 30 days
         + build system of exeter: /nix/store/1c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-nixos-system-exeter.drv on x86_64-linux
     "#]]

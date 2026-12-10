@@ -18,6 +18,10 @@ test-utils = []
 schema.workspace = true
 # The log: a container is a topic, and an object an event of it.
 log.workspace = true
+# A stream of iroh-blobs' protocol to another kernel.
+net.workspace = true
+# The wall clock a store holds by.
+wasmtime-wasi.workspace = true
 bytes.workspace = true
 futures.workspace = true
 thiserror.workspace = true

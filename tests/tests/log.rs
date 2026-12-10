@@ -8,22 +8,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kernel::test::Locket;
-use runtime::Native;
 use schema::Schema;
 use schema::declaration::{Use, World};
 use schema::log::Put;
-use schema::native::Request;
+use schema::native::{KERNEL, Request};
 use schema::{Error, Name, Topic};
 use serde::{Deserialize, Serialize};
 
 /// What the guest exports to the tests.
 const APP: &str = "log:app/app";
 
-/// The native component the tests send as.
+/// The principal the tests send as.
 const TEST: &str = "test";
 
 /// The topic most tests use.
@@ -91,11 +89,9 @@ function!(Watched() = "watched" -> Vec<Change>);
 /// A component of the guest: its name, its hosts, and the topics its grant states.
 type App<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, &'a [Use])]);
 
-/// A test locket, `log` on every host, and the runtime's kernel of [`Sender`] on each host,
-/// which the tests send as.
+/// A test locket, `log` on every host, and [`TEST`] on each host, which the tests send as.
 struct Test {
     locket: Locket,
-    senders: Arc<Mutex<BTreeMap<String, runtime::Kernel>>>,
 }
 
 /// Returns the file of the guest.
@@ -112,13 +108,6 @@ async fn locket(hosts: &[&str], stores: &[&str], apps: &[App<'_>]) -> Test {
     test
 }
 
-/// The native component the tests send as, which imports the app's export.
-struct Sender;
-
-impl Native for Sender {
-    const NAME: &'static str = TEST;
-}
-
 /// Returns the locket [`locket`] returns, the moment it is built.
 async fn built(hosts: &[&str], stores: &[&str], apps: &[App<'_>]) -> Test {
     let mut builder = Locket::builder().seed(7);
@@ -129,15 +118,7 @@ async fn built(hosts: &[&str], stores: &[&str], apps: &[App<'_>]) -> Test {
         imports: vec![APP.to_owned()],
         exports: Vec::new(),
     };
-    let senders: Arc<Mutex<BTreeMap<String, runtime::Kernel>>> = Arc::default();
-    let held = senders.clone();
-    builder = builder
-        .stores(stores)
-        .native(hosts, sender, move |host, kernel| {
-            let mut held = held.lock().expect("the senders' lock");
-            held.insert(host.to_owned(), kernel);
-            Sender
-        });
+    builder = builder.stores(stores).principal(TEST, hosts, sender);
     for &(name, placed, grants) in apps {
         let grants: BTreeMap<Topic, BTreeSet<Use>> = grants
             .iter()
@@ -153,11 +134,10 @@ async fn built(hosts: &[&str], stores: &[&str], apps: &[App<'_>]) -> Test {
     }
     Test {
         locket: builder.build().await,
-        senders,
     }
 }
 
-/// Asks `request` of `log:app/app` of `component` on `host`, as [`Sender`] there, and returns
+/// Asks `request` of `log:app/app` of `component` on `host`, as [`TEST`] there, and returns
 /// the `ok` of its `result`.
 fn ask<R: Request>(
     test: &Test,
@@ -165,7 +145,7 @@ fn ask<R: Request>(
     component: &str,
     request: R,
 ) -> impl Future<Output = Result<R::Response, Error>> + use<R> {
-    let kernel = test.senders.lock().expect("the senders' lock")[host].clone();
+    let kernel = test.locket.host(host);
     let component = component.parse::<Name>().expect("a component's name");
     async move {
         let response = kernel
@@ -622,7 +602,8 @@ async fn a_component_of_the_operator_s_kernel_reaches_nothing_outside_its_grants
         let probe = Probe(how.into(), topic.into());
         let (operator, app_name) = (operator.clone(), app_name.clone());
         async move {
-            let answer = operator.request(None, &app_name, probe).await;
+            let kernel = Name::from_static(KERNEL);
+            let answer = operator.request(&kernel, None, &app_name, probe).await;
             answer.map(|answer| answer.value)
         }
     };

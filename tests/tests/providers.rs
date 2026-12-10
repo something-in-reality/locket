@@ -18,7 +18,7 @@ use kernel::Kernel;
 use kernel::test::Locket;
 use schema::declaration::Setting;
 use schema::identity::{self, Id};
-use schema::native::Request;
+use schema::native::{KERNEL, Request};
 use schema::provider::cost::{self, Charge, Month};
 use schema::provider::dns::{Kind, Record};
 use schema::provider::machine::{self, Machine, Ports};
@@ -205,7 +205,8 @@ impl Test {
     /// Sends `request` to the provider `component`, from the operator, and returns its answer.
     async fn ask<R: Request>(&self, component: &str, request: R) -> Result<R::Response, Error> {
         let component: Name = component.parse().expect("a component's name");
-        let response = self.operator.request(None, &component, request);
+        let kernel = Name::from_static(KERNEL);
+        let response = self.operator.request(&kernel, None, &component, request);
         within(90, response).await.map(|response| response.value)
     }
 

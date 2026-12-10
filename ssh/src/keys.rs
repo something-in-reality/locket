@@ -20,11 +20,11 @@ use crate::error::Result;
 /// ```no_run
 /// use identity::{Root, Seed};
 ///
-/// # fn run(spawn: impl ssh::Spawn) -> Result<(), Box<dyn std::error::Error>> {
+/// # fn run() -> Result<(), Box<dyn std::error::Error>> {
 /// let root = Seed::<Root>::generate();
 /// let host = root.child(&"dev".parse()?).child(&"dev-3".parse()?);
 /// let keys = ssh::Keys::from(&host);
-/// let server = ssh::Server::new("/var/lib/locket/ssh", &keys, spawn)?;
+/// let server = ssh::Server::new("/var/lib/locket/ssh", &keys)?;
 /// # Ok(())
 /// # }
 /// ```

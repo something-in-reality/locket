@@ -1,6 +1,5 @@
 //! What a store host keeps: the blobs the newest objects of every container the declaration
-//! grants name, each pulled as its event arrives from the host of the event's author, and the
-//! components of the newest declaration.
+//! grants name, each pulled as its event arrives from the host of the event's author.
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Weak;
@@ -32,8 +31,8 @@ pub(crate) fn followed(declaration: &Declaration, host: &str) -> BTreeSet<Topic>
 }
 
 /// Returns the blobs this host keeps beside the tags of its store: none on a host that is no
-/// store host; on a store host, those the tables of every container the declaration grants name,
-/// and the newest declaration's components.
+/// store host; on a store host, those the tables of every container the declaration grants
+/// name.
 ///
 /// # Errors
 ///
@@ -48,11 +47,7 @@ fn kept(shared: &Shared) -> Result<HashSet<Hash>, Error> {
     else {
         return Ok(HashSet::new());
     };
-    let mut kept: HashSet<Hash> = declaration
-        .blobs()
-        .into_iter()
-        .map(|object| object.hash)
-        .collect();
+    let mut kept = HashSet::new();
     let tables = lock(&shared.tables);
     for topic in followed(&declaration, host) {
         let table = tables.get(&topic).ok_or(Error::Unread(topic))?;

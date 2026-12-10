@@ -461,7 +461,7 @@ mod tests {
 
     #[test]
     fn values_cross_as_postcard_of_their_type() {
-        let engine = crate::runtime::engine();
+        let engine = crate::engine::engine();
         let component = Component::new(
             engine,
             r#"

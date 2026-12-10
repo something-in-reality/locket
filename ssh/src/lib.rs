@@ -1,16 +1,15 @@
 //! The remote shell: SSH into a host through its kernel, the client `locket ssh` runs and the
 //! server every host's kernel serves.
 //!
-//! The operator sends a host's native component `ssh` a [`schema::ssh::Open`] request with a
-//! stream each way, and [`Session`] speaks SSH over those streams as one of the host's users:
-//! russh's client, built into the binary, so nothing runs OpenSSH's `ssh` and no `~/.ssh` file,
-//! agent or client configuration is read or written. [`Server`] is the native component `ssh`:
-//! each session is one `sshd -i`, run through a [`Spawn`], whose standard input is the request's
-//! stream and whose standard output is the response's, so sshd listens on no port. The kernel
-//! admits a session where the declaration routes the sender's import of [`schema::ssh::Open`]
-//! to `ssh`, or the operator sends it. `sshd` is the OpenSSH in locket's closure
-//! (`LOCKET_OPENSSH` at build time), run by its path there; it reads its configuration from the
-//! server's directory and the closure, nothing under `/etc/ssh`.
+//! The operator sends a host's native component `ssh` a request to open a session with a stream
+//! each way, and [`Session`] speaks SSH over those streams as one of the host's users: russh's
+//! client, built into the binary, so nothing runs OpenSSH's `ssh` and no `~/.ssh` file, agent or
+//! client configuration is read or written. [`Server`] holds the files of the native component
+//! `ssh`: each session is one `sshd -i` ([`sshd`] with [`Server::arguments`]), whose standard
+//! input is the request's stream and whose standard output is the response's, so sshd listens on
+//! no port. `sshd` is the OpenSSH in locket's closure (`LOCKET_OPENSSH` at build time), run by
+//! its path there; it reads its configuration from the server's directory and the closure,
+//! nothing under `/etc/ssh`.
 //!
 //! # Authentication
 //!
@@ -34,49 +33,11 @@ mod session;
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
-
-use bytes::Bytes;
-use futures::Stream;
-use futures::future::BoxFuture;
-use tokio::io::{AsyncRead, AsyncWrite};
 
 pub use error::{Error, Result};
 pub use keys::Keys;
 pub use server::Server;
 pub use session::{Exit, Session};
-
-/// The bytes of a session's stream, in order, and how it ended: clean where it yields no more,
-/// and with the error it yields last otherwise.
-pub type Pipe = Pin<Box<dyn Stream<Item = schema::Result<Bytes>> + Send>>;
-
-/// How `ssh` runs sshd: a program of the host, by its path, with its standard streams.
-pub trait Spawn: Send + Sync + 'static {
-    /// Starts `program` with `arguments`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a program that does not start.
-    fn spawn(&self, program: &Path, arguments: &[String]) -> io::Result<Child>;
-}
-
-/// A program started.
-pub struct Child {
-    /// Its standard input, closed when dropped.
-    pub stdin: Pin<Box<dyn AsyncWrite + Send>>,
-    /// Its standard output.
-    pub stdout: Pin<Box<dyn AsyncRead + Send>>,
-    /// Its standard error.
-    pub stderr: Pin<Box<dyn AsyncRead + Send>>,
-    /// Its exit status, once it exits.
-    pub status: BoxFuture<'static, io::Result<i32>>,
-}
-
-impl std::fmt::Debug for Child {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Child").finish_non_exhaustive()
-    }
-}
 
 /// Returns the path of the sshd [`Server`] runs.
 #[must_use]

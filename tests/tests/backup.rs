@@ -12,7 +12,7 @@ use std::io;
 use std::net::Ipv4Addr;
 
 use bytes::Bytes;
-use common::{Probe, TEST, free, granted, place, source, until, within, worlds};
+use common::{TEST, free, granted, place, source, until, within, worlds};
 use http::header::{ACCEPT, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, HOST, RANGE};
 use http::{HeaderMap, HeaderName, Method, StatusCode};
 use http_body_util::{BodyExt as _, Full};
@@ -63,7 +63,7 @@ async fn built(edit: impl FnOnce(Builder) -> Builder) -> Test {
     }
     builder = builder
         .stores(&[STORE])
-        .native(&HOSTS, World::default(), |_, _| Probe)
+        .principal(TEST, &HOSTS, World::default())
         .edit(TEST, |test| {
             test.grants.topics = granted(&[(BACKUP, &[Use::Read])]);
         });

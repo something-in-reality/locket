@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use backon::{ExponentialBuilder, Retryable as _};
 use kernel::Kernel;
-use schema::native::Request;
+use schema::native::{self, Request};
 use schema::{Error, Name, Result};
 
 /// How long a request answered `retry` is sent again for.
@@ -48,7 +48,10 @@ pub(crate) async fn request<R: Request + Clone>(
     within: Duration,
 ) -> Result<R::Response> {
     retried(within, || async {
-        let response = kernel.request(host, component, request.clone()).await?;
+        let sender = Name::from_static(native::KERNEL);
+        let response = kernel
+            .request(&sender, host, component, request.clone())
+            .await?;
         Ok(response.value)
     })
     .await

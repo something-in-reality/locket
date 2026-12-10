@@ -15,11 +15,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::machine::LINES;
-use common::{Probe, TEST, granted, once, place, source, within, worlds};
+use common::{TEST, granted, once, place, source, within, worlds};
 use identity::{Root, Seed};
+use kernel::Command;
 use kernel::test::{Locket, Output};
 use nix_store::cache::PORT;
-use runtime::Command;
 use schema::Event as _;
 use schema::declaration::{Signed, Use, World};
 use schema::nix::{Stage, StorePath, Switch};
@@ -138,7 +138,7 @@ async fn built(name: &str, machine: &Machine) -> Test {
     }
     let builder = builder
         .stores(&[STORE])
-        .native(&HOSTS, World::default(), |_, _| Probe)
+        .principal(TEST, &HOSTS, World::default())
         .edit(TEST, |test| {
             test.grants.topics = granted(&[
                 (Signed::TOPIC, &[Use::Read, Use::Produce]),

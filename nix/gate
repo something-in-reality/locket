@@ -58,7 +58,7 @@ step_fmt() {
   local before
   before=$(formatted)
   nix/cg fmt && nix fmt -- nix || return
-  diff <(echo "$before") <(formatted) | sed -n 's/^> [0-9a-f]*  /formatted /p' >&3
+  diff <(echo "$before") <(formatted) | sed -n 's/^> [0-9a-f]*  /formatted /p' >&3 || true
 }
 
 step_tree() {
@@ -86,7 +86,7 @@ step_wasm() {
     rm -rf "target/components/$name/deps"
     cp -rL "components/$name/deps" "target/components/$name/deps" || return
   done
-  for guests in runtime/guests log/guests blob/guests; do
+  for guests in kernel/guests log/guests blob/guests; do
     "$guests/build" --locked || return
   done
 }

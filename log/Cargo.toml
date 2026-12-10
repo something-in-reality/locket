@@ -23,16 +23,24 @@ thiserror.workspace = true
 futures.workspace = true
 getrandom.workspace = true
 tracing.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
 # Tasks aborted when dropped.
 tokio-util = { workspace = true, features = ["rt"] }
 # The topics and what each keeps, the declaration it follows, and the principals it stamps.
 schema.workspace = true
+# The kernel's endpoint, on which the log of each other kernel is reached.
+net.workspace = true
 # `locket:keyvalue`, linked into an importer.
 wasmtime.workspace = true
+# The wall clock a store stamps events by.
+wasmtime-wasi.workspace = true
 
 [dev-dependencies]
 log = { path = ".", features = ["test-utils"] }
+# The hosts' endpoints, joined in memory.
+net = { workspace = true, features = ["test-utils"] }
+# The hosts' ids, derived from a test seed.
+identity.workspace = true
 schema.workspace = true
 serde.workspace = true
 tempfile.workspace = true

@@ -7,13 +7,13 @@ use std::io::Write;
 use std::time::Duration;
 
 use anyhow::Result;
-use kernel::Clock;
 use log::Table;
 use schema::Name;
 use schema::declaration::{Declaration, Host};
 use schema::kernel::{State, Status};
 use schema::nix::Switch;
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 use crate::Exit;
 use crate::render::{self, Line, Mark};
@@ -21,9 +21,8 @@ use crate::render::{self, Line, Mark};
 /// How long the hosts are followed while none of them moves.
 pub const QUIET: Duration = Duration::from_secs(600);
 
-/// How often the quiet is measured while the hosts are followed, and the wait before the tables
-/// are read again after the log did not answer.
-const TICK: Duration = Duration::from_millis(250);
+/// The wait before the tables are read again after the log did not answer.
+const AGAIN: Duration = Duration::from_millis(250);
 
 /// The tables of what the hosts publish on the log, kept current: each host's status and its
 /// newest switch.
@@ -125,6 +124,9 @@ fn host(declaration: &Declaration, observed: &Observed, name: &str, host: &Host)
             None => format!("waiting for `{component}`"),
             Some(State::Waiting(reason)) => format!("`{component}` is waiting: {reason}"),
             Some(State::Restarting(reason)) => format!("`{component}` is restarting: {reason}"),
+            Some(State::Replacing(reason)) => {
+                format!("`{component}` is being replaced: {reason}")
+            }
         };
         return line(Mark::Working, waiting);
     }
@@ -149,8 +151,8 @@ pub fn verdict(progress: &[(Name, Line)]) -> Option<Exit> {
 }
 
 /// Follows the hosts of `declaration` on the log until each runs it or has failed, writing each
-/// host's progress to `out` as the tables change; unfinished once [`QUIET`] passes on `clock`
-/// with no host moving.
+/// host's progress to `out` as the tables change; unfinished once [`QUIET`] passes with no host
+/// moving.
 ///
 /// # Errors
 ///
@@ -158,11 +160,10 @@ pub fn verdict(progress: &[(Name, Line)]) -> Option<Exit> {
 pub(crate) async fn follow(
     log: &log::Log,
     declaration: &Declaration,
-    clock: &dyn Clock,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
     let mut shown: BTreeMap<Name, Line> = BTreeMap::new();
-    let mut moved = clock.monotonic();
+    let mut quiet = Instant::now() + QUIET;
     let mut tables: Option<Tables> = None;
     loop {
         if tables.is_none() {
@@ -174,26 +175,25 @@ pub(crate) async fn follow(
                 if shown.get(host) != Some(line) {
                     writeln!(out, "{line}")?;
                     shown.insert(host.clone(), line.clone());
-                    moved = clock.monotonic();
+                    quiet = Instant::now() + QUIET;
                 }
             }
             if let Some(exit) = verdict(&progress) {
                 return Ok(exit);
             }
         }
-        if clock.monotonic().saturating_sub(moved) > QUIET {
-            return Ok(Exit::Unfinished);
-        }
-        let tick = tokio::time::sleep(TICK);
-        let ended = match &mut tables {
-            Some(held) => tokio::select! {
-                changed = held.changed() => !changed,
-                () = tick => false,
-            },
-            None => {
-                tick.await;
-                false
+        let next = async {
+            match &mut tables {
+                Some(held) => !held.changed().await,
+                None => {
+                    tokio::time::sleep(AGAIN).await;
+                    false
+                }
             }
+        };
+        let ended = tokio::select! {
+            ended = next => ended,
+            () = tokio::time::sleep_until(quiet) => return Ok(Exit::Unfinished),
         };
         if ended {
             tables = None;
@@ -204,8 +204,6 @@ pub(crate) async fn follow(
 #[cfg(test)]
 mod tests {
     use expect_test::expect;
-    use schema::Hash;
-    use schema::blob::Object;
     use schema::declaration::{Component, Grants, Platform, Source, World};
     use schema::nix::{Stage, StorePath};
 
@@ -218,10 +216,9 @@ mod tests {
     /// Serial 2 of the host `exeter`, with a system, running `site`.
     fn declaration() -> Declaration {
         let site = Component {
-            source: Source::Blob(Object {
-                hash: Hash([1; 32]),
-                size: 1,
-            }),
+            source: Source::Store(StorePath(
+                "/nix/store/1b5mx3nqzqvzkl2x6a2rld8hs0m2d3gx-site".into(),
+            )),
             world: World::default(),
             hosts: vec![Name::from_static("exeter")],
             names: Vec::new(),

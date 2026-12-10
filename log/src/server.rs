@@ -17,6 +17,7 @@ use openraft::{
 };
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
+use wasmtime_wasi::HostWallClock;
 
 use crate::client::Log;
 use crate::consensus::{
@@ -27,8 +28,8 @@ use crate::error::{Error, Failure, Result};
 use crate::event::{Configuration, Event, Offset, Put};
 use crate::machine::{MAX_KEY, Machine, blocking};
 use crate::network::Network;
-use crate::wire::{AppendReply, Operation, Request, Rpc, Transport};
-use crate::{Admit, Peers};
+use crate::wire::{AppendReply, Hosts, Operation, Request, Rpc, read, write};
+use schema::declaration::{Declaration, Use};
 use schema::{Keep, Principal, Topic};
 
 /// The interval of the leader's heartbeats, in milliseconds.
@@ -72,24 +73,23 @@ pub struct Server {
     _converging: AbortOnDropHandle<()>,
 }
 
-/// What a server stamps events with: the time in milliseconds since the Unix epoch.
-type Now = Box<dyn Fn() -> u64 + Send + Sync>;
-
 /// What a [`Server`] holds, and its clients reach where they are on its host.
 pub(crate) struct Inner {
     member: Member,
     raft: Raft,
     machine: Machine,
-    peers: Arc<dyn Transport>,
-    admit: Box<dyn Admit>,
-    now: Now,
+    /// The other hosts, and the declaration that lists them and grants each author its topics.
+    hosts: Hosts,
+    /// The clock a server stamps events by.
+    clock: Arc<dyn HostWallClock + Send + Sync>,
     configuration: watch::Sender<Configuration>,
 }
 
 impl Server {
-    /// Opens the log of `host` in `dir`, created where absent, reaching the other store hosts
-    /// through `peers`, admitting each request by `admit`, and stamping events with the time
-    /// `now` returns, in milliseconds since the Unix epoch.
+    /// Opens the log of `host` in `dir`, created where absent, reaching the other store hosts on
+    /// `endpoint` at the ids `declaration` lists, admitting each append and read by the author's
+    /// grant in it, and stamping events with `clock`'s time, in milliseconds since the Unix
+    /// epoch.
     ///
     /// A store created in `dir` takes a new id, so a store whose directory is lost returns as
     /// another member. The server takes part in the log once [`Server::configure`] names its
@@ -101,11 +101,12 @@ impl Server {
     pub async fn open(
         dir: &Path,
         host: &str,
-        peers: impl Peers,
-        admit: impl Admit,
-        now: impl Fn() -> u64 + Send + Sync + 'static,
+        endpoint: net::Endpoint,
+        declaration: watch::Receiver<Option<Arc<Declaration>>>,
+        clock: Arc<dyn HostWallClock + Send + Sync>,
     ) -> Result<Server> {
-        Server::start(dir, host, peers, admit, now, config()).await
+        let hosts = Hosts::new(endpoint, declaration);
+        Server::start(dir, host, hosts, clock, config()).await
     }
 
     /// Opens the log of `host` as [`Server::open`] does, building a snapshot every `entries`
@@ -118,9 +119,9 @@ impl Server {
     pub async fn open_snapshotting(
         dir: &Path,
         host: &str,
-        peers: impl Peers,
-        admit: impl Admit,
-        now: impl Fn() -> u64 + Send + Sync + 'static,
+        endpoint: net::Endpoint,
+        declaration: watch::Receiver<Option<Arc<Declaration>>>,
+        clock: Arc<dyn HostWallClock + Send + Sync>,
         entries: u64,
     ) -> Result<Server> {
         let config = Config {
@@ -128,16 +129,16 @@ impl Server {
             max_in_snapshot_log_to_keep: 0,
             ..config()
         };
-        Server::start(dir, host, peers, admit, now, config).await
+        let hosts = Hosts::new(endpoint, declaration);
+        Server::start(dir, host, hosts, clock, config).await
     }
 
     /// Opens the log of `host` in `dir` with Raft's `config`.
     async fn start(
         dir: &Path,
         host: &str,
-        peers: impl Peers,
-        admit: impl Admit,
-        now: impl Fn() -> u64 + Send + Sync + 'static,
+        hosts: Hosts,
+        clock: Arc<dyn HostWallClock + Send + Sync>,
         config: Config,
     ) -> Result<Server> {
         let path = dir.join("store");
@@ -153,12 +154,11 @@ impl Server {
         let machine = blocking(move || Machine::open(db, &dir))
             .await
             .map_err(Error::Store)?;
-        let peers: Arc<dyn Transport> = Arc::new(peers);
         let config = config
             .validate()
             .expect("the log's timings are a valid Raft configuration");
         let network = Network {
-            peers: peers.clone(),
+            hosts: hosts.clone(),
         };
         let raft = Raft::new(
             member.clone(),
@@ -173,9 +173,8 @@ impl Server {
             member,
             raft,
             machine,
-            peers,
-            admit: Box::new(admit),
-            now: Box::new(now),
+            hosts,
+            clock,
             configuration: watch::channel(Configuration::default()).0,
         });
         let converging = tokio::spawn(converge(Arc::downgrade(&inner)));
@@ -204,9 +203,10 @@ impl Server {
             .map_err(Error::from)
     }
 
-    /// Answers `request`, which `from` sent: the `log` of a host, or the operator.
-    pub async fn handle(&self, from: &Principal, request: Vec<u8>) -> Vec<u8> {
-        self.inner.handle(from, request).await
+    /// Answers the one request `stream` carries, which `from` opened: the `log` of a host, or
+    /// the operator, as the kernel that accepted the stream names them.
+    pub async fn serve(&self, from: Principal, stream: net::Stream) {
+        self.inner.serve(&from, stream).await;
     }
 
     /// Stops the server's part in the log: Raft shuts down, and the store closes once the
@@ -227,7 +227,8 @@ impl Server {
         Arc::downgrade(&self.inner)
     }
 
-    /// Returns the log as `author`, of this host, reaches it: this server without `Peers`.
+    /// Returns the log as `author`, of this host, reaches it: this server directly, and the other
+    /// store hosts the declaration lists on the endpoint.
     #[must_use]
     pub fn log(&self, author: Principal) -> Log {
         Log::local(&self.inner, author)
@@ -286,19 +287,19 @@ async fn converge(inner: Weak<Inner>) {
 }
 
 impl Inner {
+    /// Returns the clock's time in milliseconds since the Unix epoch.
+    fn now(&self) -> u64 {
+        u64::try_from(self.clock.now().as_millis()).unwrap_or(u64::MAX)
+    }
+
     /// Returns the host's name.
     pub(crate) fn host(&self) -> &str {
         &self.member.host
     }
 
-    /// Returns how the host reaches the other store hosts.
-    pub(crate) fn peers(&self) -> Arc<dyn Transport> {
-        self.peers.clone()
-    }
-
-    /// Returns the configuration, as each [`Server::configure`] replaces it.
-    pub(crate) fn configuration(&self) -> watch::Receiver<Configuration> {
-        self.configuration.subscribe()
+    /// Returns how the host reaches the other hosts.
+    pub(crate) fn hosts(&self) -> Hosts {
+        self.hosts.clone()
     }
 
     /// Initialises the log where `configuration` asks this store to, then, where this store
@@ -343,7 +344,7 @@ impl Inner {
         let unreachable = |error: &dyn fmt::Display| {
             Failure::Unavailable(format!("failed to identify store of `{host}`: {error}"))
         };
-        let answer = within(self.peers.send(host, encode(&Request::Identify)))
+        let answer = within(self.hosts.send(host, &encode(&Request::Identify)))
             .await?
             .map_err(|error| unreachable(&error))?;
         let store =
@@ -434,7 +435,7 @@ impl Inner {
             if !expire {
                 continue;
             }
-            let before = (self.now)().saturating_sub(period.saturating_mul(1000));
+            let before = self.now().saturating_sub(period.saturating_mul(1000));
             let (machine, held) = (self.machine.clone(), topic.clone());
             let oldest = blocking(move || machine.oldest(&held)).await?;
             if oldest.is_some_and(|oldest| oldest < before) {
@@ -479,9 +480,30 @@ impl Inner {
         }
     }
 
+    /// Answers the one request `stream` carries, which `from` opened: reads it to its end, and
+    /// writes the answer. A request past the limit is answered refused; a stream that fails
+    /// before its end is left unanswered.
+    pub(crate) async fn serve(&self, from: &Principal, stream: net::Stream) {
+        let net::Stream { mut send, mut recv } = stream;
+        let answer = match read(&mut recv).await {
+            Ok(request) => self.handle(from, &request).await,
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                let refused = Failure::Refused(format!("request refused: {error}"));
+                encode(&Err::<(), _>(refused))
+            }
+            Err(error) => {
+                tracing::debug!(%from, error = %error, "log request unread");
+                return;
+            }
+        };
+        if let Err(error) = write(&mut send, &answer).await {
+            tracing::debug!(%from, error = %error, "log answer unsent");
+        }
+    }
+
     /// Answers `request`, which `from` sent: the `log` of a host, or the operator.
-    pub(crate) async fn handle(&self, from: &Principal, request: Vec<u8>) -> Vec<u8> {
-        match decode::<Request>(&request) {
+    pub(crate) async fn handle(&self, from: &Principal, request: &[u8]) -> Vec<u8> {
+        match decode::<Request>(request) {
             Err(error) => {
                 let refused = Failure::Refused(format!("malformed request: {error}"));
                 encode(&Err::<(), _>(refused))
@@ -628,7 +650,7 @@ impl Inner {
     /// Appends `puts` as `author`'s, stamped with this leader's time.
     async fn append(&self, author: &Principal, puts: Vec<Put>) -> Result<Range<Offset>, Failure> {
         for put in &puts {
-            if !self.admit.appends(author, &put.topic) {
+            if !self.granted(author, &put.topic, &[Use::Produce]) {
                 let topic = &put.topic;
                 let reason = format!("{author} does not append to `{topic}`");
                 return Err(Failure::Refused(reason));
@@ -641,7 +663,7 @@ impl Inner {
         }
         let command = Command::Append {
             author: author.clone(),
-            time: (self.now)(),
+            time: self.now(),
             puts,
         };
         let size = encode(&command).len();
@@ -705,7 +727,7 @@ impl Inner {
             author: author.clone(),
             operation,
         };
-        match self.peers.send(leader, encode(&request)).await {
+        match self.hosts.send(leader, &encode(&request)).await {
             Ok(answer) => answer,
             Err(error) => {
                 let reason = format!("failed to reach the leader on `{leader}`: {error}");
@@ -736,9 +758,19 @@ impl Inner {
         leader(&metrics.await.ok()?)
     }
 
-    /// Returns whether `author` reads `topic`.
+    /// Returns whether the declaration grants `author` `topic` in one of the ways `uses` names;
+    /// `false` without a declaration.
+    fn granted(&self, author: &Principal, topic: &Topic, uses: &[Use]) -> bool {
+        self.hosts.declaration().is_some_and(|declaration| {
+            uses.iter()
+                .any(|&how| declaration.grants(author, topic, how))
+        })
+    }
+
+    /// Returns whether `author` reads `topic`: uses it at all, as an append reads what it is
+    /// conditional on, and each use is held to its grant where the author's import is linked.
     fn reads(&self, author: &Principal, topic: &Topic) -> Result<(), Failure> {
-        if self.admit.reads(author, topic) {
+        if self.granted(author, topic, &[Use::Read, Use::Watch, Use::Produce]) {
             return Ok(());
         }
         let reason = format!("{author} does not read `{topic}`");

@@ -43,7 +43,6 @@ impl Command {
             release,
             directories,
             operator,
-            clock,
             ..
         } = self;
         let command = declared.command;
@@ -53,7 +52,6 @@ impl Command {
             operator,
             directories,
             Some(&release),
-            clock,
             command.clone(),
         )
         .await?;

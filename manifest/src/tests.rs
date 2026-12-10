@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use expect_test::expect;
 use identity::{Credential, Names, Root, Seed};
 use schema::Name;
-use schema::blob::Object;
 use schema::declaration::{Platform, Problem, Setting, Source, World};
 use schema::deploy::{App, Derivation, Evaluated, Forward, Host, Network, Secrets};
 use schema::interface::{DEPLOY, DNS, HTTP_HANDLER, MACHINE, OPENER};
@@ -212,24 +211,11 @@ fn evaluated() -> Evaluated {
     }
 }
 
-fn object(byte: u8) -> Object {
-    Object {
-        hash: schema::Hash([byte; 32]),
-        size: 1,
-    }
-}
-
-/// What exists: a key for each host, `exeter`'s system, a blob of each component, each sealed
-/// file sealed, the command's settings and the Cloudflare token.
+/// What exists: a key for each host, `exeter`'s system, the site's output, each sealed file
+/// sealed, the command's settings and the Cloudflare token.
 fn exists() -> Exists {
     let root = Seed::<Root>::generate();
     let hosts = ["exeter", "forge", "laptop"].map(name);
-    let mut sources: BTreeMap<Name, Object> = release()
-        .keys()
-        .enumerate()
-        .map(|(at, component)| (component.clone(), object(u8::try_from(at).expect("a byte"))))
-        .collect();
-    sources.insert(name("site"), object(200));
     let (secrets, _) =
         secrets(&files(), locket_of(&files()), &release(), &evaluated()).expect("the secrets");
     let mut sealed: BTreeMap<(Name, String), BTreeMap<Name, Vec<u8>>> = BTreeMap::new();
@@ -251,7 +237,12 @@ fn exists() -> Exists {
                 .parse()
                 .expect("a path"),
         )]),
-        sources,
+        apps: BTreeMap::from([(
+            name("site"),
+            "/nix/store/1b5mx3nqzqvzkl2x6a2rld8hs0m2d3gx-site"
+                .parse()
+                .expect("a path"),
+        )]),
         sealed,
         given: BTreeMap::from([
             ("directory".to_owned(), "/home/dyl/locket".to_owned()),
@@ -350,7 +341,7 @@ fn an_app_runs_where_the_locket_places_it_once_built_and_serves_its_names() {
     assert_eq!(site.names, ["example.org"]);
     assert_eq!(site.memory, Component::MEMORY);
     let mut unbuilt = exists();
-    unbuilt.sources.remove("site");
+    unbuilt.apps.remove("site");
     let files = files();
     let declared = declare(
         &files,

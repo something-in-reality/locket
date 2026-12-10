@@ -138,10 +138,9 @@ impl Routes {
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::Hash;
-    use locket::schema::blob::Object;
     use locket::schema::declaration::{Component, Grants, Host, Platform, Source, World};
     use locket::schema::identity::{Root, Seed};
+    use locket::schema::nix::StorePath;
 
     use super::*;
 
@@ -173,10 +172,9 @@ mod tests {
     /// holds.
     fn declaration() -> Declaration {
         let site = Component {
-            source: Source::Blob(Object {
-                hash: Hash([0; 32]),
-                size: 0,
-            }),
+            source: Source::Store(StorePath(
+                "/nix/store/1b5mx3nqzqvzkl2x6a2rld8hs0m2d3gx-site".into(),
+            )),
             world: World::default(),
             hosts: vec![name("edge")],
             names: vec!["Example.org".into()],

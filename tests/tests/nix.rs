@@ -16,13 +16,13 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{Probe, TEST, free, granted, once, place, source, until, within, worlds};
+use common::{TEST, free, granted, once, place, source, until, within, worlds};
+use kernel::Command;
 use kernel::test::{Builder, Locket, Output};
 use log::Offset;
 use nix_store::Cache;
 use nix_store::cache::PORT;
 use nix_store::proc::nix;
-use runtime::Command;
 use schema::blob::{COMPONENT, Object};
 use schema::declaration::{Platform, Setting, Signed, Use, World};
 use schema::nix::{Derivation, NAR, Narinfo as Published, Run, State, StorePath};
@@ -113,7 +113,7 @@ async fn built(caches: &[&str], builders: &[&str], build: impl FnOnce(Builder) -
     }
     builder = builder
         .stores(&[STORE])
-        .native(&HOSTS, World::default(), |_, _| Probe)
+        .principal(TEST, &HOSTS, World::default())
         .edit(TEST, |test| {
             test.grants.topics = granted(&[
                 (Signed::TOPIC, &[Use::Read, Use::Produce]),
