@@ -313,9 +313,6 @@ pub const fn schema_hash<T: Schema + ?Sized>() -> [u8; 8] {
 }
 
 #[cfg(test)]
-mod requests;
-
-#[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 

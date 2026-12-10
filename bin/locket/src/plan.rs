@@ -18,9 +18,7 @@ use manifest::{Addressed, Note, Pending};
 use schema::declaration::{Built, Component, Declaration, Grants, Host, Mode, Source};
 use schema::interface::{ACCOUNT, BUCKET, MACHINE};
 use schema::native::{self, Request};
-use schema::provider::{
-    self as providers, Apply, Change, Outcome, Plan as Planning, Update, bucket, dns, machine,
-};
+use schema::provider::{self as providers, Change, Outcome, Stated, Update, bucket, dns, machine};
 use schema::{Name, Retention};
 
 use crate::{Line, Mark, counted};
@@ -146,20 +144,14 @@ impl Providers<'_> {
     }
 
     /// Returns the plan of each account of `stated` of what is stated of it.
-    async fn plan<S>(&self, stated: Vec<(Asked, S)>) -> Vec<Planned<S>>
-    where
-        Planning<S>: Request<Response = Vec<Change>> + Clone,
-    {
+    async fn plan<S: Stated>(&self, stated: Vec<(Asked, S)>) -> Vec<Planned<S>> {
         let mut plans = Vec::with_capacity(stated.len());
         for (asked, stated) in stated {
-            let request = Planning {
-                account: asked.account.clone(),
-                stated,
-            };
+            let request = stated.clone().plan(asked.account.clone());
             let plan = self.ask(&asked, &request).await;
             plans.push(Planned {
                 asked,
-                stated: request.stated,
+                stated,
                 plan,
             });
         }
@@ -278,14 +270,11 @@ impl Providers<'_> {
 
     /// Has the provider of each account of `plans` plan it again and make the changes of its
     /// plan, writing the outcome of each to `out`; returns whether each was made.
-    async fn apply<S: Clone>(
+    async fn apply<S: Stated>(
         &self,
         plans: &[Planned<S>],
         out: &mut (dyn Write + Send),
-    ) -> Result<bool>
-    where
-        Apply<S>: Request<Response = Vec<Outcome>> + Clone,
-    {
+    ) -> Result<bool> {
         let mut made = true;
         for Planned {
             asked,
@@ -296,11 +285,7 @@ impl Providers<'_> {
             let Some(changes) = plan.as_ref().ok().filter(|changes| !changes.is_empty()) else {
                 continue;
             };
-            let request = Apply {
-                account: asked.account.clone(),
-                stated: stated.clone(),
-                consented: changes.clone(),
-            };
+            let request = (stated.clone()).apply(asked.account.clone(), changes.clone());
             match self.ask(asked, &request).await {
                 Ok(outcomes) => {
                     for outcome in &outcomes {

@@ -593,7 +593,7 @@ async fn an_undeclared_host_applies_the_declaration_a_peer_hands_it() {
         host: LAPTOP,
     };
     let handed = sim
-        .request_as(&peer, &kernel, Some(&GUEST), Declare(signed))
+        .request_as(&peer, &kernel, Some(&GUEST), Declare { signed })
         .await;
     assert_matches!(handed, Ok(_));
     assert_eq!(sim.kernel(&GUEST).status().serial, Some(1));

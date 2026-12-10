@@ -14,7 +14,7 @@ use schema::native::Request;
 use schema::provider::cost::{self, Charge, Month};
 use schema::provider::dns::{Kind, Record};
 use schema::provider::machine::{self, Machine, Platform, Ports};
-use schema::provider::{Account, Apply, Change, Outcome, Plan, Resource, Update};
+use schema::provider::{Account, Change, Outcome, Resource, Stated, Update};
 use schema::test::LOCKET as NAME;
 use schema::{Error, Name};
 use serde_json::{Value, json};
@@ -65,37 +65,24 @@ async fn ask<R: Request>(sim: &Sim, provider: &str, request: R) -> Result<R::Res
 }
 
 /// Returns the plan of `stated` in `account` of `provider`.
-async fn plan<S>(
+async fn plan<S: Stated>(
     sim: &Sim,
     provider: &str,
     account: &Account,
     stated: S,
-) -> Result<Vec<Change>, Error>
-where
-    Plan<S>: Request<Response = Vec<Change>>,
-{
-    let account = account.clone();
-    ask(sim, provider, Plan { account, stated }).await
+) -> Result<Vec<Change>, Error> {
+    ask(sim, provider, stated.plan(account.clone())).await
 }
 
 /// Has `provider` plan `stated` in `account` again and make each change of `consented`.
-async fn apply<S>(
+async fn apply<S: Stated>(
     sim: &Sim,
     provider: &str,
     account: &Account,
     stated: S,
     consented: Vec<Change>,
-) -> Result<Vec<Outcome>, Error>
-where
-    Apply<S>: Request<Response = Vec<Outcome>>,
-{
-    let account = account.clone();
-    let apply = Apply {
-        account,
-        stated,
-        consented,
-    };
-    ask(sim, provider, apply).await
+) -> Result<Vec<Outcome>, Error> {
+    ask(sim, provider, stated.apply(account.clone(), consented)).await
 }
 
 /// Returns the account `name` whose file's text is `file`.

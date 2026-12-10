@@ -34,5 +34,8 @@ expect-test.workspace = true
 hex.workspace = true
 proptest.workspace = true
 trybuild.workspace = true
-# The WIT each request is checked against.
+
+[build-dependencies]
+# The WIT each request is generated from.
 wit-parser.workspace = true
+heck.workspace = true

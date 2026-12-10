@@ -15,7 +15,6 @@ use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
 use crate::declaration::Platform;
-use crate::native::Request;
 use crate::{Error, Event, Name, Result, TopicName};
 
 /// The interface of a nix store, as a world names it.
@@ -218,54 +217,7 @@ pub fn due(serial: u64, attempt: Option<Attempt<'_>>) -> Due {
     }
 }
 
-/// `requisites` of `locket:nix/store`: the closure of `paths`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Requisites {
-    /// The paths.
-    pub paths: Vec<StorePath>,
-}
-
-impl Request for Requisites {
-    const INTERFACE: &'static str = STORE;
-    const FUNCTION: &'static str = "requisites";
-    type Response = Vec<StorePath>;
-}
-
-/// `missing` of `locket:nix/store`: those of `paths` the store does not hold.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Missing {
-    /// The paths.
-    pub paths: Vec<StorePath>,
-}
-
-impl Request for Missing {
-    const INTERFACE: &'static str = STORE;
-    const FUNCTION: &'static str = "missing";
-    type Response = Vec<StorePath>;
-}
-
-/// `export` of `locket:nix/store`: `paths`, each after its references, as the response's stream.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Export {
-    /// The paths.
-    pub paths: Vec<StorePath>,
-}
-
-impl Request for Export {
-    const INTERFACE: &'static str = STORE;
-    const FUNCTION: &'static str = "export";
-    type Response = ();
-}
-
-/// `import` of `locket:nix/store`: adds the store objects of the request's stream.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Import;
-
-impl Request for Import {
-    const INTERFACE: &'static str = STORE;
-    const FUNCTION: &'static str = "import";
-    type Response = ();
-}
+include!(concat!(env!("OUT_DIR"), "/nix.rs"));
 
 #[cfg(test)]
 mod tests {

@@ -3,28 +3,25 @@
 //!
 //! Every provider's interface names the [`Account`] a request reaches, and plans and applies in
 //! the shared [`Change`] and [`Outcome`] of `locket:provider/types`, each over a [`Resource`], a
-//! thing an account holds as a plan shows it. A plan, [`Plan`], reads an account and returns the
-//! changes that make it hold what is stated; an apply, [`Apply`], plans again and makes each
-//! change consented to that the plan still holds. `locket:machine/provider` ([`machine`]),
-//! `locket:dns/provider` ([`dns`]), `locket:bucket/provider` ([`bucket`]) and
-//! `locket:account/provider` each plan and apply what they state; `locket:machine/provider` also
+//! thing an account holds as a plan shows it. A plan reads an account and returns the changes
+//! that make it hold what is stated; an apply plans again and makes each change consented to
+//! that the plan still holds. `locket:machine/provider` ([`machine`]), `locket:dns/provider`
+//! ([`dns`]), `locket:bucket/provider` ([`bucket`]) and `locket:account/provider` ([`account`])
+//! each plan and apply what they state, its [`Stated`]; `locket:machine/provider` also
 //! lists the machines it made ([`machine::Machines`]), `locket:bucket/provider` what a bucket's
 //! writers need ([`bucket::Access`]), and `locket:cost/provider` ([`cost`]) answers what an
 //! account was charged.
 //!
 //! Each package's values are its interface `types`, which its `provider` uses: wit-bindgen
 //! generates them here once, serde-derived, and a component that exports the interface takes
-//! them through its bindings' `with`. A value's postcard is the value the kernel carries.
+//! them through its bindings' `with`. A value's postcard is the value the kernel carries. The
+//! request of each function is generated from the WIT by the crate's build.
 
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Deserialize, Serialize};
-
-use crate::declaration;
-use crate::interface::{ACCOUNT, BUCKET, DNS, MACHINE};
 use crate::native::Request;
-use crate::{Error, Schema};
+use crate::{Error, declaration};
 
 /// wit-bindgen's types of the interfaces `types` of `locket:provider`, `locket:machine`,
 /// `locket:dns`, `locket:bucket` and `locket:cost`.
@@ -75,101 +72,104 @@ pub(crate) mod bindings {
 
 pub use bindings::locket::provider::types::{Account, Change, Outcome, Resource, Update};
 
-/// `plan`: the changes that make `account` hold `stated`.
-///
-/// `stated` is the machines, the records or the buckets a provider's interface takes, or `()`
-/// for `locket:account/provider`, whose account's file states what it holds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Plan<S> {
-    /// The account.
-    pub account: Account,
-    /// What is stated of it.
-    pub stated: S,
+/// What an interface of a provider states of an account, and its requests that plan and apply
+/// it: the machines, the records or the buckets, or `()` for `locket:account/provider`, whose
+/// account's file states what it holds.
+pub trait Stated: Clone {
+    /// The interface's `plan`: the changes that make the account hold what is stated.
+    type Plan: Request<Response = Vec<Change>> + Clone;
+    /// The interface's `apply`: plans again and makes each change consented to that the plan
+    /// holds.
+    type Apply: Request<Response = Vec<Outcome>> + Clone;
+
+    /// Returns the plan of `self` in `account`.
+    fn plan(self, account: Account) -> Self::Plan;
+
+    /// Returns the apply of `self` in `account`, making the changes of `consented`.
+    fn apply(self, account: Account, consented: Vec<Change>) -> Self::Apply;
 }
 
-/// `apply`: plans `stated` again and makes each change of `consented` the plan holds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Apply<S> {
-    /// The account.
-    pub account: Account,
-    /// What is stated of it, as its plan stated it.
-    pub stated: S,
-    /// The changes a person consented to, in order.
-    pub consented: Vec<Change>,
+impl Stated for Vec<machine::Machine> {
+    type Plan = machine::Plan;
+    type Apply = machine::Apply;
+
+    fn plan(self, account: Account) -> machine::Plan {
+        machine::Plan {
+            account,
+            machines: self,
+        }
+    }
+
+    fn apply(self, account: Account, consented: Vec<Change>) -> machine::Apply {
+        machine::Apply {
+            account,
+            machines: self,
+            consented,
+        }
+    }
 }
 
-impl Request for Plan<Vec<machine::Machine>> {
-    const INTERFACE: &'static str = MACHINE;
-    const FUNCTION: &'static str = "plan";
-    type Response = Vec<Change>;
+impl Stated for Vec<dns::Record> {
+    type Plan = dns::Plan;
+    type Apply = dns::Apply;
+
+    fn plan(self, account: Account) -> dns::Plan {
+        dns::Plan {
+            account,
+            records: self,
+        }
+    }
+
+    fn apply(self, account: Account, consented: Vec<Change>) -> dns::Apply {
+        dns::Apply {
+            account,
+            records: self,
+            consented,
+        }
+    }
 }
 
-impl Request for Apply<Vec<machine::Machine>> {
-    const INTERFACE: &'static str = MACHINE;
-    const FUNCTION: &'static str = "apply";
-    type Response = Vec<Outcome>;
+impl Stated for Vec<bucket::Bucket> {
+    type Plan = bucket::Plan;
+    type Apply = bucket::Apply;
+
+    fn plan(self, account: Account) -> bucket::Plan {
+        bucket::Plan {
+            account,
+            buckets: self,
+        }
+    }
+
+    fn apply(self, account: Account, consented: Vec<Change>) -> bucket::Apply {
+        bucket::Apply {
+            account,
+            buckets: self,
+            consented,
+        }
+    }
 }
 
-impl Request for Plan<Vec<dns::Record>> {
-    const INTERFACE: &'static str = DNS;
-    const FUNCTION: &'static str = "plan";
-    type Response = Vec<Change>;
-}
+impl Stated for () {
+    type Plan = account::Plan;
+    type Apply = account::Apply;
 
-impl Request for Apply<Vec<dns::Record>> {
-    const INTERFACE: &'static str = DNS;
-    const FUNCTION: &'static str = "apply";
-    type Response = Vec<Outcome>;
-}
+    fn plan(self, account: Account) -> account::Plan {
+        account::Plan { account }
+    }
 
-impl Request for Plan<Vec<bucket::Bucket>> {
-    const INTERFACE: &'static str = BUCKET;
-    const FUNCTION: &'static str = "plan";
-    type Response = Vec<Change>;
-}
-
-impl Request for Apply<Vec<bucket::Bucket>> {
-    const INTERFACE: &'static str = BUCKET;
-    const FUNCTION: &'static str = "apply";
-    type Response = Vec<Outcome>;
-}
-
-impl Request for Plan<()> {
-    const INTERFACE: &'static str = ACCOUNT;
-    const FUNCTION: &'static str = "plan";
-    type Response = Vec<Change>;
-}
-
-impl Request for Apply<()> {
-    const INTERFACE: &'static str = ACCOUNT;
-    const FUNCTION: &'static str = "apply";
-    type Response = Vec<Outcome>;
+    fn apply(self, account: Account, consented: Vec<Change>) -> account::Apply {
+        account::Apply { account, consented }
+    }
 }
 
 /// `locket:machine/provider`: the machines hosts run on.
 pub mod machine {
     pub use super::bindings::locket::machine::types::{Held, Machine, Platform, Ports};
 
-    use serde::{Deserialize, Serialize};
-
-    use super::{Account, Request, Schema};
-    use crate::interface::MACHINE;
-
     /// The kind of a machine, as a plan names it.
     pub const KIND: &str = "machine";
 
-    /// `machines`: each machine the provider made for this locket in `account`.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-    pub struct Machines {
-        /// The account.
-        pub account: Account,
-    }
-
-    impl Request for Machines {
-        const INTERFACE: &'static str = MACHINE;
-        const FUNCTION: &'static str = "machines";
-        type Response = Vec<Held>;
-    }
+    include!(concat!(env!("OUT_DIR"), "/machine.rs"));
 }
 
 /// `locket:dns/provider`: the DNS records of the locket's names.
@@ -178,58 +178,30 @@ pub mod dns {
 
     /// The kind of a record, as a plan names it.
     pub const KIND: &str = "record";
+
+    include!(concat!(env!("OUT_DIR"), "/dns.rs"));
 }
 
 /// `locket:bucket/provider`: the buckets of object storage hosts' services write.
 pub mod bucket {
     pub use super::bindings::locket::bucket::types::{Bucket, BucketAccess};
 
-    use serde::{Deserialize, Serialize};
-
-    use super::{Account, Request, Schema};
-    use crate::interface::BUCKET;
-
     /// The kind of a bucket, as a plan names it.
     pub const KIND: &str = "bucket";
 
-    /// `access`: what the hosts' services need to write each of `buckets`.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-    pub struct Access {
-        /// The account.
-        pub account: Account,
-        /// The buckets.
-        pub buckets: Vec<Bucket>,
-    }
+    include!(concat!(env!("OUT_DIR"), "/bucket.rs"));
+}
 
-    impl Request for Access {
-        const INTERFACE: &'static str = BUCKET;
-        const FUNCTION: &'static str = "access";
-        type Response = Vec<BucketAccess>;
-    }
+/// `locket:account/provider`: an account, kept as its file states it.
+pub mod account {
+    include!(concat!(env!("OUT_DIR"), "/account.rs"));
 }
 
 /// `locket:cost/provider`: what an account was charged.
 pub mod cost {
     pub use super::bindings::locket::cost::types::{Charge, Month};
 
-    use serde::{Deserialize, Serialize};
-
-    use super::{Account, Request, Schema};
-    use crate::interface::COST;
-
-    /// `cost`: what `account` was charged in its current and its previous invoice month; none
-    /// where its file names no billing export.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-    pub struct Cost {
-        /// The account.
-        pub account: Account,
-    }
-
-    impl Request for Cost {
-        const INTERFACE: &'static str = COST;
-        const FUNCTION: &'static str = "cost";
-        type Response = Option<Vec<Month>>;
-    }
+    include!(concat!(env!("OUT_DIR"), "/cost.rs"));
 
     impl Month {
         /// Returns the amount of every charge of the month, in millionths of its currency's unit.

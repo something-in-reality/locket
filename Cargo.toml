@@ -103,8 +103,10 @@ p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem",
 # A component's side of the component model: its bindings, and WASI 0.3.
 wit-bindgen = { version = "0.64", default-features = false, features = ["async", "async-spawn", "inter-task-wakeup", "macros", "realloc", "std"] }
 wasip3 = { version = "0.11", features = ["http-compat"] }
-# A world.wit as types, in the tests that compare a built component with it.
+# A world.wit as types: `schema`'s requests, and the tests that compare a built component with it.
 wit-parser = "0.264"
+# The names of a WIT item as Rust writes them, as wit-bindgen writes them.
+heck = "0.5"
 
 # The kernel's runtime.
 wasmtime = { version = "=51.0.0", default-features = false, features = [

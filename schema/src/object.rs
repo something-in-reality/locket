@@ -12,7 +12,6 @@ use std::str::FromStr;
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-use crate::native::Request;
 use crate::{Error, Result};
 
 /// The interface of an `object` host's store, as a world names it.
@@ -76,34 +75,7 @@ pub fn key(hash: &Hash) -> String {
     format!("blake3/{hash}")
 }
 
-/// `read` of `locket:object/object`: the bytes `start` to `end` inclusive of the content whose
-/// hash is `hash`, as the response's stream.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Read {
-    /// The content's hash, as 64 hexadecimal digits.
-    pub hash: String,
-    /// The first byte.
-    pub start: u64,
-    /// The last byte; the content's end where it is past it.
-    pub end: u64,
-}
-
-impl Request for Read {
-    const INTERFACE: &'static str = INTERFACE;
-    const FUNCTION: &'static str = "read";
-    type Response = ();
-}
-
-/// `write` of `locket:object/object`: keeps the request's stream, and answers its hash, as 64
-/// hexadecimal digits, and its size.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Write;
-
-impl Request for Write {
-    const INTERFACE: &'static str = INTERFACE;
-    const FUNCTION: &'static str = "write";
-    type Response = (String, u64);
-}
+include!(concat!(env!("OUT_DIR"), "/object.rs"));
 
 #[cfg(test)]
 mod tests {

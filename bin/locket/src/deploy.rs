@@ -400,7 +400,9 @@ async fn publish(kernel: &Kernel, kept: Running, after: Option<Offset>) -> Resul
 async fn hand(kernel: &Kernel, hosts: &[Name], making: &BTreeSet<Name>, signed: &Signed) {
     let component = Name::from_static(native::KERNEL);
     let handed = hosts.iter().map(|host| {
-        let request = Declare(signed.clone());
+        let request = Declare {
+            signed: signed.clone(),
+        };
         let component = &component;
         async move {
             if making.contains(host) {

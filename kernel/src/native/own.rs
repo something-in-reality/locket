@@ -49,7 +49,7 @@ pub(crate) fn handle(inner: &Inner, request: &Head, message: Message) -> Result<
     }
     match request.function.as_str() {
         Declare::FUNCTION => {
-            let Declare(signed) = message::decode::<Declare>(message)?.value;
+            let Declare { signed } = message::decode::<Declare>(message)?.value;
             inner.declare(signed)?;
             message::encode(Message::from(()))
         }
