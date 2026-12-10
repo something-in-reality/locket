@@ -829,8 +829,10 @@ mod tests {
                 udp: Vec::new()
             }
         );
-        expect_test::expect![[r#"{ zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "100 GiB", snapshots = { every = "4h", keep = "14d" } }"#]]
-            .assert_eq(&held.settings);
+        assert_eq!(
+            held.settings,
+            r#"{ zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "100 GiB", snapshots = { every = "4h", keep = "14d" } }"#
+        );
         assert_eq!(self::settings(&held), Ok(settings));
         assert_eq!(super::held(&instance, &Locket::work(), &listed), None);
         listed.disks[0].resource_policies.clear();

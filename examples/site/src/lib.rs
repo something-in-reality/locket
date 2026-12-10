@@ -326,15 +326,16 @@ mod tests {
     fn the_list_links_each_proof_s_transcript() {
         expect![[r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Proofs</title></head><body><main><h1>Proofs</h1><table><thead><tr><th>Workload</th><th>Steps</th><th>Transcript</th></tr></thead><tbody><tr><td>sha chain</td><td>7</td><td><a href="/transcript/sha%20chain">sha chain.bin</a></td></tr></tbody></table><form method="post" action="/prove"><label for="workload">Workload</label><input id="workload" name="workload" required maxlength="256"><label for="steps">Steps</label><input id="steps" name="steps" type="number" min="1" required><button type="submit">Prove</button></form></main></body></html>"#]]
         .assert_eq(&proofs(&[proof("sha chain")]));
-        let empty = proofs(&[]);
-        assert!(empty.contains("<p>Nothing has been proved yet.</p>"));
+    }
+
+    #[test]
+    fn an_empty_list_says_nothing_has_been_proved() {
+        expect![[r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Proofs</title></head><body><main><h1>Proofs</h1><p>Nothing has been proved yet.</p><form method="post" action="/prove"><label for="workload">Workload</label><input id="workload" name="workload" required maxlength="256"><label for="steps">Steps</label><input id="steps" name="steps" type="number" min="1" required><button type="submit">Prove</button></form></main></body></html>"#]].assert_eq(&proofs(&[]));
     }
 
     #[test]
     fn the_list_escapes_what_it_lists() {
-        let page = proofs(&[proof("<b>&")]);
-        assert!(page.contains("<td>&lt;b&gt;&amp;</td>"));
-        assert!(!page.contains("<b>"));
+        expect![[r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Proofs</title></head><body><main><h1>Proofs</h1><table><thead><tr><th>Workload</th><th>Steps</th><th>Transcript</th></tr></thead><tbody><tr><td>&lt;b&gt;&amp;</td><td>7</td><td><a href="/transcript/%3Cb%3E%26">&lt;b&gt;&amp;.bin</a></td></tr></tbody></table><form method="post" action="/prove"><label for="workload">Workload</label><input id="workload" name="workload" required maxlength="256"><label for="steps">Steps</label><input id="steps" name="steps" type="number" min="1" required><button type="submit">Prove</button></form></main></body></html>"#]].assert_eq(&proofs(&[proof("<b>&")]));
     }
 
     #[test]

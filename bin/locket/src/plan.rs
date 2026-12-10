@@ -957,8 +957,8 @@ fn reached(grants: &Grants) -> String {
 #[cfg(test)]
 mod tests {
     use expect_test::{Expect, expect};
-    use schema::declaration::{Machine, Platform, Use, World};
-    use schema::nix::{Derivation, StorePath};
+    use schema::declaration::{Machine, Platform, Use};
+    use schema::test::{CLOUD, GUEST, LOCKET, SITE, built, declaration};
 
     use super::*;
 
@@ -974,59 +974,6 @@ mod tests {
         expected.assert_eq(&plain(lines));
     }
 
-    fn component(hosts: &[&str]) -> Component {
-        Component {
-            source: Source::Release,
-            world: World::default(),
-            hosts: hosts
-                .iter()
-                .map(|&host| host.parse().expect("a name"))
-                .collect(),
-            hostnames: Vec::new(),
-            settings: BTreeMap::new(),
-            grants: Grants::default(),
-            memory: 1 << 20,
-        }
-    }
-
-    fn host(key: u8) -> Host {
-        Host {
-            id: iroh_base::SecretKey::from_bytes(&[key; 32])
-                .public()
-                .to_string()
-                .parse()
-                .expect("an endpoint id is a host's id"),
-            platform: Platform::Aarch64Linux,
-            system: None,
-            machine: None,
-            objects: None,
-            hostnames: BTreeMap::new(),
-        }
-    }
-
-    /// A locket of the host `exeter`, which runs `site` and `log`.
-    fn declaration() -> Declaration {
-        let mut log = component(&["exeter"]);
-        log.source = Source::Native;
-        Declaration {
-            locket: Name::from_static("home"),
-            serial: 1,
-            hosts: BTreeMap::from([(Name::from_static("exeter"), host(1))]),
-            logs: vec![Name::from_static("exeter")],
-            objects: vec![Name::from_static("exeter")],
-            builders: Vec::new(),
-            edges: Vec::new(),
-            components: BTreeMap::from([
-                (Name::from_static("log"), log),
-                (Name::from_static("site"), component(&["exeter"])),
-            ]),
-            topics: BTreeMap::from([(
-                schema::TopicName::from_static("site:visit@1"),
-                Retention::Compact,
-            )]),
-        }
-    }
-
     // A first declaration is every host, component and topic new; a later one names what
     // changed, by the fields that differ, and counts what did not; serials are not compared.
     #[test]
@@ -1035,57 +982,75 @@ mod tests {
         check(
             &changes(None, &first),
             expect![[r#"
-                + host exeter: aarch64-linux
-                + component log: on exeter
-                + component site: on exeter
-                + topic site:visit@1: compacted: keeps the newest of each key
-            "#]],
+            + host cloud: aarch64-linux
+            + host guest: aarch64-linux
+            + host laptop: aarch64-darwin
+            + component kernel: on cloud, guest, laptop
+            + component log: on cloud, guest, laptop
+            + component object: on cloud, guest, laptop
+            + component proc: on cloud, guest, laptop
+            + component site: on cloud
+            + component ssh: on cloud, guest, laptop
+            + topic locket:build@1: keeps 30 days
+            + topic locket:certificate@1: compacted: keeps the newest of each key
+            + topic locket:declaration@2: keeps every event
+            + topic locket:diagnostic@1: keeps 30 days
+            + topic locket:status@2: compacted: keeps the newest of each key
+            + topic locket:switch@2: keeps 30 days
+        "#]],
         );
-        let mut next = first.clone();
-        next.serial = 2;
+        let rome = Name::from_static("rome");
         let machine = Machine {
             provider: Name::from_static("google-cloud"),
             account: "acme".into(),
             settings: r#"{ zone = "europe-west4-a", disk = "50GiB" }"#.into(),
         };
+        let mut next = Declaration {
+            serial: 2,
+            edges: vec![GUEST],
+            ..first.clone()
+        };
         next.hosts.insert(
-            Name::from_static("rome"),
+            rome.clone(),
             Host {
+                id: schema::test::root(0).child(&LOCKET).child(&rome).id(),
                 machine: Some(machine),
-                ..host(2)
+                ..first.hosts[&GUEST].clone()
             },
         );
         next.components.remove("log");
-        next.edges = vec![Name::from_static("exeter")];
-        let exeter = next.hosts.get_mut("exeter").expect("exeter");
-        exeter.hostnames = BTreeMap::from([(
+        next.hosts.get_mut(&CLOUD).expect("cloud").hostnames = BTreeMap::from([(
             "mail.example.org".to_owned(),
             BTreeMap::from([(25, 10025), (443, 10443)]),
         )]);
-        let site = next.components.get_mut("site").expect("site");
-        site.hosts.push(Name::from_static("rome"));
-        site.memory = 2 << 20;
+        let site = next.components.get_mut(&SITE).expect("site");
+        site.hosts.push(rome);
+        site.memory *= 2;
         check(
             &changes(Some(&first), &next),
             expect![[r#"
-                ~ host exeter: hostnames
-                + host rome: aarch64-linux, made by `google-cloud` in `acme` { zone = "europe-west4-a", disk = "50GiB" }
-                - component log
-                ~ component site: hosts, memory
-                ~ edges: exeter
-                + hostname mail.example.org on exeter: 25 → 10025, 443 → 10443
-                = 1 topic unchanged
-            "#]],
+            ~ host cloud: hostnames
+            + host rome: aarch64-linux, made by `google-cloud` in `acme` { zone = "europe-west4-a", disk = "50GiB" }
+            - component log
+            ~ component site: hosts, memory
+            ~ edges: guest
+            + hostname mail.example.org on cloud: 25 → 10025, 443 → 10443
+            = 2 hosts unchanged
+            = 4 components unchanged
+            = 6 topics unchanged
+        "#]],
         );
-        let mut same = first.clone();
-        same.serial = 2;
+        let same = Declaration {
+            serial: 2,
+            ..first.clone()
+        };
         check(
             &changes(Some(&first), &same),
             expect![[r#"
-                = 1 host unchanged
-                = 2 components unchanged
-                = 1 topic unchanged
-            "#]],
+            = 3 hosts unchanged
+            = 6 components unchanged
+            = 6 topics unchanged
+        "#]],
         );
         assert!(super::same(&first, &same));
     }
@@ -1094,7 +1059,7 @@ mod tests {
     #[test]
     fn grants_show_what_each_component_reaches() {
         let mut declaration = declaration();
-        let site = declaration.components.get_mut("site").expect("site");
+        let site = declaration.components.get_mut(&SITE).expect("site");
         site.grants.filesystem.insert("/locket".into(), Mode::Read);
         site.grants.proc.push("nix".into());
         site.grants.topics.insert(
@@ -1105,8 +1070,8 @@ mod tests {
         check(
             &grants(None, &declaration),
             expect![[r#"
-                + site reaches filesystem /locket read; listen 5000; proc nix; topics site:visit@1 produce+read
-            "#]],
+            + site reaches filesystem /locket read; listen 5000; proc nix; topics site:visit@1 produce+read
+        "#]],
         );
     }
 
@@ -1114,28 +1079,18 @@ mod tests {
     // system or an app's output, by its derivation on its platform.
     #[test]
     fn each_new_store_path_is_a_build() {
-        let mut declaration = declaration();
-        let built = |name: &str| Built {
-            path: StorePath(format!(
-                "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-{name}"
-            )),
-            derivation: Derivation {
-                path: StorePath(format!(
-                    "/nix/store/1c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-{name}.drv"
-                )),
-                platform: Platform::Aarch64Linux,
-            },
-        };
-        let exeter = declaration.hosts.get_mut("exeter").expect("exeter");
-        exeter.system = Some(built("system"));
-        let running = declaration.clone();
-        let site = declaration.components.get_mut("site").expect("site");
-        site.source = Source::Store(built("site"));
+        let running = declaration();
+        let mut declaration = running.clone();
+        let system = built("system-guest-2", Platform::Aarch64Linux);
+        declaration.hosts.get_mut(&GUEST).expect("guest").system = Some(system);
+        let site = declaration.components.get_mut(&SITE).expect("site");
+        site.source = Source::Store(built("site-2", Platform::Aarch64Linux));
         check(
             &builds(Some(&running), &declaration),
             expect![[r#"
-                + build app site: /nix/store/1c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-site.drv on aarch64-linux
-            "#]],
+            + build app site: /nix/store/gwalbywx5s9dr8db484mq9hk430hxnn6-site-2.drv on aarch64-linux
+            + build system of guest: /nix/store/ycldzpscd70cjikz58i2f9bf6h8d9rxd-system-guest-2.drv on aarch64-linux
+        "#]],
         );
     }
 }

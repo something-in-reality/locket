@@ -63,7 +63,9 @@ impl Internet {
             };
             if let Some(hosts) = self.hosts.upgrade() {
                 let prefix = format!("{}-", hosts.locket);
-                let joined = made.iter().filter_map(|instance| instance.strip_prefix(&prefix));
+                let joined = made
+                    .iter()
+                    .filter_map(|instance| instance.strip_prefix(&prefix));
                 for host in joined.filter_map(|host| host.parse::<Name>().ok()) {
                     let hosts = Arc::clone(&hosts);
                     tokio::spawn(async move { hosts.join(&host).await });
@@ -105,8 +107,7 @@ impl WasiHttpHooks for Internet {
                     .map_err(|never| match never {})
                     .boxed_unsync()
             });
-            let io: Box<dyn Future<Output = Result<(), Error>> + Send> =
-                Box::new(async { Ok(()) });
+            let io: Box<dyn Future<Output = Result<(), Error>> + Send> = Box::new(async { Ok(()) });
             Ok((response, io))
         })
     }

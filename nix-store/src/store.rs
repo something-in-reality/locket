@@ -305,40 +305,37 @@ async fn opened() -> Result<Option<Descriptor>> {
 
 #[cfg(test)]
 mod tests {
-    use expect_test::expect;
+    use schema_test::test::path;
 
     use super::*;
-
-    const A: &str = "/nix/store/rgvx8qcw68vk0jy581zc2ij45vd3ihbd-a";
-    const B: &str = "/nix/store/jwq8navmnqrj8mpiy15cyrswz6h0v854-b";
 
     // Each operation names its paths after nix-store's operation, its log as JSON.
     #[test]
     fn each_operation_names_its_paths_after_its_flags() {
-        let paths = [StorePath(A.into()), StorePath(B.into())];
+        let paths = [path("a"), path("b")];
         let command = on(&["--check-validity", "--print-invalid"], &paths);
         assert_eq!(command.program, NIX_STORE);
-        expect![[r#"
-            [
-                "--log-format",
-                "internal-json",
-                "--check-validity",
-                "--print-invalid",
-                "/nix/store/rgvx8qcw68vk0jy581zc2ij45vd3ihbd-a",
-                "/nix/store/jwq8navmnqrj8mpiy15cyrswz6h0v854-b",
-            ]
-        "#]]
-        .assert_debug_eq(&command.arguments);
+        let options = [
+            "--log-format",
+            "internal-json",
+            "--check-validity",
+            "--print-invalid",
+        ];
+        let named = paths.iter().map(ToString::to_string);
+        let expected: Vec<String> = options
+            .map(str::to_owned)
+            .into_iter()
+            .chain(named)
+            .collect();
+        assert_eq!(command.arguments, expected);
     }
 
     // What nix-store prints is a store path per line; any other line is refused.
     #[test]
     fn printed_paths_are_one_per_line() {
-        let printed = format!("{A}\n{B}\n");
-        assert_eq!(
-            paths(printed.as_bytes()).expect("two paths"),
-            [StorePath(A.into()), StorePath(B.into())]
-        );
+        let (a, b) = (path("a"), path("b"));
+        let printed = format!("{a}\n{b}\n");
+        assert_eq!(paths(printed.as_bytes()).expect("two paths"), [a, b]);
         assert_eq!(paths(b"").expect("none"), []);
         assert!(matches!(
             paths(b"warning: something\n"),

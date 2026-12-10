@@ -53,8 +53,8 @@ tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-mult
 tokio-util.workspace = true
 
 [dev-dependencies]
-# A host's id in the declarations of the tests.
-iroh-base.workspace = true
+# The canonical locket as values.
+schema = { workspace = true, features = ["test-utils"] }
 expect-test.workspace = true
 tempfile.workspace = true
 # A locket's file as nix reads it, in the tests.

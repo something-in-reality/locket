@@ -413,7 +413,7 @@ mod tests {
         [grants]
         filesystem = { "/var/lib/site" = "read" }
         state = true
-        sockets = { listen = [8080], loopback = ["port"], connect = ["127.0.0.1:5432"], network = true }
+        sockets = { listen = [8080], loopback = ["port"], connect = ["127.0.0.1:5432"], hostnames = true }
         http = ["api.example.org"]
         proc = ["git"]
         key = true

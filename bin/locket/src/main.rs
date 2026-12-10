@@ -493,7 +493,13 @@ mod tests {
         else {
             panic!("expected logs");
         };
-        assert_eq!(host.to_string(), "work/exeter");
+        assert_eq!(
+            host,
+            HostRef {
+                locket: Some(Name::from_static("work")),
+                host: Name::from_static("exeter"),
+            }
+        );
         assert_eq!(component.as_ref().map(Name::as_str), Some("log"));
         assert!(matches!(since, Some(Moment::Ago(_))));
         assert!(follow);

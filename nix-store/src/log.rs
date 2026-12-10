@@ -171,6 +171,8 @@ impl Log {
 
 #[cfg(test)]
 mod tests {
+    use expect_test::expect;
+
     use super::*;
 
     /// A failing `nix build` of a one-line derivation under `--log-format internal-json`, as nix
@@ -208,15 +210,17 @@ mod tests {
         for line in CAPTURED.lines() {
             log.read(line);
         }
-        let cause = log.cause();
-        let (other, error) = cause.split_once('\n').expect("two reports");
-        assert_eq!(other, "remote: Enumerating objects: 3, done.");
-        assert!(
-            error.starts_with(
-                "error: Cannot build '/nix/store/7ivs6pay5p8878wmv7m9y1qxlap9jxxx-locket-capture.drv'.\n       Reason: builder failed with exit code 1."
-            ),
-            "{error}"
-        );
+        expect![[r#"
+            remote: Enumerating objects: 3, done.
+            error: Cannot build '/nix/store/7ivs6pay5p8878wmv7m9y1qxlap9jxxx-locket-capture.drv'.
+                   Reason: builder failed with exit code 1.
+                   Output paths:
+                     /nix/store/hsl911bqqlwgw4y9b8wlaqhd2rq12srw-locket-capture
+                   Last 1 log lines:
+                   > building 1790850874597165000
+                   For full logs, run:
+                     nix log /nix/store/7ivs6pay5p8878wmv7m9y1qxlap9jxxx-locket-capture.drv"#]]
+        .assert_eq(&log.cause());
     }
 
     #[test]

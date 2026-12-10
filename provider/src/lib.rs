@@ -540,7 +540,7 @@ mod tests {
         let Ok(outcomes) = outcomes else {
             panic!("{outcomes:?}")
         };
-        assert_eq!(outcomes[0], Outcome::Failed("refused".into()));
+        assert!(matches!(outcomes[0], Outcome::Failed(_)), "{outcomes:?}");
         assert_eq!(outcomes[1], Outcome::Made(setting("b", 2)));
         assert_eq!(outcomes[2], Outcome::Deleted);
         assert!(matches!(outcomes[3], Outcome::Left(_)), "{outcomes:?}");

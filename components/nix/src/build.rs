@@ -50,57 +50,14 @@ pub fn making<'a>(declaration: &'a Declaration, host: &str, path: &StorePath) ->
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
-    use expect_test::expect;
-    use locket::schema::Name;
-    use locket::schema::declaration::{Host, Platform};
     use locket::schema::nix::BuildStage;
+    use schema_test::test::{GUEST, LAPTOP, declaration};
 
     use super::*;
 
-    const OUT: &str = "/nix/store/jwq8navmnqrj8mpiy15cyrswz6h0v854-nixos-system-york";
-
-    fn built() -> Built {
-        Built {
-            path: StorePath(OUT.into()),
-            derivation: Derivation {
-                path: StorePath(format!("{OUT}.drv")),
-                platform: Platform::X86_64Linux,
-            },
-        }
-    }
-
-    /// Returns the declaration of serial 2 of `york`, a builder of its own system.
-    fn declaration() -> Declaration {
-        let host = Host {
-            id: iroh_base::SecretKey::from_bytes(&[0; 32])
-                .public()
-                .to_string()
-                .parse()
-                .expect("an endpoint id is a host's id"),
-            platform: Platform::X86_64Linux,
-            system: Some(built()),
-            machine: None,
-            objects: None,
-            hostnames: BTreeMap::new(),
-        };
-        Declaration {
-            locket: Name::from_static("test"),
-            serial: 2,
-            hosts: BTreeMap::from([(Name::from_static("york"), host)]),
-            logs: Vec::new(),
-            objects: Vec::new(),
-            builders: vec![Name::from_static("york")],
-            edges: Vec::new(),
-            components: BTreeMap::new(),
-            topics: BTreeMap::new(),
-        }
-    }
-
-    fn build(serial: u64, stage: BuildStage) -> Build {
+    fn build(derivation: &StorePath, serial: u64, stage: BuildStage) -> Build {
         Build {
-            derivation: built().derivation.path,
+            derivation: derivation.clone(),
             serial,
             stage,
         }
@@ -108,14 +65,15 @@ mod tests {
 
     #[test]
     fn a_derivation_is_realised_whole_from_nix_s_own_substituters() {
-        expect![[r#"
-            [
-                "build",
-                "--no-link",
-                "/nix/store/jwq8navmnqrj8mpiy15cyrswz6h0v854-nixos-system-york.drv^*",
-            ]
-        "#]]
-        .assert_debug_eq(&arguments(&built().derivation));
+        let built = declaration().hosts[&GUEST]
+            .system
+            .clone()
+            .expect("a system");
+        let realised = format!("{}^*", built.derivation.path);
+        assert_eq!(
+            arguments(&built.derivation),
+            ["build", "--no-link", realised.as_str()]
+        );
     }
 
     // A path the builder lacks is answered `retry` while its build of this serial is due, and
@@ -123,31 +81,32 @@ mod tests {
     #[test]
     fn a_path_being_built_is_retried_and_one_that_failed_or_is_not_made_rejected() {
         use locket::schema::Error::{Reject, Retry};
-        let declaration = declaration();
-        let path = StorePath(OUT.into());
-        let answer = |build: Option<Build>| unserved(&declaration, "york", &path, build.as_ref());
+        let declaration = Declaration {
+            serial: 2,
+            ..declaration()
+        };
+        let built = declaration.hosts[&GUEST].system.clone().expect("a system");
+        let (path, derivation) = (built.path.clone(), built.derivation.path.clone());
+        let answer =
+            |build: Option<Build>| unserved(&declaration, GUEST.as_str(), &path, build.as_ref());
         assert!(matches!(answer(None), Retry(_)));
+        let older = build(&derivation, 1, BuildStage::Done(Err(String::new())));
+        assert!(matches!(answer(Some(older)), Retry(_)));
+        let building = build(&derivation, 2, BuildStage::Building);
+        assert!(matches!(answer(Some(building)), Retry(_)));
+        let failed = build(&derivation, 2, BuildStage::Done(Err(String::new())));
+        assert!(matches!(answer(Some(failed)), Reject(_)));
+        let other = declaration.hosts[&LAPTOP]
+            .system
+            .clone()
+            .expect("a system")
+            .path;
+        let unmade = unserved(&declaration, GUEST.as_str(), &other, None);
+        assert!(matches!(unmade, Reject(_)));
         assert!(matches!(
-            answer(Some(build(1, BuildStage::Done(Err("old".into()))))),
-            Retry(_)
-        ));
-        assert!(matches!(
-            answer(Some(build(2, BuildStage::Building))),
-            Retry(_)
-        ));
-        assert!(matches!(
-            answer(Some(build(2, BuildStage::Done(Err("exit 1".into()))))),
+            unserved(&declaration, "absent", &path, None),
             Reject(_)
         ));
-        let other = StorePath("/nix/store/rgvx8qcw68vk0jy581zc2ij45vd3ihbd-a".into());
-        assert!(matches!(
-            unserved(&declaration, "york", &other, None),
-            Reject(_)
-        ));
-        assert!(matches!(
-            unserved(&declaration, "bath", &path, None),
-            Reject(_)
-        ));
-        assert_eq!(making(&declaration, "york", &path), Some(&built()));
+        assert_eq!(making(&declaration, GUEST.as_str(), &path), Some(&built));
     }
 }

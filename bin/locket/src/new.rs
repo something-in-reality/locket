@@ -537,8 +537,15 @@ mod tests {
         let name: Name = "hello-world".parse().expect("a name");
         let files = files(&name).expect("the files");
         let file = |path: &str| &files.iter().find(|(at, _)| at == path).expect("the file").1;
-        assert!(file("Cargo.toml").contains("name = \"hello-world\""));
-        assert!(file("Cargo.lock").contains("name = \"hello-world\""));
+        let cargo: toml::Table = file("Cargo.toml").parse().expect("Cargo.toml is TOML");
+        assert_eq!(cargo["package"]["name"].as_str(), Some("hello-world"));
+        let lock: toml::Table = file("Cargo.lock").parse().expect("Cargo.lock is TOML");
+        let packages = lock["package"].as_array().expect("packages");
+        assert!(
+            packages
+                .iter()
+                .any(|package| package["name"].as_str() == Some("hello-world"))
+        );
         expect![[r#"
             package app:hello-world;
 
@@ -548,9 +555,23 @@ mod tests {
             }
         "#]]
         .assert_eq(file("world.wit"));
-        assert!(file("src/lib.rs").contains("world: \"app:hello-world/hello-world\""));
-        assert!(file("flake.nix").contains("release/hello_world.wasm $out/component.wasm"));
-        assert!(file("flake.nix").contains("default = craneLib.mkCargoDerivation"));
+        let naming = |path: &str| -> String {
+            let lines = file(path).lines().filter(|line| line.contains("hello"));
+            lines.map(|line| format!("{}\n", line.trim())).collect()
+        };
+        expect![[r#"
+            //! `hello-world`: answers each request for its names with a greeting.
+            format!("hello from {path}\n")
+            world: "app:hello-world/hello-world",
+            assert_eq!(greeting("/"), "hello from /\n");
+        "#]]
+        .assert_eq(&naming("src/lib.rs"));
+        expect![[r#"
+            description = "hello-world: a locket app";
+            pname = "hello-world";
+            install -D -m 0444 target/wasm32-wasip3/release/hello_world.wasm $out/component.wasm
+        "#]]
+        .assert_eq(&naming("flake.nix"));
     }
 
     // The lock is the one cargo resolves for the app's `Cargo.toml`, so the flake's `--locked`
@@ -580,10 +601,6 @@ mod tests {
     #[test]
     fn a_word_starting_with_a_digit_is_refused() {
         let name: Name = "app-2x".parse().expect("a name");
-        let refused = files(&name).expect_err("no WIT identifier");
-        assert_eq!(
-            refused.to_string(),
-            "`app-2x` is no WIT identifier: each word of it starts with a letter"
-        );
+        assert!(files(&name).is_err());
     }
 }

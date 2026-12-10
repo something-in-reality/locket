@@ -235,67 +235,24 @@ impl Switches {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
-    use expect_test::expect;
-    use locket::schema::declaration::{Built, Host, Platform};
-    use locket::schema::nix::Derivation;
+    use locket::schema::declaration::Platform;
+    use schema_test::test::{GUEST, built, declaration, path};
 
     use super::*;
 
-    const OLD: &str = "/nix/store/22222222222222222222222222222222-nixos-system-york";
-    const NEW: &str = "/nix/store/11111111111111111111111111111111-nixos-system-york";
-
-    fn path(path: &str) -> StorePath {
-        StorePath(path.into())
-    }
-
-    fn switch(serial: u64, system: &str, stage: Stage) -> Switch {
+    fn switch(serial: u64, system: &StorePath, stage: Stage) -> Switch {
         Switch {
-            host: Name::from_static("york"),
+            host: GUEST,
             serial,
-            system: Some(path(system)),
+            system: Some(system.clone()),
             stage,
         }
     }
 
-    /// Returns the declaration of `serial` that states `NEW` for `york`.
-    fn declaration(serial: u64) -> Declaration {
-        let host = Host {
-            id: iroh_base::SecretKey::from_bytes(&[0; 32])
-                .public()
-                .to_string()
-                .parse()
-                .expect("an endpoint id is a host's id"),
-            platform: Platform::X86_64Linux,
-            system: Some(Built {
-                path: path(NEW),
-                derivation: Derivation {
-                    path: path(&format!("{NEW}.drv")),
-                    platform: Platform::X86_64Linux,
-                },
-            }),
-            machine: None,
-            objects: None,
-            hostnames: BTreeMap::new(),
-        };
-        Declaration {
-            locket: Name::from_static("test"),
-            serial,
-            hosts: BTreeMap::from([(Name::from_static("york"), host)]),
-            logs: Vec::new(),
-            objects: Vec::new(),
-            builders: Vec::new(),
-            edges: Vec::new(),
-            components: BTreeMap::new(),
-            topics: BTreeMap::new(),
-        }
-    }
-
-    fn toward(serial: u64, system: &str) -> Option<Target> {
+    fn toward(serial: u64, system: &StorePath) -> Option<Target> {
         Some(Target {
             serial,
-            system: Some(path(system)),
+            system: Some(system.clone()),
         })
     }
 
@@ -303,24 +260,28 @@ mod tests {
     // that changes the host is finished first.
     #[test]
     fn a_switch_is_toward_the_declaration_once_and_an_older_one_changing_the_host_first() {
-        let declaration = declaration(3);
-        assert_eq!(target(&declaration, "york", None), toward(3, NEW));
-        let fetching = switch(2, OLD, Stage::Fetching);
+        let declaration = Declaration {
+            serial: 3,
+            ..declaration()
+        };
+        let new = declaration.hosts[&GUEST]
+            .system
+            .clone()
+            .expect("a system")
+            .path;
+        let old = built("system-guest-0", Platform::Aarch64Linux).path;
+        let guest = |last: Switch| target(&declaration, GUEST.as_str(), Some(&last));
+        assert_eq!(target(&declaration, GUEST.as_str(), None), toward(3, &new));
+        assert_eq!(guest(switch(2, &old, Stage::Fetching)), toward(3, &new));
+        assert_eq!(guest(switch(2, &old, Stage::Switching)), toward(2, &old));
         assert_eq!(
-            target(&declaration, "york", Some(&fetching)),
-            toward(3, NEW)
+            guest(switch(3, &new, Stage::Done(Err(String::new())))),
+            None
         );
-        let switching = switch(2, OLD, Stage::Switching);
+        assert_eq!(guest(switch(3, &new, Stage::Confirming)), toward(3, &new));
+        let absent = target(&declaration, "absent", None);
         assert_eq!(
-            target(&declaration, "york", Some(&switching)),
-            toward(2, OLD)
-        );
-        let failed = switch(3, NEW, Stage::Done(Err("failed".into())));
-        assert_eq!(target(&declaration, "york", Some(&failed)), None);
-        let resumed = switch(3, NEW, Stage::Confirming);
-        assert_eq!(target(&declaration, "york", Some(&resumed)), toward(3, NEW));
-        assert_eq!(
-            target(&declaration, "bath", None),
+            absent,
             Some(Target {
                 serial: 3,
                 system: None
@@ -330,29 +291,31 @@ mod tests {
 
     #[test]
     fn the_stage_is_the_newest_switch_s_where_it_is_of_the_target_s_serial() {
-        let confirming = switch(3, NEW, Stage::Confirming);
-        let target = toward(3, NEW).expect("a target");
+        let new = path("system-guest-1");
+        let confirming = switch(3, &new, Stage::Confirming);
+        let target = toward(3, &new).expect("a target");
         assert_eq!(stage(&target, Some(&confirming)), Some(&Stage::Confirming));
-        let older = toward(2, NEW).expect("a target");
+        let older = toward(2, &new).expect("a target");
         assert_eq!(stage(&older, Some(&confirming)), None);
         assert_eq!(stage(&target, None), None);
     }
 
     #[test]
     fn the_links_are_the_running_system_then_the_profile_s() {
-        let links: Links = format!("{NEW}\n{OLD}\n").parse().expect("two store paths");
+        let (new, old) = (path("system-guest-1"), path("system-guest-0"));
+        let links: Links = format!("{new}\n{old}\n").parse().expect("two store paths");
         assert_eq!(
             links,
             Links {
-                current: path(NEW),
-                profile: path(OLD)
+                current: new.clone(),
+                profile: old.clone()
             }
         );
         for invalid in [
-            "",
-            NEW,
-            "current\nprofile\n",
-            &format!("{NEW}\n{OLD}\n{OLD}\n"),
+            String::new(),
+            new.to_string(),
+            "current\nprofile\n".to_owned(),
+            format!("{new}\n{old}\n{old}\n"),
         ] {
             assert!(
                 matches!(invalid.parse::<Links>(), Err(Error::Invalid { .. })),
@@ -363,26 +326,15 @@ mod tests {
 
     #[test]
     fn the_profile_is_set_by_nix_env_and_the_links_read_by_readlink() {
-        let set = set_profile(&path(NEW));
+        let new = path("system-guest-1");
+        let set = set_profile(&new);
         assert_eq!(set.program, NIX_ENV);
-        expect![[r#"
-            [
-                "--profile",
-                "/nix/var/nix/profiles/system",
-                "--set",
-                "/nix/store/11111111111111111111111111111111-nixos-system-york",
-            ]
-        "#]]
-        .assert_debug_eq(&set.arguments);
+        assert_eq!(
+            set.arguments,
+            ["--profile", PROFILE, "--set", new.0.as_str()]
+        );
         let links = links();
         assert_eq!(links.program, READLINK);
-        expect![[r#"
-            [
-                "-f",
-                "/run/current-system",
-                "/nix/var/nix/profiles/system",
-            ]
-        "#]]
-        .assert_debug_eq(&links.arguments);
+        assert_eq!(links.arguments, ["-f", CURRENT, PROFILE]);
     }
 }

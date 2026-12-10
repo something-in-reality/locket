@@ -237,7 +237,10 @@ impl Nix {
         let lockets = lockets(&files);
         let mut hosts = BTreeMap::new();
         for (locket, read) in &lockets {
-            let table = read.stated["hosts"].as_object().cloned().unwrap_or_default();
+            let table = read.stated["hosts"]
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
             let mut evaluated = BTreeMap::new();
             for (host, table) in table {
                 let name: Name = host.parse().expect("a host's name");
@@ -366,11 +369,15 @@ impl Nix {
                 self.add(machine, [image.clone()]);
                 return Output::ok(printed(printing, &image));
             }
-            let derivation = last.strip_suffix("^*").or_else(|| last.strip_suffix("^out"));
+            let derivation = last
+                .strip_suffix("^*")
+                .or_else(|| last.strip_suffix("^out"));
             let Some(derivation) = derivation else {
                 return Output::failed("error: no derivation", 1);
             };
-            return self.build(machine, &StorePath(derivation.to_owned()), printing).await;
+            return self
+                .build(machine, &StorePath(derivation.to_owned()), printing)
+                .await;
         }
         Output::ok(Vec::new())
     }
@@ -414,7 +421,10 @@ impl Nix {
             words => words,
         };
         let paths = |words: &[&str]| -> Vec<StorePath> {
-            words.iter().map(|word| StorePath((*word).to_owned())).collect()
+            words
+                .iter()
+                .map(|word| StorePath((*word).to_owned()))
+                .collect()
         };
         let lines = |paths: &[StorePath]| -> String {
             paths.iter().map(|path| format!("{path}\n")).collect()
@@ -528,7 +538,11 @@ fn add(state: &mut State, machine: &Name, paths: impl IntoIterator<Item = StoreP
         for root in &roots {
             realise(state, root, &path);
         }
-        state.stores.entry(machine.clone()).or_default().insert(path);
+        state
+            .stores
+            .entry(machine.clone())
+            .or_default()
+            .insert(path);
     }
 }
 
@@ -553,9 +567,8 @@ fn realise(state: &State, root: &Path, path: &StorePath) {
                     std::fs::write(directory.join("etc/fstab"), "none / tmpfs mode=0755 0 0\n")
                 })
         }
-        Some(Content::App(wasm)) => std::fs::create_dir_all(&directory).and_then(|()| {
-            symlink(wasm, &directory.join(locket_cli::release::WASM))
-        }),
+        Some(Content::App(wasm)) => std::fs::create_dir_all(&directory)
+            .and_then(|()| symlink(wasm, &directory.join(locket_cli::release::WASM))),
         Some(Content::Source(source)) => {
             let parent = directory.parent().expect("a store path has a parent");
             std::fs::create_dir_all(parent).and_then(|()| symlink(source, &directory))
@@ -592,7 +605,10 @@ fn lockets(files: &Path) -> BTreeMap<String, Read> {
     let mut lockets = BTreeMap::new();
     if files.join("locket.toml").is_file() {
         let stated = read("locket.toml");
-        let name = stated["locket"]["name"].as_str().unwrap_or_default().to_owned();
+        let name = stated["locket"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         let file = "locket.toml".to_owned();
         lockets.insert(name, Read { file, stated });
     }

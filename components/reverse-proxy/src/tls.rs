@@ -180,6 +180,11 @@ mod tests {
         "07".repeat(32).parse().expect("a key")
     }
 
+    /// Returns a seed other than [`key`].
+    fn other() -> Seed<Component> {
+        "08".repeat(32).parse().expect("a key")
+    }
+
     /// Returns a chain of `name` self-signed with the key `key` derives for it.
     fn chain(key: &Seed<Component>, name: &str) -> String {
         let pair = rcgen::KeyPair::try_from(&crate::key::certificate(key)).expect("a key pair");
@@ -203,12 +208,12 @@ mod tests {
     }
 
     #[test]
-    fn a_chain_is_served_with_the_key_derived_for_its_name_alone() {
+    fn a_chain_is_served_with_the_key_the_seed_derives_alone() {
         let key = key();
         let chain = chain(&key, "example.org");
         assert!(certified(&chain, crate::key::certificate(&key)).is_ok());
-        let other = certified(&chain, crate::key::certificate(&key));
-        assert!(matches!(other, Err(Error::Unsigned(_))));
+        let refused = certified(&chain, crate::key::certificate(&other()));
+        assert!(matches!(refused, Err(Error::Unsigned(_))));
     }
 
     #[test]
@@ -224,7 +229,7 @@ mod tests {
         assert!(certificates.hold(&held, &BTreeMap::new(), &key).is_empty());
         let unsigned = [certificate(
             "example.org",
-            Some(chain(&key, "other.example.org")),
+            Some(chain(&other(), "example.org")),
             None,
         )];
         let refused = certificates.hold(&unsigned, &BTreeMap::new(), &key);

@@ -9,9 +9,7 @@ use std::collections::BTreeMap;
 
 use identity::{Root, Seed};
 
-use crate::declaration::{
-    Built, Component, Declaration, Grants, Host, Platform, Source, World,
-};
+use crate::declaration::{Built, Component, Declaration, Grants, Host, Platform, Source, World};
 use crate::interface::HTTP_HANDLER;
 use crate::kernel::{State, Status};
 use crate::nix::{Derivation, StorePath};
@@ -145,6 +143,8 @@ pub fn status(declaration: &Declaration, host: &Name) -> Status {
         host: host.clone(),
         version: identity::VERSION.to_owned(),
         serial: Some(declaration.serial),
-        components: placed.map(|(name, _)| (name.clone(), State::Running)).collect(),
+        components: placed
+            .map(|(name, _)| (name.clone(), State::Running))
+            .collect(),
     }
 }

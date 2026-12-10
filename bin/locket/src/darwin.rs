@@ -144,7 +144,6 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use expect_test::expect;
     use futures::FutureExt as _;
     use kernel::{Directories, SystemProc};
 
@@ -254,13 +253,13 @@ mod tests {
                     .replace(&system.0, "<system>")
             })
             .collect();
-        expect![[r#"
+        assert_eq!(
+            shown,
             [
                 "sudo /bin/sh -c umask 077 && /bin/mkdir -p \"${0%/*}\" && /bin/cat >\"$0\" /Library/Application Support/locket/locket",
                 "sudo <system>/sw/bin/nix-env --profile /nix/var/nix/profiles/system --set <system>",
                 "sudo <system>/activate",
             ]
-        "#]]
-        .assert_debug_eq(&shown);
+        );
     }
 }

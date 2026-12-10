@@ -32,3 +32,6 @@ instant-acme.workspace = true
 rcgen.workspace = true
 p256.workspace = true
 x509-parser.workspace = true
+
+[dev-dependencies]
+locket = { workspace = true, features = ["test-utils"] }

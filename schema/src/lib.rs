@@ -49,9 +49,9 @@ pub mod nix;
 pub mod object;
 pub mod provider;
 mod report;
+pub mod ssh;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test;
-pub mod ssh;
 mod topic;
 
 /// The interfaces locket names, each as a world names it, with its version.

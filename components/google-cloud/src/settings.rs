@@ -259,8 +259,10 @@ mod tests {
         let schedule = settings.snapshots.expect("a schedule");
         assert_eq!((schedule.hours(), schedule.days()), (24, 14));
         let written = provider::written(&settings);
-        expect_test::expect![[r#"{ zone = "australia-southeast1-b", machine-type = "c4a-standard-1", disk = "50 GiB", snapshots = { every = "1d", keep = "14d" } }"#]]
-            .assert_eq(&written);
+        assert_eq!(
+            written,
+            r#"{ zone = "australia-southeast1-b", machine-type = "c4a-standard-1", disk = "50 GiB", snapshots = { every = "1d", keep = "14d" } }"#
+        );
         assert_eq!(read(&written), Ok(settings));
         let hourly = read(
             r#"{ zone = "us-central1-a", machine-type = "e2-micro", snapshots = { every = "4h", keep = "2w" } }"#,

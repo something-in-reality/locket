@@ -60,6 +60,8 @@ tracing-subscriber.workspace = true
 sd-notify.workspace = true
 
 [dev-dependencies]
+# The canonical locket's values, which a unit test of a component's restatement edits.
+schema = { workspace = true, features = ["test-utils"] }
 # The network in memory a kernel's unit tests reach no peer on.
 net = { workspace = true, features = ["test-utils"] }
 tempfile.workspace = true

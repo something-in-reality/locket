@@ -166,12 +166,7 @@ impl Log {
     /// # Errors
     ///
     /// As [`Log::get`].
-    async fn range(
-        &self,
-        topic: &TopicName,
-        from: Offset,
-        limit: usize,
-    ) -> Result<Vec<Record>> {
+    async fn range(&self, topic: &TopicName, from: Offset, limit: usize) -> Result<Vec<Record>> {
         let operation = Operation::Range {
             topic: topic.clone(),
             from,

@@ -64,20 +64,27 @@ async fn a_deploy_that_changes_one_host_s_module_switches_that_host_alone() {
             ✓ cloud: 1.0.0, serial 2, 9 of 9 components running
             ✓ guest: 1.0.0, serial 2, 8 of 8 components running
             ✓ laptop: 1.0.0, serial 2, 8 of 8 components running
-        "#]].assert_eq(&sim.status().await.text);
+        "#]]
+        .assert_eq(&sim.status().await.text);
     }
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_trial_the_host_cannot_confirm_reverts_by_itself_and_the_revert_is_published_once_the_host_can_publish()
  {
-    let sim = Sim::builder(LOCKET).release(&["nix", "nixos"]).start().await;
+    let sim = Sim::builder(LOCKET)
+        .release(&["nix", "nixos"])
+        .start()
+        .await;
     let guest = sim.machine(&GUEST);
     let old = guest.state().current;
     guest.hold();
     let new = sim.nix().change(&GUEST);
     sim.declare(|declaration| {
-        let host = declaration.hosts.get_mut(&GUEST).expect("guest is declared");
+        let host = declaration
+            .hosts
+            .get_mut(&GUEST)
+            .expect("guest is declared");
         host.system = Some(new.clone());
     })
     .await;

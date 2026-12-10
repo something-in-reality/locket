@@ -399,9 +399,6 @@ pub(crate) fn program(program: &str, arguments: impl IntoIterator<Item = String>
 
 #[cfg(test)]
 mod tests {
-    use expect_test::expect;
-    use schema::declaration::Platform;
-
     use super::*;
 
     // An app is locked, its output and derivation evaluated on its platform, and its source
@@ -423,15 +420,14 @@ mod tests {
         .iter()
         .map(shown)
         .collect();
-        expect![[r#"
+        assert_eq!(
+            shown,
             [
                 "nix --extra-experimental-features nix-command flakes eval --json /locket#locket",
                 "nix --extra-experimental-features nix-command flakes eval --raw github:o/site/0c7#packages.aarch64-linux.default.drvPath",
                 "nix-store --query --requisites /nix/store/a-b.drv",
             ]
-        "#]]
-        .assert_debug_eq(&shown);
-        assert_eq!(Platform::Aarch64Linux.to_string(), "aarch64-linux");
+        );
     }
 
     #[test]

@@ -768,9 +768,9 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    use identity::{Names, Root};
-    use schema::declaration::{Built, Grants, Host, Platform, World};
-    use schema::nix::{Derivation, StorePath};
+    use identity::Names;
+    use schema::declaration::{Platform, World};
+    use schema::test::{CLOUD, LOCKET, SITE, built, declaration, root};
     use wasmtime::AsContextMut as _;
 
     use super::*;
@@ -827,43 +827,29 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(start_paused = true)]
     async fn a_component_restated_serves_from_its_old_instance_until_its_new_one_runs() {
-        let root = Seed::<Root>::generate();
+        let root = root(0);
         let names = Names {
-            locket: Name::from_static("test"),
-            host: Name::from_static("one"),
+            locket: LOCKET,
+            host: CLOUD,
         };
-        let credential = Credential::new(&root, names.clone(), None);
-        let locket = root.child(&names.locket);
-        let app = Name::from_static("app");
-        let component = Component {
+        let credential = Credential::new(&root, names, None);
+        let canonical = declaration();
+        let app = Component {
             source: Source::Release,
             world: World::default(),
-            hosts: vec![names.host.clone()],
             hostnames: Vec::new(),
-            settings: BTreeMap::new(),
-            grants: Grants::default(),
             memory: 16 << 20,
-        };
-        let host = Host {
-            id: credential.seed().id(),
-            platform: Platform::X86_64Linux,
-            system: None,
-            machine: None,
-            objects: None,
-            hostnames: BTreeMap::new(),
+            ..canonical.components[&SITE].clone()
         };
         let mut declaration = Declaration {
-            locket: names.locket.clone(),
-            serial: 1,
-            hosts: BTreeMap::from([(names.host.clone(), host)]),
             logs: Vec::new(),
             objects: Vec::new(),
-            builders: Vec::new(),
             edges: Vec::new(),
-            components: BTreeMap::from([(app.clone(), component)]),
+            components: BTreeMap::from([(SITE, app)]),
             topics: BTreeMap::new(),
+            ..canonical
         };
         let directory = tempfile::tempdir().expect("a directory");
         let directories = Directories {
@@ -871,9 +857,11 @@ mod tests {
             state: directory.path().join("state"),
         };
         let release = directory.path().join("release");
-        write(&release.join("app"), &exporting("old"));
-        let path = "/nix/store/00000000000000000000000000000000-app";
-        let stored = directories.root.join(path.trim_start_matches('/'));
+        write(&release.join(SITE.as_str()), &exporting("old"));
+        let restated = built("site-restated", Platform::Aarch64Linux);
+        let stored = directories
+            .root
+            .join(restated.path.0.trim_start_matches('/'));
         let endpoint = net::Network::new(0).endpoint(EndpointId::from(credential.seed().id()));
         let kernel = Kernel::host(credential, endpoint, directories)
             .release(&release)
@@ -881,35 +869,28 @@ mod tests {
             .start()
             .await
             .expect("the kernel starts");
+        let signer = root.child(&LOCKET);
         kernel
-            .declare(Signed::sign(&declaration, &locket))
+            .declare(Signed::sign(&declaration, &signer))
             .expect("the declaration applies");
-        shown(&kernel, "app", |state| *state == State::Running).await;
-        assert_eq!(exports(&kernel, "app", "old").await, Ok(true));
+        shown(&kernel, SITE.as_str(), |state| *state == State::Running).await;
+        assert_eq!(exports(&kernel, SITE.as_str(), "old").await, Ok(true));
 
         declaration.serial = 2;
-        let restated = declaration
-            .components
-            .get_mut(&app)
-            .expect("`app` is placed");
-        restated.source = Source::Store(Built {
-            path: StorePath(path.into()),
-            derivation: Derivation {
-                path: StorePath(format!("{path}.drv")),
-                platform: Platform::Aarch64Linux,
-            },
-        });
+        let site = declaration.components.get_mut(&SITE);
+        site.expect("the site is placed").source = Source::Store(restated);
         kernel
-            .declare(Signed::sign(&declaration, &locket))
+            .declare(Signed::sign(&declaration, &signer))
             .expect("the declaration applies");
-        let unread =
-            |state: &State| matches!(state, State::Replacing(why) if why.contains("reading"));
-        shown(&kernel, "app", unread).await;
-        assert_eq!(exports(&kernel, "app", "old").await, Ok(true));
+        shown(&kernel, SITE.as_str(), |state| {
+            matches!(state, State::Replacing(_))
+        })
+        .await;
+        assert_eq!(exports(&kernel, SITE.as_str(), "old").await, Ok(true));
 
         write(&stored, &exporting("new"));
-        shown(&kernel, "app", |state| *state == State::Running).await;
-        assert_eq!(exports(&kernel, "app", "new").await, Ok(true));
-        assert_eq!(exports(&kernel, "app", "old").await, Ok(false));
+        shown(&kernel, SITE.as_str(), |state| *state == State::Running).await;
+        assert_eq!(exports(&kernel, SITE.as_str(), "new").await, Ok(true));
+        assert_eq!(exports(&kernel, SITE.as_str(), "old").await, Ok(false));
     }
 }

@@ -41,6 +41,10 @@ fn each_built_component_imports_and_exports_exactly_what_its_world_wit_states() 
         let mut stated = Resolve::default();
         let (package, _) = stated.push_dir(&directory).expect("the world resolves");
         let world = stated.select_world(&[package], None).expect("one world");
-        assert_eq!(built, interfaces(&stated, world), "`{name}`: built, then stated");
+        assert_eq!(
+            built,
+            interfaces(&stated, world),
+            "`{name}`: built, then stated"
+        );
     }
 }

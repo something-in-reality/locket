@@ -60,9 +60,20 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync"
 tokio-util = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
+# The edge's own names and the verification tool's contract, which `edge.rs` and `verify.rs` read.
+reverse-proxy.workspace = true
+verify.workspace = true
+# The PROXY header a module's software receives.
+proxy-header.workspace = true
+# A provider's mark on what it makes, and the volume it uploads.
+provider.workspace = true
+tar.workspace = true
+flate2.workspace = true
 # The patterns of nix/tree.toml.
 glob.workspace = true
 serde.workspace = true
+# The derive of `Schema`, which a guest's request types state.
+postcard-schema.workspace = true
 # A world.wit as types, which a built component's world is held to.
 wit-parser.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }

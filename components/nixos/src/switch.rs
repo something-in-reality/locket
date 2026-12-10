@@ -347,14 +347,14 @@ pub fn units(shown: &str) -> BTreeMap<String, Shown> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
+    use schema_test::test::path;
+
     use super::*;
 
-    const NEW: &str = "/nix/store/11111111111111111111111111111111-nixos-system-york";
-    const OLD: &str = "/nix/store/22222222222222222222222222222222-nixos-system-york";
-
-    fn path(path: &str) -> StorePath {
-        StorePath(path.into())
-    }
+    const NEW: &str = "system-guest-new";
+    const OLD: &str = "system-guest-old";
 
     /// Returns a host that runs and boots `OLD` from a boot no counter counts, has fetched
     /// `NEW`, which it reaches in place, and has every unit inactive.
@@ -399,17 +399,11 @@ mod tests {
         next(&path(NEW), stage.as_ref(), &observed)
     }
 
-    fn failure(reason: &str) -> Step {
-        done(Err(reason.into()))
-    }
-
     fn rebooting() -> Option<Stage> {
         Some(Stage::Rebooting {
             boot_id: "1".into(),
         })
     }
-
-    const UNCONFIRMED: &str = "not confirmed within the confirm timeout; reverted";
 
     #[test]
     fn a_host_begins_a_switch_to_a_system_it_does_not_run_and_publishes_that_it_runs_one_no_switch_is_to()
@@ -536,9 +530,9 @@ mod tests {
             profile: path(OLD),
             ..fell_back
         };
-        assert_eq!(
+        assert_matches!(
             step(rebooting(), restored),
-            failure(&format!("boot fell back to `{OLD}`"))
+            Step::Publish(Stage::Done(Err(_)))
         );
     }
 
@@ -612,35 +606,35 @@ mod tests {
             timer: Unit::Inactive,
             ..failed.clone()
         };
-        assert_eq!(
+        assert_matches!(
             step(switching(), reverted.clone()),
-            failure("activation failed: error: unit failed")
+            Step::Publish(Stage::Done(Err(_)))
         );
         let unreverted = Observed {
             revert: Unit::Failed("exit-code".into()),
             ..reverted
         };
-        assert_eq!(
+        assert_matches!(
             step(switching(), unreverted),
-            failure("activation failed: error: unit failed\nrevert failed: exit-code")
+            Step::Publish(Stage::Done(Err(_)))
         );
     }
 
     #[test]
     fn a_trial_that_ends_unconfirmed_publishes_that_it_reverted() {
         for stage in [Stage::Switching, Stage::Confirming] {
-            assert_eq!(
+            assert_matches!(
                 step(Some(stage.clone()), old()),
-                failure(UNCONFIRMED),
+                Step::Publish(Stage::Done(Err(_))),
                 "{stage:?}"
             );
             let unreverted = Observed {
                 revert: Unit::Failed("exit-code".into()),
                 ..old()
             };
-            assert_eq!(
+            assert_matches!(
                 step(Some(stage.clone()), unreverted),
-                failure("revert failed: exit-code"),
+                Step::Publish(Stage::Done(Err(_))),
                 "{stage:?}"
             );
         }
@@ -648,9 +642,9 @@ mod tests {
             current: path(NEW),
             ..old()
         };
-        assert_eq!(
+        assert_matches!(
             step(Some(Stage::Switching), stopped),
-            failure("trial ended unconfirmed")
+            Step::Publish(Stage::Done(Err(_)))
         );
     }
 

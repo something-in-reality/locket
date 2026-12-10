@@ -7,18 +7,21 @@ use super::*;
 #[test]
 fn config_names_its_files() {
     let config = sshd_config(Path::new("/var/lib/locket/ssh"), true);
-    for expected in [
-        "HostKey \"/var/lib/locket/ssh/ssh_host_ed25519_key\"\n",
-        "AuthorizedKeysFile \"/var/lib/locket/ssh/authorized_keys\"\n",
-        "AuthenticationMethods publickey\n",
-        "PermitRootLogin prohibit-password\n",
-        "Subsystem sftp internal-sftp\n",
-        "AcceptEnv COLORTERM\n",
-        "UsePAM yes\n",
-    ] {
-        assert!(config.contains(expected), "{expected}: {config}");
-    }
-    assert!(!config.contains(" /etc/ssh"), "{config}");
+    let expected = [
+        "HostKey \"/var/lib/locket/ssh/ssh_host_ed25519_key\"".to_owned(),
+        "AuthorizedKeysFile \"/var/lib/locket/ssh/authorized_keys\"".to_owned(),
+        "AuthenticationMethods publickey".to_owned(),
+        "PasswordAuthentication no".to_owned(),
+        "KbdInteractiveAuthentication no".to_owned(),
+        "PermitRootLogin prohibit-password".to_owned(),
+        format!("ModuliFile {OPENSSH}/etc/ssh/moduli"),
+        "Subsystem sftp internal-sftp".to_owned(),
+        "AcceptEnv COLORTERM".to_owned(),
+        "PrintMotd no".to_owned(),
+        "PrintLastLog no".to_owned(),
+        "UsePAM yes".to_owned(),
+    ];
+    assert_eq!(config.lines().collect::<Vec<_>>(), expected);
 }
 
 // Run as a user, as on a Mac, sshd admits no root, without PAM, and quotes paths that hold a
@@ -27,14 +30,20 @@ fn config_names_its_files() {
 fn config_of_a_user_admits_no_root() {
     let directory = Path::new("/Users/dyl/Library/Application Support/locket/dev/ssh");
     let config = sshd_config(directory, false);
-    for expected in [
-        "HostKey \"/Users/dyl/Library/Application Support/locket/dev/ssh/ssh_host_ed25519_key\"\n",
-        "PermitRootLogin no\n",
-        "AuthenticationMethods publickey\n",
-    ] {
-        assert!(config.contains(expected), "{expected}: {config}");
-    }
-    assert!(!config.contains("UsePAM"), "{config}");
+    let expected = [
+        "HostKey \"/Users/dyl/Library/Application Support/locket/dev/ssh/ssh_host_ed25519_key\"".to_owned(),
+        "AuthorizedKeysFile \"/Users/dyl/Library/Application Support/locket/dev/ssh/authorized_keys\"".to_owned(),
+        "AuthenticationMethods publickey".to_owned(),
+        "PasswordAuthentication no".to_owned(),
+        "KbdInteractiveAuthentication no".to_owned(),
+        "PermitRootLogin no".to_owned(),
+        format!("ModuliFile {OPENSSH}/etc/ssh/moduli"),
+        "Subsystem sftp internal-sftp".to_owned(),
+        "AcceptEnv COLORTERM".to_owned(),
+        "PrintMotd no".to_owned(),
+        "PrintLastLog no".to_owned(),
+    ];
+    assert_eq!(config.lines().collect::<Vec<_>>(), expected);
 }
 
 fn keys() -> ServerKeys {

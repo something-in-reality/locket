@@ -562,83 +562,18 @@ pub(crate) fn behind(declaration: &Declaration, kept: &BTreeMap<Name, Option<u64
 mod tests {
     use expect_test::expect;
     use schema::Principal;
-    use schema::declaration::{Component, Grants, Host, Platform, Source, World};
-    use schema::nix::Derivation;
+    use schema::test::{CLOUD, GUEST, LAPTOP, SITE, declaration, status};
 
     use super::*;
 
-    fn system() -> Built {
-        Built {
-            path: StorePath("/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system".into()),
-            derivation: Derivation {
-                path: StorePath("/nix/store/1c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system.drv".into()),
-                platform: Platform::X86_64Linux,
-            },
-        }
-    }
-
-    /// Serial 2 of the host `exeter`, with a system, running `site`.
-    fn declaration() -> Declaration {
-        let site = Component {
-            source: Source::Release,
-            world: World::default(),
-            hosts: vec![Name::from_static("exeter")],
-            hostnames: Vec::new(),
-            settings: BTreeMap::new(),
-            grants: Grants::default(),
-            memory: 1 << 20,
-        };
-        let exeter = Host {
-            id: iroh_base::SecretKey::from_bytes(&[1; 32])
-                .public()
-                .to_string()
-                .parse()
-                .expect("an endpoint id is a host's id"),
-            platform: Platform::X86_64Linux,
-            system: Some(system()),
-            machine: None,
-            objects: None,
-            hostnames: BTreeMap::new(),
-        };
-        Declaration {
-            locket: Name::from_static("home"),
-            serial: 2,
-            hosts: BTreeMap::from([(Name::from_static("exeter"), exeter)]),
-            logs: vec![Name::from_static("exeter")],
-            objects: vec![Name::from_static("exeter")],
-            builders: vec![Name::from_static("exeter")],
-            edges: Vec::new(),
-            components: BTreeMap::from([(Name::from_static("site"), site)]),
-            topics: BTreeMap::new(),
-        }
-    }
-
-    fn switch(serial: u64, stage: Stage) -> Switch {
-        Switch {
-            host: Name::from_static("exeter"),
-            serial,
-            system: Some(system().path),
-            stage,
-        }
-    }
-
-    fn status(serial: u64, site: State) -> Status {
-        Status {
-            host: Name::from_static("exeter"),
-            version: "1.0.0".into(),
-            serial: Some(serial),
-            components: BTreeMap::from([(Name::from_static("site"), site)]),
-        }
-    }
-
-    fn build(stage: BuildStage) -> BTreeMap<StorePath, Build> {
-        let derivation = system().derivation.path;
+    /// Returns the builds `stage` is the stage of, of `derivation` at serial 2.
+    fn build(derivation: &StorePath, stage: BuildStage) -> BTreeMap<StorePath, Build> {
         let build = Build {
             derivation: derivation.clone(),
             serial: 2,
             stage,
         };
-        BTreeMap::from([(derivation, build)])
+        BTreeMap::from([(derivation.clone(), build)])
     }
 
     // A host goes through its system's build and its switch to its kernel's status, each step a
@@ -646,12 +581,28 @@ mod tests {
     // build or a reverted switch of the serial fails it.
     #[test]
     fn a_host_is_followed_from_its_build_and_switch_to_its_components() {
-        let declaration = declaration();
-        let exeter = Name::from_static("exeter");
+        let declaration = Declaration {
+            serial: 2,
+            ..declaration()
+        };
+        let system = declaration.hosts[&CLOUD].system.clone().expect("a system");
+        let switch = |serial, stage| Switch {
+            host: CLOUD,
+            serial,
+            system: Some(system.path.clone()),
+            stage,
+        };
+        let status = |serial, site| {
+            let mut status = status(&declaration, &CLOUD);
+            status.serial = Some(serial);
+            status.components.insert(SITE, site);
+            status
+        };
+        let build = |stage| build(&system.derivation.path, stage);
         let none = BTreeMap::new();
         let stood = |status: Option<&Status>, switch: Option<&Switch>, builds| {
-            let standing = Standing::of(&declaration, &exeter, status, switch, builds);
-            let line = Line::new(standing.mark(), format!("exeter: {standing}"));
+            let standing = Standing::of(&declaration, &CLOUD, status, switch, builds);
+            let line = Line::new(standing.mark(), format!("cloud: {standing}"));
             (
                 anstream::adapter::strip_str(&line.to_string()).to_string(),
                 verdict([&standing]),
@@ -687,16 +638,16 @@ mod tests {
         ];
         let seen: String = steps.iter().map(|(line, _)| format!("{line}\n")).collect();
         expect![[r#"
-            … exeter: waiting to fetch its store paths
-            … exeter: waiting for the build of /nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system
-            … exeter: waiting to fetch its store paths
-            … exeter: switching
-            ○ exeter: silent
-            … exeter: applies serial 1
-            … exeter: `site` is waiting: its source
-            ✓ exeter: runs it
-            ✗ exeter: the build of /nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system failed: exit 1
-            ✗ exeter: its switch reverted: unit failed
+            … cloud: waiting to fetch its store paths
+            … cloud: waiting for the build of /nix/store/kp4aprva622n91mjpqfanb6d32wamv47-system-cloud-1
+            … cloud: waiting to fetch its store paths
+            … cloud: switching
+            ○ cloud: silent
+            … cloud: applies serial 1
+            … cloud: `site` is waiting: its source
+            ✓ cloud: runs it
+            ✗ cloud: the build of /nix/store/kp4aprva622n91mjpqfanb6d32wamv47-system-cloud-1 failed: exit 1
+            ✗ cloud: its switch reverted: unit failed
         "#]]
         .assert_eq(&seen);
         let verdicts: Vec<Option<Exit>> = steps.iter().map(|(_, verdict)| *verdict).collect();
@@ -721,14 +672,13 @@ mod tests {
     // serial.
     #[test]
     fn a_declaration_is_handed_to_each_host_that_has_not_answered_that_it_keeps_it() {
-        let mut declaration = declaration();
-        declaration.hosts.insert(
-            Name::from_static("york"),
-            declaration.hosts[&Name::from_static("exeter")].clone(),
-        );
-        let kept = BTreeMap::from([(Name::from_static("exeter"), Some(2))]);
-        assert_eq!(behind(&declaration, &kept), [Name::from_static("york")]);
-        assert_eq!(behind(&declaration, &BTreeMap::new()).len(), 2);
+        let declaration = Declaration {
+            serial: 2,
+            ..declaration()
+        };
+        let kept = BTreeMap::from([(CLOUD, Some(2))]);
+        assert_eq!(behind(&declaration, &kept), [GUEST, LAPTOP]);
+        assert_eq!(behind(&declaration, &BTreeMap::new()).len(), 3);
     }
 
     // A moment is a timestamp or a positive span before now.
@@ -781,7 +731,9 @@ mod tests {
         assert!(selected(event("exeter", "blob", "2026-12-03T09:30:00Z")).is_none());
         assert!(selected(event("exeter", "log", "2026-12-03T08:30:00Z")).is_none());
         let shown = selected(event("exeter", "log", "2026-12-03T09:30:00.5Z"));
-        expect![[r#"Some("2026-12-03T09:30:00Z log: failed to fold the log")"#]]
-            .assert_eq(&format!("{shown:?}"));
+        assert_eq!(
+            shown.as_deref(),
+            Some("2026-12-03T09:30:00Z log: failed to fold the log")
+        );
     }
 }

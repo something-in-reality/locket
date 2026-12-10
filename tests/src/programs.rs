@@ -6,7 +6,7 @@
 //! its system. Any other program is not found.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Weak;
 
 use kernel::{Command, Proc, Process};
@@ -104,7 +104,7 @@ impl Proc for Programs {
 async fn run(
     hosts: &Hosts,
     machine: &Name,
-    root: &PathBuf,
+    root: &Path,
     command: &Command,
     stdin: Vec<u8>,
 ) -> Output {

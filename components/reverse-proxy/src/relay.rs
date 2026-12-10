@@ -161,52 +161,24 @@ async fn replace(directory: &Descriptor, name: &str, bytes: Vec<u8>) -> Result<(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
-    use locket::schema::Name;
-    use locket::schema::declaration::{Host, Platform};
-    use locket::schema::identity::{Root, Seed};
+    use locket::schema::test::{self, CLOUD, GUEST, LOCKET};
 
     use super::*;
 
-    fn name(text: &str) -> Name {
-        text.parse().expect("a name")
-    }
-
     #[test]
     fn the_locket_is_admitted_before_a_declaration_and_each_host_of_the_newest_after() {
-        let root = Seed::<Root>::from_hex(&"07".repeat(32)).expect("a seed");
-        let locket = root.child(&name("home"));
-        let host = |host: &str| locket.child(&name(host)).id();
-        let admitted = Admitted::new(locket.id());
+        let locket = test::root(0).child(&LOCKET).id();
+        let mut declaration = test::declaration();
+        let (cloud, guest) = (declaration.hosts[&CLOUD].id, declaration.hosts[&GUEST].id);
+        declaration.hosts.remove(&GUEST);
         let id = |id: EndpointId| id.to_string();
-        assert!(admitted.admits(&id(locket.id().into())));
-        assert!(!admitted.admits(&id(host("exeter").into())));
-        let declaration = Declaration {
-            locket: name("home"),
-            serial: 1,
-            hosts: BTreeMap::from([(
-                name("exeter"),
-                Host {
-                    id: host("exeter"),
-                    platform: Platform::Aarch64Linux,
-                    system: None,
-                    machine: None,
-                    objects: None,
-                    hostnames: BTreeMap::new(),
-                },
-            )]),
-            logs: Vec::new(),
-            objects: Vec::new(),
-            builders: Vec::new(),
-            edges: Vec::new(),
-            components: BTreeMap::new(),
-            topics: BTreeMap::new(),
-        };
+        let admitted = Admitted::new(locket);
+        assert!(admitted.admits(&id(locket.into())));
+        assert!(!admitted.admits(&id(cloud.into())));
         admitted.declare(&declaration);
-        assert!(admitted.admits(&id(host("exeter").into())));
-        assert!(admitted.admits(&id(locket.id().into())));
-        assert!(!admitted.admits(&id(host("york").into())));
+        assert!(admitted.admits(&id(cloud.into())));
+        assert!(admitted.admits(&id(locket.into())));
+        assert!(!admitted.admits(&id(guest.into())));
         assert!(!admitted.admits("not an id"));
     }
 }

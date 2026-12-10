@@ -186,10 +186,7 @@ mod tests {
         };
         let access = access(&stated, &stored, "123", &home);
         assert_eq!(access.url, "gs://acme-home-vm-backup");
-        assert_eq!(
-            access.audience,
-            "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/locket-home/providers/locket"
-        );
+        assert_eq!(access.audience, crate::pool::audience("123", &home));
         let (_, credential) = &access.files[0];
         let credential: Value = serde_json::from_str(credential).expect("JSON");
         assert_eq!(credential["type"], "external_account");

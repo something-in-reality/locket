@@ -183,162 +183,142 @@ pub fn reboot() -> Command {
 
 #[cfg(test)]
 mod tests {
-    use expect_test::{Expect, expect};
+    use schema_test::test::path;
 
     use super::*;
 
-    const NEW: &str = "/nix/store/11111111111111111111111111111111-nixos-system-york";
-
-    /// Asserts `command` is `expected`: its program, then each argument, one per line.
-    fn check(command: Command, expected: Expect) {
-        let words: Vec<String> = [command.program]
+    /// Returns `command`: its program, then each argument.
+    fn words(command: Command) -> Vec<String> {
+        [command.program]
             .into_iter()
             .chain(command.arguments)
-            .collect();
-        expected.assert_eq(&words.join("\n"));
+            .collect()
     }
 
     #[test]
     fn the_trial_s_units_are_shown_and_a_failed_activation_s_lines_read_from_the_journal() {
-        check(
-            show(),
-            expect![[r#"
-            systemctl
-            show
-            --property=Id,ActiveState,Result,InvocationID
-            locket-rollback.timer
-            locket-rollback.service
-            locket-switch.service
-            locket-confirmed.service"#]],
+        let property = "--property=Id,ActiveState,Result,InvocationID";
+        let units = [TIMER, REVERT, ACTIVATION, CONFIRMED];
+        assert_eq!(
+            words(show()),
+            [&["systemctl", "show", property][..], &units].concat()
         );
-        check(
-            journal("0b5e0a1d"),
-            expect![[r#"
-            journalctl
-            _SYSTEMD_INVOCATION_ID=0b5e0a1d
-            --output=cat
-            --no-pager
-            --quiet
-            --lines=25"#]],
+        let lines = format!("--lines={LINES}");
+        assert_eq!(
+            words(journal("0b5e0a1d")),
+            [
+                "journalctl",
+                "_SYSTEMD_INVOCATION_ID=0b5e0a1d",
+                "--output=cat",
+                "--no-pager",
+                "--quiet",
+                lines.as_str(),
+            ]
         );
     }
 
     #[test]
     fn each_system_s_layout_is_read_through_its_links_whether_or_not_it_exists() {
-        check(
-            layouts(&StorePath(NEW.into())),
-            expect![[r#"
-            readlink
-            -m
-            /run/current-system/boot.json
-            /run/current-system/etc/fstab
-            /nix/store/11111111111111111111111111111111-nixos-system-york/boot.json
-            /nix/store/11111111111111111111111111111111-nixos-system-york/etc/fstab"#]],
+        let target = path("system-guest-1");
+        let (boot, fstab) = (format!("{target}/{BOOTSPEC}"), format!("{target}/{FSTAB}"));
+        let (running_boot, running_fstab) = (
+            format!("{CURRENT}/{BOOTSPEC}"),
+            format!("{CURRENT}/{FSTAB}"),
+        );
+        assert_eq!(
+            words(layouts(&target)),
+            [
+                "readlink",
+                "-m",
+                running_boot.as_str(),
+                running_fstab.as_str(),
+                boot.as_str(),
+                fstab.as_str(),
+            ]
         );
     }
 
     #[test]
     fn a_counted_boot_is_assessed_by_systemd_bless_boot_and_confirmed_by_starting_a_unit() {
-        check(
-            assessment(),
-            expect![[r#"
-            systemd-bless-boot
-            status"#]],
-        );
-        check(
-            confirm(),
-            expect![[r#"
-            systemctl
-            start
-            locket-confirmed.service"#]],
-        );
+        assert_eq!(words(assessment()), ["systemd-bless-boot", "status"]);
+        assert_eq!(words(confirm()), ["systemctl", "start", CONFIRMED]);
     }
 
     #[test]
     fn a_trial_reverts_to_the_profile_s_system_after_its_period_unless_stopped() {
-        check(
-            reset(&[ACTIVATION, REVERT]),
-            expect![[r#"
-            systemctl
-            reset-failed
-            locket-switch.service
-            locket-rollback.service"#]],
+        assert_eq!(
+            words(reset(&[ACTIVATION, REVERT])),
+            ["systemctl", "reset-failed", ACTIVATION, REVERT]
         );
-        check(
-            trial(ConfirmTimeout(std::time::Duration::from_mins(10))),
-            expect![[r#"
-            systemd-run
-            --unit=locket-rollback
-            --on-active=600
-            --timer-property=RemainAfterElapse=no
-            --service-type=exec
-            --quiet
-            --setenv=NIXOS_NO_CHECK=1
-            /nix/var/nix/profiles/system/bin/switch-to-configuration
-            test"#]],
+        let period = ConfirmTimeout(std::time::Duration::from_mins(10));
+        let revert_to = format!("{PROFILE}/bin/switch-to-configuration");
+        assert_eq!(
+            words(trial(period)),
+            [
+                "systemd-run",
+                "--unit=locket-rollback",
+                "--on-active=600",
+                "--timer-property=RemainAfterElapse=no",
+                "--service-type=exec",
+                "--quiet",
+                "--setenv=NIXOS_NO_CHECK=1",
+                revert_to.as_str(),
+                "test",
+            ]
         );
         let [start, stopped] = revert();
-        check(
-            start,
-            expect![[r#"
-            systemctl
-            start
-            locket-rollback.service"#]],
-        );
-        check(
-            stopped,
-            expect![[r#"
-            systemctl
-            stop
-            locket-rollback.timer"#]],
-        );
+        assert_eq!(words(start), ["systemctl", "start", REVERT]);
+        assert_eq!(words(stopped), ["systemctl", "stop", TIMER]);
     }
 
     #[test]
     fn a_system_is_activated_by_its_own_switch_to_configuration_in_a_transient_unit() {
-        check(
-            activate(crate::switch::SWITCH, NEW, Checks::Run),
-            expect![[r#"
-            systemd-run
-            --unit=locket-switch
-            --service-type=exec
-            --quiet
-            /nix/store/11111111111111111111111111111111-nixos-system-york/bin/switch-to-configuration
-            test"#]],
+        let target = path("system-guest-1");
+        let activated = format!("{target}/bin/switch-to-configuration");
+        assert_eq!(
+            words(activate(crate::switch::SWITCH, &target.0, Checks::Run)),
+            [
+                "systemd-run",
+                "--unit=locket-switch",
+                "--service-type=exec",
+                "--quiet",
+                activated.as_str(),
+                "test",
+            ]
         );
-        check(
-            activate(ROLLBACK, PROFILE, Checks::Skip),
-            expect![[r#"
-            systemd-run
-            --unit=locket-rollback
-            --service-type=exec
-            --quiet
-            --setenv=NIXOS_NO_CHECK=1
-            /nix/var/nix/profiles/system/bin/switch-to-configuration
-            test"#]],
+        let reverted = format!("{PROFILE}/bin/switch-to-configuration");
+        assert_eq!(
+            words(activate(ROLLBACK, PROFILE, Checks::Skip)),
+            [
+                "systemd-run",
+                "--unit=locket-rollback",
+                "--service-type=exec",
+                "--quiet",
+                "--setenv=NIXOS_NO_CHECK=1",
+                reverted.as_str(),
+                "test",
+            ]
         );
     }
 
     #[test]
     fn a_boot_entry_is_installed_in_a_unit_waited_for_then_the_host_rebooted() {
-        check(
-            boot(&StorePath(NEW.into()), Checks::Run),
-            expect![[r#"
-            systemd-run
-            --unit=locket-boot
-            --wait
-            --pipe
-            --collect
-            --service-type=exec
-            --quiet
-            /nix/store/11111111111111111111111111111111-nixos-system-york/bin/switch-to-configuration
-            boot"#]],
+        let target = path("system-guest-1");
+        let installed = format!("{target}/bin/switch-to-configuration");
+        assert_eq!(
+            words(boot(&target, Checks::Run)),
+            [
+                "systemd-run",
+                "--unit=locket-boot",
+                "--wait",
+                "--pipe",
+                "--collect",
+                "--service-type=exec",
+                "--quiet",
+                installed.as_str(),
+                "boot",
+            ]
         );
-        check(
-            reboot(),
-            expect![[r#"
-            systemctl
-            reboot"#]],
-        );
+        assert_eq!(words(reboot()), ["systemctl", "reboot"]);
     }
 }

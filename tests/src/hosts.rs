@@ -134,11 +134,7 @@ impl Hosts {
 
     /// Returns the endpoint of a kernel of the key `key`'s seed `id`: on loopback by iroh, or on
     /// the network in memory.
-    pub(crate) async fn endpoint(
-        &self,
-        key: SecretKey,
-        id: EndpointId,
-    ) -> net::Endpoint {
+    pub(crate) async fn endpoint(&self, key: SecretKey, id: EndpointId) -> net::Endpoint {
         match &self.loopback {
             Some(loopback) => {
                 let endpoint = net::Endpoint::builder(key).loopback(loopback);

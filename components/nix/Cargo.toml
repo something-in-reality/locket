@@ -20,6 +20,5 @@ wit-bindgen.workspace = true
 wasip3.workspace = true
 
 [dev-dependencies]
-# A host's id in the declarations of the tests.
-iroh-base.workspace = true
-expect-test.workspace = true
+# The canonical locket as values, beside the `schema` that `locket` re-exports.
+schema-test = { package = "schema", path = "../../schema", features = ["test-utils"] }

@@ -32,6 +32,3 @@ flate2.workspace = true
 tar.workspace = true
 wasip3.workspace = true
 wit-bindgen.workspace = true
-
-[dev-dependencies]
-expect-test.workspace = true

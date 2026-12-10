@@ -382,12 +382,12 @@ fn a_unit_reads_its_part_s_file_and_a_user_their_own_or_else_a_part_s() {
         read,
         [
             at(
-                "resend-key",
-                "modules/mail/stalwart/secrets/resend-key.secret"
-            ),
-            at(
                 "dyl/mail-password",
                 "users/dyl/secrets/mail-password.secret"
+            ),
+            at(
+                "resend-key",
+                "modules/mail/stalwart/secrets/resend-key.secret"
             ),
         ]
     );

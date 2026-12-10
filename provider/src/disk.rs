@@ -306,11 +306,18 @@ mod tests {
             .iter()
             .map(|entry| entry.expect("an entry").file_name())
             .collect();
-        let held = root.open_file(CREDENTIAL).ok().map(|mut file| {
-            let mut held = Vec::new();
-            file.read_to_end(&mut held).expect("its bytes");
-            held
-        });
+        let [loader, credentials] = CREDENTIALS;
+        let directory = root
+            .open_dir(loader)
+            .and_then(|loader| loader.open_dir(credentials));
+        let held = directory
+            .and_then(|directory| directory.open_file(CREDENTIAL))
+            .ok()
+            .map(|mut file| {
+                let mut held = Vec::new();
+                file.read_to_end(&mut held).expect("its bytes");
+                held
+            });
         (fat.volume_label(), names, held)
     }
 
@@ -352,7 +359,7 @@ mod tests {
         Ok(written)
     }
 
-    // A disk that passes a stamp is the disk with the credential at the root of its ESP,
+    // A disk that passes a stamp is the disk with the credential in the credentials' directory of its ESP,
     // whatever the pieces it passes in; nothing else of it changes.
     #[test]
     fn a_stamp_writes_the_credential_on_the_esp_as_the_disk_passes() {
@@ -364,7 +371,7 @@ mod tests {
             let volume = Cursor::new(written[esp.start as usize..esp.end as usize].to_vec());
             let (_, mut names, held) = read(volume);
             names.sort();
-            assert_eq!(names, [CREDENTIAL, "old"]);
+            assert_eq!(names, [CREDENTIALS[0], "old"]);
             assert_eq!(held.as_deref(), Some(&b"credential"[..]));
         }
     }
@@ -382,14 +389,15 @@ mod tests {
         assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
     }
 
-    // A volume is FAT labelled `locket`, holding the credential as its one file.
+    // A volume is FAT labelled `locket`, holding the credential as its one file, in the
+    // directories of systemd-stub's credentials.
     #[test]
     fn a_volume_carries_the_credential_under_its_label() {
         let volume = volume(b"credential").expect("a volume");
         assert_eq!(volume.len() as u64, VOLUME);
         let (label, names, held) = read(Cursor::new(volume));
         assert_eq!(label, "locket");
-        assert_eq!(names, [CREDENTIAL]);
+        assert_eq!(names, [CREDENTIALS[0]]);
         assert_eq!(held.as_deref(), Some(&b"credential"[..]));
     }
 

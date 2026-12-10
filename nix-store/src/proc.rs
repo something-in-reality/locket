@@ -159,29 +159,21 @@ pub async fn output(command: Command) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use expect_test::expect;
-
     use super::*;
 
     #[test]
     fn nix_runs_with_its_command_line_enabled_and_its_log_as_json() {
-        let command = nix([
-            "copy".to_owned(),
-            "--to".to_owned(),
-            "file:///cache".to_owned(),
-        ]);
+        let command = nix(["copy", "--to", "file:///cache"].map(str::to_owned));
         assert_eq!(command.program, NIX);
-        expect![[r#"
-            [
-                "--extra-experimental-features",
-                "nix-command",
-                "--log-format",
-                "internal-json",
-                "copy",
-                "--to",
-                "file:///cache",
-            ]
-        "#]]
-        .assert_debug_eq(&command.arguments);
+        let options = [
+            "--extra-experimental-features",
+            "nix-command",
+            "--log-format",
+            "internal-json",
+        ];
+        assert_eq!(
+            command.arguments,
+            [&options[..], &["copy", "--to", "file:///cache"]].concat()
+        );
     }
 }

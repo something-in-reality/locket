@@ -328,7 +328,13 @@ mod tests {
             .parse()
             .expect("a project's file");
         let dataset = file.billing_export.expect("an export");
-        assert_eq!(dataset.to_string(), "acme-infra.billing");
+        assert_eq!(
+            dataset,
+            Dataset {
+                project: "acme-infra".into(),
+                dataset: "billing".into()
+            }
+        );
         assert_eq!("".parse::<File>(), Ok(File::default()));
         let file: File = "buckets = { location = \"eu\" }"
             .parse()

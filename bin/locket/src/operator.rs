@@ -506,32 +506,26 @@ where
 
 #[cfg(test)]
 mod tests {
-    use schema::declaration::Declaration;
+    use schema::test::{LOCKET, declaration};
 
     use super::*;
-
-    fn declaration(serial: u64) -> Declaration {
-        Declaration {
-            locket: Name::from_static("home"),
-            serial,
-            hosts: BTreeMap::new(),
-            logs: Vec::new(),
-            objects: Vec::new(),
-            builders: Vec::new(),
-            edges: Vec::new(),
-            components: BTreeMap::new(),
-            topics: BTreeMap::new(),
-        }
-    }
 
     // The newest declaration the hosts keep is the one of the highest serial the locket's key
     // signed; one another key signed is passed over.
     #[test]
     fn the_newest_declaration_kept_is_the_highest_serial_the_locket_signed() {
         let root = Seed::<Root>::generate();
-        let locket = root.child(&Name::from_static("home"));
-        let other = Seed::<Root>::generate().child(&Name::from_static("home"));
-        let at = |serial: u64, seed: &Seed<Locket>| Signed::sign(&declaration(serial), seed);
+        let locket = root.child(&LOCKET);
+        let other = Seed::<Root>::generate().child(&LOCKET);
+        let at = |serial: u64, seed: &Seed<Locket>| {
+            Signed::sign(
+                &Declaration {
+                    serial,
+                    ..declaration()
+                },
+                seed,
+            )
+        };
         let answers = [
             at(2, &locket),
             at(9, &other),

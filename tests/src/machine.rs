@@ -338,7 +338,9 @@ impl Machine {
     /// installation.
     fn transient(&self, held: &mut Held, words: &[&str]) -> Output {
         let unit = words.iter().find_map(|word| word.strip_prefix("--unit="));
-        let after = words.iter().find_map(|word| word.strip_prefix("--on-active="));
+        let after = words
+            .iter()
+            .find_map(|word| word.strip_prefix("--on-active="));
         let system = words
             .iter()
             .rev()

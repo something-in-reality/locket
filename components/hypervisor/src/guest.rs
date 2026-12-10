@@ -343,10 +343,10 @@ mod tests {
             &machine("dev", Platform::Aarch64Linux),
             &provider::owner(&home()),
         );
-        let json = serde_json::to_string(&made).expect("JSON");
-        assert!(!json.contains("credential"), "{json}");
+        let json = serde_json::to_value(&made).expect("JSON");
+        assert!(json.get("credential").is_none(), "{json}");
         assert_eq!(
-            serde_json::from_str::<Made>(&json)
+            serde_json::from_value::<Made>(json)
                 .expect("JSON")
                 .machine("dev".into())
                 .credential,

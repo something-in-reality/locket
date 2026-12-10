@@ -157,15 +157,25 @@ impl Builder {
     }
 
     /// Edits what nix evaluates of `host`: its hostnames, secrets, buckets, firewall, system.
-    pub fn evaluate(mut self, host: &Name, edit: impl FnOnce(&mut Evaluation) + Send + 'static) -> Builder {
+    pub fn evaluate(
+        mut self,
+        host: &Name,
+        edit: impl FnOnce(&mut Evaluation) + Send + 'static,
+    ) -> Builder {
         self.evaluations.push((host.clone(), Box::new(edit)));
         self
     }
 
     /// States the app of the flake `reference`: its source, a directory holding its `world.wit`,
     /// `deps/` and any `component.toml`, and its build, the file `wasm`.
-    pub fn app(mut self, reference: &str, source: impl Into<PathBuf>, wasm: impl Into<PathBuf>) -> Builder {
-        self.apps.push((reference.to_owned(), source.into(), wasm.into()));
+    pub fn app(
+        mut self,
+        reference: &str,
+        source: impl Into<PathBuf>,
+        wasm: impl Into<PathBuf>,
+    ) -> Builder {
+        self.apps
+            .push((reference.to_owned(), source.into(), wasm.into()));
         self
     }
 
@@ -199,7 +209,10 @@ impl Builder {
         let root = schema::test::root(seed);
         let command = directory.path().join("command");
         let files = command.join("locket");
-        copy(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("locket"), &files);
+        copy(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("locket"),
+            &files,
+        );
         std::fs::write(files.join("locket.toml"), &self.locket).expect("locket.toml");
         seal_tokens(&root, &files);
         let (https, http) = (free(), free());
@@ -223,11 +236,23 @@ impl Builder {
             nix.evaluate(&host, edit);
         }
         let printed = nix.printed();
-        let (locket, read) = printed.lockets.iter().next().expect("the files state a locket");
+        let (locket, read) = printed
+            .lockets
+            .iter()
+            .next()
+            .expect("the files state a locket");
         let locket: Name = locket.parse().expect("a locket's name");
-        let stated = read.stated["hosts"].as_object().cloned().unwrap_or_default();
-        let mac = stated.iter().find(|(_, host)| host["platform"] == "aarch64-darwin");
-        let operator_machine: Name = mac.map_or("operator", |(name, _)| name).parse().expect("a name");
+        let stated = read.stated["hosts"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let mac = stated
+            .iter()
+            .find(|(_, host)| host["platform"] == "aarch64-darwin");
+        let operator_machine: Name = mac
+            .map_or("operator", |(name, _)| name)
+            .parse()
+            .expect("a name");
         let made: BTreeSet<Name> = stated
             .iter()
             .filter(|(_, host)| !host["machine"].is_null())
@@ -279,7 +304,8 @@ impl Builder {
             for host in &every {
                 let apps = declaration.components.values();
                 let apps = apps.filter(|component| component.runs_on(host.as_str()));
-                let apps = apps.filter_map(|component| component.built().map(|built| built.path.clone()));
+                let apps =
+                    apps.filter_map(|component| component.built().map(|built| built.path.clone()));
                 sim.hosts.nix.add(host, apps.collect::<Vec<_>>());
                 sim.hosts.start(host).await;
             }
@@ -301,8 +327,8 @@ async fn operator(
     command: &Path,
 ) -> Kernel {
     let printed = hosts.nix.printed();
-    let directory = locket_cli::files::Directory::read(files, &printed.lockets)
-        .expect("the files read");
+    let directory =
+        locket_cli::files::Directory::read(files, &printed.lockets).expect("the files read");
     let tokens = directory.tokens(root).expect("the tokens open");
     let release = locket_cli::Release {
         components: hosts.release.clone(),
@@ -440,10 +466,20 @@ fn edged(text: &str, https: u16, http: u16) -> String {
     }
     let grants = table.get_mut("grants").and_then(Value::as_table_mut);
     let grants = grants.expect("reverse-proxy's grants");
-    grants.insert("http".to_owned(), Value::Array(vec![Value::String(ACME.to_owned())]));
+    grants.insert(
+        "http".to_owned(),
+        Value::Array(vec![Value::String(ACME.to_owned())]),
+    );
     let sockets = grants.get_mut("sockets").and_then(Value::as_table_mut);
     let sockets = sockets.expect("reverse-proxy's sockets");
-    let names = |names: &[&str]| Value::Array(names.iter().map(|&name| Value::String(name.to_owned())).collect());
+    let names = |names: &[&str]| {
+        Value::Array(
+            names
+                .iter()
+                .map(|&name| Value::String(name.to_owned()))
+                .collect(),
+        )
+    };
     sockets.insert("listen".to_owned(), names(&["http", "https"]));
     sockets.insert("connect".to_owned(), names(&[&relay]));
     toml::to_string(&table).expect("TOML")
@@ -452,7 +488,10 @@ fn edged(text: &str, https: u16, http: u16) -> String {
 /// Copies the directory `from` to `to`.
 fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).expect("the directory is made");
-    for entry in std::fs::read_dir(from).expect("the directory reads").flatten() {
+    for entry in std::fs::read_dir(from)
+        .expect("the directory reads")
+        .flatten()
+    {
         let (path, target) = (entry.path(), to.join(entry.file_name()));
         if path.is_dir() {
             copy(&path, &target);
@@ -507,7 +546,10 @@ impl fmt::Debug for Sim {
 impl Drop for Sim {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            eprintln!("the simulation of seed {} failed; LOCKET_SEED={} replays it", self.seed, self.seed);
+            eprintln!(
+                "the simulation of seed {} failed; LOCKET_SEED={} replays it",
+                self.seed, self.seed
+            );
         }
     }
 }
@@ -554,8 +596,8 @@ impl Sim {
         };
         let release = release.stated().expect("the release");
         let files = &opened.directory.files;
-        let (secrets, _) = manifest::secrets(files, &opened.locket, &release, &evaluated)
-            .expect("the secrets");
+        let (secrets, _) =
+            manifest::secrets(files, &opened.locket, &release, &evaluated).expect("the secrets");
         let credentials = (opened.locket.hosts.keys())
             .map(|host| {
                 let names = Names {
@@ -566,7 +608,9 @@ impl Sim {
                 (host.clone(), credential)
             })
             .collect();
-        let sealed = opened.directory.sealed(&self.root, &opened.seed(&self.root), &secrets);
+        let sealed = opened
+            .directory
+            .sealed(&self.root, &opened.seed(&self.root), &secrets);
         let keys = Keys {
             credentials,
             sealed: sealed.expect("the sealed files"),
@@ -583,7 +627,9 @@ impl Sim {
     fn copied(&self, declaration: &Declaration) {
         for builder in &declaration.builders {
             let derivations = declaration.builds(builder.as_str());
-            let derivations: Vec<_> = derivations.map(|built| built.derivation.path.clone()).collect();
+            let derivations: Vec<_> = derivations
+                .map(|built| built.derivation.path.clone())
+                .collect();
             self.hosts.nix.add(builder, derivations);
         }
     }
@@ -708,7 +754,12 @@ impl Sim {
         let darwin = self.operator_machine.as_str() != "operator";
         locket_cli::Machine {
             name: self.operator_machine.to_string(),
-            system: if darwin { "aarch64-darwin" } else { "x86_64-linux" }.to_owned(),
+            system: if darwin {
+                "aarch64-darwin"
+            } else {
+                "x86_64-linux"
+            }
+            .to_owned(),
             proc: Arc::new(programs),
             directories: Directories {
                 root: self.command.clone(),
@@ -786,8 +837,10 @@ impl Sim {
     #[must_use]
     pub fn faults(&self, hosts: &[Name]) -> Faults {
         let applied: Arc<Mutex<Vec<Fault>>> = Arc::default();
-        let ids: BTreeMap<Name, EndpointId> =
-            hosts.iter().map(|host| (host.clone(), self.id(host))).collect();
+        let ids: BTreeMap<Name, EndpointId> = hosts
+            .iter()
+            .map(|host| (host.clone(), self.id(host)))
+            .collect();
         let schedule = schedule(
             Arc::clone(&self.hosts),
             ids.clone(),
@@ -870,7 +923,11 @@ impl Sim {
     ///
     /// Panics where the request names no host, or the edge does not answer.
     pub async fn https(&self, request: http::Request<Bytes>) -> http::Response<Bytes> {
-        let name = request.uri().host().expect("a request names its host").to_owned();
+        let name = request
+            .uri()
+            .host()
+            .expect("a request names its host")
+            .to_owned();
         let trusted = Arc::new(Trusted::new(&self.vendors.acme.ca()));
         let tls = acme::tls(self.ports.0, &name, b"http/1.1", trusted).await;
         let tls = tls.expect("the edge answers TLS");
@@ -1004,7 +1061,10 @@ impl Sim {
             let settled = running.values().all(|kernel| {
                 let status = kernel.status();
                 status.serial == Some(serial)
-                    && status.components.values().all(|state| *state == State::Running)
+                    && status
+                        .components
+                        .values()
+                        .all(|state| *state == State::Running)
             });
             settled.then_some(())
         })
@@ -1019,7 +1079,7 @@ impl Sim {
         let recorded = Arc::clone(&acknowledged);
         let topic = self.operator.log().topic::<Diagnostic>();
         let appending = tokio::spawn(async move {
-            for count in 0_u64.. {
+            for count in 0..u64::MAX {
                 let line = Diagnostic {
                     host: Name::from_static(LEDGER),
                     component: Name::from_static(LEDGER),
@@ -1053,7 +1113,10 @@ impl Sim {
             .filter_map(|line| line.line.parse().ok())
             .filter(|count| acknowledged.contains(count))
             .collect();
-        assert_eq!(counts, acknowledged, "every acknowledged line is held once, in order");
+        assert_eq!(
+            counts, acknowledged,
+            "every acknowledged line is held once, in order"
+        );
     }
 
     /// Returns nix, as every host and the command run it.
@@ -1069,19 +1132,16 @@ impl Sim {
     }
 
     /// Returns the Cloudflare account its stand-in holds.
-    #[must_use]
     pub fn cloudflare(&self) -> MutexGuard<'_, Cloudflare> {
         lock(&self.vendors.cloudflare)
     }
 
     /// Returns the Google Cloud project its stand-in holds.
-    #[must_use]
     pub fn google(&self) -> MutexGuard<'_, Google> {
         lock(&self.vendors.google)
     }
 
     /// Returns the GitHub owner its stand-in holds.
-    #[must_use]
     pub fn github(&self) -> MutexGuard<'_, Github> {
         lock(&self.vendors.github)
     }

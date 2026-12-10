@@ -138,9 +138,7 @@ impl Routes {
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::declaration::{Built, Component, Grants, Host, Platform, Source, World};
-    use locket::schema::identity::{Root, Seed};
-    use locket::schema::nix::{Derivation, StorePath};
+    use locket::schema::test::{self, CLOUD, GUEST, SITE};
 
     use super::*;
 
@@ -149,71 +147,37 @@ mod tests {
         http: 80,
     };
 
-    fn name(text: &str) -> Name {
-        text.parse().expect("a name")
-    }
-
-    fn host(network: &[(&str, &[(u16, u16)])]) -> Host {
-        let root = Seed::<Root>::from_hex(&"07".repeat(32)).expect("a seed");
-        Host {
-            id: root.child(&name("home")).child(&name("exeter")).id(),
-            platform: Platform::Aarch64Linux,
-            system: None,
-            machine: None,
-            objects: None,
-            hostnames: network
-                .iter()
-                .map(|&(served, ports)| (served.to_owned(), ports.iter().copied().collect()))
-                .collect(),
-        }
-    }
-
-    /// `edge` serves the app `site` and the module name `mail.example.org` on 443 and 25; `york`
-    /// serves `git.example.org` on 22 and 443.
-    /// holds.
+    /// The canonical locket where `cloud`, its edge, serves the app `site` and the module name
+    /// `mail.example.org` on 443 and 25, and `guest` serves `git.example.org` on 22 and 443.
     fn declaration() -> Declaration {
-        let site = Component {
-            source: Source::Store(Built {
-                path: StorePath("/nix/store/1b5mx3nqzqvzkl2x6a2rld8hs0m2d3gx-site".into()),
-                derivation: Derivation {
-                    path: StorePath("/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-site.drv".into()),
-                    platform: Platform::Aarch64Linux,
-                },
-            }),
-            world: World::default(),
-            hosts: vec![name("edge")],
-            hostnames: vec!["Example.org".into()],
-            settings: BTreeMap::new(),
-            grants: Grants::default(),
-            memory: 0,
+        let mut declaration = test::declaration();
+        let serving = |served: &str, ports: &[(u16, u16)]| {
+            (served.to_owned(), ports.iter().copied().collect())
         };
-        Declaration {
-            locket: name("home"),
-            serial: 1,
-            hosts: BTreeMap::from([
-                (
-                    name("edge"),
-                    host(&[("mail.example.org", &[(443, 10443), (25, 10025)])]),
-                ),
-                (
-                    name("york"),
-                    host(&[("git.example.org", &[(22, 2222), (443, 3443)])]),
-                ),
-            ]),
-            logs: Vec::new(),
-            objects: Vec::new(),
-            builders: Vec::new(),
-            edges: vec![name("edge")],
-            components: BTreeMap::from([(name("site"), site)]),
-            topics: BTreeMap::new(),
-        }
+        declaration
+            .hosts
+            .get_mut(&CLOUD)
+            .expect("`cloud` is declared")
+            .hostnames =
+            BTreeMap::from([serving("mail.example.org", &[(443, 10443), (25, 10025)])]);
+        declaration
+            .hosts
+            .get_mut(&GUEST)
+            .expect("`guest` is declared")
+            .hostnames = BTreeMap::from([serving("git.example.org", &[(22, 2222), (443, 3443)])]);
+        let site = declaration
+            .components
+            .get_mut(&SITE)
+            .expect("`site` is declared");
+        site.hostnames = vec!["Example.org".into()];
+        declaration
     }
 
     fn routes() -> Routes {
         let relay = "127.0.0.1:7843".parse().expect("an address");
         Routes::new(
             Some(&declaration()),
-            &name("edge"),
+            &CLOUD,
             PORTS,
             Some(("relay.example.org", relay)),
         )
@@ -269,7 +233,7 @@ mod tests {
 
     #[test]
     fn with_no_declaration_the_https_port_serves_the_relay_alone() {
-        let routes = Routes::new(None, &name("edge"), PORTS, None);
+        let routes = Routes::new(None, &CLOUD, PORTS, None);
         assert_eq!(routes.ports(), [443].into());
         assert_eq!(routes.certified(), BTreeSet::new());
     }
