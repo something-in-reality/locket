@@ -55,18 +55,6 @@
         "type": "github"
       }
     },
-    "image-aarch64-linux": {
-      "flake": false,
-      "locked": {
-        "narHash": "sha256-HRzMi7dLoNtXTz2fDwKrWrzv+CmjQF1zVRSrlmZLBGg=",
-        "type": "file",
-        "url": "https://github.com/something-in-reality/locket/releases/download/image-5/base-aarch64-linux.raw.zst"
-      },
-      "original": {
-        "type": "file",
-        "url": "https://github.com/something-in-reality/locket/releases/download/image-5/base-aarch64-linux.raw.zst"
-      }
-    },
     "impermanence": {
       "inputs": {
         "home-manager": [],
@@ -145,7 +133,6 @@
         "crane": "crane",
         "flake-parts": "flake-parts",
         "hjem": "hjem",
-        "image-aarch64-linux": "image-aarch64-linux",
         "impermanence": "impermanence",
         "launcher-nixpkgs": "launcher-nixpkgs",
         "nix-darwin": "nix-darwin",

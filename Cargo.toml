@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["identity", "schema", "locket", "manifest", "net", "kernel", "log", "blob", "ssh", "nix-store", "provider", "components/*", "bin/locket", "tests", "examples/*"]
+members = ["identity", "schema", "locket", "manifest", "net", "kernel", "log", "object", "ssh", "nix-store", "provider", "components/*", "bin/locket", "tests", "examples/*"]
 # What `cargo check` and `cargo test` build with no target named: the native crates. A component
 # builds with `--target wasm32-wasip3`.
-default-members = ["identity", "schema", "locket", "manifest", "net", "kernel", "log", "blob", "ssh", "nix-store", "provider", "bin/locket", "tests"]
+default-members = ["identity", "schema", "locket", "manifest", "net", "kernel", "log", "object", "ssh", "nix-store", "provider", "bin/locket", "tests"]
 
 [workspace.package]
 edition = "2024"
@@ -42,7 +42,7 @@ manifest = { path = "manifest", package = "locket-manifest" }
 net = { path = "net" }
 kernel = { path = "kernel" }
 log = { path = "log" }
-blob = { path = "blob" }
+object = { path = "object" }
 ssh = { path = "ssh" }
 nix-store = { path = "nix-store" }
 provider = { path = "provider", package = "locket-provider" }
@@ -80,8 +80,6 @@ getrandom = "0.4"
 blake3 = "1"
 # The SHA-256 of a NAR, which nix names a store path's content by.
 sha2 = "0.11"
-# A blob's outboard, and the verified ranges it is read and added in.
-bao-tree = { version = "0.17", default-features = false }
 bytes = "1"
 futures = { version = "0.3", default-features = false, features = ["async-await", "std"] }
 jiff = { version = "1.0", features = ["serde"] }
@@ -131,14 +129,17 @@ rand = { version = "0.10", default-features = false, features = ["std_rng"] }
 tokio = { version = "1", default-features = false }
 tokio-util = { version = "0.7", features = ["io", "io-util"] }
 # The wire between kernels.
-iroh = "1.4.1"
+iroh = { version = "1.4.1", default-features = false, features = ["metrics", "fast-apple-datapath", "portmapper", "tls-aws-lc-rs"] }
 iroh-base = { version = "1.4.1", features = ["key"] }
 irpc = "1.0"
-# A host's blob store: blobs verified as they stream, on disk (`fs-store`) or in memory, and
-# iroh-blobs' own protocol between stores.
-iroh-blobs = { version = "0.105.0", default-features = false, features = ["fs-store"] }
-# The free space of the disk a blob store fetches onto.
+# The terminal, the process and the files of the command and of `ssh`.
 rustix = { version = "1", features = ["fs"] }
+# A host's objects: its disk, memory, or a vendor's bucket.
+object_store = { version = "0.14", default-features = false, features = ["fs", "gcp"] }
+# The exchange of a host's token for a bucket's access token, as `object_store` speaks HTTP.
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "form", "json"] }
+# `object_store`'s `CredentialProvider`.
+async-trait = "0.1"
 # The SSH keys in OpenSSH's encoding: a private key file and an `authorized_keys` line.
 ssh-key = { version = "0.7.0-rc.12", default-features = false, features = ["alloc", "ed25519"] }
 # The SSH client over any stream; aws-lc-rs provides its ciphers.
@@ -158,15 +159,16 @@ url = "2.5"
 percent-encoding = "2.3"
 # A certificate's validity.
 x509-parser = { version = "0.18", default-features = false }
-rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-instant-acme = { version = "0.8.6", default-features = false }
-rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "crypto"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+instant-acme = { version = "0.8.6", default-features = false, features = ["aws-lc-rs"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "crypto"] }
 proxy-header = "0.1"
 # A DNS name in Punycode (RFC 5891).
 idna = "1"
-# The JWT a Google service account's key signs (RS256), and the key's PEM.
-ring = "0.17"
+# Every signature and cipher of rustls, rcgen and instant-acme, and the JWT a Google service
+# account's key signs (RS256).
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys", "alloc"] }
 rustls-pki-types = { version = "1.12", features = ["std"] }
 
 # A machine's disk: its image decompressed, its partition table and ESP, and the archive
@@ -177,6 +179,9 @@ fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc
 fscommon = "0.1.1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = { version = "0.4", default-features = false }
+
+# The tree's layering test: the patterns of nix/tree.toml.
+glob = "0.3"
 
 # The log's store on a store host: a keyspace per topic, and openraft's log and state machine.
 fjall = "3.1.13"

@@ -1,0 +1,36 @@
+[package]
+name = "object"
+description = "A host's objects on object_store, and `locket:blobstore` over them"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+schema.workspace = true
+# The log: a container is a topic, and an object an event of it.
+log.workspace = true
+# The message of a request to another host's `object`, which the kernel delivers.
+net.workspace = true
+# A host's store: its disk, memory, or a vendor's bucket.
+object_store.workspace = true
+# The exchange of the host's token for a bucket's access token.
+reqwest.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+blake3.workspace = true
+bytes.workspace = true
+futures.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+wasmtime.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+# A reader as a stream of chunks, a stream as a reader, and tasks aborted when dropped.
+tokio-util = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util", "time"] }

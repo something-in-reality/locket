@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 
 use crate::declaration::{Grants, Mode, Signed, Use, World};
 use crate::interface::{
-    BLOBSTORE, BLOBSTORE_CONTAINER, BLOBSTORE_TYPES, KEYVALUE_ATOMICS, KEYVALUE_BATCH,
+    BLOBSTORE, BLOBSTORE_CONTAINER, BLOBSTORE_TYPES, IDENTITY, KEYVALUE_ATOMICS, KEYVALUE_BATCH,
     KEYVALUE_STORE, KEYVALUE_WATCHER,
 };
 use crate::kernel::{Declare, Diagnostic, Status};
@@ -27,8 +27,9 @@ pub const KERNEL: &str = "kernel";
 /// hosts.
 pub const LOG: &str = "log";
 
-/// The blobs, on every host: every host holds a store, and a store host keeps what the log names.
-pub const BLOB: &str = "blob";
+/// The objects, on every host: a host of the role `object` keeps what the log names, and any
+/// other reads and writes through one.
+pub const OBJECT: &str = "object";
 
 /// The programs of the host, on every host.
 pub const PROC: &str = "proc";
@@ -53,7 +54,7 @@ pub trait Request: Serialize + DeserializeOwned + Schema + Send + 'static {
 /// Returns each native component's name, its world, and what its imports reach.
 ///
 /// The kernel reads `locket:declaration` and publishes `locket:status` and `locket:diagnostic`.
-/// `blob` reads each of `containers`.
+/// `object` reads each of `containers`.
 pub fn components<'a>(
     containers: impl IntoIterator<Item = &'a Topic>,
 ) -> [(Name, World, Grants); 5] {
@@ -74,8 +75,8 @@ pub fn components<'a>(
         ),
         (Name::from_static(LOG), log(), Grants::default()),
         (
-            Name::from_static(BLOB),
-            blob(),
+            Name::from_static(OBJECT),
+            object(),
             Grants {
                 containers: read,
                 ..Grants::default()
@@ -104,9 +105,12 @@ fn topics(uses: &[(Topic, &[Use])]) -> Grants {
 }
 
 /// Returns the kernel's world: it reads `locket:declaration`, publishes `locket:status` and
-/// `locket:diagnostic`, and handles and sends [`Declare`].
+/// `locket:diagnostic`, handles and sends [`Declare`], and serves each component its identity.
 pub fn kernel() -> World {
-    world(&[KEYVALUE_STORE, Declare::INTERFACE], &[Declare::INTERFACE])
+    world(
+        &[KEYVALUE_STORE, Declare::INTERFACE],
+        &[Declare::INTERFACE, IDENTITY],
+    )
 }
 
 /// Returns `log`'s world: it serves the topics as buckets, and tells each watcher its events.
@@ -117,11 +121,17 @@ pub fn log() -> World {
     )
 }
 
-/// Returns `blob`'s world: it serves containers, whose objects are events of their topics.
-pub fn blob() -> World {
+/// Returns `object`'s world: it serves containers, whose objects are events of their topics, and
+/// reads and writes content through `object` of a host of the role `object`.
+pub fn object() -> World {
     world(
-        &[KEYVALUE_STORE],
-        &[BLOBSTORE_TYPES, BLOBSTORE_CONTAINER, BLOBSTORE],
+        &[KEYVALUE_STORE, crate::object::INTERFACE],
+        &[
+            BLOBSTORE_TYPES,
+            BLOBSTORE_CONTAINER,
+            BLOBSTORE,
+            crate::object::INTERFACE,
+        ],
     )
 }
 
@@ -171,10 +181,13 @@ mod tests {
         }
     }
 
+    /// A container of the tests.
+    const FILES: Topic = Topic::from_static("app:files@1");
+
     #[test]
     fn native_components_on_every_host_are_served_and_reach_each_other() {
         let every = ["exeter", "york"];
-        let mut components: BTreeMap<Name, Component> = components([&crate::blob::BACKUP])
+        let mut components: BTreeMap<Name, Component> = components([&FILES])
             .into_iter()
             .map(|(native, world, grants)| {
                 (native, component(Source::Native, world, grants, &every))
@@ -200,6 +213,7 @@ mod tests {
             platform: Platform::Aarch64Linux,
             system: None,
             machine: None,
+            objects: None,
             network: BTreeMap::new(),
         };
         let declaration = Declaration {
@@ -213,7 +227,10 @@ mod tests {
             builders: Vec::new(),
             edges: Vec::new(),
             components,
-            topics: crate::keep().into_iter().collect(),
+            topics: crate::keep()
+                .into_iter()
+                .chain([(FILES, crate::Keep::Newest)])
+                .collect(),
         };
         assert_eq!(declaration.problems(), Vec::new());
         assert_eq!(declaration.logs(), ["exeter"]);
@@ -224,8 +241,8 @@ mod tests {
         assert!(declaration.uses(&placed(KERNEL, "york"), &Status::TOPIC, Use::Produce));
         assert!(declaration.uses(&placed(KERNEL, "york"), &Signed::TOPIC, Use::Read));
         assert!(!declaration.uses(&placed(KERNEL, "york"), &Signed::TOPIC, Use::Produce));
-        assert!(declaration.uses(&placed(BLOB, "york"), &crate::blob::BACKUP, Use::Read));
-        assert!(!declaration.uses(&placed(BLOB, "york"), &crate::blob::BACKUP, Use::Produce));
+        assert!(declaration.uses(&placed(OBJECT, "york"), &FILES, Use::Read));
+        assert!(!declaration.uses(&placed(OBJECT, "york"), &FILES, Use::Produce));
         let operator = Principal::Operator;
         assert!(declaration.grants(&operator, &Signed::TOPIC, Use::Produce));
         assert!(!declaration.grants(&Principal::Anonymous, &Signed::TOPIC, Use::Read));

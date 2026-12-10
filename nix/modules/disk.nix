@@ -1,13 +1,18 @@
-# A NixOS host's disk and boot. The root is tmpfs, so each boot starts it empty. The disk holds two
-# partitions, found by label: the ESP, mounted at /boot, which holds the host's credential, and
-# `persist`, mounted at /persist, which holds what persists and which this module states as
-# `locket.persistence.root`. /nix and /etc/machine-id bind from the same paths under /persist,
-# impermanence binds each path persistence.nix keeps, and /tmp is /persist's, emptied at each boot.
+# A NixOS host's disk, boot, and what persists. The root is tmpfs, so each boot starts it empty.
+# The disk holds two partitions, found by label: the ESP, mounted at /boot, and `persist`, mounted
+# at /persist. /nix and /etc/machine-id bind from the same paths under /persist, and impermanence
+# binds each path of `environment.persistence."/persist"`, which a module states: here, what a
+# tmpfs root needs kept (users' and groups' ids, systemd's state, the journal), /tmp, emptied at
+# each boot, the kernel's state directory, and hjem's manifest where the host has users.
 #
-# The disk is image.nix's image, written to a disk of any size: at boot the initrd's systemd-repart
-# grows the partition `persist` into the space after it, and its filesystem grows to fill it.
+# A switch is refused while /persist holds data no kept path holds, as a system that stops
+# keeping a path leaves it there (`system.preSwitchChecks.locket-persistence`).
+#
+# The disk is image.nix's image, written to a disk of any size: at boot the initrd's
+# systemd-repart grows `persist` into the space after it, and its filesystem grows to fill it.
 # UEFI firmware loads systemd-boot from the ESP's fallback path, so the disk alone decides what
-# boots.
+# boots. Each entry a switch installs is counted for one boot, blessed once the boot reaches
+# boot-complete.target (nixos.nix), and passed over for the entry before where it does not.
 { self }:
 {
   config,
@@ -17,65 +22,115 @@
   ...
 }:
 let
-  # The mount point of what persists, which holds each kept path at the same path below it.
   persist = "/persist";
+  persisted = config.environment.persistence.${persist};
+
+  # Every path kept, absolute.
+  kept =
+    map (directory: directory.dirPath) persisted.directories
+    ++ map (file: file.filePath) persisted.files
+    ++ lib.concatMap (
+      user: map (directory: directory.dirPath) user.directories ++ map (file: file.filePath) user.files
+    ) (lib.attrValues persisted.users);
 in
 {
   imports = [ self.inputs.impermanence.nixosModules.default ];
 
-  locket.persistence.root = persist;
-
-  fileSystems."/" = {
-    device = "none";
-    fsType = "tmpfs";
-    options = [ "mode=0755" ];
+  fileSystems = {
+    "/" = {
+      device = "none";
+      fsType = "tmpfs";
+      options = [ "mode=0755" ];
+    };
+    # Readable by root alone.
+    "/boot" = {
+      device = "/dev/disk/by-partlabel/esp";
+      fsType = "vfat";
+      options = [ "umask=0077" ];
+    };
+    ${persist} = {
+      device = "/dev/disk/by-partlabel/persist";
+      fsType = "ext4";
+      options = [ "noatime" ];
+      neededForBoot = true;
+      autoResize = true;
+    };
+    "/nix" = {
+      device = "${persist}/nix";
+      fsType = "none";
+      options = [ "bind" ];
+    };
+    # In place before systemd starts, which reads the machine id first and writes it on first
+    # boot.
+    "/etc/machine-id" = {
+      device = "${persist}/etc/machine-id";
+      fsType = "none";
+      options = [ "bind" ];
+      neededForBoot = true;
+    };
   };
 
-  # Readable by root alone.
-  fileSystems."/boot" = {
-    device = "/dev/disk/by-partlabel/esp";
-    fsType = "vfat";
-    options = [ "umask=0077" ];
-  };
-
-  fileSystems.${persist} = {
-    device = "/dev/disk/by-partlabel/persist";
-    fsType = "ext4";
-    options = [ "noatime" ];
-    neededForBoot = true;
-    autoResize = true;
-  };
-
-  fileSystems."/nix" = {
-    device = "${persist}/nix";
-    fsType = "none";
-    options = [ "bind" ];
-  };
-
-  # /tmp is on /persist and emptied at each boot: what a program writes there, as nix writes each
-  # NAR it publishes, is not held in memory.
-  environment.persistence.${persist}.directories = [
-    {
-      directory = "/tmp";
-      mode = "1777";
-    }
-  ];
-  boot.tmp.cleanOnBoot = true;
-
-  # In place before systemd starts, which reads the machine id first and writes it on first boot.
-  fileSystems."/etc/machine-id" = {
-    device = "${persist}/etc/machine-id";
-    fsType = "none";
-    options = [ "bind" ];
-    neededForBoot = true;
-  };
-
-  # systemd writes the machine id straight into the bound file; systemd-machine-id-commit
-  # would start on every boot for the bind's mount point.
+  # systemd writes the machine id straight into the bound file; systemd-machine-id-commit would
+  # start on every boot for the bind's mount point.
   systemd.suppressedSystemUnits = [ "systemd-machine-id-commit.service" ];
 
-  # repart resolves the ESP's partition to the disk holding it, and grows the partition `persist`
-  # beneath its mounted filesystem, as it grows a mounted root.
+  environment.persistence.${persist} = {
+    hideMounts = true;
+    directories = [
+      "/var/lib/nixos"
+      "/var/lib/systemd"
+      "/var/log"
+      "/var/lib/${config.systemd.services.locket.serviceConfig.StateDirectory}"
+      # What a program writes to /tmp, as nix writes each NAR it exports, is not held in memory.
+      {
+        directory = "/tmp";
+        mode = "1777";
+      }
+    ]
+    ++ lib.optional (config.hjem.users != { }) "/var/lib/hjem";
+  };
+  boot.tmp.cleanOnBoot = true;
+
+  # The refusal of a system whose /persist holds data it does not keep, which
+  # `switch-to-configuration` runs before it switches: each entry of each home, of /var/lib, and of
+  # /var but lib and what holds no state, that no kept path is or holds, where it holds a file that
+  # is not empty, or a link but one into the store, anywhere in its tree.
+  system.preSwitchChecks.locket-persistence = ''
+    root=${persist}
+    kept=(${lib.escapeShellArgs kept})
+    keeps() {
+      local path
+      for path in "''${kept[@]}"; do
+        if [[ $path == "$1" || $path == "$1"/* || $1 == "$path"/* ]]; then
+          return 0
+        fi
+      done
+      return 1
+    }
+    unkept=()
+    shopt -s nullglob dotglob
+    for entry in "$root"/home/*/* "$root"/var/lib/* "$root"/var/*; do
+      below=/''${entry#"$root"/}
+      case $below in
+        /var/lib | /var/cache | /var/tmp | /var/lock | /var/run | /var/empty) continue ;;
+      esac
+      if keeps "$below"; then
+        continue
+      fi
+      held=$(${pkgs.findutils}/bin/find "$entry" \( -type f -size +0 -o -type l ! -lname '/nix/store/*' \) -print -quit)
+      if [[ -n $held ]]; then
+        unkept+=("$below")
+      fi
+    done
+    if ((''${#unkept[@]} > 0)); then
+      printf '%s holds paths the system does not keep: %s; keep each in environment.persistence."%s", or delete it from %s\n' \
+        "$root" "''${unkept[*]}" "$root" "$root"
+      exit 1
+    fi
+  '';
+
+  # repart resolves the ESP's partition to the disk holding it, and grows `persist` beneath its
+  # mounted filesystem, as it grows a mounted root.
   boot.initrd.systemd.repart = {
     enable = true;
     device = "/dev/disk/by-partlabel/esp";
@@ -83,7 +138,6 @@ in
   boot.initrd.systemd.services.systemd-repart.after = [
     "${utils.escapeSystemdPath "/sysroot${persist}"}.mount"
   ];
-
   # The partition `persist`, last on the disk, so it grows into the space after it.
   systemd.repart.partitions."20-persist" = {
     Type = "linux-generic";
@@ -91,21 +145,19 @@ in
     Format = "ext4";
   };
 
-  boot.loader.systemd-boot.enable = true;
-  boot.loader.efi.canTouchEfiVariables = false;
-  # Automatic Boot Assessment: each entry a switch installs is counted for one boot, blessed once
-  # the boot reaches boot-complete.target (nixos.nix), and passed over for the entry before where
-  # it does not.
-  boot.loader.systemd-boot.bootCounting = {
+  boot.loader.systemd-boot = {
     enable = true;
-    tries = 1;
+    bootCounting = {
+      enable = true;
+      tries = 1;
+    };
+    # The 1 GiB ESP holds the kernel and initrd of each generation it lists.
+    configurationLimit = lib.mkDefault 4;
   };
-  # The 1 GiB ESP holds the kernel and initrd of each generation it lists.
-  boot.loader.systemd-boot.configurationLimit = lib.mkDefault 4;
+  boot.loader.efi.canTouchEfiVariables = false;
 
-  # The kernel's consoles, the last present being /dev/console: the first serial port, the virtio
-  # console, and on aarch64 the PL011 serial port; the reboot 10 s after a panic; and a panic when
-  # the initrd reaches emergency.target, so a boot that fails in the initrd ends in a reboot.
+  # The kernel's consoles, the last present being /dev/console; the reboot 10 s after a panic; and
+  # a panic when the initrd reaches emergency.target, so a boot that fails in the initrd reboots.
   boot.kernelParams = [
     "console=ttyS0,115200"
     "console=hvc0"

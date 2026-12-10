@@ -57,6 +57,11 @@ const MEMBERSHIP: Duration = Duration::from_secs(1);
 /// How often the leader expires the events older than their topic's period.
 const EXPIRY: Duration = Duration::from_secs(60);
 
+/// How often a store builds a snapshot whatever it applied since: a file under its directory's
+/// `snapshots`, written whole and then renamed, which a backup of the host's persistent root
+/// copies consistently where it copies the store's database not.
+const SNAPSHOT_EVERY: Duration = Duration::from_hours(1);
+
 /// The longest encoding of an entry's command: fjall's longest value, less the room of the
 /// entry's id.
 const MAX_ENTRY: usize = u32::MAX as usize - 1_024;
@@ -266,14 +271,25 @@ fn leader(metrics: &RaftMetrics<Types>) -> Option<Member> {
 }
 
 /// Brings the log toward its configuration while the server is open: every [`MEMBERSHIP`],
-/// expiring events every [`EXPIRY`].
+/// expiring events every [`EXPIRY`]; and builds a snapshot every [`SNAPSHOT_EVERY`].
 async fn converge(inner: Weak<Inner>) {
     let mut membership = tokio::time::interval(MEMBERSHIP);
     let mut expiry = tokio::time::interval(EXPIRY);
+    let mut snapshot = tokio::time::interval(SNAPSHOT_EVERY);
+    snapshot.tick().await;
     loop {
         let expire = tokio::select! {
             _ = membership.tick() => false,
             _ = expiry.tick() => true,
+            _ = snapshot.tick() => {
+                let Some(inner) = inner.upgrade() else {
+                    return;
+                };
+                if let Err(error) = inner.raft.trigger().snapshot().await {
+                    tracing::warn!(member = %inner.member, %error, "failed to build a snapshot");
+                }
+                continue;
+            }
         };
         let Some(inner) = inner.upgrade() else {
             return;

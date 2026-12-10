@@ -1,5 +1,5 @@
 //! The interfaces the kernel serves itself, as wasmtime's bindgen generates them:
-//! `locket:component`'s `error`, and `locket:proc`.
+//! `locket:component`'s `error`, `locket:proc`, and `locket:identity`.
 
 #[allow(
     unreachable_pub,
@@ -11,12 +11,17 @@
 )]
 mod generated {
     wasmtime::component::bindgen!({
-        path: ["../locket/wit/component.wit", "../locket/wit/proc.wit"],
+        path: [
+            "../locket/wit/component.wit",
+            "../locket/wit/proc.wit",
+            "../locket/wit/identity.wit",
+        ],
         inline: "
             package local:kernel;
 
             world kernel {
                 import locket:proc/proc@1.0.0;
+                import locket:identity/identity@1.0.0;
             }
         ",
         imports: { default: trappable },
@@ -24,7 +29,7 @@ mod generated {
 }
 
 pub(crate) use generated::locket::component;
-pub(crate) use generated::locket::proc;
+pub(crate) use generated::locket::{identity, proc};
 
 impl From<schema::Error> for component::types::Error {
     fn from(error: schema::Error) -> component::types::Error {

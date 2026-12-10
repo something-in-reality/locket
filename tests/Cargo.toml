@@ -20,18 +20,19 @@ postcard-schema.workspace = true
 wasmtime.workspace = true
 tokio-util.workspace = true
 log.workspace = true
-blob = { workspace = true, features = ["test-utils"] }
+object.workspace = true
 verify.workspace = true
 nix-store.workspace = true
 serde_json.workspace = true
 # A locket's file as nix reads it, which the command's stand-in nix prints.
 toml.workspace = true
+# The patterns of nix/tree.toml.
+glob.workspace = true
 url.workspace = true
 bytes.workspace = true
 futures.workspace = true
 http.workspace = true
 http-body-util.workspace = true
-iroh-blobs.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "test-util", "time"] }
 wit-parser.workspace = true
@@ -42,10 +43,11 @@ hyper-util.workspace = true
 proxy-header.workspace = true
 blake3.workspace = true
 rustls.workspace = true
+# The digest of an ACME challenge's key authorization.
+aws-lc-rs.workspace = true
 tokio-rustls.workspace = true
 rcgen = { workspace = true, features = ["x509-parser"] }
 x509-parser.workspace = true
-ring.workspace = true
 base64.workspace = true
 # The providers' tests: a plan as a person reads it, and the disks they write.
 provider.workspace = true

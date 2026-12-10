@@ -331,14 +331,14 @@ mod tests {
         expect![[r#"
             StorePath 97b293b607ff250a
             Derivation 607eac3b48d015f2
-            Build 0000000000000000
-            BuildStage 0000000000000000
-            Switch 0000000000000000
-            Stage 0000000000000000
-            Requisites 0000000000000000
-            Missing 0000000000000000
-            Export 0000000000000000
-            Import 0000000000000000
+            Build 3d193b411014a5dc
+            BuildStage 72712784897e9736
+            Switch 840b53ee48e11872
+            Stage e50d357b80458eb8
+            Requisites 1d26cfb5e7495bcb
+            Missing 1d26cfb5e7495bcb
+            Export 1d26cfb5e7495bcb
+            Import ae7e02864c3264af
         "#]]
         .assert_eq(&schemas!(
             StorePath, Derivation, Build, BuildStage, Switch, Stage, Requisites, Missing, Export,

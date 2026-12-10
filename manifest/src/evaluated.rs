@@ -16,7 +16,7 @@ use schema::provider::machine::Ports;
 use serde::Deserialize;
 use serde_with::{DisplayFromStr, serde_as};
 
-use crate::Error;
+use crate::{Error, SecretName, UserName};
 
 /// The attribute `locket` of the locket's flake, as `nix eval --json` prints it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -53,9 +53,9 @@ pub struct Evaluation {
     pub platform: Platform,
     /// Its `locket.hostnames`, by hostname.
     pub hostnames: BTreeMap<String, Hostname>,
-    /// The sealed files it reads.
-    pub secrets: Secrets,
-    /// The ports its vendor's firewall admits from anywhere.
+    /// The sealed files it reads, by name, each with the user who owns it, or `None` for a part's.
+    pub secrets: BTreeMap<SecretName, Option<UserName>>,
+    /// The ports its own firewall admits from anywhere.
     pub firewall: Ports,
 }
 
@@ -93,16 +93,6 @@ pub struct Stated {
     pub kind: Kind,
     /// Its data, in its type's presentation format.
     pub value: String,
-}
-
-/// The sealed files a host reads.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Secrets {
-    /// The names its units read.
-    pub services: Vec<String>,
-    /// The names each of its users reads, by user.
-    pub users: BTreeMap<String, Vec<String>>,
 }
 
 impl Evaluation {

@@ -7,7 +7,7 @@
 # relay reloads; and it answers the relay's admission on a loopback port, admitting the locket's
 # endpoint and each host's of the newest declaration. The addresses are `reverse-proxy`'s
 # settings, read from its `component.toml`. QUIC address discovery listens on a UDP port of every
-# address, which the edge's vendor's firewall and its own admit (`locket.requirements.firewall`).
+# address, which the edge's firewall admits, and so its vendor's.
 #
 # The relay runs as root with no capability, so it reads the files the kernel writes, root's alone.
 { self }:
@@ -46,8 +46,7 @@ let
 in
 {
   config = lib.mkIf (name != null && lib.elem "edge" config.locket.roles) {
-    # The edge's vendor's firewall, and its own, admit QUIC address discovery.
-    locket.requirements.firewall.udp = [ quic ];
+    networking.firewall.allowedUDPPorts = [ quic ];
 
     systemd.services.iroh-relay = {
       description = "the locket's relay";

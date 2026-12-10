@@ -288,7 +288,7 @@ impl Test {
     fn release(&self) -> Release {
         Release {
             components: self.directory.path().join("release"),
-            images: self.root().join("images"),
+            images: Some(self.root().join("images")),
         }
     }
 

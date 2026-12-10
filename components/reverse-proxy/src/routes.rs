@@ -160,6 +160,7 @@ mod tests {
             platform: Platform::Aarch64Linux,
             system: None,
             machine: None,
+            objects: None,
             network: network
                 .iter()
                 .map(|&(served, ports)| (served.to_owned(), ports.iter().copied().collect()))

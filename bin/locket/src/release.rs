@@ -23,8 +23,8 @@ pub const WASM: &str = "component.wasm";
 pub struct Release {
     /// The directory of the components, each `<name>/`.
     pub components: PathBuf,
-    /// The directory of the images.
-    pub images: PathBuf,
+    /// The directory of the images; `None` where the command is installed with none.
+    pub images: Option<PathBuf>,
 }
 
 impl Release {
@@ -132,7 +132,7 @@ mod tests {
         .expect("its world");
         let release = Release {
             components: directory.path().into(),
-            images: directory.path().into(),
+            images: None,
         };
         let stated = release.stated().expect("it reads");
         assert_eq!(stated.keys().collect::<Vec<_>>(), ["greeter"]);

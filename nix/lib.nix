@@ -1,0 +1,259 @@
+# lib.outputs: the outputs of a locket's flake, whose `flake.nix` is
+#
+#   {
+#     inputs.locket.url = "github:something-in-reality/locket";
+#     outputs = inputs: inputs.locket.lib.outputs inputs;
+#   }
+#
+# with each input its modules take. The flake's directory is the locket's: `locket.toml`, or a
+# chain's `chain/<name>.toml`; `modules/<module>/`; `users/<user>/`. The outputs are nix's standard
+# ones, `nixosConfigurations` and `darwinConfigurations`: each host's system, by the host's name,
+# or in a chain by `<locket>/<host>` where another locket of the chain states a host of that name;
+# and `locket`, what the `locket` command evaluates of the directory, once.
+#
+# A host's system is nixpkgs' `nixosSystem` or nix-darwin's `darwinSystem`, by its platform's
+# class, of: locket's module of the class; its name, platform, roles and users as the file states
+# them, its locket's name and relay, and each of its users as an account of its class; on an edge,
+# the firewall admitting HTTP, HTTPS and each port of every host's `locket.hostnames`; the module
+# of the class of each part its `modules` names, and of each of its users' `users/<user>`, each
+# given its attribute's name as its `_class`, so the module system refuses a module of another
+# class; and each file of those parts' `home/` in the home of each of its users, and of a user's
+# `home/` in that user's. Every module takes `inputs`, the flake's inputs.
+#
+# `locket` is `{ lockets; hosts; }`: each locket's file as nix reads it, `{ file; stated; }`, by
+# the locket's name; and each host of each locket as it evaluates, by the locket's name and then
+# the host's: its configuration's name, its system's store path and derivation, its platform,
+# `locket.hostnames`, each sealed file it reads by name with its owner, and the ports its own
+# firewall admits. The command reads every rule of the files from `stated`.
+{ self }:
+inputs:
+let
+  inherit (self.inputs.nixpkgs) lib;
+
+  directory = "${inputs.self}";
+
+  read = relative: builtins.fromTOML (builtins.readFile "${directory}/${relative}");
+
+  # The lockets of the directory, by name: `locket.toml`'s by its `[locket] name`, each
+  # `chain/<name>.toml` by its stem.
+  lockets =
+    let
+      of = file: {
+        inherit file;
+        stated = read file;
+      };
+      chain = lib.filterAttrs (name: type: type == "regular" && lib.hasSuffix ".toml" name) (
+        builtins.readDir "${directory}/chain"
+      );
+    in
+    if builtins.pathExists "${directory}/locket.toml" && builtins.pathExists "${directory}/chain" then
+      throw "the locket's directory holds `locket.toml` and `chain/`: expected one"
+    else if builtins.pathExists "${directory}/locket.toml" then
+      { ${(read "locket.toml").locket.name} = of "locket.toml"; }
+    else
+      lib.mapAttrs' (
+        name: _: lib.nameValuePair (lib.removeSuffix ".toml" name) (of "chain/${name}")
+      ) chain;
+
+  hostsOf = locket: lockets.${locket}.stated.hosts or { };
+
+  # The lockets that state each host's name, by the name.
+  stating = lib.zipAttrs (
+    lib.mapAttrsToList (locket: _: lib.mapAttrs (_: _: locket) (hostsOf locket)) lockets
+  );
+
+  named = locket: host: if lib.length stating.${host} > 1 then "${locket}/${host}" else host;
+
+  classOf = platform: if lib.hasSuffix "-darwin" platform then "darwin" else "nixos";
+
+  # The parts the entry `entry` of a host's `modules` names, by their paths in the directory: the
+  # part `<module>/<part>`, a directory with `default.nix` or a file `<part>.nix`; or each part of
+  # the module `<module>`.
+  parts =
+    entry:
+    let
+      path = "${directory}/modules/${entry}";
+      isPart =
+        name: type:
+        (type == "regular" && lib.hasSuffix ".nix" name)
+        || (type == "directory" && builtins.pathExists "${path}/${name}/default.nix");
+    in
+    if lib.hasInfix "/" entry then
+      if builtins.pathExists "${path}/default.nix" then
+        [ "modules/${entry}" ]
+      else
+        [ "modules/${entry}.nix" ]
+    else
+      map (name: "modules/${entry}/${name}") (
+        lib.attrNames (lib.filterAttrs isPart (builtins.readDir path))
+      );
+
+  # The modules of the part `relative` for a system of `class`: its attribute `class`, and each
+  # attribute that names no class, each with its attribute's name as `_class`. The part is copied
+  # to the store less its `home/` and `secrets/`, so a system changes only with what it takes.
+  part =
+    class: relative:
+    let
+      path = "${directory}/${relative}";
+      excluded = map (below: "${path}/${below}") [
+        "home"
+        "secrets"
+      ];
+      source = builtins.path {
+        inherit path;
+        name = "source";
+        filter = below: type: !(type == "directory" && lib.elem below excluded);
+      };
+      taken = lib.filterAttrs (
+        name: _:
+        name == class
+        || !lib.elem name [
+          "nixos"
+          "darwin"
+        ]
+      ) (import source);
+    in
+    lib.mapAttrsToList (
+      name: module:
+      lib.setDefaultModuleLocation relative {
+        _class = name;
+        imports = [ module ];
+      }
+    ) taken;
+
+  # The module placing each file below the `home/` of `relative` in the home of each of `users`.
+  home =
+    relative: users:
+    let
+      root = "${directory}/${relative}/home";
+      placed =
+        file:
+        let
+          path = builtins.unsafeDiscardStringContext (lib.removePrefix "${root}/" (toString file));
+          source = builtins.path {
+            path = file;
+            name = "source";
+          };
+        in
+        lib.setDefaultModuleLocation "${relative}/home/${path}" {
+          hjem.users = lib.genAttrs users (_: {
+            files.${path}.source = source;
+          });
+        };
+    in
+    lib.optionals (builtins.pathExists root) (map placed (lib.filesystem.listFilesRecursive root));
+
+  # The system of the host `name`, stated as `host` by the locket `locket`, read as `of`, whose
+  # systems are `composed`, by host.
+  system =
+    locket: of: composed: name: host:
+    let
+      class = classOf host.platform;
+      taken = lib.concatMap parts host.modules;
+      # The ports of every host's hostnames, which an edge serves.
+      forwarded = lib.concatMap (
+        other:
+        lib.concatMap (hostname: map lib.toInt (lib.attrNames hostname.ports)) (
+          lib.attrValues other.config.locket.hostnames
+        )
+      ) (lib.attrValues composed);
+    in
+    {
+      nixos = self.inputs.nixpkgs.lib.nixosSystem;
+      darwin = self.inputs.nix-darwin.lib.darwinSystem;
+    }
+    .${class}
+      {
+        specialArgs = { inherit inputs; };
+        modules = [
+          self."${class}Modules".default
+          (lib.setDefaultModuleLocation of.file {
+            nixpkgs.hostPlatform = host.platform;
+            networking.hostName = name;
+            locket = {
+              inherit (host) roles users;
+              name = locket;
+              relay = of.stated.locket.relay or null;
+            };
+            users.users = lib.genAttrs host.users (
+              user:
+              {
+                nixos.isNormalUser = lib.mkDefault true;
+                darwin.home = lib.mkDefault "/Users/${user}";
+              }
+              .${class}
+            );
+          })
+        ]
+        ++ lib.optional (class == "nixos" && lib.elem "edge" host.roles) (
+          lib.setDefaultModuleLocation of.file {
+            networking.firewall.allowedTCPPorts = [
+              80
+              443
+            ]
+            ++ forwarded;
+          }
+        )
+        ++ lib.concatMap (part class) (taken ++ map (user: "users/${user}") host.users)
+        ++ lib.concatMap (relative: home relative host.users) taken
+        ++ lib.concatMap (user: home "users/${user}" [ user ]) host.users;
+      };
+
+  systems = lib.mapAttrs (
+    locket: of:
+    let
+      composed = lib.mapAttrs (system locket of composed) (hostsOf locket);
+    in
+    composed
+  ) lockets;
+
+  configurations =
+    class:
+    lib.listToAttrs (
+      lib.concatLists (
+        lib.mapAttrsToList (
+          locket: _:
+          lib.mapAttrsToList (host: _: lib.nameValuePair (named locket host) systems.${locket}.${host}) (
+            lib.filterAttrs (_: host: classOf host.platform == class) (hostsOf locket)
+          )
+        ) lockets
+      )
+    );
+
+  # The host `host` of the locket `locket` as the command reads it.
+  evaluated =
+    locket: host:
+    let
+      inherit (systems.${locket}.${host}) config;
+      toplevel = config.system.build.toplevel;
+      firewall = config.networking.firewall or { };
+      ports = stated: lib.sort lib.lessThan (lib.unique stated);
+    in
+    {
+      configuration = named locket host;
+      system = {
+        path = toplevel.outPath;
+        derivation = toplevel.drvPath;
+      };
+      platform = config.nixpkgs.hostPlatform.system;
+      hostnames = lib.mapAttrs (_: hostname: {
+        inherit (hostname) ports;
+        records = map (record: { inherit (record) type value; }) hostname.records;
+      }) config.locket.hostnames;
+      secrets = lib.mapAttrs (_: secret: secret.owner) config.locket.secrets;
+      firewall = {
+        tcp = ports (firewall.allowedTCPPorts or [ ]);
+        udp = ports (firewall.allowedUDPPorts or [ ]);
+      };
+    };
+in
+{
+  nixosConfigurations = configurations "nixos";
+  darwinConfigurations = configurations "darwin";
+  locket = {
+    inherit lockets;
+    hosts = lib.mapAttrs (
+      locket: _: lib.mapAttrs (host: _: evaluated locket host) (hostsOf locket)
+    ) lockets;
+  };
+}

@@ -1,7 +1,7 @@
-# The locket `two` of the fixture chain: exeter, whose two parts state one name.
+# The locket `two` of the fixture chain: exeter, whose name `one` also states.
 
 [hosts.exeter]
 platform = "x86_64-linux"
 roles    = ["log"]
-modules  = ["mail/server", "mail/again"]
+modules  = []
 users    = []

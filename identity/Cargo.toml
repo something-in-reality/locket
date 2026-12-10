@@ -23,6 +23,10 @@ getrandom.workspace = true
 hex.workspace = true
 iroh-base.workspace = true
 postcard.workspace = true
+# A principal's P-256 key, its JWK, its OIDC tokens and its signatures.
+p256.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 # The structural hash of a `Name` and an `Id`, which `schema` pins.
 postcard-schema.workspace = true
 serde.workspace = true

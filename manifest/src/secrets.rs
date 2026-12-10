@@ -1,9 +1,10 @@
 //! The sealed files each host reads, and where each is placed on it.
 //!
-//! A unit's file is a part's that the host is: `modules/<module>/<part>/secrets/<name>.secret`.
-//! A user's is the user's own, `users/<user>/secrets/<name>.secret`, or else a part's of that
-//! name. Each is a setting of the component on the host that places sealed files, the one whose
-//! world exports `locket:secrets/opener`: a unit's by its name, a user's by `<user>/<name>`.
+//! A host reads each of its `locket.secrets`. One with no owner is a part's that the host is:
+//! `modules/<module>/<part>/secrets/<name>.secret`. One with an owner is the owner's own,
+//! `users/<owner>/secrets/<name>.secret`, or else a part's of that name. Each is a setting of the
+//! component on the host that places sealed files, the one whose world exports
+//! `locket:secrets/opener`: by its name, or an owner's by `<owner>/<name>`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -12,8 +13,7 @@ use schema::Name;
 use schema::interface::OPENER;
 
 use crate::{
-    Error, Evaluated, Files, Host, Locket, SecretFile, SecretName, Secrets, Stated, UserName,
-    declare,
+    Error, Evaluated, Files, Host, Locket, SecretFile, SecretName, Stated, UserName, declare,
 };
 
 /// A sealed file a host reads, as the setting of the component that places it.
@@ -32,7 +32,7 @@ pub struct Secret {
 /// What a person reads of the files, which changes nothing.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Note {
-    /// A user of a host reads a secret no file holds, and does not read it.
+    /// The owner of a secret a host reads holds no file of it, and no part does.
     Unsealed {
         /// The host.
         host: Name,
@@ -61,12 +61,12 @@ impl fmt::Display for Note {
 
 /// Returns each sealed file each host of `locket`, of `files`, reads as `evaluated` states,
 /// placed by the component of `release` on the host that exports
-/// `locket:secrets/opener`; and the notes of each user's secret no file holds and each file no
+/// `locket:secrets/opener`; and the notes of each owned secret no file holds and each file no
 /// host of any locket of `files` reads.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Unsealed`] for a unit's secret no part of the host holds,
+/// Returns [`Error::Unsealed`] for a secret with no owner that no part of the host holds,
 /// [`Error::SealedTwice`] for a secret several of the files it may be read from hold, and
 /// [`Error::Unopened`] for a host that reads secrets and runs no one component that places them.
 pub fn secrets(
@@ -83,38 +83,30 @@ pub fn secrets(
         let Some(evaluation) = evaluations.get(name) else {
             continue;
         };
-        let read = &evaluation.secrets;
         let mut held = Vec::new();
-        for service in &read.services {
-            let secret: SecretName = service.parse()?;
-            let file =
-                part(&files.sealed, name, host, &secret)?.ok_or_else(|| Error::Unsealed {
-                    host: name.clone(),
-                    secret: secret.clone(),
-                })?;
-            held.push((file, secret.to_string()));
-        }
-        for (user, names) in &read.users {
-            let user: UserName = user.parse()?;
-            for secret in names {
-                let secret: SecretName = secret.parse()?;
-                let own = SecretFile::User {
-                    user: user.clone(),
-                    name: secret.clone(),
-                };
-                let file = if files.sealed.contains(&own) {
-                    Some(own)
-                } else {
-                    part(&files.sealed, name, host, &secret)?
-                };
-                match file {
-                    Some(file) => held.push((file, format!("{user}/{secret}"))),
-                    None => notes.push(Note::Unsealed {
+        for (secret, owner) in &evaluation.secrets {
+            let own = owner.as_ref().map(|user| SecretFile::User {
+                user: user.clone(),
+                name: secret.clone(),
+            });
+            let file = match own {
+                Some(own) if files.sealed.contains(&own) => Some(own),
+                _ => part(&files.sealed, name, host, secret)?,
+            };
+            match (file, owner) {
+                (Some(file), None) => held.push((file, secret.to_string())),
+                (Some(file), Some(user)) => held.push((file, format!("{user}/{secret}"))),
+                (None, None) => {
+                    return Err(Error::Unsealed {
                         host: name.clone(),
-                        user: user.clone(),
-                        secret,
-                    }),
+                        secret: secret.clone(),
+                    });
                 }
+                (None, Some(user)) => notes.push(Note::Unsealed {
+                    host: name.clone(),
+                    user: user.clone(),
+                    secret: secret.clone(),
+                }),
             }
         }
         if held.is_empty() {
@@ -160,39 +152,30 @@ pub fn secrets(
     Ok((secrets, notes))
 }
 
-/// Returns each file of `sealed` the host stated as `host`, which reads `read`, may read: a
-/// user's own file of a secret, or else each part's of its name; and each part's of a unit's.
+/// Returns each file of `sealed` the host stated as `host`, which reads `read`, may read: an
+/// owner's own file of a secret, or else each part's of its name.
 fn reads<'a>(
     sealed: &'a BTreeSet<SecretFile>,
     host: &'a Host,
-    read: &'a Secrets,
+    read: &'a BTreeMap<SecretName, Option<UserName>>,
 ) -> impl Iterator<Item = &'a SecretFile> {
-    let parts = move |secret: &'a str| {
-        sealed.iter().filter(move |file| match file {
+    read.iter().flat_map(move |(secret, owner)| {
+        let own = sealed.iter().find(move |file| match (file, owner) {
+            (SecretFile::User { user, name }, Some(owner)) => user == owner && name == secret,
+            _ => false,
+        });
+        let parts = sealed.iter().filter(move |file| match file {
             SecretFile::Module { module, part, name } => {
-                name.as_str() == secret
-                    && host.modules.iter().any(|entry| entry.takes(module, part))
+                name == secret && host.modules.iter().any(|entry| entry.takes(module, part))
             }
             SecretFile::User { .. } | SecretFile::Token { .. } => false,
-        })
-    };
-    let services = read.services.iter().flat_map(move |secret| parts(secret));
-    let users = read.users.iter().flat_map(move |(user, names)| {
-        names.iter().flat_map(move |secret| {
-            let own = sealed.iter().find(move |file| match file {
-                SecretFile::User { user: owner, name } => {
-                    owner.as_str() == user && name.as_str() == secret
-                }
-                SecretFile::Module { .. } | SecretFile::Token { .. } => false,
-            });
-            let parts: Box<dyn Iterator<Item = &'a SecretFile> + 'a> = match own {
-                Some(own) => Box::new(std::iter::once(own)),
-                None => Box::new(parts(secret)),
-            };
-            parts
-        })
-    });
-    services.chain(users)
+        });
+        let read: Box<dyn Iterator<Item = &'a SecretFile> + 'a> = match own {
+            Some(own) => Box::new(std::iter::once(own)),
+            None => Box::new(parts),
+        };
+        read
+    })
 }
 
 /// Returns the file of a part the host `name`, stated as `host`, is that holds `secret`, of

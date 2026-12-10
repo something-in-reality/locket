@@ -1,0 +1,16 @@
+package locket:object@1.0.0;
+
+/// The store of a host of the role `object`, which `object` of another host reads and writes
+/// through. Native in every kernel.
+interface object {
+    use locket:component/types@1.0.0.{error};
+
+    /// Returns the bytes `start` to `end` inclusive of the content whose BLAKE3 hash is `hash`,
+    /// 64 hexadecimal digits; to the content's end where `end` is past it.
+    read: async func(hash: string, start: u64, end: u64)
+        -> result<tuple<stream<u8>, future<result<_, error>>>, error>;
+
+    /// Keeps `content`, and returns its BLAKE3 hash, 64 hexadecimal digits, and its size.
+    write: async func(content: tuple<stream<u8>, future<result<_, error>>>)
+        -> result<tuple<string, u64>, error>;
+}

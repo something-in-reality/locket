@@ -1,16 +1,15 @@
-# The base image of each Linux platform, `packages.<system>.image`: NixOS with the kernel and no
-# component, on this flake's nixpkgs with its release as state version, as the raw GPT disk
-# systemd-repart writes in the build sandbox, compressed by image.repart's own zstd step into
-# `base-<system>.raw.zst`.
-# It boots, takes its credential from /boot/locket, and runs `locket-kernel`, which waits for its
-# declaration. The operator stamps a copy with a host's credential on its ESP.
+# The base image of each Linux platform, `packages.<system>.image`: NixOS with locket and no
+# credential, generic to every locket, as the raw GPT disk systemd-repart writes in the build
+# sandbox, compressed with zstd into `base-<system>.raw.zst`. It boots and runs `locketd`, which
+# takes systemd's credential `locket` (nixos.nix) and waits for its declaration.
 #
-# The ESP holds systemd-boot at the fallback path, one entry booting the system, and its kernel and
-# initrd. The partition `persist` holds the system's closure, nix's database of it, and the
-# system profile with the system as its first generation, so the first boot is an ordinary boot. The first switch
+# The ESP holds systemd-boot at the fallback path, one entry booting the system, and its kernel
+# and initrd; a machine's credential is written beside them, at `loader/credentials/locket.cred`.
+# The partition `persist` holds the system's closure, nix's database of it, and the system profile
+# with the system as its first generation, so the first boot is an ordinary boot. The first switch
 # writes systemd-boot-builder.py's own entries, and its garbage collection removes the image's
-# entry, kernel and initrd: it removes each file of /EFI/nixos and each entry matching
-# `nixos-.+\.conf` that no generation's entry names.
+# entry, kernel and initrd: each file of /EFI/nixos and each entry matching `nixos-.+\.conf` that
+# no generation's entry names.
 { self, inputs, ... }:
 {
   perSystem =

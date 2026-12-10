@@ -548,7 +548,9 @@ pub(crate) mod tests {
         assert_eq!(machine.provider, name("google-cloud"));
         assert_eq!(machine.account, "acme");
         let inline = |table: &str| -> toml::Table {
-            format!("settings = {table}").parse().expect("an inline TOML table")
+            format!("settings = {table}")
+                .parse()
+                .expect("an inline TOML table")
         };
         let stated = "{ zone = \"us-central1-a\", disk = \"50GiB\", \
                       snapshots = { every = \"1d\", keep = \"14d\" }, cores = 4 }";

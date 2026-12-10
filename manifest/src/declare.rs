@@ -320,13 +320,15 @@ pub fn declare(
                     vendor: vendor.clone(),
                 });
             }
-            let ports = evaluation.map_or(
-                machine::Ports {
+            // The vendor's firewall admits what an edge's own firewall admits, and nothing to any
+            // other host.
+            let ports = match evaluation {
+                Some(evaluation) if host.roles.contains(&Role::Edge) => evaluation.firewall.clone(),
+                _ => machine::Ports {
                     tcp: Vec::new(),
                     udp: Vec::new(),
                 },
-                |evaluation| evaluation.firewall.clone(),
-            );
+            };
             let account = machines.entry(vendor.clone()).or_default();
             account
                 .entry(made.account.clone())
@@ -345,6 +347,7 @@ pub fn declare(
             platform: host.platform,
             system: evaluation.map(|evaluation| evaluation.built()),
             machine: host.machine.clone(),
+            objects: None,
             network: evaluation
                 .map(|evaluation| network(evaluation))
                 .unwrap_or_default(),

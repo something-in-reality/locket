@@ -14,7 +14,7 @@ workspace = true
 path = "src/lib.rs"
 
 [[bin]]
-name = "locket-kernel"
+name = "locketd"
 path = "src/main.rs"
 
 [features]
@@ -23,7 +23,6 @@ path = "src/main.rs"
 # compiled once; compilations kept in wasmtime's cache on disk.
 test-utils = [
   "net/test-utils",
-  "blob/test-utils",
   "wasmtime/cache",
   "dep:hex",
   "dep:tempfile",
@@ -35,11 +34,11 @@ schema.workspace = true
 # The endpoint a kernel reaches the others on, a request's message and its pipes.
 net.workspace = true
 log.workspace = true
-blob.workspace = true
+object.workspace = true
 ssh.workspace = true
-# The ALPN of the protocol of the host's blob store.
-iroh-blobs.workspace = true
 serde.workspace = true
+# Each component's P-256 key, which `locket:identity` signs with.
+p256.workspace = true
 postcard.workspace = true
 bytes.workspace = true
 futures.workspace = true
@@ -58,10 +57,10 @@ tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "r
 tokio-util = { workspace = true, features = ["io", "rt"] }
 thiserror.workspace = true
 tracing.workspace = true
-# `locket-kernel`: its arguments, and its diagnostics on standard error.
+# `locketd`: its arguments, and its diagnostics on standard error.
 clap.workspace = true
 tracing-subscriber.workspace = true
-# `locket-kernel`'s readiness, told to systemd.
+# `locketd`'s readiness, told to systemd.
 sd-notify.workspace = true
 # The test locket: its root seed, its directories.
 hex = { workspace = true, optional = true }

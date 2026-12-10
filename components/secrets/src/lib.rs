@@ -10,8 +10,14 @@
 //! before it takes its name.
 //! The kernel starts it again when a declaration changes its settings, so the directory holds
 //! those of the newest.
+//!
+//! Its setting [`TOKENS`] names the files it keeps fresh tokens in, each a line of the file's
+//! path and the audience of its token: a bucket's services exchange the token at the bucket's
+//! vendor (workload identity federation). It writes each, then again each [`REFRESH`], as
+//! `locket:identity` signs them for it; its grant names each audience.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use bindings::exports::wasi::cli::run::Guest;
 use locket::config::store;
@@ -21,6 +27,35 @@ use wasip3::filesystem::preopens;
 use wasip3::filesystem::types::{
     Descriptor, DescriptorFlags, DescriptorType, ErrorCode, OpenFlags, PathFlags,
 };
+
+/// The setting that names the files of tokens: a line of each file's path and its audience.
+pub const TOKENS: &str = "tokens";
+
+/// How often each token is written again: twice in its hour.
+pub const REFRESH: Duration = Duration::from_secs(30 * 60);
+
+/// The wait before a token not signed is asked for again.
+const AGAIN: Duration = Duration::from_secs(30);
+
+/// Returns the files of tokens `setting` names, each its path and its audience.
+///
+/// # Errors
+///
+/// Returns [`Error::Reject`] where a line is not a path and an audience, or the path names no
+/// file.
+pub fn tokens(setting: &str) -> Result<Vec<(String, String)>> {
+    setting
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let (path, audience) = line.trim().split_once(' ').ok_or_else(|| {
+                Error::Reject(format!("`{line}` is no token's path and audience"))
+            })?;
+            file(path)?;
+            Ok((path.to_owned(), audience.trim().to_owned()))
+        })
+        .collect()
+}
 
 /// What a run does to the directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -32,8 +67,9 @@ pub struct Plan {
 }
 
 /// Returns what places `settings` in a directory that holds the files `present`, each by its path
-/// below the directory with its content: a file of each setting but the kernel's, and no other.
-/// A setting whose file holds its value already is not written.
+/// below the directory with its content: a file of each setting but the kernel's and
+/// [`TOKENS`], the files of tokens `kept`, and no other. A setting whose file holds its value
+/// already is not written.
 ///
 /// # Errors
 ///
@@ -42,15 +78,16 @@ pub struct Plan {
 pub fn plan(
     settings: impl IntoIterator<Item = (String, String)>,
     present: BTreeMap<String, Vec<u8>>,
+    kept: &BTreeSet<String>,
 ) -> Result<Plan> {
     let settings: BTreeMap<String, String> = settings
         .into_iter()
-        .filter(|(name, _)| !locket::schema::setting::is_kernels(name))
+        .filter(|(name, _)| !locket::schema::setting::is_kernels(name) && name != TOKENS)
         .map(|(name, value)| file(&name).map(|()| (name, value)))
         .collect::<Result<_>>()?;
     let removals = present
         .keys()
-        .filter(|path| !settings.contains_key(*path))
+        .filter(|path| !settings.contains_key(*path) && !kept.contains(*path))
         .cloned()
         .collect();
     let writes = settings
@@ -85,16 +122,51 @@ struct Secrets;
 
 impl Guest for Secrets {
     async fn run() -> std::result::Result<(), ()> {
-        place()
+        let tokens = match store::get(TOKENS) {
+            Ok(setting) => tokens(&setting.unwrap_or_default()),
+            Err(error) => Err(Error::from(error)),
+        };
+        let tokens = tokens.map_err(|error| eprintln!("tokens not read: {error}"))?;
+        let kept: BTreeSet<String> = tokens.iter().map(|(path, _)| path.clone()).collect();
+        place(&kept)
             .await
-            .map_err(|error| eprintln!("settings not placed: {error}"))
+            .map_err(|error| eprintln!("settings not placed: {error}"))?;
+        if tokens.is_empty() {
+            return Ok(());
+        }
+        loop {
+            let wait = match refresh(&tokens).await {
+                Ok(()) => REFRESH,
+                Err(error) => {
+                    eprintln!("tokens not written: {error}");
+                    AGAIN
+                }
+            };
+            sleep(wait).await;
+        }
     }
 }
 
-/// Places the settings in the directory.
-async fn place() -> Result<()> {
+/// Writes a fresh token in each file of `tokens`.
+async fn refresh(tokens: &[(String, String)]) -> Result<()> {
     let directory = directory()?;
-    let plan = plan(store::get_all()?, files(&directory).await?)?;
+    for (path, audience) in tokens {
+        let token = locket_identity::token(audience.clone()).await?;
+        write(&directory, path, token.as_bytes()).await?;
+    }
+    Ok(())
+}
+
+/// Waits `duration` on `wasi:clocks`.
+async fn sleep(duration: Duration) {
+    let nanoseconds = u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
+    wasip3::clocks::monotonic_clock::wait_for(nanoseconds).await;
+}
+
+/// Places the settings in the directory, keeping the files of tokens `kept`.
+async fn place(kept: &BTreeSet<String>) -> Result<()> {
+    let directory = directory()?;
+    let plan = plan(store::get_all()?, files(&directory).await?, kept)?;
     for (name, value) in &plan.writes {
         write(&directory, name, value.as_bytes()).await?;
     }
@@ -215,6 +287,9 @@ async fn write(directory: &Descriptor, name: &str, content: &[u8]) -> Result<()>
         .map_err(failed)
 }
 
+/// `locket:identity`, as the component imports it.
+use bindings::locket::identity::identity as locket_identity;
+
 /// wit-bindgen's bindings of the world in `world.wit`, and the exports of [`Secrets`].
 mod bindings {
     #![allow(unsafe_code)]
@@ -230,6 +305,8 @@ mod bindings {
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
             "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
+            "locket:component/types@1.0.0": ::locket::component::types,
+            "locket:identity/identity@1.0.0": generate,
             "wasi:cli/run@0.3.2": generate,
             "locket:secrets/opener@1.0.0": generate,
         },
@@ -271,6 +348,7 @@ mod tests {
                 ("dyl/git-token", "ghp_1"),
             ]),
             present,
+            &BTreeSet::new(),
         );
         let expected = Plan {
             writes: settings(&[
@@ -296,6 +374,7 @@ mod tests {
         let plan = plan(
             settings(&[("token", "re_123"), ("dyl/git-token", "ghp_1")]),
             present,
+            &BTreeSet::new(),
         );
         let expected = Plan {
             writes: settings(&[("dyl/git-token", "ghp_1")])
@@ -310,7 +389,7 @@ mod tests {
     fn a_run_that_changes_no_setting_changes_no_file() {
         let given = settings(&[("token", "re_123"), ("dyl/git-token", "ghp_1")]);
         let present = present(&[("token", "re_123"), ("dyl/git-token", "ghp_1")]);
-        assert_eq!(plan(given, present), Ok(Plan::default()));
+        assert_eq!(plan(given, present, &BTreeSet::new()), Ok(Plan::default()));
     }
 
     #[test]
@@ -327,7 +406,7 @@ mod tests {
             ("key", "00"),
             ("a", "b"),
         ]);
-        let plan = plan(given, present(&[("host", "edge")])).expect("a plan");
+        let plan = plan(given, present(&[("host", "edge")]), &BTreeSet::new()).expect("a plan");
         assert_eq!(plan.writes.keys().collect::<Vec<_>>(), ["a"]);
         assert_eq!(plan.removals, ["host".to_owned()].into());
     }
@@ -337,8 +416,28 @@ mod tests {
         for name in [
             "", ".", "..", ".hidden", "a/", "/a", "a//b", "a/../b", "a/.b", "a\0b",
         ] {
-            let refused = plan(settings(&[(name, "v")]), BTreeMap::new());
+            let refused = plan(settings(&[(name, "v")]), BTreeMap::new(), &BTreeSet::new());
             assert!(matches!(refused, Err(Error::Reject(_))), "{name:?}");
         }
+    }
+
+    // A file of a token is kept, and the setting that names it is no file.
+    #[test]
+    fn a_file_of_a_token_is_kept_and_its_setting_is_no_file() {
+        let kept: BTreeSet<String> = ["buckets/backup/token".to_owned()].into();
+        let present = present(&[("buckets/backup/token", "eyJ")]);
+        let given = settings(&[(TOKENS, "buckets/backup/token //iam.googleapis.com/x")]);
+        assert_eq!(plan(given, present, &kept), Ok(Plan::default()));
+    }
+
+    // A line of the setting of tokens is a file's path and its audience.
+    #[test]
+    fn each_token_is_a_path_and_an_audience() {
+        assert_eq!(
+            tokens("buckets/backup/token aud\n\n"),
+            Ok(vec![("buckets/backup/token".to_owned(), "aud".to_owned())])
+        );
+        assert!(tokens("../token aud").is_err());
+        assert!(tokens("token").is_err());
     }
 }

@@ -110,13 +110,9 @@ impl ResolvesServerCert for Certificates {
     }
 }
 
-/// Returns the provider every connection's TLS takes: rustls's ring provider.
-#[expect(
-    deprecated,
-    reason = "ring, which builds for wasm32-wasip3, has no post-quantum key exchange"
-)]
+/// Returns the provider every connection's TLS takes: rustls's aws-lc-rs provider.
 pub(crate) fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 /// Returns the server's configuration: TLS 1.3 and 1.2, ALPN `h2`, `http/1.1` and `acme-tls/1`,

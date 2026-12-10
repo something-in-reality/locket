@@ -2,8 +2,8 @@
 //!
 //! A request is one message: its value the postcard of its [`Head`] and its values, and its
 //! streams the request's. Its answer is the postcard of the values, or of the target's error, and
-//! the response's streams. Beside requests, the endpoint accepts the streams of the log's protocol
-//! and of iroh-blobs', from a member alone: a stream of the log's is from `log` of the host the
+//! the response's streams. Beside requests, the endpoint accepts the streams of the log's protocol,
+//! from a member alone: a stream of the log's is from `log` of the host the
 //! declaration lists with the peer's key, or from the operator.
 
 use std::sync::Weak;
@@ -67,8 +67,8 @@ pub(crate) async fn call(
 }
 
 /// Hands each request that arrives at `endpoint` to the kernel `inner`, with the peer's
-/// principal, and each stream of the log's protocol from a member to its `log`, and of
-/// iroh-blobs' to its `blob`. Returns once the endpoint is closed or the kernel dropped.
+/// principal, and each stream of the log's protocol from a member to its `log`. Returns once
+/// the endpoint is closed or the kernel dropped.
 pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
     while let Some(incoming) = endpoint.accept().await {
         let Some(inner) = inner.upgrade() else {
@@ -90,9 +90,6 @@ pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
                     let from = inner.principal(peer, &Name::from_static(native::LOG));
                     let log = inner.natives.log.clone();
                     tokio::spawn(async move { log.serve(from, stream).await });
-                } else if alpn == iroh_blobs::ALPN {
-                    let blob = inner.natives.blob.clone();
-                    tokio::spawn(async move { blob.serve(stream).await });
                 }
             }
             Incoming::Stream { .. } => {}

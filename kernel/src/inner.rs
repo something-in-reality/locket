@@ -11,7 +11,7 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use futures::future::BoxFuture;
 use identity::{Credential, EndpointId, Host, Id, Locket, Seed};
@@ -22,11 +22,13 @@ use schema::native::{self, Request as _};
 use schema::{Error, Name, Placement, Principal, Result};
 use tokio::sync::{Notify, mpsc, watch};
 use wasmtime::component::{Accessor, Instance};
+use wasmtime_wasi::HostWallClock;
 
 use crate::clock::Clock;
 use crate::instance::{Jobs, Placed, Shown, Slot};
 use crate::link::Target;
 use crate::native::Natives;
+use crate::signer::{Objects, Signer};
 #[cfg(feature = "test-utils")]
 use crate::web::Vendor;
 use crate::wire::{self, Head};
@@ -96,6 +98,15 @@ impl Identity {
                 host: credential.names().host.clone(),
             }),
             Identity::Operator { .. } => Principal::Operator,
+        }
+    }
+
+    /// Returns the P-256 key of the component `component` of this kernel: its seed's on a host,
+    /// and the locket's on the operator's, whose components act as the operator.
+    pub(crate) fn p256_key(&self, component: &Name) -> p256::ecdsa::SigningKey {
+        match self {
+            Identity::Host(credential) => credential.seed().component(component).p256_key(),
+            Identity::Operator { seed, .. } => seed.p256_key(),
         }
     }
 
@@ -176,6 +187,8 @@ pub(crate) struct Inner {
     /// The directory of the release's components, where it has one.
     pub(crate) release: Option<PathBuf>,
     pub(crate) clock: Arc<dyn Clock>,
+    /// The same clock's wall time, which tokens are issued at.
+    pub(crate) wall: Arc<dyn HostWallClock + Send + Sync>,
     pub(crate) seed: Option<u64>,
     pub(crate) directories: Directories,
     pub(crate) natives: Natives,
@@ -232,7 +245,6 @@ impl Inner {
             clock,
             wall,
             room,
-            collect,
             seed,
             #[cfg(feature = "test-utils")]
             vendors,
@@ -247,18 +259,20 @@ impl Inner {
             endpoint.clone(),
             wall.clone(),
         );
-        let room = room.unwrap_or_else(|| Room::Disk(state.join(native::BLOB)));
-        let blob = blob::Component::open(
+        let room = room.unwrap_or_else(|| Room::Disk(state.join(native::OBJECT)));
+        let made = Arc::new(OnceLock::new());
+        let named = Name::from_static(native::OBJECT);
+        let objects = Objects {
+            inner: made.clone(),
+            signer: Signer::of(&identity, &named, wall.clone()),
+        };
+        let object = object::Component::open(
             host.clone(),
-            identity.locket(),
-            log.log(identity.principal(&Name::from_static(native::BLOB))),
-            endpoint.clone(),
+            log.log(identity.principal(&named)),
             room,
-            wall,
-            collect,
+            objects,
         )
-        .await
-        .map_err(crate::Error::Blob)?;
+        .map_err(crate::Error::Object)?;
         let ssh = match &identity {
             Identity::Host(credential) => {
                 let keys = ssh::Keys::from(credential.seed());
@@ -270,7 +284,7 @@ impl Inner {
         let own = log.log(identity.principal(&Name::from_static(native::KERNEL)));
         let natives = Natives {
             log,
-            blob,
+            object,
             proc,
             ssh,
         };
@@ -283,6 +297,7 @@ impl Inner {
             endpoint,
             release,
             clock,
+            wall,
             seed,
             directories,
             natives,
@@ -297,6 +312,7 @@ impl Inner {
             diagnostics,
             stopped: AtomicBool::new(false),
         });
+        drop(made.set(Arc::downgrade(&inner)));
         if let Ok(bytes) = std::fs::read(inner.kept_file())
             && let Ok(signed) = schema::decode::<Signed>(&bytes)
             && let Err(error) = inner.declare(signed)
@@ -395,7 +411,7 @@ impl Inner {
         }
         *lock(&self.kept) = Some((signed, declaration.clone()));
         self.natives.log.apply(&declaration);
-        self.natives.blob.apply(&declaration);
+        self.natives.object.apply(&declaration);
         self.applied.send_replace(Some(declaration));
         self.run();
         Ok(())
@@ -613,7 +629,7 @@ impl Inner {
         }
         self.admit(&principal, &request)?;
         if self.native(&request.target) {
-            return crate::native::handle(self, &principal, &request, message);
+            return crate::native::handle(self, &principal, &request, message).await;
         }
         let jobs = self.jobs(&request.target)?;
         if request.interface == HTTP_HANDLER {
@@ -649,7 +665,7 @@ impl Inner {
         let own = [
             native::KERNEL,
             native::LOG,
-            native::BLOB,
+            native::OBJECT,
             native::PROC,
             native::SSH,
         ];
@@ -841,6 +857,7 @@ mod tests {
             platform: Platform::X86_64Linux,
             system: None,
             machine: None,
+            objects: None,
             network: BTreeMap::new(),
         };
         let mut declaration = Declaration {
@@ -866,7 +883,7 @@ mod tests {
         let endpoint = net::Network::new(0).endpoint(EndpointId::from(credential.seed().id()));
         let kernel = Kernel::host(credential, endpoint, directories)
             .release(&release)
-            .room(Room::Memory(u64::MAX))
+            .room(Room::Memory)
             .start()
             .await
             .expect("the kernel starts");

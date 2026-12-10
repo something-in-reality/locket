@@ -40,7 +40,6 @@ use kernel::test::{Builder, Locket};
 use proxy_header::{ParseConfig, ProxyHeader};
 use rustls::pki_types::CertificateDer;
 use schema::Event as _;
-use schema::blob::Object;
 use schema::certificate::{self, Certificate};
 use schema::declaration::{Setting, Signed, Sockets, Use, World};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -80,9 +79,6 @@ const RELAY: &str = "relay.example.org";
 
 /// A name the declaration does not state.
 const UNKNOWN: &str = "unknown.example.org";
-
-/// The length of the large response, in bytes: 50 MiB.
-const LARGE: usize = 50 << 20;
 
 /// Returns a `GET` of `path` at `name`, which carries its name in `Host`.
 fn get(name: &str, path: &str) -> http::request::Builder {
@@ -609,35 +605,6 @@ async fn port_80_redirects_to_https() {
     let (status, headers, _) = until(plain).await;
     assert_eq!(status, StatusCode::PERMANENT_REDIRECT);
     assert_eq!(headers[LOCATION], "https://app.example.org/a?b=c");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_response_s_stream_of_50_mib_passes_through_the_proxy_bounded_to_its_memory() {
-    const MEMORY: u64 = 32 << 20;
-    let test = built(First::Lasting, |builder| {
-        builder.edit(PROXY, |proxy| proxy.memory = MEMORY)
-    })
-    .await;
-    let bytes: Vec<u8> = (0..LARGE).map(|index| (index % 251) as u8).collect();
-    let added = test.locket.blob(EDGE).add(bytes.clone()).await;
-    let object = Object {
-        hash: added.expect("the store adds"),
-        size: LARGE as u64,
-    };
-    test.put(&TRANSCRIPTS, "large.bin", Some(schema::encode(&object)))
-        .await;
-    let proof = Proof {
-        workload: "large".into(),
-        steps: 1,
-        transcript: "large.bin".into(),
-    };
-    test.put(&Proof::TOPIC, "large", Some(schema::encode(&proof)))
-        .await;
-    let ((status, _, body), _) = test.served(|| get(APP, "/transcript/large")).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(LARGE as u64 > MEMORY);
-    assert_eq!(body.len(), LARGE);
-    assert!(body == bytes, "the body is the object's bytes");
 }
 
 #[tokio::test(flavor = "multi_thread")]

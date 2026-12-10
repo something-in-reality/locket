@@ -23,6 +23,7 @@ use wasmtime_wasi_config::{WasiConfig, WasiConfigVariables};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
 use crate::inner::Inner;
+use crate::signer::{self, Signer};
 use crate::{engine, link, names, proc, web};
 
 /// What an instance's store holds: its WASI context within its grants, the table its resources
@@ -39,8 +40,10 @@ pub(crate) struct State {
     config: WasiConfigVariables,
     /// What `log` reaches: the topics its grant names, as the component reads and writes them.
     pub(crate) log: log::Context,
-    /// What `blob` reaches: the containers its grant names.
-    pub(crate) blob: blob::Context,
+    /// What `object` reaches: the containers its grant names.
+    pub(crate) object: object::Context,
+    /// What `locket:identity` signs with: the component's key, within its grant's audiences.
+    pub(crate) identity: Signer,
     /// What `proc` reaches: the programs its grant names.
     pub(crate) proc: proc::Granted,
     pub(crate) memory: Memory,
@@ -147,7 +150,8 @@ impl State {
             log: natives
                 .log
                 .context(principal.clone(), grants.topics.clone()),
-            blob: natives.blob.context(principal, grants.containers.clone()),
+            object: natives.object.context(principal, grants.containers.clone()),
+            identity: Signer::new(inner, name, Some(grants.audiences.clone())),
             proc: proc::Granted::new(&grants.proc, natives.proc.clone()),
             memory: Memory {
                 limit: usize::try_from(component.memory).unwrap_or(usize::MAX),
@@ -191,10 +195,15 @@ impl WasiHttpView for State {
     }
 }
 
+/// The interface the kernel serves each component its identity through, as [`names::is`] reads
+/// it.
+const IDENTITY_NAME: &str = "locket:identity/identity";
+
 /// Returns the linker of the imports of `component`, the component `name` of `declaration` on
 /// `inner`'s host: an interface of types alone linked empty, each other import in its world or of
 /// a package served with no grant, a `wasi:` interface but `wasi:http/handler` the kernel's, one
-/// `log`, `blob` or `proc` exports linked to that native, and any other linked to its route.
+/// `log`, `object` or `proc` exports, or `locket:identity`, linked to that native, and any other
+/// linked to its route.
 ///
 /// # Errors
 ///
@@ -240,7 +249,10 @@ pub(crate) fn linker(
             .get(target)
             .map(|target| &target.source);
         match (source, target) {
-            (Some(Source::Native), native::LOG | native::BLOB | native::PROC) => {
+            (Some(Source::Native), native::LOG | native::OBJECT | native::PROC) => {
+                natives.insert(target);
+            }
+            (Some(Source::Native), native::KERNEL) if names::is(import, IDENTITY_NAME) => {
                 natives.insert(target);
             }
             _ => link::link(&mut linker, component, import, inner.route(name, import))?,
@@ -251,10 +263,13 @@ pub(crate) fn linker(
             log::View::new(&mut state.table, &state.log)
         })?;
     }
-    if natives.contains(native::BLOB) {
-        blob::add_to_linker(&mut linker, |state: &mut State| {
-            blob::View::new(&mut state.table, &state.blob)
+    if natives.contains(native::OBJECT) {
+        object::add_to_linker(&mut linker, |state: &mut State| {
+            object::View::new(&mut state.table, &state.object)
         })?;
+    }
+    if natives.contains(native::KERNEL) {
+        signer::add_to_linker(&mut linker)?;
     }
     if natives.contains(native::PROC) {
         proc::add_to_linker(&mut linker)?;

@@ -19,7 +19,7 @@
 //! to its file: the things the file states, each a state in JSON compared as the file states it.
 
 use locket::schema::identity::{Id, Locket};
-use locket::schema::provider::{Change, Outcome, Resource, Update};
+use locket::schema::provider::{Change, Outcome, Resource, Update, diff};
 use locket::schema::{Error, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -322,57 +322,6 @@ async fn make<K: Kind>(
     }
 }
 
-/// Returns the changes that make an account holding `held` of what the locket marked hold
-/// `stated`.
-///
-/// A thing is its kind and its name: a held thing of a stated one's name is updated to it, unless
-/// their states are equal, and a held thing of no stated name is deleted. Each stated thing is
-/// paired first with a held thing of its name and state, so of several things of one name only
-/// those that differ change. The changes follow the order of `stated`, then of `held`.
-///
-/// # Examples
-///
-/// ```
-/// use locket::schema::provider::{Change, Resource};
-///
-/// let thing = |name: &str, state: &str| Resource {
-///     kind: "setting".into(),
-///     name: name.into(),
-///     state: state.into(),
-/// };
-/// let changes = locket_provider::diff(vec![thing("ssl", "strict")], vec![thing("ipv6", "on")]);
-/// assert_eq!(
-///     changes,
-///     [Change::Create(thing("ssl", "strict")), Change::Delete(thing("ipv6", "on"))]
-/// );
-/// ```
-pub fn diff(stated: Vec<Resource>, held: Vec<Resource>) -> Vec<Change> {
-    let mut held: Vec<Option<Resource>> = held.into_iter().map(Some).collect();
-    let mut unpaired = Vec::new();
-    for stated in stated {
-        let agreeing = held
-            .iter_mut()
-            .find(|held| held.as_ref().is_some_and(|held| *held == stated));
-        match agreeing {
-            Some(held) => *held = None,
-            None => unpaired.push(stated),
-        }
-    }
-    let mut changes = Vec::new();
-    for to in unpaired {
-        let from = held
-            .iter_mut()
-            .find(|held| held.as_ref().is_some_and(|held| named(held, &to)))
-            .and_then(Option::take);
-        changes.push(match from {
-            Some(from) => Change::Update(Update { from, to }),
-            None => Change::Create(to),
-        });
-    }
-    changes.extend(held.into_iter().flatten().map(Change::Delete));
-    changes
-}
-
 /// Returns `table`, the TOML inline table of the settings of `what`, read as its vendor's grammar
 /// `T`.
 ///
@@ -459,50 +408,6 @@ mod tests {
             name: name.into(),
             state: state.to_string(),
         }
-    }
-
-    // A thing stated and not held is created, held and not stated deleted, and held of its name
-    // with another state updated; a thing held as stated is left.
-    #[test]
-    fn a_diff_creates_updates_and_deletes() {
-        let changes = diff(
-            vec![setting("a", 1), setting("b", 2), setting("c", 3)],
-            vec![setting("a", 1), setting("b", 1), setting("d", 4)],
-        );
-        assert_eq!(
-            changes,
-            [
-                Change::Update(Update {
-                    from: setting("b", 1),
-                    to: setting("b", 2)
-                }),
-                Change::Create(setting("c", 3)),
-                Change::Delete(setting("d", 4)),
-            ]
-        );
-        assert_eq!(diff(vec![setting("a", 1)], vec![setting("a", 1)]), []);
-    }
-
-    // Of several things of one name, a stated thing pairs first with the held thing that agrees,
-    // so only the one that differs is updated.
-    #[test]
-    fn a_diff_pairs_agreeing_things_first() {
-        let changes = diff(
-            vec![setting("a", 2), setting("a", 1)],
-            vec![setting("a", 1), setting("a", 3)],
-        );
-        assert_eq!(
-            changes,
-            [Change::Update(Update {
-                from: setting("a", 3),
-                to: setting("a", 2)
-            })]
-        );
-        let changes = diff(
-            vec![setting("a", 1), setting("a", 2)],
-            vec![setting("a", 1)],
-        );
-        assert_eq!(changes, [Change::Create(setting("a", 2))]);
     }
 
     /// An account in memory: each value by its name, whether the locket marked it, and each

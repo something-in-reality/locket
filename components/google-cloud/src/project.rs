@@ -68,6 +68,24 @@ impl Staged {
 }
 
 impl Project {
+    /// Returns the project's number, by which the IAM of workload identity names it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Reject`] where Resource Manager answers no project.
+    pub(crate) async fn number(&self) -> Result<String> {
+        let url = format!(
+            "https://cloudresourcemanager.googleapis.com/v3/projects/{}",
+            self.client.project()
+        );
+        let found: Option<serde_json::Value> = self.client.find(&url).await?;
+        let name = found.as_ref().and_then(|found| found["name"].as_str());
+        let number = name.and_then(|name| name.strip_prefix("projects/"));
+        number.map(str::to_owned).ok_or_else(|| {
+            Error::Reject(format!("project `{}` is not found", self.client.project()))
+        })
+    }
+
     /// Returns the project `project`, reached as the service account of `key`, for `locket`, its
     /// images in the directory granted at `images`.
     pub(crate) fn new(project: String, key: Key, locket: Locket, images: String) -> Project {

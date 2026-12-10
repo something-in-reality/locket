@@ -10,9 +10,9 @@ interface types {
         /// Its name on the host.
         name: string,
 
-        /// The SEC1 public key of the P-256 key the host derives by `<host>-<name>`: the
-        /// bucket's one writer.
-        key: list<u8>,
+        /// The JWK of the P-256 key of `secrets` on the host, whose tokens the host's services
+        /// exchange: the bucket's one writer, `component:secrets@<host>`.
+        key: string,
 
         /// Where the host places the bucket's files.
         directory: string,

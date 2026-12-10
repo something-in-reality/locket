@@ -2,7 +2,7 @@
 //!
 //! The [`Declaration`](declaration::Declaration) and the routes it derives; the [`Topic`]s of the
 //! log and what each [`Keep`]s; the [`Principal`] of a request; the [`Event`]s of locket's topics
-//! ([`blob`], [`certificate`], [`kernel`], [`log`], [`nix`]); the requests native components send
+//! ([`certificate`], [`kernel`], [`log`], [`nix`], [`object`]); the requests native components send
 //! each other ([`native`], [`ssh`]); and the values of the providers' interfaces ([`provider`]).
 //! Each is postcard on the wire and at rest, and a test beside each pins its [`schema_hash`].
 //!
@@ -20,8 +20,8 @@ pub use postcard_schema::Schema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-pub use blob::Hash;
 pub use identity::{self, Name};
+pub use object::Hash;
 pub use report::Report;
 pub use topic::{Keep, Topic};
 
@@ -40,13 +40,13 @@ macro_rules! schemas {
     }};
 }
 
-pub mod blob;
 pub mod certificate;
 pub mod declaration;
 pub mod kernel;
 pub mod log;
 pub mod native;
 pub mod nix;
+pub mod object;
 pub mod provider;
 mod report;
 pub mod ssh;
@@ -86,6 +86,11 @@ pub mod interface {
     pub const ACCOUNT: &str = "locket:account/provider@1.0.0";
     /// `locket:cost/provider`: a provider that answers what an account cost.
     pub const COST: &str = "locket:cost/provider@1.0.0";
+    /// `locket:identity/identity`: the calling component's key, its tokens and its signatures,
+    /// which the kernel serves.
+    pub const IDENTITY: &str = "locket:identity/identity@1.0.0";
+    /// `locket:object/object`: the store of a host of the role `object`.
+    pub const OBJECT: &str = crate::object::INTERFACE;
     /// `locket:nix/store`: a nix store, read and added in nix's export format.
     pub const NIX_STORE: &str = crate::nix::STORE;
     /// `locket:secrets/opener`: exported by the component that places its host's secrets, which
@@ -243,11 +248,10 @@ pub trait Event: Serialize + DeserializeOwned + Schema {
 const PERIOD: u64 = 30 * 24 * 60 * 60;
 
 /// Returns each of locket's own topics, and what it keeps.
-pub fn keep() -> [(Topic, Keep); 7] {
+pub fn keep() -> [(Topic, Keep); 6] {
     [
         (Signed::TOPIC, Keep::Every),
         (nix::Build::TOPIC, Keep::Period(PERIOD)),
-        (blob::BACKUP, Keep::Newest),
         (nix::Switch::TOPIC, Keep::Period(PERIOD)),
         (kernel::Status::TOPIC, Keep::Newest),
         (kernel::Diagnostic::TOPIC, Keep::Period(PERIOD)),

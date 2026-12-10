@@ -261,14 +261,19 @@ fn credentials(
 }
 
 /// Returns the settings the command gives the components of its kernel: the release's images,
-/// as a grant under the kernel's root names them.
+/// where it has them, as a grant under the kernel's root names them.
 ///
 /// # Errors
 ///
 /// Returns [`Refusal::Outside`] where they are not under the kernel's root.
 pub(crate) fn given(machine: &Machine) -> Result<BTreeMap<String, String>, Refusal> {
-    let images = granted(&machine.directories.root, &machine.release.images)?;
-    Ok(BTreeMap::from([(setting::IMAGES.to_owned(), images)]))
+    let images = machine.release.images.as_deref();
+    let granted = images.map(|images| granted(&machine.directories.root, images));
+    Ok(granted
+        .transpose()?
+        .map(|images| (setting::IMAGES.to_owned(), images))
+        .into_iter()
+        .collect())
 }
 
 /// Returns `path` as a `filesystem` grant names it: absolute, under the kernel's `root`.

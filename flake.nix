@@ -8,7 +8,7 @@
       url = "github:nix-darwin/nix-darwin";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # What binds each path a host keeps from /pool onto its tmpfs root.
+    # What binds each path a host keeps from /persist onto its tmpfs root.
     impermanence = {
       url = "github:nix-community/impermanence";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -36,12 +36,6 @@
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # The base image of each Linux platform the release of a tag `image-<n>` holds,
-    # `packages.<system>.image`, as `image-<system>`: the `locket` package's `LOCKET_IMAGES`.
-    image-aarch64-linux = {
-      url = "file+https://github.com/something-in-reality/locket/releases/download/image-5/base-aarch64-linux.raw.zst";
-      flake = false;
-    };
   };
 
   outputs =
@@ -52,16 +46,15 @@
         "x86_64-linux"
         "aarch64-darwin"
       ];
-      # What builds, checks and develops locket, its base image, and each component's directory.
       imports = [
         ./nix/package.nix
+        ./nix/image.nix
         ./nix/checks.nix
         ./nix/dev.nix
-        ./nix/image.nix
       ];
       flake = {
-        # What a locket's files evaluate through.
-        lib = import ./nix/lib { inherit self; };
+        # What a locket's flake applies to its inputs.
+        lib.outputs = import ./nix/lib.nix { inherit self; };
         # A host's kernel, on NixOS and on a Mac.
         nixosModules.default = import ./nix/modules/nixos.nix { inherit self; };
         darwinModules.default = import ./nix/modules/darwin.nix { inherit self; };

@@ -4,7 +4,7 @@
 //! [`Locket`] builds hosts from one seed: their keys, the locket's key that signs the
 //! declaration, and the randomness of the network and of each component all derive from it. Each
 //! host is a [`Kernel`] as [`Builder::start`](crate::Builder::start) makes one, with `log`,
-//! `blob` and `ssh`: `log`'s store under the host's state, `blob`'s in memory, `ssh` running the
+//! `object` and `ssh`: `log`'s store under the host's state, `object`'s in memory, `ssh` running the
 //! fake programs. A component of WebAssembly is of the locket's release, read by every kernel
 //! from one directory, or an app, read from its store path under the root of each host it is
 //! placed on ([`App`]). A principal is a native component declared with no code, which a test
@@ -103,10 +103,6 @@ pub struct Builder {
     topics: BTreeMap<Topic, Keep>,
     /// The stand-in for each vendor's host a component's `wasi:http/client` reaches.
     vendors: BTreeMap<String, Vendor>,
-    /// The bytes free on the store of each host that states them; any other's are unbounded.
-    free: BTreeMap<Name, u64>,
-    /// How often each host's collector sweeps.
-    collect: Duration,
     /// The hosts, as machines, once the locket is built.
     machines: Hosts,
     /// The programs whose state is each host's, by name.
@@ -334,26 +330,10 @@ impl Builder {
         self
     }
 
-    /// States `bytes` free on the store of `host`: a pull that needs more is refused.
-    ///
-    /// # Panics
-    ///
-    /// Panics where `host` is no [`Name`].
-    pub fn free(mut self, host: &str, bytes: u64) -> Builder {
-        self.free.insert(name(host), bytes);
-        self
-    }
-
     /// Returns the locket's hosts as machines, which act once [`Builder::build`] has built it: a
     /// vendor's stand-in that makes a machine holds them, and joins its host.
     pub fn hosts(&self) -> Hosts {
         self.machines.clone()
-    }
-
-    /// Sweeps each host's collector each `every`, in place of [`blob::COLLECT`].
-    pub fn collect(mut self, every: Duration) -> Builder {
-        self.collect = every;
-        self
     }
 
     /// Starts the hosts, each with the components of the release as its release and the apps
@@ -384,7 +364,7 @@ impl Builder {
             (native::KERNEL, native::kernel()),
             (native::PROC, native::proc()),
             (native::LOG, native::log()),
-            (native::BLOB, native::blob()),
+            (native::OBJECT, native::object()),
             (native::SSH, native::ssh()),
         ];
         for (native, world) in own {
@@ -429,8 +409,7 @@ impl Builder {
         }
         let mut boots = BTreeMap::new();
         for name in &self.hosts {
-            let free = self.free.get(name).copied().unwrap_or(u64::MAX);
-            boots.insert(name.clone(), Boot { free });
+            boots.insert(name.clone(), Boot);
         }
         let machines = Arc::new(Machines {
             directory: directory.path().to_owned(),
@@ -445,7 +424,6 @@ impl Builder {
             files: self.files,
             vendors: self.vendors,
             seed: self.seed,
-            collect: self.collect,
             boots: Mutex::new(boots),
             running: Mutex::new(BTreeMap::new()),
             granted: Mutex::new(BTreeMap::new()),
@@ -457,6 +435,7 @@ impl Builder {
                 platform: Platform::X86_64Linux,
                 system: None,
                 machine: None,
+                objects: None,
                 network: self.networks.get(name).cloned().unwrap_or_default(),
             };
             declaration.hosts.insert(name.clone(), host);
@@ -485,11 +464,8 @@ impl Builder {
     }
 }
 
-/// What starts a host's kernel again: its store's room.
-struct Boot {
-    /// The bytes free on its store; unbounded where `u64::MAX`.
-    free: u64,
-}
+/// What starts a host's kernel again.
+struct Boot;
 
 /// The hosts of a test locket as machines: what starts each, and the kernel of each that runs.
 struct Machines {
@@ -505,7 +481,6 @@ struct Machines {
     files: Vec<(String, Vec<u8>)>,
     vendors: BTreeMap<String, Vendor>,
     seed: u64,
-    collect: Duration,
     boots: Mutex<BTreeMap<Name, Boot>>,
     running: Mutex<BTreeMap<Name, Kernel>>,
     /// The paths each host's components are granted, made again where the host is lost.
@@ -547,13 +522,7 @@ impl Machines {
             !lock(&self.running).contains_key(name),
             "`{name}` is running"
         );
-        let free = {
-            let boots = lock(&self.boots);
-            let boot = boots
-                .get(name)
-                .unwrap_or_else(|| panic!("no host `{name}`"));
-            boot.free
-        };
+        assert!(lock(&self.boots).contains_key(name), "no host `{name}`");
         let credential = self.credential(name);
         let endpoint = match &self.loopback {
             Some(loopback) => {
@@ -588,9 +557,8 @@ impl Machines {
             .release(&self.release)
             .proc(programs)
             .clock(Paused::new(EPOCH))
-            .room(Room::Memory(free))
+            .room(Room::Memory)
             .vendors(self.vendors.clone())
-            .collect(self.collect)
             .seed(self.seed)
             .stderr()
             .start()
@@ -743,9 +711,7 @@ impl Hosts {
         if lock(&machines.running).contains_key(&name) {
             return;
         }
-        lock(&machines.boots)
-            .entry(name.clone())
-            .or_insert(Boot { free: u64::MAX });
+        lock(&machines.boots).entry(name.clone()).or_insert(Boot);
         machines.start(&name, &[]).await;
     }
 
@@ -1019,8 +985,6 @@ impl Locket {
             relay: None,
             topics: BTreeMap::new(),
             vendors: BTreeMap::new(),
-            free: BTreeMap::new(),
-            collect: blob::COLLECT,
             machines: Hosts::default(),
             host_programs: Vec::new(),
             paths: Vec::new(),
@@ -1039,12 +1003,12 @@ impl Locket {
             .unwrap_or_else(|| panic!("no host `{name}` runs"))
     }
 
-    /// Returns `blob` of the host `name`.
+    /// Returns `object` of the host `name`.
     ///
     /// # Panics
     ///
     /// Panics where the host's kernel does not run.
-    pub fn blob(&self, name: &str) -> blob::Component {
+    pub fn object(&self, name: &str) -> object::Component {
         self.host(name).natives().1.clone()
     }
 
@@ -1113,7 +1077,7 @@ impl Locket {
 
     /// Returns the builder of an operator's kernel of the locket, running `components`, its
     /// files in `directories`: on the locket's network, under the locket's key, with the
-    /// locket's programs, clock, vendors, seed and release, its `blob` store in memory, its
+    /// locket's programs, clock, vendors, seed and release, its `object` store in memory, its
     /// components' standard error written at once.
     ///
     /// # Panics
@@ -1141,7 +1105,7 @@ impl Locket {
             .release(&machines.release)
             .proc(machines.programs.clone())
             .clock(Paused::new(EPOCH))
-            .room(Room::Memory(u64::MAX))
+            .room(Room::Memory)
             .vendors(machines.vendors.clone())
             .seed(machines.seed)
             .stderr()

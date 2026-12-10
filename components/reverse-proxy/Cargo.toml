@@ -28,7 +28,7 @@ hyper-util.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 rustls.workspace = true
 tokio-rustls.workspace = true
-instant-acme = { workspace = true, features = ["ring"] }
+instant-acme.workspace = true
 rcgen.workspace = true
 p256.workspace = true
 x509-parser.workspace = true

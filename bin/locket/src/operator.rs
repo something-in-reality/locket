@@ -364,7 +364,7 @@ impl Operator {
         let builder = made.await.context("failed to bind the endpoint")?;
         let builder = builder
             .release(&self.machine.release.components)
-            .room(Room::Memory(0));
+            .room(Room::Memory);
         builder.start().await.context("failed to start the kernel")
     }
 

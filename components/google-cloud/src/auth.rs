@@ -1,11 +1,11 @@
 //! A service account's access token: a JWT its key signs (RFC 7523), exchanged at OAuth 2.0's
 //! token endpoint.
 
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use locket::schema::{Error, Result};
-use ring::rand::SystemRandom;
-use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 use rustls_pki_types::PrivatePkcs8KeyDer;
 use rustls_pki_types::pem::PemObject as _;
 use serde_json::json;
@@ -45,7 +45,7 @@ pub(crate) fn assertion(key: &Key, now: u64) -> Result<String> {
         PrivatePkcs8KeyDer::from_pem_slice(key.private_key.as_bytes()).map_err(|_| invalid())?;
     let pair = RsaKeyPair::from_pkcs8(der.secret_pkcs8_der()).map_err(|_| invalid())?;
     let mut jwt = signing_input(key, now);
-    let mut signature = vec![0; pair.public().modulus_len()];
+    let mut signature = vec![0; pair.public_modulus_len()];
     pair.sign(
         &RSA_PKCS1_SHA256,
         &SystemRandom::new(),

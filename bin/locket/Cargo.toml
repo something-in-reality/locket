@@ -33,6 +33,8 @@ backon = { workspace = true, features = ["tokio-sleep"] }
 # The bytes of a shell session's output.
 bytes.workspace = true
 clap.workspace = true
+# The shells' completions, which the command prints under `COMPLETE=<shell>`.
+clap_complete.workspace = true
 anstream = { workspace = true, features = ["auto"] }
 anstyle.workspace = true
 futures.workspace = true

@@ -145,7 +145,6 @@ fn host(
     services: &[&str],
     users: &[(&str, &[&str])],
 ) -> Evaluation {
-    let owned = |items: &[&str]| items.iter().map(|&item| item.to_owned()).collect();
     Evaluation {
         configuration: String::new(),
         system: System {
@@ -169,13 +168,16 @@ fn host(
                 (name.to_owned(), hostname)
             })
             .collect(),
-        secrets: Secrets {
-            services: owned(services),
-            users: users
-                .iter()
-                .map(|&(user, names)| (user.to_owned(), owned(names)))
-                .collect(),
-        },
+        secrets: services
+            .iter()
+            .map(|&name| (name.parse().expect("a secret's name"), None))
+            .chain(users.iter().flat_map(|&(user, names)| {
+                let owner: UserName = user.parse().expect("a user's name");
+                names
+                    .iter()
+                    .map(move |&name| (name.parse().expect("a secret's name"), Some(owner.clone())))
+            }))
+            .collect(),
         firewall: Ports {
             tcp: firewall.to_vec(),
             udp: Vec::new(),
@@ -277,13 +279,7 @@ fn locket_of(files: &Files) -> &Locket {
 
 fn declared() -> Declared {
     let files = files();
-    let declared = declare(
-        &files,
-        locket_of(&files),
-        &release(),
-        &evaluated(),
-        &keys(),
-    );
+    let declared = declare(&files, locket_of(&files), &release(), &evaluated(), &keys());
     declared.expect("the declaration")
 }
 
@@ -408,12 +404,11 @@ fn a_unit_reads_its_part_s_file_and_a_user_their_own_or_else_a_part_s() {
 }
 
 #[test]
-fn a_unit_s_secret_no_part_of_its_host_holds_is_refused() {
+fn a_secret_with_no_owner_no_part_of_its_host_holds_is_refused() {
     let mut read = evaluated();
     of(&mut read, "exeter")
         .secrets
-        .services
-        .push("api-key".into());
+        .insert("api-key".parse().expect("a secret's name"), None);
     let files = files();
     assert!(matches!(
         secrets(&files, locket_of(&files), &release(), &read),
@@ -424,8 +419,10 @@ fn a_unit_s_secret_no_part_of_its_host_holds_is_refused() {
 #[test]
 fn a_host_that_reads_sealed_files_and_runs_no_opener_is_refused() {
     let mut read = evaluated();
-    let laptop = &mut of(&mut read, "laptop").secrets.users;
-    laptop.insert("dyl".into(), vec!["mail-password".into()]);
+    of(&mut read, "laptop").secrets.insert(
+        "mail-password".parse().expect("a secret's name"),
+        Some("dyl".parse().expect("a user's name")),
+    );
     let files = files();
     assert_eq!(
         secrets(&files, locket_of(&files), &release(), &read),
@@ -481,8 +478,8 @@ fn hostnames_places_a_component_on_each_host_whose_modules_serve_a_hostname_on_a
         &[(Kind::Txt, "v=spf1 -all")],
     );
     let files = files();
-    let declared = declare(&files, locket_of(&files), &release(), &served, &keys())
-        .expect("the declaration");
+    let declared =
+        declare(&files, locket_of(&files), &release(), &served, &keys()).expect("the declaration");
     let proxy = &declared.declaration.components["reverse-proxy"];
     assert_eq!(hosts(proxy), ["exeter", "forge"]);
 }
@@ -566,14 +563,8 @@ fn an_address_record_of_a_hostname_something_serves_is_refused() {
 #[test]
 fn a_machine_is_held_by_its_vendor_s_provider_with_the_host_s_firewall() {
     let (files, keys) = (files(), keys());
-    let declared = declare(
-        &files,
-        locket_of(&files),
-        &release(),
-        &evaluated(),
-        &keys,
-    )
-    .expect("the declaration");
+    let declared = declare(&files, locket_of(&files), &release(), &evaluated(), &keys)
+        .expect("the declaration");
     let held = &declared.machines[&name("google-cloud")]["project-1"];
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].host, "exeter");

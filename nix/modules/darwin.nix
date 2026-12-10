@@ -1,25 +1,23 @@
-# A Mac's kernel: `locket-kernel`, the host's one locket process, the launchd daemon `locket`
-# running as root with the umask 077, started at boot and again whenever it exits. Its credential
-# is `locket` in /Library/Application Support/locket, its state directory `state` beside it; each
-# activation creates both, mode 0711, and the kernel's umask makes each file it writes root's
-# alone. Its standard error is /Library/Logs/locket.log.
+# A Mac's kernel: `locketd`, the host's one locket process, the launchd daemon `locket` running as
+# root with the umask 077, started at boot and again whenever it exits. Its credential is `locket`
+# in /Library/Application Support/locket, its state directory `state` beside it; each activation
+# creates both, mode 0711, and the kernel's umask makes each file it writes root's alone. Its
+# standard error is /Library/Logs/locket.log.
 #
-# /run/secrets, root's and listed by root alone, is the directory the `secrets` component writes
-# the host's opened settings into (secrets.nix). /run is nix-darwin's link to /private/var/run,
-# which macOS clears at boot, so the daemon makes the directory at each start, before the kernel,
-# and each user's below it, root's, whose inherited entry gives the user each file written there to
-# read. A daemon of `locket.secrets.services` reads /run/secrets/<name> as root; the launchd daemon
-# `locket-secrets-<unit>` watches its files and restarts it (`launchctl kickstart -k`) each time one
-# is written, or starts it where it does not run. A unit that is no launchd daemon is refused.
+# The `secrets` component writes each file of `locket.secrets` at its path below /run/secrets,
+# root's and listed by root alone. /run is nix-darwin's link to /private/var/run, which macOS
+# clears at boot, so the daemon makes the directory at each start, before the kernel, and each
+# owner's below it, root's, whose inherited entry gives the owner each file written there to read.
+# A daemon that names one of those paths in its `WatchPaths` reads it, and the daemon
+# `locket-secrets-<daemon>` restarts it (`launchctl kickstart -k`) each time one is written, or
+# starts it where it does not run.
 #
-# Each user's managed files are hjem's: a file of the user's home that lib.outputs places. A
-# managed file replaces a file already at its path.
+# Each user's managed files are hjem's, which replace a file already at their paths.
 #
-# It runs as root: the `nix-darwin` component switches the host's system through `proc`, by `nix`,
-# `nix-env`, `readlink` and `launchctl`, each from the daemon's PATH. It sets the profile and starts
-# the launchd job `locket-activate` (`org.nixos.locket-activate`), which runs the profile's
-# `activate` apart from the kernel, so an activation that reloads the daemon `locket` runs to its
-# end. The job writes its standard output and error to /var/log/locket/activate.log, which the
+# The `nix-darwin` component switches the host's system through `proc`, with nix and launchctl
+# from the daemon's PATH. It sets the profile and starts the launchd job `locket-activate`, which
+# runs the profile's `activate` apart from the kernel, so an activation that reloads the daemon
+# `locket` runs to its end; the job writes its output to /var/log/locket/activate.log, which the
 # component reads.
 #
 # launchd runs the launcher, which runs the kernel or the activation as its child. The launcher is
@@ -42,18 +40,25 @@ let
   secrets = "/run/secrets";
   output = "/var/log/locket";
 
-  # The names each daemon reads, by daemon.
-  readers = lib.filterAttrs (_: names: names != [ ]) (
-    lib.mapAttrs (_: lib.attrNames) config.locket.secrets.services
+  paths = lib.mapAttrsToList (_: secret: secret.path) config.locket.secrets;
+  owners = lib.unique (
+    lib.filter (owner: owner != null) (
+      lib.mapAttrsToList (_: secret: secret.owner) config.locket.secrets
+    )
   );
 
-  # The host's people, each a user whose home is below /Users (secrets.nix).
-  people = lib.attrNames config.locket.requirements.secrets.users;
+  # The paths of `locket.secrets` each daemon reads, by daemon.
+  readers = lib.filterAttrs (_: read: read != [ ]) (
+    lib.mapAttrs (
+      _: daemon:
+      lib.filter (path: lib.elem path paths) (lib.defaultTo [ ] daemon.serviceConfig.WatchPaths)
+    ) config.launchd.daemons
+  );
 
   # The kernel, as the launcher runs it.
   kernel = lib.escapeShellArgs [
     launcher
-    (lib.getExe packages.kernel)
+    (lib.getExe' packages.default "locketd")
     "--credential"
     "${support}/locket"
     "--state"
@@ -61,36 +66,36 @@ let
     "--port"
     (toString config.locket.port)
   ];
-
-  # Each daemon's restart: started each time a file it reads is written, it restarts the daemon,
-  # or starts it where it does not run.
-  restarts = {
-    launchd.daemons = lib.mapAttrs' (
-      unit: names:
-      lib.nameValuePair "locket-secrets-${unit}" {
-        command = "/bin/launchctl kickstart -k ${lib.escapeShellArg "system/${config.launchd.daemons.${unit}.serviceConfig.Label}"}";
-        serviceConfig = {
-          WatchPaths = map (name: "${secrets}/${name}") names;
-          RunAtLoad = false;
-          KeepAlive = false;
-        };
-      }
-    ) readers;
-  };
 in
 {
   imports = [
     ./common.nix
     self.inputs.hjem.darwinModules.default
-    restarts
   ];
 
   hjem.clobberByDefault = true;
 
-  assertions = map (unit: {
-    assertion = config.launchd.daemons ? ${unit};
-    message = "`locket.secrets.services.${unit}` names `${unit}`, which is no launchd daemon of the host";
-  }) (lib.attrNames readers);
+  # Each reader's restart, started each time a file it reads is written.
+  environment.launchDaemons = lib.mapAttrs' (
+    daemon: read:
+    let
+      label = "org.nixos.locket-secrets-${daemon}";
+    in
+    lib.nameValuePair "${label}.plist" {
+      text = lib.generators.toPlist { escape = true; } {
+        Label = label;
+        ProgramArguments = [
+          "/bin/launchctl"
+          "kickstart"
+          "-k"
+          "system/${config.launchd.daemons.${daemon}.serviceConfig.Label}"
+        ];
+        WatchPaths = read;
+        RunAtLoad = false;
+        KeepAlive = false;
+      };
+    }
+  ) readers;
 
   # The support and state directories are searched by every user, as a user's sshd reads the
   # authorized key under the state directory; what the kernel writes there is its own alone.
@@ -104,20 +109,20 @@ in
       (lib.mkBefore ''
         /usr/bin/install -d -o root -g wheel -m 0711 ${secrets}
       '')
-      # Each user's directory, root's, made where it is absent, which the user lists, and whose
-      # inherited entry gives the user each file written there to read.
-      (lib.concatMapStrings (user: ''
-        if [ ! -d ${secrets}/${user} ]; then
-          /usr/bin/install -d -o root -g wheel -m 0700 ${secrets}/${user}
-          /bin/chmod +a "user:${user} allow list,search" ${secrets}/${user}
-          /bin/chmod +a "user:${user} allow read,file_inherit,only_inherit" ${secrets}/${user}
+      # Each owner's directory, root's, made where it is absent, which the owner lists, and whose
+      # inherited entry gives the owner each file written there to read.
+      (lib.concatMapStrings (owner: ''
+        if [ ! -d ${secrets}/${owner} ]; then
+          /usr/bin/install -d -o root -g wheel -m 0700 ${secrets}/${owner}
+          /bin/chmod +a "user:${owner} allow list,search" ${secrets}/${owner}
+          /bin/chmod +a "user:${owner} allow read,file_inherit,only_inherit" ${secrets}/${owner}
         fi
-      '') people)
+      '') owners)
       (lib.mkAfter ''
         exec ${kernel}
       '')
     ];
-    # nix and nix-env, before launchd's own PATH.
+    # nix, before launchd's own PATH.
     path = [
       config.nix.package
       "/usr/bin"

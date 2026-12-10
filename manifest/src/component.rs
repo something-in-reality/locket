@@ -275,6 +275,7 @@ impl Component {
             http: grants.http.clone(),
             proc: grants.proc.clone(),
             key: grants.key,
+            audiences: grants.audiences.clone(),
             topics: grants.topics.clone(),
             containers: grants.containers.clone(),
         })
@@ -428,6 +429,7 @@ mod tests {
             http: vec!["api.example.org".into()],
             proc: vec!["git".into()],
             key: true,
+            audiences: Vec::new(),
             topics: [
                 (topic("verify:proof"), uses(&[Use::Read, Use::Watch])),
                 (topic("verify:request"), uses(&[Use::Produce])),

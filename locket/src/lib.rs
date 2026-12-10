@@ -4,7 +4,7 @@
 //! idiom. Locket's own packages are under `wit/`: `locket:component` (the `error` every request
 //! may answer), `locket:proc`, the providers' `locket:machine`, `locket:dns` and `locket:bucket`,
 //! `locket:deploy`, and the interfaces of state, `locket:keyvalue` and `locket:blobstore`, which
-//! `log` and `blob` serve. What a component signs, logs or sends is [`schema`]'s, which this
+//! `log` and `object` serve. What a component signs, logs or sends is [`schema`]'s, which this
 //! crate re-exports.
 //!
 //! [`keyvalue`], [`blobstore`], [`proc`], [`component`] and [`config`] are wit-bindgen's bindings

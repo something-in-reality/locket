@@ -1,5 +1,5 @@
 //! What the log holds and is asked to append: an [`Event`] at an [`Offset`], and a [`Put`],
-//! conditional on [`When`]. The log hands them to the kernel and to `blob`.
+//! conditional on [`When`]. The log hands them to the kernel and to `object`.
 //!
 //! An event of one of locket's topics is put by [`Put::set`], [`Put::publish`] and
 //! [`Put::delete`], and read back as its type by [`Event::decode`].

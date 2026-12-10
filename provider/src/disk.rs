@@ -1,6 +1,6 @@
-//! A host's credential where its machine reads it: on the ESP of the machine's disk, which the
-//! image's kernel reads as `/boot/locket` ([`Stamp`]), or on a volume of its own ([`volume`]),
-//! which a host whose disk holds none takes it from at its first boot.
+//! A host's credential where its machine reads it: on the ESP of the machine's disk, as systemd's
+//! credential `locket` ([`Stamp`]), or on a volume of its own ([`volume`]), which a host whose disk
+//! holds none takes it from at its first boot.
 
 use std::collections::BTreeMap;
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
@@ -8,9 +8,12 @@ use std::ops::Range;
 
 use gpt::disk::LogicalBlockSize;
 
-/// The name of the credential's file at the root of a FAT volume: on the ESP, and on a
-/// [`volume`].
-pub const CREDENTIAL: &str = "locket";
+/// The directories of the credential's file on a FAT volume, on the ESP and on a [`volume`]:
+/// systemd-stub's directory of credentials.
+pub const CREDENTIALS: [&str; 2] = ["loader", "credentials"];
+
+/// The name of the credential's file in [`CREDENTIALS`].
+pub const CREDENTIAL: &str = "locket.cred";
 
 /// The label of a volume that carries a credential, which a host's system finds it by.
 pub const VOLUME_LABEL: &[u8; 11] = b"locket     ";
@@ -24,8 +27,8 @@ const SECTOR: LogicalBlockSize = LogicalBlockSize::Lb512;
 /// The bytes of a disk at an offset.
 pub type Run = (u64, Vec<u8>);
 
-/// Returns a FAT volume of [`VOLUME`] bytes labelled [`VOLUME_LABEL`], holding `credential` at
-/// its root as [`CREDENTIAL`].
+/// Returns a FAT volume of [`VOLUME`] bytes labelled [`VOLUME_LABEL`], holding `credential` as
+/// [`CREDENTIAL`] in [`CREDENTIALS`].
 ///
 /// # Errors
 ///
@@ -38,8 +41,8 @@ pub fn volume(credential: &[u8]) -> io::Result<Vec<u8>> {
     Ok(volume.into_inner())
 }
 
-/// A raw GPT disk's bytes in order, with a credential written as [`CREDENTIAL`] at the root of
-/// its ESP as they pass.
+/// A raw GPT disk's bytes in order, with a credential written as [`CREDENTIAL`] in
+/// [`CREDENTIALS`] of its ESP as they pass.
 ///
 /// The bytes before the partition table names the ESP are held until it does. The ESP's bytes
 /// are held as they arrive, its blocks of zeros left out, until the ESP is whole; then the
@@ -165,13 +168,17 @@ fn esp(head: &[u8]) -> io::Result<Option<Range<u64>>> {
     Ok(Some(start..start + esp.bytes_len(SECTOR)?))
 }
 
-/// Writes `credential` as [`CREDENTIAL`] at the root of the FAT volume `volume`, replacing any
-/// file of that name.
+/// Writes `credential` as [`CREDENTIAL`] in [`CREDENTIALS`] of the FAT volume `volume`, each
+/// directory made where it is absent, replacing any file of that name.
 fn write<V: Read + Write + Seek>(volume: &mut V, credential: &[u8]) -> io::Result<()> {
     volume.seek(SeekFrom::Start(0))?;
     let fat = fatfs::FileSystem::new(&mut *volume, fatfs::FsOptions::new())?;
     {
-        let mut file = fat.root_dir().create_file(CREDENTIAL)?;
+        let mut directory = fat.root_dir();
+        for name in CREDENTIALS {
+            directory = directory.create_dir(name)?;
+        }
+        let mut file = directory.create_file(CREDENTIAL)?;
         file.truncate()?;
         file.write_all(credential)?;
         file.flush()?;

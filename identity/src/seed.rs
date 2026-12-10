@@ -146,6 +146,33 @@ impl<L: Level> Seed<L> {
         Id::new(self.endpoint_key().public())
     }
 
+    /// Returns the seed's P-256 key: the key of its principal where the outside verifies it, an
+    /// OIDC token, ACME's account, a certificate.
+    ///
+    /// Its secret scalar is the first derivation under the seed's level's context and a round
+    /// byte, from 0, that is a scalar of the curve, nonzero and below its order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Root, Seed};
+    ///
+    /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
+    /// let secrets = host.component(&"secrets".parse()?);
+    /// assert_ne!(secrets.p256_key().verifying_key(), host.p256_key().verifying_key());
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    #[must_use]
+    pub fn p256_key(&self) -> p256::ecdsa::SigningKey {
+        (0..=u8::MAX)
+            .find_map(|round| {
+                let material = [L::ENDPOINT_KEY.as_bytes(), self.bytes.as_slice(), &[round]];
+                let derived: Zeroizing<[u8; 32]> = derive(P256_KEY, &material);
+                p256::ecdsa::SigningKey::from_slice(derived.as_slice()).ok()
+            })
+            .expect("one of 256 derivations is a scalar of the curve")
+    }
+
     /// Seals `plaintext` under this seed, binding each part of `aad` as associated data.
     ///
     /// Each part is one RFC 5297 header, so `[a, b]` and `[ab]` bind different data. Sealing is
@@ -239,6 +266,9 @@ const COMPONENT: &str = "locket 2026-12-04 unit seed";
 
 /// The BLAKE3 `derive_key` context of a host's SSH host key.
 const SSH_HOST_KEY: &str = "locket 2026-12-04 ssh host key";
+
+/// The context of a seed's P-256 key, beside its level's.
+const P256_KEY: &str = "locket 2026-12-11 p256 key";
 
 /// The BLAKE3 `derive_key` context of the SSH user key a host authorizes.
 const SSH_USER_KEY: &str = "locket 2026-12-04 ssh user key";

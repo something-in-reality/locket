@@ -597,6 +597,7 @@ mod tests {
             platform: Platform::X86_64Linux,
             system: Some(system()),
             machine: None,
+            objects: None,
             network: BTreeMap::new(),
         };
         Declaration {

@@ -37,7 +37,7 @@ mod secrets;
 pub use component::{Class, Component, Place, Port, Stated};
 pub use declare::{Declared, Keys, Source, apps, command, declare, image};
 pub use error::Error;
-pub use evaluated::{Evaluated, Evaluation, Flake, Hostname, Printed, Read, Secrets, System};
+pub use evaluated::{Evaluated, Evaluation, Flake, Hostname, Printed, Read, System};
 pub use files::{App, Files, Host, Locket, Part, Role};
 pub use membership::Membership;
 pub use records::{Addressed, Pending, records};

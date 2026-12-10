@@ -1,5 +1,5 @@
 # The tree's crates, each by its directory, and the directories of the crates of the tree it may
-# depend on, as a library or to build: `CLAUDE.md`'s "The tree". `nix/tree` refuses an arrow cargo's
+# depend on, as a library or to build: `CLAUDE.md`'s "The tree". tests/tests/tree.rs refuses an arrow cargo's
 # metadata holds that this file does not. A directory ending in `/*` states each crate under it.
 # `tests` joins any crate.
 
@@ -8,9 +8,9 @@ schema = ["identity"]
 locket = ["schema"]
 net = ["identity", "schema"]
 log = ["schema", "net"]
-blob = ["schema", "net", "log"]
+object = ["schema", "net", "log"]
 ssh = ["identity"]
-kernel = ["identity", "schema", "net", "log", "blob", "ssh"]
+kernel = ["identity", "schema", "net", "log", "object", "ssh"]
 manifest = ["identity", "schema"]
 provider = ["locket"]
 nix-store = ["locket"]

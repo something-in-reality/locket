@@ -1,4 +1,4 @@
-//! `locket-kernel`: the program a host runs, its kernel until a signal ends it.
+//! `locketd`: the program a host runs, its kernel until a signal ends it.
 //!
 //! Its endpoint binds the UDP port `--port` names, or any port. Its release is the directory `LOCKET_COMPONENTS` names, as
 //! built or else as set. Once the kernel has started, it tells systemd it is ready (`READY=1`),
@@ -16,7 +16,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 /// Runs a host's kernel until a signal.
 #[derive(Debug, Parser)]
-#[command(name = "locket-kernel", version = identity::VERSION)]
+#[command(name = "locketd", version = identity::VERSION)]
 struct Arguments {
     /// The host's credential.
     #[arg(long)]

@@ -32,11 +32,11 @@ use bindings::exports::locket::bucket::provider::Guest as Buckets;
 use bindings::exports::locket::cost::provider::Guest as Costs;
 use bindings::exports::locket::machine::provider::Guest as Machines;
 use locket::component::types;
+use locket::schema::Result;
 use locket::schema::provider::bucket::{Bucket, BucketAccess};
 use locket::schema::provider::cost::Month;
 use locket::schema::provider::machine::{Held, Machine};
 use locket::schema::provider::{Account, Change, Outcome};
-use locket::schema::{Error, Result};
 use locket::setting;
 use provider::image::IMAGES;
 
@@ -120,10 +120,17 @@ impl Buckets for Component {
     }
 
     async fn access(
-        _: Account,
-        _: Vec<Bucket>,
+        account: Account,
+        buckets: Vec<Bucket>,
     ) -> std::result::Result<Vec<BucketAccess>, types::Error> {
-        Err(Error::Reject("`google-cloud` answers no bucket's access".into()).into())
+        let (project, stored) = stored(&account, &buckets)?;
+        let number = project.number().await?;
+        let locket = locket()?;
+        let access = buckets
+            .iter()
+            .zip(&stored)
+            .map(|(bucket, stored)| bucket::access(bucket, stored, &number, &locket));
+        Ok(access.collect())
     }
 }
 

@@ -1,7 +1,7 @@
-//! The native components a kernel runs, each by its concrete type: `log`, `blob`, `proc`, on a
+//! The native components a kernel runs, each by its concrete type: `log`, `object`, `proc`, on a
 //! host `ssh`, and `kernel` itself; and the requests to them, by the target's name.
 //!
-//! `log`, `blob` and `proc` serve their interfaces to an instance that imports them, linked into
+//! `log`, `object` and `proc` serve their interfaces to an instance that imports them, linked into
 //! its store ([`State`](crate::state::State)). `kernel` and `ssh` handle requests: `kernel` is
 //! handed declarations and asked for the one it keeps ([`own`]); `ssh` opens a session
 //! ([`ssh`]). Any other native component, declared with no code, handles none.
@@ -21,7 +21,7 @@ mod ssh;
 /// The native components of a kernel.
 pub(crate) struct Natives {
     pub(crate) log: log::Component,
-    pub(crate) blob: blob::Component,
+    pub(crate) object: object::Component,
     /// The host's programs, which `proc` and `ssh` run.
     pub(crate) proc: Arc<dyn Proc>,
     /// `ssh`, on a host's kernel.
@@ -34,7 +34,7 @@ pub(crate) struct Natives {
 /// # Errors
 ///
 /// Returns the handler's error, and [`Error::Reject`] where the target handles no such request.
-pub(crate) fn handle(
+pub(crate) async fn handle(
     inner: &Inner,
     principal: &Principal,
     request: &Head,
@@ -43,6 +43,10 @@ pub(crate) fn handle(
     let natives = &inner.natives;
     match request.target.as_str() {
         native::KERNEL => own::handle(inner, request, message),
+        native::OBJECT => {
+            let object = natives.object.clone();
+            object.handle(principal, &request.function, message).await
+        }
         native::SSH => match &natives.ssh {
             Some(server) => ssh::open(server, &*natives.proc, principal, request, message),
             None => Err(Error::Reject("this kernel runs no `ssh`".into())),

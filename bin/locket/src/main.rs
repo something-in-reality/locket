@@ -13,7 +13,7 @@ use std::process::ExitCode;
 
 use anstyle::{AnsiColor, Style};
 use anyhow::{Context as _, Result, anyhow};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory as _, Parser, Subcommand};
 use locket_cli::files;
 use locket_cli::new::{self, New};
 use locket_cli::watch::{self, Moment, Query, Shown};
@@ -163,6 +163,9 @@ enum KeyAction {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // `COMPLETE=<shell> locket` prints the shell's completion script; a shell that sources it
+    // asks the command for each completion.
+    clap_complete::CompleteEnv::with_factory(Arguments::command).complete();
     let arguments = Arguments::parse();
     match run(arguments).await {
         Ok(exit) => exit.into(),
@@ -351,18 +354,17 @@ fn machine() -> Result<Machine> {
     Ok(Machine::this(release()?, state()?))
 }
 
-/// Returns the release this build of `locket` is installed with: the directories
-/// `LOCKET_COMPONENTS` and `LOCKET_IMAGES` name, as built or else as set.
+/// Returns the release this build of `locket` is installed with: the components of the
+/// directory `LOCKET_COMPONENTS` names, as built or else as set, and the images of the directory
+/// `LOCKET_IMAGES` names, where it is set.
 fn release() -> Result<Release> {
-    let named = |built: Option<&'static str>, variable: &str| -> Result<PathBuf> {
-        built
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os(variable).map(PathBuf::from))
-            .with_context(|| format!("no release: `{variable}` is not set"))
-    };
+    let components = option_env!("LOCKET_COMPONENTS")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("LOCKET_COMPONENTS").map(PathBuf::from))
+        .context("no release: `LOCKET_COMPONENTS` is not set")?;
     Ok(Release {
-        components: named(option_env!("LOCKET_COMPONENTS"), "LOCKET_COMPONENTS")?,
-        images: named(option_env!("LOCKET_IMAGES"), "LOCKET_IMAGES")?,
+        components,
+        images: std::env::var_os("LOCKET_IMAGES").map(PathBuf::from),
     })
 }
 
@@ -398,7 +400,6 @@ fn read_secret(prompt: &str) -> Result<zeroize::Zeroizing<Vec<u8>>> {
 
 #[cfg(test)]
 mod tests {
-    use clap::CommandFactory as _;
     use expect_test::expect;
 
     use super::*;

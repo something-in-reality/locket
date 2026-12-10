@@ -8,7 +8,6 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use bytes::Bytes;
 use common::{TEST, example, once, place, within, worlds};
@@ -16,9 +15,9 @@ use http::header::{CONTENT_TYPE, LOCATION};
 use http::{HeaderMap, StatusCode};
 use http_body_util::{BodyExt as _, Full};
 use kernel::test::Locket;
+use schema::Event as _;
 use schema::declaration::{Use, World};
 use schema::interface::HTTP_HANDLER;
-use schema::{Event as _, Hash};
 use verify::Proof;
 
 /// The host at the edge, which runs `site`.
@@ -51,14 +50,10 @@ fn proved(workload: &str, steps: u32) -> Proof {
     }
 }
 
-/// Returns the running verification tool, each host's collector sweeping each `collect` where
-/// stated.
-async fn built(collect: Option<Duration>) -> Test {
+/// Returns the running verification tool.
+async fn built() -> Test {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let mut builder = Locket::builder().seed(10);
-    if let Some(every) = collect {
-        builder = builder.collect(every);
-    }
     for host in HOSTS {
         builder = builder.host(host);
     }
@@ -115,31 +110,11 @@ impl Test {
         let value = self.newest(&Proof::TOPIC, workload).await?;
         Some(schema::decode(&value).expect("a proof is postcard of a `Proof`"))
     }
-
-    /// Returns whether the store of `host` holds the blob `hash` whole.
-    async fn holds(&self, host: &str, hash: Hash) -> bool {
-        let holds = self.locket.blob(host).holds(hash).await;
-        holds.expect("the store answers")
-    }
-
-    /// Waits until the store of `host` holds the blob `hash` whole.
-    async fn pulled(&self, host: &str, hash: Hash) {
-        once(|| self.holds(host, hash), |held| *held).await;
-    }
-
-    /// Advances the paused clock past a day, so every hold lapses, and waits for two sweeps of
-    /// the collector of `host`: the first removes the lapsed holds once it has marked, the
-    /// second deletes what they held.
-    async fn lapsed(&self, host: &str) {
-        tokio::time::advance(Duration::from_secs(24 * 60 * 60 + 1)).await;
-        within(60, self.locket.blob(host).swept()).await;
-        within(60, self.locket.blob(host).swept()).await;
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_proof_asked_for_through_the_site_is_published_on_its_topic_keyed_by_its_workload() {
-    let test = built(None).await;
+    let test = built().await;
     let (status, headers, _) = test.prove("sha-chain", 100).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(headers[LOCATION], "/");
@@ -149,22 +124,18 @@ async fn a_proof_asked_for_through_the_site_is_published_on_its_topic_keyed_by_i
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_transcript_the_site_serves_is_the_prover_s_object_read_on_another_host_and_verifies() {
-    let test = built(None).await;
+    let test = built().await;
     assert_eq!(test.prove("sha-chain", 300).await.0, StatusCode::SEE_OTHER);
     let (status, headers, transcript) = test.get("/transcript/sha-chain").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[CONTENT_TYPE], "application/octet-stream");
     assert_eq!(transcript, verify::transcript("sha-chain", 300));
     assert!(verify::verify("sha-chain", 300, &transcript));
-    assert!(
-        test.holds(EDGE, Hash::of(&transcript)).await,
-        "read on the site's host"
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_container_the_site_is_not_granted_is_refused_not_retried() {
-    let test = built(None).await;
+    let test = built().await;
     assert_eq!(test.prove("sha-chain", 10).await.0, StatusCode::SEE_OTHER);
     let mut declaration = test.locket.declaration().clone();
     declaration.serial += 1;
@@ -181,7 +152,7 @@ async fn a_container_the_site_is_not_granted_is_refused_not_retried() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_the_prover_rejects_is_a_page_for_the_person_and_publishes_nothing() {
-    let test = built(None).await;
+    let test = built().await;
     let (status, headers, _) = test.prove("nothing", 0).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(headers[CONTENT_TYPE], "text/html; charset=utf-8");
@@ -190,7 +161,7 @@ async fn a_request_the_prover_rejects_is_a_page_for_the_person_and_publishes_not
 
 #[tokio::test(flavor = "multi_thread")]
 async fn with_the_prover_s_host_cut_off_the_site_answers_an_error_and_proves_again_once_it_heals() {
-    let test = built(None).await;
+    let test = built().await;
     let (edge, worker) = (test.locket.host(EDGE).id(), test.locket.host(WORKER).id());
     test.locket.network().partition(edge, worker);
     let (status, headers, _) = test.prove("cut", 10).await;
@@ -204,28 +175,6 @@ async fn with_the_prover_s_host_cut_off_the_site_answers_an_error_and_proves_aga
     );
     healed.await;
     assert_eq!(test.proof("cut").await, Some(proved("cut", 10)));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_proof_proved_again_replaces_the_first_and_a_sweep_once_its_hold_lapses_removes_the_first_transcript()
- {
-    let test = built(Some(Duration::from_millis(200))).await;
-    assert_eq!(test.prove("w", 100).await.0, StatusCode::SEE_OTHER);
-    let first = Hash::of(&verify::transcript("w", 100));
-    test.pulled(STORE, first).await;
-    assert_eq!(test.prove("w", 200).await.0, StatusCode::SEE_OTHER);
-    let second = Hash::of(&verify::transcript("w", 200));
-    assert_eq!(test.proof("w").await, Some(proved("w", 200)));
-    test.pulled(STORE, second).await;
-    test.lapsed(STORE).await;
-    assert!(
-        !test.holds(STORE, first).await,
-        "the first transcript, which no event names"
-    );
-    assert!(
-        test.holds(STORE, second).await,
-        "the transcript the proof names"
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

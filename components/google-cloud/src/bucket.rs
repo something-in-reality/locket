@@ -7,7 +7,7 @@
 //! id; a staging bucket, which is also labelled with a host, is none of the locket's buckets.
 
 use locket::schema::provider::Resource;
-use locket::schema::provider::bucket::{Bucket, KIND};
+use locket::schema::provider::bucket::{Bucket, BucketAccess, KIND};
 use locket::schema::{Error, Result};
 use provider::Held;
 use serde_json::{Value, json};
@@ -80,6 +80,51 @@ pub(crate) fn resource(bucket: &Stored) -> Resource {
     }
 }
 
+/// The provider of the locket's workload identity pool: its writers' tokens' issuer.
+pub(crate) const PROVIDER: &str = "locket";
+
+/// Google's Security Token Service, which exchanges a host's token for an access token.
+const EXCHANGE: &str = "https://sts.googleapis.com/v1/token";
+
+/// Returns the workload identity pool of `locket`: `locket-<name>`.
+pub(crate) fn pool(locket: &Locket) -> String {
+    format!("locket-{}", locket.name)
+}
+
+/// Returns what the services of `bucket`'s host need to write `stored`, the Cloud Storage bucket
+/// it is in the project numbered `number`, for `locket`: its URL, the audience of the pool's
+/// provider, and an `external_account` credential that exchanges the token `secrets` keeps in the
+/// bucket's directory as `token`.
+pub(crate) fn access(
+    bucket: &Bucket,
+    stored: &Stored,
+    number: &str,
+    locket: &Locket,
+) -> BucketAccess {
+    let audience = format!(
+        "//iam.googleapis.com/projects/{number}/locations/global/workloadIdentityPools/{}/providers/{PROVIDER}",
+        pool(locket)
+    );
+    let credential = json!({
+        "type": "external_account",
+        "audience": audience,
+        "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+        "token_url": EXCHANGE,
+        "credential_source": { "file": format!("{}/token", bucket.directory) },
+    });
+    BucketAccess {
+        host: bucket.host.clone(),
+        name: bucket.name.clone(),
+        url: format!("gs://{}", stored.name),
+        audience,
+        environment: vec![(
+            "GOOGLE_APPLICATION_CREDENTIALS".to_owned(),
+            format!("{}/credential.json", bucket.directory),
+        )],
+        files: vec![("credential.json".to_owned(), credential.to_string())],
+    }
+}
+
 /// Returns the body of the creation of `bucket` in `locket`: labelled with the locket's id, its
 /// objects reached by IAM alone.
 pub(crate) fn insert(bucket: &Stored, locket: &Locket) -> Value {
@@ -106,7 +151,7 @@ mod tests {
         Bucket {
             host: host.into(),
             name: name.into(),
-            key: Vec::new(),
+            key: String::new(),
             directory: format!("/run/secrets/buckets/{name}"),
         }
     }
@@ -135,6 +180,32 @@ mod tests {
         let home = Locket::home();
         let held = buckets.iter().map(|held| self::held(held, &home)).collect();
         provider::changes::<Kind>(stated, held)
+    }
+
+    // A bucket's services exchange the token `secrets` keeps in its directory at the audience of
+    // the locket's pool, through a credential the vendor's own libraries read.
+    #[test]
+    fn access_names_the_bucket_the_pool_and_the_token_file() {
+        let home = Locket::home();
+        let stated = bucket("vm", "backup");
+        let stored = Stored {
+            name: "acme-home-vm-backup".into(),
+            location: "EU".into(),
+            class: "STANDARD".into(),
+        };
+        let access = access(&stated, &stored, "123", &home);
+        assert_eq!(access.url, "gs://acme-home-vm-backup");
+        assert_eq!(
+            access.audience,
+            "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/locket-home/providers/locket"
+        );
+        let (_, credential) = &access.files[0];
+        let credential: Value = serde_json::from_str(credential).expect("JSON");
+        assert_eq!(credential["type"], "external_account");
+        assert_eq!(
+            credential["credential_source"]["file"],
+            "/run/secrets/buckets/backup/token"
+        );
     }
 
     // A host's bucket is named for its project, its locket and its host; only the locket's

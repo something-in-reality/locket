@@ -276,6 +276,7 @@ mod tests {
                 },
             }),
             machine: None,
+            objects: None,
             network: BTreeMap::new(),
         };
         Declaration {

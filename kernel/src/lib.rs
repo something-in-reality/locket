@@ -11,10 +11,10 @@
 //! its `error` is the request's.
 //!
 //! The native components are five, linked into the kernel: `kernel` itself, handed declarations
-//! and asked for the one it keeps; `log`, its store under the kernel's state; `blob`, the kernel's
-//! store of blobs; `proc`, the host's programs ([`Proc`]); and, on a host, `ssh`, one `sshd -i`
+//! and asked for the one it keeps; `log`, its store under the kernel's state; `object`, the host's
+//! objects; `proc`, the host's programs ([`Proc`]); and, on a host, `ssh`, one `sshd -i`
 //! per session, run through `proc`, with the keys the host's seed derives. Beside requests, the
-//! endpoint accepts the streams of the log's protocol and of iroh-blobs' ([`ALPNS`]) from a
+//! endpoint accepts the streams of the log's protocol ([`ALPNS`]) from a
 //! member: a host the declaration lists, or the operator.
 //!
 //! A host's kernel ([`Kernel::host`]) runs what the declaration places on its host, each
@@ -31,7 +31,7 @@
 //! release ([`Builder::release`]) or the host's root ([`Directories::root`]), and linked import by
 //! import. An import its world does not list is refused. A `wasi:` interface but
 //! `wasi:http/handler` is the kernel's own, within the component's grants. An interface of `log`,
-//! `blob` or `proc` is linked to that native, within the component's grants. Any other is linked
+//! `object` or `proc` is linked to that native, within the component's grants. Any other is linked
 //! to the target of its route ([`Declaration::route`]), from the component's types alone. An
 //! imported `wasi:http/handler` reaches the component a request's name belongs to
 //! ([`Declaration::named`]).
@@ -86,7 +86,6 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use identity::{Credential, EndpointId, Host, Locket, Seed};
 use schema::declaration::{Component, Declaration, Signed};
@@ -109,23 +108,24 @@ mod native;
 mod pipe;
 mod proc;
 mod setting;
+mod signer;
 mod state;
 #[cfg(feature = "test-utils")]
 pub mod test;
 mod web;
 mod wire;
 
-pub use blob::Room;
 pub use clock::SystemClock;
 pub use net::{Message, Pipe};
+pub use object::Room;
 pub use proc::{Command, Proc, Process, SystemProc};
 
 use clock::Clock;
 use inner::{Identity, Inner};
 
-/// The ALPNs of the protocols a kernel's endpoint accepts beside requests: the log's, and
-/// iroh-blobs'. An endpoint a kernel is given is bound with them ([`net::Builder::alpns`]).
-pub const ALPNS: &[&[u8]] = &[log::ALPN, iroh_blobs::ALPN];
+/// The ALPNs of the protocols a kernel's endpoint accepts beside requests: the log's. An endpoint
+/// a kernel is given is bound with them ([`net::Builder::alpns`]).
+pub const ALPNS: &[&[u8]] = &[log::ALPN];
 
 /// What a kernel fails to start at.
 #[derive(Debug, thiserror::Error)]
@@ -133,9 +133,9 @@ pub enum Error {
     /// The kernel's state directory is not made.
     #[error("failed to make the kernel's state directory")]
     State(#[source] io::Error),
-    /// `blob`'s store does not open.
-    #[error("failed to open `blob`'s store")]
-    Blob(#[source] io::Error),
+    /// `object`'s store does not open.
+    #[error("failed to open `object`'s store")]
+    Object(#[source] io::Error),
     /// `ssh`'s files are not written.
     #[error("failed to write `ssh`'s files")]
     Ssh(#[source] ssh::Error),
@@ -147,7 +147,7 @@ pub struct Directories {
     /// The directory the paths of a `filesystem` grant are under: `/` on a host.
     pub root: PathBuf,
     /// The directory of each component's `/state`, by the component's name; the kernel's own
-    /// files, its declaration among them, are under `kernel`'s, and `log`'s, `blob`'s and
+    /// files, its declaration among them, are under `kernel`'s, and `log`'s, `object`'s and
     /// `ssh`'s under theirs.
     pub state: PathBuf,
 }
@@ -288,10 +288,10 @@ impl Kernel {
         })
     }
 
-    /// Returns the kernel's `log` and `blob`.
+    /// Returns the kernel's `log` and `object`.
     #[cfg(feature = "test-utils")]
-    pub fn natives(&self) -> (&log::Component, &blob::Component) {
-        (&self.inner.natives.log, &self.inner.natives.blob)
+    pub fn natives(&self) -> (&log::Component, &object::Component) {
+        (&self.inner.natives.log, &self.inner.natives.object)
     }
 }
 
@@ -305,12 +305,10 @@ pub struct Builder {
     proc: Arc<dyn Proc>,
     /// The clock the components' WASI clocks read.
     clock: Arc<dyn Clock>,
-    /// The same clock's wall time, which `log` stamps events by and `blob` holds by.
+    /// The same clock's wall time, which `log` stamps events by and tokens are issued at.
     wall: Arc<dyn HostWallClock + Send + Sync>,
-    /// Where `blob` keeps its store: on disk under the kernel's state where `None`.
+    /// Where `object` keeps its store: on disk under the kernel's state where `None`.
     room: Option<Room>,
-    /// How often `blob`'s collector sweeps.
-    collect: Duration,
     /// The seed of each component's WASI randomness; the operating system's where `None`.
     seed: Option<u64>,
     /// The stand-ins for the internet's hosts; `None` for the internet.
@@ -344,7 +342,6 @@ impl Builder {
             clock: Arc::new(clock),
             wall: Arc::new(clock),
             room: None,
-            collect: blob::COLLECT,
             seed: None,
             #[cfg(feature = "test-utils")]
             vendors: None,
@@ -369,7 +366,7 @@ impl Builder {
         }
     }
 
-    /// Takes the time from `clock`, which the components' WASI clocks, `log` and `blob` read.
+    /// Takes the time from `clock`, which the components' WASI clocks and `log` read.
     pub fn clock(
         self,
         clock: impl HostWallClock + HostMonotonicClock + Clone + Sync + 'static,
@@ -381,7 +378,7 @@ impl Builder {
         }
     }
 
-    /// Keeps `blob`'s store in `room`, in place of on disk under the kernel's state. A kernel
+    /// Keeps `object`'s store in `room`, in place of on disk under the kernel's state. A kernel
     /// whose store is in memory takes no lock on disk, so any number run beside one another.
     pub fn room(self, room: Room) -> Builder {
         Builder {
@@ -411,15 +408,6 @@ impl Builder {
         }
     }
 
-    /// Sweeps `blob`'s collector each `every`, in place of [`blob::COLLECT`].
-    #[cfg(feature = "test-utils")]
-    pub fn collect(self, every: Duration) -> Builder {
-        Builder {
-            collect: every,
-            ..self
-        }
-    }
-
     /// Writes each line a component writes to standard error, and the reason each instance
     /// ends, to this process's standard error at once, as `<host>/<component>: <line>`.
     #[cfg(feature = "test-utils")]
@@ -430,7 +418,7 @@ impl Builder {
         }
     }
 
-    /// Starts the kernel: opens `log`, `blob`, and on a host `ssh`; accepts on its endpoint;
+    /// Starts the kernel: opens `log`, `object`, and on a host `ssh`; accepts on its endpoint;
     /// applies the declaration it keeps; and runs what it places.
     ///
     /// # Errors

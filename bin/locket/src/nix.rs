@@ -139,7 +139,9 @@ impl Nix<'_> {
             .json(nix(["flake", "prefetch", "--json", locked.as_str()]))
             .await?;
         let relative = Path::new(&prefetched.store_path);
-        let directory = &self.root.join(relative.strip_prefix("/").unwrap_or(relative));
+        let directory = &self
+            .root
+            .join(relative.strip_prefix("/").unwrap_or(relative));
         let world = release::world(directory).map_err(|source| Error::World {
             address: address.to_owned(),
             source,

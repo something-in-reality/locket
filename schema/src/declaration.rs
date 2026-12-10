@@ -123,6 +123,9 @@ pub struct Host {
     pub system: Option<Built>,
     /// What makes the machine. `None` for a machine that exists.
     pub machine: Option<Machine>,
+    /// Where it keeps objects, as a host of the role `object`: a vendor's bucket; `None` for its
+    /// disk, under the kernel's state.
+    pub objects: Option<Objects>,
     /// The names its modules serve, as nix states them of its system: each name's public ports,
     /// on which the edges serve it, and the port of this host each reaches.
     pub network: BTreeMap<String, BTreeMap<u16, u16>>,
@@ -136,6 +139,16 @@ impl Host {
             .flat_map(|ports| ports.values().copied())
             .collect()
     }
+}
+
+/// A vendor's bucket a host keeps its objects in, and how it reaches it: a token of the host's
+/// `object` for `audience`, exchanged at the vendor, as its provider's `access` states it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Objects {
+    /// The bucket in its vendor's URL scheme: `gs://acme-home-exeter-objects`.
+    pub url: String,
+    /// The audience of the host's tokens, which the vendor's exchange admits.
+    pub audience: String,
 }
 
 /// A store path and the derivation that makes it: a host's system, or an app.
@@ -359,6 +372,8 @@ pub struct Grants<P = u16> {
     pub proc: Vec<String>,
     /// The key its host derives for it, which it reads as the setting `key`.
     pub key: bool,
+    /// `locket:identity`: the audiences it asks tokens for.
+    pub audiences: Vec<String>,
     /// `locket:keyvalue`: the topics it uses, and how.
     #[serde_as(as = "BTreeMap<_, BTreeSet<IfIsHumanReadable<DisplayFromStr>>>")]
     pub topics: BTreeMap<Topic, BTreeSet<Use>>,
@@ -377,6 +392,7 @@ impl<P> Default for Grants<P> {
             http: Vec::new(),
             proc: Vec::new(),
             key: false,
+            audiences: Vec::new(),
             topics: BTreeMap::new(),
             containers: BTreeMap::new(),
         }
@@ -917,6 +933,7 @@ mod tests {
             platform: Platform::Aarch64Linux,
             system: None,
             machine: None,
+            objects: None,
             network: BTreeMap::new(),
         }
     }
@@ -1365,15 +1382,15 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Signed f080ca28107b4521
-            Declaration 9d7db31d51fc931f
-            Host 9f630f9df5c4025e
+            Declaration 2040638adb223b41
+            Host f0e684e66f86fb24
             Platform 91d79741f9eda383
             Machine b8be30b0b91c6c78
-            Component 420db9d185f07b55
-            Source fe317421de31426f
+            Component 535967f609c53434
+            Source 34d66e49ac0b9c37
             World 8f906a1f47187c91
             Setting 7abaeaeaa71feb77
-            Grants 1b4ed38ee044887c
+            Grants 807003359ace2b18
             Mode 1d104b3630824737
             Sockets 7f32677b2720ea37
             Use 0cb41a13f2146c8d
