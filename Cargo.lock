@@ -2964,7 +2964,6 @@ dependencies = [
  "bytes",
  "clap",
  "futures",
- "hex",
  "http",
  "http-body",
  "http-body-util",
@@ -3131,6 +3130,49 @@ dependencies = [
  "serde_json",
  "toml",
  "wasip3",
+]
+
+[[package]]
+name = "locket-test"
+version = "1.0.0"
+dependencies = [
+ "anstream",
+ "anyhow",
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "bytes",
+ "expect-test",
+ "fatfs",
+ "futures",
+ "glob",
+ "gpt",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "identity",
+ "kernel",
+ "locket-cli",
+ "locket-manifest",
+ "log 1.0.0",
+ "net",
+ "rand",
+ "rcgen",
+ "rustls",
+ "schema",
+ "serde",
+ "serde_json",
+ "ssh",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "toml",
+ "url",
+ "wasmtime-wasi",
+ "wasmtime-wasi-http",
+ "wit-parser 0.264.0",
+ "x509-parser",
 ]
 
 [[package]]
@@ -5865,56 +5907,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
 dependencies = [
  "winapi-util",
-]
-
-[[package]]
-name = "tests"
-version = "1.0.0"
-dependencies = [
- "anstream",
- "anyhow",
- "aws-lc-rs",
- "base64 0.23.1",
- "blake3",
- "bytes",
- "expect-test",
- "fatfs",
- "flate2",
- "futures",
- "glob",
- "gpt",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "identity",
- "kernel",
- "locket-cli",
- "locket-manifest",
- "locket-provider",
- "log 1.0.0",
- "nix-store",
- "object 1.0.0",
- "postcard-schema",
- "proxy-header",
- "rcgen",
- "reverse-proxy",
- "rustls",
- "schema",
- "serde",
- "serde_json",
- "ssh",
- "tar",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "tokio-util",
- "toml",
- "url",
- "verify",
- "wasmtime",
- "wit-parser 0.264.0",
- "x509-parser",
 ]
 
 [[package]]

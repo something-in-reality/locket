@@ -1,0 +1,1230 @@
+//! A locket in one process: [`Sim`], its hosts' kernels on a network in memory, driven by one seed
+//! on tokio's paused clock, with stand-ins for what is outside the locket.
+//!
+//! A test states its locket as a person does, as `locket.toml`; the canonical one is [`LOCKET`],
+//! whose other files are `tests/locket/`. The simulation declares it through `manifest`, as a
+//! deploy states it, and hands every host the declaration signed ([`Sim::new`]); or its hosts wait
+//! and the command deploys it ([`Builder::undeclared`], [`Sim::deploy`]). Everything outside the
+//! locket is a stand-in, always present and typed: [`Nix`], each host's [`Machine`], the vendors'
+//! APIs ([`vendors`]) and the ACME directory ([`acme`]). A test changes a stand-in's state and
+//! reads what was done; it installs no program.
+//!
+//! Every key, the network's drops and delays, the faults, the vendors and each component's
+//! randomness derive from the seed; the clock is tokio's, paused. A test runs on
+//! `#[tokio::test(start_paused = true)]`; a wait is [`Sim::until`], whose deadline is [`WAIT`] of
+//! simulated time. A simulation dropped while its test panics prints its seed, which
+//! `LOCKET_SEED` replays.
+
+pub mod acme;
+mod clock;
+mod hosts;
+mod internet;
+pub mod machine;
+mod nix;
+mod programs;
+pub mod vendors;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use bytes::Bytes;
+use futures::{FutureExt as _, StreamExt as _};
+use http_body_util::Full;
+use identity::{Credential, EndpointId, Names, Root, Seed};
+use kernel::{Directories, Kernel, Message};
+use log::{Item, Offset};
+use manifest::{Evaluated, Evaluation, Keys, SecretFile};
+use rand::rngs::StdRng;
+use rand::{RngExt as _, SeedableRng as _};
+use schema::declaration::{Declaration, Signed};
+use schema::kernel::{Diagnostic, State};
+use schema::native::{self, Request};
+use schema::{Event, Name, Placement};
+use tokio_util::task::AbortOnDropHandle;
+
+pub use expect_test::{Expect, expect};
+pub use locket_cli::{Consent, Exit, Refusal};
+pub use machine::{Machine, Op};
+pub use nix::Nix;
+
+use crate::acme::{ACME, Directory, First, Trusted};
+use crate::clock::Paused;
+use crate::hosts::{Hosts, Made};
+use crate::internet::{Vendors, lock};
+use crate::programs::Programs;
+use crate::vendors::{Cloudflare, Github, Google, PROJECT, SERVICE_ACCOUNT_KEY};
+
+/// The canonical locket's `locket.toml`: `laptop`, a Mac that builds; `guest`, a Linux machine
+/// that builds; and `cloud`, of the roles `log`, `object` and `edge`; with the app `site` on `cloud`
+/// at `example.org`. `tests/locket/` holds its other files.
+pub const LOCKET: &str = include_str!("../locket/locket.toml");
+
+/// The command's quiet: a deploy that sees nothing move for it ends unfinished.
+pub const QUIET: Duration = locket_cli::watch::QUIET;
+
+/// The simulated time a wait holds before it fails: twice [`QUIET`], so a wait outlasts a
+/// deploy's.
+pub const WAIT: Duration = Duration::from_secs(2 * QUIET.as_secs());
+
+/// The time a simulation's clocks begin at: 2026-01-01T00:00:00Z.
+pub const EPOCH: Duration = Duration::from_secs(1_767_225_600);
+
+/// The canonical app's flake reference, whose source is `tests/site` and whose build is the
+/// kernel's guest `web`.
+const SITE: &str = "github:example/site";
+
+/// The component a ledger's lines name.
+const LEDGER: &str = "ledger";
+
+/// Returns the seeds a scenario runs for: `LOCKET_SEEDS`, comma-separated, or 1, 2 and 3.
+///
+/// # Panics
+///
+/// Panics where a seed is no number.
+#[must_use]
+pub fn seeds() -> Vec<u64> {
+    std::env::var("LOCKET_SEEDS").map_or_else(
+        |_| vec![1, 2, 3],
+        |seeds| {
+            let seeds = seeds.split(',').map(|seed| seed.trim().parse());
+            seeds.collect::<Result<_, _>>().expect("a seed is a number")
+        },
+    )
+}
+
+/// Returns a port of loopback no socket holds.
+///
+/// # Panics
+///
+/// Panics where loopback has no free port.
+#[must_use]
+pub fn free() -> u16 {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a free port");
+    listener.local_addr().expect("a bound address").port()
+}
+
+/// Returns the directory of the workspace.
+fn workspace() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+/// An edit of what nix evaluates of a host.
+type Edit = Box<dyn FnOnce(&mut Evaluation) + Send>;
+
+/// Builds a [`Sim`].
+#[must_use]
+pub struct Builder {
+    locket: String,
+    seed: Option<u64>,
+    release: Option<Vec<String>>,
+    evaluations: Vec<(Name, Edit)>,
+    apps: Vec<(String, PathBuf, PathBuf)>,
+    undeclared: bool,
+    iroh: bool,
+}
+
+impl fmt::Debug for Builder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Builder")
+            .field("seed", &self.seed)
+            .field("release", &self.release)
+            .field("undeclared", &self.undeclared)
+            .field("iroh", &self.iroh)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Builder {
+    /// Derives every key and all randomness from `seed`; `LOCKET_SEED`, or 0, where unset.
+    pub fn seed(self, seed: u64) -> Builder {
+        Builder {
+            seed: Some(seed),
+            ..self
+        }
+    }
+
+    /// Ships `components` of the release alone; the whole release where unset.
+    pub fn release(self, components: &[&str]) -> Builder {
+        let components = components.iter().map(|&name| name.to_owned()).collect();
+        Builder {
+            release: Some(components),
+            ..self
+        }
+    }
+
+    /// Edits what nix evaluates of `host`: its hostnames, secrets, buckets, firewall, system.
+    pub fn evaluate(mut self, host: &Name, edit: impl FnOnce(&mut Evaluation) + Send + 'static) -> Builder {
+        self.evaluations.push((host.clone(), Box::new(edit)));
+        self
+    }
+
+    /// States the app of the flake `reference`: its source, a directory holding its `world.wit`,
+    /// `deps/` and any `component.toml`, and its build, the file `wasm`.
+    pub fn app(mut self, reference: &str, source: impl Into<PathBuf>, wasm: impl Into<PathBuf>) -> Builder {
+        self.apps.push((reference.to_owned(), source.into(), wasm.into()));
+        self
+    }
+
+    /// Starts each host a person brings waiting for a declaration, and each host a `machine`
+    /// states once its vendor makes it; the first [`Sim::deploy`] declares.
+    pub fn undeclared(self) -> Builder {
+        Builder {
+            undeclared: true,
+            ..self
+        }
+    }
+
+    /// Joins the kernels by iroh on loopback in place of the network in memory. A test of it runs
+    /// on real time.
+    pub fn iroh(self) -> Builder {
+        Builder { iroh: true, ..self }
+    }
+
+    /// Starts the hosts and, unless undeclared, hands each the declaration of serial 1 the files
+    /// state, and publishes it: each host made running its declared system and holding its apps.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the release is not built (`nix/gate`'s `wasm`), the files state no
+    /// declaration, or a kernel does not start.
+    pub async fn start(self) -> Sim {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let seed = self.seed.unwrap_or_else(|| {
+            std::env::var("LOCKET_SEED").map_or(0, |seed| seed.parse().expect("a seed"))
+        });
+        let root = schema::test::root(seed);
+        let command = directory.path().join("command");
+        let files = command.join("locket");
+        copy(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("locket"), &files);
+        std::fs::write(files.join("locket.toml"), &self.locket).expect("locket.toml");
+        seal_tokens(&root, &files);
+        let (https, http) = (free(), free());
+        let release = directory.path().join("release");
+        released(&release, self.release.as_deref(), https, http);
+        let nix = Nix::new(files.clone());
+        let site = directory.path().join("sources/site");
+        std::fs::create_dir_all(&site).expect("the site's source");
+        std::fs::copy(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("site/world.wit"),
+            site.join("world.wit"),
+        )
+        .expect("the site's world");
+        nix::symlink(&workspace().join("locket/wit/deps"), &site.join("deps")).expect("deps");
+        let web = workspace().join("kernel/guests/target/wasm32-wasip3/release/guest_web.wasm");
+        nix.app(SITE, site, web);
+        for (reference, source, wasm) in self.apps {
+            nix.app(&reference, source, wasm);
+        }
+        for (host, edit) in self.evaluations {
+            nix.evaluate(&host, edit);
+        }
+        let printed = nix.printed();
+        let (locket, read) = printed.lockets.iter().next().expect("the files state a locket");
+        let locket: Name = locket.parse().expect("a locket's name");
+        let stated = read.stated["hosts"].as_object().cloned().unwrap_or_default();
+        let mac = stated.iter().find(|(_, host)| host["platform"] == "aarch64-darwin");
+        let operator_machine: Name = mac.map_or("operator", |(name, _)| name).parse().expect("a name");
+        let made: BTreeSet<Name> = stated
+            .iter()
+            .filter(|(_, host)| !host["machine"].is_null())
+            .filter_map(|(name, _)| name.parse().ok())
+            .collect();
+        let every: Vec<Name> = stated.keys().filter_map(|name| name.parse().ok()).collect();
+        let vendors = Arc::new(Vendors {
+            cloudflare: Mutex::new(Cloudflare::default()),
+            google: Mutex::new(Google::default()),
+            github: Mutex::new(Github::default()),
+            acme: Arc::new(Directory::new(First::Lasting, vec![https])),
+        });
+        let loopback = self.iroh.then(net::Loopback::default);
+        let hosts = Hosts::new(Made {
+            directory: directory.path().to_owned(),
+            root: schema::test::root(seed),
+            locket: locket.clone(),
+            network: net::Network::new(seed),
+            loopback,
+            release: release.clone(),
+            seed,
+            clock: Paused::new(EPOCH),
+            nix: nix.clone(),
+            vendors: Arc::clone(&vendors),
+            declared: !self.undeclared,
+        });
+        nix.root(&operator_machine, command.clone());
+        let operator = operator(&hosts, &root, &locket, &files, &operator_machine, &command).await;
+        let sim = Sim {
+            seed,
+            root,
+            locket,
+            hosts,
+            files,
+            command,
+            operator_machine,
+            operator,
+            declared: Mutex::new(None),
+            ports: (https, http),
+            vendors,
+            directory,
+        };
+        if self.undeclared {
+            for host in every.iter().filter(|host| !made.contains(*host)) {
+                sim.hosts.start(host).await;
+            }
+        } else {
+            let declaration = sim.state();
+            for host in &every {
+                let apps = declaration.components.values();
+                let apps = apps.filter(|component| component.runs_on(host.as_str()));
+                let apps = apps.filter_map(|component| component.built().map(|built| built.path.clone()));
+                sim.hosts.nix.add(host, apps.collect::<Vec<_>>());
+                sim.hosts.start(host).await;
+            }
+            *lock(&sim.declared) = Some(declaration.clone());
+            sim.hand(sim.sign(&declaration)).await;
+        }
+        sim
+    }
+}
+
+/// Returns the operator's kernel of the simulation: no host, under the locket's key, running the
+/// components the command's kernel runs.
+async fn operator(
+    hosts: &Arc<Hosts>,
+    root: &Seed<Root>,
+    locket: &Name,
+    files: &Path,
+    machine: &Name,
+    command: &Path,
+) -> Kernel {
+    let printed = hosts.nix.printed();
+    let directory = locket_cli::files::Directory::read(files, &printed.lockets)
+        .expect("the files read");
+    let tokens = directory.tokens(root).expect("the tokens open");
+    let release = locket_cli::Release {
+        components: hosts.release.clone(),
+        flake: None,
+    };
+    let stated = release.stated().expect("the release states its components");
+    let state = command.join("state/operator");
+    let images = state.join("images");
+    std::fs::create_dir_all(&images).expect("the directory of images");
+    let relative = images.strip_prefix(command).expect("images under the root");
+    let given = BTreeMap::from([(
+        schema::setting::IMAGES.to_owned(),
+        Path::new("/").join(relative).display().to_string(),
+    )]);
+    let components = manifest::command(&directory.files, &stated, &tokens, &given)
+        .expect("the command's components");
+    let seed: Seed<identity::Locket> = root.child(locket);
+    let endpoint = hosts
+        .endpoint(seed.endpoint_key(), EndpointId::from(seed.id()))
+        .await;
+    let directories = Directories {
+        root: command.to_owned(),
+        state,
+    };
+    let programs = Programs {
+        machine: machine.clone(),
+        root: command.to_owned(),
+        hosts: Arc::downgrade(hosts),
+    };
+    Kernel::operator(locket.clone(), seed, components, endpoint, directories)
+        .release(&hosts.release)
+        .proc(programs)
+        .clock(hosts.clock)
+        .seed(hosts.seed)
+        .internet(hosts.internet.clone())
+        .start()
+        .await
+        .expect("the operator's kernel starts")
+}
+
+/// Seals each vendor's token the canonical accounts name, under `root`, in `files`.
+fn seal_tokens(root: &Seed<Root>, files: &Path) {
+    let google = serde_json::json!({
+        "type": "service_account",
+        "client_email": format!("locket@{PROJECT}.iam.gserviceaccount.com"),
+        "private_key": SERVICE_ACCOUNT_KEY,
+        "token_uri": "https://oauth2.googleapis.com/token",
+    });
+    let tokens = [
+        ("cloudflare", "cloudflare-token".to_owned()),
+        ("google-cloud", google.to_string()),
+        ("github", "github-token".to_owned()),
+    ];
+    for (vendor, token) in tokens {
+        if !files.join("accounts").join(vendor).is_dir() {
+            continue;
+        }
+        let file: SecretFile = format!("accounts/{vendor}/token.secret")
+            .parse()
+            .expect("a token's file");
+        locket_cli::files::seal(root, files, &file, token.as_bytes()).expect("the token is sealed");
+    }
+}
+
+/// Writes the release in `release`: each of `components` of the release `nix/gate` builds into
+/// `target/components`, the whole release where `None`, with `reverse-proxy` listening on loopback's
+/// ports `https` and `http`, ordering certificates from the ACME directory's stand-in.
+///
+/// # Panics
+///
+/// Panics where a component is not built.
+fn released(release: &Path, components: Option<&[String]>, https: u16, http: u16) {
+    let built = workspace().join("target/components");
+    let names: Vec<String> = match components {
+        Some(components) => components.to_vec(),
+        None => release_components(),
+    };
+    std::fs::create_dir_all(release).expect("the release's directory");
+    for name in names {
+        let (from, to) = (built.join(&name), release.join(&name));
+        std::fs::create_dir_all(&to).expect("the component's directory");
+        for file in [locket_cli::release::WASM, "world.wit", "deps"] {
+            nix::symlink(&from.join(file), &to.join(file))
+                .unwrap_or_else(|error| panic!("`{name}` is not built: {error}"));
+        }
+        let text = std::fs::read_to_string(from.join(manifest::Component::FILE))
+            .unwrap_or_else(|error| panic!("`{name}`'s component.toml: {error}"));
+        let text = if name == "reverse-proxy" {
+            edged(&text, https, http)
+        } else {
+            text
+        };
+        std::fs::write(to.join(manifest::Component::FILE), text).expect("component.toml");
+    }
+}
+
+/// Returns the name of each component of the release: each directory of the tree's `components/`.
+///
+/// # Panics
+///
+/// Panics where `components/` does not read.
+#[must_use]
+pub fn release_components() -> Vec<String> {
+    let components = workspace().join("components");
+    let entries = std::fs::read_dir(&components)
+        .unwrap_or_else(|error| panic!("`{}` does not read: {error}", components.display()));
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|entry| entry.path().join("Cargo.toml").is_file())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Returns `reverse-proxy`'s `component.toml` `text` listening on loopback's ports `https` and
+/// `http` and on free ports for the relay, ordering certificates from the ACME directory's
+/// stand-in.
+fn edged(text: &str, https: u16, http: u16) -> String {
+    use toml::{Table, Value};
+    let mut table: Table = text.parse().expect("reverse-proxy's component.toml");
+    let relay = format!("127.0.0.1:{}", free());
+    let settings = table
+        .entry("settings")
+        .or_insert_with(|| Value::Table(Table::new()));
+    let settings = settings.as_table_mut().expect("a table of settings");
+    for (setting, value) in [
+        ("https", https.to_string()),
+        ("http", http.to_string()),
+        ("acme", acme::url("directory")),
+        ("relay-https", relay.clone()),
+        ("relay-access", free().to_string()),
+    ] {
+        settings.insert(setting.to_owned(), Value::String(value));
+    }
+    let grants = table.get_mut("grants").and_then(Value::as_table_mut);
+    let grants = grants.expect("reverse-proxy's grants");
+    grants.insert("http".to_owned(), Value::Array(vec![Value::String(ACME.to_owned())]));
+    let sockets = grants.get_mut("sockets").and_then(Value::as_table_mut);
+    let sockets = sockets.expect("reverse-proxy's sockets");
+    let names = |names: &[&str]| Value::Array(names.iter().map(|&name| Value::String(name.to_owned())).collect());
+    sockets.insert("listen".to_owned(), names(&["http", "https"]));
+    sockets.insert("connect".to_owned(), names(&[&relay]));
+    toml::to_string(&table).expect("TOML")
+}
+
+/// Copies the directory `from` to `to`.
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("the directory is made");
+    for entry in std::fs::read_dir(from).expect("the directory reads").flatten() {
+        let (path, target) = (entry.path(), to.join(entry.file_name()));
+        if path.is_dir() {
+            copy(&path, &target);
+        } else {
+            std::fs::copy(&path, &target).expect("the file is copied");
+        }
+    }
+}
+
+/// How a command ended and what it wrote, without colour.
+#[derive(Debug)]
+pub struct Shown {
+    /// How it ended: its exit, or its refusal.
+    pub exit: Result<Exit, Refusal>,
+    /// What it wrote, for a person to read.
+    pub text: String,
+}
+
+/// A locket in one process.
+pub struct Sim {
+    seed: u64,
+    root: Seed<Root>,
+    locket: Name,
+    hosts: Arc<Hosts>,
+    /// The locket's directory, under the command's root.
+    files: PathBuf,
+    /// The root of the machine the command runs on.
+    command: PathBuf,
+    /// The machine the command runs on: the locket's Mac, or none of its hosts.
+    operator_machine: Name,
+    operator: Kernel,
+    /// The newest declaration the simulation stated.
+    declared: Mutex<Option<Declaration>>,
+    /// The loopback ports of the edge's HTTPS and HTTP.
+    ports: (u16, u16),
+    vendors: Arc<Vendors>,
+    directory: tempfile::TempDir,
+}
+
+impl fmt::Debug for Sim {
+    /// Writes each host that runs and what its kernel runs, and its machine; and nix's builds.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "the simulation of seed {}", self.seed)?;
+        for (host, kernel) in self.hosts.running() {
+            writeln!(f, "{host}: {:?}", kernel.status())?;
+            writeln!(f, "  machine: {:?}", self.hosts.machine(&host).state())?;
+        }
+        writeln!(f, "builds: {:?}", self.hosts.nix.builds())
+    }
+}
+
+impl Drop for Sim {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("the simulation of seed {} failed; LOCKET_SEED={} replays it", self.seed, self.seed);
+        }
+    }
+}
+
+impl Sim {
+    /// Starts the locket `locket` states with the whole release, as [`Builder::start`] does.
+    pub async fn new(locket: &str) -> Sim {
+        Sim::builder(locket).start().await
+    }
+
+    /// Returns the builder of the locket whose `locket.toml` is `locket`.
+    pub fn builder(locket: &str) -> Builder {
+        Builder {
+            locket: locket.to_owned(),
+            seed: None,
+            release: None,
+            evaluations: Vec::new(),
+            apps: Vec::new(),
+            undeclared: false,
+            iroh: false,
+        }
+    }
+
+    /// Returns the seed every key and all randomness derive from.
+    #[must_use]
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    /// Returns the declaration the files state at serial 1 with the release, as a deploy states
+    /// it.
+    fn state(&self) -> Declaration {
+        let nix = &self.hosts.nix;
+        let printed = nix.printed();
+        let opened = locket_cli::Opened::read(&self.files, &printed.lockets, None)
+            .expect("the files state a locket");
+        let mut evaluated = Evaluated::hosts(&printed).expect("the hosts evaluate");
+        for (name, source) in manifest::apps(&opened.locket).expect("the apps") {
+            evaluated.apps.insert(name, nix.flake(&source));
+        }
+        let release = locket_cli::Release {
+            components: self.hosts.release.clone(),
+            flake: None,
+        };
+        let release = release.stated().expect("the release");
+        let files = &opened.directory.files;
+        let (secrets, _) = manifest::secrets(files, &opened.locket, &release, &evaluated)
+            .expect("the secrets");
+        let credentials = (opened.locket.hosts.keys())
+            .map(|host| {
+                let names = Names {
+                    locket: opened.locket.name.clone(),
+                    host: host.clone(),
+                };
+                let credential = Credential::new(&self.root, names, opened.locket.relay.clone());
+                (host.clone(), credential)
+            })
+            .collect();
+        let sealed = opened.directory.sealed(&self.root, &opened.seed(&self.root), &secrets);
+        let keys = Keys {
+            credentials,
+            sealed: sealed.expect("the sealed files"),
+        };
+        let declared = manifest::declare(files, &opened.locket, &release, &evaluated, &keys);
+        let mut declaration = declared.expect("the files state a declaration").declaration;
+        declaration.serial = 1;
+        self.copied(&declaration);
+        declaration
+    }
+
+    /// Adds each derivation `declaration` states to the store of the builder that builds it, as a
+    /// deploy copies them.
+    fn copied(&self, declaration: &Declaration) {
+        for builder in &declaration.builders {
+            let derivations = declaration.builds(builder.as_str());
+            let derivations: Vec<_> = derivations.map(|built| built.derivation.path.clone()).collect();
+            self.hosts.nix.add(builder, derivations);
+        }
+    }
+
+    /// Returns the newest declaration stated: at the start, by [`Sim::declare`], or by a deploy.
+    ///
+    /// # Panics
+    ///
+    /// Panics where none is.
+    #[must_use]
+    pub fn declaration(&self) -> Declaration {
+        let held = self.hosts.running().into_values();
+        let held = held.filter_map(|kernel| kernel.declaration());
+        let held = held.max_by_key(|declaration| declaration.serial);
+        let declared = lock(&self.declared).clone();
+        match (held, declared) {
+            (Some(held), Some(declared)) if declared.serial >= held.serial => declared,
+            (Some(held), _) => (*held).clone(),
+            (None, Some(declared)) => declared,
+            (None, None) => panic!("no declaration is stated"),
+        }
+    }
+
+    /// States the declaration `edit` makes of the newest at the next serial: copies each builder
+    /// the derivations it builds, as a deploy does; signs it, publishes it on `locket:declaration`,
+    /// and hands it to each running host.
+    pub async fn declare(&self, edit: impl FnOnce(&mut Declaration)) {
+        let mut declaration = self.declaration();
+        edit(&mut declaration);
+        declaration.serial += 1;
+        self.copied(&declaration);
+        *lock(&self.declared) = Some(declaration.clone());
+        self.hand(self.sign(&declaration)).await;
+    }
+
+    /// Publishes `signed` on `locket:declaration` and hands it to each running host, which applies
+    /// it where the locket's key signed it.
+    pub async fn hand(&self, signed: Signed) {
+        if let Ok(declaration) = schema::decode::<Declaration>(&signed.declaration) {
+            for host in self.hosts.running().keys() {
+                let root = self.root(host);
+                let placed = declaration.components.values();
+                let placed = placed.filter(|component| component.runs_on(host.as_str()));
+                for path in placed.flat_map(|component| component.grants.filesystem.keys()) {
+                    let path = root.join(path.trim_start_matches('/'));
+                    std::fs::create_dir_all(path).expect("a granted directory");
+                }
+            }
+        }
+        for kernel in self.hosts.running().values().chain([&self.operator]) {
+            drop(kernel.declare(signed.clone()));
+        }
+        let topic = self.operator.log().topic::<Signed>();
+        self.read(async || topic.publish(&signed).await).await;
+    }
+
+    /// Returns `declaration` signed by the locket's key.
+    #[must_use]
+    pub fn sign(&self, declaration: &Declaration) -> Signed {
+        Signed::sign(declaration, &self.root.child(&self.locket))
+    }
+
+    /// Returns `declaration` signed by a key the locket does not hold.
+    #[must_use]
+    pub fn forge(&self, declaration: &Declaration) -> Signed {
+        let other = schema::test::root(!self.seed);
+        Signed::sign(declaration, &other.child(&self.locket))
+    }
+
+    /// Writes `contents` as the file `path` of the locket's directory; a `.secret` is sealed
+    /// under the key.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the file is not written.
+    pub fn write(&self, path: &str, contents: &str) {
+        let file = self.files.join(path);
+        std::fs::create_dir_all(file.parent().expect("a file has a directory")).expect("made");
+        if let Ok(sealed) = path.parse::<SecretFile>() {
+            locket_cli::files::seal(&self.root, &self.files, &sealed, contents.as_bytes())
+                .expect("the file is sealed");
+        } else {
+            std::fs::write(file, contents).expect("the file is written");
+        }
+    }
+
+    /// Returns the machine the command runs on, its kernels' state in `state`: the locket's Mac
+    /// where it states one, its programs the stand-ins', its kernels on the simulation's network.
+    #[must_use]
+    pub fn command(&self, state: &str) -> locket_cli::Machine {
+        let state = self.command.join("state").join(state);
+        std::fs::create_dir_all(state.join("images")).expect("the directory of images");
+        let hosts = Arc::clone(&self.hosts);
+        let (machine, root) = (self.operator_machine.clone(), self.command.clone());
+        let programs = Programs {
+            machine: machine.clone(),
+            root: root.clone(),
+            hosts: Arc::downgrade(&hosts),
+        };
+        let kernels: locket_cli::Kernels =
+            Arc::new(move |name, seed, _, components, directories| {
+                let hosts = Arc::clone(&hosts);
+                let programs = Programs {
+                    machine: machine.clone(),
+                    root: root.clone(),
+                    hosts: Arc::downgrade(&hosts),
+                };
+                async move {
+                    let endpoint = hosts
+                        .endpoint(seed.endpoint_key(), EndpointId::from(seed.id()))
+                        .await;
+                    let builder = Kernel::operator(name, seed, components, endpoint, directories)
+                        .release(&hosts.release)
+                        .proc(programs)
+                        .clock(hosts.clock)
+                        .seed(hosts.seed)
+                        .internet(hosts.internet.clone());
+                    anyhow::Ok(builder)
+                }
+                .boxed()
+            });
+        let darwin = self.operator_machine.as_str() != "operator";
+        locket_cli::Machine {
+            name: self.operator_machine.to_string(),
+            system: if darwin { "aarch64-darwin" } else { "x86_64-linux" }.to_owned(),
+            proc: Arc::new(programs),
+            directories: Directories {
+                root: self.command.clone(),
+                state,
+            },
+            release: locket_cli::Release {
+                components: self.hosts.release.clone(),
+                flake: Some("path:/locket".to_owned()),
+            },
+            kernels,
+        }
+    }
+
+    /// Runs `deploy` with `consent`, from the state directory `state`.
+    pub async fn deploy(&self, consent: Consent) -> Shown {
+        let within = locket_cli::Within::Named(self.files.clone());
+        let mut out = Vec::new();
+        let machine = self.command("state");
+        let exit = locket_cli::deploy(&self.root, &within, None, machine, consent, &mut out).await;
+        shown(exit, &out)
+    }
+
+    /// Runs `locket status`, from the state directory `status`.
+    pub async fn status(&self) -> Shown {
+        let within = locket_cli::Within::Named(self.files.clone());
+        let machine = self.command("status");
+        let mut out = Vec::new();
+        let exit = async {
+            let address = within.address(&machine, None).await?;
+            let operator = locket_cli::Operator::new(&self.root, address, machine);
+            let shown = locket_cli::watch::Shown::default();
+            locket_cli::watch::status(&operator, shown, &mut out).await
+        }
+        .await;
+        shown(exit, &out)
+    }
+
+    /// Stops the host's kernel, as its machine powered off; its directories stay.
+    pub async fn stop(&self, host: &Name) {
+        self.hosts.stop(host).await;
+    }
+
+    /// Starts the host's kernel from its directories, as at boot.
+    pub async fn start(&self, host: &Name) {
+        self.hosts.start(host).await;
+    }
+
+    /// Stops and starts the host's kernel.
+    pub async fn reboot(&self, host: &Name) {
+        self.hosts.reboot(host).await;
+    }
+
+    /// Stops the host, empties its directories and its store, and starts it again waiting for a
+    /// declaration, as a machine made again.
+    pub async fn lose(&self, host: &Name) {
+        self.hosts.lose(host).await;
+    }
+
+    /// Returns the endpoint id of `host`, as the network names it.
+    fn id(&self, host: &Name) -> EndpointId {
+        EndpointId::from(self.root.child(&self.locket).child(host).id())
+    }
+
+    /// Partitions `a` from `b`.
+    pub fn partition(&self, a: &Name, b: &Name) {
+        self.hosts.network.partition(self.id(a), self.id(b));
+    }
+
+    /// Heals the partition of `a` and `b`.
+    pub fn heal(&self, a: &Name, b: &Name) {
+        self.hosts.network.heal(self.id(a), self.id(b));
+    }
+
+    /// Runs a schedule of faults over `hosts`, drawn from the seed, until [`Faults::end`].
+    #[must_use]
+    pub fn faults(&self, hosts: &[Name]) -> Faults {
+        let applied: Arc<Mutex<Vec<Fault>>> = Arc::default();
+        let ids: BTreeMap<Name, EndpointId> =
+            hosts.iter().map(|host| (host.clone(), self.id(host))).collect();
+        let schedule = schedule(
+            Arc::clone(&self.hosts),
+            ids.clone(),
+            self.seed,
+            Arc::clone(&applied),
+        );
+        Faults {
+            hosts: Arc::clone(&self.hosts),
+            ids,
+            applied,
+            _schedule: AbortOnDropHandle::new(tokio::spawn(schedule)),
+        }
+    }
+
+    /// Returns the network in memory: its loss, its delay, and what it carried.
+    #[must_use]
+    pub fn network(&self) -> &net::Network {
+        &self.hosts.network
+    }
+
+    /// Returns the kernel of the host.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the host's kernel does not run.
+    #[must_use]
+    pub fn kernel(&self, host: &Name) -> Kernel {
+        let kernel = self.hosts.kernel(host);
+        kernel.unwrap_or_else(|| panic!("`{host}`'s kernel does not run"))
+    }
+
+    /// Returns the directory a path of the host is under: `/run/secrets` is
+    /// `root(host).join("run/secrets")`.
+    #[must_use]
+    pub fn root(&self, host: &Name) -> PathBuf {
+        self.hosts.directories(host).root
+    }
+
+    /// Sends `request` as the operator to `to` on the kernel of `on`, the operator's own where
+    /// `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the function's `error`, and the kernel's as [`Kernel::request`] does.
+    pub async fn request<R: Request>(
+        &self,
+        to: &Name,
+        on: Option<&Name>,
+        request: impl Into<Message<R>>,
+    ) -> schema::Result<Message<R::Response>> {
+        let kernel = Name::from_static(native::KERNEL);
+        self.operator.request(&kernel, on, to, request).await
+    }
+
+    /// Sends `request` as `sender`, from the kernel of its host, to `to` on the kernel of `on`,
+    /// its own where `None`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Sim::request`].
+    ///
+    /// # Panics
+    ///
+    /// Panics where the sender's host does not run.
+    pub async fn request_as<R: Request>(
+        &self,
+        sender: &Placement,
+        to: &Name,
+        on: Option<&Name>,
+        request: impl Into<Message<R>>,
+    ) -> schema::Result<Message<R::Response>> {
+        let kernel = self.kernel(&sender.host);
+        kernel.request(&sender.component, on, to, request).await
+    }
+
+    /// Sends `request` to the edge's HTTPS port, for its authority's name, trusting the ACME
+    /// directory's CA, and returns the response.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the request names no host, or the edge does not answer.
+    pub async fn https(&self, request: http::Request<Bytes>) -> http::Response<Bytes> {
+        let name = request.uri().host().expect("a request names its host").to_owned();
+        let trusted = Arc::new(Trusted::new(&self.vendors.acme.ca()));
+        let tls = acme::tls(self.ports.0, &name, b"http/1.1", trusted).await;
+        let tls = tls.expect("the edge answers TLS");
+        let request = request.map(Full::new);
+        let (status, headers, body) = acme::exchange(tls, request).await.expect("an answer");
+        let mut response = http::Response::new(body);
+        *response.status_mut() = status;
+        *response.headers_mut() = headers;
+        response
+    }
+
+    /// Returns a TLS client's configuration that trusts the ACME directory's CA.
+    #[must_use]
+    pub fn tls(&self) -> Arc<rustls::ClientConfig> {
+        let trusted = Arc::new(Trusted::new(&self.vendors.acme.ca()));
+        Arc::new(acme::client(trusted, b"http/1.1"))
+    }
+
+    /// Returns the loopback address of the edge's public port `port`: 443 and 80 at the
+    /// simulation's own, any other at itself.
+    #[must_use]
+    pub fn address(&self, port: u16) -> SocketAddr {
+        let port = match port {
+            443 => self.ports.0,
+            80 => self.ports.1,
+            port => port,
+        };
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port))
+    }
+
+    /// Hands the operator's kernel the newest declaration a host holds, where it keeps an older
+    /// one, as the command hands its own the one the hosts keep.
+    fn introduce(&self) {
+        let held = self.hosts.running().into_values();
+        let held = held.filter_map(|kernel| kernel.declaration());
+        if let Some(newest) = held.max_by_key(|declaration| declaration.serial) {
+            let kept = self.operator.declaration().map(|kept| kept.serial);
+            if kept.is_none_or(|kept| kept < newest.serial) {
+                drop(self.operator.declare(self.sign(&newest)));
+            }
+        }
+    }
+
+    /// Returns what `read` returns once it is `Ok`, read again while it fails transiently, the
+    /// operator's kernel introduced first ([`Sim::introduce`]).
+    ///
+    /// # Panics
+    ///
+    /// Panics where it fails otherwise, or [`WAIT`] passes first.
+    async fn read<T>(&self, mut read: impl AsyncFnMut() -> log::Result<T>) -> T {
+        self.until(async || {
+            self.introduce();
+            match read().await {
+                Ok(value) => Some(value),
+                Err(error) if error.is_transient() => None,
+                Err(error) => panic!("the log refuses the operator: {error}"),
+            }
+        })
+        .await
+    }
+
+    /// Returns every event of `E`'s topic, in order, as the operator reads it.
+    pub async fn events<E: Event + Send + 'static>(&self) -> Vec<E> {
+        let topic = self.operator.log().topic::<E>();
+        self.read(async || {
+            let mut items = Box::pin(topic.subscribe(Offset::default()));
+            let mut events = Vec::new();
+            while let Some(item) = items.next().await {
+                match item? {
+                    Item::Record(record) => events.extend(record.value),
+                    Item::Live => break,
+                }
+            }
+            Ok(events)
+        })
+        .await
+    }
+
+    /// Returns the newest event of each key of `E`'s topic.
+    pub async fn table<E>(&self) -> BTreeMap<E::Key, E>
+    where
+        E: Event + Clone + Send + Sync + 'static,
+        E::Key: std::str::FromStr + Ord,
+    {
+        let topic = self.operator.log().topic::<E>();
+        let table = self.read(async || topic.table().await).await;
+        let table = table.borrow();
+        let rows = table.iter().filter_map(|(key, record)| {
+            let key = key.parse().ok()?;
+            Some((key, record.value.clone()?))
+        });
+        rows.collect()
+    }
+
+    /// Returns the newest event of `key`, where it holds a value.
+    pub async fn newest<E>(&self, key: &E::Key) -> Option<E>
+    where
+        E: Event,
+        E::Key: fmt::Display,
+    {
+        let topic = self.operator.log().topic::<E>();
+        let record = self.read(async || topic.get(key).await).await;
+        record.and_then(|record| record.value)
+    }
+
+    /// Returns what `holds` returns once it is `Some`, asking again each 100 ms of simulated time.
+    ///
+    /// # Panics
+    ///
+    /// Panics with the simulation's state where [`WAIT`] passes first.
+    pub async fn until<T>(&self, mut holds: impl AsyncFnMut() -> Option<T>) -> T {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            if let Some(held) = holds().await {
+                return held;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "nothing held within {WAIT:?}\n{self:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Waits until each running host applies the newest declaration and runs each component it
+    /// places.
+    pub async fn settled(&self) {
+        self.until(async || {
+            let serial = self.declaration().serial;
+            let running = self.hosts.running();
+            let settled = running.values().all(|kernel| {
+                let status = kernel.status();
+                status.serial == Some(serial)
+                    && status.components.values().all(|state| *state == State::Running)
+            });
+            settled.then_some(())
+        })
+        .await;
+    }
+
+    /// Starts appending a line as the operator each 100 ms, recording each append acknowledged.
+    #[must_use]
+    pub fn ledger(&self) -> Ledger {
+        self.introduce();
+        let acknowledged: Arc<Mutex<Vec<u64>>> = Arc::default();
+        let recorded = Arc::clone(&acknowledged);
+        let topic = self.operator.log().topic::<Diagnostic>();
+        let appending = tokio::spawn(async move {
+            for count in 0_u64.. {
+                let line = Diagnostic {
+                    host: Name::from_static(LEDGER),
+                    component: Name::from_static(LEDGER),
+                    line: count.to_string(),
+                };
+                if topic.publish(&line).await.is_ok() {
+                    lock(&recorded).push(count);
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+        Ledger {
+            acknowledged,
+            _appending: AbortOnDropHandle::new(appending),
+        }
+    }
+
+    /// Asserts that every line `ledger` appended and was acknowledged is in the log once, in
+    /// order.
+    ///
+    /// # Panics
+    ///
+    /// Panics where one is not, or is twice, or out of order.
+    pub async fn held(&self, ledger: Ledger) {
+        let acknowledged = lock(&ledger.acknowledged).clone();
+        drop(ledger);
+        let lines = self.events::<Diagnostic>().await;
+        let counts: Vec<u64> = lines
+            .iter()
+            .filter(|line| line.component.as_str() == LEDGER)
+            .filter_map(|line| line.line.parse().ok())
+            .filter(|count| acknowledged.contains(count))
+            .collect();
+        assert_eq!(counts, acknowledged, "every acknowledged line is held once, in order");
+    }
+
+    /// Returns nix, as every host and the command run it.
+    #[must_use]
+    pub fn nix(&self) -> &Nix {
+        &self.hosts.nix
+    }
+
+    /// Returns the host's machine.
+    #[must_use]
+    pub fn machine(&self, host: &Name) -> Machine {
+        self.hosts.machine(host)
+    }
+
+    /// Returns the Cloudflare account its stand-in holds.
+    #[must_use]
+    pub fn cloudflare(&self) -> MutexGuard<'_, Cloudflare> {
+        lock(&self.vendors.cloudflare)
+    }
+
+    /// Returns the Google Cloud project its stand-in holds.
+    #[must_use]
+    pub fn google(&self) -> MutexGuard<'_, Google> {
+        lock(&self.vendors.google)
+    }
+
+    /// Returns the GitHub owner its stand-in holds.
+    #[must_use]
+    pub fn github(&self) -> MutexGuard<'_, Github> {
+        lock(&self.vendors.github)
+    }
+
+    /// Returns the ACME directory's stand-in.
+    #[must_use]
+    pub fn acme(&self) -> &Directory {
+        &self.vendors.acme
+    }
+
+    /// Returns the directory of the simulation's files: each host's under `hosts/<host>`, the
+    /// command's root under `command`.
+    #[must_use]
+    pub fn directory(&self) -> &Path {
+        self.directory.path()
+    }
+}
+
+/// Returns how a command that ended `exit`, writing `out`, ended, and what it wrote without
+/// colour.
+///
+/// # Panics
+///
+/// Panics where it failed other than with a [`Refusal`].
+fn shown(exit: anyhow::Result<Exit>, out: &[u8]) -> Shown {
+    let text = anstream::adapter::strip_str(&String::from_utf8_lossy(out)).to_string();
+    let exit = exit.map_err(|error| match error.downcast::<Refusal>() {
+        Ok(refusal) => refusal,
+        Err(error) => panic!("the command failed: {error:#}\n{text}"),
+    });
+    Shown { exit, text }
+}
+
+/// Appends as the operator while a scenario runs, recording each append acknowledged.
+pub struct Ledger {
+    acknowledged: Arc<Mutex<Vec<u64>>>,
+    _appending: AbortOnDropHandle<()>,
+}
+
+impl fmt::Debug for Ledger {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ledger")
+            .field("acknowledged", &lock(&self.acknowledged).len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a schedule of faults did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fault {
+    /// Two hosts were partitioned from each other.
+    Partition(Name, Name),
+    /// Two hosts' partition healed.
+    Heal(Name, Name),
+    /// A host stopped.
+    Stop(Name),
+    /// A host started again.
+    Start(Name),
+}
+
+/// A schedule of faults over some of a simulation's hosts, drawn from its seed, running until
+/// [`Faults::end`]: every 200 ms to 2 s, one of a partition of two hosts, the heal of one, the
+/// stop of a host while none is stopped, or its start.
+pub struct Faults {
+    hosts: Arc<Hosts>,
+    ids: BTreeMap<Name, EndpointId>,
+    applied: Arc<Mutex<Vec<Fault>>>,
+    _schedule: AbortOnDropHandle<()>,
+}
+
+impl fmt::Debug for Faults {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Faults")
+            .field("applied", &*lock(&self.applied))
+            .finish_non_exhaustive()
+    }
+}
+
+impl Faults {
+    /// Ends the schedule: heals every partition between its hosts and starts each it stopped.
+    /// Returns what it did, in order.
+    pub async fn end(self) -> Vec<Fault> {
+        let Faults {
+            hosts,
+            ids,
+            applied,
+            _schedule,
+        } = self;
+        drop(_schedule);
+        for a in ids.values() {
+            for b in ids.values() {
+                hosts.network.heal(*a, *b);
+            }
+        }
+        for host in ids.keys() {
+            hosts.join(host).await;
+        }
+        lock(&applied).clone()
+    }
+}
+
+/// Runs the schedule of faults over the hosts of `ids`, drawn from `seed`, recording each in
+/// `applied`.
+async fn schedule(
+    hosts: Arc<Hosts>,
+    ids: BTreeMap<Name, EndpointId>,
+    seed: u64,
+    applied: Arc<Mutex<Vec<Fault>>>,
+) {
+    let mut random = StdRng::seed_from_u64(seed ^ 0x6661_756c_7473);
+    let names: Vec<Name> = ids.keys().cloned().collect();
+    let mut partitioned: Vec<(Name, Name)> = Vec::new();
+    let mut stopped: Option<Name> = None;
+    loop {
+        let wait = random.random_range(200..2_000);
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        let fault = match random.random_range(0..4) {
+            0 if names.len() > 1 => {
+                let a = random.random_range(0..names.len());
+                let b = (a + random.random_range(1..names.len())) % names.len();
+                let (a, b) = (names[a].clone(), names[b].clone());
+                hosts.network.partition(ids[&a], ids[&b]);
+                partitioned.push((a.clone(), b.clone()));
+                Fault::Partition(a, b)
+            }
+            1 if !partitioned.is_empty() => {
+                let (a, b) = partitioned.remove(random.random_range(0..partitioned.len()));
+                hosts.network.heal(ids[&a], ids[&b]);
+                Fault::Heal(a, b)
+            }
+            2 if stopped.is_none() => {
+                let host = names[random.random_range(0..names.len())].clone();
+                hosts.stop(&host).await;
+                stopped = Some(host.clone());
+                Fault::Stop(host)
+            }
+            3 if stopped.is_some() => {
+                let host = stopped.take().expect("a host is stopped");
+                hosts.start(&host).await;
+                Fault::Start(host)
+            }
+            _ => continue,
+        };
+        lock(&applied).push(fault);
+    }
+}

@@ -13,13 +13,13 @@ use schema::declaration::{Built, Platform, World};
 use schema::nix::{Derivation, StorePath};
 use schema::provider::dns::{Kind, Record};
 use schema::provider::machine::Ports;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
 
 use crate::{Error, SecretName, UserName};
 
 /// The attribute `locket` of the locket's flake, as `nix eval --json` prints it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Printed {
     /// Each locket's file as nix read it, by the locket's name.
@@ -29,7 +29,7 @@ pub struct Printed {
 }
 
 /// A locket's file as nix read it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Read {
     /// Its path in the locket's directory: `locket.toml`, or `chain/<name>.toml`.
@@ -40,7 +40,7 @@ pub struct Read {
 
 /// A host as its configuration evaluates.
 #[serde_as]
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Evaluation {
     /// The name of its configuration in the flake's `nixosConfigurations` or
@@ -63,7 +63,7 @@ pub struct Evaluation {
 
 /// A bucket of `locket.buckets`: the vendor whose provider makes it, the account it is made in,
 /// and the directory the host's services read its access from.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bucket {
     /// The vendor.
@@ -75,7 +75,7 @@ pub struct Bucket {
 }
 
 /// A system's toplevel: its store path, and the derivation that makes it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct System {
     /// The store path.
@@ -87,7 +87,7 @@ pub struct System {
 /// A hostname of `locket.hostnames`: each port the edge serves it on, forwarded to a port of the
 /// host, and the records it carries.
 #[serde_as]
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hostname {
     /// Each port of the host, by the port the edge serves the hostname on.
@@ -99,7 +99,7 @@ pub struct Hostname {
 
 /// A record a module states of a hostname.
 #[serde_as]
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stated {
     /// Its type.

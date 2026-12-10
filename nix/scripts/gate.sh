@@ -63,7 +63,7 @@ step_fmt() {
 }
 
 step_tree() {
-  nix/cg test -p tests --test tree --locked
+  nix/cg test -p locket-test --test tree --locked
 }
 
 step_nix() {

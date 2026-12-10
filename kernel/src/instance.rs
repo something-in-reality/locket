@@ -382,13 +382,20 @@ impl Task {
         }
     }
 
-    /// Shows the component restarting for `ended`, and takes it after `what` as its diagnostic.
+    /// Shows the component restarting for `ended`, or waiting where its file is not on the host
+    /// yet, and takes it after `what` as its diagnostic.
     fn ended(&self, what: &str, ended: &Ended) {
         let reason = schema::Report::new(ended).to_string();
         if let Some(inner) = self.inner.upgrade() {
             inner.diagnostic(&self.name, &format!("{what}: {reason}"));
         }
-        self.shown.set(kernel::State::Restarting(reason));
+        let state = match ended {
+            Ended::Read { source, .. } if source.kind() == io::ErrorKind::NotFound => {
+                kernel::State::Waiting(reason)
+            }
+            _ => kernel::State::Restarting(reason),
+        };
+        self.shown.set(state);
     }
 
     /// Runs `future`, dropping each job that arrives meanwhile, which answers it

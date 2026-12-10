@@ -1,6 +1,6 @@
 [package]
-name = "tests"
-description = "A whole locket in one process"
+name = "locket-test"
+description = "A locket in one process, for tests"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -10,55 +10,59 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[dev-dependencies]
+[dependencies]
 identity.workspace = true
-schema.workspace = true
+# The canonical locket as values, which the simulation's derive from.
+schema = { workspace = true, features = ["test-utils"] }
 manifest.workspace = true
-kernel = { workspace = true, features = ["test-utils"] }
-# A test request's structural hash.
-postcard-schema.workspace = true
-wasmtime.workspace = true
-tokio-util.workspace = true
+kernel.workspace = true
+# The network in memory, and iroh on loopback.
+net = { workspace = true, features = ["test-utils"] }
 log.workspace = true
-object.workspace = true
-verify.workspace = true
-nix-store.workspace = true
-serde_json.workspace = true
-# A locket's file as nix reads it, which the command's stand-in nix prints.
-toml.workspace = true
-# The patterns of nix/tree.toml.
-glob.workspace = true
-url.workspace = true
+ssh.workspace = true
+# The command in process.
+locket-cli.workspace = true
+anyhow.workspace = true
 bytes.workspace = true
 futures.workspace = true
 http.workspace = true
 http-body-util.workspace = true
-tempfile.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "test-util", "time"] }
-wit-parser.workspace = true
-# The edge's tests: a client over TLS, and the ACME directory's stand-in.
-reverse-proxy.workspace = true
+# A client of the edge over TLS, and the ACME directory's stand-in.
 hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util.workspace = true
-proxy-header.workspace = true
-blake3.workspace = true
 rustls.workspace = true
+tokio-rustls.workspace = true
 # The digest of an ACME challenge's key authorization.
 aws-lc-rs.workspace = true
-tokio-rustls.workspace = true
 rcgen = { workspace = true, features = ["x509-parser"] }
-x509-parser.workspace = true
 base64.workspace = true
-# The providers' tests: a plan as a person reads it, and the disks they write.
-provider.workspace = true
-serde.workspace = true
+# A request's query, as the vendors' stand-ins read it.
+url.workspace = true
+# The certificate the edge presents, as the ACME directory's stand-in validates it.
+x509-parser.workspace = true
+serde_json.workspace = true
+# A locket's file as nix reads it, and `reverse-proxy`'s `component.toml` as the simulation
+# releases it.
+toml.workspace = true
+tempfile.workspace = true
+# The schedule of faults, drawn from the seed.
+rand.workspace = true
 expect-test.workspace = true
-gpt.workspace = true
-# The command's tests: the command in process, and each host's `ssh`.
-locket-cli.workspace = true
-anyhow.workspace = true
-ssh.workspace = true
+# The clock the kernels read, and the hooks a component's `wasi:http/client` is answered through.
+wasmtime-wasi.workspace = true
+wasmtime-wasi-http.workspace = true
+# What the command writes, without colour.
 anstream.workspace = true
+# The image a machine is made from.
+gpt.workspace = true
 fatfs.workspace = true
-flate2.workspace = true
-tar.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "test-util", "time"] }
+tokio-util = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+# The patterns of nix/tree.toml.
+glob.workspace = true
+serde.workspace = true
+# A world.wit as types, which a built component's world is held to.
+wit-parser.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }

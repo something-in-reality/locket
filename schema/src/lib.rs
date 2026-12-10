@@ -49,6 +49,8 @@ pub mod nix;
 pub mod object;
 pub mod provider;
 mod report;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod test;
 pub mod ssh;
 mod topic;
 

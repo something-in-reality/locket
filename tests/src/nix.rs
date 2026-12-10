@@ -1,0 +1,609 @@
+//! [`Nix`]: nix in memory, as every host and the command run it.
+//!
+//! It evaluates the locket's files to what `#locket` prints ([`Printed`], serialized as
+//! `manifest` reads it), each host evaluating to a system of its generation and anything a test
+//! states of its modules ([`Nix::evaluate`]). An app's flake is a directory of the tree holding
+//! its world and a built component. Each machine's store holds paths: an evaluation instantiates
+//! derivations in the evaluating machine's store; a build realises a derivation the store holds;
+//! `nix-store --export` and `--import` copy paths between stores; nothing is substituted. A path
+//! a store holds is realised under each root of the machine: a system's bootspec and fstab, an
+//! app's `component.wasm`, a source's world, an image's disk.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use manifest::{Evaluation, Flake, Printed, Read, Source, System};
+use schema::Name;
+use schema::declaration::{Built, Platform};
+use schema::nix::StorePath;
+use schema::provider::machine::Ports;
+use schema::test::path;
+use serde_json::json;
+use tokio::sync::oneshot;
+
+use crate::programs::Output;
+
+/// The kernel every system's bootspec names unless a test states another ([`Nix::kernel`]).
+const KERNEL: &str = "a-linux";
+
+/// What a path of a store is.
+#[derive(Debug, Clone)]
+enum Content {
+    /// A host's system.
+    System,
+    /// An app's build: its WebAssembly.
+    App(PathBuf),
+    /// An app's source: its world, `deps/` and `component.toml`.
+    Source(PathBuf),
+    /// The release's image of a platform.
+    Image(Platform),
+    /// A derivation.
+    Derivation,
+}
+
+/// An app's flake: the directory of its source, and its built WebAssembly.
+#[derive(Debug, Clone)]
+struct App {
+    source: PathBuf,
+    wasm: PathBuf,
+}
+
+/// What nix in memory holds.
+#[derive(Debug, Default)]
+struct State {
+    /// The locket's directory, whose files it evaluates.
+    files: PathBuf,
+    /// Each host's evaluation, once evaluated or edited.
+    evaluations: BTreeMap<Name, Evaluation>,
+    /// Each host's generation: the number of its system.
+    generations: BTreeMap<Name, u32>,
+    /// Each app's flake, by its reference.
+    apps: BTreeMap<String, App>,
+    /// What each path is.
+    contents: BTreeMap<StorePath, Content>,
+    /// What each derivation makes.
+    outputs: BTreeMap<StorePath, StorePath>,
+    /// Each machine's store.
+    stores: BTreeMap<Name, BTreeSet<StorePath>>,
+    /// The directories each machine's store is realised under.
+    roots: BTreeMap<Name, Vec<PathBuf>>,
+    /// Each derivation built, by the machine that built it, in order.
+    builds: Vec<(Name, StorePath)>,
+    /// The derivations whose builds fail.
+    failing: BTreeSet<StorePath>,
+    /// Whether builds wait for [`Nix::release`].
+    holding: bool,
+    held: Vec<oneshot::Sender<()>>,
+    /// The kernel each system's bootspec names, where not [`KERNEL`].
+    kernels: BTreeMap<StorePath, String>,
+}
+
+/// nix in memory. Clones share it.
+#[derive(Debug, Clone, Default)]
+pub struct Nix(Arc<Mutex<State>>);
+
+impl Nix {
+    /// Returns nix evaluating the locket's files in `files`.
+    pub(crate) fn new(files: PathBuf) -> Nix {
+        let state = State {
+            files,
+            ..State::default()
+        };
+        Nix(Arc::new(Mutex::new(state)))
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Edits what nix evaluates of `host`: its hostnames, secrets, buckets, firewall, system.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the locket's files state no host `host`.
+    pub fn evaluate(&self, host: &Name, edit: impl FnOnce(&mut Evaluation)) {
+        let platform = self.platform(host);
+        let mut state = self.state();
+        let evaluation = evaluation(&mut state, host, platform);
+        edit(evaluation);
+        let system = evaluation.system.clone();
+        stated(&mut state, &system);
+    }
+
+    /// Changes a module of `host`: its next evaluation states a new system, which it returns.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the locket's files state no host `host`.
+    pub fn change(&self, host: &Name) -> Built {
+        let platform = self.platform(host);
+        let mut state = self.state();
+        let generation = state.generations.entry(host.clone()).or_insert(1);
+        *generation += 1;
+        let system = system(host, *generation);
+        let evaluation = evaluation(&mut state, host, platform);
+        evaluation.system = system.clone();
+        let built = evaluation.built();
+        stated(&mut state, &system);
+        built
+    }
+
+    /// States `kernel` as the kernel the bootspec of the system `path` names, so a switch to it
+    /// from a system of another kernel boots.
+    pub fn kernel(&self, path: &StorePath, kernel: &str) {
+        self.state().kernels.insert(path.clone(), kernel.to_owned());
+    }
+
+    /// Fails each build of `derivation`, writing nix's last lines.
+    pub fn fail(&self, derivation: &StorePath) {
+        self.state().failing.insert(derivation.clone());
+    }
+
+    /// Holds each build from now until [`Nix::release`].
+    pub fn hold(&self) {
+        self.state().holding = true;
+    }
+
+    /// Ends each build held; builds after are not held.
+    pub fn release(&self) {
+        let held = {
+            let mut state = self.state();
+            state.holding = false;
+            std::mem::take(&mut state.held)
+        };
+        for build in held {
+            let _unheard = build.send(());
+        }
+    }
+
+    /// Returns each derivation realised, by the machine that built it, in order.
+    #[must_use]
+    pub fn builds(&self) -> Vec<(Name, StorePath)> {
+        self.state().builds.clone()
+    }
+
+    /// Returns whether the store of `machine` holds `path`.
+    #[must_use]
+    pub fn holds(&self, machine: &Name, path: &StorePath) -> bool {
+        self.state()
+            .stores
+            .get(machine)
+            .is_some_and(|store| store.contains(path))
+    }
+
+    /// States the app of the flake `reference`: its source in `source`, its build `wasm`.
+    pub(crate) fn app(&self, reference: &str, source: PathBuf, wasm: PathBuf) {
+        let app = App { source, wasm };
+        self.state().apps.insert(reference.to_owned(), app);
+    }
+
+    /// Realises the store of `machine` under `root` too.
+    pub(crate) fn root(&self, machine: &Name, root: PathBuf) {
+        let mut state = self.state();
+        let held: Vec<StorePath> = state
+            .stores
+            .get(machine)
+            .map(|store| store.iter().cloned().collect())
+            .unwrap_or_default();
+        for path in &held {
+            realise(&state, &root, path);
+        }
+        let roots = state.roots.entry(machine.clone()).or_default();
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+
+    /// Adds `paths` to the store of `machine`, realised under each of its roots.
+    pub(crate) fn add(&self, machine: &Name, paths: impl IntoIterator<Item = StorePath>) {
+        let mut state = self.state();
+        add(&mut state, machine, paths);
+    }
+
+    /// Empties the store of `machine` and forgets its roots, as a machine made again.
+    pub(crate) fn forget(&self, machine: &Name) {
+        let mut state = self.state();
+        state.stores.remove(machine);
+        state.roots.remove(machine);
+    }
+
+    /// Returns the system the machine of `host` is made running, held in its store: the one its
+    /// evaluation states where `evaluated`, else its image's.
+    pub(crate) fn image(&self, host: &Name, evaluated: bool) -> StorePath {
+        let system = match evaluated {
+            true => {
+                let platform = self.platform(host);
+                let mut state = self.state();
+                let system = evaluation(&mut state, host, platform).system.clone();
+                stated(&mut state, &system);
+                system.path
+            }
+            false => path(&format!("system-{host}-0")),
+        };
+        let mut state = self.state();
+        state.contents.insert(system.clone(), Content::System);
+        add(&mut state, host, [system.clone()]);
+        system
+    }
+
+    /// Returns what `#locket` prints of the locket's files.
+    ///
+    /// # Panics
+    ///
+    /// Panics where a file does not read or is no TOML.
+    pub(crate) fn printed(&self) -> Printed {
+        let files = self.state().files.clone();
+        let lockets = lockets(&files);
+        let mut hosts = BTreeMap::new();
+        for (locket, read) in &lockets {
+            let table = read.stated["hosts"].as_object().cloned().unwrap_or_default();
+            let mut evaluated = BTreeMap::new();
+            for (host, table) in table {
+                let name: Name = host.parse().expect("a host's name");
+                let platform = table["platform"].as_str().unwrap_or_default();
+                let platform: Platform = platform.parse().expect("a platform");
+                let mut state = self.state();
+                let evaluation = evaluation(&mut state, &name, platform).clone();
+                stated(&mut state, &evaluation.system);
+                evaluated.insert(host, evaluation);
+            }
+            hosts.insert(locket.clone(), evaluated);
+        }
+        Printed { lockets, hosts }
+    }
+
+    /// Returns the app of `source`, as the command's nix evaluates its flake.
+    ///
+    /// # Panics
+    ///
+    /// Panics where no app of its reference is stated, or its world does not resolve.
+    pub(crate) fn flake(&self, source: &Source) -> Flake {
+        let app = self.state().apps.get(&source.reference).cloned();
+        let app = app.unwrap_or_else(|| panic!("no app `{}`", source.reference));
+        let world = locket_cli::release::world(&app.source).expect("the app's world");
+        let component = std::fs::read_to_string(app.source.join(manifest::Component::FILE)).ok();
+        Flake {
+            locked: locked(&source.reference),
+            built: self.built(&source.reference, source.platform),
+            world,
+            component,
+        }
+    }
+
+    /// Returns the build of the app of `reference` on `platform`, which an evaluation states.
+    fn built(&self, reference: &str, platform: Platform) -> Built {
+        let name = reference.rsplit(['/', ':']).next().unwrap_or(reference);
+        let built = schema::test::built(name, platform);
+        let mut state = self.state();
+        if let Some(app) = state.apps.get(reference).cloned() {
+            state
+                .contents
+                .insert(built.path.clone(), Content::App(app.wasm));
+            state
+                .contents
+                .insert(built.derivation.path.clone(), Content::Derivation);
+            state
+                .outputs
+                .insert(built.derivation.path.clone(), built.path.clone());
+        }
+        built
+    }
+
+    /// Runs `nix` with `words` on `machine`.
+    pub(crate) async fn nix(&self, machine: &Name, words: &[&str]) -> Output {
+        let has = |word: &str| words.contains(&word);
+        let last = words.last().copied().unwrap_or_default();
+        if has("eval") && has("--json") {
+            let Some((_, attribute)) = last.split_once('#') else {
+                return Output::failed("error: no flake", 1);
+            };
+            let printed = self.printed();
+            let derivations = printed
+                .hosts
+                .values()
+                .flat_map(BTreeMap::values)
+                .map(|evaluation| evaluation.system.derivation.clone());
+            self.add(machine, derivations.collect::<Vec<_>>());
+            let json = match attribute {
+                "locket.lockets" => serde_json::to_string(&printed.lockets),
+                _ => serde_json::to_string(&printed),
+            };
+            return Output::ok(json.expect("what nix prints is JSON"));
+        }
+        if has("flake") && has("metadata") {
+            let known = self.state().apps.contains_key(last);
+            return match known {
+                true => Output::ok(json!({ "url": locked(last) }).to_string()),
+                false => Output::failed("error: no flake", 1),
+            };
+        }
+        if has("eval") && has("--raw") {
+            let Some((locked, attribute)) = last.split_once('#') else {
+                return Output::failed("error: no flake", 1);
+            };
+            let Some(reference) = locked.strip_suffix(LOCKED) else {
+                return Output::failed("error: no flake", 1);
+            };
+            let platform = attribute.split('.').nth(1).and_then(|p| p.parse().ok());
+            let Some(platform) = platform else {
+                return Output::failed("error: no platform", 1);
+            };
+            let built = self.built(reference, platform);
+            if attribute.ends_with(".drvPath") {
+                self.add(machine, [built.derivation.path.clone()]);
+                return Output::ok(built.derivation.path.to_string());
+            }
+            return Output::ok(built.path.to_string());
+        }
+        if has("flake") && has("prefetch") {
+            let Some(reference) = last.strip_suffix(LOCKED) else {
+                return Output::failed("error: no flake", 1);
+            };
+            let app = self.state().apps.get(reference).cloned();
+            let Some(app) = app else {
+                return Output::failed("error: no flake", 1);
+            };
+            let name = reference.rsplit(['/', ':']).next().unwrap_or(reference);
+            let source = path(&format!("source-{name}"));
+            self.state()
+                .contents
+                .insert(source.clone(), Content::Source(app.source));
+            self.add(machine, [source.clone()]);
+            return Output::ok(json!({ "storePath": source.to_string() }).to_string());
+        }
+        if has("build") {
+            let printing = has("--print-out-paths");
+            if let Some((_, image)) = last.split_once("#packages.") {
+                let platform = image.trim_end_matches(".image").parse().ok();
+                let Some(platform) = platform else {
+                    return Output::failed("error: no image", 1);
+                };
+                let image = path(&format!("image-{platform}"));
+                self.state()
+                    .contents
+                    .insert(image.clone(), Content::Image(platform));
+                self.add(machine, [image.clone()]);
+                return Output::ok(printed(printing, &image));
+            }
+            let derivation = last.strip_suffix("^*").or_else(|| last.strip_suffix("^out"));
+            let Some(derivation) = derivation else {
+                return Output::failed("error: no derivation", 1);
+            };
+            return self.build(machine, &StorePath(derivation.to_owned()), printing).await;
+        }
+        Output::ok(Vec::new())
+    }
+
+    /// Builds `derivation` in the store of `machine`, once a hold is released.
+    async fn build(&self, machine: &Name, derivation: &StorePath, printing: bool) -> Output {
+        let waiting = {
+            let mut state = self.state();
+            state.builds.push((machine.clone(), derivation.clone()));
+            state.holding.then(|| {
+                let (sender, receiver) = oneshot::channel();
+                state.held.push(sender);
+                receiver
+            })
+        };
+        if let Some(released) = waiting {
+            drop(released.await);
+        }
+        let mut state = self.state();
+        let held = state
+            .stores
+            .get(machine)
+            .is_some_and(|store| store.contains(derivation));
+        let output = state.outputs.get(derivation).cloned();
+        let output = match output {
+            Some(output) if held && !state.failing.contains(derivation) => output,
+            _ => {
+                let message = format!("error: builder for '{derivation}' failed with exit code 1");
+                let error = json!({ "action": "msg", "level": 0, "msg": message });
+                return Output::failed(&format!("@nix {error}\n"), 1);
+            }
+        };
+        add(&mut state, machine, [output.clone()]);
+        Output::ok(printed(printing, &output))
+    }
+
+    /// Runs `nix-store` with `words` on `machine`, `stdin` its standard input.
+    pub(crate) fn store(&self, machine: &Name, words: &[&str], stdin: &[u8]) -> Output {
+        let words = match words {
+            ["--log-format", _, words @ ..] => words,
+            words => words,
+        };
+        let paths = |words: &[&str]| -> Vec<StorePath> {
+            words.iter().map(|word| StorePath((*word).to_owned())).collect()
+        };
+        let lines = |paths: &[StorePath]| -> String {
+            paths.iter().map(|path| format!("{path}\n")).collect()
+        };
+        match words {
+            ["--query", "--requisites", held @ ..] => Output::ok(lines(&paths(held))),
+            ["--check-validity", "--print-invalid", asked @ ..] => {
+                let invalid: Vec<StorePath> = paths(asked)
+                    .into_iter()
+                    .filter(|path| !self.holds(machine, path))
+                    .collect();
+                Output::ok(lines(&invalid))
+            }
+            ["--realise", "--ignore-unknown", ..] => Output::ok(Vec::new()),
+            ["--realise", "--add-root", _, rooted @ ..] => {
+                let rooted = paths(rooted);
+                match rooted.iter().all(|path| self.holds(machine, path)) {
+                    true => Output::ok(lines(&rooted)),
+                    false => Output::failed("error: path is not valid", 1),
+                }
+            }
+            ["--export", exported @ ..] => {
+                let exported = paths(exported);
+                match exported.iter().all(|path| self.holds(machine, path)) {
+                    true => Output::ok(serde_json::to_vec(&exported).expect("JSON")),
+                    false => Output::failed("error: path is not valid", 1),
+                }
+            }
+            ["--import"] => match serde_json::from_slice::<Vec<StorePath>>(stdin) {
+                Ok(imported) => {
+                    self.add(machine, imported.clone());
+                    Output::ok(lines(&imported))
+                }
+                Err(_) => Output::failed("error: input is no export", 1),
+            },
+            _ => Output::failed("error: unknown operation", 1),
+        }
+    }
+
+    /// Returns the platform the locket's files state of `host`.
+    fn platform(&self, host: &Name) -> Platform {
+        let printed = lockets(&self.state().files.clone());
+        let platform = printed.values().find_map(|read| {
+            read.stated["hosts"][host.as_str()]["platform"]
+                .as_str()
+                .and_then(|platform| platform.parse().ok())
+        });
+        platform.unwrap_or_else(|| panic!("the files state no host `{host}`"))
+    }
+}
+
+/// What a reference's locked form ends with.
+const LOCKED: &str = "/0c7ydlc";
+
+/// Returns `reference`, locked.
+fn locked(reference: &str) -> String {
+    format!("{reference}{LOCKED}")
+}
+
+/// Returns `path` as `nix build` prints it where `printing`.
+fn printed(printing: bool, path: &StorePath) -> String {
+    match printing {
+        true => format!("{path}\n"),
+        false => String::new(),
+    }
+}
+
+/// Returns the system of `host` of `generation`.
+fn system(host: &Name, generation: u32) -> System {
+    System {
+        path: path(&format!("system-{host}-{generation}")),
+        derivation: path(&format!("system-{host}-{generation}.drv")),
+    }
+}
+
+/// Returns the evaluation of `host` on `platform`, as stated or edited.
+fn evaluation<'a>(state: &'a mut State, host: &Name, platform: Platform) -> &'a mut Evaluation {
+    let generation = *state.generations.entry(host.clone()).or_insert(1);
+    state
+        .evaluations
+        .entry(host.clone())
+        .or_insert_with(|| Evaluation {
+            configuration: host.to_string(),
+            system: system(host, generation),
+            platform,
+            hostnames: BTreeMap::new(),
+            secrets: BTreeMap::new(),
+            buckets: BTreeMap::new(),
+            firewall: Ports {
+                tcp: Vec::new(),
+                udp: Vec::new(),
+            },
+        })
+}
+
+/// Records what the derivation of `system` makes.
+fn stated(state: &mut State, system: &System) {
+    state.contents.insert(system.path.clone(), Content::System);
+    state
+        .contents
+        .insert(system.derivation.clone(), Content::Derivation);
+    state
+        .outputs
+        .insert(system.derivation.clone(), system.path.clone());
+}
+
+/// Adds `paths` to the store of `machine`, each realised under each of its roots.
+fn add(state: &mut State, machine: &Name, paths: impl IntoIterator<Item = StorePath>) {
+    let roots = state.roots.get(machine).cloned().unwrap_or_default();
+    for path in paths {
+        for root in &roots {
+            realise(state, root, &path);
+        }
+        state.stores.entry(machine.clone()).or_default().insert(path);
+    }
+}
+
+/// Writes the files of `path` under `root`.
+///
+/// # Panics
+///
+/// Panics where a file is not written.
+fn realise(state: &State, root: &Path, path: &StorePath) {
+    let directory = root.join(path.0.trim_start_matches('/'));
+    let written = match state.contents.get(path) {
+        Some(Content::System) => {
+            let kernel = state.kernels.get(path).map_or(KERNEL, String::as_str);
+            let bootspec = json!({ "org.nixos.bootspec.v1": {
+                "kernel": format!("/nix/store/{kernel}/bzImage"),
+                "initrd": "/nix/store/b-initrd/initrd",
+                "kernelParams": ["console=ttyS0"],
+            }});
+            std::fs::create_dir_all(directory.join("etc"))
+                .and_then(|()| std::fs::write(directory.join("boot.json"), bootspec.to_string()))
+                .and_then(|()| {
+                    std::fs::write(directory.join("etc/fstab"), "none / tmpfs mode=0755 0 0\n")
+                })
+        }
+        Some(Content::App(wasm)) => std::fs::create_dir_all(&directory).and_then(|()| {
+            symlink(wasm, &directory.join(locket_cli::release::WASM))
+        }),
+        Some(Content::Source(source)) => {
+            let parent = directory.parent().expect("a store path has a parent");
+            std::fs::create_dir_all(parent).and_then(|()| symlink(source, &directory))
+        }
+        Some(Content::Image(platform)) => std::fs::create_dir_all(&directory).and_then(|()| {
+            let disk = crate::vendors::frame(&crate::vendors::disk());
+            std::fs::write(directory.join(format!("base-{platform}.raw.zst")), disk)
+        }),
+        Some(Content::Derivation) | None => Ok(()),
+    };
+    written.unwrap_or_else(|error| panic!("`{path}` is not realised: {error}"));
+}
+
+/// Links `link` to `target`, where it is not linked.
+pub(crate) fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+    match std::os::unix::fs::symlink(target, link) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        linked => linked,
+    }
+}
+
+/// Returns each locket's file in `files` as nix reads it: `locket.toml` by its name, and each
+/// `chain/<name>.toml` by its stem.
+///
+/// # Panics
+///
+/// Panics where a file does not read or is no TOML.
+fn lockets(files: &Path) -> BTreeMap<String, Read> {
+    let read = |file: &str| -> serde_json::Value {
+        let text = std::fs::read_to_string(files.join(file))
+            .unwrap_or_else(|error| panic!("`{file}` does not read: {error}"));
+        toml::from_str(&text).unwrap_or_else(|error| panic!("`{file}` is no TOML: {error}"))
+    };
+    let mut lockets = BTreeMap::new();
+    if files.join("locket.toml").is_file() {
+        let stated = read("locket.toml");
+        let name = stated["locket"]["name"].as_str().unwrap_or_default().to_owned();
+        let file = "locket.toml".to_owned();
+        lockets.insert(name, Read { file, stated });
+    }
+    if let Ok(chain) = std::fs::read_dir(files.join("chain")) {
+        for entry in chain.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let stem = name.trim_end_matches(".toml").to_owned();
+            let file = format!("chain/{name}");
+            let stated = read(&file);
+            lockets.insert(stem, Read { file, stated });
+        }
+    }
+    lockets
+}

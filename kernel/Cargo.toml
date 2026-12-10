@@ -17,17 +17,6 @@ path = "src/lib.rs"
 name = "locketd"
 path = "src/main.rs"
 
-[features]
-# The test locket: kernels in one process joined by a network in memory or by iroh on loopback,
-# fake programs, a paused clock, stores in memory, stand-ins for vendors' hosts, components
-# compiled once; compilations kept in wasmtime's cache on disk.
-test-utils = [
-  "net/test-utils",
-  "wasmtime/cache",
-  "dep:hex",
-  "dep:tempfile",
-]
-
 [dependencies]
 identity.workspace = true
 schema.workspace = true
@@ -52,9 +41,10 @@ hyper-util.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
 webpki-roots.workspace = true
-# A component's randomness, seeded where a test seeds it; the test locket's schedule of faults.
+# A component's randomness, seeded where the kernel's builder states a seed.
 rand.workspace = true
-wasmtime.workspace = true
+# Each compilation kept in wasmtime's cache on disk.
+wasmtime = { workspace = true, features = ["cache"] }
 wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 wasmtime-wasi-config.workspace = true
@@ -68,9 +58,6 @@ clap.workspace = true
 tracing-subscriber.workspace = true
 # `locketd`'s readiness, told to systemd.
 sd-notify.workspace = true
-# The test locket: its root seed, its directories.
-hex = { workspace = true, optional = true }
-tempfile = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The network in memory a kernel's unit tests reach no peer on.

@@ -29,8 +29,6 @@ use crate::instance::{Jobs, Placed, Shown, Slot};
 use crate::link::Target;
 use crate::native::Natives;
 use crate::signer::{Objects, Signer};
-#[cfg(feature = "test-utils")]
-use crate::web::Vendor;
 use crate::wire::{self, Head};
 use crate::{Builder, Directories, Message, Room, web};
 
@@ -202,10 +200,9 @@ pub(crate) struct Inner {
     /// Held while a declaration is compared with the one applied, kept and applied.
     declaring: Mutex<()>,
     slots: Mutex<BTreeMap<Name, Placed>>,
-    /// The stand-ins for the vendors' hosts `wasi:http/client` reaches, where the kernel stands
-    /// in for the internet.
-    #[cfg(feature = "test-utils")]
-    pub(crate) vendors: Option<Arc<BTreeMap<String, Vendor>>>,
+    /// Where a component's `wasi:http/client` sends a request its grant admits; the internet's
+    /// hosts where `None`.
+    pub(crate) internet: Option<web::Internet>,
     /// Notified at each change of what the kernel runs.
     pub(crate) changed: Arc<Notify>,
     /// Takes each line its components write to standard error, and why their instances end.
@@ -246,9 +243,7 @@ impl Inner {
             wall,
             room,
             seed,
-            #[cfg(feature = "test-utils")]
-            vendors,
-            stderr,
+            internet,
         } = builder;
         let state = &directories.state;
         std::fs::create_dir_all(state.join(native::KERNEL)).map_err(crate::Error::State)?;
@@ -292,7 +287,7 @@ impl Inner {
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| Inner {
             me: me.clone(),
             host: identity.name(),
-            echoed: stderr || host.is_none(),
+            echoed: host.is_none(),
             identity,
             endpoint,
             release,
@@ -306,8 +301,7 @@ impl Inner {
             kept: Mutex::default(),
             declaring: Mutex::default(),
             slots: Mutex::default(),
-            #[cfg(feature = "test-utils")]
-            vendors: vendors.map(Arc::new),
+            internet,
             changed: Arc::default(),
             diagnostics,
             stopped: AtomicBool::new(false),

@@ -830,10 +830,8 @@ fn a_sealed_file_another_locket_of_the_chain_reads_is_read() {
 /// `evaluation` holds nix to.
 const PRINTED: &str = include_str!("../../nix/checks/fixture/locket.json");
 
-// What nix prints of the locket's flake is each locket's file as it read it and each host as it
-// evaluates: the fixture nix's own check holds `#locket` to, each host's system beside it.
-#[test]
-fn what_nix_prints_of_the_flake_is_each_file_and_each_host() {
+/// Returns what `#locket` prints of the fixture locket, each host's system beside it.
+fn printed() -> serde_json::Value {
     let mut printed: serde_json::Value = serde_json::from_str(PRINTED).expect("JSON");
     let hosts = printed["hosts"]["fixture"]
         .as_object_mut()
@@ -844,7 +842,23 @@ fn what_nix_prints_of_the_flake_is_each_file_and_each_host() {
             "derivation": path(&format!("system-{host}.drv")).to_string(),
         });
     }
-    let printed: Printed = serde_json::from_value(printed).expect("what nix prints");
+    printed
+}
+
+// What `manifest` reads of what nix prints is written again as nix printed it, so a stand-in that
+// writes it cannot print what nix does not.
+#[test]
+fn what_nix_prints_is_written_again_as_nix_printed_it() {
+    let printed = printed();
+    let read: Printed = serde_json::from_value(printed.clone()).expect("what nix prints");
+    assert_eq!(serde_json::to_value(&read).expect("JSON"), printed);
+}
+
+// What nix prints of the locket's flake is each locket's file as it read it and each host as it
+// evaluates: the fixture nix's own check holds `#locket` to, each host's system beside it.
+#[test]
+fn what_nix_prints_of_the_flake_is_each_file_and_each_host() {
+    let printed: Printed = serde_json::from_value(printed()).expect("what nix prints");
     let evaluated = Evaluated::hosts(&printed).expect("the hosts");
     let exeter = evaluated
         .host(&name("fixture"), &name("exeter"))

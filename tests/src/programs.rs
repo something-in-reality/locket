@@ -1,0 +1,136 @@
+//! [`Programs`]: a machine's programs as its stand-ins answer them.
+//!
+//! `nix` and `nix-store` are [`Nix`](crate::Nix)'s, on the machine's store; the programs of a
+//! switch are its [`Machine`](crate::machine::Machine)'s; `sshd` echoes its standard input; and,
+//! on the machine the command runs on, `sudo` writes nothing, sets the Mac's profile and activates
+//! its system. Any other program is not found.
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::Weak;
+
+use kernel::{Command, Proc, Process};
+use schema::Name;
+use schema::nix::StorePath;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+use crate::hosts::Hosts;
+
+/// What a program writes and the status it exits with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Output {
+    /// Its standard output.
+    pub(crate) stdout: Vec<u8>,
+    /// Its standard error.
+    pub(crate) stderr: Vec<u8>,
+    /// Its exit status.
+    pub(crate) status: i32,
+}
+
+impl Output {
+    /// Returns an output of `stdout` with status 0.
+    pub(crate) fn ok(stdout: impl Into<Vec<u8>>) -> Output {
+        Output {
+            stdout: stdout.into(),
+            ..Output::default()
+        }
+    }
+
+    /// Returns an output of `stderr` with `status`.
+    pub(crate) fn failed(stderr: &str, status: i32) -> Output {
+        Output {
+            stderr: stderr.into(),
+            status,
+            ..Output::default()
+        }
+    }
+}
+
+/// The programs of the machine `machine`: a host's, or the one the command runs on, which is the
+/// Mac of that name where the locket states one. Its store's files are under `root`.
+pub(crate) struct Programs {
+    pub(crate) machine: Name,
+    pub(crate) root: PathBuf,
+    pub(crate) hosts: Weak<Hosts>,
+}
+
+impl Proc for Programs {
+    fn spawn(&self, command: Command) -> io::Result<Process> {
+        let hosts = self.hosts.upgrade().ok_or(io::ErrorKind::NotFound)?;
+        let known = [
+            "nix",
+            "nix-store",
+            "nix-env",
+            "readlink",
+            "systemctl",
+            "systemd-run",
+            "journalctl",
+            "systemd-bless-boot",
+            "launchctl",
+            "sudo",
+        ];
+        let sshd = ssh::sshd().display().to_string();
+        if !known.contains(&command.program.as_str()) && command.program != sshd {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let (machine, root) = (self.machine.clone(), self.root.clone());
+        let (stdin, mut input) = tokio::io::duplex(1 << 16);
+        let (mut output, stdout) = tokio::io::duplex(1 << 16);
+        let (mut error, stderr) = tokio::io::duplex(1 << 16);
+        let ran = tokio::spawn(async move {
+            let mut read = Vec::new();
+            input.read_to_end(&mut read).await?;
+            let ran = if command.program == sshd {
+                Output::ok(read)
+            } else {
+                run(&hosts, &machine, &root, &command, read).await
+            };
+            let (out, err) =
+                tokio::join!(output.write_all(&ran.stdout), error.write_all(&ran.stderr));
+            out?;
+            err?;
+            io::Result::Ok(ran.status)
+        });
+        Ok(Process {
+            stdin: Box::pin(stdin),
+            stdout: Box::pin(stdout),
+            stderr: Box::pin(stderr),
+            status: Box::pin(async move { ran.await.map_err(io::Error::other)? }),
+        })
+    }
+}
+
+/// Runs `command` with `stdin` on `machine`, whose store's files are under `root`.
+async fn run(
+    hosts: &Hosts,
+    machine: &Name,
+    root: &PathBuf,
+    command: &Command,
+    stdin: Vec<u8>,
+) -> Output {
+    let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
+    match command.program.as_str() {
+        "nix" => hosts.nix.nix(machine, &words).await,
+        "nix-store" => hosts.nix.store(machine, &words, &stdin),
+        "sudo" => match words.as_slice() {
+            ["/bin/sh", ..] => Output::ok(Vec::new()),
+            [nix_env, rest @ ..] if nix_env.ends_with("/sw/bin/nix-env") => {
+                hosts.machine(machine).run("nix-env", rest, root)
+            }
+            [activate] if activate.ends_with("/activate") => {
+                let system = StorePath(activate.trim_end_matches("/activate").to_owned());
+                hosts.machine(machine).activated(system);
+                Output::ok(Vec::new())
+            }
+            _ => Output::failed("sudo: no such command", 1),
+        },
+        program => {
+            let machined = hosts.machine(machine);
+            let output = machined.run(program, &words, root);
+            if machined.rebooting() {
+                hosts.rebooted(machine);
+            }
+            output
+        }
+    }
+}

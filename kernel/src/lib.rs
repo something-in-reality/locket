@@ -94,6 +94,7 @@ use schema::native::Request;
 use schema::{Name, Result};
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime_wasi::{HostMonotonicClock, HostWallClock};
+use wasmtime_wasi_http::WasiHttpHooks;
 
 mod bindings;
 mod clock;
@@ -111,8 +112,6 @@ mod send;
 mod setting;
 mod signer;
 mod state;
-#[cfg(feature = "test-utils")]
-pub mod test;
 mod web;
 mod wire;
 
@@ -265,35 +264,6 @@ impl Kernel {
         self.inner.endpoint.close().await;
         self.inner.natives.log.close().await;
     }
-
-    /// Sends `request` as the component `sender` of this kernel sends it through its imported
-    /// `wasi:http/handler`: to the component that serves its authority's name. Returns the
-    /// response, or the status of a request that reaches none.
-    ///
-    /// # Errors
-    ///
-    /// Returns no error: a request that reaches no component is answered its status.
-    #[cfg(feature = "test-utils")]
-    pub async fn http(
-        &self,
-        sender: &Name,
-        request: http::Request<wasmtime_wasi_http::WasiBody>,
-    ) -> Result<http::Response<wasmtime_wasi_http::WasiBody>> {
-        Ok(match self.inner.route_http(sender, request).await {
-            Ok(response) => response,
-            Err(error) => web::status(match error {
-                wasmtime_wasi_http::Error::DestinationNotFound => http::StatusCode::NOT_FOUND,
-                wasmtime_wasi_http::Error::HttpRequestUriInvalid => http::StatusCode::BAD_REQUEST,
-                _ => http::StatusCode::BAD_GATEWAY,
-            }),
-        })
-    }
-
-    /// Returns the kernel's `log` and `object`.
-    #[cfg(feature = "test-utils")]
-    pub fn natives(&self) -> (&log::Component, &object::Component) {
-        (&self.inner.natives.log, &self.inner.natives.object)
-    }
 }
 
 /// The builder of a [`Kernel`].
@@ -312,11 +282,9 @@ pub struct Builder {
     room: Option<Room>,
     /// The seed of each component's WASI randomness; the operating system's where `None`.
     seed: Option<u64>,
-    /// The stand-ins for the internet's hosts; `None` for the internet.
-    #[cfg(feature = "test-utils")]
-    vendors: Option<std::collections::BTreeMap<String, test::Vendor>>,
-    /// Whether each diagnostic is also written to this process's standard error.
-    stderr: bool,
+    /// Where a component's `wasi:http/client` sends a request its grant admits; the internet's
+    /// hosts where `None`.
+    internet: Option<web::Internet>,
 }
 
 impl fmt::Debug for Builder {
@@ -344,9 +312,7 @@ impl Builder {
             wall: Arc::new(clock),
             room: None,
             seed: None,
-            #[cfg(feature = "test-utils")]
-            vendors: None,
-            stderr: false,
+            internet: None,
         }
     }
 
@@ -390,7 +356,6 @@ impl Builder {
 
     /// Seeds each component's WASI randomness from `seed`, its kernel and its name, in place of
     /// the operating system's.
-    #[cfg(feature = "test-utils")]
     pub fn seed(self, seed: u64) -> Builder {
         Builder {
             seed: Some(seed),
@@ -398,23 +363,12 @@ impl Builder {
         }
     }
 
-    /// Answers each request of a component's `wasi:http/client` its grant allows in this
-    /// process: one to a host of `vendors` by its stand-in, and any other refused, in place of
-    /// the internet.
-    #[cfg(feature = "test-utils")]
-    pub fn vendors(self, vendors: std::collections::BTreeMap<String, test::Vendor>) -> Builder {
+    /// Sends each request a component's `wasi:http/client` makes, once its grant names the
+    /// request's host, through `hooks`, in place of the internet's hosts.
+    pub fn internet(self, hooks: impl WasiHttpHooks + Clone + Sync + 'static) -> Builder {
+        let internet: web::Internet = Arc::new(move || Box::new(hooks.clone()));
         Builder {
-            vendors: Some(vendors),
-            ..self
-        }
-    }
-
-    /// Writes each line a component writes to standard error, and the reason each instance
-    /// ends, to this process's standard error at once, as `<host>/<component>: <line>`.
-    #[cfg(feature = "test-utils")]
-    pub fn stderr(self) -> Builder {
-        Builder {
-            stderr: true,
+            internet: Some(internet),
             ..self
         }
     }

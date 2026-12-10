@@ -166,7 +166,7 @@ impl Log {
     /// # Errors
     ///
     /// As [`Log::get`].
-    pub async fn range(
+    async fn range(
         &self,
         topic: &TopicName,
         from: Offset,

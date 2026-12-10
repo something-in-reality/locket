@@ -10,6 +10,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `test`: the canonical locket as values, for unit tests of pure logic.
+test-utils = []
+
 [dependencies]
 # The names, ids, seeds and signatures the declaration holds and is signed with.
 identity.workspace = true

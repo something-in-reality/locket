@@ -1,0 +1,28 @@
+[locket]
+name = "test"
+
+# A Mac, which builds its own system.
+[hosts.laptop]
+platform = "aarch64-darwin"
+roles = ["builder"]
+modules = ["base"]
+users = []
+
+# A Linux machine, which builds the Linux systems and the app.
+[hosts.guest]
+platform = "aarch64-linux"
+roles = ["builder"]
+modules = ["base"]
+users = []
+
+# The host of the log and the objects, and the edge.
+[hosts.cloud]
+platform = "aarch64-linux"
+roles = ["log", "object", "edge"]
+modules = ["base"]
+users = []
+
+[apps.site]
+source = "github:example/site"
+hosts = ["cloud"]
+hostnames = ["example.org"]

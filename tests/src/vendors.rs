@@ -1,11 +1,6 @@
-//! The stand-ins of the vendors the providers reach, shared by the tests that run providers:
-//! [`Cloudflare`] and [`Google`] answer their APIs from an account in memory; and the image a
-//! machine is made from, with what reads a machine's credential from its disk.
-
-#![allow(
-    dead_code,
-    reason = "each test uses the stand-ins of the vendors it reaches"
-)]
+//! The stand-ins of the vendors the providers reach: [`Cloudflare`], [`Google`] and [`Github`]
+//! answer their APIs from an account in memory; and the image a machine is made from, with what
+//! reads a machine's credential from its disk.
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read as _};
@@ -15,16 +10,19 @@ use http::{Method, StatusCode};
 use serde_json::{Value, json};
 
 /// The zone the Cloudflare account holds.
-pub(crate) const ZONE: &str = "example.org";
+pub const ZONE: &str = "example.org";
 
 /// The Google Cloud project.
-pub(crate) const PROJECT: &str = "acme";
+pub const PROJECT: &str = "acme";
+
+/// The Google Cloud project's number, by which IAM names it.
+pub const NUMBER: &str = "123456789";
 
 /// The address Compute Engine assigns an instance.
-pub(crate) const ADDRESS: &str = "203.0.113.7";
+pub const ADDRESS: &str = "203.0.113.7";
 
 /// The private key of the test's service account, made for the test alone.
-pub(crate) const SERVICE_ACCOUNT_KEY: &str = "-----BEGIN PRIVATE KEY-----
+pub const SERVICE_ACCOUNT_KEY: &str = "-----BEGIN PRIVATE KEY-----
 MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDZWtayhqClF476
 aAQcWPIO39lTG3xov4fwStgAeRUdHVP/YmIaT/TQakxV/N6DU54IUaChSucUnTsk
 KYrH57NmXjCgGOcQ9f3jnNu53V/cKzphQINaf4rYTH828235AgKBbgLYSVEQbgs4
@@ -55,24 +53,24 @@ azpueuQeP1OuG2kUfkNrjnypq+e8XkIlTnFTUB1fbj7SqtRIlbP1KxiDo8kTgmGv
 ";
 
 /// The size of the image's disk.
-pub(crate) const DISK: usize = 4 << 20;
+pub const DISK: usize = 4 << 20;
 
 /// Returns an answer of `status` whose body is `body`.
-pub(crate) fn answer(status: StatusCode, body: &Value) -> http::Response<Bytes> {
+pub fn answer(status: StatusCode, body: &Value) -> http::Response<Bytes> {
     let mut response = http::Response::new(Bytes::from(body.to_string()));
     *response.status_mut() = status;
     response
 }
 
 /// Returns an answer of `status` with no body.
-pub(crate) fn empty(status: StatusCode) -> http::Response<Bytes> {
+pub fn empty(status: StatusCode) -> http::Response<Bytes> {
     let mut response = http::Response::new(Bytes::new());
     *response.status_mut() = status;
     response
 }
 
 /// Returns `request`'s body as JSON, or null.
-pub(crate) fn body(request: &http::Request<Bytes>) -> Value {
+pub fn body(request: &http::Request<Bytes>) -> Value {
     serde_json::from_slice(request.body()).unwrap_or_default()
 }
 
@@ -80,15 +78,23 @@ pub(crate) fn body(request: &http::Request<Bytes>) -> Value {
 /// id; the settings and the bot management of [`ZONE`]; an answer it gives every request in place
 /// of its own where one is set; and each request it was sent, with the body of each write.
 #[derive(Debug)]
-pub(crate) struct Cloudflare {
-    pub(crate) zones: Vec<(String, String)>,
-    pub(crate) records: Vec<Value>,
-    pub(crate) settings: BTreeMap<String, Value>,
-    pub(crate) bot_management: Value,
-    pub(crate) next: u64,
-    pub(crate) answer: Option<(StatusCode, Value)>,
-    pub(crate) requests: Vec<(Method, String)>,
-    pub(crate) bodies: Vec<Value>,
+pub struct Cloudflare {
+    /// Each zone: its id, and its name.
+    pub zones: Vec<(String, String)>,
+    /// Each record, as the API writes it.
+    pub records: Vec<Value>,
+    /// The zone's settings, by id.
+    pub settings: BTreeMap<String, Value>,
+    /// The zone's bot management.
+    pub bot_management: Value,
+    /// The number of the next record made.
+    pub next: u64,
+    /// The answer to every request, in place of its own, where set.
+    pub answer: Option<(StatusCode, Value)>,
+    /// Each request it was sent: its method, and its path.
+    pub requests: Vec<(Method, String)>,
+    /// The body of each write, in order.
+    pub bodies: Vec<Value>,
 }
 
 impl Default for Cloudflare {
@@ -108,7 +114,7 @@ impl Default for Cloudflare {
 
 impl Cloudflare {
     /// Adds a record of [`ZONE`], its comment `comment`.
-    pub(crate) fn hold(&mut self, kind: &str, name: &str, content: &str, comment: Option<&str>) {
+    pub fn hold(&mut self, kind: &str, name: &str, content: &str, comment: Option<&str>) {
         self.next += 1;
         let id = format!("r{}", self.next);
         let record = json!({ "id": id, "zone_id": "z1", "type": kind, "name": name, "content": content, "ttl": 1, "comment": comment });
@@ -116,7 +122,7 @@ impl Cloudflare {
     }
 
     /// Answers `request` as Cloudflare's API does.
-    pub(crate) fn answer(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
+    pub fn answer(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
         let path = request
             .uri()
             .path()
@@ -229,7 +235,7 @@ impl Cloudflare {
     }
 
     /// Returns each request that is no read.
-    pub(crate) fn writes(&self) -> Vec<(Method, String)> {
+    pub fn writes(&self) -> Vec<(Method, String)> {
         self.requests
             .iter()
             .filter(|(method, _)| method != Method::GET)
@@ -244,26 +250,41 @@ impl Cloudflare {
 /// path below the project; and the rows its billing export answers a query with, and each query
 /// it was sent.
 #[derive(Debug, Default)]
-pub(crate) struct Google {
-    pub(crate) instances: BTreeMap<String, Value>,
-    pub(crate) disks: BTreeMap<String, Value>,
-    pub(crate) policies: BTreeMap<String, Value>,
-    pub(crate) requests: Vec<(Method, String)>,
-    pub(crate) networks: BTreeMap<String, Value>,
-    pub(crate) firewalls: BTreeMap<String, Value>,
-    pub(crate) addresses: BTreeMap<String, Value>,
-    pub(crate) reserved: u8,
-    pub(crate) images: BTreeMap<String, Value>,
-    pub(crate) buckets: BTreeMap<String, Value>,
-    pub(crate) objects: BTreeMap<(String, String), Vec<u8>>,
-    pub(crate) uploads: BTreeMap<String, (String, String, Vec<u8>)>,
-    pub(crate) uploaded: Vec<(String, Vec<u8>)>,
-    pub(crate) rows: Vec<Value>,
-    pub(crate) queries: Vec<(String, Value)>,
+pub struct Google {
+    /// Each instance, by name.
+    pub instances: BTreeMap<String, Value>,
+    /// Each disk, by name.
+    pub disks: BTreeMap<String, Value>,
+    /// Each resource policy, by name.
+    pub policies: BTreeMap<String, Value>,
+    /// Each request it was sent: its method, and its path.
+    pub requests: Vec<(Method, String)>,
+    /// Each network, by name.
+    pub networks: BTreeMap<String, Value>,
+    /// Each firewall rule, by name.
+    pub firewalls: BTreeMap<String, Value>,
+    /// Each address, by name.
+    pub addresses: BTreeMap<String, Value>,
+    /// How many addresses it has reserved.
+    pub reserved: u8,
+    /// Each image, by name.
+    pub images: BTreeMap<String, Value>,
+    /// Each bucket, by name.
+    pub buckets: BTreeMap<String, Value>,
+    /// Each object, by its bucket and its name.
+    pub objects: BTreeMap<(String, String), Vec<u8>>,
+    /// Each upload in progress: its bucket, its name and its bytes so far.
+    pub uploads: BTreeMap<String, (String, String, Vec<u8>)>,
+    /// Each upload completed: its name and its bytes.
+    pub uploaded: Vec<(String, Vec<u8>)>,
+    /// The rows its billing export answers a query with.
+    pub rows: Vec<Value>,
+    /// Each query of the billing export it was sent.
+    pub queries: Vec<(String, Value)>,
 }
 
 /// Returns Compute Engine's answer that an operation is done.
-pub(crate) fn done() -> http::Response<Bytes> {
+pub fn done() -> http::Response<Bytes> {
     let link = format!(
         "https://compute.googleapis.com/compute/v1/projects/{PROJECT}/global/operations/operation-1"
     );
@@ -309,7 +330,7 @@ fn invalid(message: &str) -> http::Response<Bytes> {
 }
 
 /// Returns Google's answer that `what` is absent.
-pub(crate) fn absent(what: &str) -> http::Response<Bytes> {
+pub fn absent(what: &str) -> http::Response<Bytes> {
     answer(
         StatusCode::NOT_FOUND,
         &json!({ "error": { "code": 404, "message": format!("{what} was not found") } }),
@@ -318,7 +339,7 @@ pub(crate) fn absent(what: &str) -> http::Response<Bytes> {
 
 impl Google {
     /// Answers `request` as Google's APIs do.
-    pub(crate) fn answer(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
+    pub fn answer(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
         let (host, path) = (
             request.uri().host().unwrap_or_default(),
             request.uri().path(),
@@ -338,6 +359,15 @@ impl Google {
                 self.compute(&method, &path, body(request))
             }
             "bigquery.googleapis.com" => self.bigquery(request),
+            "cloudresourcemanager.googleapis.com" if path == format!("/v3/projects/{PROJECT}") => {
+                answer(
+                    StatusCode::OK,
+                    &json!({ "name": format!("projects/{NUMBER}"), "projectId": PROJECT }),
+                )
+            }
+            "cloudresourcemanager.googleapis.com" => absent(path),
+            "iam.googleapis.com" if method == Method::GET => absent(path),
+            "iam.googleapis.com" => done(),
             _ => self.storage(request),
         }
     }
@@ -731,17 +761,22 @@ impl Google {
 }
 
 /// The GitHub organization the tests hold.
-pub(crate) const OWNER: &str = "example";
+pub const OWNER: &str = "example";
 
 /// A GitHub account: the organization [`OWNER`], its settings, its members and invitations by
 /// login with their roles, and its repositories by name; and each request it was sent.
 #[derive(Debug)]
-pub(crate) struct Github {
-    pub(crate) organization: Value,
-    pub(crate) members: BTreeMap<String, String>,
-    pub(crate) invitations: BTreeMap<String, String>,
-    pub(crate) repositories: BTreeMap<String, Value>,
-    pub(crate) requests: Vec<(Method, String)>,
+pub struct Github {
+    /// The organization's settings.
+    pub organization: Value,
+    /// Each member, by login, with its role.
+    pub members: BTreeMap<String, String>,
+    /// Each invitation, by login, with its role.
+    pub invitations: BTreeMap<String, String>,
+    /// Each repository, by name.
+    pub repositories: BTreeMap<String, Value>,
+    /// Each request it was sent: its method, and its path.
+    pub requests: Vec<(Method, String)>,
 }
 
 impl Default for Github {
@@ -767,7 +802,7 @@ fn missing() -> http::Response<Bytes> {
 
 impl Github {
     /// Adds the repository `name`, archived where `archived`.
-    pub(crate) fn hold(&mut self, name: &str, archived: bool) {
+    pub fn hold(&mut self, name: &str, archived: bool) {
         let repository = json!({
             "id": self.repositories.len() + 1, "name": name, "private": false,
             "visibility": "public", "description": null, "has_issues": true,
@@ -777,7 +812,7 @@ impl Github {
     }
 
     /// Answers `request` as GitHub's REST API does.
-    pub(crate) fn answer(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
+    pub fn answer(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
         let path = request.uri().path().trim_start_matches('/').to_owned();
         let method = request.method().clone();
         self.requests.push((method.clone(), path.clone()));
@@ -900,7 +935,7 @@ impl Github {
     }
 
     /// Returns each request that is no read.
-    pub(crate) fn writes(&self) -> Vec<(Method, String)> {
+    pub fn writes(&self) -> Vec<(Method, String)> {
         self.requests
             .iter()
             .filter(|(method, _)| method != Method::GET)
@@ -910,7 +945,7 @@ impl Github {
 }
 
 /// Returns a zstd frame of `disk` in raw blocks, stating its size, as an image is.
-pub(crate) fn frame(disk: &[u8]) -> Vec<u8> {
+pub fn frame(disk: &[u8]) -> Vec<u8> {
     let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0xe0];
     frame.extend((disk.len() as u64).to_le_bytes());
     let blocks: Vec<&[u8]> = disk.chunks(1 << 16).collect();
@@ -924,7 +959,7 @@ pub(crate) fn frame(disk: &[u8]) -> Vec<u8> {
 }
 
 /// Returns a raw GPT disk of [`DISK`] bytes whose ESP is a FAT volume holding `EFI/BOOT`.
-pub(crate) fn disk() -> Vec<u8> {
+pub fn disk() -> Vec<u8> {
     let mut disk = Cursor::new(vec![0; DISK]);
     let table = gpt::GptConfig::new().writable(true);
     let mut table = table.create_from_device(&mut disk, None).expect("a table");
@@ -947,7 +982,7 @@ pub(crate) fn disk() -> Vec<u8> {
 }
 
 /// Returns the bytes of the file `locket` at the root of the FAT volume `volume`.
-pub(crate) fn credential<V: std::io::Read + std::io::Write + std::io::Seek>(volume: V) -> Vec<u8> {
+pub fn credential<V: std::io::Read + std::io::Write + std::io::Seek>(volume: V) -> Vec<u8> {
     let fat = fatfs::FileSystem::new(volume, fatfs::FsOptions::new()).expect("a FAT volume");
     let mut file = fat
         .root_dir()
@@ -959,7 +994,7 @@ pub(crate) fn credential<V: std::io::Read + std::io::Write + std::io::Seek>(volu
 }
 
 /// Returns the bytes of the ESP of `disk`, a raw GPT disk.
-pub(crate) fn esp(disk: Vec<u8>) -> Vec<u8> {
+pub fn esp(disk: Vec<u8>) -> Vec<u8> {
     let table = gpt::GptConfig::new()
         .writable(false)
         .open_from_device(Cursor::new(disk.clone()));

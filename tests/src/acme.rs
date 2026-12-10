@@ -19,7 +19,7 @@ use http::header::LOCATION;
 use http::{HeaderMap, StatusCode};
 use http_body_util::{BodyExt as _, Full};
 use hyper_util::rt::TokioIo;
-use kernel::test::EPOCH;
+use crate::EPOCH;
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, CertifiedIssuer, DnType,
     IsCa, KeyPair, KeyUsagePurpose,
@@ -35,16 +35,16 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
 /// A response: its status, its headers and its body.
-pub(crate) type Answer = (StatusCode, HeaderMap, Bytes);
+pub type Answer = (StatusCode, HeaderMap, Bytes);
 
 /// The host of the ACME directory's stand-in.
-pub(crate) const ACME: &str = "acme.example.org";
+pub const ACME: &str = "acme.example.org";
 
 /// The object identifier of the `acmeIdentifier` extension (RFC 8737).
-pub(crate) const ACME_IDENTIFIER: &str = "1.3.6.1.5.5.7.1.31";
+pub const ACME_IDENTIFIER: &str = "1.3.6.1.5.5.7.1.31";
 
 /// Returns the first certificate of `chain`, as PEM.
-pub(crate) fn leaf(chain: &str) -> CertificateDer<'static> {
+pub fn leaf(chain: &str) -> CertificateDer<'static> {
     let first = CertificateDer::pem_slice_iter(chain.as_bytes()).next();
     first
         .expect("a chain holds a certificate")
@@ -52,12 +52,12 @@ pub(crate) fn leaf(chain: &str) -> CertificateDer<'static> {
 }
 
 /// Returns rustls's aws-lc-rs provider, which the edge's TLS takes.
-pub(crate) fn provider() -> Arc<CryptoProvider> {
+pub fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 /// Returns a client's TLS, offering `alpn` and trusting what `verifier` verifies.
-pub(crate) fn client(verifier: Arc<dyn ServerCertVerifier>, alpn: &[u8]) -> ClientConfig {
+pub fn client(verifier: Arc<dyn ServerCertVerifier>, alpn: &[u8]) -> ClientConfig {
     let mut config = ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
         .expect("ring supports TLS 1.3 and 1.2")
@@ -70,7 +70,7 @@ pub(crate) fn client(verifier: Arc<dyn ServerCertVerifier>, alpn: &[u8]) -> Clie
 
 /// Opens TLS to `port` of loopback for `name`, offering `alpn` and trusting what `verifier`
 /// verifies.
-pub(crate) async fn tls(
+pub async fn tls(
     port: u16,
     name: &str,
     alpn: &[u8],
@@ -84,7 +84,7 @@ pub(crate) async fn tls(
 }
 
 /// Returns the first certificate `tls`'s server presented.
-pub(crate) fn presented(tls: &TlsStream<TcpStream>) -> CertificateDer<'static> {
+pub fn presented(tls: &TlsStream<TcpStream>) -> CertificateDer<'static> {
     let presented = tls.get_ref().1.peer_certificates().and_then(<[_]>::first);
     presented
         .expect("the server presents a certificate")
@@ -93,7 +93,7 @@ pub(crate) fn presented(tls: &TlsStream<TcpStream>) -> CertificateDer<'static> {
 }
 
 /// Sends `request` over `io`, HTTP/1.1, and returns the response.
-pub(crate) async fn exchange<T>(io: T, request: http::Request<Full<Bytes>>) -> io::Result<Answer>
+pub async fn exchange<T>(io: T, request: http::Request<Full<Bytes>>) -> io::Result<Answer>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -110,7 +110,7 @@ where
 }
 
 /// Returns the ClientHello a client sends for `name`.
-pub(crate) fn client_hello(name: &str) -> Vec<u8> {
+pub fn client_hello(name: &str) -> Vec<u8> {
     let config = Arc::new(client(Arc::new(Any(provider())), b"http/1.1"));
     let name = ServerName::try_from(name.to_owned()).expect("a DNS name");
     let mut connection = rustls::ClientConnection::new(config, name).expect("a connection");
@@ -123,11 +123,11 @@ pub(crate) fn client_hello(name: &str) -> Vec<u8> {
 
 /// A verifier that trusts the stand-in's CA at the test locket's time, [`EPOCH`].
 #[derive(Debug)]
-pub(crate) struct Trusted(Arc<WebPkiServerVerifier>);
+pub struct Trusted(Arc<WebPkiServerVerifier>);
 
 impl Trusted {
     /// Returns the verifier that trusts `ca`.
-    pub(crate) fn new(ca: &CertificateDer<'static>) -> Trusted {
+    pub fn new(ca: &CertificateDer<'static>) -> Trusted {
         let mut roots = RootCertStore::empty();
         roots.add(ca.clone()).expect("the CA is a root");
         let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider());
@@ -176,7 +176,7 @@ impl ServerCertVerifier for Trusted {
 /// challenge's: webpki, which rustls's signature checks parse the certificate with, refuses the
 /// challenge certificate's critical `acmeIdentifier`.
 #[derive(Debug)]
-pub(crate) struct Any(Arc<CryptoProvider>);
+pub struct Any(Arc<CryptoProvider>);
 
 impl ServerCertVerifier for Any {
     fn verify_server_cert(
@@ -215,7 +215,7 @@ impl ServerCertVerifier for Any {
 
 /// The validity of the first certificate the stand-in issues of each name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum First {
+pub enum First {
     /// From 2025-12-01 to 2026-03-01, as every later one: two thirds of it left at [`EPOCH`].
     Lasting,
     /// From 2025-11-01 to 2026-01-02: less than a third of it left at [`EPOCH`].
@@ -224,7 +224,7 @@ pub(crate) enum First {
 
 /// An order at the stand-in.
 #[derive(Debug)]
-pub(crate) struct Order {
+pub struct Order {
     name: String,
     /// The thumbprint of the account's key (RFC 7638).
     thumbprint: String,
@@ -238,7 +238,7 @@ pub(crate) struct Order {
 /// What the stand-in holds: its accounts' thumbprints, its orders, the chains it issued, and the
 /// last nonce.
 #[derive(Debug, Default)]
-pub(crate) struct Held {
+pub struct Held {
     nonce: u64,
     accounts: Vec<String>,
     orders: Vec<Order>,
@@ -247,7 +247,7 @@ pub(crate) struct Held {
 
 /// The ACME directory's stand-in at [`ACME`].
 #[derive(Debug)]
-pub(crate) struct Directory {
+pub struct Directory {
     ca: CertifiedIssuer<'static, KeyPair>,
     first: First,
     /// The HTTPS ports of the edges a challenge is validated against.
@@ -256,15 +256,15 @@ pub(crate) struct Directory {
 }
 
 /// How long the stand-in tries to validate a challenge, as a CA retries.
-pub(crate) const VALIDATING: Duration = Duration::from_secs(10);
+pub const VALIDATING: Duration = Duration::from_secs(10);
 
 /// Returns the URL of `path` at the stand-in.
-pub(crate) fn url(path: &str) -> String {
+pub fn url(path: &str) -> String {
     format!("https://{ACME}/{path}")
 }
 
 /// Returns the JSON `field` of a JWS holds, base64url-encoded; `null` where it is empty.
-pub(crate) fn decoded(field: &serde_json::Value) -> serde_json::Value {
+pub fn decoded(field: &serde_json::Value) -> serde_json::Value {
     let bytes = URL_SAFE_NO_PAD
         .decode(field.as_str().unwrap_or_default())
         .expect("base64url");
@@ -272,7 +272,7 @@ pub(crate) fn decoded(field: &serde_json::Value) -> serde_json::Value {
 }
 
 /// Returns the thumbprint of the P-256 key `jwk` (RFC 7638).
-pub(crate) fn thumbprint(jwk: &serde_json::Value) -> String {
+pub fn thumbprint(jwk: &serde_json::Value) -> String {
     let member = |name: &str| jwk[name].as_str().unwrap_or_default().to_owned();
     let canonical = format!(
         r#"{{"crv":"{}","kty":"{}","x":"{}","y":"{}"}}"#,
@@ -286,7 +286,7 @@ pub(crate) fn thumbprint(jwk: &serde_json::Value) -> String {
 
 impl Directory {
     /// Returns the stand-in, its CA new, which validates challenges against `ports`.
-    pub(crate) fn new(first: First, ports: Vec<u16>) -> Directory {
+    pub fn new(first: First, ports: Vec<u16>) -> Directory {
         let mut params = CertificateParams::new(Vec::<String>::new()).expect("no names");
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         params
@@ -309,7 +309,7 @@ impl Directory {
     }
 
     /// Validates each challenge from now against `ports` alone.
-    pub(crate) fn validate_at(&self, ports: Vec<u16>) {
+    pub fn validate_at(&self, ports: Vec<u16>) {
         *self
             .validating
             .lock()
@@ -317,12 +317,12 @@ impl Directory {
     }
 
     /// Returns the CA's certificate.
-    pub(crate) fn ca(&self) -> CertificateDer<'static> {
+    pub fn ca(&self) -> CertificateDer<'static> {
         self.ca.der().clone()
     }
 
     /// Returns the chains issued, in order.
-    pub(crate) fn issued(&self) -> Vec<String> {
+    pub fn issued(&self) -> Vec<String> {
         self.held
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -331,7 +331,7 @@ impl Directory {
     }
 
     /// Answers `request` as RFC 8555's resources do.
-    pub(crate) fn answer(self: Arc<Self>, request: &http::Request<Bytes>) -> http::Response<Bytes> {
+    pub fn answer(self: Arc<Self>, request: &http::Request<Bytes>) -> http::Response<Bytes> {
         let path = request.uri().path().trim_start_matches('/').to_owned();
         let segments: Vec<&str> = path.split('/').collect();
         let jws: serde_json::Value = serde_json::from_slice(request.body()).unwrap_or_default();
@@ -452,7 +452,7 @@ impl Directory {
 
     /// Returns the chain of the certificate the request `csr` asks for, signed by the CA and
     /// near its end where `ending`, and the CA's certificate.
-    pub(crate) fn issue(&self, csr: Vec<u8>, ending: bool) -> String {
+    pub fn issue(&self, csr: Vec<u8>, ending: bool) -> String {
         let csr = CertificateSigningRequestDer::from(csr);
         let mut request = CertificateSigningRequestParams::from_der(&csr).expect("a request");
         let (from, to) = if ending {
@@ -516,7 +516,7 @@ impl Directory {
 }
 
 /// Returns the JSON of `order`, at `index`.
-pub(crate) fn order_json(order: &Order, index: usize) -> serde_json::Value {
+pub fn order_json(order: &Order, index: usize) -> serde_json::Value {
     let mut json = serde_json::json!({
         "status": order.status,
         "identifiers": [{ "type": "dns", "value": order.name }],
@@ -530,7 +530,7 @@ pub(crate) fn order_json(order: &Order, index: usize) -> serde_json::Value {
 }
 
 /// Returns the JSON of `order`'s challenge, at `index`.
-pub(crate) fn challenge_json(order: &Order, index: usize) -> serde_json::Value {
+pub fn challenge_json(order: &Order, index: usize) -> serde_json::Value {
     serde_json::json!({
         "type": "tls-alpn-01",
         "url": url(&format!("challenge/{index}")),
@@ -541,7 +541,7 @@ pub(crate) fn challenge_json(order: &Order, index: usize) -> serde_json::Value {
 
 /// Returns the digest the certificate presented for `name` at `port`, offered `acme-tls/1`,
 /// carries in its `acmeIdentifier`.
-pub(crate) async fn answered(port: u16, name: &str) -> io::Result<Vec<u8>> {
+pub async fn answered(port: u16, name: &str) -> io::Result<Vec<u8>> {
     let tls = tls(port, name, b"acme-tls/1", Arc::new(Any(provider()))).await?;
     let presented = presented(&tls);
     let (_, certificate) = x509_parser::parse_x509_certificate(&presented)

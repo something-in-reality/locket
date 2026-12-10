@@ -78,7 +78,7 @@ impl Release {
 /// # Errors
 ///
 /// Returns wit-parser's error where the package does not resolve or states no one world.
-pub(crate) fn world(directory: &Path) -> Result<World> {
+pub fn world(directory: &Path) -> Result<World> {
     let mut resolve = Resolve::default();
     let (package, _) = resolve
         .push_dir(directory)

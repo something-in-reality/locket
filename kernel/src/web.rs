@@ -6,17 +6,12 @@
 //! `send_request` is where a request leaves the component. A request routed by name is a request
 //! like any other: its head is the values of a [`Message`], and its body the message's stream.
 
-#[cfg(feature = "test-utils")]
-use std::collections::BTreeMap;
 use std::future::Future;
-#[cfg(feature = "test-utils")]
 use std::sync::Arc;
 use std::sync::Weak;
 
 use bytes::Bytes;
 use futures::StreamExt as _;
-#[cfg(feature = "test-utils")]
-use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use http_body_util::{BodyExt, Full, StreamBody};
@@ -249,19 +244,17 @@ impl WasiHttpHooks for Router {
     }
 }
 
-/// A stand-in for a vendor's host in a test: from a request, whose body is read whole, the
-/// response.
-#[cfg(feature = "test-utils")]
-pub type Vendor =
-    Arc<dyn Fn(http::Request<Bytes>) -> BoxFuture<'static, http::Response<Bytes>> + Send + Sync>;
+/// Makes the hooks a component's `wasi:http/client` sends a request its grant admits through,
+/// in place of the internet's hosts.
+pub(crate) type Internet = Arc<dyn Fn() -> Box<dyn WasiHttpHooks> + Send + Sync>;
 
-/// The hooks of a component's `wasi:http/client`: a request goes to the internet where its grant
-/// names the request's host, and is denied otherwise. Where the kernel stands in for the
-/// internet, it goes to the stand-in for its host, and is refused where there is none.
+/// The hooks of a component's `wasi:http/client`: a request goes where its grant names the
+/// request's host, and is denied otherwise; it goes to the internet, or through
+/// [`Client::internet`].
 pub(crate) struct Client {
     pub(crate) hosts: Vec<String>,
-    #[cfg(feature = "test-utils")]
-    pub(crate) vendors: Option<Arc<BTreeMap<String, Vendor>>>,
+    /// The hooks a request is sent through in place of the internet's hosts.
+    pub(crate) internet: Option<Box<dyn WasiHttpHooks>>,
 }
 
 impl WasiHttpHooks for Client {
@@ -269,30 +262,19 @@ impl WasiHttpHooks for Client {
         &mut self,
         request: HttpRequest,
         options: Option<RequestOptions>,
-        _: Box<dyn Future<Output = Result<(), Error>> + Send>,
+        sent: Box<dyn Future<Output = Result<(), Error>> + Send>,
     ) -> Sent {
-        let host = request.uri().host().map(str::to_owned);
-        let granted = host
-            .as_ref()
+        let granted = request
+            .uri()
+            .host()
             .is_some_and(|host| self.hosts.iter().any(|granted| granted == host));
-        #[cfg(feature = "test-utils")]
-        let vendors = self.vendors.clone();
+        if !granted {
+            return Box::new(async { Err(Error::HttpRequestDenied) });
+        }
+        if let Some(internet) = &mut self.internet {
+            return internet.send_request(request, options, sent);
+        }
         Box::new(async move {
-            if !granted {
-                return Err(Error::HttpRequestDenied);
-            }
-            #[cfg(feature = "test-utils")]
-            if let Some(vendors) = vendors {
-                let vendor = host.and_then(|host| vendors.get(&host).cloned());
-                let vendor = vendor.ok_or(Error::DestinationNotFound)?;
-                let (parts, body) = request.into_parts();
-                let body = body.collect().await?.to_bytes();
-                let response = vendor(http::Request::from_parts(parts, body)).await;
-                let response = response.map(|body| Full::new(body).map_err(|never| match never {}));
-                let io: Box<dyn Future<Output = Result<(), Error>> + Send> =
-                    Box::new(async { Ok(()) });
-                return Ok((response.map(BodyExt::boxed_unsync), io));
-            }
             let (response, io) = crate::send::send(request, options).await?;
             let io: Box<dyn Future<Output = Result<(), Error>> + Send> = Box::new(io);
             Ok((response.map(|body| body.boxed_unsync()), io))

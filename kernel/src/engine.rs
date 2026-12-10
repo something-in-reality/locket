@@ -1,8 +1,8 @@
 //! The process's one engine, and the components it has compiled, by hash.
 //!
 //! Every kernel of a process shares the engine, and a component compiled once while any of them
-//! runs it. Under the feature `test-utils` the engine also keeps each compilation in wasmtime's
-//! cache on disk, which test processes share.
+//! runs it. The engine also keeps each compilation in wasmtime's cache on disk, which the
+//! processes of one user share.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
@@ -16,7 +16,6 @@ use wasmtime::{Config, Engine};
 static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
     let mut config = Config::new();
     config.wasm_component_model_async(true);
-    #[cfg(feature = "test-utils")]
     match wasmtime::Cache::new(wasmtime::CacheConfig::new()) {
         Ok(cache) => {
             config.cache(Some(cache));

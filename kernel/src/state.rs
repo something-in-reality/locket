@@ -139,8 +139,7 @@ impl State {
             http: WasiHttpCtx::new(),
             client: web::Client {
                 hosts: grants.http.clone(),
-                #[cfg(feature = "test-utils")]
-                vendors: inner.vendors.clone(),
+                internet: inner.internet.as_ref().map(|internet| internet()),
             },
             router: web::Router {
                 inner: Arc::downgrade(inner),
