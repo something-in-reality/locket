@@ -1,10 +1,11 @@
 //! The `locket` command: the operator's kernel, with a person in front of it.
 //!
-//! A command of a locket runs among its files: in the current directory or `-C`, or the nearest
-//! directory above it that holds them. Among none, `status`, `logs` and `ssh` reach the locket
-//! this machine is a host of, by the membership its system installs. A failure prints `error:`
-//! and its chain on one line. The command exits 0 converged, 1 failed, 2 usage, 75 unfinished and
-//! 130 interrupted.
+//! `status`, `logs` and `ssh` reach the locket this machine is a host of, by the membership its
+//! system installs. Every other command of a locket runs among its files: in the current directory
+//! or the nearest directory above it that holds them. `-C` names the files' directory, and every
+//! command then reads them, so a machine that is no host, or a locket of a chain other than this
+//! machine's, is reached by its files. A failure prints `error:` and its chain on one line. The
+//! command exits 0 converged, 1 failed, 2 usage, 75 unfinished and 130 interrupted.
 
 use std::io::{IsTerminal as _, Read as _};
 use std::path::{Path, PathBuf};
@@ -19,7 +20,7 @@ use kernel::{Directories, Kernel, SystemClock};
 use locket_cli::files::{self, Directory};
 use locket_cli::new::{self, New};
 use locket_cli::status::{Moment, Query, Shown};
-use locket_cli::{Command, Exit, HostRef, Machine, Options, Refusal, Release, key, update};
+use locket_cli::{Command, Exit, HostRef, Machine, Options, Refusal, Release, Within, key, update};
 use manifest::SecretFile;
 use schema::{Name, Report};
 
@@ -44,9 +45,9 @@ struct Arguments {
 /// The locket's directory, which every command takes.
 #[derive(Debug, Args)]
 struct Global {
-    /// Run in DIR
-    #[arg(short = 'C', value_name = "DIR", global = true, default_value = ".")]
-    directory: PathBuf,
+    /// Run among the locket's files in DIR
+    #[arg(short = 'C', value_name = "DIR", global = true)]
+    directory: Option<PathBuf>,
 }
 
 /// The commands, in the order the help lists them.
@@ -181,12 +182,13 @@ async fn main() -> ExitCode {
 
 /// Runs the command `arguments` names.
 async fn run(arguments: Arguments) -> Result<Exit> {
-    let directory = &arguments.global.directory;
+    let named = arguments.global.directory.as_deref();
+    let directory = named.unwrap_or(Path::new("."));
     let mut out = anstream::stdout();
     match arguments.command {
         Verb::Deploy { locket, yes } => {
             let options = Options { diff: false, yes };
-            let deploy = command(directory, locket)?.deploy(options, &mut out);
+            let deploy = command(named, locket)?.deploy(options, &mut out);
             interruptible(deploy).await
         }
         Verb::Diff { locket } => {
@@ -194,14 +196,14 @@ async fn run(arguments: Arguments) -> Result<Exit> {
                 diff: true,
                 yes: false,
             };
-            command(directory, locket)?.deploy(options, &mut out).await
+            command(named, locket)?.deploy(options, &mut out).await
         }
         Verb::Status {
             locket,
             watch,
             long,
         } => {
-            let status = command(directory, locket)?.status(Shown { long, watch }, &mut out);
+            let status = command(named, locket)?.status(Shown { long, watch }, &mut out);
             interruptible(status).await
         }
         Verb::Logs {
@@ -218,7 +220,7 @@ async fn run(arguments: Arguments) -> Result<Exit> {
                 until,
                 follow,
             };
-            let logs = command(directory, host.locket)?.logs(&query, &mut out);
+            let logs = command(named, host.locket)?.logs(&query, &mut out);
             interruptible(logs).await
         }
         Verb::Ssh {
@@ -233,7 +235,7 @@ async fn run(arguments: Arguments) -> Result<Exit> {
             let host: HostRef = host
                 .parse()
                 .with_context(|| format!("invalid host `{host}`"))?;
-            let code = command(directory, host.locket)?
+            let code = command(named, host.locket)?
                 .ssh(&host.host, &user, &argv)
                 .await?;
             std::process::exit(code.into());
@@ -289,7 +291,7 @@ async fn run(arguments: Arguments) -> Result<Exit> {
         Verb::Update { input } => update::run(&absolute(directory)?, &input, &mut out)
             .await
             .map(|()| Exit::Converged),
-        Verb::Cost { locket } => interruptible(command(directory, locket)?.cost(&mut out)).await,
+        Verb::Cost { locket } => interruptible(command(named, locket)?.cost(&mut out)).await,
     }
 }
 
@@ -325,10 +327,15 @@ fn release() -> Result<Release> {
     })
 }
 
-/// Returns the command of the locket `locket` in `directory` on this machine: its kernel's state
-/// in the user's state directory, its root the machine's, its endpoint on iroh, on any port, on
-/// the locket's relay, and this machine's programs.
-fn command(directory: &Path, locket: Option<Name>) -> Result<Command> {
+/// Returns the command of the locket `locket` on this machine, among its files in the directory
+/// `-C` names, `named`, or else in the current one: its kernel's state in the user's state
+/// directory, its root the machine's, its endpoint on iroh, on any port, on the locket's relay,
+/// and this machine's programs.
+fn command(named: Option<&Path>, locket: Option<Name>) -> Result<Command> {
+    let directory = match named {
+        Some(named) => Within::Named(absolute(named)?),
+        None => Within::Current(absolute(Path::new("."))?),
+    };
     let operator: locket_cli::Operator = Box::new(|name, seed, relay, components, directories| {
         async move {
             let endpoint = net::Endpoint::builder(seed.endpoint_key())
@@ -347,7 +354,7 @@ fn command(directory: &Path, locket: Option<Name>) -> Result<Command> {
     });
     Ok(Command {
         root: key::read()?,
-        directory: absolute(directory)?,
+        directory,
         locket,
         release: release()?,
         directories: Directories {
@@ -432,7 +439,7 @@ mod tests {
               cost    Show what each account cost this month and last
 
             Options:
-              -C <DIR>       Run in DIR [default: .]
+              -C <DIR>       Run among the locket's files in DIR
               -h, --help     Print help
               -V, --version  Print version
         "#]]
@@ -464,7 +471,10 @@ mod tests {
             }
         ));
         let after = parse(&["diff", "-C", "/infrastructure"]).expect("after");
-        assert_eq!(after.global.directory, Path::new("/infrastructure"));
+        assert_eq!(
+            after.global.directory.as_deref(),
+            Some(Path::new("/infrastructure"))
+        );
         for refused in [&["deploy", "a", "b"][..], &["diff", "Dev_3"], &["apply"]] {
             assert!(parse(refused).is_err(), "{refused:?}");
         }

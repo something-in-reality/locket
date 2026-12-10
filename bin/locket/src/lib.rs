@@ -19,7 +19,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -139,9 +139,8 @@ impl From<Exit> for ExitCode {
 pub struct Command {
     /// The key.
     pub root: Seed<Root>,
-    /// The directory the command runs in: the locket's files, `locket.toml` or `chain/`, are in
-    /// it or the nearest directory above it that holds them.
-    pub directory: PathBuf,
+    /// Where the command finds the locket.
+    pub directory: Within,
     /// The locket the command acts on; the one locket the directory states where `None`.
     pub locket: Option<Name>,
     /// The release.
@@ -156,6 +155,29 @@ pub struct Command {
     pub machine: Machine,
     /// The clock of the command and its kernel, on which a deploy's waits are measured.
     pub clock: Arc<dyn Clock>,
+}
+
+/// Where a command finds the locket: the directory it runs in, the current one or the one `-C`
+/// names, each absolute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Within {
+    /// The current directory. `deploy`, `diff` and `cost` read the locket's files in it or the
+    /// nearest directory above it that holds them; `status`, `logs` and `ssh` read this machine's
+    /// membership, as the host's system installs it.
+    Current(PathBuf),
+    /// The directory `-C` names. Every command reads the locket's files in it or the nearest
+    /// directory above it that holds them.
+    Named(PathBuf),
+}
+
+impl Within {
+    /// Returns the directory.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        match self {
+            Within::Current(path) | Within::Named(path) => path,
+        }
+    }
 }
 
 impl fmt::Debug for Command {

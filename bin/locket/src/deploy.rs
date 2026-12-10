@@ -55,7 +55,7 @@ use crate::files::Directory;
 use crate::follow::{self, QUIET};
 use crate::render::{self, Line, Mark, Planned};
 use crate::send::{self, ASK, newest};
-use crate::{Command, Exit, Operator, Release};
+use crate::{Command, Exit, Operator, Release, Within};
 
 /// What a person asked of a deploy.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -110,9 +110,8 @@ pub enum Refusal {
         /// Nix's system of this machine.
         machine: String,
     },
-    /// No locket's files are in the command's directory or above it, and this machine is no host
-    /// of a locket.
-    #[error("no `locket.toml` or `chain/` here or above, and this machine is no host of a locket")]
+    /// This machine is no host of a locket, and `-C` names no locket's files.
+    #[error("this machine is no host of a locket; name the locket's files with `-C`")]
     Unfound,
     /// The command names a locket other than the one this machine is a host of.
     #[error("this machine is a host of the locket `{member}`, not `{named}`")]
@@ -219,12 +218,8 @@ impl Command {
     /// Reads the locket's directory, the command's or the nearest above it that holds a locket's
     /// files, and the locket the command names in it.
     pub(crate) fn open(&self) -> Result<Opened> {
-        self.opened(Directory::nearest(&self.directory).unwrap_or(&self.directory))
-    }
-
-    /// Reads the locket's directory `path`, and the locket the command names in it.
-    fn opened(&self, path: &Path) -> Result<Opened> {
-        let directory = Directory::read(path)?;
+        let path = self.directory.path();
+        let directory = Directory::read(Directory::nearest(path).unwrap_or(path))?;
         let locket = directory
             .files
             .locket(self.locket.as_ref())
@@ -233,18 +228,18 @@ impl Command {
         Ok(Opened { directory, locket })
     }
 
-    /// Returns what the command reaches the locket it names by: its files, in the command's
-    /// directory or the nearest above it; else, on a host of the locket, the host's membership,
-    /// which its system installs at [`Membership::PATH`] under the kernel's root.
+    /// Returns what the command reaches the locket it names by: where `-C` names the locket's
+    /// files, the files; else this machine's membership, as the host's system installs it at
+    /// [`Membership::PATH`] under the kernel's root.
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`Command::open`] where the files are found; else
+    /// Returns the errors of [`Command::open`] where `-C` names the files; else
     /// [`Refusal::Unfound`] where this machine is no host of a locket, [`Refusal::Foreign`] where
     /// the command names another locket, and the errors of [`Command::membership`].
     pub(crate) fn reach(&self) -> Result<Reach> {
-        if let Some(path) = Directory::nearest(&self.directory) {
-            return Ok(Reach::from(&self.opened(path)?.locket));
+        if let Within::Named(_) = self.directory {
+            return Ok(Reach::from(&self.open()?.locket));
         }
         let membership = self.membership()?.ok_or(Refusal::Unfound)?;
         match &self.locket {

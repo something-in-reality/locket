@@ -38,7 +38,7 @@ use kernel::test::{EPOCH, Hosts, Locket, Paused, Programs};
 use locket_cli::files;
 use locket_cli::follow::QUIET;
 use locket_cli::status::Shown;
-use locket_cli::{Command, Exit, Machine, Options, Release};
+use locket_cli::{Command, Exit, Machine, Options, Release, Within};
 use log::{Offset, Put};
 use manifest::SecretFile;
 use schema::certificate::{self, Certificate};
@@ -494,7 +494,7 @@ impl Simulation {
         }
         Command {
             root: self.key(),
-            directory: files,
+            directory: Within::Named(files),
             locket: None,
             release: self.release_of(),
             directories: Directories {

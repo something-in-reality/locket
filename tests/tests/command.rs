@@ -28,7 +28,7 @@ use kernel::Directories;
 use kernel::test::{Locket, Output, Programs};
 use locket_cli::files;
 use locket_cli::status::Shown;
-use locket_cli::{Command, Exit, Machine, Options, Refusal, Release};
+use locket_cli::{Command, Exit, Machine, Options, Refusal, Release, Within};
 use log::Offset;
 use manifest::{Membership, SecretFile};
 use runtime::Command as Program;
@@ -284,7 +284,7 @@ impl Test {
         let test = Arc::clone(&self.locket);
         Command {
             root: self.key(),
-            directory: self.files(),
+            directory: Within::Named(self.files()),
             locket: locket.map(name),
             release: self.release(),
             directories: Directories {
@@ -299,12 +299,11 @@ impl Test {
         }
     }
 
-    /// Returns the command of the locket `locket` run among none of the locket's files, its
-    /// kernels' state in `state`: in the command's root, which holds the locket's directory and
-    /// no directory above it holds a locket's files.
-    fn elsewhere(&self, locket: Option<&str>, state: &str) -> Command {
+    /// Returns the command of the locket `locket` run with no `-C`, in the locket's directory,
+    /// its kernels' state in `state`.
+    fn unnamed(&self, locket: Option<&str>, state: &str) -> Command {
         Command {
-            directory: self.root(),
+            directory: Within::Current(self.files()),
             ..self.command(locket, state)
         }
     }
@@ -502,7 +501,7 @@ async fn a_deploy_from_a_second_state_directory_learns_the_declaration_from_a_ho
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn among_no_files_a_host_s_command_reaches_its_locket_by_the_host_s_membership() {
+async fn without_c_a_host_s_command_reaches_its_locket_by_the_host_s_membership() {
     let test = built(
         &[EXETER],
         &["deploy", "nix"],
@@ -512,7 +511,7 @@ async fn among_no_files_a_host_s_command_reaches_its_locket_by_the_host_s_member
     let (exit, _) = test.consent("first").await;
     assert_eq!(exit.expect("the deploy runs"), Exit::Failed);
     test.member(&format!("locket = \"{LOCKET}\"\nhost = \"{EXETER}\"\n"));
-    let shown = test.converged(|| test.elsewhere(None, "second")).await;
+    let shown = test.converged(|| test.unnamed(None, "second")).await;
     expect![[r#"
         ✓ exeter: <version>, serial 1, 6 of 6 components running
     "#]]
@@ -520,7 +519,7 @@ async fn among_no_files_a_host_s_command_reaches_its_locket_by_the_host_s_member
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn among_no_files_a_machine_reaches_only_the_locket_it_is_a_host_of() {
+async fn without_c_a_machine_reaches_only_the_locket_it_is_a_host_of_even_among_the_files() {
     let test = built(
         &[EXETER],
         &["deploy"],
@@ -532,10 +531,10 @@ async fn among_no_files_a_machine_reaches_only_the_locket_it_is_a_host_of() {
         let status = command.status(Shown::default(), &mut out).await;
         refusal(status.expect_err("a refusal"))
     };
-    let unfound = refused(test.elsewhere(None, "state")).await;
+    let unfound = refused(test.unnamed(None, "state")).await;
     assert!(matches!(unfound, Refusal::Unfound), "{unfound:?}");
     test.member(&format!("locket = \"{LOCKET}\"\nhost = \"{EXETER}\"\n"));
-    let foreign = refused(test.elsewhere(Some("other"), "state")).await;
+    let foreign = refused(test.unnamed(Some("other"), "state")).await;
     let Refusal::Foreign { named, member } = foreign else {
         panic!("expected the locket named to be foreign: {foreign:?}");
     };
