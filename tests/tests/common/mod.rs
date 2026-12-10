@@ -4,6 +4,7 @@
 #![allow(dead_code, reason = "each test file uses what it reaches")]
 
 pub(crate) mod acme;
+pub(crate) mod machine;
 pub(crate) mod nix;
 
 use std::collections::{BTreeMap, BTreeSet};

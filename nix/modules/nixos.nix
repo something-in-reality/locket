@@ -5,14 +5,17 @@
 # the log. Each file it creates is root's alone.
 #
 # It runs as root: the `nixos` component switches the host's system through `proc`, by `nix`,
-# `nix-env`, `readlink`, `systemctl`, `systemd-run` and `journalctl`, each from the service's PATH.
+# `nix-env`, `readlink`, `systemctl`, `systemd-run`, `journalctl` and `systemd-bless-boot`, each
+# from the service's PATH. It compares the bootspec and the fstab of the system the host runs with
+# the next one's to decide whether a switch reboots.
 #
 # locket-credential.service places the host's credential at /boot/locket.
 #
-# The system's toplevel holds `configuration.json`: `boot`, the kernel, the initrd and the kernel's
-# command line it boots; and `mounts`, each filesystem of its fstab by mount point, with what is
-# mounted, its type and its options. The `nixos` component compares the running system's with the
-# next one's to decide whether a switch reboots.
+# A counted boot (disk.nix) is confirmed by the `nixos` component, which starts
+# locket-confirmed.service once the log has acknowledged the host running the system it booted.
+# locket-boot-check.service, which boot-complete.target requires, waits for it on a counted boot
+# not yet marked good; unconfirmed within the trial's period it fails, and the host reboots, so
+# systemd-boot falls back to the entry before.
 #
 # /run/secrets, on the memory filesystem /run, root's and listed by root alone, is the directory
 # the `secrets` component writes the host's opened settings into; on a host of a locket's files a
@@ -26,21 +29,17 @@
   ...
 }:
 let
-  configuration = {
-    boot = {
-      kernel = "${config.boot.kernelPackages.kernel}/${config.system.boot.loader.kernelFile}";
-      initrd = "${config.system.build.initialRamdisk}/${config.system.boot.loader.initrdFile}";
-      params = lib.concatStringsSep " " config.boot.kernelParams;
-    };
-    mounts = lib.mapAttrs' (
-      _: fs:
-      lib.nameValuePair fs.mountPoint {
-        what = toString fs.device;
-        type = fs.fsType;
-        options = lib.concatStringsSep "," fs.options;
-      }
-    ) config.fileSystems;
-  };
+  # The trial's period in seconds, the `nixos` component's setting: the longest a counted boot
+  # waits for its confirmation.
+  period = (lib.importTOML ../../components/nixos/component.toml).settings.period;
+
+  # systemd-bless-boot, which systemd keeps below lib/systemd, as a program of a PATH.
+  bless = pkgs.linkFarm "systemd-bless-boot" [
+    {
+      name = "bin/systemd-bless-boot";
+      path = "${config.systemd.package}/lib/systemd/systemd-bless-boot";
+    }
+  ];
 in
 {
   imports = [
@@ -58,8 +57,12 @@ in
     after = [ "network-online.target" ];
     # A switch that changes the unit restarts it in place.
     stopIfChanged = false;
-    # nix and nix-env; systemd's programs and coreutils are on every unit's PATH.
-    path = [ config.nix.package ];
+    # nix and nix-env, and systemd-bless-boot; systemd's programs and coreutils are on every
+    # unit's PATH.
+    path = [
+      config.nix.package
+      bless
+    ];
     startLimitIntervalSec = 0;
     serviceConfig = {
       # The kernel tells systemd once it serves, so a start or a restart within an activation
@@ -100,9 +103,41 @@ in
     group = "root";
   };
 
-  system.systemBuilderCommands = ''
-    ln -s ${pkgs.writeText "configuration.json" (builtins.toJSON configuration)} $out/configuration.json
-  '';
+  # Started by the `nixos` component to confirm a counted boot; it stays active for the boot.
+  systemd.services.locket-confirmed = {
+    description = "locket's confirmation of this boot";
+    restartIfChanged = false;
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${pkgs.coreutils}/bin/true";
+    };
+  };
+
+  # The check a counted boot passes before boot-complete.target, after which systemd blesses the
+  # boot: on a boot that is counted and not yet marked, it waits for locket-confirmed.service; on
+  # any other it passes at once. Unconfirmed within the trial's period, it fails, and the host
+  # reboots.
+  systemd.services.locket-boot-check = {
+    description = "locket's confirmation of a counted boot";
+    requiredBy = [ "boot-complete.target" ];
+    before = [ "boot-complete.target" ];
+    restartIfChanged = false;
+    unitConfig.FailureAction = "reboot";
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      TimeoutStartSec = period;
+    };
+    path = [
+      config.systemd.package
+      bless
+    ];
+    script = ''
+      [ "$(systemd-bless-boot status)" = indeterminate ] || exit 0
+      until systemctl is-active --quiet locket-confirmed.service; do sleep 5; done
+    '';
+  };
 
   # The host's credential where the disk it booted carries none at /boot/locket: taken from the
   # file `locket` of the FAT volume labelled `locket`, a second disk of a Compute Engine instance

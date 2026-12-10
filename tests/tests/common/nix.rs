@@ -4,11 +4,11 @@
 //! [`Nix`] answers the evaluation of a locket's files as the test states it, each configuration
 //! by name ([`Nix::evaluate`]), and of each app's flake ([`Nix::app`]). A build realises a
 //! derivation's output in the store of the host that builds it, under its root: a system's
-//! toplevel with its `configuration.json`, an app's with its `component.wasm`. A substitution
+//! toplevel with its bootspec and fstab, an app's with its `component.wasm`. A substitution
 //! realises the path in the store of the host that substitutes it; a copy to a cache copies
-//! nothing. Each host's machine holds the system it runs and the one its profile names, the trial's
-//! units and the activation, as `readlink`, `nix-env`, `systemctl`, `systemd-run`, `journalctl`,
-//! `launchctl` and `sudo` show and change them; each runs at once and succeeds.
+//! nothing. Each host's machine is a [`Machine`], every system it runs or builds of one layout, so
+//! no switch boots; a reboot it is told of stops the host's kernel and starts it again under a new
+//! boot id, running the system its profile names from a counted entry. `sudo` brings a Mac in.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -20,25 +20,13 @@ use runtime::Command;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-/// The programs a host's machine answers, beside `nix`.
-pub(crate) const PROGRAMS: [&str; 7] = [
-    "nix",
-    "nix-env",
-    "readlink",
-    "systemctl",
-    "systemd-run",
-    "journalctl",
-    "launchctl",
-];
+use super::machine::{self, BOOT_ID, Machine, failed, ok};
 
-/// The link to the system a NixOS host runs.
-const CURRENT: &str = "/run/current-system";
+/// The bootspec every system states: one kernel, initrd and command line, so a switch never boots.
+const BOOTSPEC: &str = r#"{"org.nixos.bootspec.v1":{"kernel":"/nix/store/a-linux/bzImage","initrd":"/nix/store/b-initrd/initrd","kernelParams":["console=ttyS0"]}}"#;
 
-/// The service target of nix-darwin's activation job.
-const JOB: &str = "system/org.nixos.locket-activate";
-
-/// The layout every system states: no kernel of its own and no mount, so a switch never boots.
-const LAYOUT: &str = r#"{"mounts":{}}"#;
+/// The fstab every system states: one root, so a switch never boots.
+const FSTAB: &str = "none / tmpfs mode=0755 0 0\n";
 
 /// Returns the store path of `name` in the store, its digest derived from `name`: 32 characters
 /// of nix's base-32 alphabet.
@@ -67,23 +55,6 @@ pub(crate) struct App {
     pub(crate) source: String,
     pub(crate) derivation: String,
     pub(crate) wasm: Vec<u8>,
-}
-
-/// What a host's machine is.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Machine {
-    /// The system it runs.
-    pub(crate) current: String,
-    /// The system its profile names, which it boots.
-    pub(crate) profile: String,
-    /// Whether the trial's timer waits.
-    timer: bool,
-    /// Whether nix-darwin's activation job has run, and its status.
-    exited: Option<i32>,
-    /// Whether an activation started waits for [`Nix::finish`].
-    holding: bool,
-    /// The system an activation held activates.
-    pub(crate) activating: Option<String>,
 }
 
 /// What nix in memory holds.
@@ -130,7 +101,7 @@ impl Nix {
     /// Returns `builder` with `nix` and each host's machine's programs.
     pub(crate) fn programs(&self, builder: Builder) -> Builder {
         let mut builder = builder;
-        for program in PROGRAMS {
+        for program in std::iter::once("nix").chain(machine::PROGRAMS) {
             let nix = self.clone();
             builder = builder.host_program(program, move |host, command, _| {
                 nix.clone().run(Some(host.to_owned()), command)
@@ -153,13 +124,12 @@ impl Nix {
         self.state().apps.insert(address.to_owned(), app);
     }
 
-    /// Sets the machine of `host`: it runs and boots `system`.
+    /// Sets the machine of `host`: it runs and boots `system`, an image whose toplevel in the
+    /// host's store states the bootspec and fstab every built system does, so a switch from it is
+    /// in place.
     pub(crate) fn machine(&self, host: &str, system: &str) {
-        let machine = Machine {
-            current: system.to_owned(),
-            profile: system.to_owned(),
-            ..Machine::default()
-        };
+        self.realise(host, system);
+        let machine = Machine::new(system);
         self.state().machines.insert(host.to_owned(), machine);
     }
 
@@ -203,29 +173,30 @@ impl Nix {
 
     /// Holds each activation `host` starts until [`Nix::finish`].
     pub(crate) fn hold_switch(&self, host: &str) {
-        let mut state = self.state();
-        state.machines.entry(host.to_owned()).or_default().holding = true;
+        self.state()
+            .machines
+            .entry(host.to_owned())
+            .or_default()
+            .hold();
     }
 
     /// Ends the activation `host` holds: it runs the system activated, and holds none after.
     pub(crate) fn finish(&self, host: &str) {
-        let mut state = self.state();
-        let machine = state.machines.entry(host.to_owned()).or_default();
-        machine.holding = false;
-        if let Some(system) = machine.activating.take() {
-            machine.current = system;
-        }
+        self.state()
+            .machines
+            .entry(host.to_owned())
+            .or_default()
+            .finish();
     }
 
     /// Elapses the trial's timer of `host`: its service activates the system the profile names,
     /// as a switch nobody confirmed reverts.
     pub(crate) fn elapse(&self, host: &str) {
-        let mut state = self.state();
-        let machine = state.machines.entry(host.to_owned()).or_default();
-        if machine.timer {
-            machine.timer = false;
-            machine.current = machine.profile.clone();
-        }
+        self.state()
+            .machines
+            .entry(host.to_owned())
+            .or_default()
+            .elapse();
     }
 
     /// Returns the root of `host`, under which its store is.
@@ -247,7 +218,9 @@ impl Nix {
         };
         match wasm {
             Some(wasm) => std::fs::write(directory.join("component.wasm"), wasm),
-            None => std::fs::write(directory.join("configuration.json"), LAYOUT),
+            None => std::fs::write(directory.join("boot.json"), BOOTSPEC)
+                .and_then(|()| std::fs::create_dir_all(directory.join("etc")))
+                .and_then(|()| std::fs::write(directory.join("etc/fstab"), FSTAB)),
         }
         .expect("the output's file");
     }
@@ -368,61 +341,25 @@ impl Nix {
         ok(format!("{out}\n"))
     }
 
-    /// Runs `program` with `words` on the machine of `host`.
+    /// Runs `program` with `words` on the machine of `host`. A reboot it is told of boots the
+    /// system its profile names, counted, and stops and starts the host's kernel under the new
+    /// boot's id.
     fn machine_run(&self, host: &str, program: &str, words: &[&str]) -> Output {
-        let mut state = self.state();
-        let machine = state.machines.entry(host.to_owned()).or_default();
-        match (program, words) {
-            ("readlink", ["-f", ..]) => ok(format!("{}\n{}\n", machine.current, machine.profile)),
-            ("readlink", ["-m", running, to]) => ok(format!(
-                "{}\n{to}\n",
-                running.replace(CURRENT, &machine.current)
-            )),
-            ("systemctl", ["show", ..]) => ok(shown(machine.timer, machine.activating.is_some())),
-            ("systemctl", ["start", "locket-trial.service"]) => {
-                machine.current = machine.profile.clone();
-                ok(String::new())
-            }
-            ("systemctl", ["stop", "locket-trial.timer"]) if machine.timer => {
-                machine.timer = false;
-                ok(String::new())
-            }
-            ("systemctl", ["stop", "locket-trial.timer"]) => {
-                failed("Unit locket-trial.timer not loaded.", 5)
-            }
-            ("systemctl", _) => ok(String::new()),
-            ("systemd-run", [unit, .., switch, _]) => {
-                let system = switch.trim_end_matches("/bin/switch-to-configuration");
-                let system = system.replace("/nix/var/nix/profiles/system", &machine.profile);
-                if words.iter().any(|word| word.starts_with("--on-active=")) {
-                    machine.timer = true;
-                } else if *unit == "--unit=locket-switch" && machine.holding {
-                    machine.activating = Some(system);
-                } else if *unit == "--unit=locket-switch" || *unit == "--unit=locket-trial" {
-                    machine.current = system;
-                }
-                ok(String::new())
-            }
-            ("journalctl", _) => ok(String::new()),
-            ("nix-env", [.., "--set", system]) => {
-                machine.profile = (*system).to_owned();
-                ok(String::new())
-            }
-            ("launchctl", ["kickstart", JOB]) => {
-                machine.current = machine.profile.clone();
-                machine.exited = Some(0);
-                ok(String::new())
-            }
-            ("launchctl", ["print", JOB]) => {
-                let code = machine
-                    .exited
-                    .map_or("(never exited)".to_owned(), |code| code.to_string());
-                ok(format!(
-                    "{JOB} = {{\n\tstate = not running\n\tlast exit code = {code}\n}}\n"
-                ))
-            }
-            _ => failed("no such program", 127),
+        let (output, booted) = {
+            let mut state = self.state();
+            let machine = state.machines.entry(host.to_owned()).or_default();
+            let output = machine.run(program, words);
+            let booted = machine.rebooted().then(|| machine.boot());
+            (output, booted)
+        };
+        if let Some(boot_id) = booted {
+            let (hosts, host) = (self.hosts.clone(), host.to_owned());
+            tokio::spawn(async move {
+                let boot_id = format!("{boot_id}\n");
+                hosts.reboot(&host, &[(BOOT_ID, boot_id.as_bytes())]).await;
+            });
         }
+        output
     }
 
     /// Runs `command` as the Mac `host` does where the `locket` command runs on it, bringing
@@ -448,41 +385,5 @@ impl Nix {
             ("sudo", _) => ok(String::new()),
             _ => failed("no such program", 127),
         }
-    }
-}
-
-/// Returns what `systemctl show` prints of the trial's units, its timer waiting where `timer`,
-/// and its activation running where `activating`.
-fn shown(timer: bool, activating: bool) -> String {
-    let timer = if timer { "active" } else { "inactive" };
-    let (activation, invocation) = if activating {
-        ("activating", "1")
-    } else {
-        ("inactive", "")
-    };
-    [
-        format!("Id=locket-trial.timer\nActiveState={timer}\nResult=success\nInvocationID=\n"),
-        "Id=locket-trial.service\nActiveState=inactive\nResult=success\nInvocationID=\n".into(),
-        format!(
-            "Id=locket-switch.service\nActiveState={activation}\nResult=success\nInvocationID={invocation}\n"
-        ),
-    ]
-    .join("\n")
-}
-
-/// Returns an output of `stdout` with status 0.
-pub(crate) fn ok(stdout: String) -> Output {
-    Output {
-        stdout: stdout.into(),
-        ..Output::default()
-    }
-}
-
-/// Returns an output of `stderr` with `status`.
-pub(crate) fn failed(stderr: &str, status: i32) -> Output {
-    Output {
-        stderr: stderr.into(),
-        status,
-        ..Output::default()
     }
 }

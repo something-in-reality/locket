@@ -3,8 +3,10 @@ runs = ["nixos"]
 
 [settings]
 port = "5000"
+# The trial's period in seconds, which the host's module reads for `locket-boot-check`.
+period = "600"
 
 [grants]
 filesystem = { "/nix/store" = "read", "/proc/sys/kernel/random" = "read" }
-proc = ["nix", "nix-env", "readlink", "systemctl", "systemd-run", "journalctl"]
+proc = ["nix", "nix-env", "readlink", "systemctl", "systemd-run", "journalctl", "systemd-bless-boot"]
 topics = { "locket:declaration@1" = ["watch"], "locket:switch@1" = ["read", "produce"] }

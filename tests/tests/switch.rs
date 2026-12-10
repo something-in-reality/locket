@@ -3,17 +3,18 @@
 //! `store` is the store host and `other` the host switched; `log`, `blob` and the test's own
 //! component run on both, and the switching component on `other`. Every program it runs is the
 //! stand-in [`Machine`]: the host's links, the trial's units as systemd keeps them, the profile,
-//! and the activation, which a test holds, finishes or fails. Each component is declared with the
+//! the activation, which a test holds, finishes or fails, and the boot's assessment, which a
+//! test's boot makes counted. Each component is declared with the
 //! memory and grants its `component.toml` states; the components are built first, by `nix/gate`,
 //! and read from `target/wasm32-wasip3/release`.
 
 mod common;
 
 use std::fmt::Debug;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use common::machine::LINES;
 use common::{Probe, TEST, granted, once, place, source, within, worlds};
 use identity::{Root, Seed};
 use kernel::test::{Locket, Output};
@@ -44,217 +45,60 @@ const OLD: &str = "/nix/store/22222222222222222222222222222222-nixos-system-othe
 /// The system the declaration states.
 const NEW: &str = "/nix/store/11111111111111111111111111111111-nixos-system-other";
 
-/// The link to the system the host runs.
-const CURRENT: &str = "/run/current-system";
-
-/// The service target of nix-darwin's activation job.
-const JOB: &str = "system/org.nixos.locket-activate";
-
-/// The programs the stand-in machine answers.
-const PROGRAMS: [&str; 7] = [
-    "nix",
-    "nix-env",
-    "readlink",
-    "systemctl",
-    "systemd-run",
-    "journalctl",
-    "launchctl",
-];
-
-/// What a failing activation writes last.
-const LINES: &str = "error: the unit `sshd.service` failed to start\nwarning: the host is degraded";
-
-/// The state of the stand-in's activation unit.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Activation {
-    #[default]
-    Inactive,
-    Running,
-    Failed,
-}
-
-/// What the stand-in machine is.
-#[derive(Debug, Default)]
-struct State {
-    /// The system it runs.
-    current: String,
-    /// The system its profile names.
-    profile: String,
-    /// Whether the trial's timer waits.
-    timer: bool,
-    activation: Activation,
-    /// The system the activation unit activates.
-    activating: String,
-    /// Whether an activation started waits for [`Machine::finish`].
-    held: bool,
-    /// Whether an activation fails, writing [`LINES`].
-    fails: bool,
-    /// Whether the host was told to reboot.
-    rebooted: bool,
-    /// The status the activation's launchd job last exited with.
-    exited: Option<i32>,
-    /// The file the activation's launchd job writes its output to.
-    output: PathBuf,
-    /// Each command run: its program, then its arguments.
-    commands: Vec<Vec<String>>,
-}
-
-/// The stand-in machine: a NixOS host's or a Mac's programs as one state.
+/// The stand-in machine of [`OTHER`], which every program it runs reaches, `nix` among them.
+/// Clones share it.
 #[derive(Debug, Clone, Default)]
-struct Machine(Arc<Mutex<State>>);
-
-/// Returns an output of `stdout` with status 0.
-fn ok(stdout: String) -> Output {
-    Output {
-        stdout: stdout.into(),
-        ..Output::default()
-    }
-}
-
-/// Returns an output of `stderr` with `status`.
-fn failed(stderr: &str, status: i32) -> Output {
-    Output {
-        stderr: stderr.into(),
-        status,
-        ..Output::default()
-    }
-}
+struct Machine(Arc<Mutex<common::machine::Machine>>);
 
 impl Machine {
     /// Returns a machine that runs and boots `system`.
     fn new(system: &str) -> Machine {
-        let state = State {
-            current: system.to_owned(),
-            profile: system.to_owned(),
-            ..State::default()
-        };
-        Machine(Arc::new(Mutex::new(state)))
+        Machine(Arc::new(Mutex::new(common::machine::Machine::new(system))))
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+    fn state(&self) -> std::sync::MutexGuard<'_, common::machine::Machine> {
         self.0.lock().expect("the machine")
     }
 
     /// Runs `command` as the host does.
-    fn run(&self, command: Command) -> Output {
-        let mut state = self.state();
+    fn run(&self, command: &Command) -> Output {
         let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
-        let ran = [command.program.clone()]
-            .into_iter()
-            .chain(command.arguments.clone());
-        state.commands.push(ran.collect());
-        match (command.program.as_str(), words.as_slice()) {
-            ("readlink", ["-f", ..]) => ok(format!("{}\n{}\n", state.current, state.profile)),
-            ("readlink", ["-m", running, to]) => ok(format!(
-                "{}\n{to}\n",
-                running.replace(CURRENT, &state.current)
-            )),
-            ("systemctl", ["show", ..]) => ok(state.shown()),
-            ("systemctl", ["reset-failed", ..]) => {
-                state.activation = Activation::Inactive;
-                ok(String::new())
-            }
-            ("systemctl", ["start", "locket-trial.service"]) => {
-                state.current = state.profile.clone();
-                ok(String::new())
-            }
-            ("systemctl", ["stop", "locket-trial.timer"]) if state.timer => {
-                state.timer = false;
-                ok(String::new())
-            }
-            ("systemctl", ["stop", "locket-trial.timer"]) => {
-                failed("Unit locket-trial.timer not loaded.", 5)
-            }
-            ("systemctl", ["reboot"]) => {
-                state.rebooted = true;
-                ok(String::new())
-            }
-            ("systemd-run", [unit, .., switch_to_configuration, _]) => {
-                let system =
-                    switch_to_configuration.trim_end_matches("/bin/switch-to-configuration");
-                let system = system.replace("/nix/var/nix/profiles/system", &state.profile);
-                if words.iter().any(|word| word.starts_with("--on-active=")) {
-                    state.timer = true;
-                } else if *unit == "--unit=locket-switch" {
-                    state.activation = Activation::Running;
-                    state.activating = system;
-                    if !state.held {
-                        state.end();
-                    }
-                } else if *unit == "--unit=locket-trial" {
-                    state.current = system;
-                }
-                ok(String::new())
-            }
-            ("journalctl", _) => ok(format!("{LINES}\n")),
-            ("nix", _) => ok(String::new()),
-            ("nix-env", [.., "--set", system]) => {
-                state.profile = (*system).to_owned();
-                ok(String::new())
-            }
-            ("launchctl", ["kickstart", JOB]) if state.fails => {
-                std::fs::write(&state.output, format!("{LINES}\n")).expect("the job's output");
-                state.exited = Some(1);
-                ok(String::new())
-            }
-            ("launchctl", ["kickstart", JOB]) => {
-                state.current = state.profile.clone();
-                state.exited = Some(0);
-                ok(String::new())
-            }
-            ("launchctl", ["print", JOB]) => {
-                let code = state
-                    .exited
-                    .map_or("(never exited)".to_owned(), |code| code.to_string());
-                ok(format!(
-                    "{JOB} = {{\n\tstate = not running\n\tlast exit code = {code}\n}}\n"
-                ))
-            }
-            _ => failed("no such program", 127),
-        }
+        self.state().run(&command.program, &words)
     }
 
     /// Holds each activation started until [`Machine::finish`].
     fn hold(&self) {
-        self.state().held = true;
+        self.state().hold();
     }
 
     /// Makes each activation fail, writing [`LINES`].
     fn fail(&self) {
-        self.state().fails = true;
+        self.state().fail();
     }
 
     /// Ends the activation held.
     fn finish(&self) {
-        let mut state = self.state();
-        state.held = false;
-        state.end();
+        self.state().finish();
     }
 
     /// Elapses the trial's timer, whose service activates the system the profile names.
     fn elapse(&self) {
-        let mut state = self.state();
-        if state.timer {
-            state.timer = false;
-            state.current = state.profile.clone();
-        }
+        self.state().elapse();
     }
 
-    /// Boots the system the profile names, with no transient unit.
-    fn boot(&self) {
-        let mut state = self.state();
-        state.current = state.profile.clone();
-        state.timer = false;
-        state.activation = Activation::Inactive;
-        state.rebooted = false;
+    /// Boots the system the profile names from its counted entry; returns the boot's id.
+    fn boot(&self) -> String {
+        self.state().boot()
     }
 
-    /// Boots the system it ran before, which its boot falls back to, with no transient unit.
-    fn fall_back(&self) {
-        let mut state = self.state();
-        state.timer = false;
-        state.activation = Activation::Inactive;
-        state.rebooted = false;
+    /// Boots the system it ran before, whose entry was blessed; returns the boot's id.
+    fn fall_back(&self) -> String {
+        self.state().fall_back()
+    }
+
+    /// Returns whether the boot it runs was confirmed.
+    fn confirmed(&self) -> bool {
+        self.state().confirmed()
     }
 
     /// Returns the system it runs and the one its profile names.
@@ -265,48 +109,12 @@ impl Machine {
 
     /// Returns how many commands ran with each of `words` among their program and arguments.
     fn count(&self, words: &[&str]) -> usize {
-        let state = self.state();
-        let all =
-            |command: &&Vec<String>| words.iter().all(|word| command.iter().any(|w| w == word));
-        state.commands.iter().filter(all).count()
+        self.state().count(words)
     }
 
     /// Returns each command run.
     fn commands(&self) -> Vec<Vec<String>> {
-        self.state().commands.clone()
-    }
-}
-
-impl State {
-    /// Ends the activation: the host runs the system activated, which failed where it fails.
-    fn end(&mut self) {
-        if self.activation != Activation::Running {
-            return;
-        }
-        self.current = self.activating.clone();
-        self.activation = if self.fails {
-            Activation::Failed
-        } else {
-            Activation::Inactive
-        };
-    }
-
-    /// Returns what `systemctl show` prints of the trial's units.
-    fn shown(&self) -> String {
-        let timer = if self.timer { "active" } else { "inactive" };
-        let (activation, result, invocation) = match self.activation {
-            Activation::Inactive => ("inactive", "success", ""),
-            Activation::Running => ("activating", "success", "1"),
-            Activation::Failed => ("failed", "exit-code", "1"),
-        };
-        [
-            format!("Id=locket-trial.timer\nActiveState={timer}\nResult=success\nInvocationID=\n"),
-            "Id=locket-trial.service\nActiveState=inactive\nResult=success\nInvocationID=\n".into(),
-            format!(
-                "Id=locket-switch.service\nActiveState={activation}\nResult={result}\nInvocationID={invocation}\n"
-            ),
-        ]
-        .join("\n")
+        self.state().commands()
     }
 }
 
@@ -322,10 +130,10 @@ async fn built(name: &str, machine: &Machine) -> Test {
     for host in HOSTS {
         builder = builder.host(host);
     }
-    for program in PROGRAMS {
+    for program in std::iter::once("nix").chain(common::machine::PROGRAMS) {
         let machine = machine.clone();
         builder = builder.program(program, move |command, _| {
-            std::future::ready(machine.run(command))
+            std::future::ready(machine.run(&command))
         });
     }
     let builder = builder
@@ -342,7 +150,7 @@ async fn built(name: &str, machine: &Machine) -> Test {
         .await;
     within(60, locket.running()).await;
     let root = locket.directories(OTHER).root;
-    machine.state().output = root.join("var/log/locket/activate.log");
+    machine.state().output = Some(root.join("var/log/locket/activate.log"));
     let test = Test::new(locket, directory, ());
     test.boot_id("1");
     test
@@ -422,7 +230,7 @@ impl Test {
 /// Returns whether the stand-in's activation runs.
 fn activating(machine: &Machine) -> impl Fn() -> std::future::Ready<bool> {
     let machine = machine.clone();
-    move || std::future::ready(machine.state().activation == Activation::Running)
+    move || std::future::ready(machine.state().activating().is_some())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -473,7 +281,10 @@ async fn a_host_that_already_runs_the_declared_system_publishes_that_it_runs_it_
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .as_slice(),
-            ["readlink", "-f" | "-m", ..] | ["systemctl", "show", ..] | ["launchctl", "print", ..]
+            ["readlink", "-f" | "-m", ..]
+                | ["systemctl", "show", ..]
+                | ["systemd-bless-boot", "status"]
+                | ["launchctl", "print", ..]
         )
     };
     for name in [NIXOS, NIX_DARWIN] {
@@ -536,7 +347,9 @@ async fn a_trial_the_host_cannot_confirm_reverts_by_itself_and_the_revert_is_pub
     machine.elapse();
     test.cut(false);
     let stages = test.ended(NEW).await;
-    let reverted = Stage::Done(Err("not confirmed within 600s; reverted".into()));
+    let reverted = Stage::Done(Err(
+        "not confirmed within the trial's period; reverted".into()
+    ));
     assert_eq!(stages, [Stage::Substituting, Stage::Switching, reverted]);
     assert_eq!(machine.systems(), (OLD.to_owned(), OLD.to_owned()));
     assert_eq!(machine.count(&["nix-env"]), 0);
@@ -550,18 +363,18 @@ async fn rebooting(machine: &Machine) -> Test {
     for (system, kernel) in [(OLD, "a-linux-6.18"), (NEW, "c-linux-7.3.7")] {
         let toplevel = store.join(system.trim_start_matches("/nix/store/"));
         std::fs::create_dir_all(&toplevel).expect("the toplevel is created");
-        let layout = serde_json::json!({ "boot": {
+        let bootspec = serde_json::json!({ "org.nixos.bootspec.v1": {
             "kernel": format!("/nix/store/{kernel}/bzImage"),
             "initrd": "/nix/store/b-initrd/initrd",
-            "params": "console=ttyS0",
+            "kernelParams": ["console=ttyS0"],
         } });
-        std::fs::write(toplevel.join("configuration.json"), layout.to_string())
-            .expect("the layout is written");
+        std::fs::write(toplevel.join("boot.json"), bootspec.to_string())
+            .expect("the bootspec is written");
     }
     test.switch_to(NEW).await;
     let rebooted = {
         let machine = machine.clone();
-        move || std::future::ready(machine.state().rebooted)
+        move || std::future::ready(machine.state().rebooted())
     };
     once(rebooted, |rebooted| *rebooted).await;
     assert_eq!(machine.systems(), (OLD.to_owned(), NEW.to_owned()));
@@ -576,7 +389,8 @@ fn rebooted_from_the_first_boot() -> Stage {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_system_that_changes_the_kernel_or_a_filesystem_is_booted_into_not_switched_to() {
+async fn a_system_that_changes_the_kernel_or_a_filesystem_is_booted_into_and_its_counted_boot_confirmed_once_the_log_acknowledges_it()
+ {
     let machine = Machine::new(OLD);
     let mut test = rebooting(&machine).await;
     machine.boot();
@@ -586,8 +400,15 @@ async fn a_system_that_changes_the_kernel_or_a_filesystem_is_booted_into_not_swi
     let rebooting = rebooted_from_the_first_boot();
     assert_eq!(
         stages,
-        [Stage::Substituting, rebooting, Stage::Done(Ok(()))]
+        [
+            Stage::Substituting,
+            rebooting,
+            Stage::Confirming,
+            Stage::Done(Ok(()))
+        ]
     );
+    assert!(machine.confirmed());
+    assert_eq!(machine.count(&["start", "locket-confirmed.service"]), 1);
     assert_eq!(machine.systems(), (NEW.to_owned(), NEW.to_owned()));
     assert_eq!(machine.count(&["--unit=locket-switch"]), 0);
     assert_eq!(machine.count(&["--on-active=600"]), 0);
@@ -599,7 +420,7 @@ async fn a_system_that_changes_the_kernel_or_a_filesystem_is_booted_into_not_swi
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_host_that_comes_back_on_the_old_system_publishes_the_failure_once_and_does_not_reboot_again()
+async fn a_host_whose_counted_boot_fell_back_sets_its_profile_back_publishes_the_failure_once_and_does_not_reboot_again()
  {
     let machine = Machine::new(OLD);
     let mut test = rebooting(&machine).await;
@@ -619,7 +440,32 @@ async fn a_host_that_comes_back_on_the_old_system_publishes_the_failure_once_and
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(test.switches().await.len(), 3);
     assert_eq!(machine.count(&["systemctl", "reboot"]), 1);
-    assert_eq!(machine.systems().0, OLD);
+    assert_eq!(machine.systems(), (OLD.to_owned(), OLD.to_owned()));
+    let restored = format!("{OLD}/bin/switch-to-configuration");
+    let unchecked = [
+        "--unit=locket-boot",
+        "--setenv=NIXOS_NO_CHECK=1",
+        &restored,
+        "boot",
+    ];
+    assert_eq!(machine.count(&unchecked), 1);
+    assert!(!machine.confirmed());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_counted_boot_of_the_system_a_host_was_switched_to_in_place_is_confirmed_once_the_log_is_read()
+ {
+    let machine = Machine::new(NEW);
+    machine.boot();
+    let mut test = built(NIXOS, &machine).await;
+    test.switch_to(NEW).await;
+    assert_eq!(test.ended(NEW).await, [Stage::Done(Ok(()))]);
+    let confirmed = {
+        let machine = machine.clone();
+        move || std::future::ready(machine.confirmed())
+    };
+    once(confirmed, |confirmed| *confirmed).await;
+    assert_eq!(machine.count(&["start", "locket-confirmed.service"]), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

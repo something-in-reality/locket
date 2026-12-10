@@ -8,6 +8,11 @@
 //! switch whose round did not start the job, as after a restart of the component, starts it
 //! again. A switch begins as [`system::begin`] states: a Mac that runs the system with no switch
 //! to it, as one `deploy` brought in, publishes that it runs it.
+//!
+//! A Mac has no trial: nix-darwin counts no boot, and nothing reverts an activation. A failed
+//! activation leaves the profile naming the system switched to, and the Mac as far as `activate`
+//! changed it before it failed; the switch's failure is published with
+//! the job's last lines, and the Mac changes again only at a switch to another system.
 
 use locket::schema::nix::{Stage, StorePath};
 use nix_store::system;

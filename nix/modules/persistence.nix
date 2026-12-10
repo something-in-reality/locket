@@ -11,10 +11,18 @@
 # the host's name, over the container `locket:backup@1`. A module backs up to it with restic or
 # rustic, its own schedule and its own password.
 #
+# A switch is refused while the pool holds data no kept path holds, as a system that stops keeping
+# a path leaves it on the pool (`system.preSwitchChecks.locket-persistence`).
+#
 # Kept on every host: the host's own state, which a created host makes anew, so cache: the users'
 # and groups' ids, systemd's timers and random seed, and the journal; and each systemd unit's
 # StateDirectory=, under /var/lib/private for a unit of DynamicUser=.
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   inherit (lib) mkOption types;
   cfg = config.locket.persistence;
@@ -127,5 +135,43 @@ in
       hideMounts = true;
       inherit directories files users;
     };
+
+    # The refusal of a system whose pool holds data it does not keep, which `switch-to-configuration`
+    # runs before it switches: each entry of each home, of /var/lib, and of /var but lib and what
+    # holds no state, that no kept path is or holds, where it holds data: a file that is not empty,
+    # or a link but one into the store, anywhere in its tree.
+    system.preSwitchChecks.locket-persistence = ''
+      root=${lib.escapeShellArg cfg.root}
+      kept=(${lib.escapeShellArgs cfg.kept})
+      keeps() {
+        local path
+        for path in "''${kept[@]}"; do
+          if [[ $path == "$1" || $path == "$1"/* || $1 == "$path"/* ]]; then
+            return 0
+          fi
+        done
+        return 1
+      }
+      unkept=()
+      shopt -s nullglob dotglob
+      for entry in "$root"/home/*/* "$root"/var/lib/* "$root"/var/*; do
+        below=/''${entry#"$root"/}
+        case $below in
+          /var/lib | /var/cache | /var/tmp | /var/lock | /var/run | /var/empty) continue ;;
+        esac
+        if keeps "$below"; then
+          continue
+        fi
+        held=$(${pkgs.findutils}/bin/find "$entry" \( -type f -size +0 -o -type l ! -lname '/nix/store/*' \) -print -quit)
+        if [[ -n $held ]]; then
+          unkept+=("$below")
+        fi
+      done
+      if ((''${#unkept[@]} > 0)); then
+        printf '%s holds paths the system does not keep: %s; keep each in locket.persistence, or delete it from %s\n' \
+          "$root" "''${unkept[*]}" "$root"
+        exit 1
+      fi
+    '';
   };
 }

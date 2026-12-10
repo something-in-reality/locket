@@ -91,6 +91,13 @@ in
 
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = false;
+  # Automatic Boot Assessment: each entry a switch installs is counted for one boot, blessed once
+  # the boot reaches boot-complete.target (nixos.nix), and passed over for the entry before where
+  # it does not.
+  boot.loader.systemd-boot.bootCounting = {
+    enable = true;
+    tries = 1;
+  };
   # The 1 GiB ESP holds the kernel and initrd of each generation it lists.
   boot.loader.systemd-boot.configurationLimit = lib.mkDefault 4;
 

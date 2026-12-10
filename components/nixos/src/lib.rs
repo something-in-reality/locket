@@ -1,15 +1,18 @@
 //! `nixos`: switches a NixOS host to the system the declaration states, with a trial that reverts
-//! a switch not confirmed.
+//! a switch not confirmed, and confirms each counted boot of the host.
 //!
 //! Told each declaration of `locket:declaration@1`, it reads its host's newest switch on
-//! `locket:switch@1` and observes the host: the systems its links name, its boot id, the trial's
-//! units, and the layouts of the system it runs and of the one switched to. It takes the step
+//! `locket:switch@1` and observes the host: the systems its links name, its boot id and the
+//! assessment of its boot, the trial's units and the one that confirms a counted boot, and the
+//! layouts of the system it runs and of the one switched to. It takes the step
 //! [`switch::next`] returns through `proc`, and observes again, until there is none. Each switch it
 //! publishes is conditional on the one it read. A step that fails for good is the switch's
 //! failure, published with what the program wrote last. A substitution never fails for good: one
-//! that fails is taken again after a backoff, the switch still `Substituting`.
+//! that fails is taken again after a backoff, the switch still `Substituting`. A confirmation that
+//! fails ends the round and publishes nothing: the boot it would have confirmed falls back.
 //!
-//! Its setting [`PORT`] is the port of the host's cache, which it substitutes from.
+//! Its setting [`PORT`] is the port of the host's cache, which it substitutes from, and its
+//! setting [`PERIOD`] the trial's period.
 
 pub mod command;
 pub mod layout;
@@ -29,8 +32,12 @@ use nix_store::reconcile::{retry, sleep};
 use nix_store::system::{self, Links, PROFILE, Switches};
 use nix_store::{Cache, Error, Result};
 
+use crate::command::Checks;
 use crate::layout::Layout;
-use crate::switch::{ACTIVATION, Observed, REVERT, SWITCH, Shown, Step, TIMER, TRIAL, Unit};
+use crate::switch::{
+    ACTIVATION, CONFIRMED, Observed, PERIOD, Period, REVERT, SWITCH, Shown, Step, TIMER, TRIAL,
+    Unit,
+};
 
 /// The directory of the store, which the component's grant reads.
 const STORE: &str = "/nix/store";
@@ -62,6 +69,7 @@ impl watcher::Guest for Nixos {
 async fn told(value: &[u8]) -> Result<()> {
     let host: Name = setting(locket::schema::setting::HOST)?;
     let cache: Cache = setting(PORT)?;
+    let period: Period = setting(PERIOD)?;
     let declaration = open(&locket::schema::decode(value)?)?;
     let declared = system::declared(&declaration, &host);
     let mut substituted = None;
@@ -83,7 +91,7 @@ async fn told(value: &[u8]) -> Result<()> {
                 continue;
             }
             Step::Commit { previous } => {
-                let outcome = undone(commit(&target).await, &previous, true).await?;
+                let outcome = undone(commit(&target, Checks::Run).await, &previous, true).await?;
                 switches.publish(&target, Stage::Done(outcome)).await?;
                 continue;
             }
@@ -95,12 +103,17 @@ async fn told(value: &[u8]) -> Result<()> {
                 switches.publish(&target, Stage::Done(outcome)).await?;
                 continue;
             }
+            Step::Confirm => {
+                ran(command::confirm()).await?;
+                continue;
+            }
+            Step::Restore => commit(&observed.current, Checks::Skip).await,
             Step::Substitute => system::substitute(cache, &target).await.map(|()| {
                 substituted = Some(target.clone());
             }),
             Step::Reset(units) => ran(command::reset(&units)).await,
-            Step::Try => ran(command::trial()).await,
-            Step::Activate => ran(command::activate(SWITCH, &target.0)).await,
+            Step::Try => ran(command::trial(period)).await,
+            Step::Activate => ran(command::activate(SWITCH, &target.0, Checks::Run)).await,
             Step::Revert => revert().await,
             Step::Stop => ran(command::stop()).await,
         };
@@ -128,21 +141,22 @@ async fn revert() -> Result<()> {
     Ok(())
 }
 
-/// Sets the profile to `target` and installs its boot entry.
-async fn commit(target: &StorePath) -> Result<()> {
+/// Sets the profile to `target` and installs its boot entry, with `checks`.
+async fn commit(target: &StorePath, checks: Checks) -> Result<()> {
     ran(system::set_profile(target)).await?;
-    ran(command::boot(target)).await
+    ran(command::boot(target, checks)).await
 }
 
 /// Sets the profile to `target`, installs its boot entry, and reboots the host.
 async fn boot(target: &StorePath) -> Result<()> {
-    commit(target).await?;
+    commit(target, Checks::Run).await?;
     ran(command::reboot()).await
 }
 
 /// Returns the outcome of a commit or a boot that ended `ended`. Where it failed for good, sets
-/// the profile back to `previous`, installs its boot entry, and where `activate`, activates it;
-/// the outcome is then why it failed, and why that failed where it did.
+/// the profile back to `previous`, installs its boot entry, and where `activate`, activates it,
+/// each skipping `previous`'s checks; the outcome is then why it failed, and why that failed where
+/// it did.
 ///
 /// # Errors
 ///
@@ -158,9 +172,9 @@ async fn undone(
         Err(error) => error,
     };
     let restored = async {
-        commit(previous).await?;
+        commit(previous, Checks::Skip).await?;
         if activate {
-            ran(command::activate(TRIAL, PROFILE)).await?;
+            ran(command::activate(TRIAL, PROFILE, Checks::Skip)).await?;
         }
         Ok::<_, Error>(())
     };
@@ -170,14 +184,17 @@ async fn undone(
     }))
 }
 
-/// Observes the host: the systems its links name, the trial's units, and whether `target`
-/// reboots; `substituted` is whether this round substituted `target`.
+/// Observes the host: the systems its links name, its boot, the trial's units and the one that
+/// confirms a counted boot, and whether `target` reboots; `substituted` is whether this round
+/// substituted `target`.
 async fn observe(target: &StorePath, substituted: bool) -> Result<Observed> {
     let Links { current, profile } = Links::read().await?;
     let shown = output(command::show()).await?;
     let mut units = switch::units(&String::from_utf8_lossy(&shown));
     let mut unit = |name: &str| units.remove(name).unwrap_or_default();
     let (timer, revert, activation) = (unit(TIMER).unit, unit(REVERT).unit, unit(ACTIVATION));
+    let confirmed = unit(CONFIRMED).unit;
+    let assessment = output(command::assessment()).await?;
     Ok(Observed {
         current,
         profile,
@@ -187,6 +204,8 @@ async fn observe(target: &StorePath, substituted: bool) -> Result<Observed> {
         timer,
         revert,
         activation: failure(activation).await?,
+        boot: String::from_utf8_lossy(&assessment).parse()?,
+        confirmed,
     })
 }
 
@@ -206,11 +225,11 @@ async fn failure(shown: Shown) -> Result<Unit> {
 }
 
 /// Returns whether the host reaches `target` from the system it runs only by a reboot, as their
-/// layouts state; a system the store lacks, or whose toplevel states no layout, states none.
+/// layouts state; a file the store lacks states none of a layout.
 async fn reboots(target: &StorePath) -> Result<bool> {
     let files = output(command::layouts(target)).await?;
     let files = String::from_utf8_lossy(&files);
-    let mut layouts = Vec::new();
+    let mut read = Vec::new();
     for path in files.lines() {
         let relative = path
             .strip_prefix(STORE)
@@ -219,14 +238,14 @@ async fn reboots(target: &StorePath) -> Result<bool> {
             what: "store path",
             value: path.to_owned(),
         })?;
-        let layout = match file::read(STORE, relative).await? {
-            Some(json) => Layout::parse(&json)?,
-            None => Layout::default(),
-        };
-        layouts.push(layout);
+        read.push(file::read(STORE, relative).await?);
     }
-    match layouts.as_slice() {
-        [running, to] => Ok(running.reboots(to)),
+    match read.as_slice() {
+        [bootspec, fstab, to_bootspec, to_fstab] => {
+            let running = Layout::read(bootspec.as_deref(), fstab.as_deref())?;
+            let to = Layout::read(to_bootspec.as_deref(), to_fstab.as_deref())?;
+            Ok(running.reboots(&to))
+        }
         _ => Err(Error::Invalid {
             what: "layouts",
             value: files.into_owned(),

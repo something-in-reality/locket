@@ -1,9 +1,11 @@
-//! The commands a NixOS host's switch runs beside those of [`nix_store::system`]: systemd's, and
-//! the readlink of each system's [`layout`](crate::layout).
+//! The commands a NixOS host's switch runs beside those of [`nix_store::system`]: systemd's, the
+//! assessment of the boot the host runs, and the readlink of each system's
+//! [`layout`](crate::layout).
 //!
 //! A system is activated by its own `switch-to-configuration`, in a transient unit that
 //! `systemd-run` starts, as `nixos-rebuild` runs it, so an activation outlives the kernel it
-//! restarts.
+//! restarts. A switch to a system runs its pre-switch checks; a way back to the system before
+//! skips them ([`Checks`]), so nothing refuses it.
 
 use locket::proc::proc::Command;
 use locket::schema::nix::StorePath;
@@ -11,8 +13,8 @@ use nix_store::log::LINES;
 use nix_store::proc::command;
 use nix_store::system::{CURRENT, PROFILE, READLINK};
 
-use crate::layout::FILE;
-use crate::switch::{ACTIVATION, PERIOD, REVERT, TIMER, TRIAL};
+use crate::layout::{BOOTSPEC, FSTAB};
+use crate::switch::{ACTIVATION, CONFIRMED, Period, REVERT, TIMER, TRIAL};
 
 /// systemd's manager.
 pub const SYSTEMCTL: &str = "systemctl";
@@ -23,8 +25,33 @@ pub const SYSTEMD_RUN: &str = "systemd-run";
 /// systemd's journal.
 pub const JOURNALCTL: &str = "journalctl";
 
+/// The program that prints the assessment of the boot the host runs, which the kernel's unit
+/// finds on its `PATH`.
+pub const SYSTEMD_BLESS_BOOT: &str = "systemd-bless-boot";
+
 /// The transient unit that installs a system's boot entry.
 pub const BOOT: &str = "locket-boot";
+
+/// Whether `switch-to-configuration` runs the system's pre-switch checks
+/// (`system.preSwitchChecks`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checks {
+    /// Runs them: a switch to the system the declaration states.
+    Run,
+    /// Skips them, as `NIXOS_NO_CHECK=1` does: a way back to the system before.
+    Skip,
+}
+
+impl Checks {
+    /// Returns the options of `systemd-run` that give the unit's `switch-to-configuration` its
+    /// checks.
+    fn options(self) -> &'static [&'static str] {
+        match self {
+            Checks::Run => &[],
+            Checks::Skip => &["--setenv=NIXOS_NO_CHECK=1"],
+        }
+    }
+}
 
 /// Returns `words` as owned arguments.
 fn arguments<'a>(words: impl IntoIterator<Item = &'a str>) -> Vec<String> {
@@ -36,14 +63,24 @@ fn switch_to_configuration(system: &str) -> String {
     format!("{system}/bin/switch-to-configuration")
 }
 
-/// Returns the command that describes the trial's units: their state, their result and their
-/// invocation.
+/// Returns the command that describes the trial's units and the service that confirms a counted
+/// boot: their state, their result and their invocation.
 pub fn show() -> Command {
     let property = "--property=Id,ActiveState,Result,InvocationID";
     command(
         SYSTEMCTL,
-        arguments(["show", property, TIMER, REVERT, ACTIVATION]),
+        arguments(["show", property, TIMER, REVERT, ACTIVATION, CONFIRMED]),
     )
+}
+
+/// Returns the command that prints the assessment of the boot the host runs.
+pub fn assessment() -> Command {
+    command(SYSTEMD_BLESS_BOOT, arguments(["status"]))
+}
+
+/// Returns the command that confirms the counted boot the host runs.
+pub fn confirm() -> Command {
+    command(SYSTEMCTL, arguments(["start", CONFIRMED]))
 }
 
 /// Returns the command that prints the last lines the unit's invocation `invocation` wrote.
@@ -58,10 +95,14 @@ pub fn journal(invocation: &str) -> Command {
 }
 
 /// Returns the command that prints the files that state the layouts of the system the host runs
-/// and of `target`, each resolved whole, one per line, whether or not it exists.
+/// and of `target`, each resolved whole, one per line, whether or not it exists: the bootspec and
+/// the fstab of each, in that order.
 pub fn layouts(target: &StorePath) -> Command {
-    let (current, target) = (format!("{CURRENT}/{FILE}"), format!("{target}/{FILE}"));
-    command(READLINK, arguments(["-m", &current, &target]))
+    let files = [CURRENT, target.0.as_str()]
+        .into_iter()
+        .flat_map(|system| [BOOTSPEC, FSTAB].map(|file| format!("{system}/{file}")));
+    let words = ["-m".to_owned()].into_iter().chain(files);
+    command(READLINK, words)
 }
 
 /// Returns the command that resets `units` from failed.
@@ -72,12 +113,12 @@ pub fn reset(units: &[&str]) -> Command {
     )
 }
 
-/// Returns the command that starts the trial: its timer, which after [`PERIOD`] starts its
-/// service, which activates the system the profile names.
-pub fn trial() -> Command {
+/// Returns the command that starts the trial: its timer, which after `period` starts its
+/// service, which activates the system the profile names, skipping its checks.
+pub fn trial(period: Period) -> Command {
     let (unit, after) = (
         format!("--unit={TRIAL}"),
-        format!("--on-active={}", PERIOD.as_secs()),
+        format!("--on-active={}", period.0.as_secs()),
     );
     let revert = switch_to_configuration(PROFILE);
     let options = [
@@ -85,7 +126,10 @@ pub fn trial() -> Command {
         "--service-type=exec",
         "--quiet",
     ];
-    let words = [unit.as_str(), &after].into_iter().chain(options);
+    let words = [unit.as_str(), &after]
+        .into_iter()
+        .chain(options)
+        .chain(Checks::Skip.options().iter().copied());
     command(
         SYSTEMD_RUN,
         arguments(words.chain([revert.as_str(), "test"])),
@@ -93,16 +137,13 @@ pub fn trial() -> Command {
 }
 
 /// Returns the command that activates `system`, a toplevel or a profile, in the transient unit
-/// `unit`, and returns once the unit has started.
-pub fn activate(unit: &str, system: &str) -> Command {
+/// `unit`, with `checks`, and returns once the unit has started.
+pub fn activate(unit: &str, system: &str, checks: Checks) -> Command {
     let (unit, activate) = (format!("--unit={unit}"), switch_to_configuration(system));
-    let words = [
-        unit.as_str(),
-        "--service-type=exec",
-        "--quiet",
-        &activate,
-        "test",
-    ];
+    let words = [unit.as_str(), "--service-type=exec", "--quiet"]
+        .into_iter()
+        .chain(checks.options().iter().copied())
+        .chain([activate.as_str(), "test"]);
     command(SYSTEMD_RUN, arguments(words))
 }
 
@@ -117,8 +158,8 @@ pub fn stop() -> Command {
 }
 
 /// Returns the command that installs the boot entry of `system`, which the profile names, as the
-/// default, and returns once it is installed, with its output.
-pub fn boot(system: &StorePath) -> Command {
+/// default, with `checks`, and returns once it is installed, with its output.
+pub fn boot(system: &StorePath, checks: Checks) -> Command {
     let (unit, install) = (format!("--unit={BOOT}"), switch_to_configuration(&system.0));
     let options = [
         "--wait",
@@ -130,6 +171,7 @@ pub fn boot(system: &StorePath) -> Command {
     let words = [unit.as_str()]
         .into_iter()
         .chain(options)
+        .chain(checks.options().iter().copied())
         .chain([install.as_str(), "boot"]);
     command(SYSTEMD_RUN, arguments(words))
 }
@@ -166,7 +208,8 @@ mod tests {
             --property=Id,ActiveState,Result,InvocationID
             locket-trial.timer
             locket-trial.service
-            locket-switch.service"#]],
+            locket-switch.service
+            locket-confirmed.service"#]],
         );
         check(
             journal("0b5e0a1d"),
@@ -187,8 +230,27 @@ mod tests {
             expect![[r#"
             readlink
             -m
-            /run/current-system/configuration.json
-            /nix/store/11111111111111111111111111111111-nixos-system-york/configuration.json"#]],
+            /run/current-system/boot.json
+            /run/current-system/etc/fstab
+            /nix/store/11111111111111111111111111111111-nixos-system-york/boot.json
+            /nix/store/11111111111111111111111111111111-nixos-system-york/etc/fstab"#]],
+        );
+    }
+
+    #[test]
+    fn a_counted_boot_is_assessed_by_systemd_bless_boot_and_confirmed_by_starting_a_unit() {
+        check(
+            assessment(),
+            expect![[r#"
+            systemd-bless-boot
+            status"#]],
+        );
+        check(
+            confirm(),
+            expect![[r#"
+            systemctl
+            start
+            locket-confirmed.service"#]],
         );
     }
 
@@ -203,7 +265,7 @@ mod tests {
             locket-trial.service"#]],
         );
         check(
-            trial(),
+            trial(Period(std::time::Duration::from_mins(10))),
             expect![[r#"
             systemd-run
             --unit=locket-trial
@@ -211,6 +273,7 @@ mod tests {
             --timer-property=RemainAfterElapse=no
             --service-type=exec
             --quiet
+            --setenv=NIXOS_NO_CHECK=1
             /nix/var/nix/profiles/system/bin/switch-to-configuration
             test"#]],
         );
@@ -234,7 +297,7 @@ mod tests {
     #[test]
     fn a_system_is_activated_by_its_own_switch_to_configuration_in_a_transient_unit() {
         check(
-            activate(crate::switch::SWITCH, NEW),
+            activate(crate::switch::SWITCH, NEW, Checks::Run),
             expect![[r#"
             systemd-run
             --unit=locket-switch
@@ -243,12 +306,23 @@ mod tests {
             /nix/store/11111111111111111111111111111111-nixos-system-york/bin/switch-to-configuration
             test"#]],
         );
+        check(
+            activate(TRIAL, PROFILE, Checks::Skip),
+            expect![[r#"
+            systemd-run
+            --unit=locket-trial
+            --service-type=exec
+            --quiet
+            --setenv=NIXOS_NO_CHECK=1
+            /nix/var/nix/profiles/system/bin/switch-to-configuration
+            test"#]],
+        );
     }
 
     #[test]
     fn a_boot_entry_is_installed_in_a_unit_waited_for_then_the_host_rebooted() {
         check(
-            boot(&StorePath(NEW.into())),
+            boot(&StorePath(NEW.into()), Checks::Run),
             expect![[r#"
             systemd-run
             --unit=locket-boot

@@ -20,8 +20,10 @@
 #   run of tmpfiles keeps, and hjem places none of them; a unit that reads a sealed file loads it
 #   as a credential, and starts once it is written and restarts each time it changes where
 #   multi-user.target wants it, and is restarted only while it runs otherwise; the kernel is
-#   `Type=notify` with its state directory 0711; sshd's user and PAM service exist; /tmp is the
-#   pool's. A Mac's kernel makes the directories of sealed files at each start and writes as root
+#   `Type=notify` with its state directory 0711; a boot entry is counted for one boot, and a
+#   counted boot passes boot-complete.target once confirmed; a switch is refused where the pool
+#   holds data no kept path holds; sshd's user and PAM service exist; /tmp is the pool's. A Mac's
+#   kernel makes the directories of sealed files at each start and writes as root
 #   alone, its own directories 0711; on a Mac a user reads their sealed files, and a daemon that
 #   reads a sealed file is started or restarted each time it is written.
 #
@@ -263,6 +265,8 @@
       restart = exeter.systemd.paths.locket-secrets-mail.pathConfig;
       tried = exeter.systemd.paths.locket-secrets-backup.pathConfig;
       kernel = exeter.systemd.services.locket;
+      boot = exeter.systemd.services.locket-boot-check;
+      confirmed = exeter.systemd.services.locket-confirmed;
 
       # The sources of each file hjem places for alice that lie in the directory of sealed files.
       hjemSecrets =
@@ -424,6 +428,37 @@
           rule = "a Mac's kernel's directory and its state directory are searched by every user";
           held = lib.hasInfix ''install -d -m 0711 "/Library/Application Support/locket" "/Library/Application Support/locket/state"'' mac.system.activationScripts.preActivation.text;
           got = mac.system.activationScripts.preActivation.text;
+        }
+        {
+          rule = "a NixOS host counts each boot entry it installs for one boot, and a counted boot passes boot-complete.target only once confirmed, the host rebooting where it is not";
+          held =
+            exeter.boot.loader.systemd-boot.bootCounting.enable
+            && exeter.boot.loader.systemd-boot.bootCounting.tries == 1
+            && lib.elem "boot-complete.target" boot.requiredBy
+            && lib.elem "boot-complete.target" boot.before
+            && boot.unitConfig.FailureAction == "reboot"
+            &&
+              boot.serviceConfig.TimeoutStartSec == (lib.importTOML ../components/nixos/component.toml)
+              .settings.period
+            && lib.hasInfix "locket-confirmed.service" boot.script
+            && confirmed.serviceConfig.RemainAfterExit
+            && confirmed.wantedBy == [ ];
+          got = {
+            inherit (exeter.boot.loader.systemd-boot) bootCounting;
+            inherit (boot)
+              requiredBy
+              before
+              unitConfig
+              serviceConfig
+              ;
+          };
+        }
+        {
+          rule = "a NixOS host refuses a switch to a system whose pool holds data it does not keep";
+          held =
+            exeter.system.preSwitchChecks ? locket-persistence
+            && lib.hasInfix "/var/lib/mail" exeter.system.preSwitchChecks.locket-persistence;
+          got = exeter.system.preSwitchChecks;
         }
         {
           rule = "a NixOS host has sshd's privilege separation user and its PAM service";
