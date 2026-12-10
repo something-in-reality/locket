@@ -3,7 +3,8 @@
 //! The files ([`Files`]) are `locket.toml`, or each `chain/<name>.toml` of a chain ([`Locket`]),
 //! the vendors' accounts under `accounts/`, and the names of the sealed files ([`SecretFile`]).
 //! Each component's `component.toml` is a [`Component`]. A vendor's account file is handed to its
-//! provider as it is: `manifest` knows no vendor.
+//! provider as it is: `manifest` knows no vendor. A host's system installs its [`Membership`] of
+//! its locket, which the command reads on a machine that holds none of the files.
 //!
 //! The decisions are pure functions of the files and what was observed, each refusing with an
 //! [`Error`]:
@@ -24,6 +25,7 @@ mod component;
 mod declare;
 mod error;
 mod files;
+mod membership;
 mod records;
 mod secret;
 mod secrets;
@@ -32,6 +34,7 @@ pub use component::{Class, Component, Place, Port, Stated};
 pub use declare::{Declared, Exists, declare, evaluation, image};
 pub use error::Error;
 pub use files::{App, Files, Host, Locket, Part, Role};
+pub use membership::Membership;
 pub use records::{Addressed, Pending, records};
 pub use secret::{SecretFile, SecretName, UserName};
 pub use secrets::{Note, Secret, secrets};

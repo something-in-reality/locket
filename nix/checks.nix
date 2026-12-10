@@ -6,20 +6,22 @@
 # - `evaluation`: lib.outputs over the fixture locket in checks/fixture/ and the fixture chain in
 #   checks/chain/. Each host is a configuration of its platform's class by its name, or by its
 #   locket and its name where a chain states the name twice; its system evaluates to its toplevel's
-#   derivation; its roles reach its configuration; its `modules` names a part, or each part of a
-#   module, a directory or a file; what it asks of locket is its requirements, a name's records
-#   from each module that states them; the edge admits HTTP, HTTPS, each port of every host's
-#   names and the endpoint's UDP port, in its requirements and its firewall, and no other host
-#   admits them; a name two modules serve is refused.
-# - `modules`: the module of a locket's host over the fixture. Each host's users are its accounts;
-#   each part's home is placed in each user's home and each user's in their own; a NixOS host keeps
-#   each path its modules state from the pool, a unit's state directory among them, its own state
-#   and the kernel's as cache; a user reads their sealed files, a file's path below their home
-#   linked to their copy; a unit that reads a sealed file loads it as a credential, starts once it
-#   is written and restarts each time it changes. A Mac's kernel makes the directories of sealed
-#   files at each start and writes as root alone; on a Mac a user reads their sealed files, a
-#   file's path below their home linked to their copy, and a daemon that reads a sealed file is
-#   started or restarted each time it is written.
+#   derivation; its roles and its locket's name reach its configuration; its `modules` names a part,
+#   or each part of a module, a directory or a file; what it asks of locket is its requirements, a
+#   name's records from each module that states them; the edge admits HTTP, HTTPS, each port of
+#   every host's names and the endpoint's UDP port in its requirements, and HTTP, HTTPS and those
+#   ports in its firewall, and no other host admits them; each NixOS host's firewall admits its
+#   endpoint's UDP port; a name two modules serve is refused.
+# - `modules`: the module of a locket's host over the fixture. Each host's system installs its
+#   membership: its locket's name, its own and its locket's relay. Each host's users are its
+#   accounts; each part's home is placed in each user's home and each user's in their own; a NixOS
+#   host keeps each path its modules state from the pool, a unit's state directory among them, its
+#   own state and the kernel's as cache; a user reads their sealed files, by an ACL whose mask each
+#   run of tmpfiles keeps, a file's path below their home linked to their copy; a unit that reads a
+#   sealed file loads it as a credential, starts once it is written and restarts each time it
+#   changes. A Mac's kernel makes the directories of sealed files at each start and writes as root
+#   alone; on a Mac a user reads their sealed files, a file's path below their home linked to their
+#   copy, and a daemon that reads a sealed file is started or restarted each time it is written.
 #
 # Each holds once it evaluates, and builds nothing but an empty file. The fixtures are read from the
 # flake's source, so each of their files is one git tracks.
@@ -41,6 +43,8 @@
       exeter = fixture.nixosConfigurations.exeter.config;
       arm = fixture.nixosConfigurations.arm.config;
       mac = fixture.darwinConfigurations.mac.config;
+      one = chain.nixosConfigurations."one/exeter".config;
+      two = chain.nixosConfigurations."two/exeter".config;
 
       # Whether `path` is the derivation of a system named by `pattern`.
       system = pattern: path: builtins.match "/nix/store/[0-9a-z]{32}-${pattern}\\.drv" path != null;
@@ -124,6 +128,20 @@
           ];
         }
         {
+          rule = "a host's locket's name reaches its configuration: its file's `[locket] name`, or a chain's file's stem";
+          held =
+            exeter.locket.name == "fixture"
+            && mac.locket.name == "fixture"
+            && one.locket.name == "one"
+            && two.locket.name == "two";
+          got = map (config: config.locket.name) [
+            exeter
+            mac
+            one
+            two
+          ];
+        }
+        {
           rule = "a host's `modules` names a part, or every part of a module, a directory or a file";
           held = lib.all (name: exeter.locket.network ? ${name}) [
             "mail.example.org"
@@ -196,12 +214,14 @@
           ];
         }
         {
-          rule = "the edge admits HTTP, HTTPS, each port of every host's names and the endpoint's UDP port, and no other host admits them";
+          rule = "the edge admits HTTP, HTTPS and each port of every host's names, and no other host admits them; each NixOS host admits its endpoint's UDP port";
           held =
             lib.all (port: lib.elem port exeter.networking.firewall.allowedTCPPorts) forwarded
-            && lib.elem endpoint exeter.networking.firewall.allowedUDPPorts
             && !lib.any (port: lib.elem port arm.networking.firewall.allowedTCPPorts) forwarded
-            && !lib.elem endpoint arm.networking.firewall.allowedUDPPorts;
+            && lib.all (config: lib.elem config.locket.port config.networking.firewall.allowedUDPPorts) [
+              exeter
+              arm
+            ];
           got = {
             exeter = { inherit (exeter.networking.firewall) allowedTCPPorts allowedUDPPorts; };
             arm = { inherit (arm.networking.firewall) allowedTCPPorts allowedUDPPorts; };
@@ -227,6 +247,37 @@
       kickstart = mac.launchd.daemons.locket-secrets-sync;
 
       modules = [
+        {
+          rule = "a host's system installs its membership at /etc/locket/membership.toml: its locket's name, its own, and its locket's relay where the locket states one";
+          held =
+            exeter.locket.membership == {
+              locket = "fixture";
+              host = "exeter";
+            }
+            && mac.locket.membership == {
+              locket = "fixture";
+              host = "mac";
+            }
+            && one.locket.membership == {
+              locket = "one";
+              host = "exeter";
+              relay = "relay.example.org";
+            }
+            && lib.all (
+              system:
+              system.config.environment.etc."locket/membership.toml".source
+              == (system.pkgs.formats.toml { }).generate "membership.toml" system.config.locket.membership
+            ) [
+              fixture.nixosConfigurations.exeter
+              fixture.darwinConfigurations.mac
+              chain.nixosConfigurations."one/exeter"
+            ];
+          got = map (config: config.locket.membership) [
+            exeter
+            mac
+            one
+          ];
+        }
         {
           rule = "a host's users are its accounts, a Mac's with their homes below /Users";
           held = exeter.users.users.alice.isNormalUser && mac.users.users.alice.home == "/Users/alice";
@@ -286,10 +337,10 @@
           };
         }
         {
-          rule = "a user reads each file of their directory of sealed files, and a file's path below their home links to their copy";
+          rule = "a user reads each file of their directory of sealed files, by an ACL that states its mask so each run of tmpfiles keeps it, and a file's path below their home links to their copy";
           held =
             exeter.systemd.tmpfiles.settings.locket-secrets."/run/secrets/alice"."a+".argument
-            == "u:alice:rx,d:u:alice:r"
+            == "u:alice:rx,m::rx,d:u:alice:r,d:m::r"
             && exeter.hjem.users.alice.files.".config/token".source == "/run/secrets/alice/token";
           got = {
             tmpfiles = exeter.systemd.tmpfiles.settings.locket-secrets;

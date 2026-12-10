@@ -1,4 +1,8 @@
-# The locket `one` of the fixture chain: exeter, whose name `two` also states, and york.
+# The locket `one` of the fixture chain, with a relay: exeter, whose name `two` also states, and
+# york.
+
+[locket]
+relay = "relay.example.org"
 
 [hosts.exeter]
 platform = "x86_64-linux"

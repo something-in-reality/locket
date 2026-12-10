@@ -818,3 +818,43 @@ fn a_sealed_file_another_locket_of_the_chain_reads_is_read() {
 fn reading(services: &[&str]) -> Host {
     host(Vec::new(), &[], services, &[])
 }
+
+// A host's membership is its locket's name, its own and the locket's relay, a DNS name as the
+// locket's file states it, or none; a key it does not know, a relay that is no DNS name and a
+// membership with no locket are refused.
+#[test]
+fn a_membership_is_the_locket_s_name_the_host_s_and_the_locket_s_relay() {
+    let membership: Membership = r#"
+        locket = "home"
+        host   = "laptop"
+        relay  = "relay.example.org"
+    "#
+    .parse()
+    .expect("a membership");
+    assert_eq!(
+        membership,
+        Membership {
+            locket: name("home"),
+            host: name("laptop"),
+            relay: Some("https://relay.example.org/".parse().expect("a relay")),
+        }
+    );
+    let relayless: Membership = "locket = \"home\"\nhost = \"laptop\"\n"
+        .parse()
+        .expect("a membership with no relay");
+    assert_eq!(relayless.relay, None);
+    let refused = |text: &str| text.parse::<Membership>().expect_err(text);
+    assert!(matches!(
+        refused("locket = \"home\"\nhost = \"laptop\"\nstores = [\"exeter\"]\n"),
+        Error::Value { .. }
+    ));
+    assert!(matches!(
+        refused("locket = \"home\"\nhost = \"laptop\"\nrelay = \"no name\"\n"),
+        Error::Value { key, .. } if key == "relay"
+    ));
+    assert!(matches!(
+        refused("host = \"laptop\"\n"),
+        Error::Value { .. }
+    ));
+    assert!(matches!(refused("locket = "), Error::Syntax { .. }));
+}

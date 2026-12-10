@@ -13,9 +13,9 @@
 # A host's system is nixpkgs' `nixosSystem` or nix-darwin's `darwinSystem`, by its platform's
 # class, of: locket's module of the class (`nixosModules.default`, `darwinModules.default`); the
 # module of a locket's host (modules/locket.nix), with its name, platform, roles and users as the
-# file states them, and the ports its vendor's firewall admits; on NixOS, the relay's module
-# (modules/relay.nix); where it has users, the module of
-# its users (modules/users.nix); the module of the class of each part its `modules` names, and of
+# file states them, its locket's name and relay, and the ports its vendor's firewall admits; on
+# NixOS, the relay's module (modules/relay.nix); where it has users, the module of its users
+# (modules/users.nix); the module of the class of each part its `modules` names, and of
 # each of its users' part, `users/<user>`; and each file of those parts' `home/`, placed in the
 # home of each of its users, and of a user's `home/`, placed in that user's. Every module takes `inputs`, the flake's inputs.
 #
@@ -192,10 +192,10 @@ let
       };
     };
 
-  # The system of the host `name`, which the locket `stated` states as `host`, of the locket whose
-  # systems are `composed`, by host.
+  # The system of the host `name`, which the locket `locket`, `stated`, states as `host`, of the
+  # locket whose systems are `composed`, by host.
   system =
-    stated: composed: name: host:
+    locket: stated: composed: name: host:
     let
       inherit (stated) file;
       class = classOf host.platform;
@@ -219,6 +219,7 @@ let
           networking.hostName = name;
           locket.roles = host.roles;
           locket.users = host.users;
+          locket.name = locket;
           locket.relay = stated.relay;
         })
         (lib.setDefaultModuleLocation file (firewall stated composed host))
@@ -234,9 +235,9 @@ let
 
   # The systems of each locket, by the locket's name and then the host's.
   systems = lib.mapAttrs (
-    _: stated:
+    locket: stated:
     let
-      composed = lib.mapAttrs (system stated composed) stated.hosts;
+      composed = lib.mapAttrs (system locket stated composed) stated.hosts;
     in
     composed
   ) lockets;

@@ -33,6 +33,15 @@ pub struct Directory {
 pub type SealedSettings = BTreeMap<(Name, String), BTreeMap<Name, Vec<u8>>>;
 
 impl Directory {
+    /// Returns the nearest of `path` and the directories above it that holds a locket's files,
+    /// `locket.toml` or `chain/`; `None` where none does.
+    #[must_use]
+    pub fn nearest(path: &Path) -> Option<&Path> {
+        path.ancestors().find(|directory| {
+            directory.join(Files::LOCKET).is_file() || directory.join(Files::CHAIN).is_dir()
+        })
+    }
+
     /// Reads the locket in `path`: the text of `locket.toml`, each `chain/<name>.toml` and each
     /// `accounts/<vendor>/<account>.toml`, and the path of each sealed file under `modules/`,
     /// `users/` and `accounts/`.
@@ -284,6 +293,22 @@ mod tests {
 
     fn file(text: &str) -> SecretFile {
         text.parse().expect("a sealed file")
+    }
+
+    // A locket's files are found in the directory, or the nearest directory above it that holds
+    // `locket.toml` or `chain/`.
+    #[test]
+    fn the_files_are_found_in_the_directory_or_the_nearest_above_it() {
+        let (_directory, path) = directory();
+        let below = path.join("modules/base");
+        std::fs::create_dir_all(&below).expect("the directories");
+        assert_eq!(Directory::nearest(&below), Some(path.as_path()));
+        assert_eq!(Directory::nearest(&path), Some(path.as_path()));
+        let chained = tempfile::tempdir().expect("a directory");
+        std::fs::create_dir(chained.path().join(Files::CHAIN)).expect("chain/");
+        assert_eq!(Directory::nearest(chained.path()), Some(chained.path()));
+        let none = tempfile::tempdir().expect("a directory");
+        assert_eq!(Directory::nearest(none.path()), None);
     }
 
     // The directory's files are its locket, its accounts and the path of each sealed file; a

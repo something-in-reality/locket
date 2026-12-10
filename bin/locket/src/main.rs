@@ -1,8 +1,10 @@
 //! The `locket` command: the operator's kernel, with a person in front of it.
 //!
-//! A command of a locket runs in its directory, the current one or `-C`. A failure prints
-//! `error:` and its chain on one line. The command exits 0 converged, 1 failed, 2 usage, 75
-//! unfinished and 130 interrupted.
+//! A command of a locket runs among its files: in the current directory or `-C`, or the nearest
+//! directory above it that holds them. Among none, `status`, `logs` and `ssh` reach the locket
+//! this machine is a host of, by the membership its system installs. A failure prints `error:`
+//! and its chain on one line. The command exits 0 converged, 1 failed, 2 usage, 75 unfinished and
+//! 130 interrupted.
 
 use std::io::{IsTerminal as _, Read as _};
 use std::path::{Path, PathBuf};

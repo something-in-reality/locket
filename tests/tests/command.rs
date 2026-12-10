@@ -30,7 +30,7 @@ use locket_cli::files;
 use locket_cli::status::Shown;
 use locket_cli::{Command, Exit, Machine, Options, Refusal, Release};
 use log::Offset;
-use manifest::SecretFile;
+use manifest::{Membership, SecretFile};
 use runtime::Command as Program;
 use schema::Event as _;
 use schema::declaration::{Declaration, Setting, Signed};
@@ -266,6 +266,14 @@ impl Test {
         std::fs::write(file, text).expect("the file");
     }
 
+    /// Writes `text` as the membership of the machine the command runs on, where a host's
+    /// system installs it under the command's root.
+    fn member(&self, text: &str) {
+        let file = self.root().join(Membership::PATH.trim_start_matches('/'));
+        std::fs::create_dir_all(file.parent().expect("a directory")).expect("the directory");
+        std::fs::write(file, text).expect("the membership");
+    }
+
     /// Returns the key: the test locket's root seed.
     fn key(&self) -> Seed<Root> {
         Seed::<Root>::from_words(&self.locket.root().words()).expect("a seed")
@@ -288,6 +296,33 @@ impl Test {
             }),
             machine: self.machine.clone(),
             clock: Arc::new(kernel::test::Paused::new(kernel::test::EPOCH)),
+        }
+    }
+
+    /// Returns the command of the locket `locket` run among none of the locket's files, its
+    /// kernels' state in `state`: in the command's root, which holds the locket's directory and
+    /// no directory above it holds a locket's files.
+    fn elsewhere(&self, locket: Option<&str>, state: &str) -> Command {
+        Command {
+            directory: self.root(),
+            ..self.command(locket, state)
+        }
+    }
+
+    /// Runs `status` of each command `command` returns until every host runs the declaration,
+    /// and returns what the last wrote, without colour.
+    async fn converged(&self, command: impl Fn() -> Command) -> String {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let mut out = Vec::new();
+            let status = command().status(Shown::default(), &mut out);
+            let exit = within(30, status).await.expect("the status reads");
+            let shown = anstream::adapter::strip_str(&String::from_utf8_lossy(&out)).to_string();
+            if exit == Exit::Converged {
+                return shown;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "{shown}");
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
 
@@ -459,24 +494,56 @@ async fn a_deploy_from_a_second_state_directory_learns_the_declaration_from_a_ho
         + build system of exeter: /nix/store/1c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-nixos-system-exeter.drv on x86_64-linux
     "#]]
     .assert_eq(&shown);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    let shown = loop {
-        let mut out = Vec::new();
-        let status = test
-            .command(None, "third")
-            .status(Shown::default(), &mut out);
-        let exit = within(30, status).await.expect("the status reads");
-        let shown = anstream::adapter::strip_str(&String::from_utf8_lossy(&out)).to_string();
-        if exit == Exit::Converged {
-            break shown;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "{shown}");
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    };
+    let shown = test.converged(|| test.command(None, "third")).await;
     expect![[r#"
         ✓ exeter: <version>, serial 1, 6 of 6 components running
     "#]]
     .assert_eq(&shown.replace(identity::VERSION, "<version>"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn among_no_files_a_host_s_command_reaches_its_locket_by_the_host_s_membership() {
+    let test = built(
+        &[EXETER],
+        &["deploy", "nix"],
+        &locket(&[(EXETER, &exeter("", ""))]),
+    )
+    .await;
+    let (exit, _) = test.consent("first").await;
+    assert_eq!(exit.expect("the deploy runs"), Exit::Failed);
+    test.member(&format!("locket = \"{LOCKET}\"\nhost = \"{EXETER}\"\n"));
+    let shown = test.converged(|| test.elsewhere(None, "second")).await;
+    expect![[r#"
+        ✓ exeter: <version>, serial 1, 6 of 6 components running
+    "#]]
+    .assert_eq(&shown.replace(identity::VERSION, "<version>"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn among_no_files_a_machine_reaches_only_the_locket_it_is_a_host_of() {
+    let test = built(
+        &[EXETER],
+        &["deploy"],
+        &locket(&[(EXETER, &exeter("", ""))]),
+    )
+    .await;
+    let refused = |command: Command| async move {
+        let mut out = Vec::new();
+        let status = command.status(Shown::default(), &mut out).await;
+        refusal(status.expect_err("a refusal"))
+    };
+    let unfound = refused(test.elsewhere(None, "state")).await;
+    assert!(matches!(unfound, Refusal::Unfound), "{unfound:?}");
+    test.member(&format!("locket = \"{LOCKET}\"\nhost = \"{EXETER}\"\n"));
+    let foreign = refused(test.elsewhere(Some("other"), "state")).await;
+    let Refusal::Foreign { named, member } = foreign else {
+        panic!("expected the locket named to be foreign: {foreign:?}");
+    };
+    assert_eq!((named.as_str(), member.as_str()), ("other", LOCKET));
+    assert!(
+        !test.state("state").exists(),
+        "the operator's kernel never started"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

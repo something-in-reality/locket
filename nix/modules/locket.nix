@@ -2,7 +2,11 @@
 # host beside locket's module of its class and its parts.
 #
 # Read-only, as the locket's file states the host: `locket.roles` and `locket.users`; and as it
-# states the locket, `locket.relay`.
+# states the locket, `locket.name` and `locket.relay`.
+#
+# Installed: the host's membership of its locket, `locket.membership`, at
+# /etc/locket/membership.toml, which the `locket` command reads on a machine that holds none of the
+# locket's files.
 #
 # Set by a module: `locket.network`, the names of the host the edge serves, each by forwarding the
 # ports one module states to ports of the host, and the DNS records any module states of a name;
@@ -12,7 +16,12 @@
 # its ports and records; `firewall`, the ports its vendor's firewall admits, which lib.outputs
 # states and a NixOS host's firewall admits; and `secrets` (secrets.nix).
 { class }:
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   inherit (lib) mkOption types;
 
@@ -77,10 +86,22 @@ in
       description = "The host's users, as the locket's file states them, each `users/<user>/` of the locket's directory.";
     };
 
+    name = mkOption {
+      type = types.str;
+      readOnly = true;
+      description = "The locket's name, as its file states it: `[locket] name`, or the stem of a chain's file.";
+    };
+
     relay = mkOption {
       type = types.nullOr types.str;
       readOnly = true;
       description = "The DNS name the locket's relay is served at, as the locket's file states it; null for none. An edge runs the relay (relay.nix).";
+    };
+
+    membership = mkOption {
+      type = types.attrsOf types.str;
+      readOnly = true;
+      description = "The host's membership of its locket, the public half of its credential: `locket`, the locket's name; `host`, the host's; and `relay`, the DNS name the locket's relay is served at, where it states one. The system installs it at /etc/locket/membership.toml.";
     };
 
     network = mkOption {
@@ -140,10 +161,21 @@ in
     };
   };
 
-  config = lib.optionalAttrs (class == "nixos") {
-    networking.firewall = {
-      allowedTCPPorts = config.locket.requirements.firewall.tcp;
-      allowedUDPPorts = config.locket.requirements.firewall.udp;
-    };
-  };
+  config = lib.mkMerge [
+    {
+      locket.membership = {
+        locket = config.locket.name;
+        host = config.networking.hostName;
+      }
+      // lib.optionalAttrs (config.locket.relay != null) { inherit (config.locket) relay; };
+      environment.etc."locket/membership.toml".source =
+        (pkgs.formats.toml { }).generate "membership.toml" config.locket.membership;
+    }
+    (lib.optionalAttrs (class == "nixos") {
+      networking.firewall = {
+        allowedTCPPorts = config.locket.requirements.firewall.tcp;
+        allowedUDPPorts = config.locket.requirements.firewall.udp;
+      };
+    })
+  ];
 }

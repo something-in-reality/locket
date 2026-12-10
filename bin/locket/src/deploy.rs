@@ -34,12 +34,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
-use identity::{Credential, Id, Locket, Names, Root, Seed};
+use identity::{Credential, Id, Locket, Names, RelayUrl, Root, Seed};
 use std::sync::Arc;
 
 use kernel::{Clock, Directories, Kernel};
 use log::{Offset, Put, When};
-use manifest::{Declared, Exists, Stated};
+use manifest::{Declared, Exists, Membership, Stated};
 use schema::declaration::{Component, Declaration, Signed};
 use schema::deploy::{self, Build, Evaluated};
 use schema::interface::{DEPLOY, DNS, MACHINE};
@@ -110,6 +110,18 @@ pub enum Refusal {
         /// Nix's system of this machine.
         machine: String,
     },
+    /// No locket's files are in the command's directory or above it, and this machine is no host
+    /// of a locket.
+    #[error("no `locket.toml` or `chain/` here or above, and this machine is no host of a locket")]
+    Unfound,
+    /// The command names a locket other than the one this machine is a host of.
+    #[error("this machine is a host of the locket `{member}`, not `{named}`")]
+    Foreign {
+        /// The locket the command names.
+        named: Name,
+        /// The locket this machine is a host of.
+        member: Name,
+    },
 }
 
 /// The setting of `nix-cache` that holds its loopback port, which the command gives the
@@ -137,6 +149,48 @@ impl Opened {
     }
 }
 
+/// What the operator's kernel reaches a locket by: the locket's name, by which the key derives the
+/// locket's seed; its relay, which the kernel's endpoint homes on beside iroh's; and the hosts it
+/// asks for the declaration each keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reach {
+    /// The locket's name.
+    pub(crate) locket: Name,
+    /// The locket's relay; `None` for iroh's alone.
+    pub(crate) relay: Option<RelayUrl>,
+    /// The hosts asked for the declaration each keeps.
+    pub(crate) hosts: Vec<Name>,
+}
+
+impl Reach {
+    /// Returns the locket's seed, which `root` derives by its name.
+    pub(crate) fn seed(&self, root: &Seed<Root>) -> Seed<Locket> {
+        root.child(&self.locket)
+    }
+}
+
+impl From<&manifest::Locket> for Reach {
+    /// Returns how the locket's files reach it: asking each host they state, in their order.
+    fn from(locket: &manifest::Locket) -> Reach {
+        Reach {
+            locket: locket.name.clone(),
+            relay: locket.relay.clone(),
+            hosts: locket.hosts.keys().cloned().collect(),
+        }
+    }
+}
+
+impl From<Membership> for Reach {
+    /// Returns how a host of the locket reaches it by its membership: asking itself.
+    fn from(membership: Membership) -> Reach {
+        Reach {
+            locket: membership.locket,
+            relay: membership.relay,
+            hosts: vec![membership.host],
+        }
+    }
+}
+
 /// The declaration the hosts run, as the log holds it.
 #[derive(Debug, Clone)]
 pub(crate) struct Running {
@@ -150,8 +204,8 @@ pub(crate) struct Running {
 pub(crate) struct Started {
     /// The key.
     pub(crate) root: Seed<Root>,
-    /// The files.
-    pub(crate) opened: Opened,
+    /// What the kernel reached the locket by.
+    pub(crate) reach: Reach,
     /// The kernel.
     pub(crate) kernel: Kernel,
     /// The declaration running; `None` before the locket's first deploy.
@@ -162,9 +216,15 @@ pub(crate) struct Started {
 }
 
 impl Command {
-    /// Reads the locket's directory, and the locket the command names in it.
+    /// Reads the locket's directory, the command's or the nearest above it that holds a locket's
+    /// files, and the locket the command names in it.
     pub(crate) fn open(&self) -> Result<Opened> {
-        let directory = Directory::read(&self.directory)?;
+        self.opened(Directory::nearest(&self.directory).unwrap_or(&self.directory))
+    }
+
+    /// Reads the locket's directory `path`, and the locket the command names in it.
+    fn opened(&self, path: &Path) -> Result<Opened> {
+        let directory = Directory::read(path)?;
         let locket = directory
             .files
             .locket(self.locket.as_ref())
@@ -173,15 +233,59 @@ impl Command {
         Ok(Opened { directory, locket })
     }
 
-    /// Starts the operator's kernel of the locket the command names, running `components`, and
+    /// Returns what the command reaches the locket it names by: its files, in the command's
+    /// directory or the nearest above it; else, on a host of the locket, the host's membership,
+    /// which its system installs at [`Membership::PATH`] under the kernel's root.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Command::open`] where the files are found; else
+    /// [`Refusal::Unfound`] where this machine is no host of a locket, [`Refusal::Foreign`] where
+    /// the command names another locket, and the errors of [`Command::membership`].
+    pub(crate) fn reach(&self) -> Result<Reach> {
+        if let Some(path) = Directory::nearest(&self.directory) {
+            return Ok(Reach::from(&self.opened(path)?.locket));
+        }
+        let membership = self.membership()?.ok_or(Refusal::Unfound)?;
+        match &self.locket {
+            Some(named) if *named != membership.locket => Err(Refusal::Foreign {
+                named: named.clone(),
+                member: membership.locket,
+            }
+            .into()),
+            _ => Ok(membership.into()),
+        }
+    }
+
+    /// Returns the membership of this machine, a host of a locket, which its system installs at
+    /// [`Membership::PATH`] under the kernel's root; `None` where the machine is no host.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refusal::Manifest`] where the membership does not parse, and an error where it
+    /// does not read.
+    fn membership(&self) -> Result<Option<Membership>> {
+        let relative = Path::new(Membership::PATH)
+            .strip_prefix("/")
+            .expect("the membership's path is absolute");
+        let path = self.directories.root.join(relative);
+        let text = identity::file::optional(std::fs::read_to_string(&path))
+            .with_context(|| format!("failed to read `{}`", path.display()))?;
+        let Some(text) = text else {
+            return Ok(None);
+        };
+        Ok(Some(text.parse().map_err(Refusal::Manifest)?))
+    }
+
+    /// Starts the operator's kernel of the locket `reach` reaches, running `components`, and
     /// finds the declaration running.
     ///
     /// # Errors
     ///
-    /// Returns the errors of the files, the endpoint and the kernel, and [`running`]'s.
+    /// Returns the errors of the endpoint and the kernel, and [`running`]'s.
     pub(crate) async fn start(
         self,
-        opened: Opened,
+        reach: Reach,
         components: BTreeMap<Name, Component>,
     ) -> Result<Started> {
         let Command {
@@ -194,7 +298,7 @@ impl Command {
         } = self;
         let kernel = start(
             &root,
-            &opened,
+            &reach,
             operator,
             directories,
             &release,
@@ -202,10 +306,10 @@ impl Command {
             components,
         )
         .await?;
-        let (running, kept) = running(&kernel, &opened.locket, &opened.seed(&root).id()).await?;
+        let (running, kept) = running(&kernel, &reach.hosts, &reach.seed(&root).id()).await?;
         Ok(Started {
             root,
-            opened,
+            reach,
             kernel,
             running,
             kept,
@@ -260,11 +364,13 @@ impl Command {
         let clock = Arc::clone(&self.clock);
         let Started {
             root,
-            opened,
             kernel,
             running,
             kept,
-        } = self.start(opened, first.command).await?;
+            ..
+        } = self
+            .start(Reach::from(&opened.locket), first.command)
+            .await?;
         Deploy {
             root: &root,
             opened: &opened,
@@ -281,25 +387,25 @@ impl Command {
     }
 }
 
-/// Starts the operator's kernel of `opened`'s locket, made by `operator` under `root` in
-/// `directories`, its state that of the locket's name, with the components of `release` in its
-/// store, reading `clock`, running `components`.
+/// Starts the operator's kernel of the locket `reach` reaches, made by `operator` under `root`
+/// in `directories`, its state that of the locket's name, with the components of `release` in
+/// its store, reading `clock`, running `components`.
 pub(crate) async fn start(
     root: &Seed<Root>,
-    opened: &Opened,
+    reach: &Reach,
     operator: Operator,
     directories: Directories,
     release: &Release,
     clock: Arc<dyn Clock>,
     components: BTreeMap<Name, Component>,
 ) -> Result<Kernel> {
-    let name = opened.locket.name.clone();
+    let name = reach.locket.clone();
     let directories = Directories {
         root: directories.root,
         state: directories.state.join(name.as_str()),
     };
-    let relay = opened.locket.relay.clone();
-    let builder = operator(name, opened.seed(root), relay, components, directories)
+    let relay = reach.relay.clone();
+    let builder = operator(name, reach.seed(root), relay, components, directories)
         .await
         .context("failed to bind the endpoint")?;
     builder
@@ -311,7 +417,7 @@ pub(crate) async fn start(
 }
 
 /// Returns the declaration the hosts run, and the serial of the one each host that answers keeps:
-/// each host of `locket` is asked, at once, for the one it keeps, and the newest the locket whose
+/// each of `hosts` is asked, at once, for the one it keeps, and the newest the locket whose
 /// id is `id` signed is handed to `kernel`; then the running one is the log's newest, or else the
 /// one the kernel keeps. `None` where the kernel keeps none: the locket's first deploy.
 ///
@@ -321,11 +427,11 @@ pub(crate) async fn start(
 /// answer, and the kernel's refusal of the declaration a host keeps.
 pub(crate) async fn running(
     kernel: &Kernel,
-    locket: &manifest::Locket,
+    hosts: &[Name],
     id: &Id<Locket>,
 ) -> Result<(Option<Running>, BTreeMap<Name, Option<u64>>)> {
     let component = Name::from_static(native::KERNEL);
-    let asked = locket.hosts.keys().map(|host| {
+    let asked = hosts.iter().map(|host| {
         let component = &component;
         async move {
             let asked = kernel.request(Some(host), component, Kept);
@@ -1416,5 +1522,36 @@ mod tests {
         };
         let credential = Credential::new(&root, names, None);
         assert_eq!(exists.credentials[&exeter], credential.to_bytes().to_vec());
+    }
+
+    // The files reach their locket by asking each host they state; a host reaches its locket by
+    // its membership, asking itself.
+    #[test]
+    fn the_files_ask_each_host_and_a_host_s_membership_asks_itself() {
+        let home: Name = "home".parse().expect("a name");
+        let exeter: Name = "exeter".parse().expect("a name");
+        assert_eq!(
+            Reach::from(&opened().locket),
+            Reach {
+                locket: home.clone(),
+                relay: None,
+                hosts: vec![exeter.clone()],
+            }
+        );
+        let relay: RelayUrl = "https://relay.example.org/".parse().expect("a relay");
+        let laptop: Name = "laptop".parse().expect("a name");
+        let membership = Membership {
+            locket: home.clone(),
+            host: laptop.clone(),
+            relay: Some(relay.clone()),
+        };
+        assert_eq!(
+            Reach::from(membership),
+            Reach {
+                locket: home,
+                relay: Some(relay),
+                hosts: vec![laptop],
+            }
+        );
     }
 }

@@ -48,7 +48,7 @@ impl Command {
         let command = declared.command;
         let kernel = deploy::start(
             &root,
-            &opened,
+            &deploy::Reach::from(&opened.locket),
             operator,
             directories,
             &release,

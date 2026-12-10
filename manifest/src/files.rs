@@ -326,15 +326,7 @@ impl Stated {
         let relay = self
             .locket
             .relay
-            .map(|relay| {
-                format!("https://{relay}/")
-                    .parse()
-                    .map_err(|_| Error::Value {
-                        file: path.to_owned(),
-                        key: "locket.relay".to_owned(),
-                        message: format!("expected a DNS name, found `{relay}`"),
-                    })
-            })
+            .map(|name| relay(&name, path, "locket.relay"))
             .transpose()?;
         Ok(Locket {
             name,
@@ -343,6 +335,21 @@ impl Stated {
             apps: self.apps,
         })
     }
+}
+
+/// Returns the relay served at the DNS name `name`, which the key `key` of the file `file` states.
+///
+/// # Errors
+///
+/// Returns [`Error::Value`] where `name` is no DNS name.
+pub(crate) fn relay(name: &str, file: &str, key: &str) -> Result<RelayUrl, Error> {
+    format!("https://{name}/")
+        .parse()
+        .map_err(|_| Error::Value {
+            file: file.to_owned(),
+            key: key.to_owned(),
+            message: format!("expected a DNS name, found `{name}`"),
+        })
 }
 
 impl Locket {
