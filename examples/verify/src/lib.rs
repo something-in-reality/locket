@@ -9,11 +9,11 @@
 //! `wit/` also holds the packages the tool's worlds use, as links to the contract's: a
 //! component's `deps` is `wit/`.
 
-use locket::schema::{Event, Hash, Schema, Topic};
+use locket::schema::{Event, Hash, Schema, TopicName};
 use serde::{Deserialize, Serialize};
 
 /// The container of transcripts, each the object `<workload>.bin`.
-pub const TRANSCRIPTS: Topic = Topic::from_static("verify:transcripts@1");
+pub const TRANSCRIPTS: TopicName = TopicName::from_static("verify:transcripts@1");
 
 /// A workload's proof: `prover` publishes it once the transcript is written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
@@ -27,7 +27,7 @@ pub struct Proof {
 }
 
 impl Event for Proof {
-    const TOPIC: Topic = Topic::from_static("verify:proofs@1");
+    const TOPIC: TopicName = TopicName::from_static("verify:proofs@1");
     type Key = String;
 
     fn key(&self) -> String {

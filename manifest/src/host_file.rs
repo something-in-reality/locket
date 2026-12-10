@@ -1,4 +1,4 @@
-//! [`Membership`]: a host's membership of its locket, which the host's system installs.
+//! [`HostFile`]: a host's host file, which the host's system installs.
 
 use std::str::FromStr;
 
@@ -9,8 +9,8 @@ use serde::Deserialize;
 use crate::Error;
 use crate::files::relay;
 
-/// A host's membership of its locket: the locket's name, the host's, and the locket's relay, the
-/// public half of the host's credential. The host's system installs it at [`Membership::PATH`],
+/// A host's host file: the locket's name, the host's, and the locket's relay, the
+/// public half of the host's credential. The host's system installs it at [`HostFile::PATH`],
 /// where the command reads it on a machine that holds none of the locket's files.
 ///
 /// ```toml
@@ -19,7 +19,7 @@ use crate::files::relay;
 /// relay  = "relay.example.org"  # where the locket states one
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Membership {
+pub struct HostFile {
     /// The locket's name, by which its key derives.
     pub locket: Name,
     /// The host's name.
@@ -28,12 +28,12 @@ pub struct Membership {
     pub relay: Option<RelayUrl>,
 }
 
-impl Membership {
-    /// The path a host's system installs its membership at.
-    pub const PATH: &'static str = "/etc/locket/membership.toml";
+impl HostFile {
+    /// The path a host's system installs its host file at.
+    pub const PATH: &'static str = "/etc/locket/host.toml";
 }
 
-/// A membership as TOML states it.
+/// A host file as TOML states it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stated {
@@ -43,25 +43,25 @@ struct Stated {
     relay: Option<String>,
 }
 
-impl FromStr for Membership {
+impl FromStr for HostFile {
     type Err = Error;
 
-    /// Parses a membership's TOML.
+    /// Parses a host file's TOML.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Syntax`] for text that is not TOML, and [`Error::Value`] for a key the
-    /// membership does not know or a value its grammar refuses, the relay's a DNS name.
-    fn from_str(text: &str) -> Result<Membership, Error> {
+    /// host file does not know or a value its grammar refuses, the relay's a DNS name.
+    fn from_str(text: &str) -> Result<HostFile, Error> {
         let Stated {
             locket,
             host,
             relay: name,
-        } = crate::parse(text, Membership::PATH)?;
+        } = crate::parse(text, HostFile::PATH)?;
         let relay = name
-            .map(|name| relay(&name, Membership::PATH, "relay"))
+            .map(|name| relay(&name, HostFile::PATH, "relay"))
             .transpose()?;
-        Ok(Membership {
+        Ok(HostFile {
             locket,
             host,
             relay,

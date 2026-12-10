@@ -33,7 +33,7 @@ pub enum Error {
     Hex,
     /// The words are not a root key.
     #[error("invalid words for a key")]
-    Words(#[from] Words),
+    Mnemonic(#[from] Mnemonic),
     /// The sealed bytes fail authentication under this seed and associated data.
     #[error("failed to open sealed bytes")]
     Open,
@@ -72,9 +72,9 @@ pub enum Error {
     Io(#[from] std::io::Error),
 }
 
-/// Why 24 words are not a root key.
+/// Why 24 words are not a root key's BIP-39 mnemonic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum Words {
+pub enum Mnemonic {
     /// A key is 24 words.
     #[error("{found} words, expected 24")]
     Count {

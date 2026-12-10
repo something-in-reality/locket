@@ -31,8 +31,10 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use bytes::Bytes;
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
+use futures::stream::BoxStream;
 use log::Log;
 use net::Message;
 use object_store::ObjectStore;
@@ -41,7 +43,7 @@ use object_store::memory::InMemory;
 use schema::declaration::{Declaration, Mode, Objects as Bucket};
 use schema::native::{self, Request as _};
 use schema::object::{Object, Read, Write};
-use schema::{Error as Failure, Name, Principal, Topic};
+use schema::{Error as Failure, Name, Principal, TopicName};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -262,7 +264,7 @@ impl Component {
     /// Returns the context of an importer that acts as `author`, granted `containers`: what
     /// [`add_to_linker`]'s host functions reach.
     #[must_use]
-    pub fn context(&self, author: Principal, containers: BTreeMap<Topic, Mode>) -> Context {
+    pub fn context(&self, author: Principal, containers: BTreeMap<TopicName, Mode>) -> Context {
         Context(Objects {
             log: self.shared.log.by(author),
             shared: self.shared.clone(),
@@ -309,7 +311,7 @@ impl Component {
                 let Some(chunks) = chunks? else {
                     return Err(Failure::Retry(format!("content {hash} is not held here")));
                 };
-                let pipe: net::Pipe = Box::pin(
+                let pipe: BoxStream<'static, schema::Result<Bytes>> = Box::pin(
                     chunks.map(|chunk| chunk.map_err(|error| Failure::Retry(error.to_string()))),
                 );
                 Ok(Message {

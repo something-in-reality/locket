@@ -3,7 +3,7 @@
 //! which calls the function the target names in the exporter's store.
 //!
 //! A request crosses as a [`Message`](crate::Message): its values as postcard ([`codec`]), and a
-//! [`Pipe`](crate::Pipe) for each `stream<u8>` among them, which carries the stream's end where
+//! `BoxStream` for each `stream<u8>` among them, which carries the stream's end where
 //! the value pairs the stream with its `future<result<_, error>>`. A function of a linked
 //! interface answers `result<_, error>`, where `error` is `locket:component/types`'s: the response
 //! carries its `ok` back as a message, and its `error`, or the [`Error`] of a request the target

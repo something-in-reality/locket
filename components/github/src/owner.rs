@@ -219,7 +219,7 @@ pub(crate) struct Things;
 
 impl Kind for Things {
     type Account = Owner;
-    type Thing = Resource;
+    type Resource = Resource;
 
     fn resource(thing: &Resource) -> Resource {
         thing.clone()
@@ -232,7 +232,7 @@ impl Kind for Things {
     async fn list(owner: &Owner, stated: &[Resource]) -> Result<Vec<Held<Resource>>> {
         let held = owner.read(stated).await?;
         let holds = file::holds(stated, owner.file.tables(), &held);
-        Ok(holds.into_iter().map(Held::marked).collect())
+        Ok(holds.into_iter().map(Held::owned).collect())
     }
 
     async fn create(owner: &Owner, thing: &Resource) -> Result<Resource> {

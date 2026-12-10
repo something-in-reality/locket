@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::declaration::Platform;
 use crate::native::Request;
-use crate::{Error, Event, Name, Result, Topic};
+use crate::{Error, Event, Name, Result, TopicName};
 
 /// The interface of a nix store, as a world names it.
 pub const STORE: &str = "locket:nix/store@1.0.0";
@@ -97,7 +97,7 @@ impl Build {
 }
 
 impl Event for Build {
-    const TOPIC: Topic = Topic::from_static("locket:build@1");
+    const TOPIC: TopicName = TopicName::from_static("locket:build@1");
     type Key = StorePath;
 
     fn key(&self) -> StorePath {
@@ -128,7 +128,7 @@ pub enum Stage {
     Fetching,
     /// The host activates the system.
     Switching,
-    /// The host reboots into the system, which changes its kernel or a filesystem.
+    /// The host reboots into the system, which changes Linux or a filesystem.
     Rebooting {
         /// The boot the host reboots from: Linux's `/proc/sys/kernel/random/boot_id`.
         boot_id: String,
@@ -156,7 +156,7 @@ impl Switch {
 }
 
 impl Event for Switch {
-    const TOPIC: Topic = Topic::from_static("locket:switch@2");
+    const TOPIC: TopicName = TopicName::from_static("locket:switch@2");
     type Key = Name;
 
     fn key(&self) -> Name {

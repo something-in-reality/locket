@@ -1,0 +1,400 @@
+//! The locket's workload identity pool in a project, and each bucket's binding of its writer:
+//! where a writer's own token is exchanged for access to its bucket.
+//!
+//! The pool is `locket-<id>`, the locket's id in z-base-32 cut to Google's 32 characters of a
+//! pool's id, described with the locket as its owner. Its one OIDC provider, `locket`, admits the
+//! tokens of the issuer the buckets name, each signed by a key of their writers' JWKS, and maps
+//! `google.subject` to a token's subject. A bucket's writer holds `roles/storage.objectAdmin` on
+//! the bucket as the principal of its subject in the pool. The pool is stated while the project
+//! holds a bucket of the locket, and its keys change as the writers do.
+
+use std::collections::BTreeMap;
+
+use http::Method;
+use locket::schema::provider::Resource;
+use locket::schema::provider::bucket::Bucket;
+use locket::schema::{Error, Result};
+use provider::{Held, Kind};
+use serde_json::{Value, json};
+
+use crate::bucket::Stored;
+use crate::client::STORAGE;
+use crate::machine::Locket;
+use crate::project::Project;
+
+/// The kind of the pool, as a plan names it.
+pub(crate) const POOL: &str = "pool";
+
+/// The kind of a writer's binding to its bucket, as a plan names it.
+pub(crate) const BINDING: &str = "binding";
+
+/// The pool's provider: its writers' tokens' issuer.
+pub(crate) const PROVIDER: &str = "locket";
+
+/// The role a writer holds on its bucket.
+const ROLE: &str = "roles/storage.objectAdmin";
+
+/// Workload Identity Federation's API.
+const IAM: &str = "https://iam.googleapis.com/v1/";
+
+/// The most characters of a pool's id.
+const LONGEST: usize = 32;
+
+/// Returns the id of the workload identity pool of `locket`: `locket-` and its id in z-base-32,
+/// cut to [`LONGEST`] characters.
+pub(crate) fn id(locket: &Locket) -> String {
+    let mut id = format!("locket-{}", locket.label());
+    id.truncate(LONGEST);
+    id
+}
+
+/// Returns the audience of the pool's provider in the project numbered `number`.
+pub(crate) fn audience(number: &str, locket: &Locket) -> String {
+    format!(
+        "//iam.googleapis.com/projects/{number}/locations/global/workloadIdentityPools/{}/providers/{PROVIDER}",
+        id(locket)
+    )
+}
+
+/// The locket's pool, as stated and as held: its id, its provider's issuer, and its provider's
+/// keys, each JWK by its `kid`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Pool {
+    pub(crate) id: String,
+    pub(crate) issuer: String,
+    pub(crate) keys: BTreeMap<String, String>,
+}
+
+/// Returns the pool `buckets` state for `locket`: none where there is no bucket.
+///
+/// # Errors
+///
+/// [`Error::Reject`] where a bucket's key is no JWK with a `kid`, or the buckets name more than
+/// one issuer.
+pub(crate) fn stated(buckets: &[Bucket], locket: &Locket) -> Result<Vec<Pool>> {
+    let Some(first) = buckets.first() else {
+        return Ok(Vec::new());
+    };
+    if let Some(other) = buckets.iter().find(|bucket| bucket.issuer != first.issuer) {
+        return Err(Error::Reject(format!(
+            "buckets name the issuers `{}` and `{}`",
+            first.issuer, other.issuer
+        )));
+    }
+    let keys = buckets
+        .iter()
+        .map(|bucket| Ok((kid(&bucket.key)?, bucket.key.clone())))
+        .collect::<Result<_>>()?;
+    Ok(vec![Pool {
+        id: id(locket),
+        issuer: first.issuer.clone(),
+        keys,
+    }])
+}
+
+/// Returns the `kid` of the JWK `key`.
+fn kid(key: &str) -> Result<String> {
+    let value: Value = serde_json::from_str(key)
+        .map_err(|error| Error::Reject(format!("a writer's key is no JWK: {error}")))?;
+    value["kid"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| Error::Reject("a writer's key has no `kid`".to_owned()))
+}
+
+/// A writer's binding to its bucket, as stated and as held: the bucket in Cloud Storage, and the
+/// writer's subject.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Binding {
+    pub(crate) bucket: String,
+    pub(crate) subject: String,
+}
+
+/// Returns the binding of each of `buckets`' writer to its bucket in Cloud Storage, `stored`.
+pub(crate) fn bindings(buckets: &[Bucket], stored: &[Stored]) -> Vec<Binding> {
+    let pairs = buckets.iter().zip(stored);
+    pairs
+        .map(|(bucket, stored)| Binding {
+            bucket: stored.name.clone(),
+            subject: bucket.writer.clone(),
+        })
+        .collect()
+}
+
+/// Returns the principal of the subject `subject` of `locket`'s pool in the project numbered
+/// `number`.
+fn principal(number: &str, locket: &Locket, subject: &str) -> String {
+    format!(
+        "principal://iam.googleapis.com/projects/{number}/locations/global/workloadIdentityPools/{}/subject/{subject}",
+        id(locket)
+    )
+}
+
+/// Returns the URL of `locket`'s pool in `project`.
+fn pool_url(project: &Project) -> String {
+    format!(
+        "{IAM}projects/{}/locations/global/workloadIdentityPools/{}",
+        project.client().project(),
+        id(project.locket())
+    )
+}
+
+/// Returns the URL of the pool's provider in `project`.
+fn provider_url(project: &Project) -> String {
+    format!("{}/providers/{PROVIDER}", pool_url(project))
+}
+
+/// Returns the body of the pool's provider of `pool`.
+fn provider_body(pool: &Pool) -> Value {
+    let keys: Vec<Value> = pool
+        .keys
+        .values()
+        .filter_map(|key| serde_json::from_str(key).ok())
+        .collect();
+    json!({
+        "oidc": {
+            "issuerUri": pool.issuer,
+            "jwksJson": json!({ "keys": keys }).to_string(),
+        },
+        "attributeMapping": { "google.subject": "assertion.sub" },
+    })
+}
+
+/// Waits for the operation `operation` of Workload Identity Federation's API to end.
+///
+/// # Errors
+///
+/// [`Error::Reject`] with the error it ended with.
+async fn done(project: &Project, mut operation: Value) -> Result<()> {
+    while !operation["done"].as_bool().unwrap_or(false) {
+        let name = operation["name"].as_str().unwrap_or_default().to_owned();
+        if name.is_empty() {
+            return Ok(());
+        }
+        operation = project
+            .client()
+            .call(Method::GET, &format!("{IAM}{name}"), None)
+            .await?;
+    }
+    match operation.get("error") {
+        Some(error) => Err(Error::Reject(format!(
+            "workload identity: {}",
+            error["message"].as_str().unwrap_or("failed")
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The project's workload identity pool of the locket, with its provider.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Pools;
+
+impl Kind for Pools {
+    type Account = Project;
+    type Resource = Pool;
+
+    fn resource(pool: &Pool) -> Resource {
+        let kids: Vec<&str> = pool.keys.keys().map(String::as_str).collect();
+        Resource {
+            kind: POOL.to_owned(),
+            name: pool.id.clone(),
+            state: format!("issuer={} keys={}", pool.issuer, kids.join(",")),
+        }
+    }
+
+    async fn list(project: &Project, _: &[Pool]) -> Result<Vec<Held<Pool>>> {
+        let found: Option<Value> = project.client().find(&pool_url(project)).await?;
+        let Some(found) = found.filter(|found| found["state"] != "DELETED") else {
+            return Ok(Vec::new());
+        };
+        let owned = found["description"].as_str() == Some(project.locket().owner().as_str());
+        let provider: Option<Value> = project.client().find(&provider_url(project)).await?;
+        let oidc = provider.as_ref().map(|provider| &provider["oidc"]);
+        let issuer = oidc
+            .and_then(|oidc| oidc["issuerUri"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let jwks: Value = oidc
+            .and_then(|oidc| oidc["jwksJson"].as_str())
+            .and_then(|jwks| serde_json::from_str(jwks).ok())
+            .unwrap_or_default();
+        let keys = jwks["keys"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|key| Some((key["kid"].as_str()?.to_owned(), key.to_string())))
+            .collect();
+        Ok(vec![Held {
+            thing: Pool {
+                id: id(project.locket()),
+                issuer,
+                keys,
+            },
+            owned,
+        }])
+    }
+
+    async fn create(project: &Project, pool: &Pool) -> Result<Pool> {
+        let url = format!(
+            "{IAM}projects/{}/locations/global/workloadIdentityPools?workloadIdentityPoolId={}",
+            project.client().project(),
+            pool.id
+        );
+        let body = json!({ "description": project.locket().owner() });
+        let operation = project
+            .client()
+            .call(Method::POST, &url, Some(&body))
+            .await?;
+        done(project, operation).await?;
+        let url = format!(
+            "{}/providers?workloadIdentityPoolProviderId={PROVIDER}",
+            pool_url(project)
+        );
+        let operation = project
+            .client()
+            .call(Method::POST, &url, Some(&provider_body(pool)))
+            .await?;
+        done(project, operation).await?;
+        Ok(pool.clone())
+    }
+
+    async fn update(project: &Project, _: &Pool, to: &Pool) -> Result<Pool> {
+        let url = format!(
+            "{}?updateMask=oidc.issuerUri,oidc.jwksJson",
+            provider_url(project)
+        );
+        let operation = project
+            .client()
+            .call(Method::PATCH, &url, Some(&provider_body(to)))
+            .await?;
+        done(project, operation).await?;
+        Ok(to.clone())
+    }
+
+    async fn delete(project: &Project, _: &Pool) -> Result<()> {
+        project.client().remove(&pool_url(project)).await
+    }
+}
+
+/// The project's bindings of each bucket's writer to its bucket.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Bindings;
+
+impl Bindings {
+    /// Returns the policy of `bucket`, or `None` where the project holds no bucket of its name.
+    async fn policy(project: &Project, bucket: &str) -> Result<Option<Value>> {
+        project
+            .client()
+            .find(&format!("{STORAGE}b/{bucket}/iam"))
+            .await
+    }
+
+    /// Sets `bucket`'s policy to `policy` with `member` held by [`ROLE`], or not.
+    async fn bind(project: &Project, bucket: &str, member: &str, held: bool) -> Result<()> {
+        let mut policy = Bindings::policy(project, bucket)
+            .await?
+            .ok_or_else(|| Error::Retry(format!("bucket `{bucket}` is not made yet")))?;
+        let bindings = policy["bindings"].as_array().cloned().unwrap_or_default();
+        let mut bindings: Vec<Value> = bindings
+            .into_iter()
+            .map(|mut binding| {
+                if binding["role"] == ROLE {
+                    let members = binding["members"].as_array().cloned().unwrap_or_default();
+                    let members: Vec<Value> = members
+                        .into_iter()
+                        .filter(|other| other != member)
+                        .collect();
+                    binding["members"] = Value::Array(members);
+                }
+                binding
+            })
+            .collect();
+        if held {
+            bindings.push(json!({ "role": ROLE, "members": [member] }));
+        }
+        policy["bindings"] = Value::Array(bindings);
+        let url = format!("{STORAGE}b/{bucket}/iam");
+        let _: Value = project
+            .client()
+            .call(Method::PUT, &url, Some(&policy))
+            .await?;
+        Ok(())
+    }
+}
+
+impl Kind for Bindings {
+    type Account = Project;
+    type Resource = Binding;
+
+    fn resource(binding: &Binding) -> Resource {
+        Resource {
+            kind: BINDING.to_owned(),
+            name: format!("{} {}", binding.bucket, binding.subject),
+            state: ROLE.to_owned(),
+        }
+    }
+
+    async fn list(project: &Project, stated: &[Binding]) -> Result<Vec<Held<Binding>>> {
+        let number = project.number().await?;
+        let prefix = principal(&number, project.locket(), "");
+        let mut buckets: Vec<&str> = stated
+            .iter()
+            .map(|binding| binding.bucket.as_str())
+            .collect();
+        buckets.dedup();
+        let mut held = Vec::new();
+        for bucket in buckets {
+            let Some(policy) = Bindings::policy(project, bucket).await? else {
+                continue;
+            };
+            let bindings = policy["bindings"].as_array().cloned().unwrap_or_default();
+            let members = bindings
+                .iter()
+                .filter(|binding| binding["role"] == ROLE)
+                .flat_map(|binding| binding["members"].as_array().cloned().unwrap_or_default());
+            held.extend(members.filter_map(|member| {
+                let subject = member.as_str()?.strip_prefix(&prefix)?;
+                Some(Held::owned(Binding {
+                    bucket: bucket.to_owned(),
+                    subject: subject.to_owned(),
+                }))
+            }));
+        }
+        Ok(held)
+    }
+
+    async fn create(project: &Project, binding: &Binding) -> Result<Binding> {
+        let number = project.number().await?;
+        let member = principal(&number, project.locket(), &binding.subject);
+        Bindings::bind(project, &binding.bucket, &member, true).await?;
+        Ok(binding.clone())
+    }
+
+    async fn update(project: &Project, _: &Binding, to: &Binding) -> Result<Binding> {
+        Bindings::create(project, to).await
+    }
+
+    async fn delete(project: &Project, binding: &Binding) -> Result<()> {
+        let number = project.number().await?;
+        let member = principal(&number, project.locket(), &binding.subject);
+        if Bindings::policy(project, &binding.bucket).await?.is_some() {
+            Bindings::bind(project, &binding.bucket, &member, false).await?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A pool's id is the locket's id cut to Google's 32 characters, and the same for the locket.
+    #[test]
+    fn a_pool_s_id_is_the_locket_s_id_cut_to_32_characters() {
+        let home = Locket::home();
+        assert_eq!(id(&home).len(), LONGEST);
+        assert!(id(&home).starts_with("locket-"));
+        assert_eq!(id(&home), id(&Locket::home()));
+        assert_ne!(id(&home), id(&Locket::work()));
+    }
+}

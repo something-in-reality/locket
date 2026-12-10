@@ -7,7 +7,7 @@ use std::str::FromStr;
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Event, Name, Topic};
+use crate::{Error, Event, Name, TopicName};
 
 /// An edge's certificate of a name, and the TLS-ALPN-01 challenge of the order of its next.
 ///
@@ -62,7 +62,7 @@ impl FromStr for Key {
 }
 
 impl Event for Certificate {
-    const TOPIC: Topic = Topic::from_static("locket:certificate@1");
+    const TOPIC: TopicName = TopicName::from_static("locket:certificate@1");
     type Key = Key;
 
     fn key(&self) -> Key {

@@ -5,17 +5,17 @@
 //! its image's where none is stated, and its boot disk's snapshot schedule. Its instance is
 //! `<locket>-<host>`, labelled with the locket's id, the host and the platform, and holds the file
 //! name of its image in its metadata. It is on the locket's network, `<locket>`, in auto mode with
-//! an MTU of 1500, which carries the locket's mark as its description: it is made before the
+//! an MTU of 1500, which carries the locket's owner text as its description: it is made before the
 //! locket's first machine and deleted after its last, with the boot images the locket keeps. A
 //! boot image the locket keeps is labelled with its id, or described by its mark, and with no
 //! host; once a new one is imported, each other the locket keeps of its architecture is deleted.
 //! Its ports are admitted from anywhere by the firewall rule `<locket>-<host>` of the locket's
-//! network, which targets the instance's tag of that name and carries the locket's mark as its
+//! network, which targets the instance's tag of that name and carries the locket's owner text as its
 //! description. Its external address is the static address `<locket>-<host>` of its zone's
-//! region, premium tier, which carries the locket's mark as its description: it is reserved before
+//! region, premium tier, which carries the locket's owner text as its description: it is reserved before
 //! the instance is made and released after it is deleted, so a machine made again keeps its
 //! address. Its snapshot schedule is the resource policy `<locket>-<host>` of its zone's region,
-//! which carries the locket's mark as its description: it is made after the instance, attached to
+//! which carries the locket's owner text as its description: it is made after the instance, attached to
 //! its boot disk, and deleted after it; it snapshots from midnight UTC, labels each snapshot with
 //! the locket's id and the host, and deletes each once it is kept its period. A change of zone or
 //! platform replaces the instance: the old one is deleted before the new one is made, as the
@@ -52,14 +52,14 @@ pub(crate) struct Locket {
 }
 
 impl Locket {
-    /// Returns the locket's mark, a description of what it makes.
-    pub(crate) fn mark(&self) -> String {
-        provider::mark(&self.id)
+    /// Returns the locket's owner text, a description of what it makes.
+    pub(crate) fn owner(&self) -> String {
+        provider::owner(&self.id)
     }
 
-    /// Returns whether `description` is the locket's mark.
+    /// Returns whether `description` is the locket's owner text.
     pub(crate) fn marks(&self, description: Option<&str>) -> bool {
-        description.is_some_and(|description| provider::is_mark(description, &self.id))
+        description.is_some_and(|description| provider::is_owner(description, &self.id))
     }
 
     /// Returns the value of the label [`LOCKET`] of what the locket makes: its id in
@@ -119,17 +119,17 @@ pub(crate) fn network(locket: &str) -> String {
 }
 
 /// Returns the body of the creation of `locket`'s network: in auto mode, which makes a subnet in
-/// each region, with an MTU of [`MTU`], marked as the locket's.
+/// each region, with an MTU of [`MTU`], owned as the locket's.
 pub(crate) fn auto_network(locket: &Locket) -> Value {
     json!({
         "name": locket.name,
-        "description": locket.mark(),
+        "description": locket.owner(),
         "autoCreateSubnetworks": true,
         "mtu": MTU,
     })
 }
 
-/// Returns whether `locket` made `network`: it carries the locket's mark.
+/// Returns whether `locket` made `network`: it carries the locket's owner text.
 pub(crate) fn networked(network: &Network, locket: &Locket) -> bool {
     locket.marks(network.description.as_deref())
 }
@@ -276,7 +276,7 @@ pub(crate) fn firewall(machine: &Machine, locket: &Locket) -> Option<Value> {
     (!allowed.is_empty()).then(|| {
         json!({
             "name": name,
-            "description": locket.mark(),
+            "description": locket.owner(),
             "network": network(&locket.name),
             "direction": "INGRESS",
             "sourceRanges": ["0.0.0.0/0"],
@@ -291,17 +291,17 @@ pub(crate) fn ours(instance: &Instance, locket: &Locket) -> bool {
     locket.labels(&instance.labels)
 }
 
-/// Returns whether `locket` made `firewall`: it carries the locket's mark.
-pub(crate) fn marked(firewall: &Firewall, locket: &Locket) -> bool {
+/// Returns whether `locket` made `firewall`: it carries the locket's owner text.
+pub(crate) fn owned(firewall: &Firewall, locket: &Locket) -> bool {
     locket.marks(firewall.description.as_deref())
 }
 
-/// Returns whether `locket` reserved `address`: it carries the locket's mark.
+/// Returns whether `locket` reserved `address`: it carries the locket's owner text.
 pub(crate) fn reserved(address: &Address, locket: &Locket) -> bool {
     locket.marks(address.description.as_deref())
 }
 
-/// Returns whether `locket` made `policy`: it carries the locket's mark.
+/// Returns whether `locket` made `policy`: it carries the locket's owner text.
 pub(crate) fn scheduled(policy: &ResourcePolicy, locket: &Locket) -> bool {
     locket.marks(policy.description.as_deref())
 }
@@ -316,7 +316,7 @@ pub(crate) fn attached(disk: &Disk, policy: &ResourcePolicy) -> bool {
 pub(crate) fn reservation(locket: &Locket, host: &str) -> Value {
     json!({
         "name": instance(&locket.name, host),
-        "description": locket.mark(),
+        "description": locket.owner(),
         "addressType": "EXTERNAL",
         "networkTier": "PREMIUM",
     })
@@ -348,14 +348,14 @@ fn cycle(schedule: Schedule) -> Value {
     })
 }
 
-/// Returns the body of the creation of `host`'s snapshot schedule `schedule` in `locket`: marked
+/// Returns the body of the creation of `host`'s snapshot schedule `schedule` in `locket`: owned
 /// as the locket's, its snapshots labelled with the locket's id and the host.
 pub(crate) fn schedule(locket: &Locket, host: &str, schedule: Schedule) -> Value {
     let mut policy = cycle(schedule);
     policy["snapshotProperties"] = json!({ "labels": { LOCKET: locket.label(), HOST: host } });
     json!({
         "name": instance(&locket.name, host),
-        "description": locket.mark(),
+        "description": locket.owner(),
         "snapshotSchedulePolicy": policy,
     })
 }
@@ -428,7 +428,7 @@ pub(crate) fn held(instance: &Instance, locket: &Locket, listed: &Listed) -> Opt
     let firewall = listed
         .firewalls
         .iter()
-        .find(|firewall| firewall.name == instance.name && marked(firewall, locket));
+        .find(|firewall| firewall.name == instance.name && owned(firewall, locket));
     Some(Machine {
         host,
         platform,
@@ -557,7 +557,7 @@ pub(crate) fn check(stated: &[Machine], listed: &Listed, locket: &Locket) -> Res
         } else if (listed.policies.iter()).any(|held| named(&held.name) && !scheduled(held, locket))
         {
             Some("snapshot schedule")
-        } else if (listed.firewalls.iter()).any(|held| named(&held.name) && !marked(held, locket)) {
+        } else if (listed.firewalls.iter()).any(|held| named(&held.name) && !owned(held, locket)) {
             Some("firewall rule")
         } else {
             None
@@ -669,7 +669,7 @@ mod tests {
         check(&stated, listed, locket)?;
         let held = machines(listed, locket)
             .into_iter()
-            .map(provider::Held::marked);
+            .map(provider::Held::owned);
         provider::changes::<Instances>(&stated, held.collect())
     }
 
@@ -946,7 +946,7 @@ mod tests {
             .insert(LOCKET.to_owned(), "home".to_owned());
         refused(theirs);
         let mut theirs = held.clone();
-        theirs.firewalls[0].description = Some(Locket::work().mark());
+        theirs.firewalls[0].description = Some(Locket::work().owner());
         refused(theirs);
         let mut theirs = held.clone();
         theirs.policies[0].description = None;
@@ -987,20 +987,20 @@ mod tests {
     }
 
     // A boot image is the locket's where its label holds the locket's id or its description is
-    // the locket's mark, and it is labelled with no host; another locket's, or one labelled with
+    // the locket's owner text, and it is labelled with no host; another locket's, or one labelled with
     // the locket's name, is not.
     #[test]
     fn an_image_is_kept_by_its_label_or_its_mark() {
         let (home, work) = (Locket::home(), Locket::work());
         let label = home.label();
         let labelled = listed_image("home-a", "ARM64", None, &[(LOCKET, &label)]);
-        let described = listed_image("home-b", "ARM64", Some(home.mark()), &[]);
+        let described = listed_image("home-b", "ARM64", Some(home.owner()), &[]);
         assert!(kept(&labelled, &home) && kept(&described, &home));
         assert!(!kept(&labelled, &work) && !kept(&described, &work));
         let volume = listed_image(
             "home-forge-volume",
             "ARM64",
-            Some(home.mark()),
+            Some(home.owner()),
             &[(LOCKET, &label), (HOST, "forge")],
         );
         let named = listed_image(
@@ -1021,9 +1021,9 @@ mod tests {
         let images = [
             listed_image("home-new", "ARM64", None, &[(LOCKET, &label)]),
             listed_image("home-old", "ARM64", None, &[(LOCKET, &label)]),
-            listed_image("home-older", "ARM64", Some(home.mark()), &[]),
+            listed_image("home-older", "ARM64", Some(home.owner()), &[]),
             listed_image("home-x86", "X86_64", None, &[(LOCKET, &label)]),
-            listed_image("work-old", "ARM64", Some(Locket::work().mark()), &[]),
+            listed_image("work-old", "ARM64", Some(Locket::work().owner()), &[]),
             listed_image(
                 "home-forge-volume",
                 "ARM64",
@@ -1037,8 +1037,8 @@ mod tests {
         );
     }
 
-    // The locket's network is in auto mode with an MTU of 1500, and marked as the locket's; a
-    // network marked by another locket is not.
+    // The locket's network is in auto mode with an MTU of 1500, and owned as the locket's; a
+    // network owned by another locket is not.
     #[test]
     fn the_locket_s_network_is_auto_and_marked() {
         let home = Locket::home();

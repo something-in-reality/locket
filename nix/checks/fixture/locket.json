@@ -94,6 +94,13 @@
           "udp": [
             23566
           ]
+        },
+        "buckets": {
+          "backup": {
+            "vendor": "google-cloud",
+            "account": "acme",
+            "directory": "/run/secrets/buckets/backup"
+          }
         }
       },
       "arm": {
@@ -113,7 +120,8 @@
           "udp": [
             23566
           ]
-        }
+        },
+        "buckets": {}
       },
       "mac": {
         "configuration": "mac",
@@ -126,7 +134,8 @@
         "firewall": {
           "tcp": [],
           "udp": []
-        }
+        },
+        "buckets": {}
       }
     }
   }

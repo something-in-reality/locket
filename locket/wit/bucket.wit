@@ -10,9 +10,16 @@ interface types {
         /// Its name on the host.
         name: string,
 
-        /// The JWK of the P-256 key of `secrets` on the host, whose tokens the host's services
-        /// exchange: the bucket's one writer, `component:secrets@<host>`.
+        /// The principal whose tokens write it, its one writer, as the tokens' subject:
+        /// `component:secrets@<host>` for a bucket of the host's services, `component:object@<host>`
+        /// for the bucket a host of the role `object` keeps its objects in.
+        writer: string,
+
+        /// The JWK of the writer's P-256 key, which signs its tokens.
         key: string,
+
+        /// The issuer of the writer's tokens, an HTTPS URL.
+        issuer: string,
 
         /// Where the host places the bucket's files.
         directory: string,

@@ -179,7 +179,7 @@ mod tests {
             },
             release: Release {
                 components: "/release".into(),
-                images: Some("/images".into()),
+                flake: None,
             },
             kernels,
         }

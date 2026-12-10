@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use bytes::Bytes;
 use futures::StreamExt as _;
+use futures::stream::BoxStream;
 use identity::EndpointId;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
@@ -18,7 +20,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
 use crate::endpoint::{Inbox, Incoming};
-use crate::{Endpoint, Error, Message, Pipe, Result, Stream};
+use crate::{BiStream, Endpoint, Error, Message, Result};
 
 /// The bytes a stream of another protocol holds in flight each way.
 const STREAM: usize = 1 << 16;
@@ -246,9 +248,8 @@ impl Network {
                     shared.carried[side].send_modify(|carried| *carried += chunk.len() as u64);
                 }
             });
-            let pipe: Pipe = Box::pin(futures::stream::unfold(
-                Some((counted, cut)),
-                |state| async move {
+            let pipe: BoxStream<'static, schema::Result<Bytes>> = Box::pin(
+                futures::stream::unfold(Some((counted, cut)), |state| async move {
                     let (mut pipe, cut) = state?;
                     if cut.is_cancelled() {
                         return Some((Err(partitioned()), None));
@@ -257,8 +258,8 @@ impl Network {
                         chunk = pipe.next() => chunk.map(|chunk| (chunk, Some((pipe, cut)))),
                         () = cut.cancelled() => Some((Err(partitioned()), None)),
                     }
-                },
-            ));
+                }),
+            );
             pipe
         });
         Message {
@@ -325,11 +326,11 @@ impl Port {
     }
 
     /// Opens a stream of the protocol `alpn` to `peer`, which its endpoint accepts.
-    pub(crate) async fn open(&self, peer: EndpointId, alpn: &'static [u8]) -> Result<Stream> {
+    pub(crate) async fn open(&self, peer: EndpointId, alpn: &'static [u8]) -> Result<BiStream> {
         let (network, from) = (&self.network, self.id);
         let (arrived, cut) = network.reach(from, peer).await?;
         let (opened, accepted) = pair_of_streams();
-        let incoming = Incoming::Stream {
+        let incoming = Incoming::BiStream {
             peer: from,
             alpn,
             stream: cut_stream(accepted, &cut),
@@ -340,14 +341,14 @@ impl Port {
 }
 
 /// Returns two streams joined in memory: what one writes the other reads.
-fn pair_of_streams() -> (Stream, Stream) {
+fn pair_of_streams() -> (BiStream, BiStream) {
     let (one_send, two_recv) = tokio::io::duplex(STREAM);
     let (two_send, one_recv) = tokio::io::duplex(STREAM);
-    let one = Stream {
+    let one = BiStream {
         send: Box::pin(one_send),
         recv: Box::pin(one_recv),
     };
-    let two = Stream {
+    let two = BiStream {
         send: Box::pin(two_send),
         recv: Box::pin(two_recv),
     };
@@ -355,8 +356,8 @@ fn pair_of_streams() -> (Stream, Stream) {
 }
 
 /// Returns `stream`, whose reads and writes fail once `cut` is cancelled.
-fn cut_stream(stream: Stream, cut: &CancellationToken) -> Stream {
-    Stream {
+fn cut_stream(stream: BiStream, cut: &CancellationToken) -> BiStream {
+    BiStream {
         send: Box::pin(Cut::new(stream.send, cut)),
         recv: Box::pin(Cut::new(stream.recv, cut)),
     }

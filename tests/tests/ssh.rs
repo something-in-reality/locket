@@ -6,9 +6,11 @@
 use std::io;
 use std::time::Duration;
 
+use bytes::Bytes;
 use futures::TryStreamExt as _;
+use futures::stream::BoxStream;
 use kernel::test::{Locket, Output};
-use kernel::{Kernel, Message, Pipe};
+use kernel::{Kernel, Message};
 use schema::declaration::World;
 use schema::native::{KERNEL, Request as _, SSH};
 use schema::ssh::Open;
@@ -63,7 +65,7 @@ async fn open(
     kernel: &Kernel,
 ) -> Result<impl AsyncRead + AsyncWrite + Unpin + Send + 'static, Error> {
     let (input, writer) = tokio::io::simplex(64 * 1024);
-    let pipe: Pipe =
+    let pipe: BoxStream<'static, schema::Result<Bytes>> =
         Box::pin(ReaderStream::new(input).map_err(|error| Error::Retry(format!("input: {error}"))));
     let request = Message {
         value: Open,
@@ -127,7 +129,8 @@ async fn a_host_the_declaration_does_not_place_the_sender_on_is_refused() {
     for host in ["one", "three"] {
         let kernel = locket.host(host);
         let (input, _writer) = tokio::io::simplex(1024);
-        let pipe: Pipe = Box::pin(ReaderStream::new(input).map_err(|_| Error::Retry("".into())));
+        let pipe: BoxStream<'static, schema::Result<Bytes>> =
+            Box::pin(ReaderStream::new(input).map_err(|_| Error::Retry("".into())));
         let request = Message {
             value: Open,
             streams: vec![pipe],

@@ -192,9 +192,9 @@ impl Test {
             .id()
     }
 
-    /// Returns the locket's mark on what its providers make.
-    fn mark(&self) -> String {
-        provider::mark(&self.locket_id())
+    /// Returns the locket's owner text on what its providers make.
+    fn owner(&self) -> String {
+        provider::owner(&self.locket_id())
     }
 
     /// Returns the label Google Cloud's objects of the locket carry: its id in z-base-32.
@@ -394,7 +394,7 @@ async fn apply_makes_exactly_the_plan_s_changes_marked_and_a_second_plan_is_empt
     );
     let held = test.cloudflare().records.clone();
     assert_eq!(held.len(), 3);
-    let mark = test.mark();
+    let mark = test.owner();
     assert!(
         held.iter().all(|record| record["comment"] == mark),
         "{held:?}"
@@ -413,7 +413,7 @@ async fn a_thing_the_provider_did_not_mark_is_never_changed_or_deleted_and_a_dec
     let test = built(&[CLOUDFLARE]).await;
     test.cloudflare()
         .hold("A", "www.example.org", "198.51.100.7", None);
-    let elsewhere = provider::mark(&test.id("elsewhere"));
+    let elsewhere = provider::owner(&test.id("elsewhere"));
     test.cloudflare()
         .hold("A", "other.example.org", "198.51.100.8", Some(&elsewhere));
     let held = test.cloudflare().records.clone();
@@ -476,9 +476,9 @@ async fn a_thing_marked_and_no_longer_declared_is_planned_as_a_deletion() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_record_whose_comment_is_the_locket_s_mark_followed_by_a_host_is_the_locket_s() {
     let test = built(&[CLOUDFLARE]).await;
-    let marked = format!("{} mail", test.mark());
+    let owned = format!("{} mail", test.owner());
     test.cloudflare()
-        .hold("A", "www.example.org", "192.0.2.1", Some(&marked));
+        .hold("A", "www.example.org", "192.0.2.1", Some(&owned));
     let plan = test
         .plan(CLOUDFLARE, zone(), records())
         .await
@@ -634,10 +634,10 @@ async fn hypervisor_makes_a_guest_with_its_host_s_credential_on_its_esp_and_dele
         credential(Cursor::new(esp(written))),
         b"the credential of dev"
     );
-    let marked = std::fs::read_to_string(directory.join("locket.json")).expect("the guest's mark");
-    let made_as: serde_json::Value = serde_json::from_str(&marked).expect("JSON");
-    assert_eq!(made_as["mark"], test.mark());
-    assert!(!marked.contains("credential"), "{marked}");
+    let owned = std::fs::read_to_string(directory.join("locket.json")).expect("the guest's mark");
+    let made_as: serde_json::Value = serde_json::from_str(&owned).expect("JSON");
+    assert_eq!(made_as["mark"], test.owner());
+    assert!(!owned.contains("credential"), "{owned}");
     assert_eq!(
         test.plan(HYPERVISOR, laptop.clone(), vec![dev]).await,
         Ok(Vec::new())
@@ -981,7 +981,7 @@ async fn a_machine_s_snapshot_schedule_is_made_after_its_instance_marked_and_att
     {
         let google = test.google();
         let policy = &google.policies["test-forge"];
-        assert_eq!(policy["description"], test.mark());
+        assert_eq!(policy["description"], test.owner());
         assert!(
             policy["region"]
                 .as_str()
@@ -1107,7 +1107,7 @@ async fn a_machine_s_address_is_reserved_before_it_is_made_and_released_after_it
         let address = &google.addresses["test-forge"];
         assert_eq!(
             (&address["description"], &address["address"]),
-            (&json!(test.mark()), &json!(ADDRESS))
+            (&json!(test.owner()), &json!(ADDRESS))
         );
         let instance = &google.instances["test-forge"];
         let access = &instance["networkInterfaces"][0]["accessConfigs"][0];
@@ -1186,7 +1186,7 @@ async fn the_locket_s_network_is_made_before_its_first_machine_and_deleted_after
                 &network["autoCreateSubnetworks"],
                 &network["mtu"]
             ),
-            (&json!(test.mark()), &json!(true), &json!(1500))
+            (&json!(test.owner()), &json!(true), &json!(1500))
         );
         let instance = &google.instances["test-forge"];
         assert_eq!(
@@ -1249,8 +1249,8 @@ fn image(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_boot_image_replaces_the_images_the_locket_keeps_of_its_architecture_once_imported() {
     let test = built(&[GOOGLE_CLOUD]).await;
-    let (label, mark) = (test.label(), test.mark());
-    let elsewhere = provider::mark(&test.id("elsewhere"));
+    let (label, mark) = (test.label(), test.owner());
+    let elsewhere = provider::owner(&test.id("elsewhere"));
     let held = [
         image("test-old", "ARM64", "", json!({ "locket": label })),
         image("test-older", "ARM64", &mark, json!({})),
@@ -1281,9 +1281,9 @@ async fn a_new_boot_image_replaces_the_images_the_locket_keeps_of_its_architectu
 #[tokio::test(flavor = "multi_thread")]
 async fn the_images_the_locket_keeps_are_deleted_with_its_network_after_its_last_machine() {
     let test = built(&[GOOGLE_CLOUD]).await;
-    let elsewhere = provider::mark(&test.id("elsewhere"));
+    let elsewhere = provider::owner(&test.id("elsewhere"));
     let held = [
-        image("test-x86", "X86_64", &test.mark(), json!({})),
+        image("test-x86", "X86_64", &test.owner(), json!({})),
         image("elsewhere-old", "ARM64", &elsewhere, json!({})),
     ];
     test.google().images.extend(

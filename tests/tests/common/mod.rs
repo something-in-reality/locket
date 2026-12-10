@@ -18,7 +18,7 @@ use kernel::test::{Builder, Locket};
 use log::{Offset, Put};
 use manifest::Component;
 use schema::declaration::{Declaration, Setting, Signed, Use};
-use schema::{Event as _, Name, Placement, Principal, Topic};
+use schema::{Event as _, Name, Placement, Principal, TopicName};
 use wit_parser::{Resolve, WorldItem, WorldKey};
 
 /// The test's own component, a principal: it reads and publishes the topics the tests assert on,
@@ -82,12 +82,12 @@ pub(crate) fn name(text: &str) -> Name {
 }
 
 /// Returns `name` as a topic.
-pub(crate) fn topic(name: &str) -> Topic {
+pub(crate) fn topic(name: &str) -> TopicName {
     name.parse().expect("the contract's topics are topics")
 }
 
 /// Returns the topics `uses` names, each with how the test's own component uses it.
-pub(crate) fn granted(uses: &[(Topic, &[Use])]) -> BTreeMap<Topic, BTreeSet<Use>> {
+pub(crate) fn granted(uses: &[(TopicName, &[Use])]) -> BTreeMap<TopicName, BTreeSet<Use>> {
     uses.iter()
         .map(|(topic, uses)| (topic.clone(), uses.iter().copied().collect()))
         .collect()
@@ -287,7 +287,7 @@ impl<S> Test<S> {
     }
 
     /// Returns every event of `topic`, in order.
-    pub(crate) async fn events(&self, topic: &str) -> Vec<log::Event> {
+    pub(crate) async fn events(&self, topic: &str) -> Vec<log::Record> {
         let (log, topic) = (self.log(), self::topic(topic));
         until(|| log.range(&topic, Offset::from(0), 4096)).await
     }

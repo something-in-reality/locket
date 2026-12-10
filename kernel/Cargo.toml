@@ -46,6 +46,12 @@ blake3.workspace = true
 http.workspace = true
 http-body.workspace = true
 http-body-util.workspace = true
+# A component's outgoing request: HTTP/1.1 over TCP, or over TLS by rustls and aws-lc-rs.
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+webpki-roots.workspace = true
 # A component's randomness, seeded where a test seeds it; the test locket's schedule of faults.
 rand.workspace = true
 wasmtime.workspace = true

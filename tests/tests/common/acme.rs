@@ -51,13 +51,9 @@ pub(crate) fn leaf(chain: &str) -> CertificateDer<'static> {
         .expect("a chain is PEM")
 }
 
-/// Returns rustls's ring provider, which the edge's TLS takes.
-#[expect(
-    deprecated,
-    reason = "the edge's TLS is ring's, which has no post-quantum key exchange"
-)]
+/// Returns rustls's aws-lc-rs provider, which the edge's TLS takes.
 pub(crate) fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 /// Returns a client's TLS, offering `alpn` and trusting what `verifier` verifies.

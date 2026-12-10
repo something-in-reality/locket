@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use identity::Credential;
 use schema::declaration::{self, Declaration, Platform, Setting};
+use schema::interface::OPENER;
 use schema::provider::dns::Kind;
-use schema::provider::machine;
-use schema::{Keep, Name, Topic, native, setting};
+use schema::provider::{bucket, machine};
+use schema::{Name, Retention, TopicName, native, setting};
 
 use crate::secrets::{self, Note};
 use crate::{Class, Component, Error, Evaluated, Evaluation, Files, Locket, Place, Role, Stated};
@@ -32,15 +33,17 @@ pub struct Declared {
     pub declaration: Declaration,
     /// The machines each vendor's provider must hold, by the vendor, then by the account.
     pub machines: BTreeMap<Name, BTreeMap<String, Vec<machine::Machine>>>,
+    /// The buckets each vendor's provider must hold, by the vendor, then by the account.
+    pub buckets: BTreeMap<Name, BTreeMap<String, Vec<bucket::Bucket>>>,
     /// What a person reads of the files.
     pub notes: Vec<Note>,
 }
 
-/// An app's flake to evaluate: its address, and the platform it is built on.
+/// An app's flake to evaluate: its flake reference, and the platform it is built on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
-    /// Its flake's address.
-    pub address: String,
+    /// Its flake reference.
+    pub reference: String,
     /// The platform a builder builds it on.
     pub platform: Platform,
 }
@@ -63,7 +66,7 @@ pub fn apps(locket: &Locket) -> Result<BTreeMap<Name, Source>, Error> {
     for (name, app) in &locket.apps {
         let platform = *builders.first().ok_or(Error::NoBuilder)?;
         let source = Source {
-            address: app.source.clone(),
+            reference: app.source.clone(),
             platform,
         };
         apps.insert(name.clone(), source);
@@ -110,7 +113,7 @@ pub fn command(
             source: declaration::Source::Release,
             world: stated.world.clone(),
             hosts: Vec::new(),
-            names: Vec::new(),
+            hostnames: Vec::new(),
             settings,
             grants,
             memory: stated.component.memory,
@@ -223,8 +226,8 @@ pub fn declare(
     let mut sealed = secrets::settings(&secrets, &keys.sealed);
     networks(locket, &evaluations)?;
     let placements = placements(locket, release, &evaluations);
-    let mut topics: BTreeMap<Topic, Keep> = schema::keep().into_iter().collect();
-    let mut produce = |produced: &BTreeMap<Topic, Keep>| -> Result<(), Error> {
+    let mut topics: BTreeMap<TopicName, Retention> = schema::retention().into_iter().collect();
+    let mut produce = |produced: &BTreeMap<TopicName, Retention>| -> Result<(), Error> {
         for (topic, &keep) in produced {
             if topics.insert(topic.clone(), keep).is_some() {
                 return Err(Error::StatedTwice(topic.clone()));
@@ -278,11 +281,11 @@ pub fn declare(
             values,
             BTreeMap::new(),
         )?;
-        placed.names = app.hostnames.clone();
+        placed.hostnames = app.hostnames.clone();
         components.insert(name.clone(), placed);
     }
     let every: Vec<Name> = locket.hosts.keys().cloned().collect();
-    let containers: BTreeSet<Topic> = components
+    let containers: BTreeSet<TopicName> = components
         .values()
         .flat_map(|component: &declaration::Component| component.grants.containers.keys().cloned())
         .collect();
@@ -291,7 +294,7 @@ pub fn declare(
             source: declaration::Source::Native,
             world,
             hosts: every.clone(),
-            names: Vec::new(),
+            hostnames: Vec::new(),
             settings: BTreeMap::new(),
             grants,
             memory: 0,
@@ -348,12 +351,21 @@ pub fn declare(
             system: evaluation.map(|evaluation| evaluation.built()),
             machine: host.machine.clone(),
             objects: None,
-            network: evaluation
+            hostnames: evaluation
                 .map(|evaluation| network(evaluation))
                 .unwrap_or_default(),
         };
         hosts.insert(name.clone(), declared);
     }
+    let buckets = buckets(
+        files,
+        locket,
+        release,
+        &placements,
+        &evaluations,
+        &components,
+        keys,
+    )?;
     let declaration = Declaration {
         locket: locket.name.clone(),
         serial: 0,
@@ -372,8 +384,249 @@ pub fn declare(
     Ok(Declared {
         declaration,
         machines,
+        buckets,
         notes,
     })
+}
+
+/// Returns each bucket the hosts of `locket` write, by its vendor and its account: each of a
+/// host's `locket.buckets`, which the component on it that places sealed files writes, and the
+/// bucket a host of the role `object` keeps its objects in, which `object` writes. Each names its
+/// writer, the JWK of the writer's P-256 key, and the issuer of its tokens: the locket's relay, or
+/// else the first hostname its hosts serve.
+///
+/// # Errors
+///
+/// Returns [`Error::Unprovided`] for a bucket whose vendor no component provides,
+/// [`Error::Unopened`] for a host with buckets and no one component that places sealed files,
+/// [`Error::BucketTwice`] for a bucket a host states twice, and [`Error::Unissued`] where a host
+/// writes a bucket and the locket names no hostname to issue its tokens at.
+fn buckets(
+    files: &Files,
+    locket: &Locket,
+    release: &BTreeMap<Name, Stated>,
+    placements: &BTreeMap<Name, Vec<Name>>,
+    evaluations: &BTreeMap<&Name, &Evaluation>,
+    components: &BTreeMap<Name, declaration::Component>,
+    keys: &Keys,
+) -> Result<BTreeMap<Name, BTreeMap<String, Vec<bucket::Bucket>>>, Error> {
+    let issuer = locket
+        .relay
+        .as_ref()
+        .and_then(|relay| relay.host_str().map(str::to_owned))
+        .or_else(|| {
+            let served = evaluations
+                .values()
+                .flat_map(|evaluation| evaluation.served());
+            let hostnames = served.map(|(hostname, _)| hostname.clone());
+            let apps = locket
+                .apps
+                .values()
+                .flat_map(|app| app.hostnames.iter().cloned());
+            hostnames.chain(apps).min()
+        })
+        .map(|hostname| format!("https://{hostname}"));
+    let mut buckets: BTreeMap<Name, BTreeMap<String, Vec<bucket::Bucket>>> = BTreeMap::new();
+    for (name, host) in &locket.hosts {
+        let stated = evaluations.get(name).map(|evaluation| &evaluation.buckets);
+        let objects = host
+            .objects
+            .as_ref()
+            .filter(|_| host.roles.contains(&Role::Object));
+        if stated.is_none_or(BTreeMap::is_empty) && objects.is_none() {
+            continue;
+        }
+        let issuer = issuer
+            .clone()
+            .ok_or_else(|| Error::Unissued(name.clone()))?;
+        let credential = keys
+            .credentials
+            .get(name)
+            .ok_or_else(|| Error::Unkeyed(name.clone()))?;
+        let provided = |vendor: &Name| {
+            let commanded = release
+                .get(vendor)
+                .is_some_and(|stated| commands(files, vendor, stated));
+            let placed = placements
+                .get(vendor)
+                .is_some_and(|hosts| !hosts.is_empty());
+            if commanded || placed {
+                Ok(())
+            } else {
+                Err(Error::Unprovided {
+                    host: name.clone(),
+                    vendor: vendor.clone(),
+                })
+            }
+        };
+        let written = |writer: &Name, bucket: &str, directory: &str| {
+            let placement = schema::Placement {
+                component: writer.clone(),
+                host: name.clone(),
+            };
+            let key = credential.seed().component(writer).p256_key();
+            bucket::Bucket {
+                host: name.to_string(),
+                name: bucket.to_owned(),
+                writer: schema::Principal::Component(placement).to_string(),
+                key: identity::jwk(&key),
+                issuer: issuer.clone(),
+                directory: directory.to_owned(),
+            }
+        };
+        let mut named = BTreeSet::new();
+        if let Some(stated) = stated.filter(|stated| !stated.is_empty()) {
+            let openers: Vec<&Name> = components
+                .iter()
+                .filter(|(_, component)| {
+                    component.hosts.contains(name)
+                        && component
+                            .world
+                            .exports
+                            .iter()
+                            .any(|export| export == OPENER)
+                })
+                .map(|(component, _)| component)
+                .collect();
+            let [opener] = openers[..] else {
+                return Err(Error::Unopened(name.clone()));
+            };
+            for (bucket, stated) in stated {
+                provided(&stated.vendor)?;
+                named.insert(bucket.clone());
+                let written = written(opener, bucket, &stated.directory);
+                buckets
+                    .entry(stated.vendor.clone())
+                    .or_default()
+                    .entry(stated.account.clone())
+                    .or_default()
+                    .push(written);
+            }
+        }
+        if let Some(objects) = objects {
+            provided(&objects.vendor)?;
+            if !named.insert(objects.bucket.clone()) {
+                return Err(Error::BucketTwice {
+                    host: name.clone(),
+                    bucket: objects.bucket.clone(),
+                });
+            }
+            let writer = Name::from_static(native::OBJECT);
+            buckets
+                .entry(objects.vendor.clone())
+                .or_default()
+                .entry(objects.account.clone())
+                .or_default()
+                .push(written(&writer, &objects.bucket, ""));
+        }
+    }
+    Ok(buckets)
+}
+
+/// The setting of the component that places sealed files that names the files of tokens it keeps
+/// fresh: a line of each file's path and its audience.
+const TOKENS: &str = "tokens";
+
+/// Returns the declaration of `declared` with what its buckets' providers answered each bucket's
+/// writer needs, `accessed`: the bucket of a host of the role `object` as the host's
+/// [`objects`](declaration::Host::objects); each other as settings of the component that writes
+/// it, sealed to its host by `keys`: `buckets/<name>/url`, `buckets/<name>/environment`, a line
+/// `KEY=value` each, and each file the vendor names, with a line of [`TOKENS`] naming the
+/// bucket's `token` and its audience, which that component's grant admits. An answer of no stated
+/// bucket is passed over.
+///
+/// # Errors
+///
+/// Returns [`Error::Unkeyed`] for a host `keys` has no credential of.
+pub fn accessed(
+    declared: &Declared,
+    keys: &Keys,
+    accessed: &[bucket::BucketAccess],
+) -> Result<Declaration, Error> {
+    let mut declaration = declared.declaration.clone();
+    let stated = declared
+        .buckets
+        .values()
+        .flat_map(BTreeMap::values)
+        .flatten();
+    let mut tokens: BTreeMap<(Name, Name), Vec<String>> = BTreeMap::new();
+    for access in accessed {
+        let Some(bucket) = stated
+            .clone()
+            .find(|bucket| bucket.host == access.host && bucket.name == access.name)
+        else {
+            continue;
+        };
+        let Ok(host) = access.host.parse::<Name>() else {
+            continue;
+        };
+        let Ok(schema::Principal::Component(writer)) = bucket.writer.parse() else {
+            continue;
+        };
+        if writer.component.as_str() == native::OBJECT {
+            if let Some(stated) = declaration.hosts.get_mut(&host) {
+                stated.objects = Some(declaration::Objects {
+                    url: access.url.clone(),
+                    audience: access.audience.clone(),
+                });
+            }
+            continue;
+        }
+        let credential = keys
+            .credentials
+            .get(&host)
+            .ok_or_else(|| Error::Unkeyed(host.clone()))?;
+        let Some(component) = declaration.components.get_mut(&writer.component) else {
+            continue;
+        };
+        let directory = format!("buckets/{}", access.name);
+        let environment: String = access
+            .environment
+            .iter()
+            .map(|(key, value)| format!("{key}={value}\n"))
+            .collect();
+        let files = [
+            ("url".to_owned(), access.url.clone()),
+            ("environment".to_owned(), environment),
+        ]
+        .into_iter()
+        .chain(access.files.iter().cloned());
+        for (file, value) in files {
+            let setting = format!("{directory}/{file}");
+            let sealed = Setting::seal(credential.seed(), &writer.component, &setting, &value);
+            seal(component, setting, host.clone(), sealed);
+        }
+        tokens
+            .entry((writer.component.clone(), host))
+            .or_default()
+            .push(format!("{directory}/token {}", access.audience));
+        if !component.grants.audiences.contains(&access.audience) {
+            component.grants.audiences.push(access.audience.clone());
+        }
+    }
+    for ((component, host), lines) in tokens {
+        let credential = keys
+            .credentials
+            .get(&host)
+            .ok_or_else(|| Error::Unkeyed(host.clone()))?;
+        let value = lines.join("\n");
+        let sealed = Setting::seal(credential.seed(), &component, TOKENS, &value);
+        if let Some(component) = declaration.components.get_mut(&component) {
+            seal(component, TOKENS.to_owned(), host, sealed);
+        }
+    }
+    Ok(declaration)
+}
+
+/// Adds `sealed`, sealed to `host`, to the setting `setting` of `component`.
+fn seal(component: &mut declaration::Component, setting: String, host: Name, sealed: Vec<u8>) {
+    let entry = component
+        .settings
+        .entry(setting)
+        .or_insert_with(|| Setting::Sealed(BTreeMap::new()));
+    if let Setting::Sealed(hosts) = entry {
+        hosts.insert(host, sealed);
+    }
 }
 
 /// The setting of a provider that holds its vendor's token.
@@ -415,7 +668,7 @@ fn placed(
         source,
         world: stated.world.clone(),
         hosts,
-        names: Vec::new(),
+        hostnames: Vec::new(),
         settings,
         grants,
         memory: stated.component.memory,
@@ -427,7 +680,7 @@ const HTTP: u16 = 80;
 
 /// Checks the hostnames the locket's apps and its hosts' modules serve, as `evaluations` states
 /// the hosts': each is served once, the edges serve them, and the records of each are not of
-/// its address.
+/// its reference.
 ///
 /// # Errors
 ///

@@ -12,10 +12,12 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
+use bytes::Bytes;
+use futures::stream::BoxStream;
 use futures::{StreamExt as _, TryStreamExt as _};
-use kernel::{Command, Pipe, Proc, Process};
+use kernel::{Command, Proc, Process};
 use manifest::{Flake, Printed, Read, Source};
-use schema::declaration::{Built, World};
+use schema::declaration::{Built, Platform, World};
 use schema::nix::{Derivation, StorePath};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -63,10 +65,10 @@ pub enum Error {
         printed: String,
     },
     /// An app's source is no package of one world.
-    #[error("the source of `{address}` states no world")]
+    #[error("the source of `{reference}` states no world")]
     World {
-        /// The app's address.
-        address: String,
+        /// The app's flake reference.
+        reference: String,
         /// Why.
         #[source]
         source: anyhow::Error,
@@ -105,7 +107,7 @@ impl Nix<'_> {
         self.json(nix(["eval", "--json", flake.as_str()])).await
     }
 
-    /// Returns the app of `source`: its flake locked to the revision its address names now,
+    /// Returns the app of `source`: its flake locked to the revision its reference names now,
     /// the output and derivation of its package `default` on its platform, and the world and the
     /// `component.toml` of its source in the store.
     ///
@@ -125,9 +127,9 @@ impl Nix<'_> {
         struct Prefetched {
             store_path: String,
         }
-        let address = source.address.as_str();
+        let reference = source.reference.as_str();
         let metadata: Metadata = self
-            .json(nix(["flake", "metadata", "--json", address]))
+            .json(nix(["flake", "metadata", "--json", reference]))
             .await?;
         let locked = metadata.url;
         let package = format!("{locked}#packages.{}.default", source.platform);
@@ -143,7 +145,7 @@ impl Nix<'_> {
             .root
             .join(relative.strip_prefix("/").unwrap_or(relative));
         let world = release::world(directory).map_err(|source| Error::World {
-            address: address.to_owned(),
+            reference: reference.to_owned(),
             source,
         })?;
         let component = match std::fs::read_to_string(directory.join(manifest::Component::FILE)) {
@@ -203,7 +205,10 @@ impl Nix<'_> {
     /// # Errors
     ///
     /// Returns [`Error::Run`] where the program does not start.
-    pub(crate) fn export(self, paths: &[StorePath]) -> Result<Pipe, Error> {
+    pub(crate) fn export(
+        self,
+        paths: &[StorePath],
+    ) -> Result<BoxStream<'static, schema::Result<Bytes>>, Error> {
         let arguments = std::iter::once("--export".to_owned());
         let command = program(
             "nix-store",
@@ -245,6 +250,23 @@ impl Nix<'_> {
     pub(crate) async fn build(self, derivation: &Derivation) -> Result<StorePath, Error> {
         let output = format!("{}^out", derivation.path);
         let command = nix(["build", "--no-link", "--print-out-paths", output.as_str()]);
+        self.path(command).await
+    }
+
+    /// Realises the base image of `platform` of the release `flake`, its package `image`, in this
+    /// machine's store, and returns its directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of nix, or [`Error::Printed`] where it prints no store path.
+    pub(crate) async fn image(self, flake: &str, platform: Platform) -> Result<StorePath, Error> {
+        let installable = format!("{flake}#packages.{platform}.image");
+        let command = nix([
+            "build",
+            "--no-link",
+            "--print-out-paths",
+            installable.as_str(),
+        ]);
         self.path(command).await
     }
 

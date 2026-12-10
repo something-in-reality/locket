@@ -80,12 +80,12 @@ impl Routes {
         let apps = declaration
             .components
             .values()
-            .flat_map(|component| &component.names);
+            .flat_map(|component| &component.hostnames);
         for name in apps {
             https.insert(name.to_ascii_lowercase(), Target::Terminated);
         }
         for (served, stated) in &declaration.hosts {
-            for (name, reached) in &stated.network {
+            for (name, reached) in &stated.hostnames {
                 let name = name.to_ascii_lowercase();
                 for (&public, &port) in reached {
                     let target = if served == host {
@@ -161,7 +161,7 @@ mod tests {
             system: None,
             machine: None,
             objects: None,
-            network: network
+            hostnames: network
                 .iter()
                 .map(|&(served, ports)| (served.to_owned(), ports.iter().copied().collect()))
                 .collect(),
@@ -182,7 +182,7 @@ mod tests {
             }),
             world: World::default(),
             hosts: vec![name("edge")],
-            names: vec!["Example.org".into()],
+            hostnames: vec!["Example.org".into()],
             settings: BTreeMap::new(),
             grants: Grants::default(),
             memory: 0,

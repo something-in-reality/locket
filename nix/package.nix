@@ -179,6 +179,9 @@
           env = nativeEnv // {
             LOCKET_COMPONENTS = "${placeholder "out"}/share/locket/release";
             LOCKET_VERSION = if revision == null then version else "${version}+${revision}";
+            # The flake the package is built from, whose `packages.<system>.image` a deploy
+            # realises where it makes a machine.
+            LOCKET_FLAKE = "path:${self}";
           };
           nativeBuildInputs = [ pkgs.installShellFiles ];
           postInstall = ''

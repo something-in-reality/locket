@@ -1,10 +1,9 @@
-//! [`Release`]: the components and the images the command is installed with.
+//! [`Release`]: the components the command is installed with, and the flake it is built from.
 //!
 //! The release's directory of components holds, for each, `<name>/component.wasm` beside the
 //! `world.wit`, `deps/` and `component.toml` of its source, which state it ([`Release::stated`]):
-//! the kernel reads the WebAssembly from there. Its directory of images holds
-//! each Linux platform's base image, named by [`manifest::image`], which a provider makes a
-//! machine from.
+//! the kernel reads the WebAssembly from there. Its flake's `packages.<platform>.image` is each
+//! Linux platform's base image, which a deploy realises where it makes a machine.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -18,13 +17,13 @@ use wit_parser::{Resolve, WorldItem, WorldKey};
 /// The file of a component's WebAssembly in its directory of the release.
 pub const WASM: &str = "component.wasm";
 
-/// The components and images the command is installed with.
+/// The components the command is installed with, and the flake it is built from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     /// The directory of the components, each `<name>/`.
     pub components: PathBuf,
-    /// The directory of the images; `None` where the command is installed with none.
-    pub images: Option<PathBuf>,
+    /// The flake reference of the release; `None` for a command built outside nix.
+    pub flake: Option<String>,
 }
 
 impl Release {
@@ -132,7 +131,7 @@ mod tests {
         .expect("its world");
         let release = Release {
             components: directory.path().into(),
-            images: None,
+            flake: None,
         };
         let stated = release.stated().expect("it reads");
         assert_eq!(stated.keys().collect::<Vec<_>>(), ["greeter"]);

@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use bytesize::ByteSize;
 use schema::declaration::{Grants, Platform, Sockets, World};
-use schema::{Keep, Name, Topic};
+use schema::{Name, Retention, TopicName};
 use serde::Deserialize;
 use serde::de::{self, Deserializer};
 use serde_with::{DeserializeFromStr, DisplayFromStr, serde_as};
@@ -34,7 +34,7 @@ use crate::{Error, Role, parse};
 /// containers = { "verify:proofs" = "read" }
 ///
 /// [topics."verify:request"]               # a topic this component produces
-/// keep = "30 days"                        # `every`, `newest`, or a period
+/// retention = "30 days"                   # a period, or `forever`; or `compact = true`
 /// ```
 ///
 /// A `filesystem` grant names a path, or a setting in place of one: the directory the setting
@@ -59,7 +59,7 @@ pub struct Component {
     pub grants: Grants<Port>,
     /// Each topic it produces, and what the topic keeps.
     #[serde(default, deserialize_with = "topics")]
-    pub topics: BTreeMap<Topic, Keep>,
+    pub topics: BTreeMap<TopicName, Retention>,
 }
 
 /// Where a component of locket's release runs: on each host of a class or a role, on each host
@@ -312,7 +312,7 @@ impl Component {
             listen: ports(&stated.listen)?,
             loopback: ports(&stated.loopback)?,
             connect: stated.connect.clone(),
-            network: stated.network,
+            hostnames: stated.hostnames,
         })
     }
 }
@@ -364,22 +364,36 @@ fn memory<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     Ok(size.as_u64())
 }
 
-/// Reads a component's `topics`: each topic it produces, and what the topic keeps.
-fn topics<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<Topic, Keep>, D::Error> {
+/// Reads a component's `topics`: each topic it produces, and its retention: `retention`, a
+/// period or `forever`, or `compact = true`, one of the two.
+fn topics<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<TopicName, Retention>, D::Error> {
     /// A topic as the file states it.
     #[serde_as]
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Produced {
-        #[serde_as(as = "DisplayFromStr")]
-        keep: Keep,
+        #[serde_as(as = "Option<DisplayFromStr>")]
+        #[serde(default)]
+        retention: Option<Retention>,
+        #[serde(default)]
+        compact: bool,
     }
 
-    let topics = BTreeMap::<Topic, Produced>::deserialize(deserializer)?;
-    Ok(topics
+    let topics = BTreeMap::<TopicName, Produced>::deserialize(deserializer)?;
+    topics
         .into_iter()
-        .map(|(topic, Produced { keep })| (topic, keep))
-        .collect())
+        .map(
+            |(topic, produced)| match (produced.retention, produced.compact) {
+                (Some(retention), false) => Ok((topic, retention)),
+                (None, true) => Ok((topic, Retention::Compact)),
+                _ => Err(de::Error::custom(format!(
+                    "topic `{topic}` states one of `retention` and `compact = true`"
+                ))),
+            },
+        )
+        .collect()
 }
 
 #[cfg(test)]
@@ -407,10 +421,10 @@ mod tests {
         containers = { "verify:proofs" = "read" }
 
         [topics."verify:request"]
-        keep = "30 days"
+        retention = "30 days"
     "#;
 
-    fn topic(text: &str) -> Topic {
+    fn topic(text: &str) -> TopicName {
         text.parse().expect("a topic")
     }
 
@@ -424,7 +438,7 @@ mod tests {
                 listen: vec![Port::Number(8080)],
                 loopback: vec![Port::Setting("port".into())],
                 connect: vec!["127.0.0.1:5432".into()],
-                network: true,
+                hostnames: true,
             },
             http: vec!["api.example.org".into()],
             proc: vec!["git".into()],
@@ -447,7 +461,11 @@ mod tests {
             .into(),
             settings: [("port".into(), "5000".into())].into(),
             grants,
-            topics: [(topic("verify:request"), Keep::Period(30 * 24 * 60 * 60))].into(),
+            topics: [(
+                topic("verify:request"),
+                Retention::Period(30 * 24 * 60 * 60),
+            )]
+            .into(),
         };
         assert_eq!(COMPONENT.parse(), Ok(component));
     }

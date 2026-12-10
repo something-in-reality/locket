@@ -34,7 +34,7 @@ use locket_cli::{
     Address, Consent, Exit, Kernels, Machine, Operator, Refusal, Release, Within, files, ssh,
 };
 use log::Offset;
-use manifest::{Membership, SecretFile};
+use manifest::{HostFile, SecretFile};
 use schema::Event as _;
 use schema::declaration::{Declaration, Setting, Signed};
 use serde_json::{Value, json};
@@ -288,7 +288,7 @@ impl Test {
     fn release(&self) -> Release {
         Release {
             components: self.directory.path().join("release"),
-            images: Some(self.root().join("images")),
+            flake: None,
         }
     }
 
@@ -307,7 +307,7 @@ impl Test {
     /// Writes `text` as the membership of the machine the command runs on, where a host's
     /// system installs it under the command's root.
     fn member(&self, text: &str) {
-        let file = self.root().join(Membership::PATH.trim_start_matches('/'));
+        let file = self.root().join(HostFile::PATH.trim_start_matches('/'));
         std::fs::create_dir_all(file.parent().expect("a directory")).expect("the directory");
         std::fs::write(file, text).expect("the membership");
     }
@@ -409,7 +409,7 @@ impl Test {
         let log = self.locket.host(EXETER).log().clone();
         let events = log.range(&Signed::TOPIC, Offset::from(0), 4096).await;
         let events = events.expect("the log answers");
-        let declaration = |event: &log::Event| {
+        let declaration = |event: &log::Record| {
             let signed: Signed = schema::decode(event.value.as_deref()?).ok()?;
             schema::decode(&signed.declaration).ok()
         };

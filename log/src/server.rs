@@ -25,12 +25,12 @@ use crate::consensus::{
 };
 use crate::entries::Entries;
 use crate::error::{Error, Failure, Result};
-use crate::event::{Configuration, Event, Offset, Put};
+use crate::event::{Configuration, Offset, Put, Record};
 use crate::machine::{MAX_KEY, Machine, blocking};
 use crate::network::Network;
 use crate::wire::{AppendReply, Hosts, Operation, Request, Rpc, read, write};
 use schema::declaration::{Declaration, Use};
-use schema::{Keep, Principal, Topic};
+use schema::{Principal, Retention, TopicName};
 
 /// The interval of the leader's heartbeats, in milliseconds.
 const HEARTBEAT: u64 = 250;
@@ -210,7 +210,7 @@ impl Server {
 
     /// Answers the one request `stream` carries, which `from` opened: the `log` of a host, or
     /// the operator, as the kernel that accepted the stream names them.
-    pub async fn serve(&self, from: Principal, stream: net::Stream) {
+    pub async fn serve(&self, from: Principal, stream: net::BiStream) {
         self.inner.serve(&from, stream).await;
     }
 
@@ -434,20 +434,26 @@ impl Inner {
 
     /// Proposes, where this store leads, what each topic keeps where the log holds otherwise, and
     /// where `expire`, the expiry of each topic of a period that holds older events.
-    async fn retain(&self, topics: &BTreeMap<Topic, Keep>, expire: bool) -> Result<(), Failure> {
+    async fn retain(
+        &self,
+        topics: &BTreeMap<TopicName, Retention>,
+        expire: bool,
+    ) -> Result<(), Failure> {
         if self.raft.as_leader().is_err() {
             return Ok(());
         }
         let machine = self.machine.clone();
         let kept = blocking(move || machine.keeps()).await?;
-        let named: BTreeSet<&Topic> = topics.keys().chain(kept.keys()).collect();
+        let named: BTreeSet<&TopicName> = topics.keys().chain(kept.keys()).collect();
         for topic in named {
-            let keep = topics.get(topic).copied().unwrap_or(Keep::Every);
-            if kept.get(topic).copied().unwrap_or(Keep::Every) != keep {
+            let keep = topics.get(topic).copied().unwrap_or(Retention::Forever);
+            if kept.get(topic).copied().unwrap_or(Retention::Forever) != keep {
                 let topic = topic.clone();
-                self.propose(Command::Keep { topic, keep }).await?;
+                self.propose(Command::Retention { topic, keep }).await?;
             }
-            let Keep::Period(period) = keep else { continue };
+            let Retention::Period(period) = keep else {
+                continue;
+            };
             if !expire {
                 continue;
             }
@@ -499,8 +505,8 @@ impl Inner {
     /// Answers the one request `stream` carries, which `from` opened: reads it to its end, and
     /// writes the answer. A request past the limit is answered refused; a stream that fails
     /// before its end is left unanswered.
-    pub(crate) async fn serve(&self, from: &Principal, stream: net::Stream) {
-        let net::Stream { mut send, mut recv } = stream;
+    pub(crate) async fn serve(&self, from: &Principal, stream: net::BiStream) {
+        let net::BiStream { mut send, mut recv } = stream;
         let answer = match read(&mut recv).await {
             Ok(request) => self.handle(from, &request).await,
             Err(error) if error.kind() == io::ErrorKind::InvalidData => {
@@ -641,7 +647,7 @@ impl Inner {
         match operation {
             Operation::Append(puts) => encode(&self.append(author, puts).await),
             Operation::Get { topic, key } => {
-                let read = move |machine: &Machine, topic: &Topic| machine.get(topic, &key);
+                let read = move |machine: &Machine, topic: &TopicName| machine.get(topic, &key);
                 encode(&self.read(author, topic, read).await)
             }
             Operation::Keys {
@@ -649,14 +655,14 @@ impl Inner {
                 after,
                 limit,
             } => {
-                let read = move |machine: &Machine, topic: &Topic| {
+                let read = move |machine: &Machine, topic: &TopicName| {
                     machine.keys(topic, after.as_deref(), limit)
                 };
                 encode(&self.read(author, topic, read).await)
             }
             Operation::Range { topic, from, limit } => {
                 let read =
-                    move |machine: &Machine, topic: &Topic| machine.range(topic, from, limit);
+                    move |machine: &Machine, topic: &TopicName| machine.range(topic, from, limit);
                 encode(&self.read(author, topic, read).await)
             }
             Operation::Next { topic, from } => encode(&self.next(author, topic, from).await),
@@ -701,8 +707,8 @@ impl Inner {
     async fn read<T: Send + 'static>(
         &self,
         author: &Principal,
-        topic: Topic,
-        read: impl FnOnce(&Machine, &Topic) -> io::Result<T> + Send + 'static,
+        topic: TopicName,
+        read: impl FnOnce(&Machine, &TopicName) -> io::Result<T> + Send + 'static,
     ) -> Result<T, Failure> {
         self.reads(author, &topic)?;
         self.linearize().await?;
@@ -715,9 +721,9 @@ impl Inner {
     async fn next(
         &self,
         author: &Principal,
-        topic: Topic,
+        topic: TopicName,
         from: Offset,
-    ) -> Result<Option<Event>, Failure> {
+    ) -> Result<Option<Record>, Failure> {
         self.reads(author, &topic)?;
         self.linearize().await?;
         let deadline = tokio::time::Instant::now() + WAIT;
@@ -776,7 +782,7 @@ impl Inner {
 
     /// Returns whether the declaration grants `author` `topic` in one of the ways `uses` names;
     /// `false` without a declaration.
-    fn granted(&self, author: &Principal, topic: &Topic, uses: &[Use]) -> bool {
+    fn granted(&self, author: &Principal, topic: &TopicName, uses: &[Use]) -> bool {
         self.hosts.declaration().is_some_and(|declaration| {
             uses.iter()
                 .any(|&how| declaration.grants(author, topic, how))
@@ -785,7 +791,7 @@ impl Inner {
 
     /// Returns whether `author` reads `topic`: uses it at all, as an append reads what it is
     /// conditional on, and each use is held to its grant where the author's import is linked.
-    fn reads(&self, author: &Principal, topic: &Topic) -> Result<(), Failure> {
+    fn reads(&self, author: &Principal, topic: &TopicName) -> Result<(), Failure> {
         if self.granted(author, topic, &[Use::Read, Use::Watch, Use::Produce]) {
             return Ok(());
         }

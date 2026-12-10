@@ -7,7 +7,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use futures::StreamExt as _;
-use log::{Event, Item, Log, Offset, Table, Topic};
+use log::{Item, Log, Offset, Record, Table, Topic};
 use schema::declaration::{Declaration, Signed};
 use schema::kernel::{Declare, Declared, Diagnostic, Status};
 use schema::native::Request as _;
@@ -74,7 +74,7 @@ pub(crate) async fn read(
         let (mut newest, mut live) = (None, false);
         while let Some(item) = published.next().await {
             match item {
-                Ok(Item::Event(event)) => {
+                Ok(Item::Record(event)) => {
                     from = event.offset.next();
                     failures = 0;
                     if live {
@@ -105,7 +105,7 @@ pub(crate) async fn read(
 }
 
 /// Hands `inner` the declaration `event` holds, where it holds one.
-fn apply(inner: &Weak<Inner>, event: Option<Event>) {
+fn apply(inner: &Weak<Inner>, event: Option<Record>) {
     let signed = event.and_then(|event| event.value);
     if let Some(Ok(signed)) = signed.as_deref().map(schema::decode::<Signed>)
         && let Some(inner) = inner.upgrade()

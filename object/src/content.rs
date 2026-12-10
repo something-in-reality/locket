@@ -172,7 +172,7 @@ impl Shared {
 
     /// Keeps `content` through `object` of `host`, and returns its object.
     async fn send(&self, host: &Name, content: Chunks) -> Result<Object, Error> {
-        let pipe: net::Pipe = Box::pin(
+        let pipe: BoxStream<'static, schema::Result<Bytes>> = Box::pin(
             content.map(|chunk| chunk.map_err(|error| schema::Error::Reject(error.to_string()))),
         );
         let message = net::Message {

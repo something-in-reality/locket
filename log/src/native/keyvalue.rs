@@ -5,13 +5,13 @@
 
 use super::Bucket;
 use super::bindings::locket::keyvalue::store::{self, KeyResponse};
-use schema::Topic;
+use schema::TopicName;
 use schema::declaration::Use;
 use wasmtime::component::{Accessor, Resource};
 
 use super::bindings::locket::keyvalue::{atomics, batch};
 use super::{Context, PAGE, Served, View};
-use crate::{Error, Event, Put, When};
+use crate::{Error, Put, Record, When};
 
 /// A CAS: its key, the key's topic, and the key's newest event as it was read.
 #[allow(
@@ -19,9 +19,9 @@ use crate::{Error, Event, Put, When};
     reason = "bindgen re-exports the resource types it is given"
 )]
 pub struct Cas {
-    topic: Topic,
+    topic: TopicName,
     key: String,
-    read: Option<Event>,
+    read: Option<Record>,
 }
 
 /// What a function of `locket:keyvalue` answers: a value, or the package's `error`.
@@ -38,7 +38,7 @@ impl store::HostBucket for View<'_> {
 
 impl<T> store::HostWithStore<T> for Served {
     async fn open(accessor: &Accessor<T, Self>, identifier: String) -> Answer<Resource<Bucket>> {
-        let Ok(topic) = identifier.parse::<Topic>() else {
+        let Ok(topic) = identifier.parse::<TopicName>() else {
             return Ok(Err(store::Error::NoSuchStore));
         };
         let bucket = accessor.with(|mut access| access.get().table.push(Bucket { topic }))?;
@@ -244,7 +244,7 @@ fn reach<T>(
     accessor: &Accessor<T, Served>,
     bucket: &Resource<Bucket>,
     how: Use,
-) -> wasmtime::Result<Result<(Context, Topic), store::Error>> {
+) -> wasmtime::Result<Result<(Context, TopicName), store::Error>> {
     let (access, topic) = accessor.with(|mut access| -> wasmtime::Result<_> {
         let view = access.get();
         Ok((view.access.clone(), view.table.get(bucket)?.topic.clone()))
@@ -265,12 +265,12 @@ fn refused(error: Error) -> store::Error {
 }
 
 /// Returns the condition that holds while `key`'s newest event is still `read`.
-fn unchanged(read: Option<&Event>) -> When {
+fn unchanged(read: Option<&Record>) -> When {
     read.map_or(When::Absent, |event| When::At(event.offset))
 }
 
 /// Returns a put of `value` at `key` of `topic`.
-fn put(topic: &Topic, key: String, value: Option<Vec<u8>>, when: Option<When>) -> Put {
+fn put(topic: &TopicName, key: String, value: Option<Vec<u8>>, when: Option<When>) -> Put {
     Put {
         topic: topic.clone(),
         key,
@@ -280,7 +280,7 @@ fn put(topic: &Topic, key: String, value: Option<Vec<u8>>, when: Option<When>) -
 }
 
 /// Returns the value of `key` as `access` reads it.
-async fn value(access: &Context, topic: &Topic, key: &str) -> Result<Option<Vec<u8>>, Error> {
+async fn value(access: &Context, topic: &TopicName, key: &str) -> Result<Option<Vec<u8>>, Error> {
     Ok(access
         .newest(topic, key)
         .await?
@@ -288,7 +288,7 @@ async fn value(access: &Context, topic: &Topic, key: &str) -> Result<Option<Vec<
 }
 
 /// Appends the removal of each of `keys` that holds a value.
-async fn remove(access: &Context, topic: &Topic, keys: Vec<String>) -> Result<(), Error> {
+async fn remove(access: &Context, topic: &TopicName, keys: Vec<String>) -> Result<(), Error> {
     let mut puts = Vec::new();
     for key in keys {
         if value(access, topic, &key).await?.is_some() {
@@ -305,7 +305,7 @@ async fn remove(access: &Context, topic: &Topic, keys: Vec<String>) -> Result<()
 /// condition holds, and returns the sum.
 async fn increment(
     access: &Context,
-    topic: &Topic,
+    topic: &TopicName,
     key: String,
     delta: i64,
 ) -> Result<i64, store::Error> {

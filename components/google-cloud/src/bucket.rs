@@ -63,7 +63,7 @@ pub(crate) fn held(held: &wire::Bucket, locket: &Locket) -> Held<Stored> {
             location: held.location.to_ascii_uppercase(),
             class: held.storage_class.to_ascii_uppercase(),
         },
-        marked: locket.labels(&held.labels) && !held.labels.contains_key(HOST),
+        owned: locket.labels(&held.labels) && !held.labels.contains_key(HOST),
     }
 }
 
@@ -80,31 +80,20 @@ pub(crate) fn resource(bucket: &Stored) -> Resource {
     }
 }
 
-/// The provider of the locket's workload identity pool: its writers' tokens' issuer.
-pub(crate) const PROVIDER: &str = "locket";
-
 /// Google's Security Token Service, which exchanges a host's token for an access token.
 const EXCHANGE: &str = "https://sts.googleapis.com/v1/token";
 
-/// Returns the workload identity pool of `locket`: `locket-<name>`.
-pub(crate) fn pool(locket: &Locket) -> String {
-    format!("locket-{}", locket.name)
-}
-
-/// Returns what the services of `bucket`'s host need to write `stored`, the Cloud Storage bucket
-/// it is in the project numbered `number`, for `locket`: its URL, the audience of the pool's
-/// provider, and an `external_account` credential that exchanges the token `secrets` keeps in the
-/// bucket's directory as `token`.
+/// Returns what the writer of `bucket` needs to write `stored`, the Cloud Storage bucket it is in
+/// the project numbered `number`, for `locket`: its URL, the audience of the locket's pool's
+/// provider ([`pool`](crate::pool)), and an `external_account` credential that exchanges the
+/// token `secrets` keeps in the bucket's directory as `token`.
 pub(crate) fn access(
     bucket: &Bucket,
     stored: &Stored,
     number: &str,
     locket: &Locket,
 ) -> BucketAccess {
-    let audience = format!(
-        "//iam.googleapis.com/projects/{number}/locations/global/workloadIdentityPools/{}/providers/{PROVIDER}",
-        pool(locket)
-    );
+    let audience = crate::pool::audience(number, locket);
     let credential = json!({
         "type": "external_account",
         "audience": audience,
@@ -151,7 +140,9 @@ mod tests {
         Bucket {
             host: host.into(),
             name: name.into(),
+            writer: format!("component:secrets@{host}"),
             key: String::new(),
+            issuer: "https://relay.example.org".into(),
             directory: format!("/run/secrets/buckets/{name}"),
         }
     }

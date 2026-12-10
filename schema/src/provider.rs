@@ -371,7 +371,7 @@ impl Change {
     }
 }
 
-/// Returns the changes that make an account holding `held` of what the locket marked hold
+/// Returns the changes that make an account holding `held` of what the locket owns hold
 /// `stated`.
 ///
 /// A thing is its kind and its name: a held thing of a stated one's name is updated to it, unless

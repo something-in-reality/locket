@@ -11,6 +11,6 @@ relay-access = "7844"
 [grants]
 key = true
 state = true
-sockets = { listen = [80, 443], loopback = ["relay-access"], connect = ["127.0.0.1:7843"], network = true }
+sockets = { listen = [80, 443], loopback = ["relay-access"], connect = ["127.0.0.1:7843"], hostnames = true }
 http = ["acme-v02.api.letsencrypt.org"]
 topics = { "locket:declaration@2" = ["read", "watch"], "locket:certificate@1" = ["read", "watch", "produce"] }

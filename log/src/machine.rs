@@ -34,9 +34,9 @@ use crate::consensus::{
     Command, Entry, LogId, Membership, Outcome, Snapshot, SnapshotMeta, Types, decode, encode,
     minted,
 };
-use schema::{Keep, Principal, Topic};
+use schema::{Principal, Retention, TopicName};
 
-use crate::event::{Event, Offset, Put, When, from_key, to_key};
+use crate::event::{Offset, Put, Record, When, from_key, to_key};
 
 /// The kind of a topic's keyspace of events.
 const EVENTS: &str = "topic";
@@ -92,8 +92,8 @@ struct Stored {
 
 impl Stored {
     /// Returns the event of `topic` at `offset` this is.
-    fn event(self, topic: &Topic, offset: Offset) -> Event {
-        Event {
+    fn event(self, topic: &TopicName, offset: Offset) -> Record {
+        Record {
             topic: topic.clone(),
             offset,
             key: self.key,
@@ -117,8 +117,8 @@ struct Counters {
 #[derive(Debug, Serialize, Deserialize)]
 enum Frame {
     Counters(Counters),
-    Keep(Topic, Keep),
-    Event(Topic, Offset, Stored),
+    Retention(TopicName, Retention),
+    Record(TopicName, Offset, Stored),
     End,
 }
 
@@ -191,7 +191,7 @@ impl Machine {
     }
 
     /// Returns the name of `topic`'s keyspace of `kind` in the current generation.
-    fn name(&self, kind: &str, topic: &Topic) -> String {
+    fn name(&self, kind: &str, topic: &TopicName) -> String {
         named(self.generation.load(Ordering::SeqCst), kind, topic)
     }
 
@@ -232,7 +232,7 @@ impl Machine {
     }
 
     /// Returns the newest event of `key` on `topic`, or `None` where the key holds none.
-    pub(crate) fn get(&self, topic: &Topic, key: &str) -> io::Result<Option<Event>> {
+    pub(crate) fn get(&self, topic: &TopicName, key: &str) -> io::Result<Option<Record>> {
         let _reading = self.reading();
         let Some((offset, stored)) = self.newest(topic, key)? else {
             return Ok(None);
@@ -244,7 +244,7 @@ impl Machine {
     /// after `after` where given.
     pub(crate) fn keys(
         &self,
-        topic: &Topic,
+        topic: &TopicName,
         after: Option<&str>,
         limit: usize,
     ) -> io::Result<Vec<String>> {
@@ -277,10 +277,10 @@ impl Machine {
     /// Returns up to `limit` of the events of `topic` at or after `from`, in order.
     pub(crate) fn range(
         &self,
-        topic: &Topic,
+        topic: &TopicName,
         from: Offset,
         limit: usize,
-    ) -> io::Result<Vec<Event>> {
+    ) -> io::Result<Vec<Record>> {
         let _reading = self.reading();
         let Some(events) = self.existing(&self.name(EVENTS, topic))? else {
             return Ok(Vec::new());
@@ -297,7 +297,7 @@ impl Machine {
     }
 
     /// Returns the time of the oldest event of `topic`, or `None` where it holds none.
-    pub(crate) fn oldest(&self, topic: &Topic) -> io::Result<Option<u64>> {
+    pub(crate) fn oldest(&self, topic: &TopicName) -> io::Result<Option<u64>> {
         let _reading = self.reading();
         let Some(events) = self.existing(&self.name(EVENTS, topic))? else {
             return Ok(None);
@@ -310,13 +310,13 @@ impl Machine {
     }
 
     /// Returns what each topic keeps, of those that keep other than every event.
-    pub(crate) fn keeps(&self) -> io::Result<BTreeMap<Topic, Keep>> {
+    pub(crate) fn keeps(&self) -> io::Result<BTreeMap<TopicName, Retention>> {
         keeps_in(&self.db.snapshot(), &self.state)
     }
 
     /// Returns the newest event of `key` on `topic` and its offset, or `None` where the key
     /// holds none.
-    fn newest(&self, topic: &Topic, key: &str) -> io::Result<Option<(Offset, Stored)>> {
+    fn newest(&self, topic: &TopicName, key: &str) -> io::Result<Option<(Offset, Stored)>> {
         let (Some(index), Some(events)) = (
             self.existing(&self.name(KEYS, topic))?,
             self.existing(&self.name(EVENTS, topic))?,
@@ -363,13 +363,13 @@ impl Machine {
             EntryPayload::Normal(Command::Append { author, time, puts }) => {
                 self.append(&mut batch, counters, &author, time, puts)?
             }
-            EntryPayload::Normal(Command::Keep { topic, keep }) => {
-                if keep == Keep::Newest {
+            EntryPayload::Normal(Command::Retention { topic, keep }) => {
+                if keep == Retention::Compact {
                     self.supersede(&topic)?;
                 }
                 match keep {
-                    Keep::Every => batch.remove(&self.state, keep_key(&topic)),
-                    Keep::Newest | Keep::Period(_) => {
+                    Retention::Forever => batch.remove(&self.state, keep_key(&topic)),
+                    Retention::Compact | Retention::Period(_) => {
                         batch.insert(&self.state, keep_key(&topic), encode(&keep));
                     }
                 }
@@ -434,7 +434,7 @@ impl Machine {
         let mut keeps = BTreeMap::new();
         for (topic, offset, stored) in events {
             let superseded = !stored.key.is_empty()
-                && self.kept(&mut keeps, &topic)? == Keep::Newest
+                && self.kept(&mut keeps, &topic)? == Retention::Compact
                 && newest.get(&(topic.clone(), stored.key.clone())) != Some(&offset);
             if !superseded {
                 let keyspace = self.keyspace(&self.name(EVENTS, &topic))?;
@@ -446,7 +446,7 @@ impl Machine {
             let previous = index.get(index_key(&key)).map_err(io::Error::other)?;
             if let Some(previous) = previous
                 && !key.is_empty()
-                && self.kept(&mut keeps, &topic)? == Keep::Newest
+                && self.kept(&mut keeps, &topic)? == Retention::Compact
             {
                 batch.remove(&self.keyspace(&self.name(EVENTS, &topic))?, previous);
             }
@@ -456,18 +456,22 @@ impl Machine {
     }
 
     /// Returns what `topic` keeps, read once into `keeps`.
-    fn kept(&self, keeps: &mut BTreeMap<Topic, Keep>, topic: &Topic) -> io::Result<Keep> {
+    fn kept(
+        &self,
+        keeps: &mut BTreeMap<TopicName, Retention>,
+        topic: &TopicName,
+    ) -> io::Result<Retention> {
         if let Some(keep) = keeps.get(topic) {
             return Ok(*keep);
         }
         let stored = read(&self.db.snapshot(), &self.state, &keep_key(topic))?;
-        let keep = stored.unwrap_or(Keep::Every);
+        let keep = stored.unwrap_or(Retention::Forever);
         keeps.insert(topic.clone(), keep);
         Ok(keep)
     }
 
     /// Removes each event of `topic` that is not its key's newest, but those of the empty key.
-    fn supersede(&self, topic: &Topic) -> io::Result<()> {
+    fn supersede(&self, topic: &TopicName) -> io::Result<()> {
         let (Some(index), Some(events)) = (
             self.existing(&self.name(KEYS, topic))?,
             self.existing(&self.name(EVENTS, topic))?,
@@ -487,7 +491,7 @@ impl Machine {
 
     /// Removes the events of `topic` stamped before `before`: from its oldest, up to the first
     /// stamped at or after, as times rise with offsets.
-    fn expire(&self, topic: &Topic, before: u64) -> io::Result<()> {
+    fn expire(&self, topic: &TopicName, before: u64) -> io::Result<()> {
         let Some(events) = self.existing(&self.name(EVENTS, topic))? else {
             return Ok(());
         };
@@ -511,7 +515,7 @@ impl Machine {
     }
 
     /// Returns the topics of `generation`.
-    fn topics(&self, generation: u64) -> io::Result<BTreeSet<Topic>> {
+    fn topics(&self, generation: u64) -> io::Result<BTreeSet<TopicName>> {
         let prefix = format!("{generation}.{EVENTS}.");
         self.db
             .list_keyspace_names()
@@ -552,13 +556,13 @@ impl Machine {
         let mut out = BufWriter::new(File::create(&partial)?);
         write_frame(&mut out, &Frame::Counters(counters_in(view, &self.state)?))?;
         for (topic, keep) in keeps_in(view, &self.state)? {
-            write_frame(&mut out, &Frame::Keep(topic, keep))?;
+            write_frame(&mut out, &Frame::Retention(topic, keep))?;
         }
         for topic in self.topics(generation)? {
             let events = self.keyspace(&named(generation, EVENTS, &topic))?;
             for item in view.iter(&events) {
                 let (key, value) = item.into_inner().map_err(io::Error::other)?;
-                let event = Frame::Event(topic.clone(), offset_of(&key)?, decode(&value)?);
+                let event = Frame::Record(topic.clone(), offset_of(&key)?, decode(&value)?);
                 write_frame(&mut out, &event)?;
             }
         }
@@ -605,10 +609,10 @@ impl Machine {
         loop {
             match read_frame(&mut input)? {
                 Frame::Counters(read) => counters = read,
-                Frame::Keep(topic, keep) => {
+                Frame::Retention(topic, keep) => {
                     keeps.insert(topic, keep);
                 }
-                Frame::Event(topic, offset, stored) => {
+                Frame::Record(topic, offset, stored) => {
                     let index = self.keyspace(&named(generation, KEYS, &topic))?;
                     let key = index_key(&stored.key);
                     pass.set(&index, key, to_key(offset).to_vec())?;
@@ -869,12 +873,12 @@ pub(crate) async fn blocking<T: Send + 'static>(
 }
 
 /// Returns the name of `topic`'s keyspace of `kind` in `generation`.
-fn named(generation: u64, kind: &str, topic: &Topic) -> String {
+fn named(generation: u64, kind: &str, topic: &TopicName) -> String {
     format!("{generation}.{kind}.{topic}")
 }
 
 /// Returns the key in `state` of what `topic` keeps.
-fn keep_key(topic: &Topic) -> String {
+fn keep_key(topic: &TopicName) -> String {
     format!("{KEEP}{topic}")
 }
 
@@ -913,7 +917,7 @@ fn counters_in(view: &impl Readable, state: &Keyspace) -> io::Result<Counters> {
 }
 
 /// Returns what each topic keeps that `state` names, as `view` holds it.
-fn keeps_in(view: &impl Readable, state: &Keyspace) -> io::Result<BTreeMap<Topic, Keep>> {
+fn keeps_in(view: &impl Readable, state: &Keyspace) -> io::Result<BTreeMap<TopicName, Retention>> {
     let mut keeps = BTreeMap::new();
     for item in view.prefix(state, KEEP) {
         let (key, value) = item.into_inner().map_err(io::Error::other)?;
@@ -1032,7 +1036,7 @@ mod tests {
     }
 
     /// Returns the offsets of the events of `topic`.
-    fn offsets(machine: &Machine, topic: &Topic) -> Vec<u64> {
+    fn offsets(machine: &Machine, topic: &TopicName) -> Vec<u64> {
         let events = machine
             .range(topic, Offset::default(), usize::MAX)
             .expect("events");
@@ -1067,7 +1071,7 @@ mod tests {
             run(append(5, fresh)),
             Outcome::Appended(Offset::from(1)..Offset::from(3))
         );
-        let topic: Topic = "a:b".parse().expect("a topic");
+        let topic: TopicName = "a:b".parse().expect("a topic");
         let held = machine
             .range(&topic, Offset::default(), 10)
             .expect("events");
@@ -1113,7 +1117,7 @@ mod tests {
     #[test]
     fn retention_leaves_what_a_topic_keeps() {
         let (machine, _dir) = machine();
-        let topic: Topic = "a:b".parse().expect("a topic");
+        let topic: TopicName = "a:b".parse().expect("a topic");
         let run = |command| apply(&machine, command);
         let puts = vec![
             put("a:b", "x", "1", None),
@@ -1122,11 +1126,11 @@ mod tests {
         ];
         run(append(1_000, puts));
         run(append(2_000, vec![put("a:b", "x", "2", None)]));
-        let keep = |keep| Command::Keep {
+        let keep = |keep| Command::Retention {
             topic: topic.clone(),
             keep,
         };
-        run(keep(Keep::Newest));
+        run(keep(Retention::Compact));
         assert_eq!(offsets(&machine, &topic), [1, 2, 3]);
         let removal = Put {
             value: None,
@@ -1151,7 +1155,7 @@ mod tests {
             before: 3_500,
         });
         assert_eq!(machine.get(&topic, "x").expect("a read"), None);
-        run(keep(Keep::Every));
+        run(keep(Retention::Forever));
         assert!(machine.keeps().expect("the keeps").is_empty());
     }
 
@@ -1162,9 +1166,9 @@ mod tests {
         let (source, _source_dir) = machine();
         let (target, _target_dir) = machine();
         apply(&target, append(1, vec![put("a:z", "q", "1", None)]));
-        let keep = Command::Keep {
+        let keep = Command::Retention {
             topic: "a:b".parse().expect("a topic"),
-            keep: Keep::Period(1),
+            keep: Retention::Period(1),
         };
         apply(&source, keep);
         for time in 1..4 {
@@ -1185,7 +1189,7 @@ mod tests {
         target.install(&built.meta, received).expect("installed");
         assert_eq!(target.generation.load(Ordering::SeqCst), 1);
         for topic in ["a:b", "a:c", "a:z"] {
-            let topic: Topic = topic.parse().expect("a topic");
+            let topic: TopicName = topic.parse().expect("a topic");
             assert_eq!(offsets(&target, &topic), offsets(&source, &topic));
             assert_eq!(
                 target.keys(&topic, None, 10).expect("keys"),

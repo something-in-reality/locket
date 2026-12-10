@@ -1,8 +1,8 @@
-//! What the log holds and is asked to append: an [`Event`] at an [`Offset`], and a [`Put`],
+//! What the log holds and is asked to append: a [`Record`] at an [`Offset`], and a [`Put`],
 //! conditional on [`When`]. The log hands them to the kernel and to `object`.
 //!
 //! An event of one of locket's topics is put by [`Put::set`], [`Put::publish`] and
-//! [`Put::delete`], and read back as its type by [`Event::decode`].
+//! [`Put::delete`], and read back as its type by [`Record::decode`].
 //!
 //! `log` runs on every host: a client everywhere, and the store on the store hosts.
 
@@ -11,7 +11,7 @@ use std::fmt;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::{Principal, Result, Topic};
+use crate::{Principal, Result, TopicName};
 
 /// A position in the log: one sequence across every topic, from zero. A topic's offsets
 /// therefore have gaps.
@@ -56,9 +56,9 @@ impl fmt::Display for Offset {
 
 /// One record of the log, its value a `V`: the bytes appended, or a topic's event decoded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Event<V = Vec<u8>> {
+pub struct Record<V = Vec<u8>> {
     /// The topic it is on.
-    pub topic: Topic,
+    pub topic: TopicName,
     /// Its position in the log.
     pub offset: Offset,
     /// The key it is the value of: the empty key for an event published with none.
@@ -71,15 +71,15 @@ pub struct Event<V = Vec<u8>> {
     pub time: u64,
 }
 
-impl Event {
+impl Record {
     /// Returns the event with its value decoded as a `V`.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Reject`](crate::Error::Reject) where the value is not postcard of a `V`.
-    pub fn decode<V: DeserializeOwned>(self) -> Result<Event<V>> {
+    pub fn decode<V: DeserializeOwned>(self) -> Result<Record<V>> {
         let value = self.value.as_deref().map(crate::decode).transpose()?;
-        Ok(Event {
+        Ok(Record {
             topic: self.topic,
             offset: self.offset,
             key: self.key,
@@ -94,7 +94,7 @@ impl Event {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Put {
     /// The topic to append to.
-    pub topic: Topic,
+    pub topic: TopicName,
     /// The key the event is the value of: the empty key for an event published with none.
     pub key: String,
     /// The value; `None` removes the key.
@@ -170,8 +170,8 @@ mod tests {
     use crate::{Event as _, Name, Placement};
 
     /// Returns the event `put` appends, at offset 7.
-    fn appended(put: Put) -> Event {
-        Event {
+    fn appended(put: Put) -> Record {
+        Record {
             topic: put.topic,
             offset: Offset::from(7),
             key: put.key,

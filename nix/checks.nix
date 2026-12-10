@@ -5,7 +5,7 @@
 #   locket and its name where a chain states the name twice; the flake's `locket` is each locket's
 #   file as nix reads it and each host as it evaluates, as fixture/locket.json states them, with
 #   each host's system its toplevel's store path and derivation; a host's system installs its
-#   membership; on Linux, the base image evaluates.
+#   host file; on Linux, the base image evaluates.
 # - `modules`: a NixOS host keeps the kernel's state directory and hjem's manifest, and its
 #   pre-switch check reads what the host keeps; a unit that loads a sealed file starts once it is
 #   written, and is restarted each time it changes where multi-user.target wants it and only
@@ -58,11 +58,11 @@
         name:
         (fixture.nixosConfigurations // fixture.darwinConfigurations // chain.nixosConfigurations).${name};
 
-      # Whether `system` installs `membership` as its membership.
+      # Whether `system` installs `file` as its host file.
       installs =
-        system: membership:
-        "${system.config.environment.etc."locket/membership.toml".source}"
-        == "${(system.pkgs.formats.toml { }).generate "membership.toml" membership}";
+        system: file:
+        "${system.config.environment.etc."locket/host.toml".source}"
+        == "${(system.pkgs.formats.toml { }).generate "host.toml" file}";
 
       # The check that holds where each of `holds` does, and otherwise names each that does not.
       verdict =
@@ -118,9 +118,9 @@
           ) (lib.attrNames fixture.locket.hosts.fixture);
           got = lib.mapAttrs (_: host: host.system) fixture.locket.hosts.fixture;
         };
-        "a host's system installs its membership: its locket's name, its own, and its locket's relay" =
+        "a host's system installs its host file: its locket's name, its own, and its locket's relay" =
           let
-            got = lib.filterAttrs (name: membership: !installs (configuration name) membership) {
+            got = lib.filterAttrs (name: file: !installs (configuration name) file) {
               exeter = {
                 locket = "fixture";
                 host = "exeter";

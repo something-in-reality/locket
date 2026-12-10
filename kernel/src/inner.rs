@@ -78,7 +78,7 @@ impl Identity {
                 source: Source::Native,
                 world,
                 hosts: Vec::new(),
-                names: Vec::new(),
+                hostnames: Vec::new(),
                 settings: BTreeMap::new(),
                 grants,
                 memory: 0,
@@ -275,7 +275,7 @@ impl Inner {
         .map_err(crate::Error::Object)?;
         let ssh = match &identity {
             Identity::Host(credential) => {
-                let keys = ssh::Keys::from(credential.seed());
+                let keys = ssh::ServerKeys::new(credential.seed(), credential.locket());
                 let server = ssh::Server::new(state.join(native::SSH), &keys);
                 Some(server.map_err(crate::Error::Ssh)?)
             }
@@ -847,7 +847,7 @@ mod tests {
             source: Source::Release,
             world: World::default(),
             hosts: vec![names.host.clone()],
-            names: Vec::new(),
+            hostnames: Vec::new(),
             settings: BTreeMap::new(),
             grants: Grants::default(),
             memory: 16 << 20,
@@ -858,7 +858,7 @@ mod tests {
             system: None,
             machine: None,
             objects: None,
-            network: BTreeMap::new(),
+            hostnames: BTreeMap::new(),
         };
         let mut declaration = Declaration {
             locket: names.locket.clone(),

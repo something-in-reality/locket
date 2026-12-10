@@ -387,7 +387,7 @@ type End = std::result::Result<(), String>;
 /// does not grant. A blobstore error is the draft's string: a container the grant does not name
 /// is answered [`Error::Reject`] as it is opened, and any error after [`Error::Retry`].
 pub struct Container {
-    name: schema::Topic,
+    name: schema::TopicName,
     container: Rc<blobstore::container::Container>,
 }
 
@@ -411,7 +411,7 @@ impl Container {
     ///
     /// Returns [`Error::Reject`] where the component is granted no use of the container: the
     /// one error `get-container` answers.
-    pub async fn open(name: &schema::Topic) -> Result<Container> {
+    pub async fn open(name: &schema::TopicName) -> Result<Container> {
         let container = get_container(name.to_string())
             .await
             .map_err(Error::Reject)?;

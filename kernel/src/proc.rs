@@ -12,9 +12,10 @@ use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
 
+use bytes::Bytes;
 use futures::future::BoxFuture;
+use futures::stream::BoxStream;
 use futures::{StreamExt as _, TryStreamExt as _, stream};
-use net::Pipe;
 use schema::Error;
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, BufReader};
 use tokio_util::io::ReaderStream;
@@ -74,7 +75,10 @@ impl Process {
     /// the program exits other than with status 0. Each line of its standard error is logged at
     /// debug level, in the current span. The program is ended where the output is dropped
     /// unread, as its status is.
-    pub fn output(self, input: Pipe) -> Pipe {
+    pub fn output(
+        self,
+        input: BoxStream<'static, schema::Result<Bytes>>,
+    ) -> BoxStream<'static, schema::Result<Bytes>> {
         let Process {
             mut stdin,
             stdout,
@@ -114,7 +118,7 @@ fn exited(status: io::Result<i32>) -> Option<Error> {
 }
 
 /// Returns the bytes `read` reads, to its end or its first error.
-fn chunks(read: Pin<Box<dyn AsyncRead + Send>>) -> Pipe {
+fn chunks(read: Pin<Box<dyn AsyncRead + Send>>) -> BoxStream<'static, schema::Result<Bytes>> {
     let chunks = ReaderStream::new(read).map_err(|error| Error::Retry(error.to_string()));
     Box::pin(chunks)
 }

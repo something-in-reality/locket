@@ -10,8 +10,9 @@ use std::io;
 use anyhow::{Context as _, Result, anyhow};
 use bytes::Bytes;
 use futures::TryStreamExt as _;
+use futures::stream::BoxStream;
 use futures::stream::MapErr;
-use kernel::{Kernel, Message, Pipe};
+use kernel::{Kernel, Message};
 use schema::ssh::Open;
 use schema::{Name, native};
 use tokio::io::{SimplexStream, WriteHalf};
@@ -25,7 +26,10 @@ const BUFFER: usize = 64 * 1024;
 /// A stream to a host's sshd, which `ssh` speaks SSH over: what is written is sshd's standard
 /// input, and what is read its standard output.
 pub type Stream = tokio::io::Join<
-    StreamReader<MapErr<Pipe, fn(schema::Error) -> io::Error>, Bytes>,
+    StreamReader<
+        MapErr<BoxStream<'static, schema::Result<Bytes>>, fn(schema::Error) -> io::Error>,
+        Bytes,
+    >,
     WriteHalf<SimplexStream>,
 >;
 
@@ -35,7 +39,7 @@ pub type Stream = tokio::io::Join<
 pub struct Connection {
     /// The stream.
     pub stream: Stream,
-    keys: ::ssh::Keys,
+    keys: ::ssh::ClientKeys,
     kernel: Kernel,
 }
 
@@ -54,10 +58,10 @@ impl std::fmt::Debug for Connection {
 ///
 /// Returns the errors of the kernel and of the request.
 pub async fn connect(operator: &Operator, host: &Name) -> Result<Connection> {
-    let keys = ::ssh::Keys::from(&operator.seed().child(host));
+    let keys = ::ssh::ClientKeys::new(&operator.seed(), host);
     let kernel = operator.kernel(BTreeMap::new()).await?;
     let (input, writer) = tokio::io::simplex(BUFFER);
-    let input: Pipe =
+    let input: BoxStream<'static, schema::Result<Bytes>> =
         Box::pin(ReaderStream::new(input).map_err(|error| schema::Error::Retry(error.to_string())));
     let message = Message {
         value: Open,

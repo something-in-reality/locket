@@ -3,12 +3,12 @@
 # sandbox, compressed with zstd into `base-<system>.raw.zst`. It boots and runs `locketd`, which
 # takes systemd's credential `locket` (nixos.nix) and waits for its declaration.
 #
-# The ESP holds systemd-boot at the fallback path, one entry booting the system, and its kernel
+# The ESP holds systemd-boot at the fallback path, one entry booting the system, and its Linux
 # and initrd; a machine's credential is written beside them, at `loader/credentials/locket.cred`.
 # The partition `persist` holds the system's closure, nix's database of it, and the system profile
 # with the system as its first generation, so the first boot is an ordinary boot. The first switch
 # writes systemd-boot-builder.py's own entries, and its garbage collection removes the image's
-# entry, kernel and initrd: each file of /EFI/nixos and each entry matching `nixos-.+\.conf` that
+# entry, Linux and initrd: each file of /EFI/nixos and each entry matching `nixos-.+\.conf` that
 # no generation's entry names.
 { self, inputs, ... }:
 {

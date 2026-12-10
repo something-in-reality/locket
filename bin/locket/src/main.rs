@@ -1,6 +1,6 @@
 //! The `locket` command: the operator's kernel, with a person in front of it.
 //!
-//! `status`, `logs` and `ssh` reach the locket this machine is a host of, by the membership its
+//! `status`, `logs` and `ssh` reach the locket this machine is a host of, by the host file its
 //! system installs. Every other command of a locket runs among its files: in the current directory
 //! or the nearest directory above it that holds them. `-C` names the files' directory, and every
 //! command then reads them, so a machine that is no host, or a locket of a chain other than this
@@ -341,7 +341,7 @@ fn within(named: Option<&Path>) -> Result<Within> {
 }
 
 /// Returns the operator of the locket `locket` this machine reaches: by the files `-C` names,
-/// `named`, or else by this machine's membership.
+/// `named`, or else by this machine's host file.
 async fn operator(named: Option<&Path>, locket: Option<&Name>) -> Result<Operator> {
     let (root, machine) = (key::read()?, machine()?);
     let address = within(named)?.address(&machine, locket).await?;
@@ -355,17 +355,17 @@ fn machine() -> Result<Machine> {
 }
 
 /// Returns the release this build of `locket` is installed with: the components of the
-/// directory `LOCKET_COMPONENTS` names, as built or else as set, and the images of the directory
-/// `LOCKET_IMAGES` names, where it is set.
+/// directory `LOCKET_COMPONENTS` names, and the flake `LOCKET_FLAKE` names, each as built or else
+/// as set.
 fn release() -> Result<Release> {
     let components = option_env!("LOCKET_COMPONENTS")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("LOCKET_COMPONENTS").map(PathBuf::from))
         .context("no release: `LOCKET_COMPONENTS` is not set")?;
-    Ok(Release {
-        components,
-        images: std::env::var_os("LOCKET_IMAGES").map(PathBuf::from),
-    })
+    let flake = option_env!("LOCKET_FLAKE")
+        .map(str::to_owned)
+        .or_else(|| std::env::var("LOCKET_FLAKE").ok());
+    Ok(Release { components, flake })
 }
 
 /// Returns the directory of the operator's kernels' state: `locket` in `$XDG_STATE_HOME`, or in

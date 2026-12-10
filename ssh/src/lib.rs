@@ -13,10 +13,10 @@
 //!
 //! # Authentication
 //!
-//! Both keys derive from the host's seed ([`Keys`]). The client accepts the host key the seed
-//! derives and no other, before a user authenticates, so no `known_hosts` exists; it
-//! authenticates with the user key the seed derives, which the host's sshd accepts for each of
-//! the host's users.
+//! Each key is a principal's ([`ServerKeys`], [`ClientKeys`]): the host key the key of the host's
+//! component `ssh`, the user key the operator's. The client accepts that host key and no other,
+//! before a user authenticates, so no `known_hosts` exists; it authenticates with the operator's
+//! key, which the host's sshd accepts for each of the host's users.
 //!
 //! # Shells and commands
 //!
@@ -35,7 +35,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use error::{Error, Result};
-pub use keys::Keys;
+pub use keys::{ClientKeys, ServerKeys};
 pub use server::Server;
 pub use session::{Exit, Session};
 

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::error::Result;
-use crate::keys::Keys;
+use crate::keys::ServerKeys;
 use crate::{OPENSSH, write};
 
 /// The host key's file in the server's directory.
@@ -38,7 +38,7 @@ const CONFIG: &str = "sshd_config";
 /// use identity::{Credential, Host};
 ///
 /// # fn serve(credential: Credential<Host>) -> Result<(), Box<dyn std::error::Error>> {
-/// let keys = ssh::Keys::from(credential.seed());
+/// let keys = ssh::ServerKeys::new(credential.seed(), credential.locket());
 /// let server = ssh::Server::new("/var/lib/locket/ssh", &keys)?;
 /// let session = std::process::Command::new(ssh::sshd())
 ///     .args(server.arguments())
@@ -62,7 +62,7 @@ impl Server {
     /// # Errors
     ///
     /// [`Error::Write`](crate::Error::Write) and [`Error::Key`](crate::Error::Key).
-    pub fn new(directory: impl Into<PathBuf>, keys: &Keys) -> Result<Server> {
+    pub fn new(directory: impl Into<PathBuf>, keys: &ServerKeys) -> Result<Server> {
         let directory = directory.into();
         fs_err::create_dir_all(&directory)?;
         fs_err::set_permissions(&directory, Permissions::from_mode(0o755))?;
@@ -71,7 +71,7 @@ impl Server {
             keys.host_private()?.as_bytes(),
             0o600,
         )?;
-        let authorized = format!("{}\n", keys.user_public()?);
+        let authorized = format!("{}\n", keys.operator_public()?);
         write(
             &directory.join(AUTHORIZED_KEYS),
             authorized.as_bytes(),

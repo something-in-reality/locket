@@ -2,7 +2,7 @@
 //! files: the bootspec [`BOOTSPEC`] and the fstab [`FSTAB`].
 //!
 //! A system whose layout [`reboots`](Layout::reboots) against the running one's is booted into:
-//! `switch-to-configuration` loads no kernel or initrd, and a filesystem in use that the new system
+//! `switch-to-configuration` loads no Linux or initrd, and a filesystem in use that the new system
 //! drops or changes does not stop.
 
 use std::collections::BTreeMap;
@@ -26,17 +26,17 @@ pub struct Layout {
     pub mounts: BTreeMap<String, Mount>,
 }
 
-/// What a system boots, as its bootspec's `org.nixos.bootspec.v1` states it: the kernel's image,
-/// the initrd, and the kernel's command line.
+/// What a system boots, as its bootspec's `org.nixos.bootspec.v1` states it: Linux's image,
+/// the initrd, and Linux's command line.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Boot {
-    /// The kernel's image.
+    /// Linux's image.
     pub kernel: String,
     /// The initrd; none where the system boots without one.
     #[serde(default)]
     pub initrd: Option<String>,
-    /// The kernel's command line, a parameter at a time.
+    /// Linux's command line, a parameter at a time.
     pub kernel_params: Vec<String>,
 }
 
@@ -74,7 +74,7 @@ impl Layout {
     }
 
     /// Returns whether the running system `self` reaches `to` only by a reboot: `to` boots
-    /// another kernel, initrd or command line, or drops or changes a mount of `self`. A `to` that
+    /// another Linux, initrd or command line, or drops or changes a mount of `self`. A `to` that
     /// states no boot or no mounts changes none of it.
     pub fn reboots(&self, to: &Layout) -> bool {
         let boots = to.boot.is_some() && self.boot != to.boot;

@@ -11,7 +11,7 @@ use openraft::type_config::alias::{
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use schema::{Keep, Principal, Topic};
+use schema::{Principal, Retention, TopicName};
 
 use crate::event::{Offset, Put};
 use crate::machine::{Machine, SnapshotFile};
@@ -71,16 +71,16 @@ pub(crate) enum Command {
         puts: Vec<Put>,
     },
     /// Makes `keep` what `topic` keeps, and brings the topic to it.
-    Keep {
+    Retention {
         /// The topic.
-        topic: Topic,
+        topic: TopicName,
         /// What it keeps.
-        keep: Keep,
+        keep: Retention,
     },
     /// Removes the events of `topic` stamped before `before`.
     Expire {
         /// The topic.
-        topic: Topic,
+        topic: TopicName,
         /// The time, in milliseconds since the Unix epoch, the events kept are stamped at or
         /// after.
         before: u64,
@@ -93,7 +93,7 @@ impl fmt::Display for Command {
             Command::Append { author, puts, .. } => {
                 write!(f, "append of {} events by {author}", puts.len())
             }
-            Command::Keep { topic, keep } => write!(f, "{topic} keeps {keep:?}"),
+            Command::Retention { topic, keep } => write!(f, "{topic} keeps {keep:?}"),
             Command::Expire { topic, before } => write!(f, "expiry of {topic} before {before}"),
         }
     }

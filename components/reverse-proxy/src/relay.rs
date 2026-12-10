@@ -193,7 +193,7 @@ mod tests {
                     system: None,
                     machine: None,
                     objects: None,
-                    network: BTreeMap::new(),
+                    hostnames: BTreeMap::new(),
                 },
             )]),
             logs: Vec::new(),

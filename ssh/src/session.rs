@@ -16,7 +16,9 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::error::{Error, Result};
-use crate::keys::Keys;
+use crate::keys::ClientKeys;
+#[cfg(test)]
+use crate::keys::ServerKeys;
 
 /// The interval of keepalives while the host sends nothing, OpenSSH's `ServerAliveInterval`:
 /// nothing else ends a session with a guest that was reset.
@@ -50,8 +52,8 @@ const SSH_VDISABLE: u32 = 255;
 /// #     stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 /// #     locket: Seed<Locket>,
 /// # ) -> ssh::Result<()> {
-/// let host = locket.child(&"dev-3".parse().expect("a name"));
-/// let session = ssh::Session::connect(stream, &ssh::Keys::from(&host), "root").await?;
+/// let keys = ssh::ClientKeys::new(&locket, &"dev-3".parse().expect("a name"));
+/// let session = ssh::Session::connect(stream, &keys, "root").await?;
 /// let argv = ["uname".to_owned(), "-a".to_owned()];
 /// let exit = session.attach(&argv).await?;
 /// session.close().await?;
@@ -75,7 +77,7 @@ impl Session {
     /// # Errors
     ///
     /// [`Error::HostKey`], [`Error::Handshake`] and [`Error::Refused`].
-    pub async fn connect<S>(stream: S, keys: &Keys, user: &str) -> Result<Session>
+    pub async fn connect<S>(stream: S, keys: &ClientKeys, user: &str) -> Result<Session>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
@@ -86,7 +88,7 @@ impl Session {
                 russh::Error::UnknownKey => Error::HostKey,
                 source => Error::Handshake(source),
             })?;
-        let key = PrivateKeyWithHashAlg::new(Arc::new(keys.user_key().clone()), None);
+        let key = PrivateKeyWithHashAlg::new(Arc::new(keys.operator_key().clone()), None);
         let authenticated = handle
             .authenticate_publickey(user, key)
             .await

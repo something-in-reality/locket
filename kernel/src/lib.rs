@@ -1,7 +1,7 @@
 //! The kernel: the one native program on a host, and a library in the command.
 //!
 //! A kernel does one thing: it delivers a request from a principal to the export a route binds.
-//! A request is the call of one function of an interface: its values, and a [`Pipe`] for each
+//! A request is the call of one function of an interface: its values, and a `BoxStream` for each
 //! stream among them ([`Message`]). It is answered by an instance's export on this kernel, by a
 //! native component, or by another kernel reached on the kernel's [`net::Endpoint`]. Every request
 //! is admitted in one place, by the declaration: from a component, where the declaration places it
@@ -107,6 +107,7 @@ mod names;
 mod native;
 mod pipe;
 mod proc;
+mod send;
 mod setting;
 mod signer;
 mod state;
@@ -116,7 +117,7 @@ mod web;
 mod wire;
 
 pub use clock::SystemClock;
-pub use net::{Message, Pipe};
+pub use net::Message;
 pub use object::Room;
 pub use proc::{Command, Proc, Process, SystemProc};
 

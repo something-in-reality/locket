@@ -1,7 +1,7 @@
 //! What locket signs, logs and sends.
 //!
-//! The [`Declaration`](declaration::Declaration) and the routes it derives; the [`Topic`]s of the
-//! log and what each [`Keep`]s; the [`Principal`] of a request; the [`Event`]s of locket's topics
+//! The [`Declaration`](declaration::Declaration) and the routes it derives; the [`TopicName`]s of the
+//! log and what each [`Retention`]s; the [`Principal`] of a request; the [`Event`]s of locket's topics
 //! ([`certificate`], [`kernel`], [`log`], [`nix`], [`object`]); the requests native components send
 //! each other ([`native`], [`ssh`]); and the values of the providers' interfaces ([`provider`]).
 //! Each is postcard on the wire and at rest, and a test beside each pins its [`schema_hash`].
@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 pub use identity::{self, Name};
 pub use object::Hash;
 pub use report::Report;
-pub use topic::{Keep, Topic};
+pub use topic::{Retention, TopicName};
 
 use declaration::Signed;
 
@@ -234,7 +234,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// [`schema_hash`].
 pub trait Event: Serialize + DeserializeOwned + Schema {
     /// The topic, by name and major version: `locket:build@1`.
-    const TOPIC: Topic;
+    const TOPIC: TopicName;
 
     /// The key the topic holds its newest event by: a type written and parsed as a string,
     /// through `Display` and `FromStr`, or `()` where the topic's events have no key.
@@ -248,14 +248,14 @@ pub trait Event: Serialize + DeserializeOwned + Schema {
 const PERIOD: u64 = 30 * 24 * 60 * 60;
 
 /// Returns each of locket's own topics, and what it keeps.
-pub fn keep() -> [(Topic, Keep); 6] {
+pub fn retention() -> [(TopicName, Retention); 6] {
     [
-        (Signed::TOPIC, Keep::Every),
-        (nix::Build::TOPIC, Keep::Period(PERIOD)),
-        (nix::Switch::TOPIC, Keep::Period(PERIOD)),
-        (kernel::Status::TOPIC, Keep::Newest),
-        (kernel::Diagnostic::TOPIC, Keep::Period(PERIOD)),
-        (certificate::Certificate::TOPIC, Keep::Newest),
+        (Signed::TOPIC, Retention::Forever),
+        (nix::Build::TOPIC, Retention::Period(PERIOD)),
+        (nix::Switch::TOPIC, Retention::Period(PERIOD)),
+        (kernel::Status::TOPIC, Retention::Compact),
+        (kernel::Diagnostic::TOPIC, Retention::Period(PERIOD)),
+        (certificate::Certificate::TOPIC, Retention::Compact),
     ]
 }
 
@@ -351,8 +351,8 @@ mod tests {
 
     #[test]
     fn each_of_locket_s_topics_is_kept_once() {
-        let topics: BTreeSet<Topic> = keep().into_iter().map(|(topic, _)| topic).collect();
-        assert_eq!(topics.len(), keep().len());
+        let topics: BTreeSet<TopicName> = retention().into_iter().map(|(topic, _)| topic).collect();
+        assert_eq!(topics.len(), retention().len());
     }
 
     #[test]

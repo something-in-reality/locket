@@ -85,14 +85,14 @@ pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
                     drop(answer.send(answered));
                 });
             }
-            Incoming::Stream { peer, alpn, stream } if inner.member(peer) => {
+            Incoming::BiStream { peer, alpn, stream } if inner.member(peer) => {
                 if alpn == log::ALPN {
                     let from = inner.principal(peer, &Name::from_static(native::LOG));
                     let log = inner.natives.log.clone();
                     tokio::spawn(async move { log.serve(from, stream).await });
                 }
             }
-            Incoming::Stream { .. } => {}
+            Incoming::BiStream { .. } => {}
         }
     }
 }

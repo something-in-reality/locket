@@ -69,7 +69,7 @@ async fn built() -> Test {
     for (name, host) in [("site", EDGE), ("prover", WORKER)] {
         builder = place(builder, name, &example(name), &[host], &[]);
     }
-    builder = builder.edit("site", |site| site.names = vec![NAME.into()]);
+    builder = builder.edit("site", |site| site.hostnames = vec![NAME.into()]);
     let locket = builder.build().await;
     within(60, locket.running()).await;
     Test::new(locket, directory, ())

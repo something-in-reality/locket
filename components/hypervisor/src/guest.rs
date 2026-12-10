@@ -2,7 +2,7 @@
 //! made each as, which of them the locket made, and how a plan shows each.
 //!
 //! A guest's own directory, `<host>/`, holds its disk, [`DISK`], which the Mac's hypervisor boots
-//! once it exists, and [`MADE`], what the provider made it as, which marks it as the locket's. A
+//! once it exists, and [`MADE`], what the provider made it as, which names the locket as its owner. A
 //! disk is written beside its place, as [`PART`], and renamed there once whole, so the hypervisor
 //! never boots part of one.
 
@@ -74,8 +74,8 @@ pub(crate) fn settings(machine: &Machine) -> Result<Settings> {
 /// What the provider made a guest as.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Made {
-    /// The mark of the locket that made it.
-    pub(crate) mark: String,
+    /// The owner: the locket that made it.
+    pub(crate) owner: String,
     pub(crate) platform: Platform,
     /// Its table of settings, as it was stated.
     pub(crate) settings: String,
@@ -85,10 +85,10 @@ pub(crate) struct Made {
 }
 
 impl Made {
-    /// Returns what `machine` is made as, by the locket marked `mark`.
-    pub(crate) fn of(machine: &Machine, mark: &str) -> Made {
+    /// Returns what `machine` is made as, by the locket `owner` names.
+    pub(crate) fn of(machine: &Machine, owner: &str) -> Made {
         Made {
-            mark: mark.to_owned(),
+            owner: owner.to_owned(),
             platform: machine.platform,
             settings: machine.settings.clone(),
             image: machine.image.clone(),
@@ -154,31 +154,31 @@ pub(crate) fn check(stated: &[Machine]) -> Result<()> {
 }
 
 /// Returns whether the locket `locket` made the guest of `found`: what it was made as holds the
-/// locket's mark.
+/// locket as its owner.
 pub(crate) fn ours(found: &Found, locket: &Id<Locket>) -> bool {
-    (found.made.as_ref()).is_some_and(|made| provider::is_mark(&made.mark, locket))
+    (found.made.as_ref()).is_some_and(|made| provider::is_owner(&made.owner, locket))
 }
 
 /// Returns the guests of `found`, each with whether the locket `locket` made it: each whose
-/// directory holds a disk and its mark, as it was made, and each directory without its mark,
-/// which no guest of the locket's may take. A directory the locket marked that holds no disk is
+/// directory holds a disk and its owner, as it was made, and each directory without its owner,
+/// which no guest of the locket's may take. A directory the locket owned that holds no disk is
 /// a guest half made, which a plan makes again.
 pub(crate) fn held(found: &[Found], locket: &Id<Locket>) -> Vec<Held<Machine>> {
     let held = found.iter().filter_map(|found| {
         if ours(found, locket) {
             let made = found.made.clone()?.machine(found.host.clone());
-            return found.disk.then(|| Held::marked(made));
+            return found.disk.then(|| Held::owned(made));
         }
         Some(Held {
-            thing: unmarked(&found.host),
-            marked: false,
+            thing: unowned(&found.host),
+            owned: false,
         })
     });
     held.collect()
 }
 
-/// Returns the guest of a directory `host` the locket did not mark, as a plan names it.
-fn unmarked(host: &str) -> Machine {
+/// Returns the guest of a directory `host` the locket does not own, as a plan names it.
+fn unowned(host: &str) -> Machine {
     Machine {
         host: host.to_owned(),
         platform: Platform::Aarch64Linux,
@@ -245,7 +245,7 @@ mod tests {
         let id: Id<Locket> = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
             .parse()
             .expect("RFC 8032's public key");
-        provider::mark(&id)
+        provider::owner(&id)
     }
 
     fn found(host: &str, mark: Option<&str>, disk: bool) -> Found {
@@ -261,7 +261,7 @@ mod tests {
     // left whatever its settings; a guest half made by the locket is made again.
     #[test]
     fn a_plan_makes_and_deletes_the_lockets_guests() {
-        let (home, work) = (provider::mark(&home()), work());
+        let (home, work) = (provider::owner(&home()), work());
         let found = [
             found("dev", Some(&home), true),
             found("old", Some(&home), true),
@@ -341,7 +341,7 @@ mod tests {
     fn what_a_guest_is_made_as_holds_no_credential() {
         let made = Made::of(
             &machine("dev", Platform::Aarch64Linux),
-            &provider::mark(&home()),
+            &provider::owner(&home()),
         );
         let json = serde_json::to_string(&made).expect("JSON");
         assert!(!json.contains("credential"), "{json}");

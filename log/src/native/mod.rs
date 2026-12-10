@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use schema::declaration::{Declaration, Use};
 use schema::native::LOG;
-use schema::{Name, Placement, Principal, Topic};
+use schema::{Name, Placement, Principal, TopicName};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime::component::{Accessor, HasData, Instance, Linker, ResourceTable};
@@ -34,7 +34,7 @@ use wasmtime_wasi::HostWallClock;
 
 use crate::server::{DEADLINE, Inner};
 use crate::wire::Hosts;
-use crate::{Configuration, Event, Log, Offset, Put, Server};
+use crate::{Configuration, Log, Offset, Put, Record, Server};
 
 use bindings::exports::locket::keyvalue::watcher;
 
@@ -151,7 +151,11 @@ impl Component {
     /// Returns the context of an importer that acts as `author`, granted `grants`: what
     /// [`add_to_linker`]'s host functions reach.
     #[must_use]
-    pub fn context(&self, author: Principal, grants: BTreeMap<Topic, BTreeSet<Use>>) -> Context {
+    pub fn context(
+        &self,
+        author: Principal,
+        grants: BTreeMap<TopicName, BTreeSet<Use>>,
+    ) -> Context {
         Context {
             grants: Arc::new(grants),
             log: self.shared.log.by(author),
@@ -162,7 +166,7 @@ impl Component {
     /// host's store: `from` opened it, the `log` of a host or the operator, as the kernel that
     /// accepted it names them. Where this host keeps no store, the stream ends unanswered, as
     /// from a host not reached.
-    pub async fn serve(&self, from: Principal, stream: net::Stream) {
+    pub async fn serve(&self, from: Principal, stream: net::BiStream) {
         if let Some(store) = self.shared.store().await {
             store.serve(&from, stream).await;
         }
@@ -216,7 +220,7 @@ pub async fn tell<T: Send + 'static>(
     accessor: &Accessor<T>,
     instance: Instance,
     table: fn(&mut T) -> &mut ResourceTable,
-    event: Event,
+    event: Record,
 ) -> wasmtime::Result<()> {
     let watcher = accessor.with(|mut store| {
         let pre = instance.instance_pre(&store);
@@ -357,7 +361,7 @@ impl Shared {
 /// What an importer's host functions reach: its grant, and the log as it reaches it.
 #[derive(Clone)]
 pub struct Context {
-    grants: Arc<BTreeMap<Topic, BTreeSet<Use>>>,
+    grants: Arc<BTreeMap<TopicName, BTreeSet<Use>>>,
     log: Log,
 }
 
@@ -371,7 +375,7 @@ impl fmt::Debug for Context {
 
 impl Context {
     /// Returns whether the grant lets the importer use `topic` so.
-    fn uses(&self, topic: &Topic, how: Use) -> bool {
+    fn uses(&self, topic: &TopicName, how: Use) -> bool {
         let uses = self.grants.get(topic);
         uses.is_some_and(|uses| uses.contains(&how))
     }
@@ -382,7 +386,7 @@ impl Context {
     }
 
     /// Returns the newest event of `key` on `topic`, as the importer reads it.
-    async fn newest(&self, topic: &Topic, key: &str) -> crate::Result<Option<Event>> {
+    async fn newest(&self, topic: &TopicName, key: &str) -> crate::Result<Option<Record>> {
         self.log.get(topic, key).await
     }
 }
@@ -421,7 +425,7 @@ impl<'a> View<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bucket {
     /// The topic.
-    pub(crate) topic: Topic,
+    pub(crate) topic: TopicName,
 }
 
 /// Returns the guard of `mutex`, whose state every holder leaves whole.

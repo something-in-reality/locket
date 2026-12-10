@@ -16,12 +16,12 @@ use backon::Retryable as _;
 use kernel::Kernel;
 use manifest::{Addressed, Note, Pending};
 use schema::declaration::{Built, Component, Declaration, Grants, Host, Mode, Source};
-use schema::interface::{ACCOUNT, MACHINE};
+use schema::interface::{ACCOUNT, BUCKET, MACHINE};
 use schema::native::{self, Request};
 use schema::provider::{
-    self as providers, Apply, Change, Outcome, Plan as Planning, Update, dns, machine,
+    self as providers, Apply, Change, Outcome, Plan as Planning, Update, bucket, dns, machine,
 };
-use schema::{Keep, Name};
+use schema::{Name, Retention};
 
 use crate::{Line, Mark, counted};
 
@@ -200,6 +200,49 @@ impl Providers<'_> {
         stated.into_iter().collect()
     }
 
+    /// Returns each account of a bucket provider, with the buckets `buckets` states of it: each
+    /// account of each vendor whose component of the command exports `locket:bucket/provider`,
+    /// and each account `buckets` names.
+    fn buckets(
+        &self,
+        buckets: &BTreeMap<Name, BTreeMap<String, Vec<bucket::Bucket>>>,
+    ) -> Vec<(Asked, Vec<bucket::Bucket>)> {
+        let listed = accounts(self.command, self.accounts, BUCKET).into_iter();
+        let mut stated: BTreeMap<Asked, Vec<bucket::Bucket>> =
+            listed.map(|asked| (asked, Vec::new())).collect();
+        for (provider, held) in buckets {
+            for (account, buckets) in held {
+                let asked = self.asked(provider, account);
+                stated
+                    .entry(asked)
+                    .or_default()
+                    .extend(buckets.iter().cloned());
+            }
+        }
+        stated.into_iter().collect()
+    }
+
+    /// Returns what each bucket's writer needs to write it, of each account of `buckets` that
+    /// states one, and each account whose provider answered none, with why.
+    async fn access(
+        &self,
+        buckets: &[(Asked, Vec<bucket::Bucket>)],
+    ) -> (Vec<bucket::BucketAccess>, Vec<(Asked, schema::Error)>) {
+        let mut accessed = Vec::new();
+        let mut unaccessed = Vec::new();
+        for (asked, buckets) in buckets.iter().filter(|(_, buckets)| !buckets.is_empty()) {
+            let request = bucket::Access {
+                account: asked.account.clone(),
+                buckets: buckets.clone(),
+            };
+            match self.ask(asked, &request).await {
+                Ok(access) => accessed.extend(access),
+                Err(error) => unaccessed.push((asked.clone(), error)),
+            }
+        }
+        (accessed, unaccessed)
+    }
+
     /// Returns each zone of `addressed` with the records it holds for it.
     fn records(&self, addressed: &Addressed) -> Vec<(Asked, Vec<dns::Record>)> {
         let zones = addressed.records.iter().flat_map(|(provider, zones)| {
@@ -291,6 +334,8 @@ pub(crate) struct Stating<'a> {
     pub(crate) running: Option<&'a Declaration>,
     /// What the files state.
     pub(crate) declared: &'a manifest::Declared,
+    /// What the key derives for the declaration.
+    pub(crate) keys: &'a manifest::Keys,
     /// The records of the hostnames, given the addresses of each host.
     pub(crate) records: &'a Records<'a>,
     /// The Mac this deploy brings in.
@@ -308,6 +353,10 @@ pub struct Plan {
     declaration: Declaration,
     /// Each machine provider's plan.
     machines: Vec<Planned<Vec<machine::Machine>>>,
+    /// Each bucket provider's plan.
+    buckets: Vec<Planned<Vec<bucket::Bucket>>>,
+    /// Each account whose buckets' access its provider did not answer, with why.
+    unaccessed: Vec<(Asked, schema::Error)>,
     /// Each DNS provider's plan, of each zone.
     records: Vec<Planned<Vec<dns::Record>>>,
     /// Each account's plan.
@@ -327,7 +376,8 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// Returns [`manifest::Error`] where the records of the hostnames are refused.
+    /// Returns [`manifest::Error`] where the records of the hostnames are refused, or the
+    /// buckets' access does not fill the declaration.
     pub(crate) async fn ask(
         providers: Providers<'_>,
         stating: &Stating<'_>,
@@ -350,6 +400,10 @@ impl Plan {
             .await;
         let addressed = (stating.records)(&addresses, &making)?;
         let records = providers.plan(providers.records(&addressed)).await;
+        let stated = providers.buckets(&declared.buckets);
+        let (accessed, unaccessed) = providers.access(&stated).await;
+        let buckets = providers.plan(stated).await;
+        let declaration = manifest::accessed(declared, stating.keys, &accessed)?;
         let accounted = accounts(providers.command, providers.accounts, ACCOUNT);
         let accounts = providers
             .plan(accounted.into_iter().map(|asked| (asked, ())).collect())
@@ -357,8 +411,10 @@ impl Plan {
         Ok(Plan {
             notes: declared.notes.clone(),
             running: stating.running.cloned(),
-            declaration: declared.declaration.clone(),
+            declaration,
             machines,
+            buckets,
+            unaccessed,
             records,
             accounts,
             unlisted,
@@ -392,6 +448,7 @@ impl Plan {
             |plan: &schema::Result<Vec<Change>>| plan.as_ref().is_ok_and(|c| !c.is_empty());
         self.declares()
             || self.machines.iter().any(|planned_| planned(&planned_.plan))
+            || self.buckets.iter().any(|planned_| planned(&planned_.plan))
             || self.records.iter().any(|planned_| planned(&planned_.plan))
             || self.accounts.iter().any(|planned_| planned(&planned_.plan))
             || !self.pending.is_empty()
@@ -403,7 +460,9 @@ impl Plan {
     pub fn failed(&self) -> bool {
         let failed = |plan: &schema::Result<Vec<Change>>| plan.is_err();
         !self.unlisted.is_empty()
+            || !self.unaccessed.is_empty()
             || self.machines.iter().any(|planned| failed(&planned.plan))
+            || self.buckets.iter().any(|planned| failed(&planned.plan))
             || self.records.iter().any(|planned| failed(&planned.plan))
             || self.accounts.iter().any(|planned| failed(&planned.plan))
     }
@@ -446,8 +505,8 @@ impl Plan {
     }
 
     /// Has each provider make the changes of its plan, writing each outcome to `out`: the
-    /// machines, then the records, planned again where a hostname waited for a machine now
-    /// made, then the accounts. Returns whether each was made.
+    /// machines, the buckets, then the records, planned again where a hostname waited for a
+    /// machine now made, then the accounts. Returns whether each was made.
     ///
     /// # Errors
     ///
@@ -459,7 +518,9 @@ impl Plan {
         stating: &Stating<'_>,
         out: &mut (dyn Write + Send),
     ) -> Result<bool> {
-        if !providers.apply(&self.machines, out).await? {
+        if !providers.apply(&self.machines, out).await?
+            || !providers.apply(&self.buckets, out).await?
+        {
             return Ok(false);
         }
         let mut records = self.records.clone();
@@ -494,11 +555,11 @@ impl fmt::Display for Plan {
         lines.extend(changes(self.running.as_ref(), &self.declaration));
         lines.extend(grants(self.running.as_ref(), &self.declaration));
         lines.extend(
-            self.unlisted
-                .iter()
+            (self.unlisted.iter().chain(&self.unaccessed))
                 .map(|(asked, error)| Line::new(Mark::Failed, format!("{asked}: {error}"))),
         );
         lines.extend(self.machines.iter().flat_map(planned));
+        lines.extend(self.buckets.iter().flat_map(planned));
         lines.extend(self.records.iter().flat_map(planned));
         lines.extend(self.accounts.iter().flat_map(planned));
         lines.extend(self.pending.iter().map(|pending| {
@@ -627,8 +688,8 @@ fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line
         "topic",
         &running.topics,
         &declaration.topics,
-        |_, _| vec!["keep"],
-        keep,
+        |_, _| vec!["retention"],
+        retention,
         &mut lines,
     );
     let roles = [
@@ -669,7 +730,7 @@ fn hostnames(running: &Declaration, declaration: &Declaration) -> Vec<Line> {
         held.hosts
             .iter()
             .flat_map(|(host, stated)| {
-                (stated.network.iter())
+                (stated.hostnames.iter())
                     .map(|(name, ports)| ((name.clone(), host.clone()), ports.clone()))
             })
             .collect()
@@ -762,7 +823,7 @@ fn host_changes(old: &Host, new: &Host) -> Vec<&'static str> {
         ("platform", old.platform != new.platform),
         ("system", old.system != new.system),
         ("machine", old.machine != new.machine),
-        ("hostnames", old.network != new.network),
+        ("hostnames", old.hostnames != new.hostnames),
     ])
 }
 
@@ -772,7 +833,7 @@ fn component_changes(old: &Component, new: &Component) -> Vec<&'static str> {
         ("source", old.source != new.source),
         ("world", old.world != new.world),
         ("hosts", old.hosts != new.hosts),
-        ("hostnames", old.names != new.names),
+        ("hostnames", old.hostnames != new.hostnames),
         ("settings", old.settings != new.settings),
         ("grants", old.grants != new.grants),
         ("memory", old.memory != new.memory),
@@ -802,12 +863,12 @@ fn placement(component: &Component) -> String {
     }
 }
 
-/// Returns what a topic keeps.
-fn keep(keep: &Keep) -> String {
-    match keep {
-        Keep::Every => "keeps every event".to_owned(),
-        Keep::Newest => "keeps the newest of each key".to_owned(),
-        Keep::Period(seconds) => format!("keeps {} days", seconds / (24 * 60 * 60)),
+/// Returns a topic's retention as a person reads it.
+fn retention(retention: &Retention) -> String {
+    match retention {
+        Retention::Forever => "keeps every event".to_owned(),
+        Retention::Compact => "compacted: keeps the newest of each key".to_owned(),
+        Retention::Period(seconds) => format!("keeps {} days", seconds / (24 * 60 * 60)),
     }
 }
 
@@ -921,7 +982,7 @@ mod tests {
                 .iter()
                 .map(|&host| host.parse().expect("a name"))
                 .collect(),
-            names: Vec::new(),
+            hostnames: Vec::new(),
             settings: BTreeMap::new(),
             grants: Grants::default(),
             memory: 1 << 20,
@@ -939,7 +1000,7 @@ mod tests {
             system: None,
             machine: None,
             objects: None,
-            network: BTreeMap::new(),
+            hostnames: BTreeMap::new(),
         }
     }
 
@@ -959,7 +1020,10 @@ mod tests {
                 (Name::from_static("log"), log),
                 (Name::from_static("site"), component(&["exeter"])),
             ]),
-            topics: BTreeMap::from([(schema::Topic::from_static("site:visit@1"), Keep::Newest)]),
+            topics: BTreeMap::from([(
+                schema::TopicName::from_static("site:visit@1"),
+                Retention::Compact,
+            )]),
         }
     }
 
@@ -974,7 +1038,7 @@ mod tests {
                 + host exeter: aarch64-linux
                 + component log: on exeter
                 + component site: on exeter
-                + topic site:visit@1: keeps the newest of each key
+                + topic site:visit@1: compacted: keeps the newest of each key
             "#]],
         );
         let mut next = first.clone();
@@ -994,7 +1058,7 @@ mod tests {
         next.components.remove("log");
         next.edges = vec![Name::from_static("exeter")];
         let exeter = next.hosts.get_mut("exeter").expect("exeter");
-        exeter.network = BTreeMap::from([(
+        exeter.hostnames = BTreeMap::from([(
             "mail.example.org".to_owned(),
             BTreeMap::from([(25, 10025), (443, 10443)]),
         )]);
@@ -1034,7 +1098,7 @@ mod tests {
         site.grants.filesystem.insert("/locket".into(), Mode::Read);
         site.grants.proc.push("nix".into());
         site.grants.topics.insert(
-            schema::Topic::from_static("site:visit@1"),
+            schema::TopicName::from_static("site:visit@1"),
             [Use::Produce, Use::Read].into(),
         );
         site.grants.sockets.listen.push(5000);

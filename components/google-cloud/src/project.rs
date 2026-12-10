@@ -68,6 +68,16 @@ impl Staged {
 }
 
 impl Project {
+    /// Returns the project's APIs.
+    pub(crate) fn client(&self) -> &Client {
+        &self.client
+    }
+
+    /// Returns the locket the project's things are made for.
+    pub(crate) fn locket(&self) -> &Locket {
+        &self.locket
+    }
+
     /// Returns the project's number, by which the IAM of workload identity names it.
     ///
     /// # Errors
@@ -300,7 +310,7 @@ impl Project {
     async fn rule(&self, host: &str) -> Result<Option<wire::Firewall>> {
         let rule: Option<wire::Firewall> = self.client.find(&self.firewall(host)).await?;
         match rule {
-            Some(rule) if !machine::marked(&rule, &self.locket) => Err(Error::Reject(format!(
+            Some(rule) if !machine::owned(&rule, &self.locket) => Err(Error::Reject(format!(
                 "firewall rule `{}` was not made by this locket",
                 rule.name
             ))),
@@ -637,7 +647,7 @@ impl Project {
     async fn bucket(&self, name: &str) -> Result<Option<wire::Bucket>> {
         let url = format!("{STORAGE}b/{name}");
         match self.client.find::<wire::Bucket>(&url).await? {
-            Some(found) if !bucket::held(&found, &self.locket).marked => Err(Error::Reject(
+            Some(found) if !bucket::held(&found, &self.locket).owned => Err(Error::Reject(
                 format!("bucket `{name}` was not made by this locket"),
             )),
             found => Ok(found),
@@ -652,7 +662,7 @@ pub(crate) struct Instances;
 
 impl Kind for Instances {
     type Account = Project;
-    type Thing = Machine;
+    type Resource = Machine;
 
     fn resource(machine: &Machine) -> Resource {
         machine::resource(machine)
@@ -670,7 +680,7 @@ impl Kind for Instances {
         let listed = project.listed().await?;
         machine::check(stated, &listed, &project.locket)?;
         let held = machine::machines(&listed, &project.locket);
-        Ok(held.into_iter().map(Held::marked).collect())
+        Ok(held.into_iter().map(Held::owned).collect())
     }
 
     async fn create(project: &Project, machine: &Machine) -> Result<Machine> {
@@ -696,7 +706,7 @@ pub(crate) struct Buckets;
 
 impl Kind for Buckets {
     type Account = Project;
-    type Thing = Stored;
+    type Resource = Stored;
 
     fn resource(stored: &Stored) -> Resource {
         bucket::resource(stored)

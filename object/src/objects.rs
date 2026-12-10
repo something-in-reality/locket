@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::Stream;
-use log::{Event, Log, Put, When};
-use schema::Topic;
+use log::{Log, Put, Record, When};
+use schema::TopicName;
 use schema::declaration::Mode;
 use schema::object::Object;
 use tokio::io::AsyncRead;
@@ -28,12 +28,12 @@ pub(crate) struct Objects {
     /// what it reads.
     pub(crate) log: Log,
     /// The containers it is granted, and how.
-    pub(crate) grants: Arc<BTreeMap<Topic, Mode>>,
+    pub(crate) grants: Arc<BTreeMap<TopicName, Mode>>,
 }
 
 impl Objects {
     /// Returns the topic of `container`, where the grant lets the component use it so.
-    pub(crate) fn granted(&self, container: &str, need: Mode) -> Result<Topic, Error> {
+    pub(crate) fn granted(&self, container: &str, need: Mode) -> Result<TopicName, Error> {
         granted(&self.grants, container, need)
     }
 
@@ -127,7 +127,7 @@ impl Objects {
     }
 
     /// Returns the event that binds the object `name` of `topic`, and its object.
-    async fn object(&self, topic: &Topic, name: &str) -> Result<(Event, Object), Error> {
+    async fn object(&self, topic: &TopicName, name: &str) -> Result<(Record, Object), Error> {
         let found = self.newest(topic, name).await?;
         found.ok_or_else(|| Error::NoObject {
             container: topic.clone(),
@@ -136,7 +136,11 @@ impl Objects {
     }
 
     /// Returns the event that binds the object `name` of `topic`, and its object, where one does.
-    async fn newest(&self, topic: &Topic, name: &str) -> Result<Option<(Event, Object)>, Error> {
+    async fn newest(
+        &self,
+        topic: &TopicName,
+        name: &str,
+    ) -> Result<Option<(Record, Object)>, Error> {
         let Some(event) = self.log.get(topic, name).await.map_err(Error::Log)? else {
             return Ok(None);
         };
@@ -148,7 +152,7 @@ impl Objects {
     }
 
     /// Returns the keys of `topic` that hold a value.
-    async fn keys(&self, topic: &Topic) -> Result<Vec<String>, Error> {
+    async fn keys(&self, topic: &TopicName) -> Result<Vec<String>, Error> {
         let mut keys: Vec<String> = Vec::new();
         loop {
             let after = keys.last().map(String::as_str);
@@ -174,10 +178,10 @@ impl Objects {
 /// Returns the topic of `container`, where `grants` let it be used as `need` states: a container
 /// granted `Write` is also read.
 pub(crate) fn granted(
-    grants: &BTreeMap<Topic, Mode>,
+    grants: &BTreeMap<TopicName, Mode>,
     container: &str,
     need: Mode,
-) -> Result<Topic, Error> {
+) -> Result<TopicName, Error> {
     match (grants.get_key_value(container), need) {
         (None, _) => Err(Error::NotGranted(container.to_owned())),
         (Some((_, Mode::Read)), Mode::Write) => Err(Error::ReadOnly(container.to_owned())),
@@ -193,7 +197,7 @@ pub(crate) fn span(start: u64, end: u64, size: u64) -> (u64, u64) {
 }
 
 /// Returns the event that binds the object `name` of `topic` to `object`, or removes it.
-fn put(topic: Topic, name: String, object: Option<&Object>) -> Put {
+fn put(topic: TopicName, name: String, object: Option<&Object>) -> Put {
     Put {
         topic,
         key: name,
@@ -206,8 +210,8 @@ fn put(topic: Topic, name: String, object: Option<&Object>) -> Put {
 mod tests {
     use super::*;
 
-    const FILES: Topic = Topic::from_static("app:files@1");
-    const SHELF: Topic = Topic::from_static("app:shelf@1");
+    const FILES: TopicName = TopicName::from_static("app:files@1");
+    const SHELF: TopicName = TopicName::from_static("app:shelf@1");
 
     // A container is used only as its grant states, and one granted to write is also read.
     #[test]

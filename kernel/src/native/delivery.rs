@@ -16,9 +16,9 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
-use log::{Event, Item, Offset};
+use log::{Item, Offset, Record};
 use schema::declaration::{Declaration, Use};
-use schema::{Name, Placement, Principal, Topic};
+use schema::{Name, Placement, Principal, TopicName};
 use tokio::sync::{Notify, watch};
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime::component::{Accessor, Instance};
@@ -71,7 +71,7 @@ pub(crate) async fn deliver(
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Watcher {
     component: Name,
-    grants: BTreeMap<Topic, BTreeSet<Use>>,
+    grants: BTreeMap<TopicName, BTreeSet<Use>>,
 }
 
 /// Returns the watchers `declaration` places on `host`: each component there that watches a
@@ -133,7 +133,7 @@ async fn tell(inner: Weak<Inner>, log: log::Log, watcher: Watcher) {
 fn told(
     accessor: &Accessor<State>,
     instance: Instance,
-    event: Event,
+    event: Record,
 ) -> BoxFuture<'_, wasmtime::Result<()>> {
     Box::pin(log::tell(accessor, instance, State::table, event))
 }
@@ -141,14 +141,14 @@ fn told(
 /// Feeds `feed` each event of `topic` from the first, as `log`'s author reads it; subscribes
 /// again after the last event fed once a transient failure ends the subscription. Returns where
 /// the log refuses the reading.
-async fn tail(log: log::Log, topic: Topic, feed: Arc<Feed>) {
+async fn tail(log: log::Log, topic: TopicName, feed: Arc<Feed>) {
     let mut from = Offset::default();
     let mut failed = 0;
     loop {
         let mut events = pin!(log.subscribe(&topic, from));
         while let Some(item) = events.next().await {
             match item {
-                Ok(Item::Event(event)) => {
+                Ok(Item::Record(event)) => {
                     failed = 0;
                     from = event.offset.next();
                     feed.push(event);
@@ -178,14 +178,14 @@ struct Feed {
 
 #[derive(Default)]
 struct Pending {
-    events: BTreeMap<Offset, Event>,
+    events: BTreeMap<Offset, Record>,
     /// The offset of each key's event in `events`.
-    newest: HashMap<(Topic, String), Offset>,
+    newest: HashMap<(TopicName, String), Offset>,
 }
 
 impl Feed {
     /// Adds `event`, in place of the event of its key it replaces.
-    fn push(&self, event: Event) {
+    fn push(&self, event: Record) {
         let mut pending = lock(&self.pending);
         let key = (event.topic.clone(), event.key.clone());
         if let Some(replaced) = pending.newest.insert(key, event.offset) {
@@ -197,7 +197,7 @@ impl Feed {
     }
 
     /// Puts back `event`, which was not told, unless a newer event of its key was read since.
-    fn restore(&self, event: Event) {
+    fn restore(&self, event: Record) {
         let key = (event.topic.clone(), event.key.clone());
         if !lock(&self.pending).newest.contains_key(&key) {
             self.push(event);
@@ -205,7 +205,7 @@ impl Feed {
     }
 
     /// Returns the oldest event waiting, once one is.
-    async fn pop(&self) -> Event {
+    async fn pop(&self) -> Record {
         loop {
             {
                 let mut pending = lock(&self.pending);

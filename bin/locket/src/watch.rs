@@ -510,7 +510,7 @@ impl Query {
 
 /// Returns the line of `event` of `locket:diagnostic` where `query` selects it, `now` being now:
 /// its time to the second, its component and the line.
-fn line(query: &Query, event: &log::Event, now: Timestamp) -> Option<String> {
+fn line(query: &Query, event: &log::Record, now: Timestamp) -> Option<String> {
     let diagnostic = schema::decode::<Diagnostic>(event.value.as_deref()?).ok()?;
     let millisecond = i64::try_from(event.time).ok()?;
     let time = Timestamp::from_millisecond(millisecond).ok()?;
@@ -537,7 +537,7 @@ pub async fn logs(
     let mut events = std::pin::pin!(log.subscribe(&Diagnostic::TOPIC, Offset::default()));
     while let Some(item) = events.next().await {
         match item.map_err(Refusal::Unreachable)? {
-            Item::Event(event) => {
+            Item::Record(event) => {
                 let now = if live { Timestamp::now() } else { started };
                 if let Some(line) = line(query, &event, now) {
                     writeln!(out, "{line}")?;
@@ -583,7 +583,7 @@ mod tests {
             source: Source::Release,
             world: World::default(),
             hosts: vec![Name::from_static("exeter")],
-            names: Vec::new(),
+            hostnames: Vec::new(),
             settings: BTreeMap::new(),
             grants: Grants::default(),
             memory: 1 << 20,
@@ -598,7 +598,7 @@ mod tests {
             system: Some(system()),
             machine: None,
             objects: None,
-            network: BTreeMap::new(),
+            hostnames: BTreeMap::new(),
         };
         Declaration {
             locket: Name::from_static("home"),
@@ -760,7 +760,7 @@ mod tests {
                 line: "failed to fold the log".into(),
             };
             let time: Timestamp = time.parse().expect("a time");
-            log::Event {
+            log::Record {
                 topic: Diagnostic::TOPIC,
                 offset: Offset::from(1),
                 key: String::new(),
@@ -776,7 +776,7 @@ mod tests {
             until: None,
             follow: false,
         };
-        let selected = |event: log::Event| line(&query, &event, now);
+        let selected = |event: log::Record| line(&query, &event, now);
         assert!(selected(event("york", "log", "2026-12-03T09:30:00Z")).is_none());
         assert!(selected(event("exeter", "blob", "2026-12-03T09:30:00Z")).is_none());
         assert!(selected(event("exeter", "log", "2026-12-03T08:30:00Z")).is_none());

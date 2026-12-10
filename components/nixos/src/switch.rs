@@ -7,11 +7,11 @@
 //!
 //! 1. `Fetching`: what the host holds is fetched, its system among it. A host that then runs the
 //!    system publishes the switch's success. A system that
-//!    changes the kernel or a filesystem ([`reboots`](Observed::reboots)) is booted into:
+//!    changes Linux or a filesystem ([`reboots`](Observed::reboots)) is booted into:
 //!    `Rebooting` is published with the boot id the host reboots from, the profile set, the
 //!    system's counted boot entry installed, and the host rebooted. Any other system is tried in
 //!    place: the transient timer [`TIMER`] is started, whose service [`REVERT`] activates the
-//!    system the profile names after the trial's [`Period`], and `Switching` is published.
+//!    system the profile names after the [`ConfirmTimeout`], and `Switching` is published.
 //! 2. `Switching`: the system is activated with `switch-to-configuration test` in the transient
 //!    unit [`ACTIVATION`], which a restart of the kernel leaves running. An activation that fails
 //!    is reverted at once. Once the host runs the system, `Confirming` is published.
@@ -41,16 +41,16 @@ use locket::schema::nix::{Stage, StorePath};
 use nix_store::Error;
 
 /// The transient unit of a trial: its timer, and the service the timer starts, which reverts.
-pub const TRIAL: &str = "locket-trial";
+pub const ROLLBACK: &str = "locket-rollback";
 
 /// The transient unit that activates the system on trial.
 pub const SWITCH: &str = "locket-switch";
 
 /// The trial's timer.
-pub const TIMER: &str = "locket-trial.timer";
+pub const TIMER: &str = "locket-rollback.timer";
 
 /// The trial's service, which activates the system the profile names.
-pub const REVERT: &str = "locket-trial.service";
+pub const REVERT: &str = "locket-rollback.service";
 
 /// The service that activates the system on trial.
 pub const ACTIVATION: &str = "locket-switch.service";
@@ -58,22 +58,22 @@ pub const ACTIVATION: &str = "locket-switch.service";
 /// The service whose start confirms a counted boot, which the host's module states.
 pub const CONFIRMED: &str = "locket-confirmed.service";
 
-/// The setting that holds the trial's [`Period`], in seconds. The host's module reads it as the
+/// The setting that holds the [`ConfirmTimeout`], in seconds. The host's module reads it as the
 /// longest `locket-boot-check.service` waits for a counted boot's confirmation.
-pub const PERIOD: &str = "period";
+pub const CONFIRM_TIMEOUT: &str = "confirm-timeout";
 
 /// How long a trial, in place or booted, waits for its confirmation before it reverts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Period(pub Duration);
+pub struct ConfirmTimeout(pub Duration);
 
-impl FromStr for Period {
+impl FromStr for ConfirmTimeout {
     type Err = std::num::ParseIntError;
 
     /// Parses a whole number of seconds.
-    fn from_str(s: &str) -> Result<Period, Self::Err> {
+    fn from_str(s: &str) -> Result<ConfirmTimeout, Self::Err> {
         s.trim()
             .parse()
-            .map(|seconds| Period(Duration::from_secs(seconds)))
+            .map(|seconds| ConfirmTimeout(Duration::from_secs(seconds)))
     }
 }
 
@@ -319,7 +319,7 @@ fn unconfirmed(running: bool) -> String {
     if running {
         "trial ended unconfirmed".to_owned()
     } else {
-        "not confirmed within the trial's period; reverted".to_owned()
+        "not confirmed within the confirm timeout; reverted".to_owned()
     }
 }
 
@@ -409,7 +409,7 @@ mod tests {
         })
     }
 
-    const UNCONFIRMED: &str = "not confirmed within the trial's period; reverted";
+    const UNCONFIRMED: &str = "not confirmed within the confirm timeout; reverted";
 
     #[test]
     fn a_host_begins_a_switch_to_a_system_it_does_not_run_and_publishes_that_it_runs_one_no_switch_is_to()
@@ -682,8 +682,8 @@ mod tests {
 
     #[test]
     fn a_trial_s_period_is_a_whole_number_of_seconds() {
-        assert_eq!("600".parse(), Ok(Period(Duration::from_mins(10))));
-        assert!("10min".parse::<Period>().is_err());
+        assert_eq!("600".parse(), Ok(ConfirmTimeout(Duration::from_mins(10))));
+        assert!("10min".parse::<ConfirmTimeout>().is_err());
     }
 
     #[test]
@@ -705,8 +705,8 @@ mod tests {
 
     #[test]
     fn units_read_from_systemctl_show_by_name() {
-        let shown = "Id=locket-trial.timer\nActiveState=active\nResult=success\nInvocationID=\n\n\
-                     Id=locket-trial.service\nActiveState=inactive\nResult=success\nInvocationID=\n\n\
+        let shown = "Id=locket-rollback.timer\nActiveState=active\nResult=success\nInvocationID=\n\n\
+                     Id=locket-rollback.service\nActiveState=inactive\nResult=success\nInvocationID=\n\n\
                      Id=locket-switch.service\nActiveState=failed\nResult=exit-code\n\
                      InvocationID=0b5e0a1d6e1b4bb3a6a7f4e1c2d3e4f5\n";
         assert_eq!(

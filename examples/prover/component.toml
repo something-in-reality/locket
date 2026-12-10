@@ -5,7 +5,7 @@ topics = { "verify:proofs@1" = ["produce"] }
 containers = { "verify:transcripts@1" = "write" }
 
 [topics."verify:proofs@1"]
-keep = "newest"
+compact = true
 
 [topics."verify:transcripts@1"]
-keep = "newest"
+compact = true

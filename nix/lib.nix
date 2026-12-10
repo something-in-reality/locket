@@ -23,7 +23,7 @@
 # `locket` is `{ lockets; hosts; }`: each locket's file as nix reads it, `{ file; stated; }`, by
 # the locket's name; and each host of each locket as it evaluates, by the locket's name and then
 # the host's: its configuration's name, its system's store path and derivation, its platform,
-# `locket.hostnames`, each sealed file it reads by name with its owner, and the ports its own
+# `locket.hostnames`, each sealed file it reads by name with its owner, its `locket.buckets`, and the ports its own
 # firewall admits. The command reads every rule of the files from `stated`.
 { self }:
 inputs:
@@ -241,6 +241,9 @@ let
         records = map (record: { inherit (record) type value; }) hostname.records;
       }) config.locket.hostnames;
       secrets = lib.mapAttrs (_: secret: secret.owner) config.locket.secrets;
+      buckets = lib.mapAttrs (_: bucket: {
+        inherit (bucket) vendor account directory;
+      }) config.locket.buckets;
       firewall = {
         tcp = ports (firewall.allowedTCPPorts or [ ]);
         udp = ports (firewall.allowedUDPPorts or [ ]);

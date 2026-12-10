@@ -11,14 +11,14 @@ use tokio::sync::watch;
 
 use crate::client::Log;
 use crate::error::{Error, Result};
-use crate::event::{Event, Offset, Put};
+use crate::event::{Offset, Put, Record};
 
 /// What a subscription of a topic yields: an event, or that every event the topic held when it
 /// was subscribed has been yielded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item<V = Vec<u8>> {
     /// An event of the topic.
-    Event(Event<V>),
+    Record(Record<V>),
     /// Every event the topic held is yielded; each after is appended since.
     Live,
 }
@@ -27,7 +27,7 @@ pub enum Item<V = Vec<u8>> {
 /// or a value that is no `V`, unbinds its key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table<V> {
-    newest: BTreeMap<String, Event<V>>,
+    newest: BTreeMap<String, Record<V>>,
     end: Offset,
 }
 
@@ -42,12 +42,12 @@ impl<V> Default for Table<V> {
 
 impl<V> Table<V> {
     /// Returns the newest event of `key`, where it binds a value.
-    pub fn get(&self, key: &str) -> Option<&Event<V>> {
+    pub fn get(&self, key: &str) -> Option<&Record<V>> {
         self.newest.get(key)
     }
 
     /// Returns each key that binds a value and its newest event, in the keys' order.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &Event<V>)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Record<V>)> {
         self.newest.iter().map(|(key, event)| (key.as_str(), event))
     }
 
@@ -60,7 +60,7 @@ impl<V> Table<V> {
 impl<V: DeserializeOwned> Table<V> {
     /// Folds `event` in: its value binds its key, or its removal, or a value that is no `V`,
     /// unbinds it.
-    pub(crate) fn insert(&mut self, event: Event) {
+    pub(crate) fn insert(&mut self, event: Record) {
         self.end = self.end.max(event.offset.next());
         let key = event.key.clone();
         match event.decode::<V>() {
@@ -112,7 +112,7 @@ impl<E: schema::Event> Topic<E> {
     /// # Errors
     ///
     /// As [`Log::get`], and [`Error::Undecodable`] where the value is no `E`.
-    pub async fn newest(&self) -> Result<Option<Event<E>>>
+    pub async fn newest(&self) -> Result<Option<Record<E>>>
     where
         E: schema::Event<Key = ()>,
     {
@@ -124,7 +124,7 @@ impl<E: schema::Event> Topic<E> {
     /// # Errors
     ///
     /// As [`Log::get`], and [`Error::Undecodable`] where the value is no `E`.
-    pub async fn get(&self, key: &E::Key) -> Result<Option<Event<E>>>
+    pub async fn get(&self, key: &E::Key) -> Result<Option<Record<E>>>
     where
         E::Key: fmt::Display,
     {
@@ -167,7 +167,7 @@ impl<E: schema::Event> Topic<E> {
         E: 'static,
     {
         self.log.subscribe(&E::TOPIC, from).map(|item| match item? {
-            Item::Event(event) => Ok(Item::Event(event.decode().map_err(Error::Undecodable)?)),
+            Item::Record(event) => Ok(Item::Record(event.decode().map_err(Error::Undecodable)?)),
             Item::Live => Ok(Item::Live),
         })
     }
@@ -185,7 +185,7 @@ impl<E: schema::Event> Topic<E> {
     }
 
     /// Returns the newest event of `key`, where it holds a value.
-    async fn read(&self, key: &str) -> Result<Option<Event<E>>> {
+    async fn read(&self, key: &str) -> Result<Option<Record<E>>> {
         let Some(event) = self.log.get(&E::TOPIC, key).await? else {
             return Ok(None);
         };
@@ -200,9 +200,9 @@ mod tests {
 
     use super::*;
 
-    fn event(offset: u64, key: &str, value: Option<Vec<u8>>) -> Event {
-        Event {
-            topic: schema::Topic::from_static("app:files@1"),
+    fn event(offset: u64, key: &str, value: Option<Vec<u8>>) -> Record {
+        Record {
+            topic: schema::TopicName::from_static("app:files@1"),
             offset: offset.into(),
             key: key.to_owned(),
             value,

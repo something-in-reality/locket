@@ -23,7 +23,7 @@ use anyhow::{Context as _, Result, anyhow};
 use identity::{Credential, Names, Root, Seed};
 use kernel::{Kernel, Message};
 use log::{Offset, Put, When};
-use manifest::{Evaluated, Keys};
+use manifest::{Class, Evaluated, Keys};
 use schema::declaration::{Declaration, Platform, Signed};
 use schema::kernel::Declare;
 use schema::nix::{Import, Missing, STORE, StorePath};
@@ -151,11 +151,6 @@ pub async fn deploy(
         .map_or(1, |running| running.declaration.serial + 1);
     declared.declaration.serial = serial;
     let held = running.as_ref().map(|running| &running.declaration);
-    let unchanged = held.filter(|held| plan::same(held, &declared.declaration));
-    let rejected = match unchanged {
-        Some(held) => watch::rejected(&kernel, held).await?,
-        None => false,
-    };
     let reported = match &running {
         Some(_) => reached(|| darwin::reported(kernel.log(), operator.machine()))
             .await
@@ -176,6 +171,7 @@ pub async fn deploy(
     let stating = Stating {
         running: held,
         declared: &declared,
+        keys: &keys,
         records: &records,
         bring_in,
     };
@@ -187,6 +183,11 @@ pub async fn deploy(
     let plan = Plan::ask(providers, &stating)
         .await
         .map_err(Refusal::Manifest)?;
+    let unchanged = held.filter(|held| plan::same(held, plan.declaration()));
+    let rejected = match unchanged {
+        Some(held) => watch::rejected(&kernel, held).await?,
+        None => false,
+    };
     write!(out, "{plan}")?;
     if rejected {
         let text = format!(
@@ -217,14 +218,16 @@ pub async fn deploy(
             return Ok(Exit::Failed);
         }
     }
-    if !plan.apply(providers, &stating, out).await? {
+    if !images(operator.machine(), &plan, out).await?
+        || !plan.apply(providers, &stating, out).await?
+    {
         return Ok(Exit::Failed);
     }
     let after = running.as_ref().and_then(|running| running.offset);
     let signs = running.is_none() || plan.declares() || rejected;
     let current = match running {
         Some(running) if !signs => running,
-        _ => keep(&kernel, &operator, &declared.declaration)?,
+        _ => keep(&kernel, &operator, plan.declaration())?,
     };
     let behind = watch::behind(&current.declaration, &kept);
     hand(&kernel, &behind, plan.making(), &current.signed).await;
@@ -260,20 +263,69 @@ fn credentials(
     hosts.map(|host| (host.clone(), credential(host))).collect()
 }
 
-/// Returns the settings the command gives the components of its kernel: the release's images,
-/// where it has them, as a grant under the kernel's root names them.
+/// Returns the directory of the images the providers of the command's kernel make machines from,
+/// in the machine's state: each a copy of the image of the release a deploy realised.
+fn images_of(machine: &Machine) -> PathBuf {
+    machine.directories.state.join("images")
+}
+
+/// Returns the settings the command gives the components of its kernel: the directory of images,
+/// as a grant under the kernel's root names it.
 ///
 /// # Errors
 ///
-/// Returns [`Refusal::Outside`] where they are not under the kernel's root.
+/// Returns [`Refusal::Outside`] where it is not under the kernel's root.
 pub(crate) fn given(machine: &Machine) -> Result<BTreeMap<String, String>, Refusal> {
-    let images = machine.release.images.as_deref();
-    let granted = images.map(|images| granted(&machine.directories.root, images));
-    Ok(granted
-        .transpose()?
-        .map(|images| (setting::IMAGES.to_owned(), images))
-        .into_iter()
-        .collect())
+    let images = granted(&machine.directories.root, &images_of(machine))?;
+    Ok(BTreeMap::from([(setting::IMAGES.to_owned(), images)]))
+}
+
+/// Realises the image of the release of each platform `plan` makes a machine of, through nix, and
+/// copies it into the directory of images, as its provider reads it; writes a line of each it
+/// fails to. Returns whether each was copied.
+///
+/// # Errors
+///
+/// Returns the error of `out`.
+async fn images(machine: &Machine, plan: &Plan, out: &mut (dyn Write + Send)) -> Result<bool> {
+    let platforms: BTreeSet<Platform> = plan
+        .making()
+        .iter()
+        .filter_map(|host| plan.declaration().hosts.get(host))
+        .map(|host| host.platform)
+        .filter(|&platform| Class::from(platform) == Class::Nixos)
+        .collect();
+    let mut copied = true;
+    for platform in platforms {
+        let image = manifest::image(platform);
+        let realised = async {
+            let flake = machine
+                .release
+                .flake
+                .as_deref()
+                .context("no release flake: `LOCKET_FLAKE` is not set")?;
+            let output = PathBuf::from(machine.nix().image(flake, platform).await?.to_string());
+            let directory = images_of(machine);
+            std::fs::create_dir_all(&directory)
+                .with_context(|| format!("failed to make `{}`", directory.display()))?;
+            let from =
+                under(&machine.directories.root, &output).join(format!("base-{platform}.raw.zst"));
+            std::fs::copy(&from, directory.join(&image))
+                .with_context(|| format!("failed to copy `{}`", from.display()))?;
+            anyhow::Ok(())
+        };
+        if let Err(error) = realised.await {
+            copied = false;
+            let text = format!("image of {platform}: {error:#}");
+            writeln!(out, "{}", Line::new(Mark::Failed, text))?;
+        }
+    }
+    Ok(copied)
+}
+
+/// Returns the absolute path `path` under `root`.
+fn under(root: &Path, path: &Path) -> PathBuf {
+    root.join(path.strip_prefix("/").unwrap_or(path))
 }
 
 /// Returns `path` as a `filesystem` grant names it: absolute, under the kernel's `root`.

@@ -100,7 +100,7 @@ pub(crate) async fn answer(
     };
     let reaches = declaration
         .and_then(|declaration| declaration.hosts.get(host))
-        .and_then(|stated| stated.network.get(&name))
+        .and_then(|stated| stated.hostnames.get(&name))
         .and_then(|ports| ports.get(&public))
         .copied();
     let Some(port) = reaches else {

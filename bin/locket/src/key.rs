@@ -278,7 +278,7 @@ mod tests {
         assert!(
             matches!(
                 refused.downcast_ref::<identity::Error>(),
-                Some(identity::Error::Words(_))
+                Some(identity::Error::Mnemonic(_))
             ),
             "{refused:?}"
         );

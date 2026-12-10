@@ -19,7 +19,7 @@ use tokio::sync::watch;
 
 use crate::consensus::{LogId, Member, SnapshotMeta, Types, Vote};
 use crate::event::{Offset, Put};
-use schema::{Principal, Topic};
+use schema::{Principal, TopicName};
 
 /// The most bytes of a request or an answer.
 const LIMIT: usize = 64 << 20;
@@ -91,36 +91,36 @@ pub(crate) enum Rpc {
 pub(crate) enum Operation {
     /// Answered with a `Range<Offset>`.
     Append(Vec<Put>),
-    /// Answered with an `Option<Event>`.
+    /// Answered with an `Option<Record>`.
     Get {
         /// The topic.
-        topic: Topic,
+        topic: TopicName,
         /// The key.
         key: String,
     },
     /// Answered with a `Vec<String>`.
     Keys {
         /// The topic.
-        topic: Topic,
+        topic: TopicName,
         /// The key the first key answered is after.
         after: Option<String>,
         /// The most keys to answer.
         limit: usize,
     },
-    /// Answered with a `Vec<Event>`.
+    /// Answered with a `Vec<Record>`.
     Range {
         /// The topic.
-        topic: Topic,
+        topic: TopicName,
         /// The offset the first event answered is at or after.
         from: Offset,
         /// The most events to answer.
         limit: usize,
     },
-    /// Answered with an `Option<Event>`: the topic's first event at or after `from`, or `None`
+    /// Answered with an `Option<Record>`: the topic's first event at or after `from`, or `None`
     /// where none came within the store's wait.
     Next {
         /// The topic.
-        topic: Topic,
+        topic: TopicName,
         /// The offset the event answered is at or after.
         from: Offset,
     },
@@ -224,7 +224,7 @@ impl Hosts {
             )
         })?;
         let opened = self.endpoint.open(id.into(), crate::ALPN).await;
-        let net::Stream { mut send, mut recv } = opened.map_err(io::Error::other)?;
+        let net::BiStream { mut send, mut recv } = opened.map_err(io::Error::other)?;
         write(&mut send, request).await?;
         let answer = read(&mut recv).await?;
         if answer.is_empty() {

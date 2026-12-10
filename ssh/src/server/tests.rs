@@ -37,11 +37,12 @@ fn config_of_a_user_admits_no_root() {
     assert!(!config.contains("UsePAM"), "{config}");
 }
 
-fn keys() -> Keys {
-    let seed = Seed::<Root>::generate()
-        .child(&"dev".parse().expect("a name"))
-        .child(&"dev-3".parse().expect("a name"));
-    Keys::from(&seed)
+fn keys() -> ServerKeys {
+    let locket = Seed::<Root>::generate().child(&"dev".parse().expect("a name"));
+    ServerKeys::new(
+        &locket.child(&"dev-3".parse().expect("a name")),
+        locket.id(),
+    )
 }
 
 // The server writes the host key for root alone, and the authorized key and the configuration
@@ -63,7 +64,7 @@ fn new_writes_the_files_sshd_reads() {
     let authorized = std::fs::read_to_string(directory.join(AUTHORIZED_KEYS)).expect("a file");
     assert_eq!(
         authorized,
-        format!("{}\n", keys.user_public().expect("a line"))
+        format!("{}\n", keys.operator_public().expect("a line"))
     );
     Server::new(&directory, &keys).expect("the same files again");
 }

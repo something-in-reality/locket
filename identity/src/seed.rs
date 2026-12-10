@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use iroh_base::{SecretKey, Signature};
 use zeroize::Zeroizing;
 
-use crate::error::{Error, Result, Words};
+use crate::error::{Error, Mnemonic, Result};
 #[cfg(unix)]
 use crate::file;
 use crate::id::Id;
@@ -264,14 +264,8 @@ impl<L: Parent> Seed<L> {
 /// component's name.
 const COMPONENT: &str = "locket 2026-12-04 unit seed";
 
-/// The BLAKE3 `derive_key` context of a host's SSH host key.
-const SSH_HOST_KEY: &str = "locket 2026-12-04 ssh host key";
-
 /// The context of a seed's P-256 key, beside its level's.
 const P256_KEY: &str = "locket 2026-12-11 p256 key";
-
-/// The BLAKE3 `derive_key` context of the SSH user key a host authorizes.
-const SSH_USER_KEY: &str = "locket 2026-12-04 ssh user key";
 
 impl Seed<Locket> {
     /// Returns the locket's signature of `message`: ed25519 by its endpoint key, which its id
@@ -358,32 +352,6 @@ impl Seed<Host> {
     #[must_use]
     pub fn component(&self, name: &Name) -> Seed<Component> {
         Seed::new(self.derived(COMPONENT, name.as_str()))
-    }
-
-    /// Returns the ed25519 host key the host's sshd presents.
-    ///
-    /// Whoever derives the host's seed derives the key, and so recognises the host.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
-    /// assert_ne!(host.ssh_host_key().public(), host.endpoint_key().public());
-    /// # Ok::<(), identity::Error>(())
-    /// ```
-    #[must_use]
-    pub fn ssh_host_key(&self) -> SecretKey {
-        SecretKey::from_bytes(&derive(SSH_HOST_KEY, &[self.bytes.as_slice()]))
-    }
-
-    /// Returns the ed25519 user key the host's sshd authorizes for root and each user it carries.
-    ///
-    /// The host derives it from its own seed, a client from the root seed.
-    #[must_use]
-    pub fn ssh_user_key(&self) -> SecretKey {
-        SecretKey::from_bytes(&derive(SSH_USER_KEY, &[self.bytes.as_slice()]))
     }
 
     /// Returns the 32 bytes the host derives by `name` under `context`, one context per kind of
@@ -520,37 +488,37 @@ impl Seed<Root> {
     /// # Examples
     ///
     /// ```
-    /// use identity::{Root, Seed, Words};
+    /// use identity::{Mnemonic, Root, Seed};
     ///
     /// let zero = ["abandon"; 23].join(" ") + " art";
     /// let root = Seed::<Root>::from_words(&zero)?;
     /// assert_eq!(root.words().as_str(), zero);
     /// assert!(matches!(
     ///     Seed::<Root>::from_words("abandon abandon"),
-    ///     Err(identity::Error::Words(Words::Count { found: 2 }))
+    ///     Err(identity::Error::Mnemonic(Mnemonic::Count { found: 2 }))
     /// ));
     /// # Ok::<(), identity::Error>(())
     /// ```
     ///
     /// # Errors
     ///
-    /// [`Error::Words`]: [`Words::Count`] for a number of words other than 24, whether or not
-    /// they are a shorter BIP-39 phrase, [`Words::Unknown`] for a word the list lacks and
-    /// [`Words::Checksum`] for words whose checksum fails.
+    /// [`Error::Mnemonic`]: [`Mnemonic::Count`] for a number of words other than 24, whether or not
+    /// they are a shorter BIP-39 phrase, [`Mnemonic::Unknown`] for a word the list lacks and
+    /// [`Mnemonic::Checksum`] for words whose checksum fails.
     pub fn from_words(words: &str) -> Result<Self> {
         let found = words.split_ascii_whitespace().count();
         if found != 24 {
-            return Err(Words::Count { found }.into());
+            return Err(Mnemonic::Count { found }.into());
         }
         let normalized =
             Zeroizing::new(words.split_ascii_whitespace().collect::<Vec<_>>().join(" "));
         let mnemonic = Zeroizing::new(
             bip39::Mnemonic::parse_in_normalized(bip39::Language::English, &normalized).map_err(
                 |error| match error {
-                    bip39::Error::UnknownWord(index) => Words::Unknown {
+                    bip39::Error::UnknownWord(index) => Mnemonic::Unknown {
                         position: index + 1,
                     },
-                    bip39::Error::InvalidChecksum => Words::Checksum,
+                    bip39::Error::InvalidChecksum => Mnemonic::Checksum,
                     bip39::Error::BadWordCount(_)
                     | bip39::Error::BadEntropyBitCount(_)
                     | bip39::Error::AmbiguousLanguages(_) => {
@@ -777,19 +745,6 @@ mod tests {
             prop_assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), keys.len());
         }
 
-        // A host's endpoint key, SSH host key and SSH user key differ: each derives under a
-        // context of its own.
-        #[test]
-        fn derivation_separates_a_hosts_ssh_keys(seed in any::<[u8; 32]>()) {
-            let host = fixture::seed::<Host>(seed);
-            let keys: [PublicKey; 3] = [
-                host.endpoint_key().public(),
-                host.ssh_host_key().public(),
-                host.ssh_user_key().public(),
-            ];
-            prop_assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), keys.len());
-        }
-
         // A host's components each have their own endpoint, apart from the host's: the
         // component's seed derives under a context of its own.
         #[test]
@@ -866,24 +821,30 @@ mod tests {
         let valid = fixture::seed::<Root>([0x42; 32]).words();
         let words: Vec<&str> = valid.split(' ').collect();
         let refused = |text: &str| match Seed::<Root>::from_words(text) {
-            Err(Error::Words(refusal)) => refusal,
+            Err(Error::Mnemonic(refusal)) => refusal,
             other => panic!("expected a refusal of the words, found {other:?}"),
         };
-        assert_eq!(refused(""), Words::Count { found: 0 });
-        assert_eq!(refused(&words[..23].join(" ")), Words::Count { found: 23 });
+        assert_eq!(refused(""), Mnemonic::Count { found: 0 });
+        assert_eq!(
+            refused(&words[..23].join(" ")),
+            Mnemonic::Count { found: 23 }
+        );
         assert_eq!(
             refused(&format!("{} abandon", valid.as_str())),
-            Words::Count { found: 25 }
+            Mnemonic::Count { found: 25 }
         );
         let twelve = format!("{} about", ["abandon"; 11].join(" "));
-        assert_eq!(refused(&twelve), Words::Count { found: 12 });
+        assert_eq!(refused(&twelve), Mnemonic::Count { found: 12 });
 
         let mut mistyped = words.clone();
         mistyped[6] = "locket";
-        assert_eq!(refused(&mistyped.join(" ")), Words::Unknown { position: 7 });
+        assert_eq!(
+            refused(&mistyped.join(" ")),
+            Mnemonic::Unknown { position: 7 }
+        );
 
         let swapped = format!("{} abandon", words[..23].join(" "));
-        assert_eq!(refused(&swapped), Words::Checksum);
+        assert_eq!(refused(&swapped), Mnemonic::Checksum);
     }
 
     // A secret sealed under a key opens under the key read from its words, and one sealed under

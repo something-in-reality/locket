@@ -11,9 +11,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures::stream::BoxStream;
 use http_body_util::{BodyExt as _, Empty};
 use kernel::test::{App, Locket, Output};
-use kernel::{Kernel, Message, Pipe};
+use kernel::{Kernel, Message};
 use log::{Offset, Put};
 use schema::Schema;
 use schema::declaration::{Mode, Setting, Signed, Source, World};
@@ -21,7 +22,7 @@ use schema::interface::HTTP_HANDLER;
 use schema::kernel::{Declare, Diagnostic, State as Running, Status};
 use schema::native::{KERNEL, Request, SSH};
 use schema::ssh::Open;
-use schema::{Error, Event as _, Name, Topic};
+use schema::{Error, Event as _, Name, TopicName};
 use serde::{Deserialize, Serialize};
 
 /// The interface the site imports and the prover exports.
@@ -411,7 +412,7 @@ async fn an_app_restated_serves_from_its_old_instance_until_its_new_file_is_held
         .host("one")
         .principal(TEST, &["one"], importing(&[PROVER, HTTP_HANDLER]))
         .app("app", guest("prover"), &["one"])
-        .edit("app", |app| app.names = vec!["app.test".into()])
+        .edit("app", |app| app.hostnames = vec!["app.test".into()])
         .build()
         .await;
     within(60, locket.running()).await;
@@ -519,7 +520,7 @@ async fn a_request_for_a_name_reaches_the_component_that_serves_it_on_another_ho
         .host("two")
         .principal("edge", &["one"], edge)
         .component("web", guest("web"), &["two"])
-        .edit("web", |web| web.names = vec!["web.test".into()])
+        .edit("web", |web| web.hostnames = vec!["web.test".into()])
         .build()
         .await;
     within(60, locket.running()).await;
@@ -612,7 +613,7 @@ async fn operator(
 }
 
 /// Waits until an event of `topic`, as `one`'s kernel reads it, holds a value as `holds` states.
-async fn published(locket: &Locket, topic: &Topic, holds: impl Fn(&[u8]) -> bool) {
+async fn published(locket: &Locket, topic: &TopicName, holds: impl Fn(&[u8]) -> bool) {
     let log = locket.host("one").log().clone();
     loop {
         let events = log.range(topic, Offset::from(0), 4096).await;
@@ -802,7 +803,7 @@ async fn a_request_of_the_operator_s_is_admitted_by_a_host_and_stamped_operator_
     operator
         .declare(locket.sign(locket.declaration()))
         .expect("the operator's kernel applies the declaration");
-    let topic: Topic = "test:notes@1".parse().expect("a topic");
+    let topic: TopicName = "test:notes@1".parse().expect("a topic");
     let put = Put {
         topic: topic.clone(),
         key: "k".into(),
@@ -864,7 +865,7 @@ async fn a_peer_whose_key_is_the_locket_s_is_the_operator_and_is_admitted() {
         .await;
     within(60, locket.running()).await;
     let open = || {
-        let input: Pipe = Box::pin(futures::stream::empty());
+        let input: BoxStream<'static, schema::Result<Bytes>> = Box::pin(futures::stream::empty());
         Message {
             value: Open,
             streams: vec![input],

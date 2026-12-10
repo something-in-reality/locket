@@ -1,7 +1,7 @@
 //! Why the files state no declaration.
 
 use schema::declaration::Problem;
-use schema::{Name, Topic};
+use schema::{Name, TopicName};
 
 use crate::{SecretFile, SecretName};
 
@@ -79,7 +79,7 @@ pub enum Error {
     Addressed(String),
     /// A topic is stated twice: by two components, or by a component and locket itself.
     #[error("the topic `{0}` is stated twice")]
-    StatedTwice(Topic),
+    StatedTwice(TopicName),
     /// A component's grant names a setting that holds no value.
     #[error("`{component}`'s grant names `{setting}`, which is not set")]
     Unset {
@@ -132,6 +132,20 @@ pub enum Error {
     /// A host has no credential in what exists.
     #[error("`{0}` has no key")]
     Unkeyed(Name),
+    /// A host states a bucket twice: in `locket.buckets` and as its `objects`.
+    #[error("`{host}` states the bucket `{bucket}` twice")]
+    BucketTwice {
+        /// The host.
+        host: Name,
+        /// The bucket.
+        bucket: String,
+    },
+    /// A host writes a bucket, and the locket names no hostname its writers' tokens are issued
+    /// at: it states no relay and serves no hostname.
+    #[error(
+        "`{0}` writes a bucket, and the locket states no relay or hostname to issue its tokens at"
+    )]
+    Unissued(Name),
     /// A host's machine is made by a vendor no component provides: none runs where the files
     /// state an account of it.
     #[error(

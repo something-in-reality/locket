@@ -167,7 +167,7 @@ async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
     for component in ["site", "prover"] {
         builder = place(builder, component, &example(component), &[EDGE], &[]);
     }
-    builder = builder.edit("site", |site| site.names = vec![APP.into()]);
+    builder = builder.edit("site", |site| site.hostnames = vec![APP.into()]);
     for (name, hosts, ports) in [(PROXY, &[EDGE][..], edge), (SECOND, &[][..], west)] {
         let requirements = requirements(&source(PROXY));
         let settings = ports.settings(port, access);
@@ -183,7 +183,7 @@ async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
                     listen: vec![ports.https, ports.http],
                     loopback: vec![access],
                     connect: vec![format!("127.0.0.1:{port}")],
-                    network: true,
+                    hostnames: true,
                 };
                 proxy.grants.http = vec![ACME.into()];
                 proxy.settings = settings

@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::endpoint::{Builder, Inbox, Incoming};
-use crate::{Error, Message, Pipe, Result, Stream};
+use crate::{BiStream, Error, Message, Result};
 
 /// The ALPN of messages between endpoints.
 const ALPN: &[u8] = b"locket/kernel/3";
@@ -232,7 +232,7 @@ impl Iroh {
     }
 
     /// Opens a stream of the protocol `alpn` to `peer`: on the connection open, or a new one.
-    pub(crate) async fn open(&self, peer: EndpointId, alpn: &'static [u8]) -> Result<Stream> {
+    pub(crate) async fn open(&self, peer: EndpointId, alpn: &'static [u8]) -> Result<BiStream> {
         let key = (peer, alpn.to_vec());
         let held = lock(&self.opened).get(&key).cloned();
         if let Some(connection) = held
@@ -330,7 +330,7 @@ impl ProtocolHandler for Protocol {
     async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
         let peer = connection.remote_id();
         while let Ok((send, recv)) = connection.accept_bi().await {
-            let incoming = Incoming::Stream {
+            let incoming = Incoming::BiStream {
                 peer,
                 alpn: self.alpn,
                 stream: stream(send, recv),
@@ -397,7 +397,7 @@ async fn answer(
 }
 
 /// Returns the number of `streams`.
-fn count(streams: &[Pipe]) -> Result<u32> {
+fn count(streams: &[BoxStream<'static, schema::Result<Bytes>>]) -> Result<u32> {
     u32::try_from(streams.len()).map_err(|_| Error::Limit {
         limit: u32::MAX as usize,
     })
@@ -411,7 +411,12 @@ fn encode<T: Serialize>(value: &T) -> Vec<u8> {
 /// Opens a stream on `connection` named by the message `id` and `index`, and writes `pipe` to it
 /// as frames: each chunk as its length and its bytes, then a length of zero and the postcard of
 /// how the pipe ended, to the stream's end.
-async fn send_stream(connection: Connection, id: u64, index: u32, mut pipe: Pipe) {
+async fn send_stream(
+    connection: Connection,
+    id: u64,
+    index: u32,
+    mut pipe: BoxStream<'static, schema::Result<Bytes>>,
+) {
     let Ok(mut send) = connection.open_uni().await else {
         return;
     };
@@ -452,7 +457,7 @@ async fn send_stream(connection: Connection, id: u64, index: u32, mut pipe: Pipe
 
 /// Returns the pipe of the frames `recv` reads, which [`send_stream`] wrote: it ends with the
 /// error its writer ended it with, or with [`Error::Cut`] where the stream is cut before its end.
-fn frames(recv: RecvStream) -> Pipe {
+fn frames(recv: RecvStream) -> BoxStream<'static, schema::Result<Bytes>> {
     let chunks = stream::unfold(Some(recv), |recv| async move {
         let mut recv = recv?;
         let mut length = [0; 4];
@@ -534,7 +539,7 @@ impl Streams {
 
     /// Returns the pipe of the stream `index` of the message `id`, which reads it once it
     /// arrives, and ends with an error where the connection closes first.
-    fn expect(&self, id: u64, index: u32) -> Pipe {
+    fn expect(&self, id: u64, index: u32) -> BoxStream<'static, schema::Result<Bytes>> {
         let (sender, receiver) = oneshot::channel();
         if let Some(slots) = lock(&self.slots).as_mut() {
             match slots.remove(&(id, index)) {
@@ -556,8 +561,8 @@ impl Streams {
 }
 
 /// Returns the stream of one QUIC stream's halves.
-fn stream(send: SendStream, recv: RecvStream) -> Stream {
-    Stream {
+fn stream(send: SendStream, recv: RecvStream) -> BiStream {
+    BiStream {
         send: Box::pin(send),
         recv: Box::pin(recv),
     }

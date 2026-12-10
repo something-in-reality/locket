@@ -2,8 +2,9 @@ memory = "64 MiB"
 runs = ["nixos"]
 
 [settings]
-# The trial's period in seconds, which the host's module reads for `locket-boot-check`.
-period = "600"
+# The confirm timeout in seconds, after which an unconfirmed switch rolls back; the host's module
+# reads it for `locket-boot-check`.
+confirm-timeout = "600"
 
 [grants]
 filesystem = { "/nix/store" = "read", "/proc/sys/kernel/random" = "read", "/nix/var/nix/gcroots" = "write" }

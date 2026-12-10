@@ -1,7 +1,7 @@
 //! The log: one ordered record of events, replicated across the store hosts, and the native
 //! component `log` that serves it.
 //!
-//! An [`Event`] is on a [`Topic`] at an [`Offset`], one sequence across every topic, with a key,
+//! A [`Record`] is on a topic at an [`Offset`], one sequence across every topic, with a key,
 //! stamped with its author, a [`Principal`](schema::Principal), and the log's time. A key's newest
 //! event is its value, and a removal is an event. An event published with no key is the event of
 //! the empty key.
@@ -38,7 +38,7 @@ mod wire;
 
 pub use crate::client::Log;
 pub use crate::error::{Error, Result};
-pub use crate::event::{Configuration, Event, Offset, Put, When};
+pub use crate::event::{Configuration, Offset, Put, Record, When};
 pub use crate::native::{Component, Context, View, add_to_linker, tell};
 pub use crate::server::Server;
 pub use crate::table::{Item, Table, Topic};

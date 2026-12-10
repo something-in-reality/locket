@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, IfIsHumanReadable, serde_as};
 
 use crate::interface::{HTTP_HANDLER, KEYVALUE_WATCHER};
-use crate::{Error, Event, Keep, Name, Placement, Principal, Result, Topic, nix};
+use crate::{Error, Event, Name, Placement, Principal, Result, Retention, TopicName, nix};
 
 /// The declaration as published: its encoding, and the locket's key's signature of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
@@ -77,7 +77,7 @@ impl Signed {
 }
 
 impl Event for Signed {
-    const TOPIC: Topic = Topic::from_static("locket:declaration@2");
+    const TOPIC: TopicName = TopicName::from_static("locket:declaration@2");
     type Key = ();
 
     fn key(&self) {}
@@ -102,13 +102,13 @@ pub struct Declaration {
     /// The builders, in the order the locket's file states them: the first of a platform
     /// realises each derivation of that platform ([`Declaration::builds`]).
     pub builders: Vec<Name>,
-    /// The edges, in order: the hosts the locket's names point at, whose components that import
-    /// `wasi:http/handler` listen on the ports the hosts' [`network`](Host::network) states.
+    /// The edges, in order: the hosts the locket's hostnames point at, whose components that import
+    /// `wasi:http/handler` listen on the ports the hosts' [`hostnames`](Host::hostnames) states.
     pub edges: Vec<Name>,
     /// Each component, by name.
     pub components: BTreeMap<Name, Component>,
     /// Each topic, and what it keeps. A container is a topic.
-    pub topics: BTreeMap<Topic, Keep>,
+    pub topics: BTreeMap<TopicName, Retention>,
 }
 
 /// A machine.
@@ -126,15 +126,15 @@ pub struct Host {
     /// Where it keeps objects, as a host of the role `object`: a vendor's bucket; `None` for its
     /// disk, under the kernel's state.
     pub objects: Option<Objects>,
-    /// The names its modules serve, as nix states them of its system: each name's public ports,
-    /// on which the edges serve it, and the port of this host each reaches.
-    pub network: BTreeMap<String, BTreeMap<u16, u16>>,
+    /// The hostnames its modules serve, as nix states them of its system: each hostname's public
+    /// ports, on which the edges serve it, and the port of this host each reaches.
+    pub hostnames: BTreeMap<String, BTreeMap<u16, u16>>,
 }
 
 impl Host {
-    /// Returns the ports of this host its [`network`](Host::network) reaches.
+    /// Returns the ports of this host its [`hostnames`](Host::hostnames) reaches.
     pub fn reached(&self) -> BTreeSet<u16> {
-        self.network
+        self.hostnames
             .values()
             .flat_map(|ports| ports.values().copied())
             .collect()
@@ -239,8 +239,8 @@ pub struct Component {
     pub world: World,
     /// The hosts it runs on, one instance each.
     pub hosts: Vec<Name>,
-    /// The DNS names it serves through `reverse-proxy`.
-    pub names: Vec<String>,
+    /// The hostnames it serves through `reverse-proxy`.
+    pub hostnames: Vec<String>,
     /// Its settings, which it reads through `wasi:config`.
     pub settings: BTreeMap<String, Setting>,
     /// What its imports reach.
@@ -376,10 +376,10 @@ pub struct Grants<P = u16> {
     pub audiences: Vec<String>,
     /// `locket:keyvalue`: the topics it uses, and how.
     #[serde_as(as = "BTreeMap<_, BTreeSet<IfIsHumanReadable<DisplayFromStr>>>")]
-    pub topics: BTreeMap<Topic, BTreeSet<Use>>,
+    pub topics: BTreeMap<TopicName, BTreeSet<Use>>,
     /// `locket:blobstore`: the containers it reads or writes.
     #[serde_as(as = "BTreeMap<_, IfIsHumanReadable<DisplayFromStr>>")]
-    pub containers: BTreeMap<Topic, Mode>,
+    pub containers: BTreeMap<TopicName, Mode>,
 }
 
 impl<P> Default for Grants<P> {
@@ -402,7 +402,7 @@ impl<P> Default for Grants<P> {
 impl<P> Grants<P> {
     /// Returns whether the grants let the component use `topic` so. A container is a topic: one
     /// it reads it may read, and one it writes it may read and produce.
-    pub fn uses(&self, topic: &Topic, how: Use) -> bool {
+    pub fn uses(&self, topic: &TopicName, how: Use) -> bool {
         let stated = self
             .topics
             .get(topic)
@@ -463,10 +463,10 @@ pub struct Sockets<P = u16> {
     pub loopback: Vec<P>,
     /// The addresses it connects to, each `host:port`.
     pub connect: Vec<String>,
-    /// The ports of the hosts' [`network`](Host::network): on an edge, it listens on each public
-    /// port any host states; on any host, it connects to each port of the loopback address its
-    /// own host's names reach.
-    pub network: bool,
+    /// The ports of the hosts' [`hostnames`](Host::hostnames): on an edge, it listens on each
+    /// public port any host states; on any host, it connects to each port of the loopback address
+    /// its own host's hostnames reach.
+    pub hostnames: bool,
 }
 
 impl<P> Default for Sockets<P> {
@@ -476,7 +476,7 @@ impl<P> Default for Sockets<P> {
             listen: Vec::new(),
             loopback: Vec::new(),
             connect: Vec::new(),
-            network: false,
+            hostnames: false,
         }
     }
 }
@@ -571,7 +571,7 @@ pub enum Problem {
         /// The component.
         component: Name,
         /// The topic.
-        topic: Topic,
+        topic: TopicName,
     },
     /// A component is granted to watch a topic, and does not export the handler it would be told
     /// the topic's events through.
@@ -580,7 +580,7 @@ pub enum Problem {
         /// The component.
         component: Name,
         /// The topic.
-        topic: Topic,
+        topic: TopicName,
         /// How it is granted the topic.
         how: Use,
     },
@@ -694,7 +694,7 @@ impl Declaration {
     }
 
     /// Returns whether the component placed at `placement` is granted to use `topic` so.
-    pub fn uses(&self, placement: &Placement, topic: &Topic, how: Use) -> bool {
+    pub fn uses(&self, placement: &Placement, topic: &TopicName, how: Use) -> bool {
         self.places(placement)
             && self
                 .components
@@ -704,7 +704,7 @@ impl Declaration {
 
     /// Returns whether `principal` is granted to use `topic` so: the operator every topic, a
     /// component as [`Declaration::uses`] states, nobody else none.
-    pub fn grants(&self, principal: &Principal, topic: &Topic, how: Use) -> bool {
+    pub fn grants(&self, principal: &Principal, topic: &TopicName, how: Use) -> bool {
         match principal {
             Principal::Operator => true,
             Principal::Component(placement) => self.uses(placement, topic, how),
@@ -713,12 +713,12 @@ impl Declaration {
     }
 
     /// Returns the components that watch `topic`.
-    pub fn watchers(&self, topic: &Topic) -> Vec<&str> {
+    pub fn watchers(&self, topic: &TopicName) -> Vec<&str> {
         self.using(topic, Use::Watch)
     }
 
     /// Returns the components granted to use `topic` so.
-    fn using(&self, topic: &Topic, how: Use) -> Vec<&str> {
+    fn using(&self, topic: &TopicName, how: Use) -> Vec<&str> {
         self.components
             .iter()
             .filter(|(_, component)| component.grants.uses(topic, how))
@@ -727,7 +727,7 @@ impl Declaration {
     }
 
     /// Returns every container a component is granted.
-    pub fn containers(&self) -> BTreeSet<&Topic> {
+    pub fn containers(&self) -> BTreeSet<&TopicName> {
         self.components
             .values()
             .flat_map(|component| component.grants.containers.keys())
@@ -735,8 +735,8 @@ impl Declaration {
     }
 
     /// Returns where a request for the DNS name `name`, sent from the host `from`, is delivered:
-    /// to the component whose `names` hold it, on `from` where it runs there and else on its
-    /// first host; or, for a name of a host's [`network`](Host::network), to the component on
+    /// to the component whose `hostnames` hold it, on `from` where it runs there and else on its
+    /// first host; or, for a name of a host's [`hostnames`](Host::hostnames), to the component on
     /// that host whose world imports and exports `wasi:http/handler`.
     ///
     /// Returns `None` for a name nothing serves, or a name of a host that runs no such component.
@@ -744,7 +744,7 @@ impl Declaration {
         let app = self
             .components
             .iter()
-            .find(|(_, component)| component.names.iter().any(|served| served == name));
+            .find(|(_, component)| component.hostnames.iter().any(|served| served == name));
         if let Some((component, _)) = app {
             let host = self.host(component, from)?;
             return Some(Placement {
@@ -755,7 +755,7 @@ impl Declaration {
         let (host, _) = self
             .hosts
             .iter()
-            .find(|(_, host)| host.network.contains_key(name))?;
+            .find(|(_, host)| host.hostnames.contains_key(name))?;
         let (component, _) = self.components.iter().find(|(_, component)| {
             component.runs_on(host)
                 && lists(&component.world.imports, HTTP_HANDLER)
@@ -769,12 +769,12 @@ impl Declaration {
 
     /// Returns whether `principal` may send a request for the DNS name `name` through its
     /// imported `wasi:http/handler`: any that imports it, for a component's name; for a name of
-    /// a host's [`network`](Host::network), the component it is delivered to, on an edge, alone.
+    /// a host's [`hostnames`](Host::hostnames), the component it is delivered to, on an edge, alone.
     pub fn admits_name(&self, principal: &Principal, name: &str) -> bool {
         let networked = self
             .hosts
             .values()
-            .any(|host| host.network.contains_key(name));
+            .any(|host| host.hostnames.contains_key(name));
         if !networked {
             return true;
         }
@@ -787,12 +787,12 @@ impl Declaration {
                 .is_some_and(|placement| placement.component == sender.component)
     }
 
-    /// Returns the public ports the hosts' [`network`](Host::network) states, on which the edges
+    /// Returns the public ports the hosts' [`hostnames`](Host::hostnames) states, on which the edges
     /// serve them.
     pub fn public(&self) -> BTreeSet<u16> {
         self.hosts
             .values()
-            .flat_map(|host| host.network.values().flat_map(BTreeMap::keys).copied())
+            .flat_map(|host| host.hostnames.values().flat_map(BTreeMap::keys).copied())
             .collect()
     }
 
@@ -827,8 +827,8 @@ impl Declaration {
         let names = self
             .components
             .values()
-            .flat_map(|component| &component.names);
-        let names = names.chain(self.hosts.values().flat_map(|host| host.network.keys()));
+            .flat_map(|component| &component.hostnames);
+        let names = names.chain(self.hosts.values().flat_map(|host| host.hostnames.keys()));
         for name in names {
             if !served.insert(name) {
                 problems.push(Problem::NamedTwice(name.clone()));
@@ -899,7 +899,7 @@ mod tests {
     use super::*;
     use crate::interface::{DNS, KEYVALUE_BATCH, KEYVALUE_STORE, MACHINE};
 
-    const NOTES: Topic = Topic::from_static("app:notes@1");
+    const NOTES: TopicName = TopicName::from_static("app:notes@1");
 
     fn name(text: &str) -> Name {
         text.parse().expect("a name")
@@ -914,7 +914,7 @@ mod tests {
                 exports: interfaces(exports),
             },
             hosts: hosts.iter().map(|&host| name(host)).collect(),
-            names: Vec::new(),
+            hostnames: Vec::new(),
             settings: BTreeMap::new(),
             grants: Grants::default(),
             memory: 1 << 20,
@@ -934,11 +934,11 @@ mod tests {
             system: None,
             machine: None,
             objects: None,
-            network: BTreeMap::new(),
+            hostnames: BTreeMap::new(),
         }
     }
 
-    fn grant(component: &mut Component, topic: &Topic, uses: &[Use]) {
+    fn grant(component: &mut Component, topic: &TopicName, uses: &[Use]) {
         component
             .grants
             .topics
@@ -994,7 +994,7 @@ mod tests {
                 .into_iter()
                 .map(|(component, c)| (name(component), c))
                 .collect(),
-            topics: [(NOTES, Keep::Every)].into(),
+            topics: [(NOTES, Retention::Forever)].into(),
         }
     }
 
@@ -1061,7 +1061,7 @@ mod tests {
     #[test]
     fn a_component_uses_a_topic_only_as_its_grant_states() {
         let declaration = declaration();
-        let other = Topic::from_static("app:other@1");
+        let other = TopicName::from_static("app:other@1");
         assert!(declaration.uses(&at("notes", "exeter"), &NOTES, Use::Produce));
         assert!(!declaration.uses(&at("notes", "exeter"), &NOTES, Use::Read));
         assert!(!declaration.uses(&at("notes", "york"), &NOTES, Use::Produce));
@@ -1142,7 +1142,7 @@ mod tests {
         let mut declaration = declaration();
         for component in ["notes", "board"] {
             get(&mut declaration, component)
-                .names
+                .hostnames
                 .push("example.org".into());
         }
         assert_eq!(
@@ -1151,10 +1151,10 @@ mod tests {
         );
         let mut declaration = self::declaration();
         get(&mut declaration, "notes")
-            .names
+            .hostnames
             .push("example.org".into());
         let york = declaration.hosts.get_mut("york").expect("york");
-        york.network
+        york.hostnames
             .insert("example.org".into(), [(22, 2222)].into());
         assert_eq!(
             declaration.problems(),
@@ -1168,10 +1168,10 @@ mod tests {
         let proxy = component(&["exeter", "york"], &[HTTP_HANDLER], &[HTTP_HANDLER]);
         declaration.components.insert(name("proxy"), proxy);
         let mut site = component(&["york"], &[], &[HTTP_HANDLER]);
-        site.names.push("example.org".into());
+        site.hostnames.push("example.org".into());
         declaration.components.insert(name("site"), site);
         let york = declaration.hosts.get_mut("york").expect("york");
-        york.network
+        york.hostnames
             .insert("git.example.org".into(), [(22, 2222), (443, 8443)].into());
         assert_eq!(
             declaration.named("git.example.org", "exeter"),
@@ -1197,7 +1197,7 @@ mod tests {
     #[test]
     fn a_grant_on_a_topic_the_declaration_does_not_state_is_a_problem() {
         let mut declaration = declaration();
-        let files = Topic::from_static("app:files@1");
+        let files = TopicName::from_static("app:files@1");
         get(&mut declaration, "board")
             .grants
             .containers
@@ -1382,17 +1382,17 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Signed f080ca28107b4521
-            Declaration 2040638adb223b41
-            Host f0e684e66f86fb24
+            Declaration 7fbbc79176a4b3d6
+            Host 984af3fb9c0d5e4e
             Platform 91d79741f9eda383
             Machine b8be30b0b91c6c78
-            Component 535967f609c53434
+            Component cdea5fca4ffb7697
             Source 34d66e49ac0b9c37
             World 8f906a1f47187c91
             Setting 7abaeaeaa71feb77
-            Grants 807003359ace2b18
+            Grants bc2d1888c976b182
             Mode 1d104b3630824737
-            Sockets 7f32677b2720ea37
+            Sockets f3b0631554cecc95
             Use 0cb41a13f2146c8d
         "#]]
         .assert_eq(&schemas!(

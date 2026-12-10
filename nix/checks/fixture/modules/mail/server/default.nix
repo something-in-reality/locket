@@ -1,6 +1,6 @@
 # A mail server: the hostname `mail.example.org`, served on 25 and 443 from the host's 10025 and
 # 10443, with its MX record; the unit `mail`, started at boot, which loads the sealed file
-# `resend-key`; and the oneshot `backup`, which nothing starts at boot, which loads the sealed
+# `resend-key`; the bucket `backup` of Google Cloud's `acme`; and the oneshot `backup`, which nothing starts at boot, which loads the sealed
 # file `backup-key`.
 {
   nixos =
@@ -17,6 +17,10 @@
             value = "10 mail.example.org";
           }
         ];
+      };
+      locket.buckets.backup = {
+        vendor = "google-cloud";
+        account = "acme";
       };
       locket.secrets = {
         resend-key = { };

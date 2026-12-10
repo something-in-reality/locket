@@ -2968,6 +2968,8 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "identity",
  "log 1.0.0",
  "net",
@@ -2975,6 +2977,7 @@ dependencies = [
  "p256",
  "postcard",
  "rand",
+ "rustls",
  "schema",
  "sd-notify",
  "serde",
@@ -2982,6 +2985,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
@@ -2989,6 +2993,7 @@ dependencies = [
  "wasmtime-wasi",
  "wasmtime-wasi-config",
  "wasmtime-wasi-http",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -4988,7 +4993,6 @@ dependencies = [
  "aws-lc-rs",
  "log 0.4.35",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -6910,15 +6914,12 @@ dependencies = [
  "hyper",
  "pin-project-lite",
  "rustix",
- "rustls",
  "tokio",
- "tokio-rustls",
  "tokio-util",
  "tracing",
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-io",
- "webpki-roots",
 ]
 
 [[package]]

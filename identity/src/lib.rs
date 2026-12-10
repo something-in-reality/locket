@@ -71,7 +71,7 @@ mod token;
 
 pub use credential::{Credential, Names};
 pub use encoding::Format;
-pub use error::{Error, Result, Words};
+pub use error::{Error, Mnemonic, Result};
 pub use id::Id;
 pub use iroh_base::{EndpointId, RelayUrl, SecretKey, Signature};
 pub use level::{Component, Host, Level, Locket, Parent, Root};

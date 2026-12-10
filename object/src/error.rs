@@ -1,6 +1,6 @@
 //! [`Error`]: why `object` refuses or fails a request.
 
-use schema::{Hash, Topic};
+use schema::{Hash, TopicName};
 
 /// Why `object` refuses or fails a request.
 #[derive(Debug, thiserror::Error)]
@@ -16,7 +16,7 @@ pub enum Error {
     #[error("no object `{name}` in `{container}`")]
     NoObject {
         /// The container.
-        container: Topic,
+        container: TopicName,
         /// The object's name.
         name: String,
     },
@@ -24,7 +24,7 @@ pub enum Error {
     #[error("object `{name}` of `{container}` changed while it was moved")]
     Changed {
         /// The container.
-        container: Topic,
+        container: TopicName,
         /// The object's name.
         name: String,
     },

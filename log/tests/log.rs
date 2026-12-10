@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use identity::{EndpointId, Root, Seed};
-use log::{Configuration, Error, Event, Item, Log, Offset, Put, Server, When};
+use log::{Configuration, Error, Item, Log, Offset, Put, Record, Server, When};
 use schema::declaration::{Component, Declaration, Grants, Host, Platform, Source, Use, World};
-use schema::{Keep, Name, Placement, Principal, Topic};
+use schema::{Name, Placement, Principal, Retention, TopicName};
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::watch;
 use wasmtime_wasi::HostWallClock;
@@ -56,7 +56,7 @@ fn declaration(hosts: &[String], stores: &[String]) -> Arc<Declaration> {
         source: Source::Native,
         world: World::default(),
         hosts: every.clone(),
-        names: Vec::new(),
+        hostnames: Vec::new(),
         settings: BTreeMap::new(),
         grants: Grants {
             topics: TOPICS
@@ -74,7 +74,7 @@ fn declaration(hosts: &[String], stores: &[String]) -> Arc<Declaration> {
             system: None,
             machine: None,
             objects: None,
-            network: BTreeMap::new(),
+            hostnames: BTreeMap::new(),
         };
         (name(host), listed)
     };
@@ -138,7 +138,7 @@ type Running = (Arc<Server>, Handle, net::Endpoint);
 /// `hosts` whose id opened it as the sender, as a kernel names it; answers no message.
 async fn serve(endpoint: net::Endpoint, server: Arc<Server>, hosts: Vec<String>) {
     while let Some(incoming) = endpoint.accept().await {
-        let net::Incoming::Stream { peer, stream, .. } = incoming else {
+        let net::Incoming::BiStream { peer, stream, .. } = incoming else {
             continue;
         };
         let host = hosts.iter().find(|host| id(host) == peer);
@@ -163,7 +163,7 @@ struct Held {
 
 impl Held {
     /// Returns the offsets of the events of `topic` the store holds.
-    fn offsets(&self, topic: &Topic) -> Vec<u64> {
+    fn offsets(&self, topic: &TopicName) -> Vec<u64> {
         let keyspace = format!("topic.{topic}");
         let events = self.keyspaces.get(&keyspace).map_or(&[][..], Vec::as_slice);
         events
@@ -405,7 +405,7 @@ impl Cluster {
     }
 
     /// Returns every event of `topic` through `log` once a store leads.
-    fn events(&self, log: &Log, topic: &Topic) -> Vec<Event> {
+    fn events(&self, log: &Log, topic: &TopicName) -> Vec<Record> {
         self.until(|| {
             self.run(
                 log.by(reader(log))
@@ -510,12 +510,12 @@ fn inspect(dir: &Path) -> Held {
 }
 
 /// Returns the topic `text`.
-fn topic(text: &str) -> Topic {
+fn topic(text: &str) -> TopicName {
     text.parse().expect("a topic")
 }
 
 /// Returns a put of `value` at `key` of `topic`, on condition `when`.
-fn put(topic: &Topic, key: &str, value: &str, when: Option<When>) -> Put {
+fn put(topic: &TopicName, key: &str, value: &str, when: Option<When>) -> Put {
     Put {
         topic: topic.clone(),
         key: key.to_owned(),
@@ -525,7 +525,7 @@ fn put(topic: &Topic, key: &str, value: &str, when: Option<When>) -> Put {
 }
 
 /// Returns a put of `value`, of no key, to `topic`.
-fn keyless(topic: &Topic, value: &str) -> Put {
+fn keyless(topic: &TopicName, value: &str) -> Put {
     Put {
         topic: topic.clone(),
         key: String::new(),
@@ -535,7 +535,7 @@ fn keyless(topic: &Topic, value: &str) -> Put {
 }
 
 /// Returns the offsets of `events`.
-fn offsets(events: &[Event]) -> Vec<u64> {
+fn offsets(events: &[Record]) -> Vec<u64> {
     events.iter().map(|event| u64::from(event.offset)).collect()
 }
 
@@ -647,7 +647,7 @@ fn an_acknowledged_event_survives_the_leader_s_loss_and_a_new_leader_is_chosen_w
 }
 
 /// Returns the offsets of the events of `topic` through `log`.
-fn offsets_of(cluster: &Cluster, log: &Log, topic: &Topic) -> Vec<u64> {
+fn offsets_of(cluster: &Cluster, log: &Log, topic: &TopicName) -> Vec<u64> {
     offsets(&cluster.events(log, topic))
 }
 
@@ -758,8 +758,8 @@ fn keep_newest_leaves_each_key_s_newest_event_and_keep_period_leaves_the_events_
         .expect("the configuration")
         .clone();
     configuration.topics = BTreeMap::from([
-        (states.clone(), Keep::Newest),
-        (lines.clone(), Keep::Period(5)),
+        (states.clone(), Retention::Compact),
+        (lines.clone(), Retention::Period(5)),
     ]);
     cluster.configure(configuration);
     let y = u64::from(x1.start) + 1;
@@ -821,7 +821,7 @@ fn a_store_that_joins_after_the_log_is_snapshotted_and_purged_holds_every_event_
         .lock()
         .expect("the configuration")
         .clone();
-    configuration.topics = BTreeMap::from([(states.clone(), Keep::Newest)]);
+    configuration.topics = BTreeMap::from([(states.clone(), Retention::Compact)]);
     cluster.configure(configuration.clone());
     // The leader proposes what a topic keeps in its own round, within a second of `configure`.
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -912,7 +912,7 @@ fn a_subscription_yields_the_events_held_then_live_then_each_event_appended() {
     let offsets: Vec<_> = items
         .iter()
         .map(|item| match item {
-            Item::Event(event) => Some(event.offset),
+            Item::Record(event) => Some(event.offset),
             Item::Live => None,
         })
         .collect();
@@ -959,7 +959,7 @@ fn two_stores_that_applied_the_same_entries_hold_the_same_events() {
         .lock()
         .expect("the configuration")
         .clone();
-    configuration.topics = BTreeMap::from([(notes.clone(), Keep::Newest)]);
+    configuration.topics = BTreeMap::from([(notes.clone(), Retention::Compact)]);
     cluster.configure(configuration);
     let held = cluster.eventually(|held| {
         let applied: HashSet<_> = held.values().map(|held| &held.applied).collect();

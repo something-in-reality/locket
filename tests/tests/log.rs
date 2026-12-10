@@ -15,7 +15,7 @@ use schema::Schema;
 use schema::declaration::{Use, World};
 use schema::log::Put;
 use schema::native::{KERNEL, Request};
-use schema::{Error, Name, Topic};
+use schema::{Error, Name, TopicName};
 use serde::{Deserialize, Serialize};
 
 /// What the guest exports to the tests.
@@ -48,7 +48,7 @@ enum Refusal {
 struct Note(String);
 
 impl schema::Event for Note {
-    const TOPIC: Topic = Topic::from_static(NOTES);
+    const TOPIC: TopicName = TopicName::from_static(NOTES);
     type Key = ();
 
     fn key(&self) {}
@@ -120,7 +120,7 @@ async fn built(hosts: &[&str], stores: &[&str], apps: &[App<'_>]) -> Test {
     };
     builder = builder.stores(stores).principal(TEST, hosts, sender);
     for &(name, placed, grants) in apps {
-        let grants: BTreeMap<Topic, BTreeSet<Use>> = grants
+        let grants: BTreeMap<TopicName, BTreeSet<Use>> = grants
             .iter()
             .map(|&(topic, uses)| {
                 (
@@ -547,7 +547,7 @@ async fn a_value_the_operator_appends_is_read_by_a_component_and_the_reverse() {
     let test = locket(&["a"], &["a"], &[("app", &["a"], &[(NOTES, READ_PRODUCE)])]).await;
     let operator = operator(&test).await;
     let log = operator.log().clone();
-    let notes = NOTES.parse::<Topic>().expect("a topic");
+    let notes = NOTES.parse::<TopicName>().expect("a topic");
     let put = Put {
         topic: notes.clone(),
         key: "k1".into(),

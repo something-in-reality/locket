@@ -25,7 +25,7 @@
 //! deleted once the instance is made. Its ports are admitted from anywhere by its firewall rule,
 //! `<locket>-<host>`. A host's bucket is a Cloud Storage bucket, `<project>-<locket>-<host>-<name>`.
 //! What the provider makes is labelled `locket` with the locket's id in z-base-32, its setting
-//! `locket-id`, or carries the locket's [mark](provider::mark) as its description: what carries
+//! `locket-id`, or names the locket as its [owner](provider::owner) in its description: what carries
 //! it is what a plan holds, and a stated name the project holds without it is refused.
 
 use bindings::exports::locket::bucket::provider::Guest as Buckets;
@@ -52,6 +52,7 @@ mod bucket;
 mod client;
 mod cost;
 mod machine;
+mod pool;
 mod project;
 mod settings;
 mod wire;
@@ -107,7 +108,12 @@ impl Buckets for Component {
         buckets: Vec<Bucket>,
     ) -> std::result::Result<Vec<Change>, types::Error> {
         let (project, stored) = stored(&account, &buckets)?;
-        Ok(provider::plan::<project::Buckets>(&project, &stored).await?)
+        let pools = pool::stated(&buckets, &locket()?)?;
+        let bindings = pool::bindings(&buckets, &stored);
+        let mut changes = provider::plan::<project::Buckets>(&project, &stored).await?;
+        changes.extend(provider::plan::<pool::Pools>(&project, &pools).await?);
+        changes.extend(provider::plan::<pool::Bindings>(&project, &bindings).await?);
+        Ok(changes)
     }
 
     async fn apply(
@@ -116,7 +122,26 @@ impl Buckets for Component {
         consented: Vec<Change>,
     ) -> std::result::Result<Vec<Outcome>, types::Error> {
         let (project, stored) = stored(&account, &buckets)?;
-        Ok(provider::apply::<project::Buckets>(&project, &stored, &consented).await?)
+        let pools = pool::stated(&buckets, &locket()?)?;
+        let bindings = pool::bindings(&buckets, &stored);
+        let of = |kind: &str| -> Vec<Change> {
+            let consented = consented.iter();
+            consented
+                .filter(|change| change.resource().kind == kind)
+                .cloned()
+                .collect()
+        };
+        let mut outcomes = provider::apply::<project::Buckets>(
+            &project,
+            &stored,
+            &of(locket::schema::provider::bucket::KIND),
+        )
+        .await?;
+        outcomes.extend(provider::apply::<pool::Pools>(&project, &pools, &of(pool::POOL)).await?);
+        outcomes.extend(
+            provider::apply::<pool::Bindings>(&project, &bindings, &of(pool::BINDING)).await?,
+        );
+        Ok(outcomes)
     }
 
     async fn access(

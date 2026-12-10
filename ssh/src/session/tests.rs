@@ -1,14 +1,18 @@
-use identity::{Host, Root, Seed};
+use identity::{Locket, Name, Root, Seed};
 use russh::ChannelId;
 use russh::keys::PrivateKey;
 use russh::server::{self, Auth, ChannelOpenHandle, VerifiedPublicKey};
 
 use super::*;
 
-fn host(name: &str) -> Seed<Host> {
-    Seed::<Root>::generate()
-        .child(&"dev".parse().expect("a name"))
-        .child(&name.parse().expect("a name"))
+/// Returns a new locket, whose host `dev-3` the tests reach.
+fn host(_: &str) -> Seed<Locket> {
+    Seed::<Root>::generate().child(&"dev".parse().expect("a name"))
+}
+
+/// Returns the name of the host the tests reach.
+fn name() -> Name {
+    "dev-3".parse().expect("a name")
 }
 
 /// A server standing in for a host's sshd: it presents `host`, admits the user key `user`
@@ -85,8 +89,8 @@ impl server::Handler for Echo {
 
 /// Returns a stream to an [`Echo`] presenting the host key of `presented` and admitting the user
 /// key of `admitted`.
-fn serve(presented: &Seed<Host>, admitted: &Seed<Host>) -> tokio::io::DuplexStream {
-    let presented = Keys::from(presented);
+fn serve(presented: &Seed<Locket>, admitted: &Seed<Locket>) -> tokio::io::DuplexStream {
+    let presented = ServerKeys::new(&presented.child(&name()), admitted.id());
     let host = PrivateKey::from_openssh(&*presented.host_private().expect("a key"))
         .expect("an OpenSSH key");
     let config = server::Config {
@@ -96,7 +100,10 @@ fn serve(presented: &Seed<Host>, admitted: &Seed<Host>) -> tokio::io::DuplexStre
         ..server::Config::default()
     };
     let echo = Echo {
-        user: Keys::from(admitted).user_key().public_key().clone(),
+        user: ClientKeys::new(admitted, &name())
+            .operator_key()
+            .public_key()
+            .clone(),
         command: Vec::new(),
     };
     let (client, server) = tokio::io::duplex(1 << 16);
@@ -114,7 +121,7 @@ fn serve(presented: &Seed<Host>, admitted: &Seed<Host>) -> tokio::io::DuplexStre
 #[tokio::test]
 async fn a_command_carries_bytes_as_they_are_and_returns_its_status() {
     let seed = host("dev-3");
-    let session = Session::connect(serve(&seed, &seed), &Keys::from(&seed), "dyl")
+    let session = Session::connect(serve(&seed, &seed), &ClientKeys::new(&seed, &name()), "dyl")
         .await
         .expect("a session");
     let input: Vec<u8> = (0..=255u8).cycle().take(300_000).collect();
@@ -134,9 +141,13 @@ async fn a_command_carries_bytes_as_they_are_and_returns_its_status() {
 #[tokio::test]
 async fn another_host_key_is_refused() {
     let (seed, other) = (host("dev-3"), host("dev-3"));
-    let refused = Session::connect(serve(&other, &seed), &Keys::from(&seed), "dyl")
-        .await
-        .expect_err("another host key");
+    let refused = Session::connect(
+        serve(&other, &seed),
+        &ClientKeys::new(&seed, &name()),
+        "dyl",
+    )
+    .await
+    .expect_err("another host key");
     assert!(matches!(refused, Error::HostKey), "{refused:?}");
 }
 
@@ -144,9 +155,13 @@ async fn another_host_key_is_refused() {
 #[tokio::test]
 async fn an_unauthorized_user_key_is_refused() {
     let (seed, other) = (host("dev-3"), host("dev-3"));
-    let refused = Session::connect(serve(&seed, &other), &Keys::from(&seed), "dyl")
-        .await
-        .expect_err("another user key");
+    let refused = Session::connect(
+        serve(&seed, &other),
+        &ClientKeys::new(&seed, &name()),
+        "dyl",
+    )
+    .await
+    .expect_err("another user key");
     assert!(
         matches!(&refused, Error::Refused { user } if user == "dyl"),
         "{refused:?}"
@@ -157,7 +172,7 @@ async fn an_unauthorized_user_key_is_refused() {
 #[tokio::test]
 async fn a_refused_request_is_an_error() {
     let seed = host("dev-3");
-    let session = Session::connect(serve(&seed, &seed), &Keys::from(&seed), "dyl")
+    let session = Session::connect(serve(&seed, &seed), &ClientKeys::new(&seed, &name()), "dyl")
         .await
         .expect("a session");
     let refused = session

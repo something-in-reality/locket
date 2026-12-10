@@ -115,13 +115,13 @@ impl Zone {
     }
 }
 
-/// The zone's DNS records: those whose comment is the locket's mark are the locket's.
+/// The zone's DNS records: those whose comment is the locket's owner text are the locket's.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Records;
 
 impl Kind for Records {
     type Account = Zone;
-    type Thing = Record;
+    type Resource = Record;
 
     fn resource(record: &Record) -> Resource {
         dns::resource(record)
@@ -141,7 +141,7 @@ impl Kind for Records {
         let held = records.iter().filter_map(|record| {
             Some(Held {
                 thing: dns::held(record)?,
-                marked: dns::marked(record, &zone.locket),
+                owned: dns::owned(record, &zone.locket),
             })
         });
         let held = held.collect();
@@ -150,13 +150,13 @@ impl Kind for Records {
     }
 
     async fn create(zone: &Zone, record: &Record) -> Result<Record> {
-        let write = dns::write(record, &provider::mark(&zone.locket))?;
+        let write = dns::write(record, &provider::owner(&zone.locket))?;
         made(&zone.client.create_record(&zone.id().await?, &write).await?)
     }
 
     async fn update(zone: &Zone, from: &Record, to: &Record) -> Result<Record> {
         let id = zone.take(from)?;
-        let write = dns::write(to, &provider::mark(&zone.locket))?;
+        let write = dns::write(to, &provider::owner(&zone.locket))?;
         made(
             &zone
                 .client
@@ -184,7 +184,7 @@ pub(crate) struct Things;
 
 impl Kind for Things {
     type Account = Zone;
-    type Thing = Resource;
+    type Resource = Resource;
 
     fn resource(thing: &Resource) -> Resource {
         thing.clone()
@@ -210,7 +210,7 @@ impl Kind for Things {
                     .map(|setting| setting.value.clone().unwrap_or(Value::Null)),
                 _ => bot.clone(),
             }?;
-            Some(Held::marked(resource(&thing.kind, &thing.name, &value)))
+            Some(Held::owned(resource(&thing.kind, &thing.name, &value)))
         });
         Ok(held.collect())
     }

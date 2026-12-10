@@ -17,6 +17,7 @@ use bytes::Bytes;
 use futures::StreamExt as _;
 #[cfg(feature = "test-utils")]
 use futures::future::BoxFuture;
+use futures::stream::BoxStream;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use http_body_util::{BodyExt, Full, StreamBody};
 use schema::Name;
@@ -149,13 +150,13 @@ pub(crate) async fn serve(
 }
 
 /// Returns the bytes of `body` as a pipe, which ends with the body's error where it has one.
-fn pipe(body: WasiBody) -> crate::Pipe {
+fn pipe(body: WasiBody) -> BoxStream<'static, schema::Result<Bytes>> {
     let chunks = body.into_data_stream();
     Box::pin(chunks.map(|chunk| chunk.map_err(|error| schema::Error::Retry(error.to_string()))))
 }
 
 /// Returns the body of the first of `streams`, empty where there is none.
-fn body(streams: Vec<crate::Pipe>) -> WasiBody {
+fn body(streams: Vec<BoxStream<'static, schema::Result<Bytes>>>) -> WasiBody {
     let Some(pipe) = streams.into_iter().next() else {
         return empty();
     };
@@ -292,7 +293,7 @@ impl WasiHttpHooks for Client {
                     Box::new(async { Ok(()) });
                 return Ok((response.map(BodyExt::boxed_unsync), io));
             }
-            let (response, io) = wasmtime_wasi_http::default_send_request(request, options).await?;
+            let (response, io) = crate::send::send(request, options).await?;
             let io: Box<dyn Future<Output = Result<(), Error>> + Send> = Box::new(io);
             Ok((response.map(|body| body.boxed_unsync()), io))
         })

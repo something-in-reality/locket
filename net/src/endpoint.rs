@@ -12,7 +12,7 @@ use crate::iroh::Iroh;
 use crate::iroh::Loopback;
 #[cfg(feature = "test-utils")]
 use crate::memory::Port;
-use crate::{Message, Result, Stream};
+use crate::{BiStream, Message, Result};
 
 /// An endpoint between kernels: on iroh, under a key, or on a [`Network`](crate::Network) in
 /// memory. Clones share the endpoint.
@@ -52,13 +52,13 @@ pub enum Incoming {
         answer: oneshot::Sender<Message>,
     },
     /// A stream of the protocol `alpn`, which the peer opened.
-    Stream {
+    BiStream {
         /// The peer it is from.
         peer: EndpointId,
         /// The protocol's ALPN.
         alpn: &'static [u8],
         /// The stream.
-        stream: Stream,
+        stream: BiStream,
     },
 }
 
@@ -70,8 +70,8 @@ impl fmt::Debug for Incoming {
                 .field("peer", peer)
                 .field("message", message)
                 .finish_non_exhaustive(),
-            Incoming::Stream { peer, alpn, .. } => f
-                .debug_struct("Stream")
+            Incoming::BiStream { peer, alpn, .. } => f
+                .debug_struct("BiStream")
                 .field("peer", peer)
                 .field("alpn", &String::from_utf8_lossy(alpn))
                 .finish_non_exhaustive(),
@@ -158,7 +158,7 @@ impl Endpoint {
     /// # Errors
     ///
     /// As [`Endpoint::call`], where the peer is not reached or the connection is cut.
-    pub async fn open(&self, peer: EndpointId, alpn: &'static [u8]) -> Result<Stream> {
+    pub async fn open(&self, peer: EndpointId, alpn: &'static [u8]) -> Result<BiStream> {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.open(peer, alpn).await,
             #[cfg(feature = "test-utils")]

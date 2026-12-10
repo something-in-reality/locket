@@ -17,7 +17,7 @@ use futures::future::BoxFuture;
 use identity::{Id, Locket, RelayUrl, Root, Seed};
 use kernel::{Directories, Kernel, Proc, Room};
 use log::Offset;
-use manifest::Membership;
+use manifest::HostFile;
 use schema::Name;
 use schema::declaration::{Component, Declaration, Signed};
 use schema::kernel::Declared as Kept;
@@ -123,17 +123,17 @@ impl Machine {
         }
     }
 
-    /// Returns this machine's membership of a locket, which its system installs at
-    /// [`Membership::PATH`] under the kernel's root; `None` where the machine is no host.
+    /// Returns this machine's host file, which its system installs at
+    /// [`HostFile::PATH`] under the kernel's root; `None` where the machine is no host.
     ///
     /// # Errors
     ///
-    /// Returns [`Refusal::Manifest`] where the membership does not parse, and an error where it
+    /// Returns [`Refusal::Manifest`] where the host file does not parse, and an error where it
     /// does not read.
-    fn membership(&self) -> Result<Option<Membership>> {
-        let relative = Path::new(Membership::PATH)
+    fn host_file(&self) -> Result<Option<HostFile>> {
+        let relative = Path::new(HostFile::PATH)
             .strip_prefix("/")
-            .expect("the membership's path is absolute");
+            .expect("the host file's path is absolute");
         let path = self.directories.root.join(relative);
         let text = identity::file::optional(std::fs::read_to_string(&path))
             .with_context(|| format!("failed to read `{}`", path.display()))?;
@@ -161,7 +161,7 @@ impl std::fmt::Debug for Machine {
 pub enum Within {
     /// The current directory. `deploy`, `diff` and `cost` read the locket's files in it or the
     /// nearest directory above it that holds them; `status`, `logs` and `ssh` read this machine's
-    /// membership, as the host's system installs it.
+    /// file, as the host's system installs it.
     Current(PathBuf),
     /// The directory `-C` names. Every command reads the locket's files in it or the nearest
     /// directory above it that holds them.
@@ -233,25 +233,25 @@ impl Within {
     }
 
     /// Returns what `status`, `logs` and `ssh` reach the locket `locket` by: where `-C` names
-    /// the locket's files, the files; else `machine`'s membership.
+    /// the locket's files, the files; else `machine`'s host file.
     ///
     /// # Errors
     ///
     /// Returns the errors of [`Within::opened`] where `-C` names the files; else
     /// [`Refusal::Unfound`] where the machine is no host of a locket, [`Refusal::Foreign`] where
-    /// `locket` is another, and the errors of reading the membership.
+    /// `locket` is another, and the errors of reading the host file.
     pub async fn address(&self, machine: &Machine, locket: Option<&Name>) -> Result<Address> {
         if let Within::Named(_) = self {
             return Ok(Address::from(&self.opened(machine, locket).await?.locket));
         }
-        let membership = machine.membership()?.ok_or(Refusal::Unfound)?;
+        let file = machine.host_file()?.ok_or(Refusal::Unfound)?;
         match locket {
-            Some(named) if *named != membership.locket => Err(Refusal::Foreign {
+            Some(named) if *named != file.locket => Err(Refusal::Foreign {
                 named: named.clone(),
-                member: membership.locket,
+                member: file.locket,
             }
             .into()),
-            _ => Ok(membership.into()),
+            _ => Ok(file.into()),
         }
     }
 }
@@ -280,13 +280,13 @@ impl From<&manifest::Locket> for Address {
     }
 }
 
-impl From<Membership> for Address {
-    /// Returns how a host of the locket reaches it by its membership: asking itself.
-    fn from(membership: Membership) -> Address {
+impl From<HostFile> for Address {
+    /// Returns how a host of the locket reaches it by its host file: asking itself.
+    fn from(file: HostFile) -> Address {
         Address {
-            locket: membership.locket,
-            relay: membership.relay,
-            hosts: vec![membership.host],
+            locket: file.locket,
+            relay: file.relay,
+            hosts: vec![file.host],
         }
     }
 }
@@ -544,17 +544,17 @@ mod tests {
     }
 
     // The files reach their locket by asking each host they state; a host reaches its locket by
-    // its membership, asking itself.
+    // its file, asking itself.
     #[test]
-    fn a_host_s_membership_asks_itself() {
+    fn a_host_s_host_file_asks_itself() {
         let relay: RelayUrl = "https://relay.example.org/".parse().expect("a relay");
-        let membership = Membership {
+        let file = HostFile {
             locket: Name::from_static("home"),
             host: Name::from_static("laptop"),
             relay: Some(relay.clone()),
         };
         assert_eq!(
-            Address::from(membership),
+            Address::from(file),
             Address {
                 locket: Name::from_static("home"),
                 relay: Some(relay),

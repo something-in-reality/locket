@@ -12,7 +12,7 @@
 # A counted boot (disk.nix) is confirmed by the `nixos` component, which starts
 # locket-confirmed.service once the log has acknowledged the host running the system it booted.
 # locket-boot-check.service, which boot-complete.target requires, waits for it on a counted boot
-# not yet blessed; unconfirmed within the trial's period it fails, and the host reboots, so
+# not yet blessed; unconfirmed within the confirm timeout it fails, and the host reboots, so
 # systemd-boot falls back to the entry before.
 #
 # The `secrets` component writes each file of `locket.secrets` at its path below /run/secrets,
@@ -55,9 +55,9 @@ let
 
   verb = service: if lib.elem "multi-user.target" service.wantedBy then "restart" else "try-restart";
 
-  # The trial's period, the `nixos` component's setting: the longest a counted boot waits for its
+  # The confirm timeout, the `nixos` component's setting: the longest a counted boot waits for its
   # confirmation.
-  period = (lib.importTOML ../../components/nixos/component.toml).settings.period;
+  confirmTimeout = (lib.importTOML ../../components/nixos/component.toml).settings."confirm-timeout";
 
   # systemd-bless-boot, which systemd keeps below lib/systemd, as a program of a PATH.
   bless = pkgs.linkFarm "systemd-bless-boot" [
@@ -146,7 +146,7 @@ in
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          TimeoutStartSec = period;
+          TimeoutStartSec = confirmTimeout;
         };
         path = [
           config.systemd.package

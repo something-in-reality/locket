@@ -20,7 +20,7 @@
 //! Each thing's state is the fields the file states of it, by GitHub's names; a field the file
 //! leaves out is GitHub's.
 //!
-//! | Thing | Name | Where the file states its table and not the thing |
+//! | Resource | Name | Where the file states its table and not the thing |
 //! |---|---|---|
 //! | `organization` | the owner's login | exists with its owner: never made or deleted |
 //! | `member` | the user's login | deleted |
@@ -341,7 +341,7 @@ mod tests {
     fn plan(file: &File, held: &Held) -> Vec<Change> {
         let stated = file.stated("example");
         let holds = holds(&stated, file.tables(), held);
-        let holds = holds.into_iter().map(provider::Held::marked).collect();
+        let holds = holds.into_iter().map(provider::Held::owned).collect();
         provider::changes::<crate::owner::Things>(&stated, holds).expect("a plan")
     }
 

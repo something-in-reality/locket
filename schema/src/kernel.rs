@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::declaration::Signed;
 use crate::native::Request;
-use crate::{Event, Name, Topic};
+use crate::{Event, Name, TopicName};
 
 /// Hands the kernel a signed declaration, which it applies where the locket's key signed it and
 /// its serial is above the one the kernel holds. Gets `()`.
@@ -53,7 +53,7 @@ pub struct Status {
 }
 
 impl Event for Status {
-    const TOPIC: Topic = Topic::from_static("locket:status@2");
+    const TOPIC: TopicName = TopicName::from_static("locket:status@2");
     type Key = Name;
 
     fn key(&self) -> Name {
@@ -87,7 +87,7 @@ pub struct Diagnostic {
 }
 
 impl Event for Diagnostic {
-    const TOPIC: Topic = Topic::from_static("locket:diagnostic@1");
+    const TOPIC: TopicName = TopicName::from_static("locket:diagnostic@1");
     type Key = ();
 
     fn key(&self) {}

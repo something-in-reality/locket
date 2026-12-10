@@ -18,7 +18,7 @@ use crate::interface::{
 };
 use crate::kernel::{Declare, Diagnostic, Status};
 use crate::ssh::Open;
-use crate::{Event, Name, Topic};
+use crate::{Event, Name, TopicName};
 
 /// The kernel, on every host.
 pub const KERNEL: &str = "kernel";
@@ -56,7 +56,7 @@ pub trait Request: Serialize + DeserializeOwned + Schema + Send + 'static {
 /// The kernel reads `locket:declaration` and publishes `locket:status` and `locket:diagnostic`.
 /// `object` reads each of `containers`.
 pub fn components<'a>(
-    containers: impl IntoIterator<Item = &'a Topic>,
+    containers: impl IntoIterator<Item = &'a TopicName>,
 ) -> [(Name, World, Grants); 5] {
     use Use::{Produce, Read};
     let read = containers
@@ -88,7 +88,7 @@ pub fn components<'a>(
 }
 
 /// Returns the grants of the topics `uses` names, each used so.
-fn topics(uses: &[(Topic, &[Use])]) -> Grants {
+fn topics(uses: &[(TopicName, &[Use])]) -> Grants {
     let topics = uses
         .iter()
         .map(|(topic, uses)| {
@@ -174,7 +174,7 @@ mod tests {
             source,
             world,
             hosts: hosts.iter().map(|&host| name(host)).collect(),
-            names: Vec::new(),
+            hostnames: Vec::new(),
             settings: BTreeMap::new(),
             grants,
             memory: 0,
@@ -182,7 +182,7 @@ mod tests {
     }
 
     /// A container of the tests.
-    const FILES: Topic = Topic::from_static("app:files@1");
+    const FILES: TopicName = TopicName::from_static("app:files@1");
 
     #[test]
     fn native_components_on_every_host_are_served_and_reach_each_other() {
@@ -214,7 +214,7 @@ mod tests {
             system: None,
             machine: None,
             objects: None,
-            network: BTreeMap::new(),
+            hostnames: BTreeMap::new(),
         };
         let declaration = Declaration {
             locket: name("home"),
@@ -227,9 +227,9 @@ mod tests {
             builders: Vec::new(),
             edges: Vec::new(),
             components,
-            topics: crate::keep()
+            topics: crate::retention()
                 .into_iter()
-                .chain([(FILES, crate::Keep::Newest)])
+                .chain([(FILES, crate::Retention::Compact)])
                 .collect(),
         };
         assert_eq!(declaration.problems(), Vec::new());

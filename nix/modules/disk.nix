@@ -151,7 +151,7 @@ in
       enable = true;
       tries = 1;
     };
-    # The 1 GiB ESP holds the kernel and initrd of each generation it lists.
+    # The 1 GiB ESP holds Linux and the initrd of each generation it lists.
     configurationLimit = lib.mkDefault 4;
   };
   boot.loader.efi.canTouchEfiVariables = false;

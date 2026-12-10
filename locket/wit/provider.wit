@@ -13,7 +13,7 @@ interface types {
         file: string,
     }
 
-    /// A thing an account holds, as a plan shows it.
+    /// A resource an account holds, as a plan shows it.
     record %resource {
         /// Its kind, in the vendor's terms: `machine`, `record`, `bucket`, `setting`, `member`.
         kind: string,
@@ -25,33 +25,33 @@ interface types {
         state: string,
     }
 
-    /// A thing as the account holds it, and as it is stated.
+    /// A resource as the account holds it, and as it is stated.
     record update {
-        /// The thing as the account holds it.
+        /// The resource as the account holds it.
         %from: %resource,
 
-        /// The thing as stated.
+        /// The resource as stated.
         to: %resource,
     }
 
     /// One change to an account.
     variant change {
-        /// Makes a thing the account lacks.
+        /// Makes a resource the account lacks.
         create(%resource),
 
-        /// Changes a thing in place.
+        /// Changes a resource in place.
         update(update),
 
-        /// Deletes a thing, then makes it as stated.
+        /// Deletes a resource, then makes it as stated.
         replace(update),
 
-        /// Deletes a thing the locket marked and no longer states.
+        /// Deletes a resource the locket owns and no longer states.
         delete(%resource),
     }
 
     /// The outcome of one consented change.
     variant outcome {
-        /// Made; the thing as the account now holds it.
+        /// Made; the resource as the account now holds it.
         made(%resource),
 
         /// Deleted.

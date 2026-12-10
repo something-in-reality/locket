@@ -59,7 +59,7 @@ impl Mac {
     /// Returns the host of each guest the locket made.
     pub(crate) async fn hosts(&self) -> Result<Vec<String>> {
         let held = guest::held(&self.found().await?, &self.locket);
-        let made = held.into_iter().filter(|held| held.marked);
+        let made = held.into_iter().filter(|held| held.owned);
         Ok(made.map(|held| held.thing.host).collect())
     }
 
@@ -101,7 +101,7 @@ impl Mac {
         part.set_size(image.size()).await.map_err(writing)?;
         part.sync_data().await.map_err(writing)?;
         drop(part);
-        let made = Made::of(&machine, &provider::mark(&self.locket));
+        let made = Made::of(&machine, &provider::owner(&self.locket));
         let json = serde_json::to_vec(&made).expect("what a guest is made as serializes to JSON");
         let file = open(&self.guests, &format!("{host}/{MADE}"), create, flags).await?;
         write(&file, 0, json).await?;
@@ -136,7 +136,7 @@ pub(crate) struct Guests;
 
 impl Kind for Guests {
     type Account = Mac;
-    type Thing = Machine;
+    type Resource = Machine;
 
     fn resource(machine: &Machine) -> Resource {
         guest::resource(machine)

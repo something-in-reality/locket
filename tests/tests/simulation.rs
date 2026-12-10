@@ -337,7 +337,7 @@ impl Simulation {
             copy(&source(name).join("deps"), &to.join("deps"));
             std::fs::copy(wasm(name), to.join(locket_cli::release::WASM)).expect("the WebAssembly");
         }
-        let images = self.release_of().images.expect("the release's images");
+        let images = self.root().join("images");
         std::fs::create_dir_all(&images).expect("the images' directory");
         let image = images.join(manifest::image(schema::declaration::Platform::Aarch64Linux));
         std::fs::write(image, frame(&disk())).expect("the image");
@@ -445,7 +445,7 @@ impl Simulation {
     fn release_of(&self) -> Release {
         Release {
             components: self.directory.path().join("release"),
-            images: Some(self.root().join("images")),
+            flake: None,
         }
     }
 

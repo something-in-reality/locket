@@ -304,18 +304,18 @@ pub(crate) fn held(held: &DnsRecord) -> Option<Record> {
     })
 }
 
-/// Returns whether the locket `locket` made `held`: its comment is the locket's mark.
-pub(crate) fn marked(held: &DnsRecord, locket: &Id<Locket>) -> bool {
-    (held.comment.as_deref()).is_some_and(|comment| provider::is_mark(comment, locket))
+/// Returns whether the locket `locket` made `held`: its comment is the locket's owner text.
+pub(crate) fn owned(held: &DnsRecord, locket: &Id<Locket>) -> bool {
+    (held.comment.as_deref()).is_some_and(|comment| provider::is_owner(comment, locket))
 }
 
-/// Returns whether Cloudflare holds `held` as `record`, in its canonical form, marked by the
+/// Returns whether Cloudflare holds `held` as `record`, in its canonical form, owned by the
 /// locket `locket`.
 pub(crate) fn is(held: &DnsRecord, record: &Record, locket: &Id<Locket>) -> bool {
-    marked(held, locket) && self::held(held).as_ref() == Some(record)
+    owned(held, locket) && self::held(held).as_ref() == Some(record)
 }
 
-/// Returns `record`, in its canonical form, as a creation or change writes it, marked `mark`.
+/// Returns `record`, in its canonical form, as a creation or change writes it, owned `mark`.
 ///
 /// # Errors
 ///
@@ -377,10 +377,10 @@ mod tests {
         let id: Id<Locket> = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
             .parse()
             .expect("RFC 8032's public key");
-        provider::mark(&id)
+        provider::owner(&id)
     }
 
-    /// Returns a record as Cloudflare holds it, marked by the locket `home`.
+    /// Returns a record as Cloudflare holds it, owned by the locket `home`.
     fn cloudflare(
         kind: &str,
         name: &str,
@@ -395,7 +395,7 @@ mod tests {
             content: content.into(),
             priority,
             data,
-            comment: Some(provider::mark(&home())),
+            comment: Some(provider::owner(&home())),
         }
     }
 
@@ -488,7 +488,7 @@ mod tests {
     // SRV record's components as its data.
     #[test]
     fn records_write_as_cloudflares_fields() {
-        let mark = provider::mark(&home());
+        let mark = provider::owner(&home());
         let mx = write(
             &record("example.org", Kind::Mx, "10 mail.example.org"),
             &mark,
@@ -525,14 +525,14 @@ mod tests {
     #[test]
     fn a_record_is_the_locket_s_by_its_mark() {
         let www = cloudflare("A", "www.example.org", "192.0.2.1", None, None);
-        assert!(marked(&www, &home()));
+        assert!(owned(&www, &home()));
         let mut mail = www.clone();
-        mail.comment = Some(format!("{} mail", provider::mark(&home())));
-        assert!(marked(&mail, &home()));
+        mail.comment = Some(format!("{} mail", provider::owner(&home())));
+        assert!(owned(&mail, &home()));
         for comment in [Some(work()), Some("locket home".into()), None] {
             let mut theirs = www.clone();
             theirs.comment = comment;
-            assert!(!marked(&theirs, &home()));
+            assert!(!owned(&theirs, &home()));
         }
         let stated = record("www.example.org", Kind::A, "192.0.2.1");
         assert!(is(&www, &stated, &home()));

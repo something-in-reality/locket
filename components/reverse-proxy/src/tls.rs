@@ -50,7 +50,7 @@ impl Certificates {
         for Certificate { name, chain, .. } in own {
             let Some(chain) = chain else { continue };
             match made(&held.named, name, chain, || {
-                certified(chain, crate::key::certificate(key, name))
+                certified(chain, crate::key::certificate(key))
             }) {
                 Ok(served) => {
                     named.insert(name.clone(), served);
@@ -64,7 +64,7 @@ impl Certificates {
             }
         }
         for (name, digest) in answering {
-            let answer = || challenge(name, digest, crate::key::certificate(key, name));
+            let answer = || challenge(name, digest, crate::key::certificate(key));
             match made(&held.challenges, name, digest, answer) {
                 Ok(served) => {
                     challenges.insert(name.clone(), served);
@@ -182,8 +182,7 @@ mod tests {
 
     /// Returns a chain of `name` self-signed with the key `key` derives for it.
     fn chain(key: &Seed<Component>, name: &str) -> String {
-        let pair =
-            rcgen::KeyPair::try_from(&crate::key::certificate(key, name)).expect("a key pair");
+        let pair = rcgen::KeyPair::try_from(&crate::key::certificate(key)).expect("a key pair");
         let params = rcgen::CertificateParams::new(vec![name.to_owned()]).expect("a name");
         params.self_signed(&pair).expect("a certificate").pem()
     }
@@ -207,21 +206,14 @@ mod tests {
     fn a_chain_is_served_with_the_key_derived_for_its_name_alone() {
         let key = key();
         let chain = chain(&key, "example.org");
-        assert!(certified(&chain, crate::key::certificate(&key, "example.org")).is_ok());
-        let other = certified(&chain, crate::key::certificate(&key, "other.example.org"));
+        assert!(certified(&chain, crate::key::certificate(&key)).is_ok());
+        let other = certified(&chain, crate::key::certificate(&key));
         assert!(matches!(other, Err(Error::Unsigned(_))));
     }
 
     #[test]
     fn a_challenge_certificate_is_made_for_a_dns_name() {
-        assert!(
-            challenge(
-                "example.org",
-                &[1; 32],
-                crate::key::certificate(&key(), "example.org")
-            )
-            .is_ok()
-        );
+        assert!(challenge("example.org", &[1; 32], crate::key::certificate(&key())).is_ok());
     }
 
     #[test]

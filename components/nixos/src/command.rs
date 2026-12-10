@@ -14,7 +14,7 @@ use nix_store::proc::command;
 use nix_store::system::{CURRENT, PROFILE, READLINK};
 
 use crate::layout::{BOOTSPEC, FSTAB};
-use crate::switch::{ACTIVATION, CONFIRMED, Period, REVERT, TIMER, TRIAL};
+use crate::switch::{ACTIVATION, CONFIRMED, ConfirmTimeout, REVERT, ROLLBACK, TIMER};
 
 /// systemd's manager.
 pub const SYSTEMCTL: &str = "systemctl";
@@ -115,9 +115,9 @@ pub fn reset(units: &[&str]) -> Command {
 
 /// Returns the command that starts the trial: its timer, which after `period` starts its
 /// service, which activates the system the profile names, skipping its checks.
-pub fn trial(period: Period) -> Command {
+pub fn trial(period: ConfirmTimeout) -> Command {
     let (unit, after) = (
-        format!("--unit={TRIAL}"),
+        format!("--unit={ROLLBACK}"),
         format!("--on-active={}", period.0.as_secs()),
     );
     let revert = switch_to_configuration(PROFILE);
@@ -206,8 +206,8 @@ mod tests {
             systemctl
             show
             --property=Id,ActiveState,Result,InvocationID
-            locket-trial.timer
-            locket-trial.service
+            locket-rollback.timer
+            locket-rollback.service
             locket-switch.service
             locket-confirmed.service"#]],
         );
@@ -262,13 +262,13 @@ mod tests {
             systemctl
             reset-failed
             locket-switch.service
-            locket-trial.service"#]],
+            locket-rollback.service"#]],
         );
         check(
-            trial(Period(std::time::Duration::from_mins(10))),
+            trial(ConfirmTimeout(std::time::Duration::from_mins(10))),
             expect![[r#"
             systemd-run
-            --unit=locket-trial
+            --unit=locket-rollback
             --on-active=600
             --timer-property=RemainAfterElapse=no
             --service-type=exec
@@ -283,14 +283,14 @@ mod tests {
             expect![[r#"
             systemctl
             start
-            locket-trial.service"#]],
+            locket-rollback.service"#]],
         );
         check(
             stopped,
             expect![[r#"
             systemctl
             stop
-            locket-trial.timer"#]],
+            locket-rollback.timer"#]],
         );
     }
 
@@ -307,10 +307,10 @@ mod tests {
             test"#]],
         );
         check(
-            activate(TRIAL, PROFILE, Checks::Skip),
+            activate(ROLLBACK, PROFILE, Checks::Skip),
             expect![[r#"
             systemd-run
-            --unit=locket-trial
+            --unit=locket-rollback
             --service-type=exec
             --quiet
             --setenv=NIXOS_NO_CHECK=1

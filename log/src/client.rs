@@ -13,13 +13,13 @@ use futures::StreamExt as _;
 use futures::stream::{self, Stream};
 use schema::declaration::Declaration;
 use schema::native::LOG;
-use schema::{Name, Placement, Principal, Topic};
+use schema::{Name, Placement, Principal, TopicName};
 use serde::de::DeserializeOwned;
 use tokio::sync::watch;
 
 use crate::consensus::encode;
 use crate::error::{Error, Failure, Result};
-use crate::event::{Event, Offset, Put};
+use crate::event::{Offset, Put, Record};
 use crate::server::{DEADLINE, Inner};
 use crate::table::{Item, Table};
 use crate::wire::{Hosts, Operation, Request};
@@ -133,7 +133,7 @@ impl Log {
     ///
     /// [`Error::Refused`] if the author does not read `topic`; [`Error::Unavailable`] if no
     /// store that leads answered.
-    pub async fn get(&self, topic: &Topic, key: &str) -> Result<Option<Event>> {
+    pub async fn get(&self, topic: &TopicName, key: &str) -> Result<Option<Record>> {
         let operation = Operation::Get {
             topic: topic.clone(),
             key: key.to_owned(),
@@ -149,7 +149,7 @@ impl Log {
     /// As [`Log::get`].
     pub async fn keys(
         &self,
-        topic: &Topic,
+        topic: &TopicName,
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<String>> {
@@ -166,7 +166,12 @@ impl Log {
     /// # Errors
     ///
     /// As [`Log::get`].
-    pub async fn range(&self, topic: &Topic, from: Offset, limit: usize) -> Result<Vec<Event>> {
+    pub async fn range(
+        &self,
+        topic: &TopicName,
+        from: Offset,
+        limit: usize,
+    ) -> Result<Vec<Record>> {
         let operation = Operation::Range {
             topic: topic.clone(),
             from,
@@ -176,7 +181,7 @@ impl Log {
     }
 
     /// Waits for the topic's first event at or after `from`.
-    async fn next(&self, topic: &Topic, from: Offset) -> Result<Event> {
+    async fn next(&self, topic: &TopicName, from: Offset) -> Result<Record> {
         loop {
             let operation = Operation::Next {
                 topic: topic.clone(),
@@ -194,7 +199,7 @@ impl Log {
     /// took.
     pub fn subscribe(
         &self,
-        topic: &Topic,
+        topic: &TopicName,
         from: Offset,
     ) -> impl Stream<Item = Result<Item>> + Send + 'static + use<> {
         let state = Subscription {
@@ -221,7 +226,7 @@ impl Log {
     /// # Errors
     ///
     /// As [`Log::get`], where the events the topic holds are not read.
-    pub async fn table<V>(&self, topic: &Topic) -> Result<watch::Receiver<Table<V>>>
+    pub async fn table<V>(&self, topic: &TopicName) -> Result<watch::Receiver<Table<V>>>
     where
         V: DeserializeOwned + Send + Sync + 'static,
     {
@@ -229,7 +234,7 @@ impl Log {
         let mut events = Box::pin(self.subscribe(topic, Offset::default()));
         while let Some(item) = events.next().await {
             match item? {
-                Item::Event(event) => table.insert(event),
+                Item::Record(event) => table.insert(event),
                 Item::Live => break,
             }
         }
@@ -372,10 +377,10 @@ fn following(stores: &[String], host: &str) -> Option<String> {
 /// events the topic held are read and yielded.
 struct Subscription {
     log: Log,
-    topic: Topic,
+    topic: TopicName,
     /// The offset the next read begins at.
     from: Offset,
-    read: VecDeque<Event>,
+    read: VecDeque<Record>,
     /// Whether the last page read held every event the topic held.
     held: bool,
     /// Whether [`Item::Live`] is yielded.
@@ -389,12 +394,12 @@ impl Subscription {
         loop {
             if let Some(event) = self.read.pop_front() {
                 self.from = event.offset.next();
-                return Ok(Item::Event(event));
+                return Ok(Item::Record(event));
             }
             if self.live {
                 let event = self.log.next(&self.topic, self.from).await?;
                 self.from = event.offset.next();
-                return Ok(Item::Event(event));
+                return Ok(Item::Record(event));
             }
             if self.held {
                 self.live = true;
@@ -412,7 +417,7 @@ impl Subscription {
 /// Returns after any other failure.
 async fn keep<V: DeserializeOwned>(
     log: &Log,
-    topic: &Topic,
+    topic: &TopicName,
     events: impl Stream<Item = Result<Item>>,
     table: &watch::Sender<Table<V>>,
 ) {
@@ -437,7 +442,7 @@ async fn fold<V: DeserializeOwned>(
     let mut events = pin!(events);
     while let Some(item) = events.next().await {
         match item {
-            Ok(Item::Event(event)) => {
+            Ok(Item::Record(event)) => {
                 *failures = 0;
                 table.send_modify(|table| table.insert(event));
             }

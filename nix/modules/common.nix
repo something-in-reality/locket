@@ -2,7 +2,7 @@
 #
 # lib.outputs sets, as the locket's file states them: `locket.roles`, `locket.users`, `locket.name`
 # and `locket.relay`. A system of no locket, as the base image, has no role, no user, no name and
-# no relay. A system of a locket installs its membership at /etc/locket/membership.toml: the
+# no relay. A system of a locket installs its host file at /etc/locket/host.toml: the
 # locket's name, the host's, and the relay's where the locket states one; the `locket` command
 # reads it on a machine that holds none of the locket's files.
 #
@@ -209,7 +209,7 @@ in
       }) owners;
 
     environment.etc = lib.mkIf (config.locket.name != null) {
-      "locket/membership.toml".source = (pkgs.formats.toml { }).generate "membership.toml" (
+      "locket/host.toml".source = (pkgs.formats.toml { }).generate "host.toml" (
         {
           locket = config.locket.name;
           host = config.networking.hostName;

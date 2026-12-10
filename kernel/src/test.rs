@@ -40,7 +40,7 @@ use schema::declaration::{
 use schema::interface::HTTP_HANDLER;
 use schema::kernel::State;
 use schema::nix::{Derivation, StorePath};
-use schema::{Hash, Keep, Name, Topic, native};
+use schema::{Hash, Name, Retention, TopicName, native};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime::component::types::ComponentExtern;
@@ -100,7 +100,7 @@ pub struct Builder {
     /// The locket's relay, which each host's credential names.
     relay: Option<RelayUrl>,
     /// The topics the test states beside locket's own, and what each keeps.
-    topics: BTreeMap<Topic, Keep>,
+    topics: BTreeMap<TopicName, Retention>,
     /// The stand-in for each vendor's host a component's `wasi:http/client` reaches.
     vendors: BTreeMap<String, Vendor>,
     /// The hosts, as machines, once the locket is built.
@@ -324,8 +324,8 @@ impl Builder {
     ///
     /// # Panics
     ///
-    /// Panics where `name` is no [`Topic`].
-    pub fn topic(mut self, name: &str, keep: Keep) -> Builder {
+    /// Panics where `name` is no [`TopicName`].
+    pub fn topic(mut self, name: &str, keep: Retention) -> Builder {
         self.topics.insert(name.parse().expect("a topic"), keep);
         self
     }
@@ -357,7 +357,7 @@ impl Builder {
             builders: self.builders.clone(),
             edges: self.edges.clone(),
             components: BTreeMap::new(),
-            topics: schema::keep().into_iter().chain(self.topics).collect(),
+            topics: schema::retention().into_iter().chain(self.topics).collect(),
         };
         let hosts: Vec<&str> = self.hosts.iter().map(Name::as_str).collect();
         let own = [
@@ -401,7 +401,7 @@ impl Builder {
             let component = declaration.components.get_mut(&name);
             edit(component.unwrap_or_else(|| panic!("no component `{name}` to edit")));
         }
-        let containers: Vec<Topic> = declaration.containers().into_iter().cloned().collect();
+        let containers: Vec<TopicName> = declaration.containers().into_iter().cloned().collect();
         for (name, _, grants) in native::components(&containers) {
             if let Some(native) = declaration.components.get_mut(&name) {
                 native.grants = grants;
@@ -436,7 +436,7 @@ impl Builder {
                 system: None,
                 machine: None,
                 objects: None,
-                network: self.networks.get(name).cloned().unwrap_or_default(),
+                hostnames: self.networks.get(name).cloned().unwrap_or_default(),
             };
             declaration.hosts.insert(name.clone(), host);
         }
@@ -870,7 +870,7 @@ fn component(source: Source, world: World, hosts: &[&str]) -> Component {
         source,
         world,
         hosts: hosts.iter().map(|&host| name(host)).collect(),
-        names: Vec::new(),
+        hostnames: Vec::new(),
         settings: BTreeMap::new(),
         grants: Grants::default(),
         memory: MEMORY,

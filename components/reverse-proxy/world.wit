@@ -1,9 +1,9 @@
 package locket:reverse-proxy-component;
 
-/// TLS, certificates, routing by name and the forwarding of a module's name: on an edge, listens
-/// on the ports of its settings `https` and `http` and on each public port of the hosts'
-/// `network`, hands each request for an app's name to the component it belongs to through
-/// `wasi:http/handler`, and carries a module's name to its host, through the `reverse-proxy`
+/// TLS, certificates, routing by hostname and the forwarding of a module's hostname: on an edge,
+/// listens on the ports of its settings `https` and `http` and on each public port of the hosts'
+/// `hostnames`, hands each request for an app's hostname to the component it belongs to through
+/// `wasi:http/handler`, and carries a module's hostname to its host, through the `reverse-proxy`
 /// there by `CONNECT` where it is another; orders certificates from an ACME directory through
 /// `wasi:http/client`; writes the relay's certificate through `wasi:filesystem`; is told each
 /// change of `locket:declaration@2` and `locket:certificate@1`. On every host, answers the edge's

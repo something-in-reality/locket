@@ -178,6 +178,7 @@ fn host(
                     .map(move |&name| (name.parse().expect("a secret's name"), Some(owner.clone())))
             }))
             .collect(),
+        buckets: BTreeMap::new(),
         firewall: Ports {
             tcp: firewall.to_vec(),
             udp: Vec::new(),
@@ -346,7 +347,7 @@ fn an_app_runs_where_the_locket_places_it_from_its_evaluated_output_and_serves_i
     let declared = declared();
     let site = &declared.declaration.components["site"];
     assert_eq!(hosts(site), ["exeter"]);
-    assert_eq!(site.names, ["example.org"]);
+    assert_eq!(site.hostnames, ["example.org"]);
     assert_eq!(site.memory, Component::MEMORY);
     assert_eq!(site.source, Running::Store(site_built()));
 }
@@ -436,10 +437,10 @@ fn a_host_s_network_is_each_hostname_its_modules_serve_on_a_port_and_the_edges_a
     let declaration = declared().declaration;
     let mail = BTreeMap::from([(443, 10443), (25, 10025)]);
     assert_eq!(
-        declaration.hosts[&name("exeter")].network,
+        declaration.hosts[&name("exeter")].hostnames,
         BTreeMap::from([("mail.example.org".to_owned(), mail)])
     );
-    assert!(declaration.hosts[&name("forge")].network.is_empty());
+    assert!(declaration.hosts[&name("forge")].hostnames.is_empty());
     assert_eq!(declaration.edges, [name("exeter")]);
 }
 
@@ -637,9 +638,8 @@ fn an_app_named_as_a_component_of_locket_is_refused() {
 fn a_topic_two_components_state_is_refused() {
     let mut evaluated = evaluated();
     let site = evaluated.apps.get_mut("site").expect("the site");
-    site.component =
-        Some("memory = \"1 MiB\"\n[topics.\"locket:build@1\"]\nkeep = \"newest\"".into());
-    let topic: schema::Topic = "locket:build@1".parse().expect("a topic");
+    site.component = Some("memory = \"1 MiB\"\n[topics.\"locket:build@1\"]\ncompact = true".into());
+    let topic: schema::TopicName = "locket:build@1".parse().expect("a topic");
     assert_eq!(
         refusal(&files(), &evaluated, &keys()),
         Error::StatedTwice(topic)
@@ -661,7 +661,7 @@ fn each_app_is_built_on_the_first_platform_of_a_builder_and_each_host_s_platform
     let files = files();
     let apps = apps(locket_of(&files)).expect("the apps");
     let site = &apps[&name("site")];
-    assert_eq!(site.address, "github:example/site");
+    assert_eq!(site.reference, "github:example/site");
     assert_eq!(site.platform, Platform::X86_64Linux);
     let text = LOCKET.replace(
         "roles = [\"builder\"]\n    modules = [\"base\"]\n    users = []",
@@ -826,65 +826,61 @@ fn a_sealed_file_another_locket_of_the_chain_reads_is_read() {
     assert_eq!(notes, []);
 }
 
+/// What `#locket` prints of the fixture locket less each host's system, which the flake's check
+/// `evaluation` holds nix to.
+const PRINTED: &str = include_str!("../../nix/checks/fixture/locket.json");
+
 // What nix prints of the locket's flake is each locket's file as it read it and each host as it
-// evaluates.
+// evaluates: the fixture nix's own check holds `#locket` to, each host's system beside it.
 #[test]
 fn what_nix_prints_of_the_flake_is_each_file_and_each_host() {
-    let printed = serde_json::json!({
-        "lockets": { "home": { "file": "locket.toml", "stated": { "locket": { "name": "home" } } } },
-        "hosts": { "home": { "exeter": {
-            "configuration": "exeter",
-            "system": {
-                "path": "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-nixos-system-exeter",
-                "derivation": "/nix/store/1c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-nixos-system-exeter.drv",
-            },
-            "platform": "x86_64-linux",
-            "hostnames": { "mail.example.org": {
-                "ports": { "25": 10025 },
-                "records": [{ "type": "MX", "value": "10 mail.example.org" }],
-            } },
-            "secrets": { "services": ["resend-key"], "users": { "dyl": ["git-token"] } },
-            "firewall": { "tcp": [25, 80, 443], "udp": [23566] },
-        } } },
-    });
+    let mut printed: serde_json::Value = serde_json::from_str(PRINTED).expect("JSON");
+    let hosts = printed["hosts"]["fixture"]
+        .as_object_mut()
+        .expect("the fixture's hosts");
+    for (host, evaluation) in hosts {
+        evaluation["system"] = serde_json::json!({
+            "path": path(&format!("system-{host}")).to_string(),
+            "derivation": path(&format!("system-{host}.drv")).to_string(),
+        });
+    }
     let printed: Printed = serde_json::from_value(printed).expect("what nix prints");
     let evaluated = Evaluated::hosts(&printed).expect("the hosts");
     let exeter = evaluated
-        .host(&name("home"), &name("exeter"))
+        .host(&name("fixture"), &name("exeter"))
         .expect("exeter");
     assert_eq!(exeter.built().derivation.platform, Platform::X86_64Linux);
     assert_eq!(exeter.hostnames["mail.example.org"].ports[&25], 10025);
-    let records: Vec<String> = exeter.records().map(|record| record.to_string()).collect();
-    assert_eq!(records, ["mail.example.org MX 10 mail.example.org"]);
+    assert_eq!(exeter.buckets["backup"].vendor, name("google-cloud"));
     let files = Files::parse(&printed.lockets, [], []).expect("the files");
-    assert_eq!(locket_of(&files).name, name("home"));
+    assert_eq!(locket_of(&files).name, name("fixture"));
 }
 
-// A host's membership is its locket's name, its own and the locket's relay, a hostname as the
+// A host's host file is its locket's name, its own and the locket's relay, a hostname as the
 // locket's file states it, or none; a key it does not know, a relay that is no hostname and a
-// membership with no locket are refused.
+// host file with no locket are refused.
 #[test]
-fn a_membership_is_the_locket_s_name_the_host_s_and_the_locket_s_relay() {
-    let membership: Membership = r#"
+fn a_host_file_is_the_locket_s_name_the_host_s_and_the_locket_s_relay() {
+    let file: HostFile = r#"
         locket = "home"
         host   = "laptop"
         relay  = "relay.example.org"
     "#
     .parse()
-    .expect("a membership");
+    .expect("a host file");
     assert_eq!(
-        membership,
-        Membership {
+        file,
+        HostFile {
             locket: name("home"),
             host: name("laptop"),
             relay: Some("https://relay.example.org/".parse().expect("a relay")),
         }
     );
-    let relayless: Membership = "locket = \"home\"\nhost = \"laptop\"\n"
+    let relayless: HostFile = "locket = \"home\"\nhost = \"laptop\"\n"
         .parse()
-        .expect("a membership with no relay");
+        .expect("a host file with no relay");
     assert_eq!(relayless.relay, None);
-    let refused = |text: &str| text.parse::<Membership>().expect_err(text);
+    let refused = |text: &str| text.parse::<HostFile>().expect_err(text);
     assert!(matches!(
         refused("locket = \"home\"\nhost = \"laptop\"\nstores = [\"exeter\"]\n"),
         Error::Value { .. }

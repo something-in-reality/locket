@@ -278,14 +278,14 @@ pub(crate) fn linker(
 }
 
 /// Grants `wasi:sockets` the TCP ports `grants` listens on, for any address or for the loopback
-/// address alone, and the addresses it connects to; and, where it grants the hosts' `network`,
+/// address alone, and the addresses it connects to; and, where it grants the hosts' `hostnames`,
 /// the ports the declaration `inner` applies states, as each use is checked.
 fn sockets(wasi: &mut WasiCtxBuilder, grants: &Grants, inner: Weak<Inner>) {
     let Sockets {
         listen,
         loopback,
         connect,
-        network,
+        hostnames: network,
     } = grants.sockets.clone();
     if listen.is_empty() && loopback.is_empty() && connect.is_empty() && !network {
         return;

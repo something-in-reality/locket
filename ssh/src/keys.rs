@@ -1,19 +1,26 @@
-//! [`Keys`], a host's SSH keys.
+//! [`ServerKeys`] and [`ClientKeys`]: the keys of a session between the operator and a host's
+//! sshd.
+//!
+//! Each is a principal's ed25519 key, as every key derives from the one key: the host key is the
+//! key of the component `ssh` on the host, and the user key the operator's, the locket's. The host
+//! derives its host key from its own seed and knows the operator's public key as its locket's id;
+//! the operator derives both from the locket's seed. None is generated or copied.
 
 use std::fmt;
 
-use identity::{Host, SecretKey, Seed};
+use identity::{Host, Id, Locket, Name, SecretKey, Seed};
 use ssh_key::private::Ed25519Keypair;
-use ssh_key::{LineEnding, PrivateKey};
+use ssh_key::public::Ed25519PublicKey;
+use ssh_key::{LineEnding, PrivateKey, PublicKey};
 use zeroize::Zeroizing;
 
 use crate::error::Result;
 
-/// The SSH keys of one host: the ed25519 host key its sshd presents and the ed25519 user key it
-/// authorizes for every user.
-///
-/// Both derive from the host's seed ([`Seed::ssh_host_key`], [`Seed::ssh_user_key`]), so the
-/// host and a client holding the root seed derive the same keys; none is generated or copied.
+/// The name of the component whose key is a host's host key.
+const SSH: Name = Name::from_static("ssh");
+
+/// A host's sshd's keys: its host key, and the operator's public key it authorizes for every
+/// user.
 ///
 /// # Examples
 ///
@@ -21,36 +28,26 @@ use crate::error::Result;
 /// use identity::{Root, Seed};
 ///
 /// # fn run() -> Result<(), Box<dyn std::error::Error>> {
-/// let root = Seed::<Root>::generate();
-/// let host = root.child(&"dev".parse()?).child(&"dev-3".parse()?);
-/// let keys = ssh::Keys::from(&host);
+/// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
+/// let host = locket.child(&"dev-3".parse()?);
+/// let keys = ssh::ServerKeys::new(&host, locket.id());
 /// let server = ssh::Server::new("/var/lib/locket/ssh", &keys)?;
 /// # Ok(())
 /// # }
 /// ```
-pub struct Keys {
+pub struct ServerKeys {
     host: PrivateKey,
-    user: PrivateKey,
+    operator: PublicKey,
 }
 
-impl From<&Seed<Host>> for Keys {
-    fn from(seed: &Seed<Host>) -> Self {
-        Keys {
-            host: openssh(&seed.ssh_host_key()),
-            user: openssh(&seed.ssh_user_key()),
+impl ServerKeys {
+    /// Returns the keys of the host of `seed`, of the locket whose id is `locket`.
+    #[must_use]
+    pub fn new(seed: &Seed<Host>, locket: Id<Locket>) -> ServerKeys {
+        ServerKeys {
+            host: private(&seed.component(&SSH).endpoint_key()),
+            operator: PublicKey::from(Ed25519PublicKey(*locket.as_bytes())),
         }
-    }
-}
-
-impl Keys {
-    /// Returns the host key's public half, which a client accepts of the host alone.
-    pub(crate) fn host_key(&self) -> &ssh_key::PublicKey {
-        self.host.public_key()
-    }
-
-    /// Returns the user key, which a client authenticates with.
-    pub(crate) fn user_key(&self) -> &PrivateKey {
-        &self.user
     }
 
     /// Returns the host key in OpenSSH's private key format, unencrypted.
@@ -58,24 +55,63 @@ impl Keys {
         Ok(self.host.to_openssh(LineEnding::LF)?)
     }
 
-    /// Returns the user key's public half as one line of `authorized_keys`.
-    pub(crate) fn user_public(&self) -> Result<String> {
-        Ok(self.user.public_key().to_openssh()?)
+    /// Returns the operator's public key as one line of `authorized_keys`.
+    pub(crate) fn operator_public(&self) -> Result<String> {
+        Ok(self.operator.to_openssh()?)
     }
 }
 
-impl fmt::Debug for Keys {
+impl fmt::Debug for ServerKeys {
     /// Writes the public halves alone.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Keys")
+        f.debug_struct("ServerKeys")
             .field("host", self.host.public_key())
-            .field("user", self.user.public_key())
+            .field("operator", &self.operator)
+            .finish()
+    }
+}
+
+/// The operator's keys to a host's sshd: its own key, which it authenticates with, and the host
+/// key it accepts of the host alone.
+pub struct ClientKeys {
+    operator: PrivateKey,
+    host: PublicKey,
+}
+
+impl ClientKeys {
+    /// Returns the operator's keys of the locket of `seed` to its host `host`.
+    #[must_use]
+    pub fn new(seed: &Seed<Locket>, host: &Name) -> ClientKeys {
+        let host = seed.child(host).component(&SSH).endpoint_key().public();
+        ClientKeys {
+            operator: private(&seed.endpoint_key()),
+            host: PublicKey::from(Ed25519PublicKey(*host.as_bytes())),
+        }
+    }
+
+    /// Returns the host key the operator accepts.
+    pub(crate) fn host_key(&self) -> &PublicKey {
+        &self.host
+    }
+
+    /// Returns the operator's key, which it authenticates with.
+    pub(crate) fn operator_key(&self) -> &PrivateKey {
+        &self.operator
+    }
+}
+
+impl fmt::Debug for ClientKeys {
+    /// Writes the public halves alone.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClientKeys")
+            .field("operator", self.operator.public_key())
+            .field("host", &self.host)
             .finish()
     }
 }
 
 /// Returns `key` as an OpenSSH ed25519 private key.
-fn openssh(key: &SecretKey) -> PrivateKey {
+fn private(key: &SecretKey) -> PrivateKey {
     let seed = Zeroizing::new(key.to_bytes());
     PrivateKey::from(Ed25519Keypair::from_seed(&seed))
 }
@@ -86,40 +122,24 @@ mod tests {
 
     use super::*;
 
-    fn host(name: &str) -> Seed<Host> {
-        Seed::<Root>::generate()
-            .child(&"dev".parse().expect("a name"))
-            .child(&name.parse().expect("a name"))
-    }
-
-    // The host key reads back in OpenSSH's format as the key a client accepts, and the
-    // authorized line is the user key's public half.
+    // The host and the operator hold the two halves of each key: the host key the server writes
+    // is the one the client accepts, and the key the server authorizes is the client's.
     #[test]
-    fn keys_read_back_as_each_side_holds_them() {
-        let keys = Keys::from(&host("dev-3"));
-        let host_key = PrivateKey::from_openssh(&*keys.host_private().expect("a key"))
+    fn the_server_and_the_client_hold_each_key_s_halves() {
+        let locket = Seed::<Root>::generate().child(&"dev".parse().expect("a name"));
+        let name: Name = "dev-3".parse().expect("a name");
+        let server = ServerKeys::new(&locket.child(&name), locket.id());
+        let client = ClientKeys::new(&locket, &name);
+        let host = PrivateKey::from_openssh(&*server.host_private().expect("a key"))
             .expect("an OpenSSH private key");
-        assert_eq!(host_key.public_key(), keys.host_key());
+        assert_eq!(host.public_key(), client.host_key());
         assert_eq!(
-            keys.user_key().public_key().to_openssh().expect("a line"),
-            keys.user_public().expect("a line")
+            client
+                .operator_key()
+                .public_key()
+                .to_openssh()
+                .expect("a line"),
+            server.operator_public().expect("a line")
         );
-        assert_ne!(keys.host_key(), keys.user_key().public_key());
-    }
-
-    // One seed derives one set of keys, and the public key's 32 bytes are the derived key's.
-    #[test]
-    fn keys_are_a_function_of_the_seed() {
-        let seed = host("dev-3");
-        let (one, two) = (Keys::from(&seed), Keys::from(&seed));
-        assert_eq!(one.host_key(), two.host_key());
-        assert_eq!(one.user_key(), two.user_key());
-        let ed25519 = one
-            .host
-            .public_key()
-            .key_data()
-            .ed25519()
-            .expect("an ed25519 key");
-        assert_eq!(ed25519.as_ref(), seed.ssh_host_key().public().as_bytes());
     }
 }

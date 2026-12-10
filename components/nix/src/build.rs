@@ -83,7 +83,7 @@ mod tests {
             system: Some(built()),
             machine: None,
             objects: None,
-            network: BTreeMap::new(),
+            hostnames: BTreeMap::new(),
         };
         Declaration {
             locket: Name::from_static("test"),

@@ -9,7 +9,7 @@
 //!
 //! A DNS record of a zone is one whose name is the zone's or ends with it; its TTL is automatic
 //! and Cloudflare does not proxy it. A record the provider makes carries the locket's
-//! [mark](provider::mark), of its id, the setting `locket-id`, as its comment: the records whose
+//! [mark](provider::owner), of its id, the setting `locket-id`, as its comment: the records whose
 //! comment is the mark, alone or followed by a host's name, are the ones a plan holds, and a
 //! stated record whose type and name a record without it holds is refused.
 //!

@@ -449,7 +449,7 @@ impl Controller {
         if self.written.borrow().as_ref() == Some(&chain) {
             return Ok(());
         }
-        let key = key::certificate(&self.key, &relay.name.to_ascii_lowercase());
+        let key = key::certificate(&self.key);
         relay::write(&chain, &key).await?;
         *self.written.borrow_mut() = Some(chain);
         Ok(())
@@ -512,7 +512,7 @@ impl Controller {
         if !self.state.borrow().proceeds(name, now()) {
             return Ok(None);
         }
-        let key = key::certificate(&self.key, name);
+        let key = key::certificate(&self.key);
         Ok(Some(pending.finish(name, &key).await?))
     }
 

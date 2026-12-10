@@ -13,7 +13,7 @@
 //! it. A confirmation that fails ends the round and publishes nothing: the boot it would have
 //! confirmed falls back.
 //!
-//! Its setting [`PERIOD`] is the trial's period.
+//! Its setting [`CONFIRM_TIMEOUT`] is the confirm timeout.
 
 pub mod command;
 pub mod layout;
@@ -35,8 +35,8 @@ use nix_store::{Error, Result};
 use crate::command::Checks;
 use crate::layout::Layout;
 use crate::switch::{
-    ACTIVATION, CONFIRMED, Observed, PERIOD, Period, REVERT, SWITCH, Shown, Step, TIMER, TRIAL,
-    Unit,
+    ACTIVATION, CONFIRM_TIMEOUT, CONFIRMED, ConfirmTimeout, Observed, REVERT, ROLLBACK, SWITCH,
+    Shown, Step, TIMER, Unit,
 };
 
 /// The directory of the store, which the component's grant reads.
@@ -68,7 +68,7 @@ impl watcher::Guest for Nixos {
 /// locket's key signed it, until it has no step to take.
 async fn told(value: &[u8]) -> Result<()> {
     let host: Name = setting(locket::schema::setting::HOST)?;
-    let period: Period = setting(PERIOD)?;
+    let period: ConfirmTimeout = setting(CONFIRM_TIMEOUT)?;
     let declaration = open(&locket::schema::decode(value)?)?;
     let mut fetched = None;
     loop {
@@ -178,7 +178,7 @@ async fn undone(
     let restored = async {
         commit(previous, Checks::Skip).await?;
         if activate {
-            ran(command::activate(TRIAL, PROFILE, Checks::Skip)).await?;
+            ran(command::activate(ROLLBACK, PROFILE, Checks::Skip)).await?;
         }
         Ok::<_, Error>(())
     };

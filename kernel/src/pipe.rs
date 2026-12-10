@@ -1,5 +1,5 @@
-//! A `stream<u8>` of a store, and the `future<result<_, error>>` of how it ended, as a [`Pipe`];
-//! a [`Pipe`] as such a stream and future of a store; and a `stream<u8>` written into tokio's
+//! A `stream<u8>` of a store, and the `future<result<_, error>>` of how it ended, as a `BoxStream`;
+//! a `BoxStream` as such a stream and future of a store; and a `stream<u8>` written into tokio's
 //! [`AsyncWrite`] ([`WriteConsumer`]).
 //!
 //! `out_of` hands a stream's bytes to a consumer that sends them on a bounded channel, and the
@@ -22,8 +22,8 @@ use wasmtime::component::{
 };
 use wasmtime::{AsContextMut, StoreContextMut};
 
-use crate::Pipe;
 use crate::bindings::component::types::Error as Failed;
+use futures::stream::BoxStream;
 
 /// The bytes a write into a store carries at most.
 pub(crate) const CAPACITY: usize = 64 * 1024;
@@ -45,7 +45,7 @@ pub(crate) fn out_of<S: AsContextMut>(
     mut store: S,
     stream: StreamAny,
     end: Option<FutureAny>,
-) -> wasmtime::Result<Pipe> {
+) -> wasmtime::Result<BoxStream<'static, schema::Result<Bytes>>> {
     let reader = stream.try_into_stream_reader::<u8>()?;
     let (sender, chunks) = mpsc::channel(DEPTH);
     reader.pipe(&mut store, Consumer(sender))?;
@@ -78,7 +78,7 @@ pub(crate) fn out_of<S: AsContextMut>(
 /// Returns an error where the store holds no more streams or futures.
 pub(crate) fn into<S: AsContextMut>(
     mut store: S,
-    pipe: Pipe,
+    pipe: BoxStream<'static, schema::Result<Bytes>>,
     ended: bool,
 ) -> wasmtime::Result<(StreamAny, Option<FutureAny>)> {
     let (sender, end) = oneshot::channel();
@@ -105,7 +105,7 @@ pub(crate) fn into<S: AsContextMut>(
 /// A stream's producer that writes a pipe's bytes into the reader's buffer and, at the pipe's
 /// end, sends how it ended.
 struct Producer {
-    pipe: Pipe,
+    pipe: BoxStream<'static, schema::Result<Bytes>>,
     /// The bytes of the pipe not yet written.
     held: Bytes,
     end: Option<oneshot::Sender<Ended>>,

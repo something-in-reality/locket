@@ -55,8 +55,23 @@ pub struct Evaluation {
     pub hostnames: BTreeMap<String, Hostname>,
     /// The sealed files it reads, by name, each with the user who owns it, or `None` for a part's.
     pub secrets: BTreeMap<SecretName, Option<UserName>>,
+    /// Its `locket.buckets`, by name.
+    pub buckets: BTreeMap<String, Bucket>,
     /// The ports its own firewall admits from anywhere.
     pub firewall: Ports,
+}
+
+/// A bucket of `locket.buckets`: the vendor whose provider makes it, the account it is made in,
+/// and the directory the host's services read its access from.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bucket {
+    /// The vendor.
+    pub vendor: Name,
+    /// The account of the vendor.
+    pub account: String,
+    /// The directory `secrets` places its access in.
+    pub directory: String,
 }
 
 /// A system's toplevel: its store path, and the derivation that makes it.
@@ -132,7 +147,7 @@ impl Evaluation {
 /// An app's flake, as nix evaluates it on the platform it is built on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Flake {
-    /// Its flake's address, locked to the revision evaluated.
+    /// Its flake reference, locked to the revision evaluated.
     pub locked: String,
     /// Its build's output, whose `component.wasm` is its WebAssembly, and the derivation that
     /// makes it.

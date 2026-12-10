@@ -78,6 +78,21 @@ pub struct Host {
     pub modules: Vec<Part>,
     /// Its users, each `users/<user>/`.
     pub users: Vec<UserName>,
+    /// Where it keeps objects, as a host of the role `object`: a vendor's bucket,
+    /// `objects = { <vendor> = { account, bucket } }`; `None` for its disk.
+    #[serde(default, deserialize_with = "objects")]
+    pub objects: Option<Objects>,
+}
+
+/// The bucket a host of the role `object` keeps its objects in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Objects {
+    /// The vendor whose provider makes it.
+    pub vendor: Name,
+    /// The account of the vendor it is made in.
+    pub account: String,
+    /// Its name on the host.
+    pub bucket: String,
 }
 
 /// What a host is to the locket.
@@ -172,7 +187,7 @@ impl fmt::Display for Part {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct App {
-    /// Its flake's address: it follows the address's branch unless the address pins a revision.
+    /// Its flake reference: it follows the reference's branch unless the reference pins a revision.
     pub source: String,
     /// The hosts it runs on, one instance each.
     pub hosts: Vec<Name>,
@@ -386,6 +401,30 @@ fn machine<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Machine>
 
 /// The key of a machine's table that names its account.
 const ACCOUNT: &str = "account";
+
+/// Reads a host's `objects`: one vendor, and its account and bucket.
+fn objects<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Objects>, D::Error> {
+    /// A vendor's table of `objects`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Stated {
+        account: String,
+        bucket: String,
+    }
+
+    let stated = BTreeMap::<Name, Stated>::deserialize(deserializer)?;
+    let mut vendors = stated.into_iter();
+    let (Some((vendor, stated)), None) = (vendors.next(), vendors.next()) else {
+        return Err(de::Error::custom(
+            "expected one vendor, with its `account` and `bucket`",
+        ));
+    };
+    Ok(Some(Objects {
+        vendor,
+        account: stated.account,
+        bucket: stated.bucket,
+    }))
+}
 
 #[cfg(test)]
 pub(crate) mod tests {
