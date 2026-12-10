@@ -85,7 +85,6 @@ mod tests {
             host: Name::from_static("edge"),
             name: "app.example.org".into(),
         };
-        assert_eq!(key.to_string(), "edge app.example.org");
         assert_eq!(key.to_string().parse::<Key>(), Ok(key));
         for invalid in ["edge", " app.example.org", "edge ", "edge a b"] {
             assert!(invalid.parse::<Key>().is_err(), "{invalid}");

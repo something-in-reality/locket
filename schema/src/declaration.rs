@@ -893,11 +893,11 @@ fn lists(interfaces: &[String], interface: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use expect_test::expect;
-    use identity::Root;
     use proptest::prelude::*;
 
     use super::*;
     use crate::interface::{DNS, KEYVALUE_BATCH, KEYVALUE_STORE, MACHINE};
+    use crate::test::built;
 
     const NOTES: TopicName = TopicName::from_static("app:notes@1");
 
@@ -921,10 +921,9 @@ mod tests {
         }
     }
 
-    /// Returns the seed of the locket `home` under the root seed whose bytes are all `byte`.
-    fn locket(byte: u8) -> Seed<Locket> {
-        let root = Seed::<Root>::from_hex(&hex::encode([byte; 32])).expect("a seed");
-        root.child(&name("home"))
+    /// Returns the seed of the locket `home` under the root seed of the simulation of `seed`.
+    fn locket(seed: u8) -> Seed<Locket> {
+        crate::test::root(seed.into()).child(&name("home"))
     }
 
     fn host() -> Host {
@@ -1224,18 +1223,6 @@ mod tests {
                 how: Use::Watch,
             }]
         );
-    }
-
-    fn built(name: &str, platform: Platform) -> Built {
-        let path =
-            |suffix: &str| nix::StorePath(format!("/nix/store/{}-{name}{suffix}", "0".repeat(32)));
-        Built {
-            path: path(""),
-            derivation: nix::Derivation {
-                path: path(".drv"),
-                platform,
-            },
-        }
     }
 
     /// Returns the declaration of the tests with `york` and `wells` on another platform than

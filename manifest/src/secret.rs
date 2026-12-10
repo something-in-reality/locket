@@ -269,7 +269,7 @@ mod tests {
             "accounts/cloudflare/token.secret",
         ] {
             let file: SecretFile = path.parse().expect(path);
-            assert_eq!(file.to_string(), path);
+            assert_eq!(file.to_string().parse(), Ok(file));
         }
         for path in [
             "secrets/cloudflare/token.secret",

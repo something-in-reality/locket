@@ -39,6 +39,8 @@ pub fn failed(action: &str, code: ErrorCode) -> Error {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[test]
@@ -48,10 +50,10 @@ mod tests {
             ErrorCode::NotPermitted,
             ErrorCode::ReadOnly,
         ] {
-            assert!(matches!(failed("read `a`", refused), Error::Reject(_)));
+            assert_matches!(failed("read `a`", refused), Error::Reject(_));
         }
         for passing in [ErrorCode::Io, ErrorCode::Busy, ErrorCode::InsufficientSpace] {
-            assert!(matches!(failed("read `a`", passing), Error::Retry(_)));
+            assert_matches!(failed("read `a`", passing), Error::Retry(_));
         }
     }
 }

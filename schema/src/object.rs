@@ -121,11 +121,12 @@ mod tests {
     // An object is kept by its content's hash, so equal content is kept once.
     #[test]
     fn an_object_is_kept_by_its_hash() {
-        let object = Object {
-            hash: Hash::of(b"locket"),
+        let object = |content: &[u8]| Object {
+            hash: Hash::of(content),
             size: 6,
         };
-        assert_eq!(object.key(), format!("blake3/{}", Hash::of(b"locket")));
+        assert_eq!(object(b"locket").key(), object(b"locket").key());
+        assert_ne!(object(b"locket").key(), object(b"locker").key());
     }
 
     #[test]

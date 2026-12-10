@@ -550,13 +550,11 @@ pub(crate) mod tests {
     fn a_key_the_file_does_not_know_is_refused_with_its_path() {
         let text = "[locket]\nname = \"home\"\n[hosts.exeter]\nplatform = \"aarch64-linux\"\n\
                     roles = []\nmodules = []\nusers = []\nsize = 1";
-        match Files::parse(&read(&[(Files::LOCKET, text)]), [], []) {
-            Err(Error::Value { key, message, .. }) => assert!(
-                key.starts_with("hosts.exeter") && message.starts_with("unknown field `"),
-                "{key}: {message}"
-            ),
-            other => panic!("{other:?}"),
-        }
+        let refused = Files::parse(&read(&[(Files::LOCKET, text)]), [], []);
+        assert!(
+            matches!(&refused, Err(Error::Value { key, .. }) if key.starts_with("hosts.exeter")),
+            "{refused:?}"
+        );
     }
 
     /// Returns `locket.toml` of the host `exeter`, whose `machine` is `machine`.

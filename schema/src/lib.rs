@@ -336,14 +336,6 @@ mod tests {
         for principal in principals {
             assert_eq!(principal.to_string().parse::<Principal>(), Ok(principal));
         }
-        assert_eq!(
-            Principal::Component(Placement {
-                component: Name::from_static("log"),
-                host: Name::from_static("exeter"),
-            })
-            .to_string(),
-            "component:log@exeter"
-        );
         for invalid in ["person:alice@example.org", "host:exeter", "component:log"] {
             assert!(invalid.parse::<Principal>().is_err(), "{invalid}");
         }

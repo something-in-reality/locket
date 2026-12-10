@@ -158,91 +158,64 @@ fn world(imports: &[&str], exports: &[&str]) -> World {
 mod tests {
     use std::collections::BTreeMap;
 
-    use identity::{Root, Seed};
-
     use super::*;
-    use crate::declaration::{Component, Declaration, Host, Platform, Source};
+    use crate::declaration::{Component, Source};
     use crate::interface::{BUCKET, DNS, MACHINE};
+    use crate::test::{CLOUD, GUEST, declaration};
     use crate::{Placement, Principal};
-
-    fn name(text: &str) -> Name {
-        text.parse().expect("a name")
-    }
-
-    fn component(source: Source, world: World, grants: Grants, hosts: &[&str]) -> Component {
-        Component {
-            source,
-            world,
-            hosts: hosts.iter().map(|&host| name(host)).collect(),
-            hostnames: Vec::new(),
-            settings: BTreeMap::new(),
-            grants,
-            memory: 0,
-        }
-    }
 
     /// A container of the tests.
     const FILES: TopicName = TopicName::from_static("app:files@1");
 
     #[test]
     fn native_components_on_every_host_are_served_and_reach_each_other() {
-        let every = ["exeter", "york"];
-        let mut components: BTreeMap<Name, Component> = components([&FILES])
-            .into_iter()
-            .map(|(native, world, grants)| {
-                (native, component(Source::Native, world, grants, &every))
-            })
-            .collect();
-        let wasm = Source::Release;
+        let mut declaration = declaration();
+        let every: Vec<Name> = declaration.hosts.keys().cloned().collect();
+        let native = components([&FILES]).into_iter();
+        let native = native.map(|(name, world, grants)| {
+            let component = Component {
+                source: Source::Native,
+                world,
+                hosts: every.clone(),
+                hostnames: Vec::new(),
+                settings: BTreeMap::new(),
+                grants,
+                memory: 0,
+            };
+            (name, component)
+        });
+        declaration.components.extend(native);
         let wasm_components: [(&str, &[&str], &[&str]); 3] = [
             ("nix", &[crate::interface::PROC], &[crate::nix::STORE]),
             ("cloudflare", &[], &[DNS, BUCKET]),
             ("google-cloud", &[], &[MACHINE, BUCKET]),
         ];
-        for (wasm_component, imports, exports) in wasm_components {
-            let world = world(imports, exports);
-            let grants = Grants::default();
-            components.insert(
-                name(wasm_component),
-                component(wasm.clone(), world, grants, &every[..1]),
-            );
+        for (name, imports, exports) in wasm_components {
+            let component = Component {
+                source: Source::Release,
+                world: world(imports, exports),
+                hosts: vec![CLOUD],
+                hostnames: Vec::new(),
+                settings: BTreeMap::new(),
+                grants: Grants::default(),
+                memory: 0,
+            };
+            declaration
+                .components
+                .insert(Name::from_static(name), component);
         }
-        let root = Seed::<Root>::from_hex(&"07".repeat(32)).expect("a seed");
-        let host = |host_name: &str| Host {
-            id: root.child(&name("home")).child(&name(host_name)).id(),
-            platform: Platform::Aarch64Linux,
-            system: None,
-            machine: None,
-            objects: None,
-            hostnames: BTreeMap::new(),
-        };
-        let declaration = Declaration {
-            locket: name("home"),
-            serial: 1,
-            hosts: every
-                .map(|host_name| (name(host_name), host(host_name)))
-                .into(),
-            logs: vec![name("exeter")],
-            objects: vec![name("exeter")],
-            builders: Vec::new(),
-            edges: Vec::new(),
-            components,
-            topics: crate::retention()
-                .into_iter()
-                .chain([(FILES, crate::Retention::Compact)])
-                .collect(),
-        };
+        declaration.topics.insert(FILES, crate::Retention::Compact);
         assert_eq!(declaration.problems(), Vec::new());
-        assert_eq!(declaration.logs(), ["exeter"]);
-        let placed = |component: &str, host: &str| Placement {
-            component: name(component),
-            host: name(host),
+        assert_eq!(declaration.logs(), [CLOUD.as_str()]);
+        let placed = |component: &'static str, host: Name| Placement {
+            component: Name::from_static(component),
+            host,
         };
-        assert!(declaration.uses(&placed(KERNEL, "york"), &Status::TOPIC, Use::Produce));
-        assert!(declaration.uses(&placed(KERNEL, "york"), &Signed::TOPIC, Use::Read));
-        assert!(!declaration.uses(&placed(KERNEL, "york"), &Signed::TOPIC, Use::Produce));
-        assert!(declaration.uses(&placed(OBJECT, "york"), &FILES, Use::Read));
-        assert!(!declaration.uses(&placed(OBJECT, "york"), &FILES, Use::Produce));
+        assert!(declaration.uses(&placed(KERNEL, GUEST), &Status::TOPIC, Use::Produce));
+        assert!(declaration.uses(&placed(KERNEL, GUEST), &Signed::TOPIC, Use::Read));
+        assert!(!declaration.uses(&placed(KERNEL, GUEST), &Signed::TOPIC, Use::Produce));
+        assert!(declaration.uses(&placed(OBJECT, GUEST), &FILES, Use::Read));
+        assert!(!declaration.uses(&placed(OBJECT, GUEST), &FILES, Use::Produce));
         let operator = Principal::Operator;
         assert!(declaration.grants(&operator, &Signed::TOPIC, Use::Produce));
         assert!(!declaration.grants(&Principal::Anonymous, &Signed::TOPIC, Use::Read));

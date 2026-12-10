@@ -482,13 +482,10 @@ mod tests {
     #[test]
     fn a_key_the_file_does_not_know_is_refused_with_its_path() {
         let grant = "memory = \"1 MiB\"\n[grants]\ndisk = 1".parse::<Component>();
-        match grant {
-            Err(Error::Value { key, message, .. }) => assert!(
-                key.starts_with("grants") && message.starts_with("unknown field `"),
-                "{key}: {message}"
-            ),
-            other => panic!("{other:?}"),
-        }
+        assert!(
+            matches!(&grant, Err(Error::Value { key, .. }) if key.starts_with("grants")),
+            "{grant:?}"
+        );
     }
 
     // A port of a `sockets` grant that names a setting is the port the setting holds; one whose

@@ -7,9 +7,10 @@ use identity::{Credential, Names, Root, Seed};
 use schema::Name;
 use schema::declaration::{Built, Platform, Problem, Setting, Source as Running, World};
 use schema::interface::{DNS, HTTP_HANDLER, MACHINE, OPENER};
-use schema::nix::{Derivation, StorePath};
+use schema::nix::Derivation;
 use schema::provider::dns::Kind;
 use schema::provider::machine::Ports;
+use schema::test::path;
 
 use super::*;
 use crate::evaluated::Stated as Record;
@@ -123,13 +124,6 @@ fn release() -> BTreeMap<Name, Stated> {
         ),
         (name("unused"), stated(r#"["account"]"#, &[], &[], "")),
     ])
-}
-
-/// Returns the store path of `name`.
-fn path(name: &str) -> StorePath {
-    StorePath(format!(
-        "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-{name}"
-    ))
 }
 
 /// A hostname as a test states it: the name, its ports with each one's port on the host, and its
@@ -689,18 +683,18 @@ fn each_hostname_points_at_each_public_address_of_the_edge_and_goes_to_its_zone(
         &BTreeSet::new(),
     )
     .expect("the records");
-    let written: Vec<String> = addressed.records[&name("cloudflare")]["example.org"]
+    let written: Vec<(&str, Kind, &str)> = addressed.records[&name("cloudflare")]["example.org"]
         .iter()
-        .map(ToString::to_string)
+        .map(|record| (record.name.as_str(), record.kind, record.value.as_str()))
         .collect();
-    expect![[r#"
+    assert_eq!(
+        written,
         [
-            "example.org A 203.0.113.7",
-            "mail.example.org A 203.0.113.7",
-            "mail.example.org MX 10 mail.example.org",
+            ("example.org", Kind::A, "203.0.113.7"),
+            ("mail.example.org", Kind::A, "203.0.113.7"),
+            ("mail.example.org", Kind::Mx, "10 mail.example.org"),
         ]
-    "#]]
-    .assert_debug_eq(&written);
+    );
     let made = BTreeSet::from([name("exeter")]);
     let none = BTreeMap::new();
     let pending = records(

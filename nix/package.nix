@@ -186,7 +186,7 @@
           nativeBuildInputs = [ pkgs.installShellFiles ];
           postInstall = ''
             mkdir -p $out/share/locket
-            cp -r ${release} $out/share/locket/release
+            cp -r --no-preserve=mode ${release} $out/share/locket/release
           ''
           + lib.optionalString (pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform) ''
             installShellCompletion --cmd locket \
@@ -220,7 +220,7 @@
             inherit pname version;
             hash = "sha256-F7RMXJTjBQJBQeKpeFeREMrLqcyn9J22I9z5HxNWrQE=";
           };
-          cargoHash = lib.fakeHash;
+          cargoHash = "sha256-QpXglixaL+gJ1D9sQhnEEtnBY2W12DaD6fUXpiPxTGk=";
           buildFeatures = [ "server" ];
           cargoBuildFlags = [
             "--bin"

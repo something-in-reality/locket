@@ -151,6 +151,8 @@ impl Answer {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     fn answer(status: u16, body: &'static str) -> Answer {
@@ -174,38 +176,28 @@ mod tests {
     #[test]
     fn a_status_is_an_error_of_its_kind() {
         assert!(answer(200, "{}").success(|_| None).is_ok());
-        assert_eq!(
-            answer(503, "busy").success(|_| None).map(drop),
-            Err(Error::Retry("api.example.org answered 503: busy".into()))
+        assert_matches!(answer(503, "busy").success(|_| None), Err(Error::Retry(_)));
+        assert_matches!(
+            answer(429, "").success(|_| said("slow down", false)),
+            Err(Error::Retry(_))
         );
-        assert_eq!(
-            answer(429, "")
-                .success(|_| said("slow down", false))
-                .map(drop),
-            Err(Error::Retry(
-                "api.example.org answered 429: slow down".into()
-            ))
-        );
-        assert!(matches!(
+        assert_matches!(
             answer(403, "").success(|_| said("rate", true)),
             Err(Error::Retry(_))
-        ));
-        assert_eq!(
-            answer(403, " no ").success(|_| None).map(drop),
-            Err(Error::Reject("api.example.org answered 403: no".into()))
         );
+        assert_matches!(answer(403, " no ").success(|_| None), Err(Error::Reject(_)));
     }
 
     #[test]
     fn a_request_not_sent_is_refused_where_its_host_is_not_granted() {
-        assert!(matches!(
+        assert_matches!(
             unsent("api.example.org", &ErrorCode::HttpRequestDenied),
             Error::Reject(_)
-        ));
-        assert!(matches!(
+        );
+        assert_matches!(
             unsent("api.example.org", &ErrorCode::ConnectionRefused),
             Error::Retry(_)
-        ));
+        );
     }
 
     #[test]

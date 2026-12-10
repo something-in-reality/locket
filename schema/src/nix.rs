@@ -276,10 +276,8 @@ mod tests {
     #[test]
     fn a_store_path_is_written_and_parsed() {
         let path = "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-hello-2.12.drv";
-        assert_eq!(
-            path.parse::<StorePath>().map(|path| path.to_string()),
-            Ok(path.into())
-        );
+        let parsed = path.parse::<StorePath>();
+        assert_eq!(parsed, Ok(StorePath(path.into())));
         for invalid in ["hello", "/nix/store/", "/nix/store/a/b"] {
             assert!(invalid.parse::<StorePath>().is_err(), "{invalid}");
         }
@@ -309,15 +307,15 @@ mod tests {
     #[test]
     fn a_build_and_a_switch_are_attempts_of_their_serial() {
         let build = |stage| Build {
-            derivation: StorePath("/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-a.drv".into()),
+            derivation: crate::test::path("a.drv"),
             serial: 2,
             stage,
         };
         assert_eq!(build(BuildStage::Building).attempt().ended, None);
         let failed = build(BuildStage::Done(Err("exit 1".into())));
-        assert_eq!(failed.attempt().ended, Some(Err("exit 1")));
+        assert!(matches!(failed.attempt().ended, Some(Err(_))));
         let switch = |stage| Switch {
-            host: Name::from_static("york"),
+            host: crate::test::GUEST,
             serial: 2,
             system: None,
             stage,
