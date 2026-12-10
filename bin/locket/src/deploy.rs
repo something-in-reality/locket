@@ -121,7 +121,24 @@ pub enum Refusal {
         /// The locket this machine is a host of.
         member: Name,
     },
+    /// Another command of the locket on this machine keeps its store on disk: a `deploy`, `diff`
+    /// or `cost` runs.
+    #[error("another `locket` command holds the state of `{0}` on this machine")]
+    Locked(Name),
 }
+
+/// Where the operator's kernel keeps `blob`'s store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Store {
+    /// In memory, holding nothing: the kernel of `status` and `logs`, which takes no lock.
+    Memory,
+    /// On disk under the locket's state, holding the release, under the lock [`lock`] takes: the
+    /// kernel of `deploy`, `diff` and `cost`, the NARs of whose cache outlive the command.
+    Disk,
+}
+
+/// The file of a locket's state whose lock a command that keeps its store on disk holds.
+const LOCK: &str = "lock";
 
 /// The setting of `nix-cache` that holds its loopback port, which the command gives the
 /// components of its kernel.
@@ -203,8 +220,6 @@ pub(crate) struct Running {
 pub(crate) struct Started {
     /// The key.
     pub(crate) root: Seed<Root>,
-    /// What the kernel reached the locket by.
-    pub(crate) reach: Reach,
     /// The kernel.
     pub(crate) kernel: Kernel,
     /// The declaration running; `None` before the locket's first deploy.
@@ -272,8 +287,8 @@ impl Command {
         Ok(Some(text.parse().map_err(Refusal::Manifest)?))
     }
 
-    /// Starts the operator's kernel of the locket `reach` reaches, running `components`, and
-    /// finds the declaration running.
+    /// Starts the operator's kernel of the locket `reach` reaches, running `components`, its
+    /// store kept in `store`, and finds the declaration running.
     ///
     /// # Errors
     ///
@@ -282,6 +297,7 @@ impl Command {
         self,
         reach: Reach,
         components: BTreeMap<Name, Component>,
+        store: Store,
     ) -> Result<Started> {
         let Command {
             root,
@@ -296,7 +312,10 @@ impl Command {
             &reach,
             operator,
             directories,
-            &release,
+            match store {
+                Store::Memory => None,
+                Store::Disk => Some(&release),
+            },
             clock,
             components,
         )
@@ -304,7 +323,6 @@ impl Command {
         let (running, kept) = running(&kernel, &reach.hosts, &reach.seed(&root).id()).await?;
         Ok(Started {
             root,
-            reach,
             kernel,
             running,
             kept,
@@ -354,6 +372,7 @@ impl Command {
     pub async fn deploy(self, options: Options, out: &mut (dyn Write + Send)) -> Result<Exit> {
         let opened = self.open()?;
         let (stated, exists, first) = self.before(&opened)?;
+        let _held = lock(&self.directories, &opened.locket.name)?;
         let command = first.command.clone();
         let machine = self.machine.clone();
         let clock = Arc::clone(&self.clock);
@@ -364,7 +383,7 @@ impl Command {
             kept,
             ..
         } = self
-            .start(Reach::from(&opened.locket), first.command)
+            .start(Reach::from(&opened.locket), first.command, Store::Disk)
             .await?;
         Deploy {
             root: &root,
@@ -383,32 +402,75 @@ impl Command {
 }
 
 /// Starts the operator's kernel of the locket `reach` reaches, made by `operator` under `root`
-/// in `directories`, its state that of the locket's name, with the components of `release` in
-/// its store, reading `clock`, running `components`.
+/// in `directories`, its state that of the locket's name, reading `clock`, running `components`:
+/// its store on disk holding the components of `release` where it is given ([`Store::Disk`]),
+/// and else in memory ([`Store::Memory`]).
 pub(crate) async fn start(
     root: &Seed<Root>,
     reach: &Reach,
     operator: Operator,
     directories: Directories,
-    release: &Release,
+    release: Option<&Release>,
     clock: Arc<dyn Clock>,
     components: BTreeMap<Name, Component>,
 ) -> Result<Kernel> {
+    let builder = builder(root, reach, operator, directories, components).await?;
+    let builder = match release {
+        Some(release) => builder.release(&release.components),
+        None => builder.memory(),
+    };
+    builder
+        .clock(clock)
+        .start()
+        .await
+        .context("failed to start the kernel")
+}
+
+/// Returns the builder of the operator's kernel of the locket `reach` reaches, made by `operator`
+/// under `root` in `directories`, its state that of the locket's name, running `components`.
+pub(crate) async fn builder(
+    root: &Seed<Root>,
+    reach: &Reach,
+    operator: Operator,
+    directories: Directories,
+    components: BTreeMap<Name, Component>,
+) -> Result<kernel::Builder> {
     let name = reach.locket.clone();
     let directories = Directories {
         root: directories.root,
         state: directories.state.join(name.as_str()),
     };
     let relay = reach.relay.clone();
-    let builder = operator(name, reach.seed(root), relay, components, directories)
+    operator(name, reach.seed(root), relay, components, directories)
         .await
-        .context("failed to bind the endpoint")?;
-    builder
-        .release(&release.components)
-        .clock(clock)
-        .start()
-        .await
-        .context("failed to start the kernel")
+        .context("failed to bind the endpoint")
+}
+
+/// Takes the lock of the state of `locket` under `directories`, which a command that keeps its
+/// store on disk holds while it runs; returns the file, which holds the lock until it is dropped.
+///
+/// # Errors
+///
+/// Returns [`Refusal::Locked`] where another command holds it, and an error where the file does
+/// not open.
+pub(crate) fn lock(directories: &Directories, locket: &Name) -> Result<std::fs::File> {
+    let state = directories.state.join(locket.as_str());
+    std::fs::create_dir_all(&state)
+        .with_context(|| format!("failed to create `{}`", state.display()))?;
+    let path = state.join(LOCK);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("failed to open `{}`", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(Refusal::Locked(locket.clone()).into()),
+        Err(std::fs::TryLockError::Error(error)) => {
+            Err(anyhow!(error).context(format!("failed to lock `{}`", path.display())))
+        }
+    }
 }
 
 /// Returns the declaration the hosts run, and the serial of the one each host that answers keeps:

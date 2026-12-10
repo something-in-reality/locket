@@ -7,7 +7,10 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
+use bytes::Bytes;
+use futures::stream::MapErr;
 use futures::{StreamExt as _, TryStreamExt as _};
+use identity::EndpointId;
 use jiff::{SignedDuration, Timestamp};
 use kernel::{Message, Pipe};
 use log::Offset;
@@ -15,9 +18,10 @@ use schema::declaration::Declaration;
 use schema::kernel::Diagnostic;
 use schema::ssh::Open;
 use schema::{Event as _, Name, native};
+use tokio::io::{SimplexStream, WriteHalf};
 use tokio_util::io::{ReaderStream, StreamReader};
 
-use crate::deploy::{Refusal, Started};
+use crate::deploy::{self, Refusal, Started, Store};
 use crate::follow::{self, Observed};
 use crate::{Command, Exit, render};
 
@@ -116,8 +120,8 @@ fn line(query: &Query, event: &log::Event, now: Timestamp) -> Option<String> {
 }
 
 impl Command {
-    /// Starts the operator's kernel with no component, and returns it with the declaration
-    /// running.
+    /// Starts the operator's kernel with no component and its store in memory, and returns it
+    /// with the declaration running.
     ///
     /// # Errors
     ///
@@ -125,7 +129,7 @@ impl Command {
     /// [`Command::reach`] and the kernel.
     async fn published(self) -> Result<(Started, Declaration)> {
         let reach = self.reach()?;
-        let started = self.start(reach, BTreeMap::new()).await?;
+        let started = self.start(reach, BTreeMap::new(), Store::Memory).await?;
         let running = started.running.as_ref().ok_or(Refusal::Undeclared)?;
         let declaration = running.declaration.clone();
         Ok((started, declaration))
@@ -207,14 +211,27 @@ impl Command {
         Ok(Exit::Converged)
     }
 
-    /// Opens a shell, or runs `argv`, on the host `host` as `user`, and returns its exit code.
+    /// Opens a stream to the sshd of the host `host`: derives the host's endpoint id from the key
+    /// and the locket's name, binds an endpoint under the locket's key on its relay, and sends
+    /// the host's `ssh` the request [`Open`]. Starts no kernel, and reads no log.
     ///
     /// # Errors
     ///
-    /// Returns the errors of the files, the kernel and the session.
-    pub async fn ssh(self, host: &Name, user: &str, argv: &[String]) -> Result<u8> {
-        let (started, _) = self.published().await?;
-        let keys = ssh::Keys::from(&started.reach.seed(&started.root).child(host));
+    /// Returns the errors of [`Command::reach`], of the endpoint, and of the request.
+    pub async fn connect(self, host: &Name) -> Result<Connection> {
+        let reach = self.reach()?;
+        let seed = reach.seed(&self.root).child(host);
+        let keys = ssh::Keys::from(&seed);
+        let peer = EndpointId::from(seed.id());
+        let endpoint = deploy::builder(
+            &self.root,
+            &reach,
+            self.operator,
+            self.directories,
+            BTreeMap::new(),
+        )
+        .await?
+        .into_endpoint();
         let (input, writer) = tokio::io::simplex(BUFFER);
         let input: Pipe = Box::pin(
             ReaderStream::new(input).map_err(|error| schema::Error::Retry(error.to_string())),
@@ -223,9 +240,8 @@ impl Command {
             value: Open,
             streams: vec![input],
         };
-        let response = started
-            .kernel
-            .request::<Open>(Some(host), &Name::from_static(native::SSH), message)
+        let ssh = Name::from_static(native::SSH);
+        let response = kernel::call::<Open>(&endpoint, peer, &ssh, message)
             .await
             .map_err(|error| anyhow!(error).context(format!("failed to reach `{host}`")))?;
         let output = response
@@ -233,12 +249,56 @@ impl Command {
             .into_iter()
             .next()
             .context("the session has no output")?;
-        let output = StreamReader::new(output.map_err(io::Error::other));
-        let stream = tokio::io::join(output, writer);
+        let unpiped: fn(schema::Error) -> io::Error = io::Error::other;
+        let output = StreamReader::new(output.map_err(unpiped));
+        Ok(Connection {
+            stream: tokio::io::join(output, writer),
+            keys,
+            endpoint,
+        })
+    }
+
+    /// Opens a shell, or runs `argv`, on the host `host` as `user`, over [`Command::connect`]'s
+    /// stream, and returns its exit code.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Command::connect`] and of the session.
+    pub async fn ssh(self, host: &Name, user: &str, argv: &[String]) -> Result<u8> {
+        let Connection {
+            stream,
+            keys,
+            endpoint,
+        } = self.connect(host).await?;
         let session = ssh::Session::connect(stream, &keys, user).await?;
         let exit = session.attach(argv).await?;
         session.close().await?;
+        endpoint.close().await;
         Ok(exit.code())
+    }
+}
+
+/// A stream to a host's sshd, which `ssh` speaks SSH over: what is written is sshd's standard
+/// input, and what is read its standard output.
+pub type Stream = tokio::io::Join<
+    StreamReader<MapErr<Pipe, fn(schema::Error) -> io::Error>, Bytes>,
+    WriteHalf<SimplexStream>,
+>;
+
+/// A host's sshd reached: the stream to it, the keys of its sshd and of the operator's session,
+/// which the key derives, and the endpoint the stream is carried on, open while it lives.
+pub struct Connection {
+    /// The stream.
+    pub stream: Stream,
+    keys: ssh::Keys,
+    endpoint: net::Endpoint,
+}
+
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connection")
+            .field("endpoint", &self.endpoint)
+            .finish_non_exhaustive()
     }
 }
 

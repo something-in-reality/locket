@@ -8,7 +8,8 @@
 //! and read from `target/wasm32-wasip3/release`, beside their `world.wit`, `deps/` and
 //! `component.toml`. The program `nix` of every kernel is one stand-in: it evaluates each host's
 //! configuration as the test sets it, copies nothing, and fails every build as nix does; a Mac's
-//! `readlink` and `launchctl` answer as a Mac that runs [`DARWIN`] and runs no activation. The
+//! `readlink` and `launchctl` answer as a Mac that runs [`DARWIN`] and runs no activation; every
+//! host's sshd echoes its standard input. The
 //! vendors `cloudflare` and `google-cloud` reach are the stand-ins of [`vendors`]. The machine the
 //! command runs on is no host, unless a test names it as one, with programs of its own.
 
@@ -35,6 +36,7 @@ use runtime::Command as Program;
 use schema::Event as _;
 use schema::declaration::{Declaration, Setting, Signed};
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::vendors::{Cloudflare, Google, PROJECT, SERVICE_ACCOUNT_KEY};
 
@@ -150,6 +152,14 @@ fn mac(command: Program, _: Vec<u8>) -> std::future::Ready<Output> {
     })
 }
 
+/// Returns the output of a host's sshd: its standard input, echoed.
+fn sshd(_: Program, stdin: Vec<u8>) -> std::future::Ready<Output> {
+    std::future::ready(Output {
+        stdout: stdin,
+        ..Output::default()
+    })
+}
+
 /// A test locket, the command's directory beside it, and the machine the command runs on.
 struct Test {
     locket: Arc<Locket>,
@@ -170,7 +180,8 @@ async fn built(hosts: &[&str], release: &[&str], files: &str) -> Test {
         .seed(18)
         .program("nix", nix(evaluation.clone()))
         .program("readlink", mac)
-        .program("launchctl", mac);
+        .program("launchctl", mac)
+        .program(&ssh::sshd().display().to_string(), sshd);
     for host in hosts {
         builder = builder.undeclared(host);
     }
@@ -807,4 +818,65 @@ async fn a_deploy_on_a_mac_the_files_name_brings_it_in_there_and_publishes_its_s
     let declaration = test.locket.host(MAC).declaration().expect("a declaration");
     assert_eq!(declaration.serial, 1);
     assert_eq!(declaration.hosts[MAC].system, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ssh_reaches_a_host_whose_log_does_not_answer() {
+    let york = "platform = \"x86_64-linux\"\nroles = []\nmodules = []\nusers = []";
+    let test = built(
+        &[EXETER, "york"],
+        &["deploy", "nix"],
+        &locket(&[(EXETER, &exeter("", "")), ("york", york)]),
+    )
+    .await;
+    let (exit, _) = test.consent("deploy").await;
+    assert_eq!(
+        exit.expect("the deploy runs"),
+        Exit::Failed,
+        "the build fails"
+    );
+    assert_eq!(test.serial("york"), Some(1));
+    assert!(test.locket.stop(EXETER).await, "the store host stops");
+    let york = name("york");
+    let connection = test.command(None, "ssh").connect(&york);
+    let mut connection = within(30, connection).await.expect("york is reached");
+    let sent = b"a session without the log";
+    within(30, connection.stream.write_all(sent))
+        .await
+        .expect("the input is written");
+    within(30, connection.stream.shutdown())
+        .await
+        .expect("the input ends");
+    let mut read = Vec::new();
+    within(30, connection.stream.read_to_end(&mut read))
+        .await
+        .expect("the output ends");
+    assert_eq!(read, sent);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_status_run_at_once_beside_a_diff_from_one_state_directory() {
+    let test = built(
+        &[EXETER],
+        &["deploy", "nix"],
+        &locket(&[(EXETER, &exeter("", ""))]),
+    )
+    .await;
+    let (exit, _) = test.consent("state").await;
+    assert_eq!(
+        exit.expect("the deploy runs"),
+        Exit::Failed,
+        "the build fails"
+    );
+    let status = || async {
+        let mut out = Vec::new();
+        let status = test
+            .command(None, "state")
+            .status(Shown::default(), &mut out);
+        within(30, status).await
+    };
+    let ((diff, _), first, second) = tokio::join!(test.diff("state"), status(), status());
+    assert_eq!(diff.expect("the diff runs"), Exit::Converged);
+    first.expect("the first status reads");
+    second.expect("the second status reads");
 }

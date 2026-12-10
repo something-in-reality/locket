@@ -293,6 +293,21 @@ impl Builder {
         }
     }
 
+    /// Keeps `blob`'s store in memory, where it pulls nothing: the kernel opens no store on disk
+    /// and takes no lock there, so any number of such kernels run beside one another.
+    pub fn memory(self) -> Builder {
+        Builder {
+            room: Some(blob::Room::Memory(0)),
+            ..self
+        }
+    }
+
+    /// Returns the endpoint the kernel would answer on, and starts nothing: what [`call`] sends
+    /// on.
+    pub fn into_endpoint(self) -> net::Endpoint {
+        self.endpoint
+    }
+
     /// Keeps `blob`'s store in `room`, in place of on disk under the kernel's state.
     #[cfg(feature = "test-utils")]
     pub fn room(self, room: blob::Room) -> Builder {
@@ -461,6 +476,43 @@ impl Builder {
             _tasks: Arc::new(tasks.into_iter().map(AbortOnDropHandle::new).collect()),
         })
     }
+}
+
+/// Sends `request` to the component `target` of the kernel `peer` over `endpoint`, as a kernel's
+/// own `kernel` sends it, with no kernel running: from an endpoint under the locket's key, the
+/// operator's request. Returns the response: the `ok` of the function's `result<_, error>`.
+///
+/// # Errors
+///
+/// Returns the function's `error`; [`schema::Error::Retry`] where `peer` is unreachable, and
+/// [`schema::Error::Reject`] where the request is not admitted, or the response is not of its
+/// type.
+pub async fn call<R: Request>(
+    endpoint: &net::Endpoint,
+    peer: EndpointId,
+    target: &Name,
+    request: impl Into<Message<R>>,
+) -> Result<Message<R::Response>> {
+    let Message { value, streams } = request.into();
+    let head = runtime::Head {
+        sender: Name::from_static(native::KERNEL),
+        target: target.clone(),
+        interface: R::INTERFACE.to_owned(),
+        function: R::FUNCTION.to_owned(),
+    };
+    let wire = wire::Wire {
+        endpoint: endpoint.clone(),
+        blob: Arc::new(OnceLock::new()),
+    };
+    let message = Message {
+        value: schema::encode(&value),
+        streams,
+    };
+    let answer = runtime::Wire::call(&wire, peer, head, message).await?;
+    Ok(Message {
+        value: schema::decode(&answer.value)?,
+        streams: answer.streams,
+    })
 }
 
 /// Returns the milliseconds since the Unix epoch.

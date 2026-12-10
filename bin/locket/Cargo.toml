@@ -28,6 +28,10 @@ log.workspace = true
 ssh.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
+# A request answered `retry`, sent again with backoff.
+backon.workspace = true
+# The bytes of a shell session's output.
+bytes.workspace = true
 clap.workspace = true
 anstream = { workspace = true, features = ["auto"] }
 anstyle.workspace = true

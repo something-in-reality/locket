@@ -37,6 +37,7 @@ impl Command {
     pub async fn cost(self, out: &mut (dyn Write + Send)) -> Result<Exit> {
         let opened = self.open()?;
         let (_, _, declared) = self.before(&opened)?;
+        let _held = deploy::lock(&self.directories, &opened.locket.name)?;
         let Command {
             root,
             release,
@@ -51,7 +52,7 @@ impl Command {
             &deploy::Reach::from(&opened.locket),
             operator,
             directories,
-            &release,
+            Some(&release),
             clock,
             command.clone(),
         )

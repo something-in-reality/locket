@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use backon::{ExponentialBuilder, Retryable as _};
 use kernel::Kernel;
 use schema::native::Request;
 use schema::{Error, Event, Name, Result};
@@ -19,23 +20,21 @@ const FIRST: Duration = Duration::from_millis(50);
 const LONGEST: Duration = Duration::from_secs(2);
 
 /// Returns what `attempt` answers once it is not [`Error::Retry`], trying again with backoff
-/// until `within` has passed.
-pub(crate) async fn retried<T, F>(within: Duration, mut attempt: impl FnMut() -> F) -> Result<T>
+/// from [`FIRST`], doubling up to [`LONGEST`], while `within` has not passed.
+pub(crate) async fn retried<T, F>(within: Duration, attempt: impl FnMut() -> F) -> Result<T>
 where
     F: Future<Output = Result<T>>,
 {
     let deadline = tokio::time::Instant::now() + within;
-    let mut failures = 0;
-    loop {
-        match attempt().await {
-            Err(Error::Retry(reason)) if tokio::time::Instant::now() < deadline => {
-                tracing::debug!("sending again: {reason}");
-                failures += 1;
-                tokio::time::sleep(schema::backoff(FIRST, LONGEST, failures)).await;
-            }
-            answered => return answered,
-        }
-    }
+    let backoff = ExponentialBuilder::new()
+        .with_min_delay(FIRST)
+        .with_max_delay(LONGEST)
+        .without_max_times();
+    attempt
+        .retry(backoff)
+        .when(|error| matches!(error, Error::Retry(_)) && tokio::time::Instant::now() < deadline)
+        .notify(|error, _| tracing::debug!("sending again: {error}"))
+        .await
 }
 
 /// Returns the response of the component `component` of the kernel of `host`, or of `kernel`
