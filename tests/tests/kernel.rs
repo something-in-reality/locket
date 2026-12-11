@@ -19,6 +19,7 @@ use schema::declaration::{Component, Grants, Mode, Platform, Signed, Source};
 use schema::kernel::{Declare, Declared, Diagnostic, Ended, State, Status};
 use schema::log::Table;
 use schema::native;
+use schema::nix::Stage;
 use schema::test::{CLOUD, GUEST, LAPTOP};
 use schema::{Event as _, Name, Placement, Principal};
 
@@ -569,4 +570,23 @@ async fn a_component_folds_a_topic_as_the_kernel_does() {
         )
         .await;
     assert_eq!(folded, Ok(rows.collect()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_component_restarted_refolds_and_acts_on_the_newest_declaration() {
+    let sim = Sim::builder(LOCKET).start().await;
+    sim.stop(&GUEST).await;
+    let mut serials = Vec::new();
+    for _ in 0..2 {
+        let system = sim.nix().change(&GUEST);
+        sim.declare(|declaration| {
+            declaration.hosts.get_mut(&GUEST).expect("guest").system = Some(system);
+        })
+        .await;
+        serials.push(sim.declaration().serial);
+    }
+    sim.start(&GUEST).await;
+    let switch = sim.switched(&GUEST, serials[1]).await;
+    assert_eq!(switch.stage, Stage::Done(Ok(())));
+    assert_eq!(sim.stages(&GUEST, serials[0]).await, []);
 }

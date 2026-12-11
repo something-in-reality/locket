@@ -35,9 +35,9 @@ const MAC: [&str; 1] = ["Library/Application Support/locket/guests"];
 /// The file of a host that holds the id of the boot it runs.
 const BOOT_ID: &str = "proc/sys/kernel/random/boot_id";
 
-/// The network a machine a person brings is addressed in: TEST-NET-2, 198.51.100.0/24, of the
-/// documentation ranges.
-const BROUGHT: [u8; 3] = [198, 51, 100];
+/// The network a machine a person brings is addressed in: 198.18.0.0/15, which RFC 2544
+/// reserves.
+const BROUGHT: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 0);
 
 /// The hosts of a simulation, and what each reaches.
 pub(crate) struct Hosts {
@@ -57,9 +57,6 @@ pub(crate) struct Hosts {
     pub(crate) nix: Nix,
     pub(crate) internet: Internet,
     machines: Mutex<BTreeMap<Name, Machine>>,
-    /// The address of each machine a person brings, by its host, given as the host first
-    /// starts.
-    brought: Mutex<BTreeMap<Name, IpAddr>>,
     /// The store each host's `object` keeps its objects in, as its disk does: in memory, so
     /// every read and write of it is ordered with the simulation's tasks.
     stores: Mutex<BTreeMap<Name, InMemory>>,
@@ -109,7 +106,6 @@ impl Hosts {
             },
             relay: made.relay,
             machines: Mutex::default(),
-            brought: Mutex::default(),
             stores: Mutex::default(),
             running: Mutex::default(),
             me: me.clone(),
@@ -173,29 +169,28 @@ impl Hosts {
         }
     }
 
-    /// Returns the IP addresses of the machine of `host`: the public address the vendor's
-    /// stand-in that made it lists of its instance, or, for a machine a person brings, the next
-    /// address of [`BROUGHT`] as it first starts.
-    ///
-    /// # Panics
-    ///
-    /// Panics where a person brings more machines than [`BROUGHT`] holds.
+    /// Returns the IP addresses of the machine of `host`: the address the vendor's stand-in that
+    /// made it lists of it, or, for a machine a person brings, the address of [`BROUGHT`] whose
+    /// low 17 bits are the first of the endpoint id its credential derives.
     pub(crate) fn addresses(&self, host: &Name) -> BTreeSet<IpAddr> {
         let instance = format!("{}-{host}", self.locket);
-        let google = lock(&self.internet.vendors.google);
-        let listed = google.instances.get(&instance).and_then(|instance| {
-            let address = &instance["networkInterfaces"][0]["accessConfigs"][0]["natIP"];
-            address.as_str()?.parse().ok()
-        });
-        drop(google);
+        let listed = lock(&self.internet.vendors.google).address(&instance);
         let address = listed.unwrap_or_else(|| {
-            let mut brought = lock(&self.brought);
-            let next = u8::try_from(brought.len() + 1).expect("fewer than 255 machines brought");
-            let [a, b, c] = BROUGHT;
-            let next = IpAddr::V4(Ipv4Addr::new(a, b, c, next));
-            *brought.entry(host.clone()).or_insert(next)
+            let id = EndpointId::from(self.credential(host).seed().id());
+            let [a, b, c, ..] = *id.as_bytes();
+            let low = u32::from_be_bytes([0, a, b, c]) & 0x1_ffff;
+            IpAddr::V4(Ipv4Addr::from(u32::from(BROUGHT) | low))
         });
         BTreeSet::from([address])
+    }
+
+    /// Returns the credential of `host`, which the key derives on the locket's relay.
+    fn credential(&self, host: &Name) -> Credential<identity::Host> {
+        let names = Names {
+            locket: self.locket.clone(),
+            host: host.clone(),
+        };
+        Credential::new(&self.root, names, self.relay.clone())
     }
 
     /// Starts the kernel of `host` from its directories, as at boot: it runs the declaration it
@@ -206,11 +201,7 @@ impl Hosts {
     /// Panics where the host runs, or its kernel does not start.
     pub(crate) async fn start(&self, host: &Name) {
         assert!(self.kernel(host).is_none(), "`{host}` runs");
-        let names = Names {
-            locket: self.locket.clone(),
-            host: host.clone(),
-        };
-        let credential = Credential::new(&self.root, names, self.relay.clone());
+        let credential = self.credential(host);
         let seed = credential.seed();
         let addresses = self.addresses(host);
         let endpoint = self

@@ -54,7 +54,7 @@ use schema::object::Hash;
 use schema::{Event, Name, Placement, Principal, TopicName};
 use tokio_util::task::AbortOnDropHandle;
 
-pub use expect_test::{Expect, expect};
+pub use expect_test::expect;
 pub use locket_cli::{Exit, Refusal, Verb};
 pub use machine::{Machine, Op};
 pub use nix::Nix;
@@ -199,7 +199,6 @@ pub struct Builder {
     locket: String,
     seed: Option<u64>,
     evaluations: Vec<(Name, Edit)>,
-    apps: Vec<(String, PathBuf, PathBuf)>,
     written: Vec<(String, String)>,
     acme: First,
     undeclared: bool,
@@ -233,19 +232,6 @@ impl Builder {
         edit: impl FnOnce(&mut Evaluation) + Send + 'static,
     ) -> Builder {
         self.evaluations.push((host.clone(), Box::new(edit)));
-        self
-    }
-
-    /// States the app of the flake `reference`: its source, a directory holding its `world.wit`,
-    /// `deps/` and any `component.toml`, and its build, the file `wasm`.
-    pub fn app(
-        mut self,
-        reference: &str,
-        source: impl Into<PathBuf>,
-        wasm: impl Into<PathBuf>,
-    ) -> Builder {
-        self.apps
-            .push((reference.to_owned(), source.into(), wasm.into()));
         self
     }
 
@@ -317,9 +303,6 @@ impl Builder {
         nix::symlink(&workspace().join("locket/wit/deps"), &site.join("deps")).expect("deps");
         let web = workspace().join("kernel/guests/target/wasm32-wasip3/release/guest_web.wasm");
         nix.app(SITE, site, web);
-        for (reference, source, wasm) in self.apps {
-            nix.app(&reference, source, wasm);
-        }
         for (host, edit) in self.evaluations {
             nix.evaluate(&host, edit);
         }
@@ -794,7 +777,6 @@ impl Sim {
             locket: locket.to_owned(),
             seed: None,
             evaluations: Vec::new(),
-            apps: Vec::new(),
             written: Vec::new(),
             acme: First::Lasting,
             undeclared: false,
@@ -970,12 +952,6 @@ impl Sim {
             applied,
             _schedule: AbortOnDropHandle::new(tokio::spawn(schedule)),
         }
-    }
-
-    /// Returns the network in memory: its loss, its delay, and what it carried.
-    #[must_use]
-    pub fn network(&self) -> &net::Network {
-        &self.hosts.network
     }
 
     /// Returns the kernel of the host.
@@ -1606,8 +1582,7 @@ impl Sim {
 
     /// Returns the directory of the simulation's files: each host's under `hosts/<host>`, the
     /// command's root under `command`.
-    #[must_use]
-    pub fn directory(&self) -> &Path {
+    fn directory(&self) -> &Path {
         self.directory.path()
     }
 }

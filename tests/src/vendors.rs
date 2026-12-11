@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read as _};
+use std::net::IpAddr;
 
 use bytes::Bytes;
 use http::{Method, StatusCode};
@@ -364,6 +365,14 @@ pub(crate) fn absent(what: &str) -> http::Response<Bytes> {
 }
 
 impl Google {
+    /// Returns the public address of the instance `instance`, where it holds one.
+    #[must_use]
+    pub fn address(&self, instance: &str) -> Option<IpAddr> {
+        let instance = self.instances.get(instance)?;
+        let address = &instance["networkInterfaces"][0]["accessConfigs"][0]["natIP"];
+        address.as_str()?.parse().ok()
+    }
+
     /// Answers `request` as Google's APIs do.
     pub(crate) fn answer(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
         let (host, path) = (

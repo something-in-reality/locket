@@ -36,6 +36,12 @@ const LONGEST: Duration = Duration::from_secs(10);
 /// Each request goes to one `log` host: first the one that last answered, then each in the
 /// declaration's order. An append is led by it or forwarded to the leader; a subscription is
 /// served by the leader alone. A read is linearizable as it begins.
+///
+/// An operation that ends answers once and classes its failure: [`Log::append`], and
+/// [`Log::newest`], a key's subscription read to its first bookmark, return
+/// [`Error::Unavailable`] where no `log` host that leads answered, so a request over one answers
+/// `retry`. A subscription that follows a topic has no end: [`Log::subscribe`] resumes itself
+/// after each transient failure, and a caller that needs a deadline states it at its call.
 #[derive(Clone)]
 pub struct Log {
     inner: Arc<Client>,

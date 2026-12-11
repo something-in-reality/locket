@@ -233,16 +233,19 @@ pub(crate) struct Order {
     authorization: &'static str,
     challenge: &'static str,
     chain: Option<String>,
+    /// The request of the certificate its finalization holds, while it is held.
+    held: Option<Vec<u8>>,
 }
 
-/// What the stand-in holds: its accounts' thumbprints, its orders, the chains it issued, and the
-/// last nonce.
+/// What the stand-in holds: its accounts' thumbprints, its orders, the chains it issued, the
+/// last nonce, and whether finalizations are held.
 #[derive(Debug, Default)]
 pub(crate) struct Held {
     nonce: u64,
     accounts: Vec<String>,
     orders: Vec<Order>,
     issued: Vec<String>,
+    holding: bool,
 }
 
 /// The ACME directory's stand-in at [`ACME`].
@@ -382,6 +385,7 @@ impl Directory {
                     authorization: "pending",
                     challenge: "pending",
                     chain: None,
+                    held: None,
                 };
                 held.orders.push(order);
                 let index = held.orders.len() - 1;
@@ -420,16 +424,12 @@ impl Directory {
                 } else {
                     let csr = payload["csr"].as_str().unwrap_or_default();
                     let csr = URL_SAFE_NO_PAD.decode(csr).expect("a CSR in base64url");
-                    let name = &held.orders[index].name;
-                    let issued = held
-                        .orders
-                        .iter()
-                        .any(|order| order.name == *name && order.chain.is_some());
-                    let ending = self.first == First::Ending && !issued;
-                    let chain = self.issue(csr, ending);
-                    held.issued.push(chain.clone());
-                    held.orders[index].chain = Some(chain);
-                    held.orders[index].status = "valid";
+                    if held.holding {
+                        held.orders[index].status = "processing";
+                        held.orders[index].held = Some(csr);
+                    } else {
+                        self.finalize(&mut held, index, csr);
+                    }
                     json(order_json(&held.orders[index], index))
                 }
             }
@@ -448,6 +448,38 @@ impl Directory {
             response = response.header(LOCATION, location);
         }
         response.body(Bytes::from(body)).expect("a response")
+    }
+
+    /// Holds each order's finalization from now until [`Directory::release`]: the order is
+    /// processing, and issues no certificate.
+    pub fn hold(&self) {
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .holding = true;
+    }
+
+    /// Finalizes each order held; finalizations after are not held.
+    pub fn release(&self) {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.holding = false;
+        for index in 0..held.orders.len() {
+            if let Some(csr) = held.orders[index].held.take() {
+                self.finalize(&mut held, index, csr);
+            }
+        }
+    }
+
+    /// Finalizes the order `index` of `held`: issues the certificate the request `csr` asks for,
+    /// the first of its name near its end where the stand-in's first is [`First::Ending`].
+    fn finalize(&self, held: &mut Held, index: usize, csr: Vec<u8>) {
+        let name = &held.orders[index].name;
+        let issued = (held.orders.iter()).any(|order| order.name == *name && order.chain.is_some());
+        let ending = self.first == First::Ending && !issued;
+        let chain = self.issue(csr, ending);
+        held.issued.push(chain.clone());
+        held.orders[index].chain = Some(chain);
+        held.orders[index].status = "valid";
     }
 
     /// Returns the chain of the certificate the request `csr` asks for, signed by the CA and

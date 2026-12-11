@@ -2,6 +2,7 @@
 //! by ACME, redirects HTTP to HTTPS, carries a module's hostname to its port behind a PROXY
 //! header, and passes the relay's hostname to the relay.
 
+use std::assert_matches;
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use http_body_util::Empty;
 use hyper_util::rt::TokioIo;
 use identity::EndpointId;
 use locket_test::acme::{self, First, Trusted};
-use locket_test::{LOCKET, Sim, seeds};
+use locket_test::{Exit, LOCKET, Sim, Verb, seeds};
 use manifest::HostnameOption;
 use proxy_header::{ProxiedAddress, ProxyHeader, Tlv};
 use schema::Name;
@@ -158,12 +159,27 @@ async fn a_certificate_with_a_third_left_is_ordered_again() {
 
 #[tokio::test(start_paused = true)]
 async fn an_order_serves_the_chain_it_replaces() {
-    let sim = Sim::builder(LOCKET);
-    let sim = sim.acme(First::Ending).start().await;
+    let sim = Sim::builder(LOCKET)
+        .acme(First::Ending)
+        .undeclared()
+        .start()
+        .await;
+    sim.acme().hold();
+    let deploy = sim
+        .run(Verb::Deploy {
+            locket: None,
+            yes: true,
+        })
+        .await;
+    assert_matches!(deploy.exit, Ok(Exit::Converged));
     let key = Key {
         host: CLOUD,
         name: HOSTNAME.to_string(),
     };
+    sim.until(async || sim.newest::<Certificate>(&key).await?.challenge)
+        .await;
+    sim.acme().release();
+    sim.acme().hold();
     let ordering = async || {
         let certificate = sim.newest::<Certificate>(&key).await?;
         certificate.challenge.and(certificate.chain)
