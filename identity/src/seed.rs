@@ -733,7 +733,9 @@ mod tests {
     // certificate or an account.
     #[test]
     fn a_named_key_derives_its_known_public_half() {
-        let host = fixture::known_root().child(&name("dev")).child(&name("dev-3"));
+        let host = fixture::known_root()
+            .child(&name("dev"))
+            .child(&name("dev-3"));
         let proxy = host.component(&name("reverse-proxy"));
         let named = (
             "qxgunVgCEP2t5NuaG_9cr-8dYTH6_EQnmqM9uc15IBo".to_owned(),
@@ -752,7 +754,10 @@ mod tests {
         let proxy = fixture::seed::<Component>([7; 32]);
         let keys = ["example.org", "mail.example.org", "account", ""]
             .map(|name| *proxy.named_p256_key(name).verifying_key());
-        assert_eq!(BTreeSet::from(keys.map(|key| key.to_sec1_bytes())).len(), keys.len());
+        assert_eq!(
+            BTreeSet::from(keys.map(|key| key.to_sec1_bytes())).len(),
+            keys.len()
+        );
     }
 
     #[test]

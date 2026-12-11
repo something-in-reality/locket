@@ -16,8 +16,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -29,6 +29,7 @@ use iroh::address_lookup::{self, AddressLookup, EndpointInfo, Item};
 use iroh::endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream, VarInt, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{EndpointAddr, RelayConfig, RelayMap, RelayMode, TransportAddr, Watcher as _};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
@@ -217,7 +218,7 @@ impl Iroh {
 
     /// Closes the endpoint: its router stops accepting, and its connections close.
     pub(crate) async fn close(&self) {
-        let router = lock(&self.router).take();
+        let router = self.router.lock().take();
         if let Some(router) = router {
             drop(router.shutdown().await);
         }
@@ -259,7 +260,7 @@ impl Iroh {
     /// Opens a stream of the protocol `alpn` to `peer`: on the connection open, or a new one.
     pub(crate) async fn open(&self, peer: EndpointId, alpn: &'static [u8]) -> Result<BiStream> {
         let key = (peer, alpn.to_vec());
-        let held = lock(&self.opened).get(&key).cloned();
+        let held = self.opened.lock().get(&key).cloned();
         if let Some(connection) = held
             && let Ok((send, recv)) = connection.open_bi().await
         {
@@ -269,14 +270,14 @@ impl Iroh {
             .await
             .map_err(|error| error.error(peer))?;
         let (send, recv) = connection.open_bi().await.map_err(Error::cut)?;
-        lock(&self.opened).insert(key, connection);
+        self.opened.lock().insert(key, connection);
         Ok(stream(send, recv))
     }
 
     /// Returns the connection of messages to `id`: the one open or connecting, or a new one
     /// where none is open and the last failed.
     fn peer(&self, id: EndpointId) -> Connecting {
-        let mut peers = lock(&self.peers);
+        let mut peers = self.peers.lock();
         if let Some(connecting) = peers.get(&id) {
             let open = match connecting.peek() {
                 None => true,
@@ -542,7 +543,7 @@ impl Streams {
                     }
                 });
             }
-            *lock(&accepting.slots) = None;
+            *accepting.slots.lock() = None;
         });
         streams
     }
@@ -550,7 +551,7 @@ impl Streams {
     /// Hands `recv`, the stream `index` of the message `id`, to the pipe that expects it, or
     /// holds it until one does.
     fn arrive(&self, id: u64, index: u32, recv: RecvStream) {
-        let mut slots = lock(&self.slots);
+        let mut slots = self.slots.lock();
         let Some(slots) = slots.as_mut() else {
             return;
         };
@@ -566,7 +567,7 @@ impl Streams {
     /// arrives, and ends with an error where the connection closes first.
     fn expect(&self, id: u64, index: u32) -> BoxStream<'static, schema::Result<Bytes>> {
         let (sender, receiver) = oneshot::channel();
-        if let Some(slots) = lock(&self.slots).as_mut() {
+        if let Some(slots) = self.slots.lock().as_mut() {
             match slots.remove(&(id, index)) {
                 Some(Slot::Arrived(recv)) => drop(sender.send(recv)),
                 _ => {
@@ -640,9 +641,4 @@ impl Default for Loopback {
 /// Returns the IP addresses of `addr`.
 fn ips(addr: &EndpointAddr) -> BTreeSet<IpAddr> {
     addr.ip_addrs().map(SocketAddr::ip).collect()
-}
-
-/// Returns the guard of `mutex`, whose state every holder leaves whole.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

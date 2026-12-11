@@ -7,9 +7,10 @@
 //! rollback's timer elapses on tokio's clock. Each change is an [`Op`].
 
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use parking_lot::Mutex;
 use schema::Name;
 use schema::nix::StorePath;
 use tokio_util::task::AbortOnDropHandle;
@@ -172,14 +173,10 @@ impl Machine {
         }
     }
 
-    fn held(&self) -> MutexGuard<'_, Held> {
-        self.held.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Returns what it runs.
     #[must_use]
     pub fn state(&self) -> State {
-        let held = self.held();
+        let held = self.held.lock();
         State {
             activating: (held.activation == Activation::Running).then(|| held.activating.clone()),
             ..held.state.clone()
@@ -189,37 +186,37 @@ impl Machine {
     /// Returns each operation that changed it, in order; an observation is none.
     #[must_use]
     pub fn ops(&self) -> Vec<Op> {
-        self.held().ops.clone()
+        self.held.lock().ops.clone()
     }
 
     /// Holds each activation started from now until [`Machine::finish`].
     pub fn hold(&self) {
-        self.held().holding = true;
+        self.held.lock().holding = true;
     }
 
     /// Ends the activation held, and holds none after.
     pub fn finish(&self) {
-        let mut held = self.held();
+        let mut held = self.held.lock();
         held.holding = false;
         end(&mut held);
     }
 
     /// Fails each activation from now, writing [`FAILURE`].
     pub fn fail(&self) {
-        self.held().failing = true;
+        self.held.lock().failing = true;
     }
 
     /// Boots the system its profile names from its counted entry, and starts the host's kernel
     /// again: where its counted boots fail ([`Machine::fail_boots`]), the system it ran.
     pub async fn boot(&self) {
-        reboot(&mut self.held());
+        reboot(&mut self.held.lock());
         self.restart().await;
     }
 
     /// Fails each counted boot from now: systemd-boot falls back to the entry blessed before it,
     /// and the machine runs the system it ran, its profile unchanged.
     pub fn fail_boots(&self) {
-        self.held().failing_boots = true;
+        self.held.lock().failing_boots = true;
     }
 
     /// Stops and starts the host's kernel, under the boot's id.
@@ -231,7 +228,7 @@ impl Machine {
 
     /// Activates `system` as a Mac's own `activate` does: it runs it.
     pub(crate) fn activated(&self, system: StorePath) {
-        let mut held = self.held();
+        let mut held = self.held.lock();
         held.state.current = system.clone();
         held.ops.push(Op::Activated(system));
     }
@@ -239,7 +236,7 @@ impl Machine {
     /// Boots the system its profile names from its counted entry where it was told to reboot and
     /// has not booted since; returns whether it booted.
     pub(crate) fn rebooting(&self) -> bool {
-        let mut held = self.held();
+        let mut held = self.held.lock();
         let rebooting = std::mem::take(&mut held.rebooting);
         if rebooting {
             reboot(&mut held);
@@ -249,7 +246,7 @@ impl Machine {
 
     /// Runs `program` with `words` as the machine does; `root` is the host's root.
     pub(crate) fn run(&self, program: &str, words: &[&str], root: &Path) -> Output {
-        let mut held = self.held();
+        let mut held = self.held.lock();
         match (program, words) {
             ("readlink", ["-f", ..]) => {
                 Output::ok(format!("{}\n{}\n", held.state.current, held.state.profile))
@@ -356,7 +353,7 @@ impl Machine {
                 let timer = tokio::spawn(async move {
                     tokio::time::sleep(period).await;
                     if let Some(held) = elapsing.upgrade() {
-                        let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
+                        let mut held = held.lock();
                         held.timer = None;
                         revert(&mut held);
                     }

@@ -26,14 +26,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 
 use fjall::{Database, Keyspace, KeyspaceCreateOptions, OwnedWriteBatch, PersistMode, Readable};
 use futures::{Stream, TryStreamExt};
 use openraft::entry::RaftEntry;
 use openraft::storage::{ApplyResponder, EntryResponder, RaftStateMachine};
 use openraft::{EntryPayload, OptionalSend, RaftSnapshotBuilder};
+use parking_lot::{Mutex, RwLock, RwLockReadGuard};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -207,7 +208,7 @@ impl Machine {
     /// Returns the offset the next event takes, as each apply that appends to `topic` moves
     /// it.
     pub(crate) fn follow(&self, topic: &TopicName) -> watch::Receiver<Offset> {
-        let mut ends = self.ends.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ends = self.ends.lock();
         let end = ends
             .entry(topic.clone())
             .or_insert_with(|| watch::channel(*self.end.borrow()).0);
@@ -219,7 +220,7 @@ impl Machine {
     /// no receiver follows.
     fn publish(&self, next: Offset, appended: Option<&BTreeSet<TopicName>>) {
         self.end.send_replace(next);
-        let mut ends = self.ends.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ends = self.ends.lock();
         ends.retain(|topic, end| {
             if appended.is_none_or(|appended| appended.contains(topic)) {
                 end.send_replace(next);
@@ -250,7 +251,7 @@ impl Machine {
 
     /// Returns a guard that keeps the current generation until it is dropped.
     fn reading(&self) -> RwLockReadGuard<'_, ()> {
-        self.switch.read().unwrap_or_else(PoisonError::into_inner)
+        self.switch.read()
     }
 
     /// Returns the keyspace `name`, created where absent.
@@ -610,7 +611,7 @@ impl Machine {
         fs::rename(&partial, &path)?;
         File::open(&snapshots)?.sync_all()?;
         let file = File::open(&path)?;
-        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let _saving = self.saving.lock();
         let stored: Option<(SnapshotMeta, String)> =
             read(&self.db.snapshot(), &self.state, SNAPSHOT)?;
         if stored.is_some_and(|(stored, _)| stored.last_log_id > meta.last_log_id) {
@@ -664,8 +665,8 @@ impl Machine {
         let name = format!("{:032x}", minted());
         fs::rename(&snapshot.path, snapshots.join(&name))?;
         File::open(&snapshots)?.sync_all()?;
-        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
-        let _switching = self.switch.write().unwrap_or_else(PoisonError::into_inner);
+        let _saving = self.saving.lock();
+        let _switching = self.switch.write();
         let mut batch = self.db.batch().durability(Some(PersistMode::SyncAll));
         batch.insert(&self.state, GENERATION, generation.to_be_bytes());
         match &meta.last_log_id {
@@ -693,7 +694,7 @@ impl Machine {
 
     /// Returns the newest snapshot, its file open.
     fn current(&self) -> io::Result<Option<Snapshot>> {
-        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let _saving = self.saving.lock();
         let stored: Option<(SnapshotMeta, String)> =
             read(&self.db.snapshot(), &self.state, SNAPSHOT)?;
         let Some((meta, name)) = stored else {

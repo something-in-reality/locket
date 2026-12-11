@@ -180,7 +180,9 @@ async fn a_machine_is_made_with_a_reserved_address_and_its_credential() {
     for change in plan.await.expect("a plan").value {
         let apply = Message {
             value: forge.clone().apply(acme.clone(), change),
-            streams: vec![futures::stream::iter([Ok(Bytes::from(vendors::frame(&vendors::disk())))]).boxed()],
+            streams: vec![
+                futures::stream::iter([Ok(Bytes::from(vendors::frame(&vendors::disk())))]).boxed(),
+            ],
         };
         sim.request::<machine::Apply>(&GOOGLE, None, apply)
             .await
@@ -230,7 +232,9 @@ async fn a_machine_whose_zone_changes_is_replaced_keeping_its_address() {
     for change in plan.await.expect("a plan").value {
         let apply = Message {
             value: made.clone().apply(acme.clone(), change),
-            streams: vec![futures::stream::iter([Ok(Bytes::from(vendors::frame(&vendors::disk())))]).boxed()],
+            streams: vec![
+                futures::stream::iter([Ok(Bytes::from(vendors::frame(&vendors::disk())))]).boxed(),
+            ],
         };
         sim.request::<machine::Apply>(&GOOGLE, None, apply)
             .await
@@ -244,7 +248,9 @@ async fn a_machine_whose_zone_changes_is_replaced_keeping_its_address() {
     };
     let apply = Message {
         value: moved.apply(acme, replace.clone()),
-        streams: vec![futures::stream::iter([Ok(Bytes::from(vendors::frame(&vendors::disk())))]).boxed()],
+        streams: vec![
+            futures::stream::iter([Ok(Bytes::from(vendors::frame(&vendors::disk())))]).boxed(),
+        ],
     };
     sim.request::<machine::Apply>(&GOOGLE, None, apply)
         .await
@@ -319,7 +325,9 @@ async fn a_guests_changed_table_replaces_its_file_and_keeps_its_disk() {
     let planned = plan.await.expect("a plan").value;
     let apply = Message {
         value: vm("4GiB").apply(mac.clone(), planned[0].clone()),
-        streams: vec![futures::stream::iter([Ok(Bytes::from(vendors::frame(&vendors::disk())))]).boxed()],
+        streams: vec![
+            futures::stream::iter([Ok(Bytes::from(vendors::frame(&vendors::disk())))]).boxed(),
+        ],
     };
     let made = sim.request::<machine::Apply>(&HYPERVISOR, Some(&MAC), apply);
     made.await.expect("made");
@@ -335,7 +343,10 @@ async fn a_guests_changed_table_replaces_its_file_and_keeps_its_disk() {
         streams: vec![futures::stream::empty().boxed()],
     };
     let changed = sim.request::<machine::Apply>(&HYPERVISOR, Some(&MAC), apply);
-    assert_matches!(changed.await.map(|changed| changed.value), Ok(Outcome::Made(_)));
+    assert_matches!(
+        changed.await.map(|changed| changed.value),
+        Ok(Outcome::Made(_))
+    );
     let file = std::fs::read_to_string(guests.join("vm.toml")).expect("the guest's file");
     let stated: toml::Table = r#"
         name = "vm"
@@ -371,12 +382,15 @@ async fn a_guest_no_longer_stated_is_deleted_with_its_directory() {
     let planned = plan.await.expect("a plan").value;
     let apply = Message {
         value: vm.apply(mac.clone(), planned[0].clone()),
-        streams: vec![futures::stream::iter([Ok(Bytes::from(vendors::frame(&vendors::disk())))]).boxed()],
+        streams: vec![
+            futures::stream::iter([Ok(Bytes::from(vendors::frame(&vendors::disk())))]).boxed(),
+        ],
     };
     let made = sim.request::<machine::Apply>(&HYPERVISOR, Some(&MAC), apply);
     made.await.expect("made");
     let none: Vec<machine::Machine> = Vec::new();
-    let plan = sim.request::<machine::Plan>(&HYPERVISOR, Some(&MAC), none.clone().plan(mac.clone()));
+    let plan =
+        sim.request::<machine::Plan>(&HYPERVISOR, Some(&MAC), none.clone().plan(mac.clone()));
     let planned = plan.await.expect("a plan").value;
     let [delete @ Change::Delete(_)] = planned.as_slice() else {
         panic!("a plan other than one deletion: {planned:?}");
@@ -386,7 +400,10 @@ async fn a_guest_no_longer_stated_is_deleted_with_its_directory() {
         streams: vec![futures::stream::empty().boxed()],
     };
     let deleted = sim.request::<machine::Apply>(&HYPERVISOR, Some(&MAC), apply);
-    assert_eq!(deleted.await.map(|deleted| deleted.value), Ok(Outcome::Deleted));
+    assert_eq!(
+        deleted.await.map(|deleted| deleted.value),
+        Ok(Outcome::Deleted)
+    );
     let guests = sim.root(&MAC).join(GUESTS);
     let held = (guests.join("vm.toml").exists(), guests.join("vm").exists());
     assert_eq!(held, (false, false));
@@ -419,7 +436,10 @@ async fn a_create_with_no_image_is_refused_and_makes_nothing() {
         streams: vec![futures::stream::empty().boxed()],
     };
     let refused = sim.request::<machine::Apply>(&HYPERVISOR, Some(&MAC), apply);
-    assert_matches!(refused.await.map(|refused| refused.value), Ok(Outcome::Failed(_)));
+    assert_matches!(
+        refused.await.map(|refused| refused.value),
+        Ok(Outcome::Failed(_))
+    );
     let guests = sim.root(&MAC).join(GUESTS);
     let held = (guests.join("vm.toml").exists(), guests.join("vm").exists());
     assert_eq!(held, (false, false));

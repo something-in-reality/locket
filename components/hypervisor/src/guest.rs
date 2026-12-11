@@ -232,7 +232,10 @@ mod tests {
     #[test]
     fn a_guests_file_is_its_table_with_its_name_directory_and_credential_volume() {
         let stated = vm(r#"{ memory = "12GiB", usb = [{ image = "/extra.img" }] }"#);
-        let written: Table = file(&stated, GUESTS).expect("a file").parse().expect("TOML");
+        let written: Table = file(&stated, GUESTS)
+            .expect("a file")
+            .parse()
+            .expect("TOML");
         let expected: Table = r#"
             memory = "12GiB"
             name = "vm"
@@ -249,7 +252,8 @@ mod tests {
 
     #[test]
     fn a_guest_read_from_its_file_is_the_guest_stated() {
-        let stated = vm(r#"{ sound = { output = true, input = true }, home = true, memory = "12GiB" }"#);
+        let stated =
+            vm(r#"{ sound = { output = true, input = true }, home = true, memory = "12GiB" }"#);
         let written = file(&stated, GUESTS).expect("a file");
         let read = machine("vm".into(), table(&written, GUESTS, "vm"));
         assert_eq!(resource(&read), resource(&stated));

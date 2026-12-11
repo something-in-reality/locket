@@ -300,8 +300,8 @@ fn item_of<E: Event>(item: wit::Item) -> Item {
         wit::Item::Bookmark(offset) => return Item::Bookmark(offset.into()),
         wit::Item::Event(event) => event,
     };
-    let milliseconds = event.time.seconds.saturating_mul(1000)
-        + i64::from(event.time.nanoseconds / 1_000_000);
+    let milliseconds =
+        event.time.seconds.saturating_mul(1000) + i64::from(event.time.nanoseconds / 1_000_000);
     Item::Event(Record {
         topic: E::TOPIC,
         offset: event.offset.into(),
@@ -316,7 +316,11 @@ fn item_of<E: Event>(item: wit::Item) -> Item {
 fn principal(author: wit::Principal) -> Principal {
     match author {
         wit::Principal::Component(placement) => {
-            let named = placement.component.parse().ok().zip(placement.host.parse().ok());
+            let named = placement
+                .component
+                .parse()
+                .ok()
+                .zip(placement.host.parse().ok());
             named.map_or(Principal::Anonymous, |(component, host)| {
                 Principal::Component(Placement { component, host })
             })

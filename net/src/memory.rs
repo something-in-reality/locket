@@ -6,7 +6,7 @@ use std::io;
 use std::net::IpAddr;
 use std::ops::Range;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use bytes::Bytes;
 use futures::StreamExt as _;
 use futures::stream::BoxStream;
 use identity::EndpointId;
+use parking_lot::Mutex;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -73,7 +74,7 @@ struct Links {
 
 impl fmt::Debug for Network {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let links = lock(&self.0.links);
+        let links = self.0.links.lock();
         f.debug_struct("Network")
             .field("partitions", &links.partitions)
             .field("loss", &links.loss)
@@ -125,7 +126,7 @@ impl Network {
     #[must_use]
     pub fn endpoint(&self, id: EndpointId, addresses: BTreeSet<IpAddr>) -> Endpoint {
         let (arrived, inbox) = Inbox::new();
-        let mut links = lock(&self.0.links);
+        let mut links = self.0.links.lock();
         let number = links.next;
         links.next += 1;
         links.inboxes.insert(id, (number, arrived));
@@ -142,7 +143,7 @@ impl Network {
     /// Partitions `a` from `b`: each message and stream between them is dropped, and what is in
     /// flight between them ends.
     pub fn partition(&self, a: EndpointId, b: EndpointId) {
-        let mut links = lock(&self.0.links);
+        let mut links = self.0.links.lock();
         links.partitions.insert((a, b));
         links.partitions.insert((b, a));
         if let Some(cut) = links.cuts.remove(&pair(a, b)) {
@@ -152,19 +153,19 @@ impl Network {
 
     /// Heals the partition between `a` and `b`.
     pub fn heal(&self, a: EndpointId, b: EndpointId) {
-        let mut links = lock(&self.0.links);
+        let mut links = self.0.links.lock();
         links.partitions.remove(&(a, b));
         links.partitions.remove(&(b, a));
     }
 
     /// Drops each message and stream with probability `loss`.
     pub fn loss(&self, loss: f64) {
-        lock(&self.0.links).loss = loss;
+        self.0.links.lock().loss = loss;
     }
 
     /// Delays each message and stream by a duration drawn from `delay`.
     pub fn delay(&self, delay: Range<Duration>) {
-        lock(&self.0.links).delay = delay;
+        self.0.links.lock().delay = delay;
     }
 
     /// Waits until the streams of the messages it carried have carried `messages` bytes, and
@@ -183,7 +184,7 @@ impl Network {
 
     /// Returns whether `a` and `b` are partitioned.
     fn partitioned(&self, a: EndpointId, b: EndpointId) -> bool {
-        lock(&self.0.links).partitions.contains(&(a, b))
+        self.0.links.lock().partitions.contains(&(a, b))
     }
 
     /// Returns what hands `to` what arrives at it once what `from` sends it arrives, and the
@@ -198,7 +199,7 @@ impl Network {
         to: EndpointId,
     ) -> Result<(mpsc::UnboundedSender<Incoming>, CancellationToken)> {
         let (arrived, cut, delay) = {
-            let mut links = lock(&self.0.links);
+            let mut links = self.0.links.lock();
             let loss = links.loss;
             if links.partitions.contains(&(from, to)) || links.random.random_bool(loss) {
                 return Err(unreachable(to));
@@ -300,7 +301,7 @@ impl Port {
     /// Leaves the network: what arrives at the endpoint is dropped, and what is in flight to it
     /// or from it ends, as a partition ends it.
     pub(crate) fn close(&self) {
-        let mut links = lock(&self.network.0.links);
+        let mut links = self.network.0.links.lock();
         if links.inboxes.get(&self.id).map(|(number, _)| *number) == Some(self.number) {
             links.inboxes.remove(&self.id);
         }
@@ -437,11 +438,6 @@ impl<T: AsyncWrite + ?Sized> AsyncWrite for Cut<T> {
         }
         self.inner.as_mut().poll_shutdown(cx)
     }
-}
-
-/// Returns the guard of `mutex`, whose state every holder leaves whole.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

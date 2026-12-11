@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+parking_lot.workspace = true
 schema.workspace = true
 # The log: a container is a topic, and an object an event of it.
 log.workspace = true

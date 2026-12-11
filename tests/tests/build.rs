@@ -31,10 +31,7 @@ async fn building() -> Sim {
 #[tokio::test(start_paused = true)]
 async fn a_derivation_is_built_once_by_the_first_builder_of_its_platform() {
     for seed in seeds() {
-        let sim = Sim::builder(LOCKET)
-            .seed(seed)
-            .start()
-            .await;
+        let sim = Sim::builder(LOCKET).seed(seed).start().await;
         sim.switch(&CLOUD).await;
         sim.switch(&LAPTOP).await;
         let declaration = sim.declaration();
@@ -93,16 +90,17 @@ async fn a_failed_build_is_published_with_what_nix_wrote() {
 #[tokio::test(start_paused = true)]
 async fn a_builder_that_lost_an_output_builds_it_again() {
     for seed in seeds() {
-        let sim = Sim::builder(LOCKET)
-            .seed(seed)
-            .start()
-            .await;
+        let sim = Sim::builder(LOCKET).seed(seed).start().await;
         let declaration = sim.declaration();
         let system = declaration.hosts[&CLOUD].system.clone().expect("a system");
         let derivation = system.derivation.path;
         sim.built(&derivation, 1).await;
         sim.lose(&GUEST).await;
-        sim.run(Verb::Deploy { locket: None, yes: true }).await;
+        sim.run(Verb::Deploy {
+            locket: None,
+            yes: true,
+        })
+        .await;
         let twice = sim
             .until(async || {
                 let builds = sim.nix().builds().into_iter();

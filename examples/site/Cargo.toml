@@ -14,6 +14,7 @@ workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+parking_lot.workspace = true
 locket = { workspace = true, features = ["http"] }
 verify.workspace = true
 http.workspace = true

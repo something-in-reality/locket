@@ -8,7 +8,7 @@
 
 use std::io;
 use std::net::Ipv4Addr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::EPOCH;
@@ -20,6 +20,7 @@ use http::header::LOCATION;
 use http::{HeaderMap, StatusCode};
 use http_body_util::{BodyExt as _, Full};
 use hyper_util::rt::TokioIo;
+use parking_lot::Mutex;
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, CertifiedIssuer, DnType,
     IsCa, KeyPair, KeyUsagePurpose,
@@ -313,10 +314,7 @@ impl Directory {
 
     /// Validates each challenge from now against `ports` alone.
     pub fn validate_at(&self, ports: Vec<u16>) {
-        *self
-            .validating
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = ports;
+        *self.validating.lock() = ports;
     }
 
     /// Returns the CA's certificate.
@@ -326,11 +324,7 @@ impl Directory {
 
     /// Returns the chains issued, in order.
     pub fn issued(&self) -> Vec<String> {
-        self.held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .issued
-            .clone()
+        self.held.lock().issued.clone()
     }
 
     /// Answers `request` as RFC 8555's resources do.
@@ -342,7 +336,7 @@ impl Directory {
         let index = segments
             .get(1)
             .and_then(|index| index.parse::<usize>().ok());
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.held.lock();
         held.nonce += 1;
         let nonce = held.nonce;
         let json = |value: serde_json::Value| (StatusCode::OK, None, value.to_string());
@@ -453,15 +447,12 @@ impl Directory {
     /// Holds each order's finalization from now until [`Directory::release`]: the order is
     /// processing, and issues no certificate.
     pub fn hold(&self) {
-        self.held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .holding = true;
+        self.held.lock().holding = true;
     }
 
     /// Finalizes each order held; finalizations after are not held.
     pub fn release(&self) {
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.held.lock();
         held.holding = false;
         for index in 0..held.orders.len() {
             if let Some(csr) = held.orders[index].held.take() {
@@ -509,7 +500,7 @@ impl Directory {
     /// certificate's `acmeIdentifier`.
     async fn validate(self: Arc<Self>, index: usize) {
         let (name, authorization) = {
-            let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+            let held = self.held.lock();
             let order = &held.orders[index];
             (
                 order.name.clone(),
@@ -517,11 +508,7 @@ impl Directory {
             )
         };
         let expected = digest(&SHA256, authorization.as_bytes());
-        let ports = self
-            .validating
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let ports = self.validating.lock().clone();
         let deadline = tokio::time::Instant::now() + VALIDATING;
         let mut valid = false;
         while !valid && tokio::time::Instant::now() < deadline {
@@ -537,7 +524,7 @@ impl Directory {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
         }
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.held.lock();
         let order = &mut held.orders[index];
         (order.authorization, order.challenge, order.status) = if valid {
             ("valid", "valid", "ready")

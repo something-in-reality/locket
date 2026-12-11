@@ -5,7 +5,7 @@
 //! has none, and `503` until the table holds the topic as it stood.
 
 use std::convert::Infallible;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::LazyLock;
 
 use axum::Router;
 use axum::extract::Path;
@@ -16,6 +16,7 @@ use bindings::exports::wasi::http::handler;
 use locket::Topic;
 use locket::schema::log::{Start, Table};
 use locket::schema::{Error, Result};
+use parking_lot::Mutex;
 use tower::ServiceExt as _;
 use verify::Proof;
 use wasip3::http::types::{ErrorCode, Request, Response};
@@ -44,7 +45,7 @@ static PROOFS: LazyLock<Mutex<Table<Proof>>> = LazyLock::new(Mutex::default);
 ///
 /// Returns [`Error::Retry`] until the table holds the topic as it stood.
 fn proof(workload: &str) -> Result<Option<Proof>> {
-    let proofs = PROOFS.lock().unwrap_or_else(PoisonError::into_inner);
+    let proofs = PROOFS.lock();
     if !proofs.caught_up() {
         return Err(Error::Retry(String::from("the proofs are not read yet")));
     }
@@ -61,7 +62,7 @@ async fn follow() -> Result<Infallible> {
     let mut table = Table::default();
     loop {
         subscription.changed(&mut table).await?;
-        *PROOFS.lock().unwrap_or_else(PoisonError::into_inner) = table.clone();
+        *PROOFS.lock() = table.clone();
     }
 }
 

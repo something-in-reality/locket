@@ -5,12 +5,14 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::io;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
 use futures::StreamExt as _;
 use futures::stream::{self, BoxStream, Stream};
+use parking_lot::Mutex;
 use schema::log::{Conflict, Item, Start, Table};
 use schema::native::LOG;
 use schema::{Name, Placement, Principal, TopicName};
@@ -23,12 +25,12 @@ use crate::event::{Offset, Put, Record};
 use crate::server::{DEADLINE, Inner};
 use crate::wire::{Hosts, Page, Reader, Request, Subscribe};
 
-/// The wait before a subscription is opened again after its first transient failure; it doubles
-/// with each failure after, up to [`LONGEST`].
-const FIRST: Duration = Duration::from_millis(100);
-
-/// The longest wait before a subscription is opened again.
-const LONGEST: Duration = Duration::from_secs(10);
+/// The waits before a subscription is opened again after each transient failure in a row: from a
+/// tenth of a second, doubled, up to ten seconds, without end.
+const WAITS: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(Duration::from_millis(100))
+    .with_max_delay(Duration::from_secs(10))
+    .without_max_times();
 
 /// The log as one principal reaches it: every append is its author's, every read admitted by its
 /// author's grants. Cheap to clone.
@@ -125,7 +127,7 @@ impl Log {
             pages: None,
             read: VecDeque::new(),
             bookmark: None,
-            failures: 0,
+            waits: WAITS.build(),
         };
         let items = stream::unfold(Some(source), |source| async move {
             let mut source = source?;
@@ -347,15 +349,12 @@ impl Client {
 
     /// Returns the `log` host to ask first.
     fn first(&self) -> Option<String> {
-        self.first
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.first.lock().clone()
     }
 
     /// Makes `store` the `log` host to ask first.
     fn set_first(&self, store: Option<String>) {
-        *self.first.lock().unwrap_or_else(PoisonError::into_inner) = store;
+        *self.first.lock() = store;
     }
 }
 
@@ -453,8 +452,8 @@ struct Source {
     read: VecDeque<Item>,
     /// The last bookmark yielded.
     bookmark: Option<Offset>,
-    /// The transient failures in a row.
-    failures: u32,
+    /// The waits after the transient failures in a row.
+    waits: ExponentialBackoff,
     /// The `log` hosts, whose change ends a wait.
     hosts: Hosts,
 }
@@ -494,14 +493,13 @@ impl Source {
             };
             match read {
                 Some(Ok(page)) => {
-                    self.failures = 0;
+                    self.waits = WAITS.build();
                     self.read.extend(page);
                 }
                 Some(Err(error)) if !error.is_transient() => return Err(error),
                 Some(Err(_)) | None => {
                     self.pages = None;
-                    self.failures += 1;
-                    let wait = crate::backoff(FIRST, LONGEST, self.failures);
+                    let wait = self.waits.next().expect("the waits are without end");
                     tokio::select! {
                         () = tokio::time::sleep(wait) => {}
                         () = self.hosts.changed() => {}

@@ -257,13 +257,20 @@ impl Guest for Probe {
             Refusal::Reject(reason) => Error::Reject(reason),
         };
         let certificates = Topic::<Certificate>::new();
-        let mut newest = certificates.subscribe(Start::Newest).await.map_err(refused)?;
+        let mut newest = certificates
+            .subscribe(Start::Newest)
+            .await
+            .map_err(refused)?;
         let mut table = Table::default();
         let reached = newest.reach(&mut table, offset.into()).await;
         reached.map_err(refused)?;
         let rows = table.iter().map(|(key, event)| {
             let value = event.value.as_ref().map(schema::encode);
-            (key.to_owned(), event.offset.into(), value.unwrap_or_default())
+            (
+                key.to_owned(),
+                event.offset.into(),
+                value.unwrap_or_default(),
+            )
         });
         Ok(rows.collect())
     }

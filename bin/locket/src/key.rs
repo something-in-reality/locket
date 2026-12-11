@@ -119,7 +119,9 @@ pub(crate) async fn import(machine: &Machine) -> Result<Exit> {
     if held {
         bail!("a key is at `{}` already", path.display());
     }
-    let typed = machine.line("the key's 24 words: ".to_owned(), false).await?;
+    let typed = machine
+        .line("the key's 24 words: ".to_owned(), false)
+        .await?;
     let Some(typed) = typed else {
         bail!("the key's words are read at a terminal alone");
     };
@@ -181,6 +183,9 @@ mod tests {
         assert!(words(&path, None).is_err());
         let mut terminal = Vec::new();
         let id = words(&path, Some(&mut terminal)).expect("the words");
-        assert_eq!((terminal, id), (rows(&key.words()).as_bytes().to_vec(), key.id()));
+        assert_eq!(
+            (terminal, id),
+            (rows(&key.words()).as_bytes().to_vec(), key.id())
+        );
     }
 }

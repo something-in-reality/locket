@@ -8,7 +8,7 @@
 //! the others: a call of an export, a request of its `wasi:http/handler`, or native code's call
 //! of an export with its own bindings. A trap ends the instance; the jobs in flight are
 //! dropped, so their requests are answered [`Error::Retry`], and a new instance starts after
-//! [`backoff`]. A load that fails is tried again after the same wait.
+//! the next of [`WAITS`]. A load that fails is tried again after the next of them too.
 //!
 //! A newer statement's slot loads beside the serving one, which serves every request until the
 //! newer one's instance runs; then the newer one serves, and the older one's task ends.
@@ -18,7 +18,7 @@ use std::future::Future;
 use std::io;
 use std::path::PathBuf;
 use std::pin::pin;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBuilder};
@@ -27,6 +27,7 @@ use futures::future::BoxFuture;
 use futures::future::FusedFuture as _;
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt as _, StreamExt as _};
+use parking_lot::Mutex;
 use schema::declaration::{Component, Declaration, Source, WASM};
 use schema::object::Hash;
 use schema::{Error, Name, Result, kernel};
@@ -40,27 +41,19 @@ use wasmtime_wasi_http::handler::{Prepared, Proxy};
 use wasmtime_wasi_http::p3::bindings::Service;
 
 use crate::Message;
-use crate::inner::{Inner, lock};
+use crate::inner::Inner;
 use crate::state::State;
 use crate::web::{self, HttpRequest, HttpResponse};
 use crate::{engine, link, names, state};
 
-/// The wait after a first failure; it doubles with each failure after.
-pub(crate) const FIRST: Duration = Duration::from_secs(1);
+/// The longest wait between two instances; an instance that ran longer starts [`WAITS`] again.
+const LONGEST: Duration = Duration::from_secs(60);
 
-/// The longest wait between two instances.
-pub(crate) const LONGEST: Duration = Duration::from_secs(60);
-
-/// Returns the wait after the `failures`th failure in a row: from [`FIRST`] up to [`LONGEST`].
-pub(crate) fn backoff(first: Duration, longest: Duration, failures: u32) -> Duration {
-    ExponentialBuilder::new()
-        .with_min_delay(first)
-        .with_max_delay(longest)
-        .without_max_times()
-        .build()
-        .nth(failures.saturating_sub(1) as usize)
-        .unwrap_or(longest)
-}
+/// The waits after each failure in a row: from a second, doubled, up to [`LONGEST`], without end.
+const WAITS: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(Duration::from_secs(1))
+    .with_max_delay(LONGEST)
+    .without_max_times();
 
 /// What a kernel does to a component, to run what the declaration places on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,7 +207,7 @@ impl Jobs {
             return Err(Error::Retry(format!("`{}` stopped", self.name)));
         }
         let ended = || {
-            let why = why(&lock(&self.shown.state));
+            let why = why(&self.shown.state.lock());
             Error::Retry(format!("`{}` is not running: {why}", self.name))
         };
         let answered = answer.await.map_err(|_| ended())?;
@@ -300,7 +293,7 @@ impl Slot {
 
     /// Returns whether it runs.
     fn state(&self) -> kernel::State {
-        lock(&self.shown.state).clone()
+        self.shown.state.lock().clone()
     }
 
     /// Returns why its instance ended, where it restarts.
@@ -382,7 +375,7 @@ pub(crate) struct Shown {
 impl Shown {
     /// Shows `state`.
     pub(crate) fn set(&self, state: kernel::State) {
-        *lock(&self.state) = state;
+        *self.state.lock() = state;
         self.changed.notify_one();
     }
 }
@@ -415,16 +408,15 @@ impl Task {
     /// while it loads wait for the instance; those handed while it waits to restart are answered
     /// with why it failed.
     async fn supervise(mut self) {
-        let mut failures = 0;
+        let mut waits = WAITS.build();
         let mut generation = 0;
         loop {
             let loaded = match self.load().await {
                 Ok(loaded) => loaded,
                 Err(ended) => {
                     self.ended("loading failed", &ended);
-                    failures += 1;
-                    self.refusing(tokio::time::sleep(backoff(FIRST, LONGEST, failures)))
-                        .await;
+                    let wait = waits.next().expect("the waits are without end");
+                    self.refusing(tokio::time::sleep(wait)).await;
                     continue;
                 }
             };
@@ -437,11 +429,10 @@ impl Task {
                 };
                 self.ended("instance ended", &ended);
                 if started.elapsed() > LONGEST {
-                    failures = 0;
+                    waits = WAITS.build();
                 }
-                failures += 1;
-                self.refusing(tokio::time::sleep(backoff(FIRST, LONGEST, failures)))
-                    .await;
+                let wait = waits.next().expect("the waits are without end");
+                self.refusing(tokio::time::sleep(wait)).await;
             }
         }
     }
@@ -666,7 +657,9 @@ mod tests {
     /// memory.
     fn site() -> (Component, Component) {
         let mut components = declaration().components;
-        let site = components.remove(&SITE).expect("the canonical locket states `site`");
+        let site = components
+            .remove(&SITE)
+            .expect("the canonical locket states `site`");
         let restated = Component {
             memory: 2 * site.memory,
             ..site.clone()

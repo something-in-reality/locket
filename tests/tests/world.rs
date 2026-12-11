@@ -31,9 +31,7 @@ const DESCRIPTORS: &str = "wasi:filesystem/types@0.3.2";
 
 /// Starts the canonical locket.
 async fn started() -> Sim {
-    Sim::builder(LOCKET)
-        .start()
-        .await
+    Sim::builder(LOCKET).start().await
 }
 
 #[tokio::test(start_paused = true)]

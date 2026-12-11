@@ -5,9 +5,10 @@
 //! which signs through `locket:identity`.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use locket::schema::certificate::Certificate;
+use parking_lot::Mutex;
 use rustls::ServerConfig;
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::CertificateDer;
@@ -46,7 +47,7 @@ impl Certificates {
         own: &[Certificate],
         answering: &BTreeMap<String, [u8; 32]>,
     ) -> Vec<(String, Error)> {
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.0.lock();
         let (mut named, mut challenges, mut refused) = (Served::new(), Served::new(), Vec::new());
         for Certificate { name, chain, .. } in own {
             let Some(chain) = chain else { continue };
@@ -98,7 +99,7 @@ impl ResolvesServerCert for Certificates {
         let acme = hello
             .alpn()
             .is_some_and(|mut offered| offered.any(|alpn| alpn == ACME_TLS));
-        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = self.0.lock();
         if acme {
             held.challenges
                 .get(&name)

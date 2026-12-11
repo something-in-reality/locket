@@ -12,10 +12,11 @@
 //! ([`crate::ordered`]) it runs on, so no timer of the operating system orders its tasks.
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
+use std::sync::{Arc, LazyLock, Weak};
 use std::time::Duration;
 
 use bytes::Bytes;
+use parking_lot::Mutex;
 use schema::object::Hash;
 use wasmtime::component::Component;
 use wasmtime::{Cache, CacheConfig, Config, Engine, Store, UpdateDeadline};
@@ -93,7 +94,7 @@ pub(crate) async fn compile(hash: Hash, wasm: Bytes) -> wasmtime::Result<Arc<Com
     }
     let component = crate::blocking(|| Component::new(engine(), &wasm))?;
     let component = Arc::new(component);
-    let mut compiled = COMPILED.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut compiled = COMPILED.lock();
     compiled.retain(|_, held| held.strong_count() > 0);
     compiled.insert(hash, Arc::downgrade(&component));
     Ok(component)
@@ -101,11 +102,7 @@ pub(crate) async fn compile(hash: Hash, wasm: Bytes) -> wasmtime::Result<Arc<Com
 
 /// Returns the component of `hash` where a user holds it compiled.
 fn compiled(hash: Hash) -> Option<Arc<Component>> {
-    COMPILED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&hash)?
-        .upgrade()
+    COMPILED.lock().get(&hash)?.upgrade()
 }
 
 #[cfg(test)]

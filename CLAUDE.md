@@ -293,7 +293,8 @@ run. The command alone reads the key and opens an account's token. A subcommand 
 it uses.
 
 `deploy`, `diff`, `status`, `logs`, `ssh`, `new`, `seal`, `key`, `update`, `cost`. It exits 0
-converged, 1 failed, 2 usage, 75 unfinished, 130 interrupted.
+converged, 1 failed, 2 usage, 75 unfinished, 130 interrupted; `ssh` exits as the remote command
+did.
 
 - The declaration is stated before the operator's kernel starts, so a refusal changes nothing.
 - A deploy is a plan of steps, a pure function of the declaration, what was observed and what

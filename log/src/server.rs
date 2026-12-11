@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use backon::{BackoffBuilder as _, ExponentialBuilder};
 use fjall::Database;
 use futures::{SinkExt as _, StreamExt as _};
 use openraft::async_runtime::watch::WatchReceiver as _;
@@ -54,9 +55,13 @@ const SNAPSHOT_AFTER: u64 = 10_000;
 /// a `log` host's `log` for its store to open.
 pub(crate) const DEADLINE: Duration = Duration::from_secs(5);
 
-/// The first and the longest wait before a store brings the log toward its configuration again
-/// while a declared host does not answer; it doubles with each attempt.
-const MEMBERSHIP: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(10));
+/// The waits before a store brings the log toward its configuration again while a declared host
+/// does not answer, after each attempt in a row: from a second, doubled, up to ten seconds,
+/// without end.
+const WAITS: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(Duration::from_secs(1))
+    .with_max_delay(Duration::from_secs(10))
+    .without_max_times();
 
 /// The least time between two expiries of the events older than their topic's period.
 const EXPIRY: Duration = Duration::from_secs(60);
@@ -249,7 +254,7 @@ fn leader(metrics: &RaftMetrics<Types>) -> Option<Member> {
 /// Brings the log toward its configuration while the server is open: once, and again whenever
 /// the configuration, Raft's state or members, or the stores that answer Raft change; when an
 /// event of a period's topic next expires; and, while the members are not settled or the round
-/// fails, after a wait of [`MEMBERSHIP`]. Builds a snapshot every [`SNAPSHOT_EVERY`].
+/// fails, after the next of [`WAITS`]. Builds a snapshot every [`SNAPSHOT_EVERY`].
 async fn converge(inner: Weak<Inner>) {
     let Some(held) = inner.upgrade() else {
         return;
@@ -260,7 +265,7 @@ async fn converge(inner: Weak<Inner>) {
     drop(held);
     let mut snapshot = tokio::time::interval(SNAPSHOT_EVERY);
     snapshot.tick().await;
-    let mut attempts = 0;
+    let mut waits = WAITS.build();
     loop {
         let Some(held) = inner.upgrade() else {
             return;
@@ -272,13 +277,10 @@ async fn converge(inner: Weak<Inner>) {
         }
         let due = match converged {
             Ok((true, expiry)) => {
-                attempts = 0;
+                waits = WAITS.build();
                 expiry
             }
-            Ok((false, _)) | Err(_) => {
-                attempts += 1;
-                Some(crate::backoff(MEMBERSHIP.0, MEMBERSHIP.1, attempts))
-            }
+            Ok((false, _)) | Err(_) => Some(waits.next().expect("the waits are without end")),
         };
         drop(held);
         let due = async {

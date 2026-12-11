@@ -65,7 +65,8 @@ fn unissued(provider: &Value) -> Option<http::Response<Bytes>> {
     let issuer = provider["oidc"]["issuerUri"].as_str().unwrap_or_default();
     let https = url::Url::parse(issuer).is_ok_and(|url| url.scheme() == "https");
     let message = format!("the issuer `{issuer}` must be an HTTPS endpoint");
-    let error = json!({ "error": { "code": 400, "message": message, "status": "INVALID_ARGUMENT" } });
+    let error =
+        json!({ "error": { "code": 400, "message": message, "status": "INVALID_ARGUMENT" } });
     (!https).then(|| answer(StatusCode::BAD_REQUEST, &error))
 }
 
@@ -358,10 +359,7 @@ impl Google {
         match (method, upload) {
             (Method::POST, None) if query.contains_key("uploads") => {
                 let id = format!("upload-{}", self.parts.len() + self.uploaded.len());
-                self.parts.insert(
-                    id.clone(),
-                    (bucket.clone(), object.clone(), BTreeMap::new()),
-                );
+                self.parts.insert(id.clone(), BTreeMap::new());
                 let initiated = Initiated {
                     bucket,
                     key: object,
@@ -373,7 +371,7 @@ impl Google {
                 let number = query
                     .get("partNumber")
                     .and_then(|number| number.parse().ok());
-                let (Some(number), Some((_, _, parts))) = (number, self.parts.get_mut(&id)) else {
+                let (Some(number), Some(parts)) = (number, self.parts.get_mut(&id)) else {
                     return failed(StatusCode::NOT_FOUND, "NoSuchUpload");
                 };
                 parts.insert(number, request.body().to_vec());
@@ -382,8 +380,7 @@ impl Google {
             (Method::POST, Some(id)) => {
                 let completion: Result<Completion, _> =
                     quick_xml::de::from_reader(request.body().as_ref());
-                let (Ok(completion), Some((_, _, parts))) = (completion, self.parts.remove(&id))
-                else {
+                let (Ok(completion), Some(parts)) = (completion, self.parts.remove(&id)) else {
                     return failed(StatusCode::BAD_REQUEST, "InvalidPart");
                 };
                 let mut content = Vec::new();

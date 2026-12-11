@@ -252,9 +252,7 @@ pub(crate) fn linker(
         }
     }
     if natives.contains(native::LOG) {
-        log::add_to_linker(&mut linker, |state: &mut State| {
-            log::View::new(&state.log)
-        })?;
+        log::add_to_linker(&mut linker, |state: &mut State| log::View::new(&state.log))?;
     }
     if natives.contains(native::OBJECT) {
         object::add_to_linker(&mut linker, |state: &mut State| {

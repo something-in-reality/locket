@@ -18,6 +18,7 @@ name = "locketd"
 path = "src/main.rs"
 
 [dependencies]
+parking_lot.workspace = true
 identity.workspace = true
 schema.workspace = true
 # The endpoint a kernel reaches the others on, a request's message and its pipes.

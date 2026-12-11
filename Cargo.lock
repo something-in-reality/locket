@@ -200,6 +200,7 @@ version = "1.0.0"
 dependencies = [
  "axum",
  "locket",
+ "parking_lot",
  "tower",
  "verify",
  "wasip3",
@@ -3036,6 +3037,7 @@ dependencies = [
  "net",
  "object 1.0.0",
  "p256",
+ "parking_lot",
  "postcard",
  "rand",
  "rustls",
@@ -3225,6 +3227,7 @@ dependencies = [
  "log 1.0.0",
  "net",
  "object_store",
+ "parking_lot",
  "percent-encoding",
  "postcard-schema",
  "proxy-header",
@@ -3269,6 +3272,7 @@ dependencies = [
  "net",
  "openraft",
  "openraft-rt-tokio",
+ "parking_lot",
  "postcard",
  "schema",
  "serde",
@@ -3561,6 +3565,7 @@ dependencies = [
  "futures",
  "identity",
  "iroh",
+ "parking_lot",
  "postcard",
  "rand",
  "schema",
@@ -3696,6 +3701,7 @@ version = "1.0.0"
 dependencies = [
  "locket",
  "nix-store",
+ "parking_lot",
  "wasip3",
  "wit-bindgen",
 ]
@@ -3965,6 +3971,7 @@ dependencies = [
  "log 1.0.0",
  "net",
  "object_store",
+ "parking_lot",
  "postcard",
  "schema",
  "serde",
@@ -4846,6 +4853,7 @@ dependencies = [
 name = "reverse-proxy"
 version = "1.0.0"
 dependencies = [
+ "backon",
  "base64 0.23.1",
  "bytes",
  "futures",
@@ -4856,6 +4864,7 @@ dependencies = [
  "instant-acme",
  "locket",
  "p256",
+ "parking_lot",
  "proxy-header",
  "rcgen",
  "rustls",
@@ -5628,6 +5637,7 @@ dependencies = [
  "http",
  "http-body-util",
  "locket",
+ "parking_lot",
  "percent-encoding",
  "url",
  "verify",

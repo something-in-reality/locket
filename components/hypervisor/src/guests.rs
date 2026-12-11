@@ -148,7 +148,10 @@ impl Mac {
         let writing = |code| failed(&format!("write `{path}`"), code);
         file.sync_data().await.map_err(writing)?;
         drop(file);
-        let renamed = self.guests.rename_at(part, &self.guests, path.to_owned()).await;
+        let renamed = self
+            .guests
+            .rename_at(part, &self.guests, path.to_owned())
+            .await;
         renamed.map_err(writing)
     }
 }

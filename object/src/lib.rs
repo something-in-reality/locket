@@ -28,8 +28,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -41,6 +41,7 @@ use net::Message;
 use object_store::ObjectStore;
 use object_store::local::LocalFileSystem;
 use object_store::memory::InMemory;
+use parking_lot::Mutex;
 use schema::declaration::{Declaration, Mode, Objects as Bucket};
 use schema::native::Request as _;
 use schema::object::{Object, Read, Write};
@@ -154,11 +155,6 @@ impl fmt::Debug for Shared {
     }
 }
 
-/// Returns the guard of `mutex`, whose state every holder leaves whole.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// Returns the store of `room`.
 ///
 /// # Errors
@@ -185,7 +181,7 @@ impl Shared {
 
     /// Returns the store this host keeps its objects in.
     pub(crate) fn store(&self) -> Arc<dyn ObjectStore> {
-        lock(&self.held).store.clone()
+        self.held.lock().store.clone()
     }
 
     /// Returns whether this host is of the role `object`.
@@ -256,7 +252,7 @@ impl Component {
             let host = declaration.hosts.get(host)?;
             host.objects.clone()
         });
-        let mut held = lock(&self.shared.held);
+        let mut held = self.shared.held.lock();
         if held.bucket != stated {
             let store = match &stated {
                 Some(stated) => bucket::store(stated, self.shared.kernel.clone()),

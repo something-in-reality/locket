@@ -352,9 +352,7 @@ impl Project {
                 client.operate(Method::POST, &attach, Some(&policies)).await
             }
             Step::Detach { zone, disk, policy } => {
-                let detach = compute(&format!(
-                    "zones/{zone}/disks/{disk}/removeResourcePolicies"
-                ));
+                let detach = compute(&format!("zones/{zone}/disks/{disk}/removeResourcePolicies"));
                 let policies = json!({ "resourcePolicies": [policy] });
                 client.operate(Method::POST, &detach, Some(&policies)).await
             }

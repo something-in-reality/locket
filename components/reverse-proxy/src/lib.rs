@@ -43,13 +43,15 @@ use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
+use backon::BackoffBuilder as _;
 use bindings::exports::wasi::cli::run;
 use bindings::exports::wasi::http::handler;
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use futures::{FutureExt as _, StreamExt as _};
+use parking_lot::Mutex;
 
 use locket::schema::certificate::{self, Certificate};
 use locket::schema::declaration::Declaration;
@@ -203,14 +205,14 @@ static DECLARATION: Mutex<Option<Arc<Declaration>>> = Mutex::new(None);
 
 /// Returns the declaration `run` holds.
 fn declared() -> Option<Arc<Declaration>> {
-    let held = DECLARATION.lock().unwrap_or_else(PoisonError::into_inner);
+    let held = DECLARATION.lock();
     held.clone()
 }
 
 /// Holds `declaration` as [`DECLARATION`], and returns it.
 fn hold(declaration: Declaration) -> Arc<Declaration> {
     let declaration = Arc::new(declaration);
-    let mut held = DECLARATION.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut held = DECLARATION.lock();
     *held = Some(Arc::clone(&declaration));
     declaration
 }
@@ -334,7 +336,7 @@ struct Controller {
 impl Controller {
     /// Reconciles at each declaration of `declarations`, at each change of `certified`, which
     /// `certificates` folds, at the end of each order `orders` tells of, when a name falls due,
-    /// and once [`LEASE`] passes; after a failure, again after [`plan::backoff`]. Each round is
+    /// and once [`LEASE`] passes; after a failure, again after the next of [`plan::WAITS`]. Each round is
     /// over `certificates` folded past the newest event this edge appended.
     ///
     /// # Errors
@@ -348,21 +350,21 @@ impl Controller {
         mut certificates: Table<Certificate>,
         mut orders: UnboundedReceiver<()>,
     ) -> Result<Infallible, Error> {
-        let mut failures: u32 = 0;
+        let mut waits = plan::WAITS.build();
         loop {
             if let Some(appended) = self.appended.get() {
                 certified.reach(&mut certificates, appended).await?;
             }
             let wake = match self.round(&certificates).await {
                 Ok(wake) => {
-                    failures = 0;
+                    waits = plan::WAITS.build();
                     wake
                 }
                 Err(Error::Unedged) => return Err(Error::Unedged),
                 Err(error) => {
                     eprintln!("edge not reconciled: {}", Report::new(&error));
-                    failures = failures.saturating_add(1);
-                    Some(now() + plan::backoff(failures))
+                    let wait = waits.next().expect("the waits are without end");
+                    Some(now() + wait.as_secs())
                 }
             };
             let now = now();

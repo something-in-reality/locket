@@ -72,7 +72,11 @@ async fn secrets_places_each_setting_as_a_file_and_nothing_else() {
 async fn a_changed_secret_is_placed_on_the_next_declaration() {
     let sim = secrets().await;
     sim.write(RESEND_KEY, "re_2").await;
-    sim.run(Verb::Deploy { locket: None, yes: true }).await;
+    sim.run(Verb::Deploy {
+        locket: None,
+        yes: true,
+    })
+    .await;
     let placed = async || {
         let files = sim.files(&CLOUD, RUN_SECRETS);
         (files.get(Path::new("resend-key")) == Some(&b"re_2".to_vec())).then_some(files)

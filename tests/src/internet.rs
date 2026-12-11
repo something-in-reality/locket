@@ -2,10 +2,11 @@
 //! reaches them in a simulation.
 
 use std::future::Future;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Full};
+use parking_lot::Mutex;
 use schema::Name;
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttpHooks};
 
@@ -20,11 +21,6 @@ pub(crate) struct Vendors {
     pub(crate) google: Mutex<Google>,
     pub(crate) github: Mutex<Github>,
     pub(crate) acme: Arc<Directory>,
-}
-
-/// Returns the guard of `mutex`, whose state every holder leaves whole.
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The hooks a kernel sends a component's request through: to the stand-in of the request's
@@ -45,14 +41,14 @@ impl Internet {
             return Some(Arc::clone(&vendors.acme).answer(request));
         }
         if host == "api.cloudflare.com" {
-            return Some(lock(&vendors.cloudflare).answer(request));
+            return Some(vendors.cloudflare.lock().answer(request));
         }
         if host == "api.github.com" {
-            return Some(lock(&vendors.github).answer(request));
+            return Some(vendors.github.lock().answer(request));
         }
         if host.ends_with(".googleapis.com") {
             let (answer, made) = {
-                let mut google = lock(&vendors.google);
+                let mut google = vendors.google.lock();
                 let before: Vec<String> = google.instances.keys().cloned().collect();
                 let answer = google.answer(request);
                 let made: Vec<String> = (google.instances.keys())

@@ -165,7 +165,11 @@ impl Machine {
     /// # Errors
     ///
     /// Returns the error of reading it.
-    pub(crate) async fn line(&self, prompt: String, echo: bool) -> Result<Option<Zeroizing<String>>> {
+    pub(crate) async fn line(
+        &self,
+        prompt: String,
+        echo: bool,
+    ) -> Result<Option<Zeroizing<String>>> {
         let terminal = Arc::clone(&self.terminal);
         let read = tokio::task::spawn_blocking(move || terminal.line(&prompt, echo));
         Ok(read.await??)

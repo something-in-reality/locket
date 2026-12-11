@@ -17,7 +17,7 @@
 
 mod build;
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use bindings::exports::locket::nix::store::{self as served, Exported};
 use bindings::exports::wasi::cli::run;
@@ -29,6 +29,7 @@ use locket::schema::{Name, Report};
 use locket::{Topic, setting};
 use nix_store::log::{nix, output};
 use nix_store::{Result, store};
+use parking_lot::Mutex;
 
 use crate::build::BUILT;
 
@@ -51,7 +52,7 @@ impl run::Guest for Nix {
 /// Holds `declaration` as the newest, makes each store path it states of this builder that its
 /// store lacks, and roots what it makes.
 async fn round(declaration: Arc<Declaration>) -> Result<()> {
-    *NEWEST.lock().unwrap_or_else(PoisonError::into_inner) = Some(declaration.clone());
+    *NEWEST.lock() = Some(declaration.clone());
     let host: Name = setting(locket::schema::setting::HOST)?;
     let made: Vec<&Built> = declaration.builds(&host).collect();
     let paths: Vec<StorePath> = made.iter().map(|built| built.path.clone()).collect();
@@ -161,7 +162,7 @@ async fn serves(paths: &[StorePath]) -> std::result::Result<(), Error> {
         return Ok(());
     };
     let host: Name = setting(locket::schema::setting::HOST)?;
-    let declaration = NEWEST.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let declaration = NEWEST.lock().clone();
     let declaration =
         declaration.ok_or_else(|| locket::schema::Error::Retry("no declaration is held".into()))?;
     let build = match build::making(&declaration, &host, path) {

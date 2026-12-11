@@ -11,7 +11,7 @@
 
 use std::fmt;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -26,11 +26,12 @@ use object_store::client::{
 };
 use object_store::gcp::{GcpCredential, GoogleCloudStorageBuilder};
 use object_store::{CredentialProvider, ObjectStore};
+use parking_lot::Mutex;
 use schema::declaration::Objects;
 use serde::Deserialize;
 use wasmtime_wasi_http::WasiBody;
 
-use crate::{Kernel, lock};
+use crate::Kernel;
 
 /// Google's Security Token Service: RFC 8693's token exchange.
 const EXCHANGE: &str = "https://sts.googleapis.com/v1/token";
@@ -129,18 +130,17 @@ impl Body for Shared {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, HttpError>>> {
         let body = self.get_mut().0.get_mut();
-        let body = body.unwrap_or_else(std::sync::PoisonError::into_inner);
         Pin::new(body)
             .poll_frame(cx)
             .map(|frame| frame.map(|frame| frame.map_err(failed)))
     }
 
     fn is_end_stream(&self) -> bool {
-        lock(&self.0).is_end_stream()
+        self.0.lock().is_end_stream()
     }
 
     fn size_hint(&self) -> SizeHint {
-        lock(&self.0).size_hint()
+        self.0.lock().size_hint()
     }
 }
 
@@ -191,7 +191,10 @@ impl Exchange {
     /// Exchanges a token of the host's for an access token, and returns it with when it is
     /// exchanged again.
     async fn exchange(&self) -> Result<(Arc<GcpCredential>, Duration), Refused> {
-        let token = self.kernel.token(&self.audience).map_err(Refused::Unissued)?;
+        let token = self
+            .kernel
+            .token(&self.audience)
+            .map_err(Refused::Unissued)?;
         let form = url::form_urlencoded::Serializer::new(String::new())
             .extend_pairs([
                 (
@@ -232,7 +235,7 @@ impl CredentialProvider for Exchange {
     type Credential = GcpCredential;
 
     async fn get_credential(&self) -> object_store::Result<Arc<GcpCredential>> {
-        if let Some((credential, until)) = lock(&self.held).as_ref()
+        if let Some((credential, until)) = self.held.lock().as_ref()
             && self.kernel.now() < *until
         {
             return Ok(credential.clone());
@@ -244,7 +247,7 @@ impl CredentialProvider for Exchange {
                     store: "GCS",
                     source: Box::new(error),
                 })?;
-        *lock(&self.held) = Some((credential.clone(), until));
+        *self.held.lock() = Some((credential.clone(), until));
         Ok(credential)
     }
 }

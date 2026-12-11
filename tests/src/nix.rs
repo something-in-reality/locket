@@ -13,9 +13,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
 use manifest::{Evaluation, Printed, Read, System};
+use parking_lot::Mutex;
 use schema::Name;
 use schema::declaration::{Built, Platform};
 use schema::nix::StorePath;
@@ -97,10 +98,6 @@ impl Nix {
         Nix(Arc::new(Mutex::new(state)))
     }
 
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Edits what nix evaluates of `host`: its hostnames, secrets, buckets, firewall, system.
     ///
     /// # Panics
@@ -108,7 +105,7 @@ impl Nix {
     /// Panics where the locket's files state no host `host`.
     pub fn evaluate(&self, host: &Name, edit: impl FnOnce(&mut Evaluation)) {
         let platform = self.platform(host);
-        let mut state = self.state();
+        let mut state = self.0.lock();
         let evaluation = evaluation(&mut state, host, platform);
         edit(evaluation);
         let system = evaluation.system.clone();
@@ -122,7 +119,7 @@ impl Nix {
     /// Panics where the locket's files state no host `host`.
     pub fn change(&self, host: &Name) -> Built {
         let platform = self.platform(host);
-        let mut state = self.state();
+        let mut state = self.0.lock();
         let generation = state.generations.entry(host.clone()).or_insert(1);
         *generation += 1;
         let system = system(host, *generation);
@@ -136,23 +133,26 @@ impl Nix {
     /// States `kernel` as the kernel the bootspec of the system `path` names, so a switch to it
     /// from a system of another kernel boots.
     pub fn kernel(&self, path: &StorePath, kernel: &str) {
-        self.state().kernels.insert(path.clone(), kernel.to_owned());
+        self.0
+            .lock()
+            .kernels
+            .insert(path.clone(), kernel.to_owned());
     }
 
     /// Fails each build of `derivation`, writing nix's last lines.
     pub fn fail(&self, derivation: &StorePath) {
-        self.state().failing.insert(derivation.clone());
+        self.0.lock().failing.insert(derivation.clone());
     }
 
     /// Holds each build from now until [`Nix::release`].
     pub fn hold(&self) {
-        self.state().holding = true;
+        self.0.lock().holding = true;
     }
 
     /// Ends each build held; builds after are not held.
     pub fn release(&self) {
         let held = {
-            let mut state = self.state();
+            let mut state = self.0.lock();
             state.holding = false;
             std::mem::take(&mut state.held)
         };
@@ -164,13 +164,14 @@ impl Nix {
     /// Returns each derivation realised, by the machine that built it, in order.
     #[must_use]
     pub fn builds(&self) -> Vec<(Name, StorePath)> {
-        self.state().builds.clone()
+        self.0.lock().builds.clone()
     }
 
     /// Returns whether the store of `machine` holds `path`.
     #[must_use]
     pub fn holds(&self, machine: &Name, path: &StorePath) -> bool {
-        self.state()
+        self.0
+            .lock()
             .stores
             .get(machine)
             .is_some_and(|store| store.contains(path))
@@ -179,26 +180,26 @@ impl Nix {
     /// Returns each path the store of `machine` holds.
     #[must_use]
     pub fn store(&self, machine: &Name) -> BTreeSet<StorePath> {
-        let state = self.state();
+        let state = self.0.lock();
         state.stores.get(machine).cloned().unwrap_or_default()
     }
 
     /// States that `path` refers to `references`: its closure holds them, an export writes them
     /// before it, and an import refuses it where neither the store nor the export holds them.
     pub fn refer(&self, path: &StorePath, references: &[StorePath]) {
-        let mut state = self.state();
+        let mut state = self.0.lock();
         state.references.insert(path.clone(), references.to_vec());
     }
 
     /// States the app of the flake `reference`: its source in `source`, its build `wasm`.
     pub(crate) fn app(&self, reference: &str, source: PathBuf, wasm: PathBuf) {
         let app = App { source, wasm };
-        self.state().apps.insert(reference.to_owned(), app);
+        self.0.lock().apps.insert(reference.to_owned(), app);
     }
 
     /// Realises the store of `machine` under `root` too.
     pub(crate) fn root(&self, machine: &Name, root: PathBuf) {
-        let mut state = self.state();
+        let mut state = self.0.lock();
         let held: Vec<StorePath> = state
             .stores
             .get(machine)
@@ -215,14 +216,14 @@ impl Nix {
 
     /// Adds `paths` to the store of `machine`, realised under each of its roots.
     pub(crate) fn add(&self, machine: &Name, paths: impl IntoIterator<Item = StorePath>) {
-        let mut state = self.state();
+        let mut state = self.0.lock();
         add(&mut state, machine, paths);
     }
 
     /// States `path` as a build whose WebAssembly is the file `wasm`, and adds it to the store
     /// of each of `machines`.
     pub(crate) fn install(&self, path: &StorePath, wasm: PathBuf, machines: &[Name]) {
-        let mut state = self.state();
+        let mut state = self.0.lock();
         state.contents.insert(path.clone(), Content::App(wasm));
         for machine in machines {
             add(&mut state, machine, [path.clone()]);
@@ -231,7 +232,7 @@ impl Nix {
 
     /// Empties the store of `machine` and forgets its roots, as a machine made again.
     pub(crate) fn forget(&self, machine: &Name) {
-        let mut state = self.state();
+        let mut state = self.0.lock();
         state.stores.remove(machine);
         state.roots.remove(machine);
     }
@@ -239,7 +240,7 @@ impl Nix {
     /// Returns the system of the image the machine of `host` is made from, held in its store.
     pub(crate) fn image(&self, host: &Name) -> StorePath {
         let system = path(&format!("system-{host}-0"));
-        let mut state = self.state();
+        let mut state = self.0.lock();
         state.contents.insert(system.clone(), Content::System);
         add(&mut state, host, [system.clone()]);
         system
@@ -251,7 +252,7 @@ impl Nix {
     ///
     /// Panics where a file does not read or is no TOML.
     pub(crate) fn printed(&self) -> Printed {
-        let files = self.state().files.clone();
+        let files = self.0.lock().files.clone();
         let lockets = lockets(&files);
         let mut hosts = BTreeMap::new();
         for (locket, read) in &lockets {
@@ -264,7 +265,7 @@ impl Nix {
                 let name: Name = host.parse().expect("a host's name");
                 let platform = table["platform"].as_str().unwrap_or_default();
                 let platform: Platform = platform.parse().expect("a platform");
-                let mut state = self.state();
+                let mut state = self.0.lock();
                 let evaluation = evaluation(&mut state, &name, platform).clone();
                 stated(&mut state, &evaluation.system);
                 evaluated.insert(host, evaluation);
@@ -278,7 +279,7 @@ impl Nix {
     fn built(&self, reference: &str, platform: Platform) -> Built {
         let name = reference.rsplit(['/', ':']).next().unwrap_or(reference);
         let built = schema::test::built(name, platform);
-        let mut state = self.state();
+        let mut state = self.0.lock();
         if let Some(app) = state.apps.get(reference).cloned() {
             state
                 .contents
@@ -315,7 +316,7 @@ impl Nix {
             return Output::ok(json.expect("what nix prints is JSON"));
         }
         if has("flake") && has("metadata") {
-            let known = self.state().apps.contains_key(last);
+            let known = self.0.lock().apps.contains_key(last);
             return match known {
                 true => Output::ok(json!({ "url": locked(last) }).to_string()),
                 false => Output::failed("error: no flake", 1),
@@ -343,13 +344,14 @@ impl Nix {
             let Some(reference) = last.strip_suffix(LOCKED) else {
                 return Output::failed("error: no flake", 1);
             };
-            let app = self.state().apps.get(reference).cloned();
+            let app = self.0.lock().apps.get(reference).cloned();
             let Some(app) = app else {
                 return Output::failed("error: no flake", 1);
             };
             let name = reference.rsplit(['/', ':']).next().unwrap_or(reference);
             let source = path(&format!("source-{name}"));
-            self.state()
+            self.0
+                .lock()
                 .contents
                 .insert(source.clone(), Content::Source(app.source));
             self.add(machine, [source.clone()]);
@@ -363,7 +365,8 @@ impl Nix {
                     return Output::failed("error: no image", 1);
                 };
                 let image = path(&format!("image-{platform}"));
-                self.state()
+                self.0
+                    .lock()
                     .contents
                     .insert(image.clone(), Content::Image(platform));
                 self.add(machine, [image.clone()]);
@@ -385,7 +388,7 @@ impl Nix {
     /// Builds `derivation` in the store of `machine`, once a hold is released.
     async fn build(&self, machine: &Name, derivation: &StorePath, printing: bool) -> Output {
         let waiting = {
-            let mut state = self.state();
+            let mut state = self.0.lock();
             state.builds.push((machine.clone(), derivation.clone()));
             state.holding.then(|| {
                 let (sender, receiver) = oneshot::channel();
@@ -396,7 +399,7 @@ impl Nix {
         if let Some(released) = waiting {
             drop(released.await);
         }
-        let mut state = self.state();
+        let mut state = self.0.lock();
         let held = state
             .stores
             .get(machine)
@@ -475,7 +478,7 @@ impl Nix {
 
     /// Returns the closure of `paths`, each once, each after the paths it refers to.
     fn closure(&self, paths: &[StorePath]) -> Vec<StorePath> {
-        let state = self.state();
+        let state = self.0.lock();
         let mut closure = Vec::new();
         let mut seen = BTreeSet::new();
         let mut pending: Vec<(StorePath, bool)> = paths
@@ -498,7 +501,13 @@ impl Nix {
     /// Links `link` of each root of `machine` to the first of `paths`, and `<link>-<n>` to the
     /// `n`th after it, as `nix-store --add-root` makes roots of the collector.
     fn link(&self, machine: &Name, link: &str, paths: &[StorePath]) {
-        let roots = self.state().roots.get(machine).cloned().unwrap_or_default();
+        let roots = self
+            .0
+            .lock()
+            .roots
+            .get(machine)
+            .cloned()
+            .unwrap_or_default();
         for root in roots {
             for (index, path) in paths.iter().enumerate() {
                 let name = match index {
@@ -518,7 +527,7 @@ impl Nix {
     /// `nix-store --import` does: refused at the first that refers to a path neither the store
     /// nor an earlier one of `imported` holds.
     fn import(&self, machine: &Name, imported: &[StorePath]) -> Output {
-        let mut state = self.state();
+        let mut state = self.0.lock();
         let mut added = Vec::new();
         for path in imported {
             let references = state.references.get(path).cloned().unwrap_or_default();
@@ -548,7 +557,7 @@ impl Nix {
 
     /// Returns the platform the locket's files state of `host`, where they state it.
     pub(crate) fn stated(&self, host: &Name) -> Option<Platform> {
-        let printed = lockets(&self.state().files.clone());
+        let printed = lockets(&self.0.lock().files.clone());
         printed.values().find_map(|read| {
             read.stated["hosts"][host.as_str()]["platform"]
                 .as_str()

@@ -189,9 +189,7 @@ let
         ++ lib.optional (class == "darwin") (
           lib.setDefaultModuleLocation of.file {
             locket.guests = lib.attrNames (
-              lib.filterAttrs (_: other: (other.machine.hypervisor.account or null) == name) (
-                hostsOf locket
-              )
+              lib.filterAttrs (_: other: (other.machine.hypervisor.account or null) == name) (hostsOf locket)
             );
           }
         )

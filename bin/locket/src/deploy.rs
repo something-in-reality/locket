@@ -41,11 +41,11 @@ use tokio::time::Instant;
 use tokio_util::io::ReaderStream;
 
 use crate::nix::Nix;
+use crate::operator::Running;
 use crate::operator::{self, ASK, BACKOFF, HANDED, Opened, ask, reached, retried};
 use crate::plan::{self, Plan, Providers, Stating};
 use crate::step::{self, Step};
 use crate::watch::{self, QUIET};
-use crate::operator::Running;
 use crate::{Address, Exit, Line, Machine, Mark, Operator, Within, darwin, key};
 
 /// How a person consents to a deploy.
@@ -228,8 +228,7 @@ impl Declaring {
         let release = machine.release.clone()?.stated()?;
         let tokens = opened.directory.tokens(root)?;
         let files = &opened.directory.files;
-        let command = manifest::command(files, &release, &tokens)
-            .map_err(Refusal::Manifest)?;
+        let command = manifest::command(files, &release, &tokens).map_err(Refusal::Manifest)?;
         let stated = Manifest::new(files, &opened.locket, &release, &evaluated);
         let (secrets, _) = stated.secrets().map_err(Refusal::Manifest)?;
         let keys = Keys {
@@ -650,8 +649,8 @@ async fn image(
 ) -> Result<Option<PathBuf>> {
     let realised = async {
         let release = machine.release.clone()?;
-        let flake = (release.flake.as_deref())
-            .context("no release flake: `LOCKET_FLAKE` is not set")?;
+        let flake =
+            (release.flake.as_deref()).context("no release flake: `LOCKET_FLAKE` is not set")?;
         let output = PathBuf::from(machine.nix().image(flake, platform).await?.to_string());
         let output = under(&machine.root, &output);
         anyhow::Ok(output.join(format!("base-{platform}.raw.zst")))

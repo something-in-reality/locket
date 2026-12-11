@@ -31,9 +31,7 @@ use locket::schema::{Error, Result};
 use serde_json::{Value, json};
 
 use crate::settings::{Schedule, Settings, Zone};
-use crate::wire::{
-    Address, Bucket, Disk, Firewall, Image, Instance, Network, ResourcePolicy,
-};
+use crate::wire::{Address, Bucket, Disk, Firewall, Image, Instance, Network, ResourcePolicy};
 
 /// The label of what the locket makes, holding its id in z-base-32.
 pub(crate) const LOCKET: &str = "locket";
@@ -250,7 +248,11 @@ pub(crate) fn steps(
     listed: &Listed,
     locket: &Locket,
 ) -> Result<Vec<Step>> {
-    check(stated.map(std::slice::from_ref).unwrap_or_default(), listed, locket)?;
+    check(
+        stated.map(std::slice::from_ref).unwrap_or_default(),
+        listed,
+        locket,
+    )?;
     let to = stated.map(settings).transpose()?;
     let name = instance(&locket.name, host);
     let mut held = machines(listed, locket).into_iter();
@@ -300,7 +302,10 @@ pub(crate) fn steps(
     }
     for policy in policies.iter().filter(|policy| !keeps(policy)) {
         let path = path(&policy.self_link).to_owned();
-        if let Some((held, disk)) = in_place.as_ref().zip(disk.filter(|disk| attached(disk, policy))) {
+        if let Some((held, disk)) = in_place
+            .as_ref()
+            .zip(disk.filter(|disk| attached(disk, policy)))
+        {
             steps.push(Step::Detach {
                 zone: held.zone.clone(),
                 disk: disk.name.clone(),
@@ -434,8 +439,8 @@ pub(crate) fn steps(
         }
     }
 
-    let others = (listed.instances.iter())
-        .any(|instance| ours(instance, locket) && instance.name != name);
+    let others =
+        (listed.instances.iter()).any(|instance| ours(instance, locket) && instance.name != name);
     if stated.is_none() && !others && network_held {
         steps.push(Step::DeleteNetwork(locket.name.clone()));
     }
@@ -1091,7 +1096,9 @@ mod tests {
             boot: BOOT.to_owned(),
             volume: VOLUME.to_owned(),
         };
-        let deleted = deleted.iter().map(|image| Step::DeleteImage((*image).to_owned()));
+        let deleted = deleted
+            .iter()
+            .map(|image| Step::DeleteImage((*image).to_owned()));
         let unstaged = deleted.chain([Step::Unstage {
             bucket: STAGING.to_owned(),
         }]);
@@ -1300,7 +1307,9 @@ mod tests {
         let machine_type = format!("{zone}/machineTypes/e2-small");
         let web = json!({ "name": "web", "zone": zone, "machineType": machine_type });
         listed.instances.push(wire(web));
-        listed.firewalls.push(wire(json!({ "name": "default-allow-ssh" })));
+        listed
+            .firewalls
+            .push(wire(json!({ "name": "default-allow-ssh" })));
         let debian = json!({ "name": "debian", "architecture": "ARM64", "status": READY });
         listed.images.push(wire(debian));
         listed.networks.push(wire(json!({ "name": "default" })));
@@ -1327,10 +1336,7 @@ mod tests {
         );
         listed.images[0].status = Some("PENDING".to_owned());
         let imported = vec![Step::DeleteImage(BOOT.to_owned()), import_boot()];
-        assert_eq!(
-            steps(&listed),
-            Ok(instance_made(PLAIN, imported, &deleted))
-        );
+        assert_eq!(steps(&listed), Ok(instance_made(PLAIN, imported, &deleted)));
     }
 
     #[test]

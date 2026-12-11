@@ -9,7 +9,7 @@
 
 use std::convert::Infallible;
 use std::fmt::Write as _;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::LazyLock;
 
 use bindings::exports::wasi::cli::run;
 use bindings::exports::wasi::http::handler;
@@ -22,6 +22,7 @@ use http_body_util::{BodyExt as _, Full, Limited};
 use locket::schema::log::{Start, Table};
 use locket::schema::{Error, Result};
 use locket::{Container, Topic};
+use parking_lot::Mutex;
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use verify::{Proof, TRANSCRIPTS};
 use wasip3::http::types::{ErrorCode, Fields, Request, Response};
@@ -207,7 +208,7 @@ static PROOFS: LazyLock<Mutex<Table<Proof>>> = LazyLock::new(Mutex::default);
 ///
 /// Returns [`Error::Retry`] until the table holds the topic as it stood.
 fn folded<T>(read: impl FnOnce(&Table<Proof>) -> T) -> Result<T> {
-    let proofs = PROOFS.lock().unwrap_or_else(PoisonError::into_inner);
+    let proofs = PROOFS.lock();
     if !proofs.caught_up() {
         return Err(Error::Retry(String::from("the proofs are not read yet")));
     }
@@ -224,7 +225,7 @@ async fn follow() -> Result<Infallible> {
     let mut table = Table::default();
     loop {
         subscription.changed(&mut table).await?;
-        *PROOFS.lock().unwrap_or_else(PoisonError::into_inner) = table.clone();
+        *PROOFS.lock() = table.clone();
     }
 }
 

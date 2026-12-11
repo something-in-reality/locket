@@ -11,10 +11,11 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use futures::future::BoxFuture;
 use identity::{Credential, EndpointId, Host, Id, Locket, Seed};
+use parking_lot::Mutex;
 use schema::declaration::{Component, Declaration, Signed, Source};
 use schema::interface::HTTP_HANDLER;
 use schema::kernel::{Declare, Diagnostic, State, Status};
@@ -341,7 +342,7 @@ impl Inner {
     /// it starts and delivers nothing again.
     pub(crate) fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
-        let slots = std::mem::take(&mut *lock(&self.slots));
+        let slots = std::mem::take(&mut *self.slots.lock());
         drop(slots);
         self.changed.notify_one();
     }
@@ -368,7 +369,7 @@ impl Inner {
 
     /// Returns the signed declaration kept.
     pub(crate) fn kept(&self) -> Option<Signed> {
-        lock(&self.kept).as_ref().map(|(signed, _)| signed.clone())
+        self.kept.lock().as_ref().map(|(signed, _)| signed.clone())
     }
 
     /// Applies `signed` where the locket's key signed it and its serial is above the one kept,
@@ -381,8 +382,8 @@ impl Inner {
     /// serial is not above the one kept.
     pub(crate) fn declare(&self, signed: Signed) -> Result<()> {
         let declaration = self.open(&signed)?;
-        let _declaring = lock(&self.declaring);
-        let held = lock(&self.kept).as_ref().map(|(_, held)| held.clone());
+        let _declaring = self.declaring.lock();
+        let held = self.kept.lock().as_ref().map(|(_, held)| held.clone());
         if held.as_deref() == Some(&declaration) {
             return Ok(());
         }
@@ -398,7 +399,7 @@ impl Inner {
         if let Err(error) = keep(&self.kept_file(), &bytes) {
             tracing::warn!("keeping the declaration failed: {error}");
         }
-        *lock(&self.kept) = Some((signed, declaration.clone()));
+        *self.kept.lock() = Some((signed, declaration.clone()));
         self.natives.log.apply(&declaration);
         self.natives.object.apply(&declaration);
         // The slots are the declaration's before a request is admitted by it.
@@ -417,7 +418,7 @@ impl Inner {
     pub(crate) fn status(&self) -> Status {
         let declaration = self.declaration();
         let ruling = self.ruling();
-        let slots = lock(&self.slots);
+        let slots = self.slots.lock();
         let components = ruling
             .iter()
             .flat_map(|ruling| self.placed(ruling))
@@ -467,7 +468,7 @@ impl Inner {
             let component = stated.get(name).expect("a component started is stated");
             Slot::start(&me, ruling.clone(), name, (*component).clone())
         };
-        let mut slots = lock(&self.slots);
+        let mut slots = self.slots.lock();
         let running = slots
             .iter()
             .map(|(name, placed)| (name, placed.statements()))
@@ -495,7 +496,7 @@ impl Inner {
     /// Shows the instance of the slot of `name` whose state `shown` holds running, and makes
     /// that slot the one that serves `name`'s requests where it is the next one.
     pub(crate) fn loaded(&self, name: &Name, shown: &Shown) {
-        let mut slots = lock(&self.slots);
+        let mut slots = self.slots.lock();
         shown.set(State::Running);
         if let Some(placed) = slots.get_mut(name) {
             placed.loaded(shown);
@@ -682,7 +683,7 @@ impl Inner {
     /// where the ruling declaration does not place `target` here.
     fn jobs(&self, target: &str) -> Result<Jobs> {
         self.ruling().ok_or_else(undeclared)?;
-        let slots = lock(&self.slots);
+        let slots = self.slots.lock();
         let placed = slots.get(target);
         placed
             .map(Placed::jobs)
@@ -777,9 +778,4 @@ fn keep(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
 /// Returns the error of a request a kernel cannot route before it holds a declaration.
 fn undeclared() -> Error {
     Error::Retry("no declaration".into())
-}
-
-/// Returns the guard of `mutex`, whose state every holder leaves whole.
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

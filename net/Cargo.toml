@@ -15,6 +15,7 @@ workspace = true
 test-utils = ["dep:rand", "dep:tokio-util"]
 
 [dependencies]
+parking_lot.workspace = true
 # An endpoint's key and id, and the locket's relay.
 identity.workspace = true
 # The error a stream ends with.

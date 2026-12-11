@@ -6,8 +6,8 @@ use std::fmt;
 
 use bytes::Bytes;
 use http::{Method, StatusCode, header};
-use provider::http::Answer;
 use locket::schema::{Error, Result};
+use provider::http::Answer;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 

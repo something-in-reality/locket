@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+parking_lot.workspace = true
 identity.workspace = true
 # The canonical locket as values, which the simulation's derive from.
 schema = { workspace = true, features = ["test-utils"] }

@@ -6,6 +6,7 @@
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use backon::{BackoffBuilder as _, ExponentialBuilder};
 use futures::StreamExt as _;
 use log::{Log, Offset, Record, Start};
 use schema::declaration::{Declaration, Signed};
@@ -23,16 +24,11 @@ use crate::{Message, message};
 /// How often a host's kernel publishes its status while nothing changes.
 const STATUS: Duration = Duration::from_secs(60);
 
-/// The wait after a first failure; it doubles with each failure after.
-const FIRST: Duration = Duration::from_secs(1);
-
-/// The longest wait after a failure.
-const LONGEST: Duration = Duration::from_secs(60);
-
-/// Returns the wait after the `failures`th failure in a row.
-fn backoff(failures: u32) -> Duration {
-    crate::instance::backoff(FIRST, LONGEST, failures)
-}
+/// The waits after each failure in a row: from a second, doubled, up to a minute, without end.
+const WAITS: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(Duration::from_secs(1))
+    .with_max_delay(Duration::from_secs(60))
+    .without_max_times();
 
 /// Answers `message`, the values of `request` to `kernel`: applies the declaration [`Declare`]
 /// hands it and answers the IP addresses its endpoint holds, or answers [`Declared`] with the
@@ -72,7 +68,7 @@ pub(crate) async fn read(
     mut declarations: watch::Receiver<Option<Arc<Declaration>>>,
 ) {
     let published = log.topic::<Signed>();
-    let mut failures = 0;
+    let mut waits = WAITS.build();
     loop {
         let mut newest = published.subscribe(Start::Newest);
         loop {
@@ -86,7 +82,7 @@ pub(crate) async fn read(
             };
             match item {
                 Some(Ok(Item::Event(event))) => {
-                    failures = 0;
+                    waits = WAITS.build();
                     apply(&inner, event);
                 }
                 Some(Ok(Item::Bookmark(_))) => {}
@@ -94,10 +90,10 @@ pub(crate) async fn read(
                 None => break,
             }
         }
-        failures += 1;
+        let wait = waits.next().expect("the waits are without end");
         tokio::select! {
             biased;
-            () = tokio::time::sleep(backoff(failures)) => {}
+            () = tokio::time::sleep(wait) => {}
             changed = declarations.changed() => if changed.is_err() {
                 return;
             },
@@ -138,7 +134,8 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, log
     let mut published: Option<(Offset, Status)> = None;
     let mut every = tokio::time::interval_at(tokio::time::Instant::now() + STATUS, STATUS);
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let (mut due, mut failures) = (true, 0);
+    let mut due = true;
+    let mut waits = WAITS.build();
     loop {
         let Some(status) = running(&inner) else {
             return;
@@ -148,12 +145,12 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, log
             match statuses.set(&status).await {
                 Ok(offset) => {
                     published = Some((offset, status));
-                    (due, failures) = (false, 0);
+                    due = false;
+                    waits = WAITS.build();
                 }
                 Err(error) => {
                     tracing::debug!("publishing the status failed: {error}");
-                    failures += 1;
-                    retry = Some(backoff(failures));
+                    retry = Some(waits.next().expect("the waits are without end"));
                 }
             }
         }
@@ -169,8 +166,8 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, log
             Some(_) = readdressed.next() => {}
             folded = logged.changed(&mut table) => if let Err(error) = folded {
                 tracing::debug!("reading the status failed: {error}");
-                failures += 1;
-                tokio::time::sleep(backoff(failures)).await;
+                let wait = waits.next().expect("the waits are without end");
+                tokio::time::sleep(wait).await;
                 logged = statuses.subscribe_key(&host, Start::Newest);
                 table = Table::default();
             },

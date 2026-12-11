@@ -445,7 +445,11 @@ mod tests {
             Ok(account.held.borrow().clone())
         }
 
-        async fn create(account: &Memory, thing: &Resource, content: &'static str) -> Result<Resource> {
+        async fn create(
+            account: &Memory,
+            thing: &Resource,
+            content: &'static str,
+        ) -> Result<Resource> {
             if thing.state == "refused" {
                 return Err(Error::Reject("refused".into()));
             }
@@ -530,7 +534,10 @@ mod tests {
         }];
         let account = Memory::default();
         let planned = plan::<Things>(&account, &stated).await.expect("a plan");
-        account.held.borrow_mut().push(Held::owned(stated[0].clone()));
+        account
+            .held
+            .borrow_mut()
+            .push(Held::owned(stated[0].clone()));
         let outcome = apply::<Things>(&account, &stated, &planned[0], "image").await;
         assert_matches!(outcome, Ok(Outcome::Left(_)));
     }

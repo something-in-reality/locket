@@ -144,7 +144,10 @@ mod tests {
         let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice()));
         let mut entries = tar.entries().expect("a tar");
         let mut entry = entries.next().expect("an entry").expect("a tar's entry");
-        assert_eq!(entry.path().expect("a path").as_ref(), std::path::Path::new("disk.raw"));
+        assert_eq!(
+            entry.path().expect("a path").as_ref(),
+            std::path::Path::new("disk.raw")
+        );
         assert_eq!(entry.size(), GIB);
         let mut head = [0; 3001];
         entry.read_exact(&mut head).expect("the disk's bytes");

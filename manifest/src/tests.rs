@@ -2682,7 +2682,11 @@ fn a_bucket_is_stated_once_per_host() {
 #[test]
 fn a_bucket_writer_is_issued_tokens_at_the_lockets_relay() {
     let declared = Fixture::new().declare().expect("the fixture's declaration");
-    let buckets = declared.buckets.values().flat_map(BTreeMap::values).flatten();
+    let buckets = declared
+        .buckets
+        .values()
+        .flat_map(BTreeMap::values)
+        .flatten();
     let issuers: BTreeSet<&str> = buckets.map(|bucket| bucket.issuer.as_str()).collect();
     assert_eq!(issuers, BTreeSet::from(["https://relay.example.org"]));
 }
@@ -2696,7 +2700,10 @@ fn a_granted_key_is_sealed_to_each_host_as_the_key_identity_signs_with_by_its_na
         let Some(Setting::Sealed(sealed)) = proxy.settings.get(key) else {
             panic!("`{key}` is no sealed setting");
         };
-        assert_eq!(sealed.keys().collect::<Vec<_>>(), proxy.hosts.iter().collect::<Vec<_>>());
+        assert_eq!(
+            sealed.keys().collect::<Vec<_>>(),
+            proxy.hosts.iter().collect::<Vec<_>>()
+        );
         for (host, bytes) in sealed {
             let seed = fixture.keys.credentials[host].seed();
             let opened = Setting::open(seed, PROXY.as_str(), key, bytes).expect("it opens");
@@ -2712,7 +2719,10 @@ fn a_key_is_not_named_as_a_stated_setting() {
     let mut fixture = Fixture::new();
     let proxy = fixture.release.get_mut(&PROXY).expect("the edge's proxy");
     let key = proxy.component.grants.keys[0].clone();
-    proxy.component.settings.insert(key.clone(), "stated".to_owned());
+    proxy
+        .component
+        .settings
+        .insert(key.clone(), "stated".to_owned());
     let settled = Error::Settled {
         component: PROXY,
         setting: key,
@@ -2767,7 +2777,12 @@ fn a_hostname_points_at_each_edges_public_addresses() {
         value: value.to_owned(),
     };
     let hostname = HOSTNAME;
-    let names = [hostname.as_str(), "mail.example.org", RELAY, "site.example.org"];
+    let names = [
+        hostname.as_str(),
+        "mail.example.org",
+        RELAY,
+        "site.example.org",
+    ];
     let stated: Vec<Record> = names
         .into_iter()
         .flat_map(|name| {
@@ -2830,7 +2845,12 @@ fn a_name_of_an_edge_being_made_is_pending() {
         account: HOSTNAME.to_string(),
     };
     let hostname = HOSTNAME;
-    let names = [hostname.as_str(), "mail.example.org", RELAY, "site.example.org"];
+    let names = [
+        hostname.as_str(),
+        "mail.example.org",
+        RELAY,
+        "site.example.org",
+    ];
     assert_eq!(addressed.expect("the records").pending, names.map(pending));
 }
 

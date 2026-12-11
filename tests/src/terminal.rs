@@ -2,11 +2,10 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
+use parking_lot::Mutex;
 use zeroize::Zeroizing;
-
-use crate::internet::lock;
 
 /// The terminal of one run of the command: the lines a person types, shared by each run of a
 /// simulation, each read once by the question it answers, and where none is typed, standard
@@ -32,7 +31,7 @@ impl locket_cli::Terminal for Terminal {
     }
 
     fn line(&self, _prompt: &str, _echo: bool) -> io::Result<Option<Zeroizing<String>>> {
-        Ok(lock(&self.typed).pop_front().map(Zeroizing::new))
+        Ok(self.typed.lock().pop_front().map(Zeroizing::new))
     }
 
     fn input(&self) -> io::Result<Zeroizing<Vec<u8>>> {
@@ -40,7 +39,7 @@ impl locket_cli::Terminal for Terminal {
     }
 
     fn is_terminal(&self) -> bool {
-        !lock(&self.typed).is_empty()
+        !self.typed.lock().is_empty()
     }
 }
 
@@ -49,7 +48,7 @@ struct Shown(Arc<Mutex<Vec<u8>>>);
 
 impl Write for Shown {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        lock(&self.0).extend_from_slice(bytes);
+        self.0.lock().extend_from_slice(bytes);
         Ok(bytes.len())
     }
 

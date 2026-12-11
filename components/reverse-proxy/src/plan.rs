@@ -4,8 +4,7 @@
 //!
 //! A name is due an order where this edge holds no certificate of it, or once its certificate
 //! has a third of its validity left ([`renewal`]). An order this edge runs is never due, and one
-//! that failed is due again after a wait that doubles with each failure, from [`FIRST`] to
-//! [`LONGEST`].
+//! that failed is due again after the next of [`WAITS`].
 //!
 //! A handshake presents one challenge for a name, so one order of a name is in flight at a time
 //! across the edges. Another host's event of a name that holds a challenge, first read less than
@@ -16,7 +15,9 @@
 //! host's is in flight waits for it, with no backoff.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
+use backon::{BackoffBuilder as _, ExponentialBuilder};
 use locket::schema::Name;
 use locket::schema::certificate::Certificate;
 use rustls::pki_types::CertificateDer;
@@ -25,18 +26,20 @@ use rustls::pki_types::pem::PemObject as _;
 /// How long an order may take, and the longest wait between two reads of the topics, in seconds.
 pub(crate) const LEASE: u64 = 15 * 60;
 
-/// How long the first wait after a failed order is, in seconds.
-const FIRST: u64 = 60;
+/// The waits after each failure in a row: from a minute, doubled, up to [`LEASE`], without end.
+pub(crate) const WAITS: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(Duration::from_secs(60))
+    .with_max_delay(Duration::from_secs(LEASE))
+    .without_max_times();
 
-/// The longest wait after a failed order, in seconds.
-const LONGEST: u64 = LEASE;
-
-/// Returns the wait after the `failures`th failure in a row, in seconds: [`FIRST`], doubled
-/// after each failure after the first, up to [`LONGEST`].
+/// Returns the wait after the `failures`th failure in a row, in seconds: the `failures`th of
+/// [`WAITS`], the first where `failures` is 0.
 pub(crate) fn backoff(failures: u32) -> u64 {
-    FIRST
-        .saturating_mul(1_u64 << failures.saturating_sub(1).min(32))
-        .min(LONGEST)
+    WAITS
+        .build()
+        .nth(usize::try_from(failures.saturating_sub(1)).unwrap_or(usize::MAX))
+        .expect("the waits are without end")
+        .as_secs()
 }
 
 /// Returns when the certificate `chain` begins with is renewed: when a third of its validity is

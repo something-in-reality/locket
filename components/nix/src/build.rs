@@ -58,8 +58,8 @@ mod tests {
     use std::assert_matches;
 
     use locket::schema::Error::{Reject, Retry};
-    use locket::schema::nix::{BuildError, Exited};
     use locket::schema::declaration::Platform;
+    use locket::schema::nix::{BuildError, Exited};
     use locket::schema::test::{CLOUD, GUEST, built, declaration, path};
 
     use super::*;

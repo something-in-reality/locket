@@ -295,9 +295,8 @@ pub struct Google {
     pub uploads: BTreeMap<String, (String, String, Vec<u8>)>,
     /// Each upload completed: its name and its bytes.
     pub uploaded: Vec<(String, Vec<u8>)>,
-    /// Each multipart upload of the XML API in progress, by its id: its bucket, its object, and
-    /// its parts by number.
-    pub(crate) parts: BTreeMap<String, (String, String, BTreeMap<u32, Vec<u8>>)>,
+    /// Each multipart upload of the XML API in progress, by its id: its parts by number.
+    pub(crate) parts: BTreeMap<String, BTreeMap<u32, Vec<u8>>>,
     /// Each workload identity pool, by its id.
     pub pools: BTreeMap<String, Value>,
     /// Each provider of a pool, by the pool's id and its own.

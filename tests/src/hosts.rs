@@ -4,17 +4,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 
 use identity::{Credential, EndpointId, Names, RelayUrl, Root, SecretKey, Seed};
 use kernel::{Directories, Kernel, Room};
 use manifest::Class;
 use net::{Loopback, Network};
 use object_store::memory::InMemory;
+use parking_lot::Mutex;
 use schema::Name;
 
 use crate::clock::Paused;
-use crate::internet::{Internet, lock};
+use crate::internet::Internet;
 use crate::machine::Machine;
 use crate::nix::Nix;
 use crate::programs::Programs;
@@ -67,7 +68,7 @@ pub(crate) struct Hosts {
 impl std::fmt::Debug for Hosts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Hosts")
-            .field("running", &lock(&self.running).keys().collect::<Vec<_>>())
+            .field("running", &self.running.lock().keys().collect::<Vec<_>>())
             .finish_non_exhaustive()
     }
 }
@@ -127,7 +128,7 @@ impl Hosts {
 
     /// Returns the machine of `host`, made as it is first named, running the system of its image.
     pub(crate) fn machine(&self, host: &Name) -> Machine {
-        let mut machines = lock(&self.machines);
+        let mut machines = self.machines.lock();
         let machine = machines.entry(host.clone()).or_insert_with(|| {
             let system = self.nix.image(host);
             Machine::new(host.clone(), system, self.me.clone())
@@ -137,17 +138,17 @@ impl Hosts {
 
     /// Returns the store of `host`'s objects, made as it is first named.
     pub(crate) fn store(&self, host: &Name) -> InMemory {
-        lock(&self.stores).entry(host.clone()).or_default().clone()
+        self.stores.lock().entry(host.clone()).or_default().clone()
     }
 
     /// Returns the kernel of `host`, where it runs.
     pub(crate) fn kernel(&self, host: &Name) -> Option<Kernel> {
-        lock(&self.running).get(host).cloned()
+        self.running.lock().get(host).cloned()
     }
 
     /// Returns the kernels that run, by host.
     pub(crate) fn running(&self) -> BTreeMap<Name, Kernel> {
-        lock(&self.running).clone()
+        self.running.lock().clone()
     }
 
     /// Returns the endpoint of a kernel of the key `key`'s seed `id`: on loopback by iroh, which
@@ -174,7 +175,7 @@ impl Hosts {
     /// low 17 bits are the first of the endpoint id its credential derives.
     pub(crate) fn addresses(&self, host: &Name) -> BTreeSet<IpAddr> {
         let instance = format!("{}-{host}", self.locket);
-        let listed = lock(&self.internet.vendors.google).address(&instance);
+        let listed = self.internet.vendors.google.lock().address(&instance);
         let address = listed.unwrap_or_else(|| {
             let id = EndpointId::from(self.credential(host).seed().id());
             let [a, b, c, ..] = *id.as_bytes();
@@ -233,12 +234,12 @@ impl Hosts {
             .start()
             .await
             .unwrap_or_else(|error| panic!("`{host}` does not start: {error}"));
-        lock(&self.running).insert(host.clone(), kernel);
+        self.running.lock().insert(host.clone(), kernel);
     }
 
     /// Stops the kernel of `host`, as its machine powered off; returns whether it ran.
     pub(crate) async fn stop(&self, host: &Name) -> bool {
-        let kernel = lock(&self.running).remove(host);
+        let kernel = self.running.lock().remove(host);
         match kernel {
             Some(kernel) => {
                 kernel.stop().await;
@@ -268,8 +269,8 @@ impl Hosts {
         self.stop(host).await;
         let directory = self.directory.join("hosts").join(host.as_str());
         std::fs::remove_dir_all(&directory).expect("the host's directory is removed");
-        lock(&self.machines).remove(host);
-        lock(&self.stores).remove(host);
+        self.machines.lock().remove(host);
+        self.stores.lock().remove(host);
         self.nix.forget(host);
         self.start(host).await;
     }

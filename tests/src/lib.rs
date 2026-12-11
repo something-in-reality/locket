@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::time::Duration;
 
 use aws_lc_rs::digest::{SHA256, digest};
@@ -43,6 +43,7 @@ use kernel::{Directories, Kernel, Message, Room};
 use log::Start;
 use manifest::{Evaluation, SecretFile};
 use object_store::ObjectStoreExt as _;
+use parking_lot::{Mutex, MutexGuard};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use schema::declaration::{Built, Component, Declaration, Grants, Platform, Signed, Source, World};
@@ -62,7 +63,7 @@ pub use nix::Nix;
 use crate::acme::{ACME, Directory, First, Trusted};
 use crate::clock::Paused;
 use crate::hosts::{Hosts, Made};
-use crate::internet::{Vendors, lock};
+use crate::internet::Vendors;
 use crate::programs::Programs;
 use crate::terminal::Terminal;
 use crate::vendors::{Cloudflare, Github, Google, PROJECT, SERVICE_ACCOUNT_KEY};
@@ -282,7 +283,7 @@ impl Builder {
         let files = root.join("locket");
         std::fs::create_dir_all(&root).expect("the command's root");
         schema::test::root(seed)
-            .write_new(&root.join(KEY))
+            .write_new(root.join(KEY))
             .expect("the key is written");
         copy(
             &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("locket"),
@@ -360,7 +361,9 @@ impl Builder {
         }
         let accounts = accounts(&command.files);
         released(&release, ports);
-        let operator = command.kernel(&locket, stated.relay, &accounts, &tokens).await;
+        let operator = command
+            .kernel(&locket, stated.relay, &accounts, &tokens)
+            .await;
         let sim = Sim {
             seed,
             root: schema::test::root(seed),
@@ -377,7 +380,12 @@ impl Builder {
             sim.hosts.start(host).await;
         }
         if !self.undeclared {
-            let shown = sim.run(Verb::Deploy { locket: None, yes: true }).await;
+            let shown = sim
+                .run(Verb::Deploy {
+                    locket: None,
+                    yes: true,
+                })
+                .await;
             assert!(
                 matches!(shown.exit, Ok(Exit::Converged)),
                 "the first deploy does not converge: {shown:?}\n{sim:?}"
@@ -402,7 +410,11 @@ impl Command {
     /// Returns how the operator's kernel is made on the command's machine: on the simulation's
     /// network, its programs the stand-ins', on the simulation's clock, seed and internet.
     fn kernels(&self) -> locket_cli::Kernels {
-        let (hosts, machine, root) = (Arc::clone(&self.hosts), self.machine.clone(), self.root.clone());
+        let (hosts, machine, root) = (
+            Arc::clone(&self.hosts),
+            self.machine.clone(),
+            self.root.clone(),
+        );
         Arc::new(move |name, seed, _, components, directories| {
             let hosts = Arc::clone(&hosts);
             let programs = Programs {
@@ -412,7 +424,11 @@ impl Command {
             };
             async move {
                 let endpoint = hosts
-                    .endpoint(seed.endpoint_key(), EndpointId::from(seed.id()), BTreeSet::new())
+                    .endpoint(
+                        seed.endpoint_key(),
+                        EndpointId::from(seed.id()),
+                        BTreeSet::new(),
+                    )
                     .await;
                 let builder = Kernel::operator(name, seed, components, endpoint, directories)
                     .release(&hosts.release)
@@ -469,7 +485,7 @@ impl Command {
             verb,
         };
         let exit = locket_cli::run(arguments, &machine).await;
-        shown(exit, &lock(&terminal.shown))
+        shown(exit, &terminal.shown.lock())
     }
 
     /// Writes `contents` as the file `path` of the locket's directory; a `.secret` is sealed by
@@ -512,7 +528,9 @@ impl Command {
         tokens: &BTreeMap<Name, String>,
     ) -> Kernel {
         let printed = self.hosts.nix.printed();
-        let accounts = accounts.iter().map(|(path, text)| (path.as_str(), text.as_str()));
+        let accounts = accounts
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()));
         let files = manifest::Files::parse(&printed.lockets, accounts, []).expect("the files");
         let release = locket_cli::Release {
             components: self.hosts.release.clone(),
@@ -812,7 +830,7 @@ impl Sim {
         let held = self.hosts.running().into_values();
         let held = held.filter_map(|kernel| kernel.declaration());
         let held = held.max_by_key(|declaration| declaration.serial);
-        let declared = lock(&self.declared).clone();
+        let declared = self.declared.lock().clone();
         match (held, declared) {
             (Some(held), Some(declared)) if declared.serial >= held.serial => declared,
             (Some(held), _) => (*held).clone(),
@@ -829,7 +847,7 @@ impl Sim {
         edit(&mut declaration);
         declaration.serial += 1;
         self.copied(&declaration);
-        *lock(&self.declared) = Some(declaration.clone());
+        *self.declared.lock() = Some(declaration.clone());
         self.hand(self.sign(&declaration)).await;
     }
 
@@ -880,7 +898,7 @@ impl Sim {
     /// Types `line` at the command's terminal, for the next run that asks a question: a run that
     /// asks where no line is typed has no terminal to ask at.
     pub fn type_line(&self, line: &str) {
-        lock(&self.command.typed).push_back(line.to_owned());
+        self.command.typed.lock().push_back(line.to_owned());
     }
 
     /// Runs the command `verb` among the locket's files, as `locket -C <files> <verb>`, with
@@ -1131,7 +1149,10 @@ impl Sim {
             }
         };
         let read = tokio::time::timeout(WAIT, read).await;
-        assert!(read.is_ok(), "the log held no bookmark within {WAIT:?}\n{self:?}");
+        assert!(
+            read.is_ok(),
+            "the log held no bookmark within {WAIT:?}\n{self:?}"
+        );
         events
     }
 
@@ -1220,7 +1241,7 @@ impl Sim {
                     line: count.to_string(),
                 };
                 if topic.publish(&line).await.is_ok() {
-                    lock(&recorded).push(count);
+                    recorded.lock().push(count);
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
@@ -1238,7 +1259,7 @@ impl Sim {
     ///
     /// Panics where one is not, or is twice, or out of order.
     pub async fn held(&self, ledger: Ledger) {
-        let acknowledged = lock(&ledger.acknowledged).clone();
+        let acknowledged = ledger.acknowledged.lock().clone();
         drop(ledger);
         let lines = self.events::<Diagnostic>().await;
         let counts: Vec<u64> = lines
@@ -1442,7 +1463,11 @@ impl Sim {
         let seed = credential.seed();
         let endpoint = self
             .hosts
-            .endpoint(seed.endpoint_key(), EndpointId::from(seed.id()), BTreeSet::new())
+            .endpoint(
+                seed.endpoint_key(),
+                EndpointId::from(seed.id()),
+                BTreeSet::new(),
+            )
             .await;
         let directory = self.directory().join("strangers").join(host.as_str());
         let directories = Directories {
@@ -1561,17 +1586,17 @@ impl Sim {
 
     /// Returns the Cloudflare account its stand-in holds.
     pub fn cloudflare(&self) -> MutexGuard<'_, Cloudflare> {
-        lock(&self.vendors.cloudflare)
+        self.vendors.cloudflare.lock()
     }
 
     /// Returns the Google Cloud project its stand-in holds.
     pub fn google(&self) -> MutexGuard<'_, Google> {
-        lock(&self.vendors.google)
+        self.vendors.google.lock()
     }
 
     /// Returns the GitHub owner its stand-in holds.
     pub fn github(&self) -> MutexGuard<'_, Github> {
-        lock(&self.vendors.github)
+        self.vendors.github.lock()
     }
 
     /// Returns the ACME directory's stand-in.
@@ -1616,7 +1641,7 @@ pub struct Ledger {
 impl fmt::Debug for Ledger {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Ledger")
-            .field("acknowledged", &lock(&self.acknowledged).len())
+            .field("acknowledged", &self.acknowledged.lock().len())
             .finish_non_exhaustive()
     }
 }
@@ -1647,7 +1672,7 @@ pub struct Faults {
 impl fmt::Debug for Faults {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Faults")
-            .field("applied", &*lock(&self.applied))
+            .field("applied", &*self.applied.lock())
             .finish_non_exhaustive()
     }
 }
@@ -1671,7 +1696,7 @@ impl Faults {
         for host in ids.keys() {
             hosts.join(host).await;
         }
-        lock(&applied).clone()
+        applied.lock().clone()
     }
 }
 
@@ -1717,6 +1742,6 @@ async fn schedule(
             }
             _ => continue,
         };
-        lock(&applied).push(fault);
+        applied.lock().push(fault);
     }
 }

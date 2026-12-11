@@ -15,9 +15,11 @@ mod link;
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use backon::{BackoffBuilder as _, ExponentialBuilder};
+use parking_lot::Mutex;
 use schema::declaration::Declaration;
 use schema::native::LOG;
 use schema::{Name, Placement, Principal};
@@ -115,7 +117,9 @@ impl Component {
     /// Returns whether this host's store is a voter of the log: a member a majority counts.
     /// `false` on a host that keeps no store.
     pub fn votes(&self) -> bool {
-        lock(&self.shared.server)
+        self.shared
+            .server
+            .lock()
             .as_ref()
             .is_some_and(|server| server.votes())
     }
@@ -123,7 +127,7 @@ impl Component {
     /// Closes this host's store, as the host stops: Raft shuts down and the store is closed;
     /// the component answers no further request of its own store.
     pub async fn close(&self) {
-        let server = lock(&self.shared.server).take();
+        let server = self.shared.server.lock().take();
         self.shared.local.send_replace(Weak::new());
         if let Some(server) = server {
             server.close().await;
@@ -208,7 +212,7 @@ async fn converging(
     shared: Weak<Shared>,
     mut declaration: watch::Receiver<Option<Arc<Declaration>>>,
 ) {
-    let mut failures = 0;
+    let mut waits = WAITS.build();
     loop {
         let Some(held) = shared.upgrade() else {
             return;
@@ -220,14 +224,13 @@ async fn converging(
         };
         drop(held);
         if whole {
-            failures = 0;
+            waits = WAITS.build();
             if declaration.changed().await.is_err() {
                 return;
             }
             continue;
         }
-        failures += 1;
-        let wait = crate::backoff(OPENED, Duration::from_secs(10), failures);
+        let wait = waits.next().expect("the waits are without end");
         tokio::select! {
             biased;
             changed = declaration.changed() => if changed.is_err() {
@@ -238,9 +241,12 @@ async fn converging(
     }
 }
 
-/// The first wait before a store that did not open is opened again; it doubles with each
-/// failure.
-const OPENED: Duration = Duration::from_millis(100);
+/// The waits before a store that did not open is opened again, after each failure in a row: from
+/// a tenth of a second, doubled, up to ten seconds, without end.
+const WAITS: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(Duration::from_millis(100))
+    .with_max_delay(Duration::from_secs(10))
+    .without_max_times();
 
 impl Shared {
     /// Brings the component to `declaration`: the store where this host is a `log` host, and the
@@ -255,7 +261,7 @@ impl Shared {
         let server = match host {
             Some(host) => self.open(host).await,
             None => {
-                lock(&self.server).take();
+                self.server.lock().take();
                 None
             }
         };
@@ -297,7 +303,7 @@ impl Shared {
 
     /// Returns the store of `host`, this one, opened where it is not.
     async fn open(&self, host: &Name) -> Option<Arc<Server>> {
-        let held = lock(&self.server).clone();
+        let held = self.server.lock().clone();
         if held.is_some() {
             return held;
         }
@@ -312,7 +318,7 @@ impl Shared {
         match opened.await {
             Ok(server) => {
                 let server = Arc::new(server);
-                *lock(&self.server) = Some(server.clone());
+                *self.server.lock() = Some(server.clone());
                 Some(server)
             }
             Err(error) => {
@@ -321,9 +327,4 @@ impl Shared {
             }
         }
     }
-}
-
-/// Returns the guard of `mutex`, whose state every holder leaves whole.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
