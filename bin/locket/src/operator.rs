@@ -480,7 +480,7 @@ impl<'a> Operator<'a> {
             .map(|(host, _)| host.clone())
             .collect();
         let signed = Signed::sign(&kept, &self.seed());
-        for host in hand(kernel, &behind, &signed, |_| HANDED).await {
+        for host in hand(kernel, &behind, &signed, |_| HANDED).await.into_keys() {
             serials.insert(host, Some(kept.serial));
         }
         let declarations = kernel.log().topic::<Signed>();
@@ -538,13 +538,14 @@ fn newest(
 }
 
 /// Hands each of `hosts` the signed declaration `signed`, at once, each sent again with backoff
-/// while it answers `retry` for the time `within` gives it. Returns the hosts that took it.
+/// while it answers `retry` for the time `within` gives it. Returns each host that took it, with
+/// the IP addresses its kernel's endpoint holds, as it answered.
 pub(crate) async fn hand(
     kernel: &Kernel,
     hosts: &[Name],
     signed: &Signed,
     within: impl Fn(&Name) -> Duration,
-) -> BTreeSet<Name> {
+) -> BTreeMap<Name, Vec<String>> {
     let component = Name::from_static(native::KERNEL);
     let request = Declare {
         signed: signed.clone(),
@@ -553,8 +554,8 @@ pub(crate) async fn hand(
         let within = within(host);
         let handed = ask(kernel, Some(host), &component, &request, within);
         async move {
-            let taken = tokio::time::timeout(within, handed).await;
-            matches!(taken, Ok(Ok(()))).then(|| host.clone())
+            let addresses = tokio::time::timeout(within, handed).await.ok()?.ok()?;
+            Some((host.clone(), addresses))
         }
     });
     let handed = futures::future::join_all(handed).await;

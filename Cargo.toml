@@ -159,6 +159,8 @@ hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"
 url = "2.5"
 # A path's segment, percent-encoded.
 percent-encoding = "2.3"
+# Cloud Storage's XML API, as the stand-in Google answers it.
+quick-xml = { version = "0.41", features = ["serialize"] }
 # A certificate's validity.
 x509-parser = { version = "0.18", default-features = false }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

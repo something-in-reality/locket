@@ -97,8 +97,8 @@ pub mod tcp;
 
 use bindings::{wit_future, wit_stream};
 use blobstore::blobstore::get_container;
-use keyvalue::{atomics, batch};
 use keyvalue::store::{self, Bucket};
+use keyvalue::{atomics, batch};
 
 /// The wait after a first failure of [`retry`]'s round; it doubles with each failure after, up
 /// to [`LONGEST`].

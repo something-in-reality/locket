@@ -3,7 +3,7 @@
 //! shows it once or as it changes; a deploy's [`follow`], which shows each change until every
 //! host stands; and `logs`, the lines a host's components wrote to standard error.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write;
 use std::str::FromStr;
@@ -188,10 +188,10 @@ impl fmt::Display for Standing {
     }
 }
 
-/// Returns how following ends once no host is on its way: failed where one failed, else
-/// converged; `None` while one is on its way.
-pub(crate) fn verdict<'a>(standings: impl IntoIterator<Item = &'a Standing>) -> Option<Exit> {
-    let marks: Vec<Mark> = standings.into_iter().map(Standing::mark).collect();
+/// Returns how following ends once no host is on its way, by the mark of each host's standing:
+/// failed where one failed, else converged; `None` while one is on its way.
+pub(crate) fn verdict(marks: impl IntoIterator<Item = Mark>) -> Option<Exit> {
+    let marks: Vec<Mark> = marks.into_iter().collect();
     if marks
         .iter()
         .any(|mark| matches!(mark, Mark::Working | Mark::Silent))
@@ -203,6 +203,41 @@ pub(crate) fn verdict<'a>(standings: impl IntoIterator<Item = &'a Standing>) -> 
     } else {
         Exit::Converged
     })
+}
+
+/// What following a deploy has shown of each host.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Following {
+    shown: BTreeMap<Name, Standing>,
+}
+
+impl Following {
+    /// Folds in `standings`, read `quiet` after a host last moved: returns the line of each
+    /// host whose standing changed, and how following ends, `None` while a host is on its way.
+    /// A host of `unmade` is failed, and has no line. Following ends unfinished once [`QUIET`]
+    /// passes with no host moving.
+    pub(crate) fn fold(
+        &mut self,
+        standings: &BTreeMap<Name, Standing>,
+        unmade: &BTreeSet<Name>,
+        quiet: Duration,
+    ) -> (Vec<Line>, Option<Exit>) {
+        let followed = standings.iter().filter(|(host, _)| !unmade.contains(*host));
+        let mut lines = Vec::new();
+        for (host, standing) in followed.clone() {
+            if self.shown.get(host) != Some(standing) {
+                lines.push(Line::new(standing.mark(), format!("{host}: {standing}")));
+                self.shown.insert(host.clone(), standing.clone());
+            }
+        }
+        let marks = followed.map(|(_, standing)| standing.mark());
+        let marks = marks.chain(unmade.iter().map(|_| Mark::Failed));
+        let exit = match verdict(marks) {
+            None if lines.is_empty() && quiet >= QUIET => Some(Exit::Unfinished),
+            exit => exit,
+        };
+        (lines, exit)
+    }
 }
 
 /// The tables of what the hosts publish on the log, kept current: each host's status and newest
@@ -300,9 +335,8 @@ pub(crate) async fn rejected(kernel: &Kernel, declaration: &Declaration) -> Resu
     Ok(tables.rejected(declaration))
 }
 
-/// Follows the hosts of `declaration` on the log of `kernel` until each runs it or has failed,
-/// writing each host's standing to `out` as it changes; unfinished once [`QUIET`] passes with no
-/// host moving.
+/// Follows the hosts of `declaration` on the log of `kernel`, each of `unmade` failed, writing
+/// each line [`Following::fold`] returns to `out`, until it returns how following ends.
 ///
 /// # Errors
 ///
@@ -310,38 +344,36 @@ pub(crate) async fn rejected(kernel: &Kernel, declaration: &Declaration) -> Resu
 pub(crate) async fn follow(
     kernel: &Kernel,
     declaration: &Declaration,
+    unmade: &BTreeSet<Name>,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
-    let mut shown: BTreeMap<Name, Standing> = BTreeMap::new();
-    let mut quiet = Instant::now() + QUIET;
+    let mut following = Following::default();
+    let mut moved = Instant::now();
     loop {
         let Ok(mut tables) = Tables::read(kernel.log()).await else {
-            if Instant::now() > quiet {
+            if moved.elapsed() >= QUIET {
                 return Ok(Exit::Unfinished);
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
             continue;
         };
         loop {
-            let standings = tables.standings(declaration);
-            for (host, (standing, _)) in &standings {
-                if shown.get(host) != Some(standing) {
-                    writeln!(
-                        out,
-                        "{}",
-                        Line::new(standing.mark(), format!("{host}: {standing}"))
-                    )?;
-                    shown.insert(host.clone(), standing.clone());
-                    quiet = Instant::now() + QUIET;
-                }
+            let standings = tables.standings(declaration).into_iter();
+            let standings = standings.map(|(host, (standing, _))| (host, standing)).collect();
+            let (lines, exit) = following.fold(&standings, unmade, moved.elapsed());
+            if !lines.is_empty() {
+                moved = Instant::now();
             }
-            if let Some(exit) = verdict(standings.values().map(|(standing, _)| standing)) {
+            for line in lines {
+                writeln!(out, "{line}")?;
+            }
+            if let Some(exit) = exit {
                 return Ok(exit);
             }
             tokio::select! {
                 biased;
                 changed = tables.changed() => if !changed { break },
-                () = tokio::time::sleep_until(quiet) => return Ok(Exit::Unfinished),
+                () = tokio::time::sleep_until(moved + QUIET) => {}
             }
         }
     }
@@ -444,8 +476,8 @@ pub async fn status(
             last = Some(lines);
         }
         if !shown.watch {
-            let standings = standings.values().map(|(standing, _)| standing);
-            return Ok(verdict(standings).unwrap_or(Exit::Unfinished));
+            let marks = standings.values().map(|(standing, _)| standing.mark());
+            return Ok(verdict(marks).unwrap_or(Exit::Unfinished));
         }
         if !tables.changed().await {
             tables = Tables::read(kernel.log())
@@ -573,35 +605,67 @@ pub async fn logs(
     Ok(Exit::Converged)
 }
 
-/// Returns the hosts of `declaration` that have not answered, in `kept`, that they keep its
-/// serial: those it is handed to.
-pub(crate) fn behind(declaration: &Declaration, kept: &BTreeMap<Name, Option<u64>>) -> Vec<Name> {
-    let current = |host: &Name| kept.get(host).copied().flatten() == Some(declaration.serial);
-    let hosts = declaration.hosts.keys();
-    hosts.filter(|host| !current(host)).cloned().collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::time::Duration;
 
     use jiff::{SignedDuration, Timestamp};
     use schema::kernel::{Diagnostic, State, Status};
     use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
     use schema::test::{CLOUD, GUEST, SITE};
 
-    use super::{Moment, Query, Standing, verdict};
-    use crate::Exit;
+    use super::{Following, Moment, QUIET, Query, Standing, verdict};
+    use crate::{Exit, Line, Mark};
 
     #[test]
     fn a_failed_host_makes_the_verdict_failed() {
         let failed = Standing::Reverted(SwitchError::Unconfirmed);
+        let marks = |standings: &[Standing]| standings.iter().map(Standing::mark).collect::<Vec<_>>();
         let verdicts = [
-            verdict(&[Standing::Runs, failed.clone()]),
-            verdict(&[Standing::Runs, Standing::Runs]),
-            verdict(&[failed, Standing::Fetching]),
+            verdict(marks(&[Standing::Runs, failed.clone()])),
+            verdict(marks(&[Standing::Runs, Standing::Runs])),
+            verdict(marks(&[failed, Standing::Fetching])),
         ];
         assert_eq!(verdicts, [Some(Exit::Failed), Some(Exit::Converged), None]);
+    }
+
+    #[test]
+    fn nothing_moving_for_the_quiet_period_is_unfinished() {
+        let standings = BTreeMap::from([(CLOUD, Standing::Fetching), (GUEST, Standing::Runs)]);
+        let mut following = Following::default();
+        let none = BTreeSet::new();
+        let shown = following.fold(&standings, &none, Duration::ZERO);
+        let lines = vec![
+            Line::new(Mark::Working, "cloud: waiting to fetch its store paths"),
+            Line::new(Mark::Done, "guest: runs it"),
+        ];
+        assert_eq!(shown, (lines, None));
+        let before = following.fold(&standings, &none, QUIET - Duration::from_secs(1));
+        assert_eq!(before, (Vec::new(), None));
+        let quiet = following.fold(&standings, &none, QUIET);
+        assert_eq!(quiet, (Vec::new(), Some(Exit::Unfinished)));
+    }
+
+    #[test]
+    fn a_host_that_moves_begins_the_quiet_period_again() {
+        let mut standings = BTreeMap::from([(CLOUD, Standing::Fetching), (GUEST, Standing::Runs)]);
+        let mut following = Following::default();
+        let none = BTreeSet::new();
+        following.fold(&standings, &none, Duration::ZERO);
+        standings.insert(CLOUD, Standing::Switching(Stage::Switching));
+        let moved = following.fold(&standings, &none, QUIET);
+        let line = Line::new(Mark::Working, "cloud: switching");
+        assert_eq!(moved, (vec![line], None));
+    }
+
+    #[test]
+    fn a_host_whose_machine_was_not_made_is_failed() {
+        let standings = BTreeMap::from([(CLOUD, Standing::Silent), (GUEST, Standing::Runs)]);
+        let mut following = Following::default();
+        let folded = following.fold(&standings, &BTreeSet::from([CLOUD]), Duration::ZERO);
+        let line = Line::new(Mark::Done, "guest: runs it");
+        assert_eq!(folded, (vec![line], Some(Exit::Failed)));
     }
 
     #[test]

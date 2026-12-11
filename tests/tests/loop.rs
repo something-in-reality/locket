@@ -84,24 +84,24 @@ async fn a_host_made_again_converges_at_the_next_deploy() {
     }
 }
 
-#[ignore = "two runs of one seed publish the hosts' status events in different orders: object_store's LocalFileSystem and wasmtime-wasi's p3 file streams still work on tokio's blocking threads"]
-#[tokio::test(start_paused = true)]
-async fn a_run_replays_identically_from_its_seed() {
+#[test]
+fn a_run_replays_identically_from_its_seed() {
     for seed in seeds() {
-        let mut runs = Vec::new();
-        for _ in 0..2 {
-            let sim = Sim::builder(LOCKET)
-                .seed(seed)
-                .release(&["nix", "nixos", "nix-darwin"])
-                .start()
-                .await;
-            let faults = sim.faults(&[GUEST, CLOUD]);
-            sim.switch(&GUEST).await;
-            let faults = faults.end().await;
-            sim.settled().await;
-            let status = sim.events::<Status>().await;
-            runs.push((faults, status, sim.events::<Switch>().await));
-        }
+        let runs = [(); 2].map(|()| {
+            locket_test::run(seed, async {
+                let sim = Sim::builder(LOCKET)
+                    .seed(seed)
+                    .release(&["nix", "nixos", "nix-darwin"])
+                    .start()
+                    .await;
+                let faults = sim.faults(&[GUEST, CLOUD]);
+                sim.switch(&GUEST).await;
+                let faults = faults.end().await;
+                sim.settled().await;
+                let status = sim.events::<Status>().await;
+                (faults, status, sim.events::<Switch>().await)
+            })
+        });
         assert_eq!(runs[0], runs[1]);
     }
 }

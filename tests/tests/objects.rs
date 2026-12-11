@@ -37,6 +37,18 @@ modules = ["base"]
 users = []
 "#;
 
+/// A locket of one host, `cloud`, which builds and is of the roles `log` and `object`.
+const ALONE: &str = r#"
+[locket]
+name = "test"
+
+[hosts.cloud]
+platform = "aarch64-linux"
+roles = ["builder", "log", "object"]
+modules = ["base"]
+users = []
+"#;
+
 /// The canonical locket whose `cloud` keeps its objects in the bucket `objects` of the stand-in
 /// Google Cloud's account `acme`.
 const BUCKETED: &str = r#"
@@ -94,10 +106,10 @@ const COLLECT: Duration = Duration::from_hours(1);
 /// How long content no event names is kept: `object`'s `HELD`, a day.
 const HELD: Duration = Duration::from_hours(24);
 
-/// Starts the canonical locket with no component of the release, `object` being native, and
-/// places the guest `probe` on `host`, granted the container [`FILES`] as `mode`.
-async fn probed(host: Name, mode: Mode) -> (Sim, Placement) {
-    let sim = Sim::builder(LOCKET).release(&[]).start().await;
+/// Starts the locket `locket` states with no component of the release, `object` being native,
+/// and places the guest `probe` on `host`, granted the container [`FILES`] as `mode`.
+async fn probed(locket: &str, host: Name, mode: Mode) -> (Sim, Placement) {
+    let sim = Sim::builder(locket).release(&[]).start().await;
     let grants = Grants {
         containers: BTreeMap::from([(FILES, mode)]),
         ..Grants::default()
@@ -143,7 +155,7 @@ fn read(name: &str) -> ReadObject {
 
 #[tokio::test(start_paused = true)]
 async fn an_object_is_an_event_naming_its_hash_and_size() {
-    let (sim, probe) = probed(CLOUD, Mode::Write).await;
+    let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
     assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
     let object = Object {
         hash: Hash::of(OLD),
@@ -163,7 +175,7 @@ async fn an_object_is_an_event_naming_its_hash_and_size() {
 
 #[tokio::test(start_paused = true)]
 async fn a_range_read_returns_the_bytes_inclusive() {
-    let (sim, probe) = probed(CLOUD, Mode::Write).await;
+    let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
     assert_eq!(
         sim.call(&probe, write("a", b"0123456789")).await,
         Ok(Ok(()))
@@ -180,7 +192,7 @@ async fn a_range_read_returns_the_bytes_inclusive() {
 
 #[tokio::test(start_paused = true)]
 async fn content_is_verified_against_its_hash_as_it_is_read() {
-    let (sim, probe) = probed(CLOUD, Mode::Write).await;
+    let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
     assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
     sim.corrupt(&CLOUD, &Hash::of(OLD), NEW).await;
     assert_matches!(sim.call(&probe, read("a")).await, Ok(Err(_)));
@@ -188,18 +200,21 @@ async fn content_is_verified_against_its_hash_as_it_is_read() {
 
 #[tokio::test(start_paused = true)]
 async fn a_host_not_of_the_role_object_keeps_nothing() {
-    let (sim, probe) = probed(GUEST, Mode::Write).await;
+    let (sim, probe) = probed(LOCKET, GUEST, Mode::Write).await;
     assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
     let hash = Hash::of(OLD);
     assert_eq!(
-        (sim.stored(&CLOUD, &hash).await, sim.stored(&GUEST, &hash).await),
+        (
+            sim.stored(&CLOUD, &hash).await,
+            sim.stored(&GUEST, &hash).await
+        ),
         (true, false)
     );
 }
 
 #[tokio::test(start_paused = true)]
 async fn an_unfinished_write_leaves_the_object_as_it_was() {
-    let (sim, probe) = probed(CLOUD, Mode::Write).await;
+    let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
     assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
     let unfinished = WriteObject {
         finished: false,
@@ -211,7 +226,7 @@ async fn an_unfinished_write_leaves_the_object_as_it_was() {
 
 #[tokio::test(start_paused = true)]
 async fn a_read_carries_the_object_as_it_was_when_opened() {
-    let (sim, probe) = probed(CLOUD, Mode::Write).await;
+    let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
     assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
     let replaced = ReadObject {
         replacement: Some(NEW.to_vec()),
@@ -244,7 +259,10 @@ async fn an_object_host_fetches_named_content_it_lacks() {
         tokio::time::sleep(COLLECT + Duration::from_secs(60)).await;
         let hash = Hash::of(OLD);
         assert_eq!(
-            (sim.stored(&CLOUD, &hash).await, sim.stored(&GUEST, &hash).await),
+            (
+                sim.stored(&CLOUD, &hash).await,
+                sim.stored(&GUEST, &hash).await
+            ),
             (true, true)
         );
     }
@@ -252,7 +270,7 @@ async fn an_object_host_fetches_named_content_it_lacks() {
 
 #[tokio::test(start_paused = true)]
 async fn unnamed_content_is_deleted_after_a_day() {
-    let (sim, probe) = probed(CLOUD, Mode::Write).await;
+    let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
     assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
     assert_eq!(
         sim.call(&probe, DeleteObject { id: id("a") }).await,
@@ -264,7 +282,7 @@ async fn unnamed_content_is_deleted_after_a_day() {
 
 #[tokio::test(start_paused = true)]
 async fn named_content_is_kept_past_a_day() {
-    let (sim, probe) = probed(CLOUD, Mode::Write).await;
+    let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
     assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
     tokio::time::sleep(HELD + COLLECT).await;
     assert!(sim.stored(&CLOUD, &Hash::of(OLD)).await);
@@ -272,7 +290,7 @@ async fn named_content_is_kept_past_a_day() {
 
 #[tokio::test(start_paused = true)]
 async fn copy_move_and_delete_move_no_bytes() {
-    let (sim, probe) = probed(CLOUD, Mode::Write).await;
+    let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
     assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
     let copy = CopyObject {
         source: id("a"),
@@ -308,7 +326,7 @@ async fn copy_move_and_delete_move_no_bytes() {
 
 #[tokio::test(start_paused = true)]
 async fn a_container_is_reached_only_as_granted() {
-    let (sim, probe) = probed(CLOUD, Mode::Read).await;
+    let (sim, probe) = probed(ALONE, CLOUD, Mode::Read).await;
     assert_matches!(sim.call(&probe, write("a", OLD)).await, Ok(Err(_)));
     let ungranted = ReadObject {
         id: ObjectId {
@@ -323,7 +341,7 @@ async fn a_container_is_reached_only_as_granted() {
 
 #[tokio::test(start_paused = true)]
 async fn a_host_not_of_the_role_object_refuses_object_requests() {
-    let (sim, _) = probed(CLOUD, Mode::Read).await;
+    let (sim, _) = probed(LOCKET, CLOUD, Mode::Read).await;
     let read = Read {
         hash: Hash::of(b"").to_string(),
         start: 0,
@@ -333,7 +351,7 @@ async fn a_host_not_of_the_role_object_refuses_object_requests() {
     assert_matches!(refused, Err(schema::Error::Reject(_)));
 }
 
-#[ignore = "the stand-in Google answers no bucket IAM policy, workload identity pool, STS exchange or Cloud Storage XML API: google-cloud's binding answers retry and the deploy fails"]
+#[ignore = "the kernel issues `object`'s tokens as the locket's id, where the pool's provider states the issuer `https://<hostname>` the manifest derives: the token exchange refuses them"]
 #[tokio::test(start_paused = true)]
 async fn an_object_hosts_bucket_holds_its_content() {
     let sim = Sim::builder(BUCKETED)

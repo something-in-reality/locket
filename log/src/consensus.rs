@@ -85,13 +85,18 @@ pub(crate) enum Command {
         /// What it keeps.
         keep: Retention,
     },
-    /// Removes the events of `topic` stamped before `before`.
+    /// Removes the events of `topic` stamped before `before`, and appends the removal of each
+    /// key whose newest event is among them and holds a value, stamped as an append is.
     Expire {
         /// The topic.
         topic: TopicName,
         /// The time, in milliseconds since the Unix epoch, the events kept are stamped at or
         /// after.
         before: u64,
+        /// Whom the removals are of: the `log` of the leader that proposed the entry.
+        author: Principal,
+        /// The time the leader chose as it proposed the entry.
+        time: u64,
     },
 }
 
@@ -102,7 +107,9 @@ impl fmt::Display for Command {
                 write!(f, "append of {} events by {author}", puts.len())
             }
             Command::Retention { topic, keep } => write!(f, "{topic} keeps {keep:?}"),
-            Command::Expire { topic, before } => write!(f, "expiry of {topic} before {before}"),
+            Command::Expire { topic, before, .. } => {
+                write!(f, "expiry of {topic} before {before}")
+            }
         }
     }
 }

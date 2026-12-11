@@ -1,5 +1,7 @@
 //! [`Server`], the log on a `log` host: a Raft node over the host's store, which answers the
-//! log on every host.
+//! log on every host, and serves each subscription it leads ([`subscription`]).
+
+mod subscription;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -10,6 +12,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use fjall::Database;
+use futures::{SinkExt as _, StreamExt as _};
 use openraft::errors::{ClientWriteError, InitializeError, LinearizableReadError, RaftError};
 use openraft::raft::SnapshotResponse;
 use openraft::{
@@ -28,9 +31,10 @@ use crate::error::{Error, Failure, Result};
 use crate::event::{Configuration, Offset, Put, Record};
 use crate::machine::{MAX_KEY, Machine, blocking};
 use crate::network::Network;
-use crate::wire::{AppendReply, Hosts, Identity, Operation, Request, Rpc, read, write};
+use crate::wire::{AppendReply, Hosts, Identity, Operation, Request, Rpc, framed};
 use schema::declaration::{Declaration, Use};
-use schema::{Principal, Retention, TopicName};
+use schema::native::LOG;
+use schema::{Name, Placement, Principal, Retention, TopicName};
 
 /// The interval of the leader's heartbeats, in milliseconds.
 const HEARTBEAT: u64 = 250;
@@ -62,9 +66,12 @@ const EXPIRY: Duration = Duration::from_secs(60);
 /// copies consistently where it copies the store's database not.
 const SNAPSHOT_EVERY: Duration = Duration::from_hours(1);
 
-/// The longest encoding of an entry's command: fjall's longest value, less the room of the
-/// entry's id.
-const MAX_ENTRY: usize = u32::MAX as usize - 1_024;
+/// The most bytes of an event's value: each passes whole through a subscriber's memory.
+/// Content past it is an object.
+const MAX_VALUE: usize = 1 << 20;
+
+/// The most bytes of the encoding of a batch: one entry, synced to a majority.
+const MAX_BATCH: usize = 16 << 20;
 
 /// The log on a `log` host.
 ///
@@ -436,8 +443,13 @@ impl Inner {
             let (machine, held) = (self.machine.clone(), topic.clone());
             let oldest = blocking(move || machine.oldest(&held)).await?;
             if oldest.is_some_and(|oldest| oldest < before) {
-                let topic = topic.clone();
-                self.propose(Command::Expire { topic, before }).await?;
+                let expire = Command::Expire {
+                    topic: topic.clone(),
+                    before,
+                    author: self.own()?,
+                    time: self.now(),
+                };
+                self.propose(expire).await?;
             }
         }
         Ok(())
@@ -477,32 +489,47 @@ impl Inner {
         }
     }
 
-    /// Answers the one request `stream` carries, which `from` opened: reads it to its end, and
-    /// writes the answer. A request past the limit is answered refused; a stream that fails
-    /// before its end is left unanswered.
-    pub(crate) async fn serve(&self, from: &Principal, stream: net::BiStream) {
-        let net::BiStream { mut send, mut recv } = stream;
-        let answer = match read(&mut recv).await {
-            Ok(request) => self.handle(from, &request).await,
-            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+    /// Answers the one request `stream` carries, which `from` opened: reads its frame, and
+    /// writes the answer, or each page of the subscription it asks for until the stream ends. A
+    /// request past the limit is answered refused; a stream that fails before its frame is left
+    /// unanswered.
+    pub(crate) async fn serve(self: &Arc<Self>, from: &Principal, stream: net::BiStream) {
+        let (mut answers, mut requests) = framed(stream);
+        let answer = match requests.next().await {
+            Some(Ok(request)) => match decode::<Request>(&request) {
+                Ok(Request::Subscribe(asked)) => {
+                    return self.stream(from, asked, answers, requests).await;
+                }
+                request => self.answer(from, request).await,
+            },
+            Some(Err(error)) if error.kind() == io::ErrorKind::InvalidData => {
                 let refused = Failure::Rejected(format!("request refused: {error}"));
                 encode(&Err::<(), _>(refused))
             }
-            Err(error) => {
-                tracing::debug!(%from, error = %error, "log request unread");
+            unread => {
+                tracing::debug!(%from, ?unread, "log request unread");
                 return;
             }
         };
-        if let Err(error) = write(&mut send, &answer).await {
+        if let Err(error) = answers.send(answer.into()).await {
             tracing::debug!(%from, error = %error, "log answer unsent");
         }
     }
 
     /// Answers `request`, which `from` sent: the `log` of a host, or the operator.
     pub(crate) async fn handle(&self, from: &Principal, request: &[u8]) -> Vec<u8> {
-        match decode::<Request>(request) {
+        self.answer(from, decode::<Request>(request)).await
+    }
+
+    /// Answers `request`, which `from` sent, as it was decoded.
+    async fn answer(&self, from: &Principal, request: io::Result<Request>) -> Vec<u8> {
+        match request {
             Err(error) => {
                 let refused = Failure::Rejected(format!("malformed request: {error}"));
+                encode(&Err::<(), _>(refused))
+            }
+            Ok(Request::Subscribe(_)) => {
+                let refused = Failure::Rejected(String::from("a subscription is its own stream"));
                 encode(&Err::<(), _>(refused))
             }
             Ok(Request::Raft { to, rpc }) => self.rpc(from, &to, *rpc).await,
@@ -627,10 +654,6 @@ impl Inner {
         }
         match operation {
             Operation::Append(puts) => encode(&self.append(author, puts).await),
-            Operation::Get { topic, key } => {
-                let read = move |machine: &Machine, topic: &TopicName| machine.get(topic, &key);
-                encode(&self.read(author, topic, read).await)
-            }
             Operation::Keys {
                 topic,
                 after,
@@ -660,9 +683,13 @@ impl Inner {
                     how: Use::Produce,
                 });
             }
-            let length = put.key.len();
-            if length > MAX_KEY {
-                let reason = format!("key of {length} bytes exceeds {MAX_KEY}");
+            let (key, value) = (put.key.len(), put.value.as_ref().map_or(0, Vec::len));
+            if key > MAX_KEY {
+                let reason = format!("key of {key} bytes exceeds {MAX_KEY}");
+                return Err(Failure::Rejected(reason));
+            }
+            if value > MAX_VALUE {
+                let reason = format!("value of {value} bytes exceeds {MAX_VALUE}");
                 return Err(Failure::Rejected(reason));
             }
         }
@@ -672,8 +699,8 @@ impl Inner {
             puts,
         };
         let size = encode(&command).len();
-        if size > MAX_ENTRY {
-            let reason = format!("batch of {size} bytes exceeds {MAX_ENTRY}");
+        if size > MAX_BATCH {
+            let reason = format!("batch of {size} bytes exceeds {MAX_BATCH}");
             return Err(Failure::Rejected(reason));
         }
         match self.propose(command).await? {
@@ -739,6 +766,14 @@ impl Inner {
                 encode(&Err::<(), _>(Failure::Unavailable(reason)))
             }
         }
+    }
+
+    /// Returns this host's `log`, whom the events the log itself appends are of.
+    fn own(&self) -> Result<Principal, Failure> {
+        let host = self.member.host.parse::<Name>();
+        let host = host.map_err(|error| Failure::store(&error))?;
+        let component = Name::from_static(LOG);
+        Ok(Principal::Component(Placement { component, host }))
     }
 
     /// Returns the failure of an operation this store was to lead and does not.

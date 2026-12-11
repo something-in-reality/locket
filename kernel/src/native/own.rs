@@ -35,7 +35,8 @@ fn backoff(failures: u32) -> Duration {
 }
 
 /// Answers `message`, the values of `request` to `kernel`: applies the declaration [`Declare`]
-/// hands it, or answers [`Declared`] with the one it keeps.
+/// hands it and answers the IP addresses its endpoint holds, or answers [`Declared`] with the
+/// one it keeps.
 ///
 /// # Errors
 ///
@@ -52,7 +53,8 @@ pub(crate) fn handle(inner: &Inner, request: &Head, message: Message) -> Result<
         Declare::FUNCTION => {
             let Declare { signed } = message::decode::<Declare>(message)?.value;
             inner.declare(signed)?;
-            message::encode(Message::from(()))
+            let addresses = inner.endpoint.addresses().iter().map(ToString::to_string);
+            message::encode(Message::from(addresses.collect::<Vec<String>>()))
         }
         Declared::FUNCTION => message::encode(Message::from(inner.kept())),
         function => Err(Error::Reject(format!("`kernel` has no `{function}`"))),

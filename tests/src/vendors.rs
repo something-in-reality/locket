@@ -9,6 +9,8 @@ use bytes::Bytes;
 use http::{Method, StatusCode};
 use serde_json::{Value, json};
 
+mod google;
+
 /// The zone the Cloudflare account holds.
 pub const ZONE: &str = "example.org";
 
@@ -257,10 +259,11 @@ impl Google {
 }
 
 /// A Google Cloud project: its instances, their disks, its resource policies, networks, firewall
-/// rules, addresses, images and buckets by name, its objects by bucket and name, the uploads in
-/// progress, and each upload completed; each request of Compute Engine's API it was sent, by its
-/// path below the project; and the rows its billing export answers a query with, and each query
-/// it was sent.
+/// rules, addresses, images and buckets by name, each bucket's IAM policy, its objects by bucket
+/// and name, the uploads in progress, and each upload completed; its workload identity pools and
+/// their providers, and each access token its Security Token Service issued; each request of
+/// Compute Engine's API it was sent, by its path below the project; and the rows its billing
+/// export answers a query with, and each query it was sent.
 #[derive(Debug, Default)]
 pub struct Google {
     /// Each instance, by name.
@@ -283,12 +286,23 @@ pub struct Google {
     pub images: BTreeMap<String, Value>,
     /// Each bucket, by name.
     pub buckets: BTreeMap<String, Value>,
+    /// Each bucket's IAM policy, where one is set, by the bucket's name.
+    pub iam: BTreeMap<String, Value>,
     /// Each object, by its bucket and its name.
     pub objects: BTreeMap<(String, String), Vec<u8>>,
     /// Each upload in progress: its bucket, its name and its bytes so far.
     pub uploads: BTreeMap<String, (String, String, Vec<u8>)>,
     /// Each upload completed: its name and its bytes.
     pub uploaded: Vec<(String, Vec<u8>)>,
+    /// Each multipart upload of the XML API in progress, by its id: its bucket, its object, and
+    /// its parts by number.
+    pub(crate) parts: BTreeMap<String, (String, String, BTreeMap<u32, Vec<u8>>)>,
+    /// Each workload identity pool, by its id.
+    pub pools: BTreeMap<String, Value>,
+    /// Each provider of a pool, by the pool's id and its own.
+    pub providers: BTreeMap<(String, String), Value>,
+    /// Each access token the Security Token Service issued, with the principal it names.
+    pub(crate) tokens: BTreeMap<String, String>,
     /// The rows its billing export answers a query with.
     pub rows: Vec<Value>,
     /// Each query of the billing export it was sent.
@@ -378,8 +392,8 @@ impl Google {
                 )
             }
             "cloudresourcemanager.googleapis.com" => absent(path),
-            "iam.googleapis.com" if method == Method::GET => absent(path),
-            "iam.googleapis.com" => done(),
+            "iam.googleapis.com" => self.iam(request),
+            "sts.googleapis.com" => self.exchange(request),
             _ => self.storage(request),
         }
     }
@@ -715,9 +729,24 @@ impl Google {
                 None => absent(name),
             },
             (Method::DELETE, ["storage", "v1", "b", name]) => match self.buckets.remove(*name) {
-                Some(_) => empty(StatusCode::NO_CONTENT),
+                Some(_) => {
+                    self.iam.remove(*name);
+                    empty(StatusCode::NO_CONTENT)
+                }
                 None => absent(name),
             },
+            (Method::GET, ["storage", "v1", "b", name, "iam"])
+                if self.buckets.contains_key(*name) =>
+            {
+                answer(StatusCode::OK, &self.policy(name))
+            }
+            (Method::PUT, ["storage", "v1", "b", name, "iam"])
+                if self.buckets.contains_key(*name) =>
+            {
+                let policy = body(request);
+                self.iam.insert((*name).to_owned(), policy.clone());
+                answer(StatusCode::OK, &policy)
+            }
             (Method::DELETE, ["storage", "v1", "b", bucket, "o", object]) => {
                 match self
                     .objects
@@ -767,7 +796,8 @@ impl Google {
                 self.objects.insert((bucket, object.clone()), bytes);
                 answer(StatusCode::OK, &json!({ "name": object }))
             }
-            _ => absent(&path),
+            (_, ["storage" | "upload", ..]) => absent(&path),
+            _ => self.xml(request),
         }
     }
 }

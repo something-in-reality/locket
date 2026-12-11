@@ -24,8 +24,8 @@ futures.workspace = true
 getrandom.workspace = true
 tracing.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "rt-multi-thread", "sync", "time"] }
-# Tasks aborted when dropped.
-tokio-util = { workspace = true, features = ["rt"] }
+# Tasks aborted when dropped, and the frames of a stream between two hosts.
+tokio-util = { workspace = true, features = ["codec", "rt"] }
 # The topics and what each keeps, the declaration it follows, and the principals it stamps.
 schema.workspace = true
 # The kernel's endpoint, on which the log of each other kernel is reached.

@@ -1,11 +1,14 @@
-//! What the log holds and is asked to append: a [`Record`] at an [`Offset`], and a [`Put`],
-//! conditional on [`When`]. The log hands them to the kernel and to `object`.
+//! What the log holds, is asked to append, and yields: a [`Record`] at an [`Offset`]; a [`Put`],
+//! conditional on [`When`], and the [`Conflict`] of one whose condition does not hold; and an
+//! [`Item`] of a subscription from a [`Start`], which a [`Table`] folds.
 //!
 //! An event of one of locket's topics is put by [`Put::set`], [`Put::publish`] and
 //! [`Put::delete`], and read back as its type by [`Record::decode`].
 //!
-//! `log` runs on every host: a client everywhere, and the store on the `log` hosts.
+//! `log` runs on every host: a client everywhere, and the store on the `log` hosts. A kernel
+//! and a component fold a topic with the same [`Table`].
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::de::DeserializeOwned;
@@ -159,4 +162,196 @@ pub enum When {
     Absent,
     /// The key's newest event is at this offset.
     At(Offset),
+}
+
+/// Why a batch was not appended: one put's condition did not hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conflict {
+    /// The put, by its place in the batch.
+    pub index: u32,
+    /// The offset of its key's newest event; `None` where the key holds none.
+    pub newest: Option<Offset>,
+}
+
+/// The events a subscription begins with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Start {
+    /// Every event the topic holds, then every event appended, in order.
+    All,
+    /// The newest event of each key the topic holds, in order, then each event appended, less
+    /// any that a newer event of its key, read in the same batch, replaces.
+    Newest,
+}
+
+/// What a subscription yields, an event's value a `V`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Item<V = Vec<u8>> {
+    /// An event of the topic.
+    Event(Record<V>),
+    /// Every event of the subscription before this offset has been yielded. One follows the
+    /// events the topic held when the subscription was admitted, and one each batch read after;
+    /// each is at or above the one before.
+    Bookmark(Offset),
+}
+
+/// A topic folded to the newest event of each key, each value a `V`: what a subscription's
+/// items leave, applied in order.
+///
+/// A removal unbinds its key. A value that is no `V` binds its key to no value and keeps its
+/// offset, so the fold is a function of the topic alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Table<V> {
+    newest: BTreeMap<String, Record<V>>,
+    end: Offset,
+    caught_up: bool,
+}
+
+impl<V> Default for Table<V> {
+    fn default() -> Self {
+        Table {
+            newest: BTreeMap::new(),
+            end: Offset::default(),
+            caught_up: false,
+        }
+    }
+}
+
+impl<V> Table<V> {
+    /// Returns the newest event of `key`, where it binds a value.
+    pub fn get(&self, key: &str) -> Option<&Record<V>> {
+        self.newest.get(key).filter(|event| event.value.is_some())
+    }
+
+    /// Returns each key that binds a value and its newest event, in the keys' order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Record<V>)> {
+        let bound = self.newest.iter();
+        let bound = bound.filter(|(_, event)| event.value.is_some());
+        bound.map(|(key, event)| (key.as_str(), event))
+    }
+
+    /// Returns what a put of `key` requires for the key to be as the table holds it: its newest
+    /// event at the offset folded, or absent where the table holds none.
+    pub fn when(&self, key: &str) -> When {
+        let newest = self.newest.get(key);
+        newest.map_or(When::Absent, |event| When::At(event.offset))
+    }
+
+    /// Returns the offset every item folded is before: the one after the last event, or the
+    /// last bookmark's.
+    pub fn end(&self) -> Offset {
+        self.end
+    }
+
+    /// Returns whether a bookmark is folded: the table has held its topic as it stood.
+    pub fn caught_up(&self) -> bool {
+        self.caught_up
+    }
+}
+
+impl<V: DeserializeOwned> Table<V> {
+    /// Folds `item` in, and returns whether it is a bookmark: the table then holds its topic as
+    /// it stood before the bookmark's offset.
+    ///
+    /// # Errors
+    ///
+    /// Returns postcard's error where the item is an event whose value is not postcard of a
+    /// `V`. The event is folded: its key is bound to no value.
+    pub fn apply(&mut self, item: Item) -> Result<bool, postcard::Error> {
+        let event = match item {
+            Item::Bookmark(offset) => {
+                self.end = self.end.max(offset);
+                self.caught_up = true;
+                return Ok(true);
+            }
+            Item::Event(event) => event,
+        };
+        self.end = self.end.max(event.offset.next());
+        let Some(value) = &event.value else {
+            self.newest.remove(&event.key);
+            return Ok(false);
+        };
+        let (value, defect) = match crate::decode::<V>(value) {
+            Ok(value) => (Some(value), None),
+            Err(defect) => (None, Some(defect)),
+        };
+        let folded = Record {
+            topic: event.topic,
+            offset: event.offset,
+            key: event.key.clone(),
+            value,
+            author: event.author,
+            time: event.time,
+        };
+        self.newest.insert(event.key, folded);
+        defect.map_or(Ok(false), Err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kernel::Status;
+    use crate::test::{CLOUD, GUEST, declaration, status};
+    use crate::{Event as _, Name};
+
+    /// Returns the event of `host`'s status at `offset`: `value`, or its removal.
+    fn event(offset: u64, host: &Name, value: Option<Vec<u8>>) -> Item {
+        Item::Event(Record {
+            topic: Status::TOPIC,
+            offset: Offset::from(offset),
+            key: host.to_string(),
+            value,
+            author: Principal::Operator,
+            time: 0,
+        })
+    }
+
+    #[test]
+    fn a_table_is_the_fold_of_each_keys_newest_event() {
+        let declaration = declaration();
+        let (cloud, guest) = (status(&declaration, &CLOUD), status(&declaration, &GUEST));
+        let older = Status {
+            serial: None,
+            ..cloud.clone()
+        };
+        let items = [
+            event(0, &CLOUD, Some(crate::encode(&older))),
+            event(1, &GUEST, Some(crate::encode(&guest))),
+            event(4, &CLOUD, Some(crate::encode(&cloud))),
+            event(5, &GUEST, None),
+            Item::Bookmark(Offset::from(9)),
+        ];
+        let mut table = Table::<Status>::default();
+        let bookmarks = items.map(|item| table.apply(item).expect("a status"));
+        assert_eq!(bookmarks, [false, false, false, false, true]);
+        let newest = Record {
+            topic: Status::TOPIC,
+            offset: Offset::from(4),
+            key: CLOUD.to_string(),
+            value: Some(cloud),
+            author: Principal::Operator,
+            time: 0,
+        };
+        assert_eq!(
+            table.iter().collect::<Vec<_>>(),
+            [(CLOUD.as_str(), &newest)]
+        );
+        assert_eq!(table.when(CLOUD.as_str()), When::At(Offset::from(4)));
+        assert_eq!(table.when(GUEST.as_str()), When::Absent);
+        assert_eq!((table.end(), table.caught_up()), (Offset::from(9), true));
+    }
+
+    #[test]
+    fn a_value_of_another_type_binds_its_key_to_none_and_keeps_its_offset() {
+        let mut table = Table::<Status>::default();
+        let status = status(&declaration(), &CLOUD);
+        table
+            .apply(event(0, &CLOUD, Some(crate::encode(&status))))
+            .expect("a status");
+        let defect = table.apply(event(3, &CLOUD, Some(vec![0xff])));
+        assert!(defect.is_err());
+        assert_eq!(table.get(CLOUD.as_str()), None);
+        assert_eq!(table.when(CLOUD.as_str()), When::At(Offset::from(3)));
+        assert_eq!(table.end(), Offset::from(4));
+    }
 }

@@ -14,12 +14,12 @@ use std::process::ExitCode;
 use anstyle::{AnsiColor, Style};
 use anyhow::{Context as _, Result, anyhow};
 use clap::{Args, CommandFactory as _, Parser, Subcommand};
+use identity::{Root, Seed};
 use locket_cli::{
     Consent, Exit, HostRef, Machine, Moment, New, Operator, Query, Refusal, Release, Shown, Within,
     cost, credential, export_key, import_key, logs, moved, new_app, new_decide, new_locket,
     read_key, seal, ssh, status, update,
 };
-use identity::{Root, Seed};
 use manifest::SecretFile;
 use schema::Name;
 

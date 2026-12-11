@@ -15,8 +15,9 @@ interface kernel {
     }
 
     /// Applies `signed` where the locket's key signed it and its serial is above the one the
-    /// kernel keeps, and keeps it. The one kept, handed again, changes nothing.
-    declare: async func(signed: signed) -> result<_, error>;
+    /// kernel keeps, and keeps it. The one kept, handed again, changes nothing. Returns the IP
+    /// addresses the kernel's endpoint holds, as its status states them.
+    declare: async func(signed: signed) -> result<list<string>, error>;
 
     /// Returns the signed declaration the kernel keeps, or none.
     declared: async func() -> result<option<signed>, error>;

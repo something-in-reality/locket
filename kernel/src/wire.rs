@@ -12,6 +12,7 @@ use identity::EndpointId;
 use net::Incoming;
 use schema::{Error, Name, Result, native};
 use serde::{Deserialize, Serialize};
+use tokio::task::JoinSet;
 
 use crate::Message;
 use crate::inner::Inner;
@@ -68,9 +69,12 @@ pub(crate) async fn call(
 
 /// Hands each request that arrives at `endpoint` to the kernel `inner`, with the peer's
 /// principal, and each stream of the log's protocol from a member to its `log`. Returns once
-/// the endpoint is closed or the kernel dropped.
+/// the endpoint is closed or the kernel dropped, and ends each request and stream it handed on
+/// then: what the kernel holds for them is released as it stops.
 pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
+    let mut handed = JoinSet::new();
     while let Some(incoming) = endpoint.accept().await {
+        while handed.try_join_next().is_some() {}
         let Some(inner) = inner.upgrade() else {
             return;
         };
@@ -80,7 +84,7 @@ pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
                 message,
                 answer,
             } => {
-                tokio::spawn(async move {
+                handed.spawn(async move {
                     let answered = answered(&inner, peer, message).await;
                     drop(answer.send(answered));
                 });
@@ -89,7 +93,7 @@ pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
                 if alpn == log::ALPN {
                     let from = inner.principal(peer, &Name::from_static(native::LOG));
                     let log = inner.natives.log.clone();
-                    tokio::spawn(async move { log.serve(from, stream).await });
+                    handed.spawn(async move { log.serve(from, stream).await });
                 }
             }
             Incoming::BiStream { .. } => {}

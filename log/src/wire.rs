@@ -2,27 +2,75 @@
 //! postcard of `Result<T, Failure>`, where `T` is the answer each variant names.
 //!
 //! A request is one bidirectional stream of the protocol [`ALPN`](crate::ALPN) on the kernel's
-//! endpoint ([`Hosts`]): the client writes the postcard of the request and shuts its half; the
-//! server reads it to its end, writes the postcard of the answer, and shuts its half. A stream
-//! that ends unanswered is a host not reached.
+//! endpoint ([`Hosts`]), each way a sequence of frames, each the postcard of a value after its
+//! length ([`framed`]). The client writes the request as one frame. The server writes its answer
+//! as one frame, but to [`Request::Subscribe`], whose answer is a frame for its admission and one
+//! for each [`Page`] after, for as long as the client holds its half open. A stream that ends
+//! unanswered is a host not reached.
 //!
 //! [`Failure`]: crate::error::Failure
 
 use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
+
+use futures::{SinkExt as _, StreamExt as _};
 
 use openraft::raft::{AppendEntriesRequest, AppendError, AppendResult, ConflictHint, VoteRequest};
 use schema::declaration::Declaration;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
+use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 
 use crate::consensus::{LogId, Member, SnapshotMeta, Types, Vote};
+use crate::error::Failure;
 use crate::event::{Offset, Put};
+use schema::log::{Item, Start};
 use schema::{Principal, TopicName};
 
-/// The most bytes of a request or an answer.
+/// The most bytes of a frame: a request, an answer or a page.
 const LIMIT: usize = 64 << 20;
+
+/// The frames one side of a stream reads.
+pub(crate) type Reader = FramedRead<Pin<Box<dyn AsyncRead + Send + Sync>>, LengthDelimitedCodec>;
+
+/// The frames one side of a stream writes.
+pub(crate) type Writer = FramedWrite<Pin<Box<dyn AsyncWrite + Send + Sync>>, LengthDelimitedCodec>;
+
+/// Returns `stream` as the frames this side writes and those it reads, each of at most
+/// [`LIMIT`] bytes: a longer one read is [`io::ErrorKind::InvalidData`].
+pub(crate) fn framed(stream: net::BiStream) -> (Writer, Reader) {
+    let codec = || {
+        LengthDelimitedCodec::builder()
+            .max_frame_length(LIMIT)
+            .new_codec()
+    };
+    let net::BiStream { send, recv } = stream;
+    (
+        FramedWrite::new(send, codec()),
+        FramedRead::new(recv, codec()),
+    )
+}
+
+/// What a subscription's stream carries after its admission: the items read since, in order, or
+/// the failure that ends it.
+pub(crate) type Page = Result<Vec<Item>, Failure>;
+
+/// A subscription, as a client asks a `log` host for it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Subscribe {
+    /// Who subscribes, as the kernel names them.
+    pub(crate) author: Principal,
+    /// The topic.
+    pub(crate) topic: TopicName,
+    /// The key whose events alone are yielded, or every key.
+    pub(crate) key: Option<String>,
+    /// The events it begins with.
+    pub(crate) start: Start,
+    /// The offset no event yielded is before: zero, or where a subscription cut short resumes.
+    pub(crate) from: Offset,
+}
 
 /// A request to the log on a `log` host.
 #[derive(Debug, Serialize, Deserialize)]
@@ -52,6 +100,9 @@ pub(crate) enum Request {
         /// What they ask.
         operation: Operation,
     },
+    /// A subscription, from any kernel, whose author the kernel that sent it vouches for.
+    /// Answered with a [`Page`] of no items once it is admitted, then each page read.
+    Subscribe(Subscribe),
 }
 
 /// A store, as it answers [`Request::Identify`].
@@ -100,13 +151,6 @@ pub(crate) enum Rpc {
 pub(crate) enum Operation {
     /// Answered with a `Range<Offset>`.
     Append(Vec<Put>),
-    /// Answered with an `Option<Record>`.
-    Get {
-        /// The topic.
-        topic: TopicName,
-        /// The key.
-        key: String,
-    },
     /// Answered with a `Vec<String>`.
     Keys {
         /// The topic.
@@ -213,14 +257,33 @@ impl Hosts {
             .collect()
     }
 
+    /// Returns once the declaration held changes; never once none can.
+    pub(crate) async fn changed(&mut self) {
+        if self.declaration.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+
     /// Sends `request` to the log on `host`, and returns its answer.
     ///
     /// # Errors
     ///
-    /// [`io::ErrorKind::NotFound`] where the declaration lists no such host; the endpoint's or
-    /// the stream's error where the host is not reached; [`io::ErrorKind::UnexpectedEof`] where
-    /// the stream ends unanswered.
+    /// As [`Hosts::open`], and [`io::ErrorKind::UnexpectedEof`] where the stream ends
+    /// unanswered.
     pub(crate) async fn send(&self, host: &str, request: &[u8]) -> io::Result<Vec<u8>> {
+        let (_requests, mut answers) = self.open(host, request).await?;
+        let unanswered = || io::Error::new(io::ErrorKind::UnexpectedEof, "unanswered");
+        Ok(answers.next().await.ok_or_else(unanswered)??.to_vec())
+    }
+
+    /// Opens a stream to the log on `host`, writes `request`, and returns the stream: the half
+    /// the host reads, which ends the request once dropped, and the frames of its answer.
+    ///
+    /// # Errors
+    ///
+    /// [`io::ErrorKind::NotFound`] where the declaration lists no such host; the endpoint's or
+    /// the stream's error where the host is not reached.
+    pub(crate) async fn open(&self, host: &str, request: &[u8]) -> io::Result<(Writer, Reader)> {
         let id = self
             .declaration
             .borrow()
@@ -233,38 +296,8 @@ impl Hosts {
             )
         })?;
         let opened = self.endpoint.open(id.into(), crate::ALPN).await;
-        let net::BiStream { mut send, mut recv } = opened.map_err(io::Error::other)?;
-        write(&mut send, request).await?;
-        let answer = read(&mut recv).await?;
-        if answer.is_empty() {
-            let unanswered = "the stream ended unanswered";
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, unanswered));
-        }
-        Ok(answer)
+        let (mut requests, answers) = framed(opened.map_err(io::Error::other)?);
+        requests.send(request.to_vec().into()).await?;
+        Ok((requests, answers))
     }
-}
-
-/// Reads `recv` to its end: a request or an answer.
-///
-/// # Errors
-///
-/// The stream's error, or [`io::ErrorKind::InvalidData`] past [`LIMIT`] bytes.
-pub(crate) async fn read(recv: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    recv.take(LIMIT as u64 + 1).read_to_end(&mut bytes).await?;
-    if bytes.len() > LIMIT {
-        let past = format!("past the limit of {LIMIT} bytes");
-        return Err(io::Error::new(io::ErrorKind::InvalidData, past));
-    }
-    Ok(bytes)
-}
-
-/// Writes `bytes` to `send`, and shuts it.
-///
-/// # Errors
-///
-/// The stream's error.
-pub(crate) async fn write(send: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Result<()> {
-    send.write_all(bytes).await?;
-    send.shutdown().await
 }

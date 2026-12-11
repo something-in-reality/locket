@@ -26,7 +26,7 @@ use futures::stream::{self, BoxStream};
 use futures::{FutureExt as _, StreamExt as _};
 use identity::{EndpointId, RelayUrl};
 use iroh::address_lookup::{self, AddressLookup, EndpointInfo, Item};
-use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt, presets};
+use iroh::endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream, VarInt, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{EndpointAddr, RelayConfig, RelayMap, RelayMode, TransportAddr, Watcher as _};
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,12 @@ const CONNECT: Duration = Duration::from_secs(30);
 
 /// The bytes of a head, an answer or a chunk at most.
 const LIMIT: usize = 64 << 20;
+
+/// The most streams of each direction a peer holds open on one connection at a time: QUIC's
+/// concurrent stream limit, which iroh leaves at 100. A stream opened past it waits for one to
+/// end. A connection carries each subscription of the log between two hosts as a stream that
+/// stays open.
+const STREAMS: u32 = 4096;
 
 /// The bytes that name a stream: its message's id and its index, little-endian.
 const NAME: usize = 12;
@@ -131,7 +137,13 @@ impl Iroh {
             #[cfg(feature = "test-utils")]
             loopback,
         } = builder;
-        let iroh = iroh::Endpoint::builder(presets::Minimal).secret_key(key);
+        let transport = QuicTransportConfig::builder()
+            .max_concurrent_bidi_streams(VarInt::from_u32(STREAMS))
+            .max_concurrent_uni_streams(VarInt::from_u32(STREAMS))
+            .build();
+        let iroh = iroh::Endpoint::builder(presets::Minimal)
+            .secret_key(key)
+            .transport_config(transport);
         #[cfg(feature = "test-utils")]
         if let Some(loopback) = loopback {
             let iroh = iroh

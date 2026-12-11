@@ -38,9 +38,9 @@ use futures::{FutureExt as _, StreamExt as _};
 use http_body_util::Full;
 use identity::{Credential, EndpointId, Names, Root, Seed};
 use kernel::{Directories, Kernel, Message};
-use object_store::ObjectStoreExt as _;
 use log::{Item, Offset};
 use manifest::{Evaluated, Evaluation, Keys, SecretFile};
+use object_store::ObjectStoreExt as _;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use schema::declaration::{Built, Component, Declaration, Grants, Platform, Signed, Source, World};
@@ -107,6 +107,24 @@ pub fn seeds() -> Vec<u64> {
             seeds.collect::<Result<_, _>>().expect("a seed is a number")
         },
     )
+}
+
+/// Runs `run` to its end on a runtime of its own, as `#[tokio::test(start_paused = true)]` runs a
+/// test's, whose randomness is drawn from `seed`: the order it wakes the receivers of a channel
+/// in, and the branch `select!` polls first. A simulation of `seed` run on it is a function of
+/// `seed`.
+///
+/// # Panics
+///
+/// Panics where the runtime is not built.
+pub fn run<T>(seed: u64, run: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .rng_seed(tokio::runtime::RngSeed::from_bytes(&seed.to_le_bytes()))
+        .build()
+        .expect("the runtime is built")
+        .block_on(run)
 }
 
 /// The TCP ports a simulation's edge listens on: `reverse-proxy`'s HTTPS and HTTP, and the

@@ -12,9 +12,17 @@
 //! once per call of `apply`, before its entries are answered. `apply` reads no clock: an entry
 //! carries the time its leader chose.
 //!
+//! A topic that keeps its newest events holds one event of each key, the empty key's too. A topic
+//! that keeps a period holds each key's removal for a period after the key's newest event
+//! expires: the expiry appends it, so a fold of the topic that began before the expiry and one
+//! that begins after hold the same keys.
+//!
+//! A subscription reads a topic through a [`Cut`], the topic as one snapshot of the store holds
+//! it, a page at a time, and is woken by the topic's end ([`Machine::follow`]).
+//!
 //! A snapshot is a file of length-prefixed frames, written, sent and read one event at a time.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -76,6 +84,12 @@ const PARTIAL: &str = ".partial";
 
 /// The most bytes a batch of a pass or an install holds before it is committed.
 const BATCH: usize = 4 << 20;
+
+/// The most events of one page of a [`Cut`].
+const PAGE_EVENTS: usize = 256;
+
+/// The most bytes of events one page of a [`Cut`] reads.
+const PAGE_BYTES: usize = 4 << 20;
 
 /// The longest key of an event, in bytes: fjall's longest key, less the prefix of
 /// [`index_key`].
@@ -145,6 +159,9 @@ pub(crate) struct Machine {
     switch: Arc<RwLock<()>>,
     /// The offset the next event takes, published once the events before it are durable.
     end: Arc<watch::Sender<Offset>>,
+    /// The same offset, published for each topic a receiver follows as an apply appends to the
+    /// topic.
+    ends: Arc<Mutex<HashMap<TopicName, watch::Sender<Offset>>>>,
     /// Held while the newest snapshot is chosen, its file retired, or opened.
     saving: Arc<Mutex<()>>,
 }
@@ -179,6 +196,7 @@ impl Machine {
             generation: Arc::new(AtomicU64::new(generation)),
             switch: Arc::default(),
             end: Arc::new(watch::channel(next).0),
+            ends: Arc::default(),
             saving: Arc::default(),
         };
         machine.drop_generations(|other| other != generation)?;
@@ -188,6 +206,45 @@ impl Machine {
     /// Returns the offset the next event takes, as each apply moves it.
     pub(crate) fn end(&self) -> watch::Receiver<Offset> {
         self.end.subscribe()
+    }
+
+    /// Returns the offset the next event takes, as each apply that appends to `topic` moves
+    /// it.
+    pub(crate) fn follow(&self, topic: &TopicName) -> watch::Receiver<Offset> {
+        let mut ends = self.ends.lock().unwrap_or_else(PoisonError::into_inner);
+        let end = ends
+            .entry(topic.clone())
+            .or_insert_with(|| watch::channel(*self.end.borrow()).0);
+        end.subscribe()
+    }
+
+    /// Publishes `next`, the offset the next event takes, for all to see, and to the followers
+    /// of each topic `appended` names, or of every topic where it is `None`; forgets each topic
+    /// no receiver follows.
+    fn publish(&self, next: Offset, appended: Option<&BTreeSet<TopicName>>) {
+        self.end.send_replace(next);
+        let mut ends = self.ends.lock().unwrap_or_else(PoisonError::into_inner);
+        ends.retain(|topic, end| {
+            if appended.is_none_or(|appended| appended.contains(topic)) {
+                end.send_replace(next);
+            }
+            end.receiver_count() > 0
+        });
+    }
+
+    /// Returns `topic` as the store holds it now.
+    pub(crate) fn cut(&self, topic: &TopicName) -> io::Result<Cut> {
+        let _reading = self.reading();
+        let view = self.db.snapshot();
+        Ok(Cut {
+            end: counters_in(&view, &self.state)?.next,
+            events: self.existing(&self.name(EVENTS, topic))?,
+            index: self.existing(&self.name(KEYS, topic))?,
+            generation: self.generation.load(Ordering::SeqCst),
+            machine: self.clone(),
+            topic: topic.clone(),
+            view,
+        })
     }
 
     /// Returns the name of `topic`'s keyspace of `kind` in the current generation.
@@ -229,15 +286,6 @@ impl Machine {
             }
         }
         Ok(())
-    }
-
-    /// Returns the newest event of `key` on `topic`, or `None` where the key holds none.
-    pub(crate) fn get(&self, topic: &TopicName, key: &str) -> io::Result<Option<Record>> {
-        let _reading = self.reading();
-        let Some((offset, stored)) = self.newest(topic, key)? else {
-            return Ok(None);
-        };
-        Ok(Some(stored.event(topic, offset)))
     }
 
     /// Returns up to `limit` of the keys of `topic` whose newest event holds a value, in order,
@@ -335,8 +383,9 @@ impl Machine {
     fn apply_all(&self, entries: Vec<EntryResponder<Types>>) -> io::Result<Answers> {
         let mut counters = counters_in(&self.db.snapshot(), &self.state)?;
         let mut answers = Vec::new();
+        let mut appended = BTreeSet::new();
         for (entry, responder) in entries {
-            let outcome = self.apply(entry, &mut counters)?;
+            let outcome = self.apply(entry, &mut counters, &mut appended)?;
             if let Some(responder) = responder {
                 answers.push((responder, outcome));
             }
@@ -344,13 +393,18 @@ impl Machine {
         self.db
             .persist(PersistMode::SyncAll)
             .map_err(io::Error::other)?;
-        self.end.send_replace(counters.next);
+        self.publish(counters.next, Some(&appended));
         Ok(answers)
     }
 
     /// Applies `entry`, committing its id and the `counters` it leaves in the batch of its last
-    /// effects, and returns its outcome.
-    fn apply(&self, entry: Entry, counters: &mut Counters) -> io::Result<Outcome> {
+    /// effects, and returns its outcome; adds each topic it appends to to `appended`.
+    fn apply(
+        &self,
+        entry: Entry,
+        counters: &mut Counters,
+        appended: &mut BTreeSet<TopicName>,
+    ) -> io::Result<Outcome> {
         let log_id = entry.log_id();
         let mut batch = self.db.batch();
         let outcome = match entry.payload {
@@ -361,7 +415,12 @@ impl Machine {
                 Outcome::Applied
             }
             EntryPayload::Normal(Command::Append { author, time, puts }) => {
-                self.append(&mut batch, counters, &author, time, puts)?
+                let topics: Vec<TopicName> = puts.iter().map(|put| put.topic.clone()).collect();
+                let outcome = self.append(&mut batch, counters, &author, time, puts)?;
+                if matches!(outcome, Outcome::Appended(_)) {
+                    appended.extend(topics);
+                }
+                outcome
             }
             EntryPayload::Normal(Command::Retention { topic, keep }) => {
                 if keep == Retention::Compact {
@@ -375,8 +434,14 @@ impl Machine {
                 }
                 Outcome::Applied
             }
-            EntryPayload::Normal(Command::Expire { topic, before }) => {
-                self.expire(&topic, before)?;
+            EntryPayload::Normal(Command::Expire {
+                topic,
+                before,
+                author,
+                time,
+            }) => {
+                self.expire(counters, &topic, before, &author, time)?;
+                appended.insert(topic);
                 Outcome::Applied
             }
         };
@@ -433,8 +498,7 @@ impl Machine {
         }
         let mut keeps = BTreeMap::new();
         for (topic, offset, stored) in events {
-            let superseded = !stored.key.is_empty()
-                && self.kept(&mut keeps, &topic)? == Retention::Compact
+            let superseded = self.kept(&mut keeps, &topic)? == Retention::Compact
                 && newest.get(&(topic.clone(), stored.key.clone())) != Some(&offset);
             if !superseded {
                 let keyspace = self.keyspace(&self.name(EVENTS, &topic))?;
@@ -445,7 +509,6 @@ impl Machine {
             let index = self.keyspace(&self.name(KEYS, &topic))?;
             let previous = index.get(index_key(&key)).map_err(io::Error::other)?;
             if let Some(previous) = previous
-                && !key.is_empty()
                 && self.kept(&mut keeps, &topic)? == Retention::Compact
             {
                 batch.remove(&self.keyspace(&self.name(EVENTS, &topic))?, previous);
@@ -470,7 +533,7 @@ impl Machine {
         Ok(keep)
     }
 
-    /// Removes each event of `topic` that is not its key's newest, but those of the empty key.
+    /// Removes each event of `topic` that is not its key's newest.
     fn supersede(&self, topic: &TopicName) -> io::Result<()> {
         let (Some(index), Some(events)) = (
             self.existing(&self.name(KEYS, topic))?,
@@ -482,7 +545,7 @@ impl Machine {
         for item in events.iter() {
             let (key, value) = item.into_inner().map_err(io::Error::other)?;
             let name = decode::<Stored>(&value)?.key;
-            if !name.is_empty() && newest_in(&index, &name)? != Some(offset_of(&key)?) {
+            if newest_in(&index, &name)? != Some(offset_of(&key)?) {
                 pass.remove(&events, key.to_vec())?;
             }
         }
@@ -490,12 +553,28 @@ impl Machine {
     }
 
     /// Removes the events of `topic` stamped before `before`: from its oldest, up to the first
-    /// stamped at or after, as times rise with offsets.
-    fn expire(&self, topic: &TopicName, before: u64) -> io::Result<()> {
-        let Some(events) = self.existing(&self.name(EVENTS, topic))? else {
+    /// stamped at or after, as times rise with offsets. Where one is its key's newest and holds
+    /// a value, appends the key's removal as `author`'s, at the next offset, stamped with `time`
+    /// or the log's time where that is later; where it is the key's removal, the key holds no
+    /// event after.
+    ///
+    /// Each batch of the pass commits the `counters` it leaves, so a pass repeated after a crash
+    /// appends each removal once, at the offset it would have taken.
+    fn expire(
+        &self,
+        counters: &mut Counters,
+        topic: &TopicName,
+        before: u64,
+        author: &Principal,
+        time: u64,
+    ) -> io::Result<()> {
+        let (Some(index), Some(events)) = (
+            self.existing(&self.name(KEYS, topic))?,
+            self.existing(&self.name(EVENTS, topic))?,
+        ) else {
             return Ok(());
         };
-        let index = self.existing(&self.name(KEYS, topic))?;
+        counters.clock = counters.clock.max(time);
         let mut pass = Pass::new(&self.db);
         for item in events.iter() {
             let (key, value) = item.into_inner().map_err(io::Error::other)?;
@@ -503,13 +582,26 @@ impl Machine {
             if stored.time >= before {
                 break;
             }
-            let offset = offset_of(&key)?;
             pass.remove(&events, key.to_vec())?;
-            if let Some(index) = &index
-                && newest_in(index, &stored.key)? == Some(offset)
-            {
-                pass.remove(index, index_key(&stored.key))?;
+            if newest_in(&index, &stored.key)? != Some(offset_of(&key)?) {
+                continue;
             }
+            if stored.value.is_none() {
+                pass.remove(&index, index_key(&stored.key))?;
+                continue;
+            }
+            let offset = counters.next;
+            counters.next = offset.next();
+            let removal = Stored {
+                key: stored.key,
+                value: None,
+                author: author.clone(),
+                time: counters.clock,
+            };
+            pass.set(&index, index_key(&removal.key), to_key(offset).to_vec())?;
+            pass.set(&self.state, NEXT.into(), encode(&counters.next))?;
+            pass.set(&self.state, CLOCK.into(), encode(&counters.clock))?;
+            pass.insert(&events, to_key(offset).to_vec(), encode(&removal))?;
         }
         pass.flush()
     }
@@ -652,7 +744,7 @@ impl Machine {
         batch.insert(&self.state, SNAPSHOT, encode(&(meta, &name)));
         batch.commit().map_err(io::Error::other)?;
         self.generation.store(generation, Ordering::SeqCst);
-        self.end.send_replace(counters.next);
+        self.publish(counters.next, None);
         self.drop_generations(|other| other != generation)?;
         self.retire(&name)
     }
@@ -789,6 +881,132 @@ impl RaftSnapshotBuilder<Types> for Builder {
         let (machine, view, generation) =
             (self.machine.clone(), self.view.clone(), self.generation);
         blocking(move || machine.build(&view, generation)).await
+    }
+}
+
+/// A topic as one snapshot of the store holds it: its events before [`Cut::end`], read a page
+/// at a time.
+pub(crate) struct Cut {
+    machine: Machine,
+    view: fjall::Snapshot,
+    /// The generation the snapshot is of.
+    generation: u64,
+    topic: TopicName,
+    events: Option<Keyspace>,
+    index: Option<Keyspace>,
+    /// The offset the log's next event takes: every event the cut holds is before it.
+    pub(crate) end: Offset,
+}
+
+/// Where the next page of a [`Cut`] begins.
+#[derive(Debug)]
+pub(crate) enum Cursor {
+    /// At the first event at or after this offset.
+    From(Offset),
+    /// At the event at the first of these offsets, which ascend; each after is read in turn.
+    Each(VecDeque<Offset>),
+}
+
+impl Cut {
+    /// Returns the cursor of the newest event of each key, or of `key` alone, that is at or
+    /// after `from`.
+    pub(crate) fn newest(&self, key: Option<&str>, from: Offset) -> io::Result<Cursor> {
+        let _reading = self.current()?;
+        let Some(index) = &self.index else {
+            return Ok(Cursor::Each(VecDeque::new()));
+        };
+        let mut offsets = Vec::new();
+        match key {
+            Some(key) => {
+                let newest = self.view.get(index, index_key(key));
+                offsets.extend(newest.map_err(io::Error::other)?);
+            }
+            None => {
+                for item in self.view.iter(index) {
+                    offsets.push(item.value().map_err(io::Error::other)?);
+                }
+            }
+        }
+        let offsets = offsets.iter().map(|offset| offset_of(offset));
+        let mut offsets: Vec<Offset> = offsets.collect::<io::Result<_>>()?;
+        offsets.retain(|offset| *offset >= from);
+        offsets.sort_unstable();
+        Ok(Cursor::Each(offsets.into()))
+    }
+
+    /// Returns the next page of the events at `cursor`, in order, and the cursor of the page
+    /// after, or `None` once every event of the cut is read: of the events of `key` alone where
+    /// given, and of each key's newest alone where `newest`.
+    ///
+    /// # Errors
+    ///
+    /// The store's error, and [`io::ErrorKind::NotFound`] once a snapshot installed has replaced
+    /// the store the cut is of.
+    pub(crate) fn page(
+        &self,
+        cursor: Cursor,
+        key: Option<&str>,
+        newest: bool,
+    ) -> io::Result<(Vec<Record>, Option<Cursor>)> {
+        let _reading = self.current()?;
+        let Some(events) = &self.events else {
+            return Ok((Vec::new(), None));
+        };
+        let mut page = Vec::new();
+        let mut bytes = 0;
+        let mut full = |page: &Vec<Record>, read: usize| {
+            bytes += read;
+            page.len() >= PAGE_EVENTS || bytes >= PAGE_BYTES
+        };
+        match cursor {
+            Cursor::Each(mut offsets) => {
+                while let Some(offset) = offsets.pop_front() {
+                    let stored = self.view.get(events, to_key(offset));
+                    let Some(stored) = stored.map_err(io::Error::other)? else {
+                        continue;
+                    };
+                    page.push(decode::<Stored>(&stored)?.event(&self.topic, offset));
+                    if full(&page, stored.len()) && !offsets.is_empty() {
+                        return Ok((page, Some(Cursor::Each(offsets))));
+                    }
+                }
+            }
+            Cursor::From(from) => {
+                for item in self.view.range(events, to_key(from)..to_key(self.end)) {
+                    let (at, stored) = item.into_inner().map_err(io::Error::other)?;
+                    let offset = offset_of(&at)?;
+                    let event: Stored = decode(&stored)?;
+                    if key.is_none_or(|key| key == event.key)
+                        && (!newest || self.is_newest(&event.key, offset)?)
+                    {
+                        page.push(event.event(&self.topic, offset));
+                    }
+                    if full(&page, stored.len()) {
+                        return Ok((page, Some(Cursor::From(offset.next()))));
+                    }
+                }
+            }
+        }
+        Ok((page, None))
+    }
+
+    /// Returns whether the newest event of `key` the cut holds is at `offset`.
+    fn is_newest(&self, key: &str, offset: Offset) -> io::Result<bool> {
+        let Some(index) = &self.index else {
+            return Ok(false);
+        };
+        let newest = self.view.get(index, index_key(key));
+        Ok(newest.map_err(io::Error::other)?.as_deref() == Some(&to_key(offset)[..]))
+    }
+
+    /// Returns a guard that keeps the store the cut is of until it is dropped.
+    fn current(&self) -> io::Result<RwLockReadGuard<'_, ()>> {
+        let reading = self.machine.reading();
+        if self.machine.generation.load(Ordering::SeqCst) != self.generation {
+            let replaced = "a snapshot replaced the store";
+            return Err(io::Error::new(io::ErrorKind::NotFound, replaced));
+        }
+        Ok(reading)
     }
 }
 
