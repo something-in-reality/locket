@@ -14,7 +14,7 @@
 //! changed it before it failed; the switch's failure is published with
 //! the job's last lines, and the Mac changes again only at a switch to another system.
 
-use locket::schema::nix::{Stage, StorePath};
+use locket::schema::nix::{Stage, StorePath, SwitchError};
 
 /// The label of the launchd job that runs the activation of the system the profile names.
 pub const LABEL: &str = "org.nixos.locket-activate";
@@ -74,12 +74,13 @@ pub fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> S
             (Job::Running, _, _) => Step::Poll,
             (_, true, _) => Step::Publish(Stage::Done(Ok(()))),
             (Job::Failed(why), false, true) => {
-                Step::Publish(Stage::Done(Err(format!("activation failed: {why}"))))
+                Step::Publish(Stage::Done(Err(SwitchError::Activation {
+                    result: why.clone(),
+                })))
             }
-            (Job::Ended, false, true) => {
-                let runs = format!("activated, and the host runs `{}`", observed.current);
-                Step::Publish(Stage::Done(Err(runs)))
-            }
+            (Job::Ended, false, true) => Step::Publish(Stage::Done(Err(SwitchError::Runs {
+                current: observed.current.clone(),
+            }))),
             (_, false, false) => Step::Activate,
         },
     }
@@ -208,7 +209,7 @@ mod tests {
 
     #[test]
     fn a_switch_that_ended_is_not_begun_again() {
-        for outcome in [Ok(()), Err("exit status 1".to_owned())] {
+        for outcome in [Ok(()), Err(SwitchError::Unconfirmed)] {
             let ended = observed(OLD, true, true, Job::Ended);
             assert_eq!(step(Some(Stage::Done(outcome)), ended), Step::Wait);
         }

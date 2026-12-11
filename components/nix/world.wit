@@ -2,7 +2,7 @@ package locket:nix-component;
 
 /// Makes what the declaration states of its builder's platforms: is told each declaration of
 /// `locket:declaration@2`, realises each store path the builder makes and its store lacks through
-/// `locket:proc`, roots it, and publishes each build on `locket:build@1`; serves its store through
+/// `locket:proc`, roots it, and publishes each build on `locket:build@2`; serves its store through
 /// `locket:nix/store` to the hosts that fetch from it.
 world nix {
     import wasi:filesystem/preopens@0.3.2;

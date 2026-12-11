@@ -29,7 +29,7 @@ pub struct Status {
 }
 
 impl Event for Status {
-    const TOPIC: TopicName = TopicName::from_static("locket:status@2");
+    const TOPIC: TopicName = TopicName::from_static("locket:status@3");
     type Key = Name;
 
     fn key(&self) -> Name {
@@ -42,13 +42,58 @@ impl Event for Status {
 pub enum State {
     /// It serves requests.
     Running,
-    /// It is not loaded yet, and why.
-    Waiting(String),
+    /// Its instance loads.
+    Loading,
+    /// Its WebAssembly's file is not on the host yet.
+    Missing {
+        /// The file.
+        file: String,
+    },
     /// It trapped or failed to load, and is restarted with backoff.
-    Restarting(String),
+    Restarting(Ended),
     /// Its instance of an earlier statement serves requests, and the instance of the statement
-    /// the declaration makes is not loaded yet, and why. It is loaded again with backoff.
-    Replacing(String),
+    /// the declaration makes loads, or failed as stated and is loaded again with backoff.
+    Replacing(Option<Ended>),
+}
+
+/// Why an instance of a component ended, or did not load: wasmtime's or the system's report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
+pub enum Ended {
+    /// The kernel stopped.
+    #[error("the kernel stopped")]
+    Stopped,
+    /// The component is native, and is not loaded.
+    #[error("a native component is not loaded")]
+    Native,
+    /// The component is of the release, and the kernel has none.
+    #[error("the kernel has no release")]
+    Unreleased,
+    /// Its WebAssembly's file does not read.
+    #[error("reading `{file}` failed: {report}")]
+    Read {
+        /// The file.
+        file: String,
+        /// Why.
+        report: String,
+    },
+    /// Its WebAssembly is no component.
+    #[error("compiling failed: {0}")]
+    Compile(String),
+    /// An import is not linked.
+    #[error("linking failed: {0}")]
+    Link(String),
+    /// Its state is not made.
+    #[error("its state is not made: {0}")]
+    State(String),
+    /// The instance does not start.
+    #[error("instantiating failed: {0}")]
+    Instantiate(String),
+    /// An export does not resolve.
+    #[error("its exports do not resolve: {0}")]
+    Exports(String),
+    /// The instance trapped, or its `wasi:cli/run` returned an error.
+    #[error("it trapped: {0}")]
+    Trap(String),
 }
 
 /// A line a component wrote to standard error.
@@ -80,8 +125,8 @@ mod tests {
         expect![[r#"
             Declare 9107caf6f173e0f0
             Declared ae7e02864c3264af
-            Status 38521e8dc4cfc7c7
-            State 178a6a11b0fc9721
+            Status cb45cb1cfcf7d522
+            State 56b8b13f1cf2003e
             Diagnostic 468167a47749db33
         "#]]
         .assert_eq(&schemas!(Declare, Declared, Status, State, Diagnostic));

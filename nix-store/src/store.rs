@@ -168,12 +168,12 @@ pub async fn import(content: StreamReader<u8>) -> Result<()> {
 ///
 /// Returns the reached store's refusal, which ends the fetch; [`Error::Locket`] with
 /// [`Retry`](locket::schema::Error::Retry) where it does not answer now or its export ends with
-/// `retry`; and [`Error::Unfetched`] where the host's store does not take what it fetches. Each
+/// `retry`; and [`Error::Fetch`] where the host's store does not take what it fetches. Each
 /// but the refusal is transient.
 pub async fn fetch(paths: &[StorePath]) -> Result<()> {
     let local = |error: Error| match error {
         error @ Error::Locket(_) => error,
-        error => Error::Unfetched(Box::new(error)),
+        error => Error::Fetch(Box::new(error)),
     };
     let lacking = missing(paths).await.map_err(local)?;
     if lacking.is_empty() {

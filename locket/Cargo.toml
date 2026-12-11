@@ -12,11 +12,11 @@ workspace = true
 
 [features]
 # `tcp`: a listener and a connection over `wasi:sockets`, as tokio's I/O traits.
-sockets = ["dep:wasip3", "dep:tokio"]
+sockets = ["dep:tokio"]
 # `http`: requests through `wasi:http/client`.
-http = ["dep:wasip3", "dep:http", "dep:http-body-util", "dep:bytes", "dep:serde_json"]
+http = ["dep:http", "dep:http-body-util", "dep:bytes", "dep:serde_json"]
 # `filesystem`: the directories a component is granted, and `wasi:filesystem`'s errors.
-filesystem = ["dep:wasip3"]
+filesystem = []
 # `test-utils`: the canonical locket as values (`schema::test`), for unit tests.
 test-utils = ["schema/test-utils"]
 
@@ -26,7 +26,8 @@ schema.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 wit-bindgen.workspace = true
-wasip3 = { workspace = true, optional = true }
+wasip3.workspace = true
+backon.workspace = true
 tokio = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }

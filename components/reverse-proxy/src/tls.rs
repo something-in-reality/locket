@@ -14,7 +14,7 @@ use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 
-use crate::Error;
+use crate::{Error, order};
 
 /// The ALPN protocol of TLS-ALPN-01.
 pub(crate) const ACME_TLS: &[u8] = b"acme-tls/1";
@@ -134,12 +134,13 @@ pub(crate) fn config(certificates: Arc<Certificates>) -> Result<Arc<ServerConfig
 ///
 /// # Errors
 ///
-/// Returns [`Error::Chain`] where the chain is not PEM, and [`Error::Unsigned`] where `key` is
+/// Returns [`Error::Tls`] where the chain is not PEM, and [`Error::Unsigned`] where `key` is
 /// not its certificate's.
 fn certified(chain: &str, key: PrivatePkcs8KeyDer<'static>) -> Result<Arc<CertifiedKey>, Error> {
     let chain = CertificateDer::pem_slice_iter(chain.as_bytes())
         .collect::<Result<Vec<_>, _>>()
-        .map_err(Error::Chain)?;
+        .map_err(|error| rustls::Error::General(error.to_string()))?;
+    let chain = Ok::<_, Error>(chain)?;
     let certified = CertifiedKey::from_der(chain, key.into(), &provider());
     Ok(Arc::new(certified.map_err(Error::Unsigned)?))
 }
@@ -149,17 +150,19 @@ fn certified(chain: &str, key: PrivatePkcs8KeyDer<'static>) -> Result<Arc<Certif
 ///
 /// # Errors
 ///
-/// Returns [`Error::Challenge`] where `name` is not a DNS name.
+/// Returns [`Error::Order`] where `name` is not a DNS name.
 fn challenge(
     name: &str,
     digest: &[u8; 32],
     key: PrivatePkcs8KeyDer<'static>,
 ) -> Result<Arc<CertifiedKey>, Error> {
-    let pair = rcgen::KeyPair::try_from(&key).map_err(Error::Challenge)?;
-    let mut params =
-        rcgen::CertificateParams::new(vec![name.to_owned()]).map_err(Error::Challenge)?;
+    let pair = rcgen::KeyPair::try_from(&key).map_err(order("challenge certificate"))?;
+    let mut params = rcgen::CertificateParams::new(vec![name.to_owned()])
+        .map_err(order("challenge certificate"))?;
     params.custom_extensions = vec![rcgen::CustomExtension::new_acme_identifier(digest)];
-    let certificate = params.self_signed(&pair).map_err(Error::Challenge)?;
+    let certificate = params
+        .self_signed(&pair)
+        .map_err(order("challenge certificate"))?;
     // The certificate is self-signed with `key`, and its critical `acmeIdentifier` is one webpki
     // does not parse, so the pair is made without `CertifiedKey::from_der`'s check of it.
     let signing = provider()

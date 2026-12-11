@@ -22,7 +22,7 @@ use locket::tcp::Listener;
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use wasip3::filesystem::types::{Descriptor, DescriptorFlags, OpenFlags, PathFlags};
 
-use crate::{Error, RELAY_CHAIN, RELAY_KEY};
+use crate::{Error, RELAY_CHAIN, RELAY_KEY, order};
 
 /// The header of the endpoint's id in the relay's request of admission.
 const ENDPOINT_ID: &str = "x-iroh-endpoint-id";
@@ -110,7 +110,7 @@ pub(crate) async fn admit(admitted: Rc<Admitted>, port: u16) -> Error {
             }
         });
     }
-    Error::Ended(port)
+    Error::Connection(format!("listener on port {port} ended").into())
 }
 
 /// Writes the certificate `chain` of the relay's name and its private key `key` into the state
@@ -119,9 +119,9 @@ pub(crate) async fn admit(admitted: Rc<Admitted>, port: u16) -> Error {
 /// # Errors
 ///
 /// Returns [`Error::Locket`] where the directory is not granted or a file is not written, and
-/// [`Error::Challenge`] where the key does not encode.
+/// [`Error::Order`] where the key does not encode.
 pub(crate) async fn write(chain: &str, key: &PrivatePkcs8KeyDer<'_>) -> Result<(), Error> {
-    let key = rcgen::KeyPair::try_from(key).map_err(Error::Challenge)?;
+    let key = rcgen::KeyPair::try_from(key).map_err(order("challenge certificate"))?;
     let directory = directory(STATE)?;
     replace(&directory, RELAY_KEY, key.serialize_pem().into_bytes()).await?;
     replace(&directory, RELAY_CHAIN, chain.as_bytes().to_vec()).await

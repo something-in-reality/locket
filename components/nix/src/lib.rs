@@ -2,7 +2,7 @@
 //!
 //! Told each declaration of `locket:declaration@2`, it takes each store path the builder makes
 //! ([`Declaration::builds`]) that its store lacks, in turn, as [`due`] states of the path's
-//! build on `locket:build@1`: a build of the declaration's serial that failed stands, one that
+//! build on `locket:build@2`: a build of the declaration's serial that failed stands, one that
 //! ended `Ok` is begun again, since the store lacks what it made, as a builder made again does;
 //! and any other is begun or resumed. It realises the derivation with nix's own substituters
 //! ([`build::arguments`]), roots the output, and publishes the build's end: done, or why it
@@ -22,9 +22,8 @@ use locket::keyvalue::store::Bucket;
 use locket::schema::declaration::{Built, Declaration};
 use locket::schema::nix::{Build, BuildStage, Due, StorePath, due};
 use locket::schema::{Name, Report};
-use locket::{Topic, open, setting};
+use locket::{Topic, open, retry, setting};
 use nix_store::proc::{self, output};
-use nix_store::reconcile::retry;
 use nix_store::{Result, store};
 
 use crate::build::BUILT;
@@ -34,7 +33,13 @@ struct Nix;
 
 impl watcher::Guest for Nix {
     async fn on_set(_: Bucket, _: String, value: Vec<u8>) {
-        if let Err(error) = retry("making what the declaration states", || told(&value)).await {
+        if let Err(error) = retry(
+            "making what the declaration states",
+            nix_store::Error::is_transient,
+            || told(&value),
+        )
+        .await
+        {
             eprintln!("not made: {}", Report::new(&error));
         }
     }
@@ -76,7 +81,9 @@ async fn make(declaration: &Declaration, builds: &Topic<Build>, built: &Built) -
         stage,
     };
     let attempt = cas.current().map(Build::attempt);
-    let made = attempt.is_some_and(|attempt| attempt.ended == Some(Ok(())));
+    let made = cas
+        .current()
+        .is_some_and(|build| build.stage == BuildStage::Done(Ok(())));
     let cas = match due(declaration.serial, attempt) {
         Due::Done if !made => return Ok(()),
         Due::Resume => cas,
@@ -87,7 +94,7 @@ async fn make(declaration: &Declaration, builds: &Topic<Build>, built: &Built) -
     };
     let outcome = match realise(built).await {
         Err(error) if error.is_transient() => return Err(error),
-        Err(error) => Err(error.reason()),
+        Err(error) => Err(error.into()),
         Ok(()) => Ok(()),
     };
     if builds

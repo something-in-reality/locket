@@ -6,7 +6,7 @@
 //! its hash ([`Object::key`]) in the store of each host of the role `object`: its disk, under the
 //! kernel's state, or the vendor's bucket the declaration states for it
 //! ([`Host::objects`](schema::declaration::Host::objects)), reached with a token of its own
-//! exchanged at the vendor ([`bucket`]).
+//! exchanged at the vendor.
 //!
 //! Writing an object keeps its content as it streams and, where it ends whole and its future
 //! resolves `ok`, appends the event with the writer as its author. Reading one streams its
@@ -19,9 +19,9 @@
 //! A component reaches only the containers its grant states: `Read`, or `Write`, which also reads.
 //!
 //! A host of the role `object` keeps what the log names: at each declaration and each
-//! [`COLLECT`], the content each newest object of every container the declaration grants names,
+//! `COLLECT`, the content each newest object of every container the declaration grants names,
 //! fetched from another host of the role where it lacks it, and nothing else once it is older than
-//! [`HELD`]: content written and not yet named, or no longer named.
+//! `HELD`: content written and not yet named, or no longer named.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -41,9 +41,9 @@ use object_store::ObjectStore;
 use object_store::local::LocalFileSystem;
 use object_store::memory::InMemory;
 use schema::declaration::{Declaration, Mode, Objects as Bucket};
-use schema::native::{self, Request as _};
+use schema::native::Request as _;
 use schema::object::{Object, Read, Write};
-use schema::{Error as Failure, Name, Principal, TopicName};
+use schema::{Name, Principal, TopicName};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -52,7 +52,7 @@ use objects::Objects;
 pub use error::Error;
 pub use link::{View, add_to_linker};
 
-pub mod bucket;
+mod bucket;
 mod content;
 mod error;
 mod keep;
@@ -61,10 +61,10 @@ mod objects;
 mod streams;
 
 /// How often a host of the role `object` brings its store to what the log names.
-pub const COLLECT: Duration = Duration::from_hours(1);
+pub(crate) const COLLECT: Duration = Duration::from_hours(1);
 
 /// How long content no event names is kept: a day.
-pub const HELD: Duration = Duration::from_hours(24);
+pub(crate) const HELD: Duration = Duration::from_hours(24);
 
 /// Where a host keeps its objects where the declaration states no bucket for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,7 +83,7 @@ pub trait Kernel: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returns the handler's error, and [`Failure::Retry`] where `host` is not reached.
+    /// Returns the handler's error, and [`schema::Error::Retry`] where `host` is not reached.
     fn request(
         &self,
         host: &Name,
@@ -272,32 +272,16 @@ impl Component {
         })
     }
 
-    /// Answers `message`, the call of `function` of `locket:object/object` that `principal`
-    /// sends: `object` of another host, or the operator.
+    /// Answers `message`, the call of `function` of `locket:object/object`, which the kernel
+    /// admits by the declaration.
     ///
     /// # Errors
     ///
-    /// Returns [`Failure::Reject`] where the principal is no host's `object` nor the operator,
-    /// this host is not of the role `object`, or the request is none of the interface's;
-    /// [`Failure::Retry`] where the content is not held here yet, or the store fails.
-    pub async fn handle(
-        &self,
-        principal: &Principal,
-        function: &str,
-        message: Message,
-    ) -> schema::Result<Message> {
-        let admitted = match principal {
-            Principal::Operator => true,
-            Principal::Component(placement) => placement.component.as_str() == native::OBJECT,
-            Principal::Anonymous => false,
-        };
-        if !admitted {
-            return Err(Failure::Reject(format!(
-                "{principal} is no host's `object`"
-            )));
-        }
+    /// Returns [`schema::Error::Reject`] where this host is not of the role `object`, or the request is none of the interface's;
+    /// [`schema::Error::Retry`] where the content is not held here yet, or the store fails.
+    pub async fn handle(&self, function: &str, message: Message) -> schema::Result<Message> {
         if !self.shared.keeper() {
-            return Err(Failure::Reject(
+            return Err(schema::Error::Reject(
                 "this host is not of the role `object`".into(),
             ));
         }
@@ -309,11 +293,14 @@ impl Component {
                 let object = Object { hash, size: 0 };
                 let chunks = self.shared.local(&object, (read.start, length)).await;
                 let Some(chunks) = chunks? else {
-                    return Err(Failure::Retry(format!("content {hash} is not held here")));
+                    return Err(schema::Error::Retry(format!(
+                        "content {hash} is not held here"
+                    )));
                 };
-                let pipe: BoxStream<'static, schema::Result<Bytes>> = Box::pin(
-                    chunks.map(|chunk| chunk.map_err(|error| Failure::Retry(error.to_string()))),
-                );
+                let pipe: BoxStream<'static, schema::Result<Bytes>> =
+                    Box::pin(chunks.map(|chunk| {
+                        chunk.map_err(|error| schema::Error::Retry(error.to_string()))
+                    }));
                 Ok(Message {
                     value: schema::encode(&()),
                     streams: vec![pipe],
@@ -322,7 +309,7 @@ impl Component {
             Write::FUNCTION => {
                 let _: Write = schema::decode(&message.value)?;
                 let Some(pipe) = message.streams.into_iter().next() else {
-                    return Err(Failure::Reject("a write carries a stream".into()));
+                    return Err(schema::Error::Reject("a write carries a stream".into()));
                 };
                 let content = pipe.map(|chunk| chunk.map_err(io::Error::other)).boxed();
                 let object = self.shared.keep(content).await?;
@@ -331,7 +318,9 @@ impl Component {
                     object.size,
                 ))))
             }
-            function => Err(Failure::Reject(format!("`object` handles no `{function}`"))),
+            function => Err(schema::Error::Reject(format!(
+                "`object` handles no `{function}`"
+            ))),
         }
     }
 }

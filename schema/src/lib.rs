@@ -9,12 +9,11 @@
 //! The [`Name`]s of lockets, hosts and components, and the ids and seeds the declaration is
 //! signed with and its settings sealed to, are [`identity`]'s.
 //!
-//! An error is written with its sources on one line by [`Report`], and a wait after failures in
-//! a row is [`backoff`]'s.
+//! A request's [`Error`] is `retry` or `reject`, its text an error's sources written on one line
+//! by [`Report`].
 
 use std::fmt;
 use std::str::FromStr;
-use std::time::Duration;
 
 pub use postcard_schema::Schema;
 use serde::de::DeserializeOwned;
@@ -145,15 +144,19 @@ impl fmt::Display for Principal {
 }
 
 impl FromStr for Principal {
-    type Err = Error;
+    type Err = identity::Error;
 
     /// Parses the principal as [`Display`](fmt::Display) writes it.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] for text that is no principal.
-    fn from_str(s: &str) -> Result<Principal> {
-        let invalid = || Error::Reject(format!("invalid principal `{s}`"));
+    /// Returns [`identity::Error::Value`] for text that is no principal.
+    fn from_str(s: &str) -> Result<Principal, identity::Error> {
+        let invalid = || identity::Error::Value {
+            expected: "a principal: `component:<component>@<host>`, `operator` or `anonymous`",
+            found: s.to_owned(),
+            source: None,
+        };
         Ok(match s.split_once(':') {
             None if s == "operator" => Principal::Operator,
             None if s == "anonymous" => Principal::Anonymous,
@@ -223,6 +226,32 @@ pub enum Error {
     Reject(String),
 }
 
+impl Error {
+    /// Returns whether the request may succeed if sent again: it is [`Error::Retry`].
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        matches!(self, Error::Retry(_))
+    }
+
+    /// Returns the error a request answers for `error`: its [`Report`], as [`Error::Retry`] where
+    /// `transient`, and as [`Error::Reject`] otherwise.
+    pub fn of(error: &(dyn std::error::Error + 'static), transient: bool) -> Error {
+        let report = Report::new(error).to_string();
+        if transient {
+            Error::Retry(report)
+        } else {
+            Error::Reject(report)
+        }
+    }
+}
+
+impl From<postcard::Error> for Error {
+    /// Returns a value that does not decode as a refusal.
+    fn from(error: postcard::Error) -> Error {
+        Error::of(&error, false)
+    }
+}
+
 impl From<identity::Error> for Error {
     /// Returns a value `identity` refuses, a name or an id that does not parse, as a refusal.
     fn from(error: identity::Error) -> Error {
@@ -239,7 +268,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// event of a changed shape is published on a new topic; a test beside each event pins its
 /// [`schema_hash`].
 pub trait Event: Serialize + DeserializeOwned + Schema {
-    /// The topic, by name and major version: `locket:build@1`.
+    /// The topic, by name and major version: `locket:build@2`.
     const TOPIC: TopicName;
 
     /// The key the topic holds its newest event by: a type written and parsed as a string,
@@ -274,34 +303,14 @@ pub fn encode<T: Serialize + ?Sized>(value: &T) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] where they are not postcard of a `T`, or hold bytes after it.
-pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
-    let (value, rest) = postcard::take_from_bytes(bytes)
-        .map_err(|error| Error::Reject(format!("undecodable: {error}")))?;
+/// Returns postcard's error where they are not postcard of a `T`, and
+/// [`postcard::Error::DeserializeBadEncoding`] where they hold bytes after it.
+pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, postcard::Error> {
+    let (value, rest) = postcard::take_from_bytes(bytes)?;
     if !rest.is_empty() {
-        return Err(Error::Reject(format!(
-            "undecodable: {} bytes after the value",
-            rest.len()
-        )));
+        return Err(postcard::Error::DeserializeBadEncoding);
     }
     Ok(value)
-}
-
-/// Returns the wait after the `failures`th failure in a row: `first`, doubled with each failure
-/// after the first, up to `longest`.
-///
-/// # Examples
-///
-/// ```
-/// use std::time::Duration;
-///
-/// let (first, longest) = (Duration::from_secs(1), Duration::from_secs(60));
-/// let waits = [1, 2, 3, 7, 8].map(|failures| schema::backoff(first, longest, failures).as_secs());
-/// assert_eq!(waits, [1, 2, 4, 60, 60]);
-/// ```
-pub fn backoff(first: Duration, longest: Duration, failures: u32) -> Duration {
-    let doublings = failures.saturating_sub(1).min(31);
-    first.saturating_mul(1 << doublings).min(longest)
 }
 
 /// Returns the structural hash of `T`: of its fields' names and types, in order.
@@ -331,7 +340,10 @@ mod tests {
             Principal::Anonymous,
         ];
         for principal in principals {
-            assert_eq!(principal.to_string().parse::<Principal>(), Ok(principal));
+            assert_eq!(
+                principal.to_string().parse::<Principal>().ok(),
+                Some(principal)
+            );
         }
         for invalid in ["person:alice@example.org", "host:exeter", "component:log"] {
             assert!(invalid.parse::<Principal>().is_err(), "{invalid}");
@@ -340,7 +352,7 @@ mod tests {
 
     #[test]
     fn decoding_refuses_bytes_after_the_value() {
-        assert_eq!(decode::<u8>(&encode(&7u8)), Ok(7));
+        assert_eq!(decode::<u8>(&encode(&7u8)).ok(), Some(7));
         assert!(decode::<u8>(&encode(&(7u8, 8u8))).is_err());
     }
 

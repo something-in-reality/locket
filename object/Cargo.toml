@@ -22,6 +22,7 @@ object_store.workspace = true
 reqwest.workspace = true
 async-trait.workspace = true
 serde.workspace = true
+postcard.workspace = true
 blake3.workspace = true
 bytes.workspace = true
 futures.workspace = true

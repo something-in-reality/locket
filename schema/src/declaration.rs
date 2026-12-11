@@ -63,16 +63,17 @@ impl Signed {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] where the signature is not the locket's over the encoding, or the
-    /// encoding is no declaration.
-    pub fn open(&self, locket: &Id<Locket>) -> Result<Declaration> {
-        let unsigned = || Error::Reject("the declaration is not signed by the locket's key".into());
-        let signature = <[u8; 64]>::try_from(self.signature.as_slice()).map_err(|_| unsigned())?;
+    /// Returns [`identity::Error::Signature`] where the signature is not the locket's over the
+    /// encoding, and [`identity::Error::Decode`] where the encoding is no declaration.
+    pub fn open(&self, locket: &Id<Locket>) -> Result<Declaration, identity::Error> {
+        let signature = <[u8; 64]>::try_from(self.signature.as_slice())
+            .map_err(|_| identity::Error::Signature)?;
         let signature = Signature::from_bytes(&signature);
-        locket
-            .verify(&Signed::message(&self.declaration), &signature)
-            .map_err(|_| unsigned())?;
-        crate::decode(&self.declaration)
+        locket.verify(&Signed::message(&self.declaration), &signature)?;
+        crate::decode(&self.declaration).map_err(|source| identity::Error::Decode {
+            format: "declaration",
+            source,
+        })
     }
 }
 
@@ -497,7 +498,7 @@ pub enum Use {
 impl Use {
     /// Returns the export a component that uses a topic so is told its events through, where it
     /// is told them.
-    const fn handler(self) -> Option<&'static str> {
+    pub const fn handler(self) -> Option<&'static str> {
         match self {
             Use::Produce | Use::Read => None,
             Use::Watch => Some(KEYVALUE_WATCHER),
@@ -534,56 +535,6 @@ impl FromStr for Use {
                 ))
             })
     }
-}
-
-/// What keeps a declaration from being applied.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, thiserror::Error)]
-pub enum Problem {
-    /// A WebAssembly component imports an interface of a package that no component, or several,
-    /// export.
-    #[error("`{component}` imports `{interface}`, which no one component exports")]
-    Unrouted {
-        /// The component.
-        component: Name,
-        /// The interface it imports.
-        interface: String,
-    },
-    /// A component runs on a host the declaration does not state.
-    #[error("`{component}` runs on `{host}`, which is no host")]
-    UnknownHost {
-        /// The component.
-        component: Name,
-        /// The host.
-        host: Name,
-    },
-    /// A store host is not among the hosts the declaration states.
-    #[error("store host `{0}` is no host")]
-    UnknownStore(Name),
-    /// An edge is not among the hosts the declaration states.
-    #[error("edge `{0}` is no host")]
-    UnknownEdge(Name),
-    /// Two components, two hosts' modules, or a component and a host's modules serve one name.
-    #[error("`{0}` is served twice")]
-    NamedTwice(String),
-    /// A component is granted a topic or a container the declaration does not state.
-    #[error("`{component}` is granted `{topic}`, which is no topic")]
-    UnknownTopic {
-        /// The component.
-        component: Name,
-        /// The topic.
-        topic: TopicName,
-    },
-    /// A component is granted to watch a topic, and does not export the handler it would be told
-    /// the topic's events through.
-    #[error("`{component}` is granted to {how} `{topic}`, and does not export its handler")]
-    Unhandled {
-        /// The component.
-        component: Name,
-        /// The topic.
-        topic: TopicName,
-        /// How it is granted the topic.
-        how: Use,
-    },
 }
 
 impl Declaration {
@@ -805,84 +756,6 @@ impl Declaration {
     pub fn objects(&self) -> Vec<&str> {
         self.objects.iter().map(Name::as_str).collect()
     }
-
-    /// Returns what keeps the declaration from being applied, in order.
-    ///
-    /// A WebAssembly component's import of a package's interface is routed to the one component
-    /// that exports it. The kernel serves every other `wasi:` interface, and links
-    /// `wasi:http/handler` by each request's name. A native component sends to the exporters of
-    /// its imports by name, topic or resource, and may have none to send to.
-    pub fn problems(&self) -> Vec<Problem> {
-        let mut problems: Vec<Problem> = (self.logs.iter().chain(&self.objects))
-            .filter(|store| !self.hosts.contains_key(*store))
-            .map(|store| Problem::UnknownStore(store.clone()))
-            .collect();
-        problems.extend(
-            self.edges
-                .iter()
-                .filter(|edge| !self.hosts.contains_key(*edge))
-                .map(|edge| Problem::UnknownEdge(edge.clone())),
-        );
-        let mut served: BTreeSet<&str> = BTreeSet::new();
-        let names = self
-            .components
-            .values()
-            .flat_map(|component| &component.hostnames);
-        let names = names.chain(self.hosts.values().flat_map(|host| host.hostnames.keys()));
-        for name in names {
-            if !served.insert(name) {
-                problems.push(Problem::NamedTwice(name.clone()));
-            }
-        }
-        for (name, component) in &self.components {
-            let routed = |interface: &&String| {
-                interface.starts_with("wasi:") || self.route(name.as_str(), interface).is_some()
-            };
-            if component.source != Source::Native {
-                for interface in component.world.imports.iter().filter(|i| !routed(i)) {
-                    problems.push(Problem::Unrouted {
-                        component: name.clone(),
-                        interface: interface.clone(),
-                    });
-                }
-            }
-            for host in component
-                .hosts
-                .iter()
-                .filter(|host| !self.hosts.contains_key(*host))
-            {
-                problems.push(Problem::UnknownHost {
-                    component: name.clone(),
-                    host: host.clone(),
-                });
-            }
-            let grants = &component.grants;
-            let granted = grants.topics.keys().chain(grants.containers.keys());
-            for topic in granted.filter(|topic| !self.topics.contains_key(*topic)) {
-                problems.push(Problem::UnknownTopic {
-                    component: name.clone(),
-                    topic: topic.clone(),
-                });
-            }
-            for (topic, uses) in &grants.topics {
-                for &how in uses {
-                    if how
-                        .handler()
-                        .is_some_and(|handler| !lists(&component.world.exports, handler))
-                    {
-                        problems.push(Problem::Unhandled {
-                            component: name.clone(),
-                            topic: topic.clone(),
-                            how,
-                        });
-                    }
-                }
-            }
-        }
-        problems.sort();
-        problems.dedup();
-        problems
-    }
 }
 
 /// Returns whether `interfaces` lists `interface`.
@@ -896,7 +769,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::interface::{DNS, KEYVALUE_BATCH, KEYVALUE_STORE, MACHINE};
+    use crate::interface::{DNS, KEYVALUE_BATCH, KEYVALUE_STORE};
     use crate::test::built;
 
     const NOTES: TopicName = TopicName::from_static("app:notes@1");
@@ -1013,7 +886,6 @@ mod tests {
 
     #[test]
     fn the_declaration_of_the_tests_has_no_problem() {
-        assert_eq!(declaration().problems(), Vec::new());
         assert_eq!(declaration().logs(), ["exeter", "york"]);
         assert_eq!(declaration().objects(), ["exeter"]);
     }
@@ -1071,97 +943,6 @@ mod tests {
     }
 
     #[test]
-    fn an_import_of_a_webassembly_component_no_one_component_exports_is_a_problem() {
-        let mut declaration = declaration();
-        let imports = &mut get(&mut declaration, "board").world.imports;
-        imports.extend([
-            MACHINE.into(),
-            DNS.into(),
-            "wasi:sockets/types@0.3.2".into(),
-        ]);
-        let unrouted = |interface: &str| Problem::Unrouted {
-            component: name("board"),
-            interface: interface.into(),
-        };
-        assert_eq!(declaration.problems(), [unrouted(DNS), unrouted(MACHINE)]);
-    }
-
-    #[test]
-    fn an_import_of_a_native_component_is_no_problem_without_an_exporter() {
-        let mut declaration = declaration();
-        get(&mut declaration, "locket")
-            .world
-            .imports
-            .push(MACHINE.into());
-        declaration.components.remove("notes");
-        declaration.topics.clear();
-        let board = get(&mut declaration, "board");
-        board.grants.topics.clear();
-        board.world.exports.clear();
-        assert_eq!(declaration.route("log", KEYVALUE_WATCHER), None);
-        assert_eq!(declaration.problems(), Vec::new());
-    }
-
-    #[test]
-    fn wasi_http_handler_is_no_problem_without_an_exporter() {
-        let mut declaration = declaration();
-        get(&mut declaration, "board")
-            .world
-            .imports
-            .push(HTTP_HANDLER.into());
-        assert_eq!(declaration.exporters(HTTP_HANDLER), Vec::<&str>::new());
-        assert_eq!(declaration.problems(), Vec::new());
-    }
-
-    #[test]
-    fn a_host_the_declaration_does_not_state_is_a_problem() {
-        let mut declaration = declaration();
-        get(&mut declaration, "board").hosts.push(name("bath"));
-        assert_eq!(
-            declaration.problems(),
-            [Problem::UnknownHost {
-                component: name("board"),
-                host: name("bath")
-            }]
-        );
-    }
-
-    #[test]
-    fn a_store_host_the_declaration_does_not_state_is_a_problem() {
-        let mut declaration = declaration();
-        declaration.logs.push(name("bath"));
-        assert_eq!(
-            declaration.problems(),
-            [Problem::UnknownStore(name("bath"))]
-        );
-    }
-
-    #[test]
-    fn a_name_two_components_serve_is_a_problem() {
-        let mut declaration = declaration();
-        for component in ["notes", "board"] {
-            get(&mut declaration, component)
-                .hostnames
-                .push("example.org".into());
-        }
-        assert_eq!(
-            declaration.problems(),
-            [Problem::NamedTwice("example.org".into())]
-        );
-        let mut declaration = self::declaration();
-        get(&mut declaration, "notes")
-            .hostnames
-            .push("example.org".into());
-        let york = declaration.hosts.get_mut("york").expect("york");
-        york.hostnames
-            .insert("example.org".into(), [(22, 2222)].into());
-        assert_eq!(
-            declaration.problems(),
-            [Problem::NamedTwice("example.org".into())]
-        );
-    }
-
-    #[test]
     fn a_name_of_a_host_s_network_is_delivered_to_its_proxy_there_from_an_edge_alone() {
         let mut declaration = declaration();
         let proxy = component(&["exeter", "york"], &[HTTP_HANDLER], &[HTTP_HANDLER]);
@@ -1190,38 +971,6 @@ mod tests {
         assert_eq!(
             declaration.hosts[&name("york")].reached(),
             [2222, 8443].into()
-        );
-    }
-
-    #[test]
-    fn a_grant_on_a_topic_the_declaration_does_not_state_is_a_problem() {
-        let mut declaration = declaration();
-        let files = TopicName::from_static("app:files@1");
-        get(&mut declaration, "board")
-            .grants
-            .containers
-            .insert(files.clone(), Mode::Read);
-        assert_eq!(
-            declaration.problems(),
-            [Problem::UnknownTopic {
-                component: name("board"),
-                topic: files
-            }]
-        );
-    }
-
-    #[test]
-    fn watching_without_exporting_the_handler_is_a_problem() {
-        let mut declaration = declaration();
-        let notes = get(&mut declaration, "notes");
-        grant(notes, &NOTES, &[Use::Produce, Use::Watch]);
-        assert_eq!(
-            declaration.problems(),
-            [Problem::Unhandled {
-                component: name("notes"),
-                topic: NOTES,
-                how: Use::Watch,
-            }]
         );
     }
 
@@ -1350,18 +1099,18 @@ mod tests {
                 declaration: crate::encode(&empty(elsewhere)),
                 ..signed.clone()
             };
-            prop_assert!(matches!(moved.open(&id), Err(Error::Reject(_))));
-            prop_assert!(matches!(signed.open(&other.id()), Err(Error::Reject(_))));
+            prop_assert!(matches!(moved.open(&id), Err(identity::Error::Signature)));
+            prop_assert!(matches!(signed.open(&other.id()), Err(identity::Error::Signature)));
             let unprefixed = Signed {
                 signature: seed.sign(&signed.declaration).to_bytes().to_vec(),
                 ..signed.clone()
             };
-            prop_assert!(matches!(unprefixed.open(&id), Err(Error::Reject(_))));
+            prop_assert!(matches!(unprefixed.open(&id), Err(identity::Error::Signature)));
             let cut = Signed {
                 signature: signed.signature[1..].to_vec(),
                 ..signed
             };
-            prop_assert!(matches!(cut.open(&id), Err(Error::Reject(_))));
+            prop_assert!(matches!(cut.open(&id), Err(identity::Error::Signature)));
         }
     }
 

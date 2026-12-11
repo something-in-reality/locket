@@ -1,6 +1,6 @@
 //! Why the files state no declaration.
 
-use schema::declaration::Problem;
+use schema::declaration::Use;
 use schema::{Name, TopicName};
 
 use crate::{SecretFile, SecretName};
@@ -177,7 +177,40 @@ pub enum Error {
     /// A name points at no host with a public address, and at none this deploy makes.
     #[error("`{0}` points at no host with a public address")]
     Unaddressed(String),
-    /// The declaration has a problem.
-    #[error(transparent)]
-    Problem(Problem),
+    /// A WebAssembly component imports an interface of a package that no component, or
+    /// several, export.
+    #[error("`{component}` imports `{interface}`, which no one component exports")]
+    Unrouted {
+        /// The component.
+        component: Name,
+        /// The interface it imports.
+        interface: String,
+    },
+    /// A component runs on a host the locket does not state.
+    #[error("`{component}` runs on `{host}`, which is no host")]
+    UnknownHost {
+        /// The component.
+        component: Name,
+        /// The host.
+        host: Name,
+    },
+    /// A component is granted a topic or a container the declaration does not state.
+    #[error("`{component}` is granted `{topic}`, which is no topic")]
+    UnknownTopic {
+        /// The component.
+        component: Name,
+        /// The topic.
+        topic: TopicName,
+    },
+    /// A component is granted to watch a topic, and does not export the handler it would be told
+    /// the topic's events through.
+    #[error("`{component}` is granted to {how} `{topic}`, and does not export its handler")]
+    Unhandled {
+        /// The component.
+        component: Name,
+        /// The topic.
+        topic: TopicName,
+        /// How it is granted the topic.
+        how: Use,
+    },
 }

@@ -2,7 +2,7 @@
 //! store hosts, and `locket:keyvalue` for each importer ([`add_to_linker`]); [`tell`] calls a
 //! watcher's export.
 //!
-//! The store hosts are the declaration's `stores`; a host among them opens its [`Server`] and
+//! The store hosts are the declaration's `stores`; a host among them opens its server and
 //! applies the declaration's members and topics to it. The kernel's log follows the declaration:
 //! its store hosts, and its own server where it has one. Every request between kernels, a
 //! client's and Raft's alike, is one stream of the protocol [`ALPN`](crate::ALPN) on the
@@ -32,9 +32,11 @@ use tokio_util::task::AbortOnDropHandle;
 use wasmtime::component::{Accessor, HasData, Instance, Linker, ResourceTable};
 use wasmtime_wasi::HostWallClock;
 
+use crate::event::Configuration;
+use crate::server::Server;
 use crate::server::{DEADLINE, Inner};
 use crate::wire::Hosts;
-use crate::{Configuration, Log, Offset, Put, Record, Server};
+use crate::{Log, Offset, Put, Record};
 
 use bindings::exports::locket::keyvalue::watcher;
 
@@ -263,7 +265,7 @@ async fn converging(
             continue;
         }
         failures += 1;
-        let wait = schema::backoff(OPENED, Duration::from_secs(10), failures);
+        let wait = crate::backoff(OPENED, Duration::from_secs(10), failures);
         tokio::select! {
             changed = declaration.changed() => if changed.is_err() {
                 return;

@@ -431,7 +431,7 @@ impl Inner {
                 let state = match (&component.source, slots.get(name)) {
                     (Source::Native, _) => State::Running,
                     (_, Some(placed)) => placed.state(),
-                    (_, None) => State::Waiting("not started".into()),
+                    (_, None) => State::Loading,
                 };
                 (name.clone(), state)
             })

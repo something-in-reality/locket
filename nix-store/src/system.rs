@@ -1,6 +1,6 @@
 //! What `nixos` and `nix-darwin` share in switching a host to the declaration: what a switch is
 //! toward and the stage it has reached, the commands that set the system profile and read what
-//! the host runs, the host's apps rooted, and the host's switches on `locket:switch@2`.
+//! the host runs, the host's apps rooted, and the host's switches on `locket:switch@3`.
 //!
 //! A switch is of a declaration's serial. A switch of an older serial that has fetched and not
 //! ended is finished first, as it changes the host; otherwise what is due of the declaration's
@@ -147,7 +147,7 @@ pub async fn imaged(
         Some(_) => match fetch(declaration, host).await {
             Ok(()) => Stage::Done(Ok(())),
             Err(error) if error.is_transient() => return Err(error),
-            Err(error) => Stage::Done(Err(error.reason())),
+            Err(error) => Stage::Done(Err(error.into())),
         },
     };
     switches.publish(target, stage).await?;
@@ -220,7 +220,7 @@ impl Switches {
     /// # Errors
     ///
     /// Returns [`Error::Locket`] where the log cannot answer, or the component is not granted to
-    /// read `locket:switch@2`.
+    /// read `locket:switch@3`.
     pub async fn read(host: &Name) -> Result<Switches> {
         let topic = Topic::<Switch>::open().await?;
         let cas = topic.cas(host).await?;
@@ -242,7 +242,7 @@ impl Switches {
     /// # Errors
     ///
     /// Returns [`Error::Locket`] where the log cannot take it: a store host is unreachable, or
-    /// the component is not granted to produce `locket:switch@2`.
+    /// the component is not granted to produce `locket:switch@3`.
     pub async fn publish(self, target: &Target, stage: Stage) -> Result<bool> {
         let switch = Switch {
             host: self.host,
@@ -257,6 +257,7 @@ impl Switches {
 #[cfg(test)]
 mod tests {
     use locket::schema::declaration::Platform;
+    use locket::schema::nix::SwitchError;
     use schema_test::test::{GUEST, built, declaration, path};
 
     use super::*;
@@ -303,7 +304,7 @@ mod tests {
         assert_eq!(guest(switch(2, &old, Stage::Fetching)), toward(3, &new));
         assert_eq!(guest(switch(2, &old, Stage::Switching)), toward(2, &old));
         assert_eq!(
-            guest(switch(3, &new, Stage::Done(Err(String::new())))),
+            guest(switch(3, &new, Stage::Done(Err(SwitchError::Unconfirmed)))),
             None
         );
         assert_eq!(guest(switch(3, &new, Stage::Confirming)), toward(3, &new));

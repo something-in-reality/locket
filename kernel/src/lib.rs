@@ -115,12 +115,12 @@ mod state;
 mod web;
 mod wire;
 
-pub use clock::SystemClock;
+pub use bindings::proc::proc::Command;
 pub use net::Message;
 pub use object::Room;
-pub use proc::{Command, Proc, Process, SystemProc};
+pub use proc::{Proc, Process, SystemProc};
 
-use clock::Clock;
+use clock::{Clock, SystemClock};
 use inner::{Identity, Inner};
 
 /// The ALPNs of the protocols a kernel's endpoint accepts beside requests: the log's. An endpoint

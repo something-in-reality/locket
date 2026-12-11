@@ -61,7 +61,7 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// [`Error::Write`](crate::Error::Write) and [`Error::Key`](crate::Error::Key).
+    /// [`Error::Files`](crate::Error::Files).
     pub fn new(directory: impl Into<PathBuf>, keys: &ServerKeys) -> Result<Server> {
         let directory = directory.into();
         fs_err::create_dir_all(&directory)?;

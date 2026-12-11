@@ -25,6 +25,7 @@ mod generated {
             }
         ",
         imports: { default: trappable },
+        additional_derives: [PartialEq, Eq],
     });
 }
 

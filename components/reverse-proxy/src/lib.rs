@@ -37,7 +37,6 @@ mod tls;
 use std::cell::RefCell;
 
 use std::convert::Infallible;
-use std::net::SocketAddr;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
@@ -90,6 +89,12 @@ pub const RELAY_KEY: &str = "relay-key.pem";
 /// Why `reverse-proxy` stopped, a connection ended, or an order failed.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// The host is no longer an edge.
+    #[error("no longer an edge")]
+    Unedged,
+    /// A request of locket failed: a setting, the log, or the declaration.
+    #[error(transparent)]
+    Locket(#[from] locket::schema::Error),
     /// A setting holds what its grammar refuses.
     #[error("invalid setting `{setting}`")]
     Setting {
@@ -99,9 +104,6 @@ pub enum Error {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// A request of locket failed: a setting, the log, or the declaration.
-    #[error(transparent)]
-    Locket(#[from] locket::schema::Error),
     /// A port cannot be listened on.
     #[error("port {port} unavailable")]
     Listen {
@@ -111,78 +113,48 @@ pub enum Error {
         #[source]
         source: SocketError,
     },
-    /// A listener ended.
-    #[error("listener on port {0} ended")]
-    Ended(u16),
-    /// A connection failed.
+    /// A connection failed: I/O, a ClientHello, HTTP, a PROXY header, a carried connection, or a
+    /// listener that ended.
     #[error("connection failed")]
-    Io(#[from] std::io::Error),
-    /// A connection's first bytes are no ClientHello.
-    #[error("invalid ClientHello")]
-    Hello(#[source] rustls::Error),
-    /// A connection's ClientHello is larger than rustls reads.
-    #[error("ClientHello too large")]
-    TooLarge,
-    /// The address a connection is carried to cannot be connected to.
-    #[error("{address} unreachable")]
-    Unreachable {
-        /// The address.
-        address: SocketAddr,
-        /// Why.
-        #[source]
-        source: SocketError,
-    },
-    /// HTTP failed on a connection.
-    #[error("HTTP failed")]
-    Http(#[from] hyper::Error),
-    /// The server's TLS cannot be configured.
+    Connection(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The server's TLS cannot be configured, or a certificate chain is not PEM.
     #[error("TLS unavailable")]
     Tls(#[from] rustls::Error),
-    /// A certificate chain is not PEM.
-    #[error("invalid PEM")]
-    Chain(#[source] rustls::pki_types::pem::Error),
     /// A key does not sign for a certificate.
     #[error("certificate refused")]
     Unsigned(#[source] rustls::Error),
-    /// A challenge certificate is not made.
-    #[error("challenge certificate not made")]
-    Challenge(#[source] rcgen::Error),
-    /// A step of an order failed at the ACME directory.
-    #[error("{step}")]
-    Acme {
+    /// A step of an order failed: the directory, the challenge, the request, its timeout.
+    #[error("{step} failed")]
+    Order {
         /// The step.
         step: &'static str,
         /// Why.
         #[source]
-        source: instant_acme::Error,
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// The directory offers no TLS-ALPN-01 challenge.
-    #[error("no TLS-ALPN-01 challenge offered")]
-    Unoffered,
-    /// The directory found an order invalid.
-    #[error("order invalid")]
-    Invalid,
-    /// An order took longer than its lease.
-    #[error("order timed out")]
-    Timeout,
-    /// A certificate request is not made.
-    #[error("certificate request not made")]
-    Request(#[source] rcgen::Error),
-    /// A certificate's key does not encode.
-    #[error("certificate key not encoded")]
-    Key(#[source] rcgen::Error),
-    /// A PROXY protocol header is not made.
-    #[error("PROXY header not made")]
-    Header(#[source] proxy_header::Error),
-    /// A connection carried to another host failed.
-    #[error("carrying failed: {0:?}")]
-    Carry(ErrorCode),
-    /// The host that serves a name refused a connection carried to it.
-    #[error("carrying refused with status {0}")]
-    Refused(u16),
-    /// The host is no longer an edge.
-    #[error("no longer an edge")]
-    Unedged,
+}
+
+impl From<std::io::Error> for Error {
+    fn from(error: std::io::Error) -> Self {
+        Self::Connection(Box::new(error))
+    }
+}
+
+impl From<hyper::Error> for Error {
+    fn from(error: hyper::Error) -> Self {
+        Self::Connection(Box::new(error))
+    }
+}
+
+/// Returns the closure that makes an [`Error::Order`] of `step` from its cause.
+pub(crate) fn order<E>(step: &'static str) -> impl Fn(E) -> Error
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    move |source| Error::Order {
+        step,
+        source: Box::new(source),
+    }
 }
 
 /// The component's settings.

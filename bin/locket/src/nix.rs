@@ -18,7 +18,7 @@ use futures::{StreamExt as _, TryStreamExt as _};
 use kernel::{Command, Proc, Process};
 use manifest::{Flake, Printed, Read, Source};
 use schema::declaration::{Built, Platform, World};
-use schema::nix::{Derivation, StorePath};
+use schema::nix::{Derivation, Exited, StorePath};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -45,15 +45,8 @@ pub enum Error {
         source: io::Error,
     },
     /// A program exited unsuccessfully.
-    #[error("`{command}` exited with status {status}: {stderr}")]
-    Exited {
-        /// The command.
-        command: String,
-        /// Its exit status.
-        status: i32,
-        /// The last lines it wrote to standard error.
-        stderr: String,
-    },
+    #[error(transparent)]
+    Exited(#[from] Exited),
     /// A program printed what does not parse.
     #[error("`{command}` printed no {what}: `{printed}`")]
     Printed {
@@ -354,11 +347,11 @@ pub(crate) async fn run(proc: &dyn Proc, command: Command, input: &[u8]) -> Resu
     );
     let status = status.await.map_err(failed)?;
     if status != 0 {
-        return Err(Error::Exited {
-            command: shown,
+        return Err(Error::Exited(Exited {
+            program: shown,
             status,
-            stderr: last(&err),
-        });
+            output: last(&err),
+        }));
     }
     fed.map_err(failed)?;
     read.map_err(failed)?;

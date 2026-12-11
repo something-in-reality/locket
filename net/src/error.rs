@@ -81,11 +81,6 @@ impl From<Error> for schema::Error {
     /// Returns `error` as a request's or a stream's: [`schema::Error::Retry`] where it is
     /// transient, and [`schema::Error::Reject`] otherwise, each with the error's report.
     fn from(error: Error) -> schema::Error {
-        let report = schema::Report::new(&error).to_string();
-        if error.is_transient() {
-            schema::Error::Retry(report)
-        } else {
-            schema::Error::Reject(report)
-        }
+        schema::Error::of(&error, error.is_transient())
     }
 }

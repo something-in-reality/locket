@@ -2,7 +2,7 @@
 //! a switch not confirmed, and confirms each counted boot of the host.
 //!
 //! Told each declaration of `locket:declaration@2`, it reads its host's newest switch on
-//! `locket:switch@2` and what is due of it ([`system::target`]), and observes the host: the systems its links name, its boot id and the
+//! `locket:switch@3` and what is due of it ([`system::target`]), and observes the host: the systems its links name, its boot id and the
 //! assessment of its boot, the trial's units and the one that confirms a counted boot, and the
 //! layouts of the system it runs and of the one switched to. It takes the step
 //! [`switch::next`] returns through `proc`, and observes again, until there is none. Each switch it
@@ -23,12 +23,10 @@ use std::time::Duration;
 
 use bindings::exports::locket::keyvalue::watcher;
 use locket::keyvalue::store::Bucket;
-use locket::schema::nix::{Stage, StorePath};
+use locket::schema::nix::{Stage, StorePath, SwitchError};
 use locket::schema::{Name, Report};
-use locket::{open, setting};
-use nix_store::file;
+use locket::{open, retry, setting, sleep};
 use nix_store::proc::output;
-use nix_store::reconcile::{retry, sleep};
 use nix_store::system::{self, Links, PROFILE, Switches};
 use nix_store::{Error, Result};
 
@@ -56,7 +54,8 @@ struct Nixos;
 
 impl watcher::Guest for Nixos {
     async fn on_set(_: Bucket, _: String, value: Vec<u8>) {
-        if let Err(error) = retry("switching the host", || told(&value)).await {
+        if let Err(error) = retry("switching the host", Error::is_transient, || told(&value)).await
+        {
             eprintln!("host not switched: {}", Report::new(&error));
         }
     }
@@ -127,7 +126,7 @@ async fn told(value: &[u8]) -> Result<()> {
                 return Err(error);
             }
             switches
-                .publish(&toward, Stage::Done(Err(error.reason())))
+                .publish(&toward, Stage::Done(Err(error.into())))
                 .await?;
         }
     }
@@ -170,7 +169,7 @@ async fn undone(
     ended: Result<()>,
     previous: &StorePath,
     activate: bool,
-) -> Result<Result<(), String>> {
+) -> Result<Result<(), SwitchError>> {
     let error = match ended {
         Ok(()) => return Ok(Ok(())),
         Err(error) if error.is_transient() => return Err(error),
@@ -184,8 +183,10 @@ async fn undone(
         Ok::<_, Error>(())
     };
     Ok(Err(match restored.await {
-        Ok(()) => error.reason(),
-        Err(unrestored) => format!("{}\nnot restored: {}", error.reason(), unrestored.reason()),
+        Ok(()) => SwitchError::from(error),
+        Err(unrestored) => SwitchError::Revert {
+            result: Report::new(&unrestored).to_string(),
+        },
     }))
 }
 
@@ -243,7 +244,7 @@ async fn reboots(target: &StorePath) -> Result<bool> {
             what: "store path",
             value: path.to_owned(),
         })?;
-        read.push(file::read(STORE, relative).await?);
+        read.push(locket::filesystem::read(STORE, relative).await?);
     }
     match read.as_slice() {
         [bootspec, fstab, to_bootspec, to_fstab] => {
@@ -264,7 +265,7 @@ async fn reboots(target: &StorePath) -> Result<bool> {
 ///
 /// Returns [`Error::Invalid`] where the kernel states none.
 async fn boot_id() -> Result<String> {
-    let read = file::read(RANDOM, BOOT_ID).await?;
+    let read = locket::filesystem::read(RANDOM, BOOT_ID).await?;
     let read = read.map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned());
     read.filter(|boot_id| !boot_id.is_empty())
         .ok_or_else(|| Error::Invalid {

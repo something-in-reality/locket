@@ -96,7 +96,7 @@ async fn a_trial_the_host_cannot_confirm_reverts_by_itself_and_the_revert_is_pub
     sim.heal(&GUEST, &CLOUD);
     sim.until(async || {
         let switch = sim.newest::<Switch>(&GUEST).await?;
-        (switch.serial == 2 && switch.attempt().ended.is_some()).then_some(())
+        (switch.serial == 2 && switch.attempt().ended).then_some(())
     })
     .await;
     let switches = sim.events::<Switch>().await.into_iter();

@@ -13,12 +13,14 @@ use crate::Error;
 ///
 /// # Errors
 ///
-/// Returns [`Error::Header`] where the two addresses are of two families.
+/// Returns [`Error::Connection`] where the two addresses are of two families.
 pub(crate) fn header(peer: SocketAddr, reached: SocketAddr, name: &str) -> Result<Vec<u8>, Error> {
     let address = ProxiedAddress::stream(peer, reached);
     let header = ProxyHeader::with_tlvs(Some(address), [Tlv::Authority(name.into())]);
     let mut encoded = Vec::new();
-    header.encode_v2(&mut encoded).map_err(Error::Header)?;
+    header
+        .encode_v2(&mut encoded)
+        .map_err(|error| Error::Connection(Box::new(error)))?;
     Ok(encoded)
 }
 

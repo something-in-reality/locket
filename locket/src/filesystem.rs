@@ -2,7 +2,7 @@
 //! `wasi:filesystem` as [`Error`]s.
 
 use wasip3::filesystem::preopens;
-use wasip3::filesystem::types::{Descriptor, ErrorCode};
+use wasip3::filesystem::types::{Descriptor, DescriptorFlags, ErrorCode, OpenFlags, PathFlags};
 
 use schema::{Error, Result};
 
@@ -16,6 +16,30 @@ pub fn directory(path: &str) -> Result<Descriptor> {
         .into_iter()
         .find_map(|(directory, granted)| (granted == path).then_some(directory))
         .ok_or_else(|| Error::Reject(format!("`{path}` is not granted")))
+}
+
+/// Returns the bytes of the file `path` of the granted directory `granted`, `path` relative to
+/// it and with no link; `None` where there is no such file.
+///
+/// # Errors
+///
+/// Returns [`Error::Reject`] where `granted` is not granted, and the error [`failed`] gives
+/// where the file does not read.
+pub async fn read(granted: &str, path: &str) -> Result<Option<Vec<u8>>> {
+    let unread = |code| failed(&format!("read `{granted}/{path}`"), code);
+    let (flags, read) = (PathFlags::empty(), DescriptorFlags::READ);
+    let opened = directory(granted)?
+        .open_at(flags, path.to_owned(), OpenFlags::empty(), read)
+        .await;
+    let file = match opened {
+        Ok(file) => file,
+        Err(ErrorCode::NoEntry | ErrorCode::NotDirectory) => return Ok(None),
+        Err(code) => return Err(unread(code)),
+    };
+    let (content, end) = file.read_via_stream(0);
+    let bytes = content.collect().await;
+    end.await.map_err(unread)?;
+    Ok(Some(bytes))
 }
 
 /// Returns the error of `action`, a filesystem operation that failed with `code`:

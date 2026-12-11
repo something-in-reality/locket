@@ -5,10 +5,8 @@
 //!   runs, and nix's command line.
 //! - [`store`]: the host's store through `nix-store`, as `locket:nix/store` reads and adds it,
 //!   what a host fetches through another's, and the links that root what a component keeps.
-//! - [`file`]: a file of a directory the component's grant names.
 //! - [`log`]: nix's standard error under `--log-format internal-json`: what a build reports, and
 //!   what a failure reports.
-//! - [`reconcile`]: a round of a component's work run again, with a backoff, until it is done.
 //! - [`system`]: what switching a host to the declaration shares.
 //!
 //! # Examples
@@ -25,10 +23,8 @@
 //! ```
 
 mod error;
-pub mod file;
 pub mod log;
 pub mod proc;
-pub mod reconcile;
 pub mod store;
 pub mod system;
 

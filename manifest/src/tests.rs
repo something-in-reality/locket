@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use expect_test::expect;
 use identity::{Credential, Names, Root, Seed};
 use schema::Name;
-use schema::declaration::{Built, Platform, Problem, Setting, Source as Running, World};
+use schema::declaration::{Built, Platform, Setting, Source as Running, World};
 use schema::interface::{DNS, HTTP_HANDLER, MACHINE, OPENER};
 use schema::nix::Derivation;
 use schema::provider::dns::Kind;
@@ -632,8 +632,8 @@ fn an_app_named_as_a_component_of_locket_is_refused() {
 fn a_topic_two_components_state_is_refused() {
     let mut evaluated = evaluated();
     let site = evaluated.apps.get_mut("site").expect("the site");
-    site.component = Some("memory = \"1 MiB\"\n[topics.\"locket:build@1\"]\ncompact = true".into());
-    let topic: schema::TopicName = "locket:build@1".parse().expect("a topic");
+    site.component = Some("memory = \"1 MiB\"\n[topics.\"locket:build@2\"]\ncompact = true".into());
+    let topic: schema::TopicName = "locket:build@2".parse().expect("a topic");
     assert_eq!(
         refusal(&files(), &evaluated, &keys()),
         Error::StatedTwice(topic)
@@ -646,7 +646,7 @@ fn a_host_named_by_an_app_that_the_locket_lacks_is_a_problem() {
     let files = stating(&text);
     assert!(matches!(
         refusal(&files, &evaluated(), &keys()),
-        Error::Problem(Problem::UnknownHost { .. })
+        Error::UnknownHost { .. }
     ));
 }
 

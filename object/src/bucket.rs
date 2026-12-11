@@ -31,7 +31,7 @@ const EARLY: Duration = Duration::from_secs(60);
 /// # Errors
 ///
 /// Returns `object_store`'s error where the bucket's URL is no bucket of a vendor it reaches.
-pub fn store(
+pub(crate) fn store(
     objects: &Objects,
     kernel: Arc<dyn Kernel>,
 ) -> object_store::Result<Arc<dyn ObjectStore>> {

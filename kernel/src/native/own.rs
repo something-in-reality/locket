@@ -30,7 +30,7 @@ const LONGEST: Duration = Duration::from_secs(60);
 
 /// Returns the wait after the `failures`th failure in a row.
 fn backoff(failures: u32) -> Duration {
-    schema::backoff(FIRST, LONGEST, failures)
+    crate::instance::backoff(FIRST, LONGEST, failures)
 }
 
 /// Answers `message`, the values of `request` to `kernel`: applies the declaration [`Declare`]

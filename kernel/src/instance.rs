@@ -20,6 +20,7 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use backon::{BackoffBuilder as _, ExponentialBuilder};
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use futures::future::FusedFuture as _;
@@ -52,8 +53,47 @@ pub(crate) const LONGEST: Duration = Duration::from_secs(60);
 const WASM: &str = "component.wasm";
 
 /// Returns the wait after the `failures`th failure in a row: from [`FIRST`] up to [`LONGEST`].
-pub(crate) fn backoff(failures: u32) -> Duration {
-    schema::backoff(FIRST, LONGEST, failures)
+pub(crate) fn backoff(first: Duration, longest: Duration, failures: u32) -> Duration {
+    ExponentialBuilder::new()
+        .with_min_delay(first)
+        .with_max_delay(longest)
+        .without_max_times()
+        .build()
+        .nth(failures.saturating_sub(1) as usize)
+        .unwrap_or(longest)
+}
+
+/// Returns `ended` as a component's state shows it.
+fn shown(ended: &Ended) -> kernel::Ended {
+    let report = |error: &dyn std::error::Error| schema::Report::new(error).to_string();
+    match ended {
+        Ended::Stopped => kernel::Ended::Stopped,
+        Ended::Native => kernel::Ended::Native,
+        Ended::Unreleased => kernel::Ended::Unreleased,
+        Ended::Read { file, source } => kernel::Ended::Read {
+            file: file.display().to_string(),
+            report: report(source),
+        },
+        Ended::Compile(source) => kernel::Ended::Compile(report(&**source)),
+        Ended::Link(source) => kernel::Ended::Link(report(&**source)),
+        Ended::State(source) => kernel::Ended::State(report(source)),
+        Ended::Instantiate(source) => kernel::Ended::Instantiate(report(&**source)),
+        Ended::Exports(source) => kernel::Ended::Exports(report(&**source)),
+        Ended::Trap(source) => kernel::Ended::Trap(report(&**source)),
+    }
+}
+
+/// Returns a short text of why `state` does not serve.
+fn why(state: &kernel::State) -> String {
+    match state {
+        kernel::State::Running => String::from("its instance ended"),
+        kernel::State::Loading => String::from("loading"),
+        kernel::State::Missing { file } => format!("`{file}` is not on the host"),
+        kernel::State::Restarting(ended) | kernel::State::Replacing(Some(ended)) => {
+            ended.to_string()
+        }
+        kernel::State::Replacing(None) => String::from("replacing"),
+    }
 }
 
 /// Why an instance does not start, or ends.
@@ -135,12 +175,7 @@ impl Jobs {
             return Err(Error::Retry(format!("`{}` stopped", self.name)));
         }
         let ended = || {
-            let why = match lock(&self.shown.state).clone() {
-                kernel::State::Running => String::from("its instance ended"),
-                kernel::State::Waiting(why)
-                | kernel::State::Restarting(why)
-                | kernel::State::Replacing(why) => why,
-            };
+            let why = why(&lock(&self.shown.state));
             Error::Retry(format!("`{}` is not running: {why}", self.name))
         };
         let answered = answer.await.map_err(|_| ended())?;
@@ -208,7 +243,7 @@ impl Slot {
     ) -> Slot {
         let (jobs, received) = mpsc::unbounded_channel();
         let shown = Shown {
-            state: Arc::new(Mutex::new(kernel::State::Waiting("loading".into()))),
+            state: Arc::new(Mutex::new(kernel::State::Loading)),
             changed: inner.changed.clone(),
         };
         let task = Task {
@@ -241,13 +276,11 @@ impl Slot {
         lock(&self.shown.state).clone()
     }
 
-    /// Returns why its instance does not run.
-    fn why(&self) -> String {
+    /// Returns why its instance ended, where it restarts.
+    fn ended(&self) -> Option<kernel::Ended> {
         match self.state() {
-            kernel::State::Waiting(why)
-            | kernel::State::Restarting(why)
-            | kernel::State::Replacing(why) => why,
-            kernel::State::Running => String::from("its instance runs"),
+            kernel::State::Restarting(ended) => Some(ended),
+            _ => None,
         }
     }
 }
@@ -303,7 +336,9 @@ impl Placed {
         let serving = self.serving.state();
         match &self.next {
             None => serving,
-            Some(next) if serving == kernel::State::Running => kernel::State::Replacing(next.why()),
+            Some(next) if serving == kernel::State::Running => {
+                kernel::State::Replacing(next.ended())
+            }
             Some(next) => next.state(),
         }
     }
@@ -361,7 +396,8 @@ impl Task {
                 Err(ended) => {
                     self.ended("loading failed", &ended);
                     failures += 1;
-                    self.refusing(tokio::time::sleep(backoff(failures))).await;
+                    self.refusing(tokio::time::sleep(backoff(FIRST, LONGEST, failures)))
+                        .await;
                     continue;
                 }
             };
@@ -377,7 +413,8 @@ impl Task {
                     failures = 0;
                 }
                 failures += 1;
-                self.refusing(tokio::time::sleep(backoff(failures))).await;
+                self.refusing(tokio::time::sleep(backoff(FIRST, LONGEST, failures)))
+                    .await;
             }
         }
     }
@@ -390,10 +427,12 @@ impl Task {
             inner.diagnostic(&self.name, &format!("{what}: {reason}"));
         }
         let state = match ended {
-            Ended::Read { source, .. } if source.kind() == io::ErrorKind::NotFound => {
-                kernel::State::Waiting(reason)
+            Ended::Read { file, source } if source.kind() == io::ErrorKind::NotFound => {
+                kernel::State::Missing {
+                    file: file.display().to_string(),
+                }
             }
-            _ => kernel::State::Restarting(reason),
+            _ => kernel::State::Restarting(shown(ended)),
         };
         self.shown.set(state);
     }
@@ -599,7 +638,7 @@ mod tests {
     #[test]
     fn the_backoff_doubles_up_to_a_minute() {
         let waits: Vec<u64> = (1..=8)
-            .map(|failures| backoff(failures).as_secs())
+            .map(|failures| backoff(FIRST, LONGEST, failures).as_secs())
             .collect();
         assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60]);
     }

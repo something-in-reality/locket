@@ -4,8 +4,8 @@
 //!
 //! A name is due an order where this edge holds no certificate of it, or once its certificate
 //! has a third of its validity left ([`renewal`]). An order this edge runs is never due, and one
-//! that failed is due again after a wait that doubles with each failure, from [`BACKOFF`] to
-//! [`LEASE`].
+//! that failed is due again after a wait that doubles with each failure, from [`FIRST`] to
+//! [`LONGEST`].
 //!
 //! A handshake presents one challenge for a name, so one order of a name is in flight at a time
 //! across the edges. Another host's event of a name that holds a challenge, first read less than
@@ -16,7 +16,6 @@
 //! host's is in flight waits for it, with no backoff.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use locket::schema::Name;
 use locket::schema::certificate::Certificate;
@@ -27,13 +26,17 @@ use rustls::pki_types::pem::PemObject as _;
 pub(crate) const LEASE: u64 = 15 * 60;
 
 /// How long the first wait after a failed order is, in seconds.
-pub(crate) const BACKOFF: u64 = 60;
+const FIRST: u64 = 60;
 
-/// Returns the wait after the `failures`th failure in a row, in seconds: [`BACKOFF`], doubled
-/// after each, up to [`LEASE`].
+/// The longest wait after a failed order, in seconds.
+const LONGEST: u64 = LEASE;
+
+/// Returns the wait after the `failures`th failure in a row, in seconds: [`FIRST`], doubled
+/// after each failure after the first, up to [`LONGEST`].
 pub(crate) fn backoff(failures: u32) -> u64 {
-    let (first, longest) = (Duration::from_secs(BACKOFF), Duration::from_secs(LEASE));
-    locket::schema::backoff(first, longest, failures).as_secs()
+    FIRST
+        .saturating_mul(1_u64 << failures.saturating_sub(1).min(32))
+        .min(LONGEST)
 }
 
 /// Returns when the certificate `chain` begins with is renewed: when a third of its validity is

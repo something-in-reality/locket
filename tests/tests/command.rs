@@ -181,15 +181,15 @@ async fn diff_of_a_first_deploy_shows_the_declaration_and_what_is_built_and_chan
         + component secrets: on cloud, guest, laptop
         + component site: on cloud
         + component ssh: on cloud, guest, laptop
-        + topic locket:build@1: keeps 30 days
+        + topic locket:build@2: keeps 30 days
         + topic locket:certificate@1: compacted: keeps the newest of each key
         + topic locket:declaration@2: keeps every event
         + topic locket:diagnostic@1: keeps 30 days
-        + topic locket:status@2: compacted: keeps the newest of each key
-        + topic locket:switch@2: keeps 30 days
-        + nix reaches filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@1 produce+read, locket:declaration@2 read+watch
-        + nix-darwin reaches filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@2 watch, locket:switch@2 produce+read
-        + nixos reaches filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, journalctl, systemd-bless-boot; topics locket:declaration@2 watch, locket:switch@2 produce+read
+        + topic locket:status@3: compacted: keeps the newest of each key
+        + topic locket:switch@3: keeps 30 days
+        + nix reaches filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@2 produce+read, locket:declaration@2 read+watch
+        + nix-darwin reaches filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@2 watch, locket:switch@3 produce+read
+        + nixos reaches filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, journalctl, systemd-bless-boot; topics locket:declaration@2 watch, locket:switch@3 produce+read
         + secrets reaches filesystem /run/secrets write
         + site reaches nothing
         + google-cloud acme: machine cloud aarch64-linux { zone = "australia-southeast1-b", machine-type = "c4a-standard-1" }
@@ -357,14 +357,14 @@ async fn a_chain_s_command_acts_on_the_locket_it_names() {
         + component reverse-proxy: on cloud
         + component secrets: on cloud, guest
         + component ssh: on cloud, guest
-        + topic locket:build@1: keeps 30 days
+        + topic locket:build@2: keeps 30 days
         + topic locket:certificate@1: compacted: keeps the newest of each key
         + topic locket:declaration@2: keeps every event
         + topic locket:diagnostic@1: keeps 30 days
-        + topic locket:status@2: compacted: keeps the newest of each key
-        + topic locket:switch@2: keeps 30 days
-        + nix reaches filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@1 produce+read, locket:declaration@2 read+watch
-        + nixos reaches filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, journalctl, systemd-bless-boot; topics locket:declaration@2 watch, locket:switch@2 produce+read
+        + topic locket:status@3: compacted: keeps the newest of each key
+        + topic locket:switch@3: keeps 30 days
+        + nix reaches filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@2 produce+read, locket:declaration@2 read+watch
+        + nixos reaches filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, journalctl, systemd-bless-boot; topics locket:declaration@2 watch, locket:switch@3 produce+read
         + secrets reaches filesystem /run/secrets write
         + build system of cloud: /nix/store/3j66va3v1jai8v16s7jh0hr3y56ryh5m-system-cloud-1.drv on aarch64-linux
         + build system of guest: /nix/store/3ld4qmacqz88jyindxdp4pz1w3smmhl6-system-guest-1.drv on aarch64-linux

@@ -17,7 +17,7 @@ use log::{Item, Offset, Table};
 use schema::Name;
 use schema::declaration::{Built, Declaration};
 use schema::kernel::{Diagnostic, State, Status};
-use schema::nix::{Build, BuildStage, Stage, StorePath, Switch};
+use schema::nix::{Build, BuildError, BuildStage, Stage, StorePath, Switch, SwitchError};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -36,10 +36,10 @@ pub enum Standing {
         /// The store path.
         path: StorePath,
         /// Why.
-        reason: String,
+        reason: BuildError,
     },
-    /// Its switch to the declaration failed, and it runs the one before.
-    Reverted(String),
+    /// Its switch to the declaration failed.
+    Reverted(SwitchError),
     /// A store path it holds is being built.
     Building(StorePath),
     /// It waits to fetch what it holds.
@@ -126,7 +126,7 @@ impl Standing {
                 None => {
                     return Standing::Waiting {
                         component: component.clone(),
-                        state: State::Waiting("not placed yet".into()),
+                        state: State::Loading,
                     };
                 }
             }
@@ -160,7 +160,7 @@ impl fmt::Display for Standing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Standing::Unbuilt { path, reason } => write!(f, "the build of {path} failed: {reason}"),
-            Standing::Reverted(reason) => write!(f, "its switch reverted: {reason}"),
+            Standing::Reverted(reason) => write!(f, "its switch failed: {reason}"),
             Standing::Building(path) => write!(f, "waiting for the build of {path}"),
             Standing::Fetching => f.write_str("waiting to fetch its store paths"),
             Standing::Switching(stage) => match stage {
@@ -175,9 +175,13 @@ impl fmt::Display for Standing {
             Standing::Applying(None) => f.write_str("holds no declaration"),
             Standing::Waiting { component, state } => match state {
                 State::Running => write!(f, "`{component}` runs"),
-                State::Waiting(reason) => write!(f, "`{component}` is waiting: {reason}"),
-                State::Restarting(reason) => write!(f, "`{component}` is restarting: {reason}"),
-                State::Replacing(reason) => write!(f, "`{component}` is being replaced: {reason}"),
+                State::Loading => write!(f, "`{component}` is loading"),
+                State::Missing { file } => write!(f, "`{component}` is waiting for `{file}`"),
+                State::Restarting(ended) => write!(f, "`{component}` is restarting: {ended}"),
+                State::Replacing(Some(ended)) => {
+                    write!(f, "`{component}` is being replaced: {ended}")
+                }
+                State::Replacing(None) => write!(f, "`{component}` is being replaced"),
             },
             Standing::Runs => f.write_str("runs it"),
         }
@@ -368,13 +372,14 @@ fn status_lines(
         lines.push(Line::new(standing.mark(), text));
         let below = status.iter().flat_map(|status| &status.components);
         for (component, state) in below {
-            let (mark, said) = match state {
-                State::Running => continue,
-                State::Waiting(reason) => (Mark::Working, format!("is waiting: {reason}")),
-                State::Restarting(reason) => (Mark::Failed, format!("is restarting: {reason}")),
-                State::Replacing(reason) => (Mark::Working, format!("is being replaced: {reason}")),
+            if *state == State::Running {
+                continue;
+            }
+            let said = Standing::Waiting {
+                component: component.clone(),
+                state: state.clone(),
             };
-            lines.push(Line::new(mark, format!("{name}: `{component}` {said}")));
+            lines.push(Line::new(said.mark(), format!("{name}: {said}")));
         }
         let system = declaration
             .hosts
@@ -562,6 +567,7 @@ pub(crate) fn behind(declaration: &Declaration, kept: &BTreeMap<Name, Option<u64
 mod tests {
     use expect_test::expect;
     use schema::Principal;
+    use schema::nix::Exited;
     use schema::test::{CLOUD, GUEST, LAPTOP, SITE, declaration, status};
 
     use super::*;
@@ -620,7 +626,12 @@ mod tests {
                 &none,
             ),
             stood(
-                Some(&status(2, State::Waiting("its source".into()))),
+                Some(&status(
+                    2,
+                    State::Missing {
+                        file: "component.wasm".into(),
+                    },
+                )),
                 Some(&switch(2, Stage::Done(Ok(())))),
                 &none,
             ),
@@ -629,10 +640,23 @@ mod tests {
                 Some(&switch(2, Stage::Done(Ok(())))),
                 &none,
             ),
-            stood(None, None, &build(BuildStage::Done(Err("exit 1".into())))),
             stood(
                 None,
-                Some(&switch(2, Stage::Done(Err("unit failed".into())))),
+                None,
+                &build(BuildStage::Done(Err(BuildError::Exited(Exited {
+                    program: "nix".into(),
+                    status: 1,
+                    output: "error: builder failed".into(),
+                })))),
+            ),
+            stood(
+                None,
+                Some(&switch(
+                    2,
+                    Stage::Done(Err(SwitchError::Activation {
+                        result: "exit-code".into(),
+                    })),
+                )),
                 &none,
             ),
         ];
@@ -644,10 +668,10 @@ mod tests {
             … cloud: switching
             ○ cloud: silent
             … cloud: applies serial 1
-            … cloud: `site` is waiting: its source
+            … cloud: `site` is waiting for `component.wasm`
             ✓ cloud: runs it
-            ✗ cloud: the build of /nix/store/kp4aprva622n91mjpqfanb6d32wamv47-system-cloud-1 failed: exit 1
-            ✗ cloud: its switch reverted: unit failed
+            ✗ cloud: the build of /nix/store/kp4aprva622n91mjpqfanb6d32wamv47-system-cloud-1 failed: `nix` exited with status 1: error: builder failed
+            ✗ cloud: its switch failed: activation failed: exit-code
         "#]]
         .assert_eq(&seen);
         let verdicts: Vec<Option<Exit>> = steps.iter().map(|(_, verdict)| *verdict).collect();

@@ -36,8 +36,8 @@ const READ: usize = 64 * 1024;
 ///
 /// # Errors
 ///
-/// Returns [`Error::Carry`] where the request is not answered, [`Error::Refused`] where it is
-/// answered with another status than `200`, and [`Error::Io`] where the connection fails.
+/// Returns [`Error::Connection`] where the request is not answered, is answered with another
+/// status than `200`, or the connection fails.
 pub(crate) async fn carry(
     tcp: Tcp,
     name: &str,
@@ -51,16 +51,18 @@ pub(crate) async fn carry(
         .uri(format!("https://{name}:{port}/"))
         .header(FORWARDED, proxy::forwarded(peer, reached))
         .body(StreamBody::new(frames(read)))
-        .map_err(|error| Error::Io(io::Error::other(error)))?;
-    let request = http_into_wasi_request(request).map_err(Error::Carry)?;
-    let response = handler::handle(request).await.map_err(Error::Carry)?;
-    let response = http_from_wasi_response(response).map_err(Error::Carry)?;
+        .map_err(|error| Error::Connection(Box::new(error)))?;
+    let request = http_into_wasi_request(request).map_err(carried)?;
+    let response = handler::handle(request).await.map_err(carried)?;
+    let response = http_from_wasi_response(response).map_err(carried)?;
     if response.status() != StatusCode::OK {
-        return Err(Error::Refused(response.status().as_u16()));
+        return Err(Error::Connection(
+            format!("carrying refused with status {}", response.status()).into(),
+        ));
     }
     let mut body = response.into_body();
     while let Some(frame) = body.frame().await {
-        let frame = frame.map_err(Error::Carry)?;
+        let frame = frame.map_err(carried)?;
         if let Ok(data) = frame.into_data() {
             write.write_all(&data).await?;
             write.flush().await?;
@@ -161,4 +163,9 @@ where
             Err(error) => Some((Err(error), None)),
         }
     })
+}
+
+/// Returns the connection error of `code`, a failure of the request carrying a connection.
+fn carried(code: impl std::fmt::Debug) -> Error {
+    Error::Connection(format!("carrying failed: {code:?}").into())
 }

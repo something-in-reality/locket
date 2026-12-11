@@ -976,12 +976,12 @@ mod tests {
             + component proc: on cloud, guest, laptop
             + component site: on cloud
             + component ssh: on cloud, guest, laptop
-            + topic locket:build@1: keeps 30 days
+            + topic locket:build@2: keeps 30 days
             + topic locket:certificate@1: compacted: keeps the newest of each key
             + topic locket:declaration@2: keeps every event
             + topic locket:diagnostic@1: keeps 30 days
-            + topic locket:status@2: compacted: keeps the newest of each key
-            + topic locket:switch@2: keeps 30 days
+            + topic locket:status@3: compacted: keeps the newest of each key
+            + topic locket:switch@3: keeps 30 days
         "#]],
         );
         let rome = Name::from_static("rome");

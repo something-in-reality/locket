@@ -10,6 +10,8 @@ use locket::proc::proc::Command;
 use wit_bindgen::{FutureReader, JoinHandle, StreamReader, StreamResult};
 
 use crate::log::{Building, Log};
+use locket::schema::nix::Exited;
+
 use crate::{Error, Result};
 
 /// The program nix.
@@ -117,11 +119,11 @@ impl Child {
         if status == 0 {
             return Ok(());
         }
-        Err(Error::Exited {
+        Err(Error::Exited(Exited {
             program: self.program,
             status,
-            cause: self.log.cause(),
-        })
+            output: self.log.cause(),
+        }))
     }
 
     /// Returns the next line of its standard error, without its line ending; `None` once it

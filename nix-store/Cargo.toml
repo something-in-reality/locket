@@ -24,6 +24,7 @@ anstream.workspace = true
 # `reconcile`'s backoff.
 backon.workspace = true
 thiserror.workspace = true
+postcard.workspace = true
 
 [dev-dependencies]
 # The canonical locket as values, beside the `schema` that `locket` re-exports.

@@ -21,7 +21,7 @@ use locket_cli::{
     Consent, Exit, HostRef, Machine, Operator, Refusal, Release, Within, cost, key, ssh, update,
 };
 use manifest::SecretFile;
-use schema::{Name, Report};
+use schema::Name;
 
 /// The style of the label `error:`.
 const ERROR: Style = AnsiColor::Red.on_default().bold();
@@ -171,8 +171,7 @@ async fn main() -> ExitCode {
         Ok(exit) => exit.into(),
         Err(error) => {
             let unasked = matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Unasked));
-            let error: &(dyn std::error::Error + 'static) = error.as_ref();
-            anstream::eprintln!("{ERROR}error:{ERROR:#} {}", Report::new(error));
+            anstream::eprintln!("{ERROR}error:{ERROR:#} {error:#}");
             if unasked {
                 Exit::Usage.into()
             } else {

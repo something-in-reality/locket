@@ -118,7 +118,7 @@ impl Objects {
         let removal = put(source.clone(), from.1.to_owned(), None).when(When::At(event.offset));
         let moved = self.append(vec![removal, put(target, to.1, Some(&object))]);
         match moved.await {
-            Err(Error::Log(log::Error::Conflict { .. })) => Err(Error::Changed {
+            Err(Error::Log(log::Error::Conflict { .. })) => Err(Error::Precondition {
                 container: source,
                 name: from.1.to_owned(),
             }),
@@ -129,7 +129,7 @@ impl Objects {
     /// Returns the event that binds the object `name` of `topic`, and its object.
     async fn object(&self, topic: &TopicName, name: &str) -> Result<(Record, Object), Error> {
         let found = self.newest(topic, name).await?;
-        found.ok_or_else(|| Error::NoObject {
+        found.ok_or_else(|| Error::NotFound {
             container: topic.clone(),
             name: name.to_owned(),
         })
@@ -183,9 +183,13 @@ pub(crate) fn granted(
     need: Mode,
 ) -> Result<TopicName, Error> {
     match (grants.get_key_value(container), need) {
-        (None, _) => Err(Error::NotGranted(container.to_owned())),
-        (Some((_, Mode::Read)), Mode::Write) => Err(Error::ReadOnly(container.to_owned())),
-        (Some((topic, _)), _) => Ok(topic.clone()),
+        (Some((topic, Mode::Write)), _) | (Some((topic, Mode::Read)), Mode::Read) => {
+            Ok(topic.clone())
+        }
+        (_, mode) => Err(Error::PermissionDenied {
+            container: container.to_owned(),
+            mode,
+        }),
     }
 }
 
@@ -222,11 +226,17 @@ mod tests {
         assert!(matches!(granted(&grants, &SHELF, Mode::Read), Ok(topic) if topic == SHELF));
         assert!(matches!(
             granted(&grants, &SHELF, Mode::Write),
-            Err(Error::ReadOnly(_))
+            Err(Error::PermissionDenied {
+                mode: Mode::Write,
+                ..
+            })
         ));
         assert!(matches!(
             granted(&grants, "app:other@1", Mode::Read),
-            Err(Error::NotGranted(_))
+            Err(Error::PermissionDenied {
+                mode: Mode::Read,
+                ..
+            })
         ));
     }
 

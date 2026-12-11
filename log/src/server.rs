@@ -19,7 +19,6 @@ use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime_wasi::HostWallClock;
 
-use crate::client::Log;
 use crate::consensus::{
     Command, Member, Outcome, Raft, Snapshot, SnapshotMeta, Types, Vote, decode, encode,
 };
@@ -71,7 +70,7 @@ const MAX_ENTRY: usize = u32::MAX as usize - 1_024;
 /// It is one node of the log's Raft, whose members are the stores of the store hosts. Every
 /// request goes to the leader, which proposes each append as one entry and confirms each read
 /// with a quorum.
-pub struct Server {
+pub(crate) struct Server {
     inner: Arc<Inner>,
     /// The task that brings the log toward its configuration, aborted once the server is
     /// dropped.
@@ -103,7 +102,7 @@ impl Server {
     /// # Errors
     ///
     /// [`Error::Store`] if the store cannot be opened, or Raft cannot recover from it.
-    pub async fn open(
+    pub(crate) async fn open(
         dir: &Path,
         host: &str,
         endpoint: net::Endpoint,
@@ -112,30 +111,6 @@ impl Server {
     ) -> Result<Server> {
         let hosts = Hosts::new(endpoint, declaration);
         Server::start(dir, host, hosts, clock, config()).await
-    }
-
-    /// Opens the log of `host` as [`Server::open`] does, building a snapshot every `entries`
-    /// entries and purging every entry it covers.
-    ///
-    /// # Errors
-    ///
-    /// As [`Server::open`].
-    #[cfg(feature = "test-utils")]
-    pub async fn open_snapshotting(
-        dir: &Path,
-        host: &str,
-        endpoint: net::Endpoint,
-        declaration: watch::Receiver<Option<Arc<Declaration>>>,
-        clock: Arc<dyn HostWallClock + Send + Sync>,
-        entries: u64,
-    ) -> Result<Server> {
-        let config = Config {
-            snapshot_policy: SnapshotPolicy::LogsSinceLast(entries),
-            max_in_snapshot_log_to_keep: 0,
-            ..config()
-        };
-        let hosts = Hosts::new(endpoint, declaration);
-        Server::start(dir, host, hosts, clock, config).await
     }
 
     /// Opens the log of `host` in `dir` with Raft's `config`.
@@ -198,9 +173,9 @@ impl Server {
     /// # Errors
     ///
     /// [`Error::Unavailable`] if a member did not answer, is not yet configured, or the leader
-    /// could not change the log in time; it tries again. [`Error::Refused`] if a member's own
+    /// could not change the log in time; it tries again. [`Error::Rejected`] if a member's own
     /// configuration excludes this host. [`Error::Store`] if the store failed.
-    pub async fn configure(&self, configuration: Configuration) -> Result<()> {
+    pub(crate) async fn configure(&self, configuration: Configuration) -> Result<()> {
         self.inner.configuration.send_replace(configuration.clone());
         self.inner
             .converge(&configuration, true)
@@ -208,35 +183,22 @@ impl Server {
             .map_err(Error::from)
     }
 
-    /// Answers the one request `stream` carries, which `from` opened: the `log` of a host, or
-    /// the operator, as the kernel that accepted the stream names them.
-    pub async fn serve(&self, from: Principal, stream: net::BiStream) {
-        self.inner.serve(&from, stream).await;
-    }
-
     /// Stops the server's part in the log: Raft shuts down, and the store closes once the
     /// server and what its clients hold of it are dropped.
-    pub async fn close(&self) {
+    pub(crate) async fn close(&self) {
         if let Err(error) = self.inner.raft.shutdown().await {
             tracing::warn!(host = %self.inner.member.host, error = %error, "Raft did not shut down");
         }
     }
 
     /// Returns whether this host's store is a voter of the log: a member a majority counts.
-    pub fn votes(&self) -> bool {
+    pub(crate) fn votes(&self) -> bool {
         self.inner.votes()
     }
 
     /// Returns what the server holds, which its host's clients reach it by.
     pub(crate) fn downgrade(&self) -> Weak<Inner> {
         Arc::downgrade(&self.inner)
-    }
-
-    /// Returns the log as `author`, of this host, reaches it: this server directly, and the other
-    /// store hosts the declaration lists on the endpoint.
-    #[must_use]
-    pub fn log(&self, author: Principal) -> Log {
-        Log::local(&self.inner, author)
     }
 }
 
@@ -306,16 +268,6 @@ impl Inner {
     /// Returns the clock's time in milliseconds since the Unix epoch.
     fn now(&self) -> u64 {
         u64::try_from(self.clock.now().as_millis()).unwrap_or(u64::MAX)
-    }
-
-    /// Returns the host's name.
-    pub(crate) fn host(&self) -> &str {
-        &self.member.host
-    }
-
-    /// Returns how the host reaches the other hosts.
-    pub(crate) fn hosts(&self) -> Hosts {
-        self.hosts.clone()
     }
 
     /// Initialises the log where `configuration` asks this store to, then, where this store
@@ -525,7 +477,7 @@ impl Inner {
         let answer = match read(&mut recv).await {
             Ok(request) => self.handle(from, &request).await,
             Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-                let refused = Failure::Refused(format!("request refused: {error}"));
+                let refused = Failure::Rejected(format!("request refused: {error}"));
                 encode(&Err::<(), _>(refused))
             }
             Err(error) => {
@@ -542,7 +494,7 @@ impl Inner {
     pub(crate) async fn handle(&self, from: &Principal, request: &[u8]) -> Vec<u8> {
         match decode::<Request>(request) {
             Err(error) => {
-                let refused = Failure::Refused(format!("malformed request: {error}"));
+                let refused = Failure::Rejected(format!("malformed request: {error}"));
                 encode(&Err::<(), _>(refused))
             }
             Ok(Request::Raft { to, rpc }) => self.rpc(from, &to, *rpc).await,
@@ -554,7 +506,7 @@ impl Inner {
                 self.operate(&author, operation, true).await
             }
             Ok(Request::Log { author, .. }) => {
-                let refused = Failure::Refused(format!("{from} may not ask as {author}"));
+                let refused = Failure::Rejected(format!("{from} may not ask as {author}"));
                 encode(&Err::<(), _>(refused))
             }
             Ok(Request::Forward { author, operation }) => match self.store_host(from) {
@@ -570,10 +522,10 @@ impl Inner {
     /// # Errors
     ///
     /// [`Failure::Unavailable`] while this store has no members configured, as `from` may yet be
-    /// one's; [`Failure::Refused`] if the members configured and those Raft holds exclude it.
+    /// one's; [`Failure::Rejected`] if the members configured and those Raft holds exclude it.
     fn store_host(&self, from: &Principal) -> Result<(), Failure> {
         let Some(host) = from.placement().map(|placement| placement.host.as_str()) else {
-            return Err(Failure::Refused(format!("{from} is no store host")));
+            return Err(Failure::Rejected(format!("{from} is no store host")));
         };
         let held = self
             .raft
@@ -588,7 +540,7 @@ impl Inner {
             let reason = format!("store of `{}` is not configured", self.member.host);
             return Err(Failure::Unavailable(reason));
         }
-        Err(Failure::Refused(format!("`{host}` is not a store host")))
+        Err(Failure::Rejected(format!("`{host}` is not a store host")))
     }
 
     /// Answers a Raft RPC to the store `to` from the store host `from` is of.
@@ -597,7 +549,7 @@ impl Inner {
             return encode(&Err::<(), _>(refused));
         }
         if *to != self.member {
-            let refused = Failure::Refused(format!("store {} is not {to}", self.member));
+            let refused = Failure::Rejected(format!("store {} is not {to}", self.member));
             return encode(&Err::<(), _>(refused));
         }
         let failed = |error: RaftError<_>| Failure::store(&error);
@@ -688,14 +640,16 @@ impl Inner {
     async fn append(&self, author: &Principal, puts: Vec<Put>) -> Result<Range<Offset>, Failure> {
         for put in &puts {
             if !self.granted(author, &put.topic, &[Use::Produce]) {
-                let topic = &put.topic;
-                let reason = format!("{author} does not append to `{topic}`");
-                return Err(Failure::Refused(reason));
+                return Err(Failure::PermissionDenied {
+                    author: author.clone(),
+                    topic: put.topic.clone(),
+                    how: Use::Produce,
+                });
             }
             let length = put.key.len();
             if length > MAX_KEY {
                 let reason = format!("key of {length} bytes exceeds {MAX_KEY}");
-                return Err(Failure::Refused(reason));
+                return Err(Failure::Rejected(reason));
             }
         }
         let command = Command::Append {
@@ -706,7 +660,7 @@ impl Inner {
         let size = encode(&command).len();
         if size > MAX_ENTRY {
             let reason = format!("batch of {size} bytes exceeds {MAX_ENTRY}");
-            return Err(Failure::Refused(reason));
+            return Err(Failure::Rejected(reason));
         }
         match self.propose(command).await? {
             Outcome::Appended(offsets) => Ok(offsets),
@@ -810,8 +764,11 @@ impl Inner {
         if self.granted(author, topic, &[Use::Read, Use::Watch, Use::Produce]) {
             return Ok(());
         }
-        let reason = format!("{author} does not read `{topic}`");
-        Err(Failure::Refused(reason))
+        Err(Failure::PermissionDenied {
+            author: author.clone(),
+            topic: topic.clone(),
+            how: Use::Read,
+        })
     }
 }
 

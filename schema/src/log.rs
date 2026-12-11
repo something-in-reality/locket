@@ -76,8 +76,8 @@ impl Record {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`](crate::Error::Reject) where the value is not postcard of a `V`.
-    pub fn decode<V: DeserializeOwned>(self) -> Result<Record<V>> {
+    /// Returns postcard's error where the value is not postcard of a `V`.
+    pub fn decode<V: DeserializeOwned>(self) -> Result<Record<V>, postcard::Error> {
         let value = self.value.as_deref().map(crate::decode).transpose()?;
         Ok(Record {
             topic: self.topic,
@@ -214,9 +214,6 @@ mod tests {
         };
         let put = Put::publish(&line);
         assert_eq!((&put.topic, put.key.as_str()), (&Diagnostic::TOPIC, ""));
-        assert!(matches!(
-            appended(put).decode::<u8>(),
-            Err(crate::Error::Reject(_))
-        ));
+        assert!(appended(put).decode::<u8>().is_err());
     }
 }

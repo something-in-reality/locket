@@ -2959,6 +2959,7 @@ dependencies = [
 name = "kernel"
 version = "1.0.0"
 dependencies = [
+ "backon",
  "blake3",
  "bytes",
  "clap",
@@ -3052,6 +3053,7 @@ dependencies = [
 name = "locket"
 version = "1.0.0"
 dependencies = [
+ "backon",
  "bytes",
  "http",
  "http-body-util",
@@ -3190,11 +3192,11 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 name = "log"
 version = "1.0.0"
 dependencies = [
+ "backon",
  "fjall",
  "futures",
  "getrandom 0.4.4",
  "identity",
- "log 1.0.0",
  "net",
  "openraft",
  "postcard",
@@ -3636,6 +3638,7 @@ dependencies = [
  "backon",
  "expect-test",
  "locket",
+ "postcard",
  "schema",
  "serde",
  "serde_json",
@@ -3881,6 +3884,7 @@ dependencies = [
  "log 1.0.0",
  "net",
  "object_store",
+ "postcard",
  "reqwest",
  "schema",
  "serde",

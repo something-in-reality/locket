@@ -52,6 +52,8 @@ tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "r
 # A reader as a stream of chunks, and tasks aborted when dropped.
 tokio-util = { workspace = true, features = ["io", "rt"] }
 thiserror.workspace = true
+# A restarted instance's wait.
+backon.workspace = true
 tracing.workspace = true
 # `locketd`: its arguments, and its diagnostics on standard error.
 clap.workspace = true

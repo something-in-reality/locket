@@ -1,7 +1,7 @@
 package locket:nix-darwin-component;
 
 /// Switches a Mac to the declaration: is told each declaration of `locket:declaration@2`, reads
-/// and publishes the host's switches on `locket:switch@2`, fetches what the Mac holds through
+/// and publishes the host's switches on `locket:switch@3`, fetches what the Mac holds through
 /// `locket:proc` and the builder's `locket:nix/store`, sets the profile and starts and observes
 /// the activation's launchd job through `locket:proc`, and reads the job's output.
 world nix-darwin {

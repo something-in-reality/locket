@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use futures::stream::{self, Stream};
-use schema::declaration::Declaration;
 use schema::native::LOG;
 use schema::{Name, Placement, Principal, TopicName};
 use serde::de::DeserializeOwned;
@@ -59,32 +58,6 @@ struct Client {
 }
 
 impl Log {
-    /// Returns the log as `author` reaches it from a kernel that keeps no store: the store hosts
-    /// each declaration `declaration` holds lists, in its order, reached on `endpoint`.
-    #[must_use]
-    pub fn new(
-        author: Principal,
-        endpoint: net::Endpoint,
-        declaration: watch::Receiver<Option<Arc<Declaration>>>,
-    ) -> Log {
-        let local = watch::channel(Weak::new()).1;
-        let hosts = Hosts::new(endpoint, declaration);
-        Log {
-            inner: Client::following(None, hosts, local),
-            author,
-        }
-    }
-
-    /// Returns the log as `author`, of the server's host, reaches it.
-    pub(crate) fn local(inner: &Arc<Inner>, author: Principal) -> Log {
-        let local = watch::channel(Arc::downgrade(inner)).1;
-        let host = Some(inner.host().to_owned());
-        Log {
-            inner: Client::following(host, inner.hosts(), local),
-            author,
-        }
-    }
-
     /// Returns the log of the kernel of `host`, `None` for the operator's, as `author` reaches
     /// it: its store hosts are those `hosts` lists, and its own server the one `local` holds, as
     /// each changes.
@@ -119,7 +92,7 @@ impl Log {
     ///
     /// # Errors
     ///
-    /// [`Error::Conflict`] if a put's condition does not hold; [`Error::Refused`] if the author
+    /// [`Error::Conflict`] if a put's condition does not hold; [`Error::PermissionDenied`] if the author
     /// does not append to a put's topic, or a key is empty or too long; [`Error::Unavailable`]
     /// if no store that leads answered, where the puts may still be appended.
     pub async fn append(&self, puts: Vec<Put>) -> Result<Range<Offset>> {
@@ -131,7 +104,7 @@ impl Log {
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] if the author does not read `topic`; [`Error::Unavailable`] if no
+    /// [`Error::PermissionDenied`] if the author does not read `topic`; [`Error::Unavailable`] if no
     /// store that leads answered.
     pub async fn get(&self, topic: &TopicName, key: &str) -> Result<Option<Record>> {
         let operation = Operation::Get {
@@ -301,7 +274,7 @@ impl Client {
             match self.send(host, &request).await {
                 Ok(answer) => {
                     let answer = postcard::from_bytes::<Result<T, Failure>>(&answer);
-                    match answer.map_err(Error::Wire)? {
+                    match answer.map_err(Error::Decode)? {
                         Err(Failure::Leaderless(leaderless)) => {
                             reason = leaderless;
                             self.set_first(following(&stores, host));
@@ -321,7 +294,7 @@ impl Client {
                 }
             }
         }
-        Err(Error::Unavailable { reason })
+        Err(Error::unavailable(reason))
     }
 
     /// Sends `request` to the log on `host`: the server on this host directly, as this host's
@@ -420,7 +393,7 @@ async fn keep<V: DeserializeOwned>(
     let mut ended = fold(events, table, &mut failures).await;
     while ended.is_transient() {
         failures += 1;
-        tokio::time::sleep(schema::backoff(FIRST, LONGEST, failures)).await;
+        tokio::time::sleep(crate::backoff(FIRST, LONGEST, failures)).await;
         let from = table.borrow().end();
         ended = fold(log.subscribe(topic, from), table, &mut failures).await;
     }
@@ -445,7 +418,5 @@ async fn fold<V: DeserializeOwned>(
             Err(error) => return error,
         }
     }
-    Error::Unavailable {
-        reason: String::from("the subscription ended"),
-    }
+    Error::unavailable("the subscription ended")
 }

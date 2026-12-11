@@ -37,7 +37,7 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::time::Duration;
 
-use locket::schema::nix::{Stage, StorePath};
+use locket::schema::nix::{Stage, StorePath, SwitchError};
 use nix_store::Error;
 
 /// The transient unit of a trial: its timer, and the service the timer starts, which reverts.
@@ -260,7 +260,9 @@ fn rebooting(observed: &Observed, running: bool, boot_id: &str) -> Step {
     } else if observed.profile != observed.current {
         Step::Restore
     } else {
-        done(Err(format!("boot fell back to `{}`", observed.current)))
+        done(Err(SwitchError::Runs {
+            current: observed.current.clone(),
+        }))
     }
 }
 
@@ -271,23 +273,32 @@ fn switching(observed: &Observed, running: bool) -> Step {
         return if trial {
             Step::Revert
         } else {
-            failed(format!("activation failed: {why}"), &observed.revert)
+            failed(
+                SwitchError::Activation {
+                    result: why.clone(),
+                },
+                &observed.revert,
+            )
         };
     }
     if let Unit::Failed(why) = &observed.revert {
-        return done(Err(format!("revert failed: {why}")));
+        return done(Err(SwitchError::Revert {
+            result: why.clone(),
+        }));
     }
     match (trial, running) {
         (true, true) => Step::Publish(Stage::Confirming),
         (true, false) => Step::Activate,
-        (false, _) => done(Err(unconfirmed(running))),
+        (false, _) => done(Err(SwitchError::Unconfirmed)),
     }
 }
 
 /// Returns the step of a switch to `target` the log has acknowledged the host running.
 fn confirming(target: &StorePath, observed: &Observed, running: bool) -> Step {
     if let Unit::Failed(why) = &observed.revert {
-        return done(Err(format!("revert failed: {why}")));
+        return done(Err(SwitchError::Revert {
+            result: why.clone(),
+        }));
     }
     match (observed.timer == Unit::Active, running) {
         (true, true) => Step::Stop,
@@ -296,30 +307,23 @@ fn confirming(target: &StorePath, observed: &Observed, running: bool) -> Step {
             previous: observed.profile.clone(),
         },
         (false, true) => done(Ok(())),
-        (false, false) => done(Err(unconfirmed(running))),
+        (false, false) => done(Err(SwitchError::Unconfirmed)),
     }
 }
 
 /// Returns the step that publishes the switch's outcome.
-fn done(outcome: Result<(), String>) -> Step {
+fn done(outcome: Result<(), SwitchError>) -> Step {
     Step::Publish(Stage::Done(outcome))
 }
 
-/// Returns the step that publishes the switch's failure `reason`, and the revert's where it
-/// failed too.
-fn failed(reason: String, revert: &Unit) -> Step {
+/// Returns the step that publishes the switch's failure `error`, or the revert's where it failed
+/// too.
+fn failed(error: SwitchError, revert: &Unit) -> Step {
     match revert {
-        Unit::Failed(why) => done(Err(format!("{reason}\nrevert failed: {why}"))),
-        Unit::Inactive | Unit::Active => done(Err(reason)),
-    }
-}
-
-/// Returns why a trial that ended unconfirmed failed, the host `running` the system tried or not.
-fn unconfirmed(running: bool) -> String {
-    if running {
-        "trial ended unconfirmed".to_owned()
-    } else {
-        "not confirmed within the confirm timeout; reverted".to_owned()
+        Unit::Failed(why) => done(Err(SwitchError::Revert {
+            result: why.clone(),
+        })),
+        Unit::Inactive | Unit::Active => done(Err(error)),
     }
 }
 
@@ -424,7 +428,7 @@ mod tests {
 
     #[test]
     fn a_switch_that_ended_is_not_begun_again() {
-        for outcome in [Ok(()), Err("reverted".to_owned())] {
+        for outcome in [Ok(()), Err(SwitchError::Unconfirmed)] {
             assert_eq!(step(Some(Stage::Done(outcome.clone())), old()), Step::Wait);
             let changing = Observed {
                 activation: Unit::Active,
@@ -547,7 +551,7 @@ mod tests {
             Some(Stage::Fetching),
             rebooting(),
             Some(Stage::Done(Ok(()))),
-            Some(Stage::Done(Err("reverted".into()))),
+            Some(Stage::Done(Err(SwitchError::Unconfirmed))),
         ] {
             assert_eq!(
                 step(stage.clone(), counted.clone()),
@@ -608,7 +612,7 @@ mod tests {
         };
         assert_matches!(
             step(switching(), reverted.clone()),
-            Step::Publish(Stage::Done(Err(_)))
+            Step::Publish(Stage::Done(Err(SwitchError::Activation { .. })))
         );
         let unreverted = Observed {
             revert: Unit::Failed("exit-code".into()),
@@ -616,7 +620,7 @@ mod tests {
         };
         assert_matches!(
             step(switching(), unreverted),
-            Step::Publish(Stage::Done(Err(_)))
+            Step::Publish(Stage::Done(Err(SwitchError::Revert { .. })))
         );
     }
 
@@ -625,7 +629,7 @@ mod tests {
         for stage in [Stage::Switching, Stage::Confirming] {
             assert_matches!(
                 step(Some(stage.clone()), old()),
-                Step::Publish(Stage::Done(Err(_))),
+                Step::Publish(Stage::Done(Err(SwitchError::Unconfirmed))),
                 "{stage:?}"
             );
             let unreverted = Observed {
@@ -634,7 +638,7 @@ mod tests {
             };
             assert_matches!(
                 step(Some(stage.clone()), unreverted),
-                Step::Publish(Stage::Done(Err(_))),
+                Step::Publish(Stage::Done(Err(SwitchError::Revert { .. }))),
                 "{stage:?}"
             );
         }
@@ -644,7 +648,7 @@ mod tests {
         };
         assert_matches!(
             step(Some(Stage::Switching), stopped),
-            Step::Publish(Stage::Done(Err(_)))
+            Step::Publish(Stage::Done(Err(SwitchError::Unconfirmed)))
         );
     }
 

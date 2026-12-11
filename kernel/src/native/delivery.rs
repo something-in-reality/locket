@@ -163,10 +163,10 @@ async fn tail(log: log::Log, topic: TopicName, feed: Arc<Feed>) {
 }
 
 /// Counts one more failure in a row of those `failed` counts, and waits the
-/// [`backoff`](schema::backoff) after it: from [`FIRST`] up to [`LONGEST`].
+/// [`backoff`](crate::instance::backoff) after it: from [`FIRST`] up to [`LONGEST`].
 async fn wait(failed: &mut u32) {
     *failed += 1;
-    tokio::time::sleep(schema::backoff(FIRST, LONGEST, *failed)).await;
+    tokio::time::sleep(crate::instance::backoff(FIRST, LONGEST, *failed)).await;
 }
 
 /// The events read and not yet told: the newest of each key of each topic, by offset.

@@ -7,14 +7,14 @@ use wasmtime_wasi::{HostMonotonicClock, HostWallClock, WasiCtxBuilder};
 
 /// The host's clocks: its wall clock, and a monotonic clock beginning when it is made.
 #[derive(Debug, Clone, Copy)]
-pub struct SystemClock {
+pub(crate) struct SystemClock {
     start: Instant,
 }
 
 impl SystemClock {
     /// Returns the host's clocks, the monotonic one beginning now.
     #[must_use]
-    pub fn new() -> SystemClock {
+    pub(crate) fn new() -> SystemClock {
         SystemClock {
             start: Instant::now(),
         }

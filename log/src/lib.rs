@@ -6,7 +6,7 @@
 //! event is its value, and a removal is an event. An event published with no key is the event of
 //! the empty key.
 //!
-//! A [`Server`] runs on each store host: a node of the log's Raft, whose state machine is the
+//! A server runs on each store host: a node of the log's Raft, whose state machine is the
 //! host's events in fjall. Every request goes to the leader, which proposes each append as one
 //! entry and confirms each read with a quorum, and admits each by the author's grant in the
 //! declaration it follows. A [`Log`] is the log as one principal of any kernel reaches it.
@@ -38,10 +38,29 @@ mod wire;
 
 pub use crate::client::Log;
 pub use crate::error::{Error, Result};
-pub use crate::event::{Configuration, Offset, Put, Record, When};
+pub use crate::event::{Offset, Put, Record, When};
 pub use crate::native::{Component, Context, View, add_to_linker, tell};
-pub use crate::server::Server;
 pub use crate::table::{Item, Table, Topic};
+
+/// Returns the wait after the `failures`th failure in a row: `first`, doubled with each failure
+/// after the first, up to `longest`.
+pub(crate) fn backoff(
+    first: std::time::Duration,
+    longest: std::time::Duration,
+    failures: u32,
+) -> std::time::Duration {
+    use backon::BackoffBuilder as _;
+    let waits = backon::ExponentialBuilder::new()
+        .with_min_delay(first)
+        .with_max_delay(longest)
+        .without_max_times()
+        .build();
+    let failures = usize::try_from(failures).unwrap_or(usize::MAX);
+    waits
+        .into_iter()
+        .nth(failures.saturating_sub(1))
+        .unwrap_or(longest)
+}
 
 /// The ALPN of the protocol between the logs of two kernels.
 pub const ALPN: &[u8] = b"locket/log/1";

@@ -259,7 +259,7 @@ fn reach<T>(
 /// Returns `error` as `locket:keyvalue`'s.
 fn refused(error: Error) -> store::Error {
     match error {
-        Error::Refused { .. } => store::Error::AccessDenied,
+        Error::PermissionDenied { .. } => store::Error::AccessDenied,
         error => store::Error::Other(error.to_string()),
     }
 }

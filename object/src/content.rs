@@ -42,20 +42,19 @@ impl Shared {
         {
             return Ok(StreamReader::new(chunks));
         }
-        let mut reasons = Vec::new();
+        let mut tried = Vec::new();
         for host in self.others() {
             match self.remote(&host, &object.hash, span).await {
                 Ok(chunks) => return Ok(StreamReader::new(verified(chunks, object, span))),
-                Err(error) => reasons.push(format!("{host}: {}", schema::Report::new(&error))),
+                Err(error) => {
+                    let transient = error.is_transient();
+                    tried.push((host, schema::Error::of(&error, transient)));
+                }
             }
         }
-        Err(Error::Unheld {
+        Err(Error::Unavailable {
             hash: object.hash,
-            reasons: if reasons.is_empty() {
-                "no host of the role `object`".to_owned()
-            } else {
-                reasons.join("; ")
-            },
+            tried,
         })
     }
 
@@ -72,13 +71,13 @@ impl Shared {
                 return self.keep(content.boxed()).await;
             }
             let Some(host) = self.others().into_iter().next() else {
-                return Err(Error::Untaken("the declaration states none".into()));
+                return Err(Error::Undeclared);
             };
             self.send(&host, content.boxed()).await
         };
         tokio::select! {
             kept = kept => kept,
-            Ok(reason) = incomplete => Err(Error::Incomplete(reason)),
+            Ok(reason) = incomplete => Err(Error::Incomplete(io::Error::other(reason))),
         }
     }
 
@@ -121,7 +120,7 @@ impl Shared {
         let mut writer = WriteMultipart::new(upload);
         let (mut hasher, mut size) = (blake3::Hasher::new(), 0_u64);
         while let Some(chunk) = content.next().await {
-            let chunk = chunk.map_err(|error| Error::Incomplete(error.to_string()))?;
+            let chunk = chunk.map_err(Error::Incomplete)?;
             hasher.update(&chunk);
             size += chunk.len() as u64;
             writer
@@ -155,12 +154,12 @@ impl Shared {
         let message = net::Message::from(schema::encode(&request));
         let answered = self.kernel.request(host, Read::FUNCTION, message).await;
         let answered = answered.map_err(|source| Error::Remote {
-            host: host.to_string(),
+            host: host.clone(),
             source,
         })?;
         let Some(pipe) = answered.streams.into_iter().next() else {
             return Err(Error::Remote {
-                host: host.to_string(),
+                host: host.clone(),
                 source: schema::Error::Reject("a read answers a stream".into()),
             });
         };
@@ -180,12 +179,13 @@ impl Shared {
             streams: vec![pipe],
         };
         let remote = |source| Error::Remote {
-            host: host.to_string(),
+            host: host.clone(),
             source,
         };
         let answered = self.kernel.request(host, Write::FUNCTION, message).await;
         let answered = answered.map_err(remote)?;
-        let (hash, size): (String, u64) = schema::decode(&answered.value).map_err(remote)?;
+        let (hash, size): (String, u64) =
+            schema::decode(&answered.value).map_err(|error| remote(error.into()))?;
         let hash = hash.parse().map_err(remote)?;
         Ok(Object { hash, size })
     }

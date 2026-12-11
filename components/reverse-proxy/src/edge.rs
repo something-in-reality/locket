@@ -140,7 +140,7 @@ impl Edge {
                 }
             });
         }
-        Error::Ended(port)
+        Error::Connection(format!("listener on port {port} ended").into())
     }
 
     /// Serves `tcp`, a connection to `port`, where the routes send it.
@@ -257,8 +257,8 @@ struct Hello {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Io`] where the connection fails or ends first, and [`Error::Hello`] or
-/// [`Error::TooLarge`] where what it sends is no ClientHello rustls takes.
+/// Returns [`Error::Connection`] where the connection fails or ends first, or what it sends is no
+/// ClientHello rustls takes.
 async fn hello(tcp: &mut Tcp) -> Result<Hello, Error> {
     let (mut acceptor, mut read, mut chunk) = (Acceptor::default(), Vec::new(), [0; 4096]);
     let accepted = loop {
@@ -270,13 +270,13 @@ async fn hello(tcp: &mut Tcp) -> Result<Hello, Error> {
         let mut rest = &chunk[..length];
         while !rest.is_empty() {
             if acceptor.read_tls(&mut rest)? == 0 {
-                return Err(Error::TooLarge);
+                return Err(Error::Connection("ClientHello too large".into()));
             }
         }
         match acceptor.accept() {
             Ok(Some(accepted)) => break accepted,
             Ok(None) => {}
-            Err((refused, _)) => return Err(Error::Hello(refused)),
+            Err((refused, _)) => return Err(Error::Connection(Box::new(refused))),
         }
     };
     tcp.unread(&read);
@@ -293,7 +293,7 @@ async fn hello(tcp: &mut Tcp) -> Result<Hello, Error> {
 async fn splice(mut client: Tcp, address: SocketAddr, header: &[u8]) -> Result<(), Error> {
     let mut upstream = Tcp::connect(address)
         .await
-        .map_err(|source| Error::Unreachable { address, source })?;
+        .map_err(|source| Error::Connection(format!("{address} unreachable: {source}").into()))?;
     upstream.write_all(header).await?;
     upstream.flush().await?;
     tokio::io::copy_bidirectional(&mut client, &mut upstream).await?;

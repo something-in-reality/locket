@@ -10,11 +10,8 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[features]
-# `Server::open_snapshotting`: a server that snapshots and purges its log every few entries.
-test-utils = []
-
 [dependencies]
+backon.workspace = true
 fjall.workspace = true
 openraft.workspace = true
 serde.workspace = true
@@ -36,7 +33,6 @@ wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 
 [dev-dependencies]
-log = { path = ".", features = ["test-utils"] }
 # The hosts' endpoints, joined in memory.
 net = { workspace = true, features = ["test-utils"] }
 # The hosts' ids, derived from a test seed.

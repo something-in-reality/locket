@@ -111,7 +111,7 @@ impl<E: schema::Event> Topic<E> {
     ///
     /// # Errors
     ///
-    /// As [`Log::get`], and [`Error::Undecodable`] where the value is no `E`.
+    /// As [`Log::get`], and [`Error::Decode`] where the value is no `E`.
     pub async fn newest(&self) -> Result<Option<Record<E>>>
     where
         E: schema::Event<Key = ()>,
@@ -123,7 +123,7 @@ impl<E: schema::Event> Topic<E> {
     ///
     /// # Errors
     ///
-    /// As [`Log::get`], and [`Error::Undecodable`] where the value is no `E`.
+    /// As [`Log::get`], and [`Error::Decode`] where the value is no `E`.
     pub async fn get(&self, key: &E::Key) -> Result<Option<Record<E>>>
     where
         E::Key: fmt::Display,
@@ -158,7 +158,7 @@ impl<E: schema::Event> Topic<E> {
     }
 
     /// Returns each event of the topic from `from` as an `E`, as [`Log::subscribe`] does; an
-    /// event whose value is no `E` ends it with [`Error::Undecodable`].
+    /// event whose value is no `E` ends it with [`Error::Decode`].
     pub fn subscribe(
         &self,
         from: Offset,
@@ -167,7 +167,7 @@ impl<E: schema::Event> Topic<E> {
         E: 'static,
     {
         self.log.subscribe(&E::TOPIC, from).map(|item| match item? {
-            Item::Record(event) => Ok(Item::Record(event.decode().map_err(Error::Undecodable)?)),
+            Item::Record(event) => Ok(Item::Record(event.decode().map_err(Error::Decode)?)),
             Item::Live => Ok(Item::Live),
         })
     }
@@ -189,7 +189,7 @@ impl<E: schema::Event> Topic<E> {
         let Some(event) = self.log.get(&E::TOPIC, key).await? else {
             return Ok(None);
         };
-        let event = event.decode::<E>().map_err(Error::Undecodable)?;
+        let event = event.decode::<E>().map_err(Error::Decode)?;
         Ok(event.value.is_some().then_some(event))
     }
 }

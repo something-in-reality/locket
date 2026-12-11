@@ -107,7 +107,7 @@ async fn answered(inner: &Inner, peer: EndpointId, message: Message) -> Message 
             };
             inner.inbound(peer, head, message).await
         }
-        Err(error) => Err(error),
+        Err(error) => Err(Error::from(error)),
     };
     match answered {
         Ok(message) => Message {

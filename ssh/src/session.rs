@@ -76,7 +76,7 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// [`Error::HostKey`], [`Error::Handshake`] and [`Error::Refused`].
+    /// [`Error::HostKey`], [`Error::Session`] and [`Error::Refused`].
     pub async fn connect<S>(stream: S, keys: &ClientKeys, user: &str) -> Result<Session>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -86,13 +86,13 @@ impl Session {
             .await
             .map_err(|source| match source {
                 russh::Error::UnknownKey => Error::HostKey,
-                source => Error::Handshake(source),
+                source => Error::Session(source),
             })?;
         let key = PrivateKeyWithHashAlg::new(Arc::new(keys.operator_key().clone()), None);
         let authenticated = handle
             .authenticate_publickey(user, key)
             .await
-            .map_err(Error::Handshake)?;
+            .map_err(Error::Session)?;
         if !authenticated.success() {
             return Err(Error::Refused {
                 user: user.to_owned(),
@@ -109,8 +109,7 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// [`Error::Quote`], [`Error::Session`], [`Error::Request`], [`Error::Output`] and
-    /// [`Error::Lost`].
+    /// [`Error::Quote`], [`Error::Session`], [`Error::Terminal`] and [`Error::Closed`].
     pub async fn exec(
         &self,
         argv: &[String],
@@ -368,19 +367,19 @@ async fn relay(
                 Some(ChannelMsg::ExitSignal { signal_name, .. }) => {
                     exit = Some(Exit::Signal(signal_name));
                 }
-                Some(ChannelMsg::Failure) => return Err(Error::Request),
+                Some(ChannelMsg::Failure) => return Err(Error::Closed),
                 Some(ChannelMsg::Close) | None => break,
                 Some(_) => {}
             },
         }
     }
-    exit.ok_or(Error::Lost)
+    exit.ok_or(Error::Closed)
 }
 
 /// Writes `data` to `output` and flushes it, so a terminal shows it at once.
 async fn write_all(output: &mut (impl AsyncWrite + Unpin), data: &[u8]) -> Result<()> {
-    output.write_all(data).await.map_err(Error::Output)?;
-    output.flush().await.map_err(Error::Output)
+    output.write_all(data).await.map_err(Error::Terminal)?;
+    output.flush().await.map_err(Error::Terminal)
 }
 
 /// Returns `error` of the local terminal as [`Error::Terminal`].

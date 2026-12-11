@@ -184,7 +184,7 @@ async fn a_refused_request_is_an_error() {
         )
         .await
         .expect_err("a refused shell");
-    assert!(matches!(refused, Error::Request), "{refused:?}");
+    assert!(matches!(refused, Error::Closed), "{refused:?}");
 }
 
 // A command's exit is the code a shell reports: its status, or 128 plus its signal's number.

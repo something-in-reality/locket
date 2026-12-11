@@ -538,9 +538,9 @@ async fn the_locket_moved_with_its_key_and_files_to_a_new_directory_and_state_de
             = 3 hosts unchanged
             = 11 components unchanged
             = 6 topics unchanged
-            = nix reaches filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@1 produce+read, locket:declaration@2 read+watch
-            = nix-darwin reaches filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@2 watch, locket:switch@2 produce+read
-            = nixos reaches filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, journalctl, systemd-bless-boot; topics locket:declaration@2 watch, locket:switch@2 produce+read
+            = nix reaches filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@2 produce+read, locket:declaration@2 read+watch
+            = nix-darwin reaches filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@2 watch, locket:switch@3 produce+read
+            = nixos reaches filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, journalctl, systemd-bless-boot; topics locket:declaration@2 watch, locket:switch@3 produce+read
             = secrets reaches filesystem /run/secrets write
             = site reaches nothing
             ✓ cloud: runs it

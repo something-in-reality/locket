@@ -81,7 +81,7 @@ pub(crate) fn message_of(request: HttpRequest) -> Message<Vec<u8>> {
 ///
 /// Returns [`Error::InternalError`] where it carries none.
 pub(crate) fn response_of(message: Message<Vec<u8>>) -> Result<HttpResponse, Error> {
-    let invalid = |error: schema::Error| Error::InternalError(Some(error.to_string()));
+    let invalid = |error: postcard::Error| Error::InternalError(Some(error.to_string()));
     let status: Status = schema::decode(&message.value).map_err(invalid)?;
     let mut response = http::Response::new(body(message.streams));
     *response.status_mut() = StatusCode::from_u16(status.status).unwrap_or(StatusCode::BAD_GATEWAY);

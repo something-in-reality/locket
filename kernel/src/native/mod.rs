@@ -45,7 +45,7 @@ pub(crate) async fn handle(
         native::KERNEL => own::handle(inner, request, message),
         native::OBJECT => {
             let object = natives.object.clone();
-            object.handle(principal, &request.function, message).await
+            object.handle(&request.function, message).await
         }
         native::SSH => match &natives.ssh {
             Some(server) => ssh::open(server, &*natives.proc, principal, request, message),

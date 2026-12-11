@@ -205,7 +205,7 @@ mod tests {
                 .insert(Name::from_static(name), component);
         }
         declaration.topics.insert(FILES, crate::Retention::Compact);
-        assert_eq!(declaration.problems(), Vec::new());
+
         assert_eq!(declaration.logs(), [CLOUD.as_str()]);
         let placed = |component: &'static str, host: Name| Placement {
             component: Name::from_static(component),

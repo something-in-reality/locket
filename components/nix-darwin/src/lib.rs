@@ -2,7 +2,7 @@
 //! trial.
 //!
 //! Told each declaration of `locket:declaration@2`, it reads its host's newest switch on
-//! `locket:switch@2` and what is due of it ([`system::target`]), the system the Mac runs and the
+//! `locket:switch@3` and what is due of it ([`system::target`]), the system the Mac runs and the
 //! activation's launchd job, takes the step [`switch::next`] returns through `proc`, and observes
 //! again, until there is none. It first fetches what the declaration places on the Mac: its
 //! system and each app, from nix's substituters and then the builder. The activation runs as the
@@ -22,12 +22,10 @@ use locket::keyvalue::store::Bucket;
 use locket::proc::proc::Command;
 use locket::schema::nix::{Stage, StorePath};
 use locket::schema::{Name, Report};
-use locket::{open, setting};
+use locket::{open, retry, setting, sleep};
 use nix_store::Result;
-use nix_store::file;
 use nix_store::log::LINES;
 use nix_store::proc::{command, output};
-use nix_store::reconcile::{retry, sleep};
 use nix_store::system::{self, Links, Switches};
 
 use crate::switch::{Job, LABEL, Observed, Step};
@@ -49,7 +47,11 @@ struct NixDarwin;
 
 impl watcher::Guest for NixDarwin {
     async fn on_set(_: Bucket, _: String, value: Vec<u8>) {
-        if let Err(error) = retry("switching the host", || told(&value)).await {
+        if let Err(error) = retry("switching the host", nix_store::Error::is_transient, || {
+            told(&value)
+        })
+        .await
+        {
             eprintln!("host not switched: {}", Report::new(&error));
         }
     }
@@ -104,7 +106,7 @@ async fn told(value: &[u8]) -> Result<()> {
                 return Err(error);
             }
             switches
-                .publish(&target, Stage::Done(Err(error.reason())))
+                .publish(&target, Stage::Done(Err(error.into())))
                 .await?;
         }
     }
@@ -138,7 +140,9 @@ async fn job() -> Result<Job> {
         Job::Failed(status) => status,
         job => return Ok(job),
     };
-    let written = file::read(OUTPUT, ACTIVATION).await?.unwrap_or_default();
+    let written = locket::filesystem::read(OUTPUT, ACTIVATION)
+        .await?
+        .unwrap_or_default();
     let written = String::from_utf8_lossy(&written);
     let lines: Vec<&str> = written
         .lines()

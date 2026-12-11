@@ -24,6 +24,7 @@ use wasmtime::AsContextMut;
 use wasmtime::component::{Accessor, FutureReader, HasData, Linker, StreamReader};
 
 use crate::bindings::component::types::Error as Failed;
+use crate::bindings::proc::proc::Command;
 use crate::pipe::WriteConsumer;
 use crate::state::State;
 use crate::{bindings, pipe};
@@ -42,19 +43,6 @@ impl<P: Proc + ?Sized> Proc for Arc<P> {
     fn spawn(&self, command: Command) -> io::Result<Process> {
         (**self).spawn(command)
     }
-}
-
-/// A program to run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Command {
-    /// The program, by name, found on the kernel's `PATH`.
-    pub program: String,
-    /// Its arguments.
-    pub arguments: Vec<String>,
-    /// Its environment, beside `PATH`.
-    pub environment: Vec<(String, String)>,
-    /// The directory it runs in; the kernel's own where `None`.
-    pub directory: Option<String>,
 }
 
 /// A program started.
@@ -215,7 +203,7 @@ impl bindings::proc::proc::Host for &Granted {}
 impl<T> bindings::proc::proc::HostWithStore<T> for Programs {
     async fn run(
         accessor: &Accessor<T, Self>,
-        command: bindings::proc::proc::Command,
+        command: Command,
         stdin: StreamReader<u8>,
     ) -> wasmtime::Result<Ran> {
         let granted = accessor.with(|mut access| access.get().clone());
@@ -232,7 +220,7 @@ impl<T> bindings::proc::proc::HostWithStore<T> for Programs {
 fn run<T>(
     accessor: &Accessor<T, Programs>,
     granted: &Granted,
-    command: bindings::proc::proc::Command,
+    command: Command,
     mut stdin: StreamReader<u8>,
 ) -> wasmtime::Result<Ran> {
     if !granted.programs.contains(&command.program) {
@@ -241,12 +229,6 @@ fn run<T>(
         return Ok(Err(Failed::Reject(refused)));
     }
     let program = command.program.clone();
-    let command = Command {
-        program: command.program,
-        arguments: command.arguments,
-        environment: command.environment,
-        directory: command.directory,
-    };
     let process = match granted.proc.spawn(command) {
         Ok(process) => process,
         Err(error) => {

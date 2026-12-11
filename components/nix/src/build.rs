@@ -2,7 +2,7 @@
 //! that realises a derivation, and how it answers for a path its store lacks.
 
 use locket::schema::declaration::{Built, Declaration};
-use locket::schema::nix::{Build, Derivation, Due, StorePath, due};
+use locket::schema::nix::{Build, BuildStage, Derivation, Due, StorePath, due};
 
 /// The prefix of the links of [`ROOTS`](nix_store::store::ROOTS) that root what a builder made.
 pub const BUILT: &str = "built";
@@ -32,13 +32,14 @@ pub fn unserved(
         return Reject(format!("`{path}` is not held"));
     }
     let attempt = build.map(Build::attempt);
-    match (
-        due(declaration.serial, attempt),
-        attempt.and_then(|attempt| attempt.ended),
-    ) {
+    let failed = build.and_then(|build| match &build.stage {
+        BuildStage::Done(Err(error)) => Some(error),
+        BuildStage::Done(Ok(())) | BuildStage::Building => None,
+    });
+    match (due(declaration.serial, attempt), failed) {
         (Due::Begin | Due::Resume, _) => Retry(format!("`{path}` is being built")),
-        (Due::Done, Some(Err(why))) => Reject(format!("`{path}` failed to build: {why}")),
-        (Due::Done, _) => Retry(format!("`{path}` is being built again")),
+        (Due::Done, Some(error)) => Reject(format!("`{path}` failed to build: {error}")),
+        (Due::Done, None) => Retry(format!("`{path}` is being built again")),
     }
 }
 
@@ -50,7 +51,7 @@ pub fn making<'a>(declaration: &'a Declaration, host: &str, path: &StorePath) ->
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::nix::BuildStage;
+    use locket::schema::nix::BuildError;
     use schema_test::test::{GUEST, LAPTOP, declaration};
 
     use super::*;
@@ -91,11 +92,15 @@ mod tests {
         let answer =
             |build: Option<Build>| unserved(&declaration, GUEST.as_str(), &path, build.as_ref());
         assert!(matches!(answer(None), Retry(_)));
-        let older = build(&derivation, 1, BuildStage::Done(Err(String::new())));
+        let unreadable = || BuildError::Unreadable {
+            what: "store path".into(),
+            printed: String::new(),
+        };
+        let older = build(&derivation, 1, BuildStage::Done(Err(unreadable())));
         assert!(matches!(answer(Some(older)), Retry(_)));
         let building = build(&derivation, 2, BuildStage::Building);
         assert!(matches!(answer(Some(building)), Retry(_)));
-        let failed = build(&derivation, 2, BuildStage::Done(Err(String::new())));
+        let failed = build(&derivation, 2, BuildStage::Done(Err(unreadable())));
         assert!(matches!(answer(Some(failed)), Reject(_)));
         let lost = build(&derivation, 2, BuildStage::Done(Ok(())));
         assert!(matches!(answer(Some(lost)), Retry(_)));

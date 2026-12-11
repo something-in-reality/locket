@@ -25,6 +25,9 @@
 //!
 //! A [`Process`] is a program of the host started through `locket:proc`.
 //!
+//! [`retry`] runs a round of a component's work again after each failure that may pass, with
+//! `backon`'s exponential backoff on `wasi:clocks` ([`sleep`]).
+//!
 //! With the feature `sockets`, [`tcp`] is TCP through `wasi:sockets`: a listener, and a
 //! connection as tokio's `AsyncRead` and `AsyncWrite`. With the feature `http`, [`http`] sends
 //! requests through `wasi:http/client`. With the feature `filesystem`, [`filesystem`] reaches the
@@ -38,6 +41,9 @@ use std::marker::PhantomData;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::str::FromStr;
+use std::time::Duration;
+
+use backon::{ExponentialBuilder, Retryable as _};
 
 use wit_bindgen::{
     FutureReader, FutureWriter, JoinHandle, StreamReader, StreamResult, StreamWriter,
@@ -92,6 +98,53 @@ use bindings::{wit_future, wit_stream};
 use blobstore::blobstore::get_container;
 use keyvalue::atomics;
 use keyvalue::store::{self, Bucket};
+
+/// The wait after a first failure of [`retry`]'s round; it doubles with each failure after, up
+/// to [`LONGEST`].
+pub const FIRST: Duration = Duration::from_secs(1);
+
+/// The longest wait after a failure of [`retry`]'s round.
+pub const LONGEST: Duration = Duration::from_secs(5 * 60);
+
+/// Runs `round` until it succeeds or fails for good. A failure `transient` holds is written to
+/// standard error after `what`, and the round runs again after a wait from [`FIRST`] up to
+/// [`LONGEST`], without end.
+///
+/// # Errors
+///
+/// Returns the first failure of `round` that `transient` does not hold.
+pub async fn retry<T, E, F, Fut>(
+    what: &str,
+    transient: impl FnMut(&E) -> bool,
+    round: F,
+) -> std::result::Result<T, E>
+where
+    E: std::error::Error + 'static,
+    F: FnMut() -> Fut,
+    Fut: Future<Output = std::result::Result<T, E>>,
+{
+    let backoff = ExponentialBuilder::new()
+        .with_min_delay(FIRST)
+        .with_max_delay(LONGEST)
+        .without_max_times();
+    round
+        .retry(backoff)
+        .sleep(sleep)
+        .when(transient)
+        .notify(|error, wait| {
+            eprintln!(
+                "{what} failed: {}; again in {wait:?}",
+                schema::Report::new(error)
+            );
+        })
+        .await
+}
+
+/// Waits `duration` on `wasi:clocks`.
+pub async fn sleep(duration: Duration) {
+    let nanoseconds = u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
+    wasip3::clocks::monotonic_clock::wait_for(nanoseconds).await;
+}
 
 /// Returns the setting `name`, parsed.
 ///
@@ -157,7 +210,7 @@ pub async fn declaration() -> Result<Option<Declaration>> {
 /// Returns [`Error::Reject`] where the locket's key did not sign it, as [`Signed::open`], and as
 /// [`setting`].
 pub fn open(signed: &Signed) -> Result<Declaration> {
-    signed.open(&locket()?)
+    Ok(signed.open(&locket()?)?)
 }
 
 /// A topic of the log whose events are `E`'s, opened as a bucket of `locket:keyvalue`.
@@ -228,7 +281,7 @@ where
     /// event is not postcard of an `E`, and [`Error::Retry`] where the log cannot answer now.
     pub async fn get(&self, key: &E::Key) -> Result<Option<E>> {
         let value = self.bucket.get(key.to_string()).await?;
-        value.as_deref().map(decode).transpose()
+        Ok(value.as_deref().map(decode).transpose()?)
     }
 
     /// Publishes `event` as its key's newest.
@@ -306,7 +359,7 @@ impl<E: Event<Key = ()>> Topic<E> {
     /// event is not postcard of an `E`, and [`Error::Retry`] where the log cannot answer now.
     pub async fn newest(&self) -> Result<Option<E>> {
         let value = self.bucket.get(String::new()).await?;
-        value.as_deref().map(decode).transpose()
+        Ok(value.as_deref().map(decode).transpose()?)
     }
 }
 
@@ -384,8 +437,8 @@ type End = std::result::Result<(), String>;
 /// A container of `locket:blobstore`: its objects, by name.
 ///
 /// The component's grant names the container and whether it writes; the kernel refuses what it
-/// does not grant. A blobstore error is the draft's string: a container the grant does not name
-/// is answered [`Error::Reject`] as it is opened, and any error after [`Error::Retry`].
+/// does not grant. A container not granted, or an object it does not hold, is answered
+/// [`Error::Reject`]; any other failure of the draft, which it leaves as text, [`Error::Retry`].
 pub struct Container {
     name: schema::TopicName,
     container: Rc<blobstore::container::Container>,
@@ -399,9 +452,45 @@ impl fmt::Debug for Container {
     }
 }
 
-/// Returns the blobstore error `error`, the draft's string, as a request that may be sent again.
-fn retry(error: String) -> Error {
-    Error::Retry(error)
+/// A failure of a WASI draft `log` and `object` serve.
+enum Drafted {
+    /// `locket:keyvalue`'s error.
+    Keyvalue(store::Error),
+    /// `locket:blobstore`'s text, and whether what it named does not exist: a container not
+    /// granted, or an object the container does not hold.
+    Blobstore {
+        /// The text.
+        error: String,
+        /// Whether what it named does not exist.
+        missing: bool,
+    },
+}
+
+/// Returns a failure of `locket:keyvalue` or `locket:blobstore` as a request's error: a refusal
+/// the draft names (access denied, no such store, a container or object that does not exist) is
+/// [`Error::Reject`]; any other failure, which the draft leaves as text, is [`Error::Retry`].
+fn drafted(failure: Drafted) -> Error {
+    match failure {
+        Drafted::Keyvalue(store::Error::NoSuchStore) => Error::Reject("no such topic".into()),
+        Drafted::Keyvalue(store::Error::AccessDenied) => Error::Reject("topic not granted".into()),
+        Drafted::Keyvalue(store::Error::Other(message)) => Error::Retry(message),
+        Drafted::Blobstore {
+            error,
+            missing: true,
+        } => Error::Reject(error),
+        Drafted::Blobstore {
+            error,
+            missing: false,
+        } => Error::Retry(error),
+    }
+}
+
+/// Returns a failure of `locket:blobstore` that names nothing missing.
+fn unnamed(error: String) -> Error {
+    drafted(Drafted::Blobstore {
+        error,
+        missing: false,
+    })
 }
 
 impl Container {
@@ -412,9 +501,12 @@ impl Container {
     /// Returns [`Error::Reject`] where the component is granted no use of the container: the
     /// one error `get-container` answers.
     pub async fn open(name: &schema::TopicName) -> Result<Container> {
-        let container = get_container(name.to_string())
-            .await
-            .map_err(Error::Reject)?;
+        let container = get_container(name.to_string()).await.map_err(|error| {
+            drafted(Drafted::Blobstore {
+                error,
+                missing: true,
+            })
+        })?;
         Ok(Container {
             name: name.clone(),
             container: Rc::new(container),
@@ -452,8 +544,8 @@ impl Container {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] where the container holds no such object or it cannot be read
-    /// now.
+    /// Returns [`Error::Reject`] where the container holds no such object, and [`Error::Retry`]
+    /// where it cannot be read now.
     pub async fn read(&self, object: &str) -> Result<Reader> {
         self.read_range(object, 0..=u64::MAX).await
     }
@@ -467,7 +559,10 @@ impl Container {
     pub async fn read_range(&self, object: &str, range: RangeInclusive<u64>) -> Result<Reader> {
         let (start, end) = range.into_inner();
         let read = self.container.get_data(object.to_owned(), start, end).await;
-        let (stream, end) = read.map_err(retry)?;
+        let (stream, end) = match read {
+            Ok(read) => read,
+            Err(error) => return Err(self.failed(object, error).await),
+        };
         Ok(Reader { stream, end })
     }
 
@@ -480,7 +575,7 @@ impl Container {
         self.container
             .delete_object(object.to_owned())
             .await
-            .map_err(retry)
+            .map_err(unnamed)
     }
 
     /// Returns whether the container holds the object `object`.
@@ -492,18 +587,29 @@ impl Container {
         self.container
             .has_object(object.to_owned())
             .await
-            .map_err(retry)
+            .map_err(unnamed)
     }
 
     /// Returns the size of the object `object`, in bytes.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] where the container holds no such object or it cannot be read
-    /// now.
+    /// As [`read`](Container::read).
     pub async fn size(&self, object: &str) -> Result<u64> {
-        let info = self.container.object_info(object.to_owned()).await;
-        Ok(info.map_err(retry)?.size)
+        match self.container.object_info(object.to_owned()).await {
+            Ok(info) => Ok(info.size),
+            Err(error) => Err(self.failed(object, error).await),
+        }
+    }
+
+    /// Returns the failure `error` of an operation on the object `object`, as [`drafted`]
+    /// classifies it once the container is asked whether it holds the object.
+    async fn failed(&self, object: &str, error: String) -> Error {
+        let held = self.container.has_object(object.to_owned()).await;
+        drafted(Drafted::Blobstore {
+            error,
+            missing: matches!(held, Ok(false)),
+        })
     }
 
     /// Returns the names of the container's objects.
@@ -512,9 +618,9 @@ impl Container {
     ///
     /// As [`contains`](Container::contains), and where the names end incomplete.
     pub async fn names(&self) -> Result<Vec<String>> {
-        let (names, end) = self.container.list_objects().await.map_err(retry)?;
+        let (names, end) = self.container.list_objects().await.map_err(unnamed)?;
         let names = names.collect().await;
-        end.await.map_err(retry)?;
+        end.await.map_err(unnamed)?;
         Ok(names)
     }
 }
@@ -548,7 +654,7 @@ impl Writer {
             return Ok(());
         }
         let refused = (&mut self.written).await.and_then(std::result::Result::err);
-        Err(retry(refused.unwrap_or_else(|| {
+        Err(unnamed(refused.unwrap_or_else(|| {
             "the object was not taken whole".to_owned()
         })))
     }
@@ -570,7 +676,7 @@ impl Writer {
         let written = written
             .await
             .unwrap_or_else(|| Err("the write was cancelled".to_owned()));
-        written.map_err(retry)
+        written.map_err(unnamed)
     }
 }
 
@@ -608,7 +714,7 @@ impl Reader {
     /// Returns [`Error::Retry`] where it ended incomplete.
     pub async fn finish(self) -> Result<()> {
         drop(self.stream);
-        self.end.await.map_err(retry)
+        self.end.await.map_err(unnamed)
     }
 
     /// Returns the object's stream and the future of its end, to hand to another interface that
@@ -635,12 +741,9 @@ impl From<config::store::Error> for Error {
 }
 
 impl From<store::Error> for Error {
+    /// Returns `error` as [`drafted`] classifies it.
     fn from(error: store::Error) -> Error {
-        match error {
-            store::Error::NoSuchStore => Error::Reject("no such topic".into()),
-            store::Error::AccessDenied => Error::Reject("topic not granted".into()),
-            store::Error::Other(message) => Error::Retry(message),
-        }
+        drafted(Drafted::Keyvalue(error))
     }
 }
 

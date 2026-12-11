@@ -1008,7 +1008,7 @@ async fn an_author_the_admit_refuses_is_answered_refused() {
         host: CLOUD,
     }));
     let append = stranger.append(vec![put(&NOTES, "k", "2", None)]).await;
-    assert_matches!(append, Err(Error::Refused { .. }));
+    assert_matches!(append, Err(Error::PermissionDenied { .. }));
     let read = stranger.get(&NOTES, "k").await;
-    assert_matches!(read, Err(Error::Refused { .. }));
+    assert_matches!(read, Err(Error::PermissionDenied { .. }));
 }

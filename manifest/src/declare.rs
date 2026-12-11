@@ -202,8 +202,8 @@ pub(crate) fn placements(
 /// [`Error::Settled`] for a setting locket gives, [`Error::Unset`] and [`Error::Port`] for a
 /// grant of a setting that holds nothing or no port, the errors of
 /// [`secrets`](crate::secrets()), [`Error::Unkeyed`] for a host `keys` has no credential of,
-/// [`Error::Unprovided`] for a machine whose vendor no component provides, and
-/// [`Error::Problem`] for the first of the declaration's [`problems`](Declaration::problems).
+/// [`Error::Unprovided`] for a machine whose vendor no component provides, and the errors of
+/// [`routed`].
 pub fn declare(
     files: &Files,
     locket: &Locket,
@@ -377,9 +377,7 @@ pub fn declare(
         components,
         topics,
     };
-    if let Some(problem) = declaration.problems().into_iter().next() {
-        return Err(Error::Problem(problem));
-    }
+    routed(&declaration)?;
     notes.sort();
     Ok(Declared {
         declaration,
@@ -718,6 +716,71 @@ fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Resu
     for record in records {
         if matches!(record.kind, Kind::A | Kind::Aaaa) && served.contains(&record.name) {
             return Err(Error::Addressed(record.name));
+        }
+    }
+    Ok(())
+}
+
+/// Returns whether each component of `declaration` is placed, routed and granted as the kernel
+/// can apply it. A WebAssembly component's import of a package's interface is routed to the one
+/// component that exports it; the kernel serves every other `wasi:` interface, and a native
+/// component may have no exporter to send to.
+///
+/// # Errors
+///
+/// [`Error::UnknownHost`] for a component on a host the declaration does not state,
+/// [`Error::Unrouted`] for an import no one component exports, [`Error::UnknownTopic`] for a
+/// grant of a topic the declaration does not state, and [`Error::Unhandled`] for a grant to
+/// watch a topic whose handler the component does not export.
+fn routed(declaration: &Declaration) -> Result<(), Error> {
+    for (name, component) in &declaration.components {
+        if let Some(host) =
+            (component.hosts.iter()).find(|host| !declaration.hosts.contains_key(*host))
+        {
+            return Err(Error::UnknownHost {
+                component: name.clone(),
+                host: host.clone(),
+            });
+        }
+        let routed = |interface: &&String| {
+            interface.starts_with("wasi:") || declaration.route(name.as_str(), interface).is_some()
+        };
+        if component.source != declaration::Source::Native
+            && let Some(interface) = component.world.imports.iter().find(|i| !routed(i))
+        {
+            return Err(Error::Unrouted {
+                component: name.clone(),
+                interface: interface.clone(),
+            });
+        }
+        let grants = &component.grants;
+        let granted = grants.topics.keys().chain(grants.containers.keys());
+        if let Some(topic) = granted
+            .into_iter()
+            .find(|topic| !declaration.topics.contains_key(*topic))
+        {
+            return Err(Error::UnknownTopic {
+                component: name.clone(),
+                topic: topic.clone(),
+            });
+        }
+        for (topic, uses) in &grants.topics {
+            let unexported = |how: &&declaration::Use| {
+                how.handler().is_some_and(|handler| {
+                    !component
+                        .world
+                        .exports
+                        .iter()
+                        .any(|export| export == handler)
+                })
+            };
+            if let Some(&how) = uses.iter().find(unexported) {
+                return Err(Error::Unhandled {
+                    component: name.clone(),
+                    topic: topic.clone(),
+                    how,
+                });
+            }
         }
     }
     Ok(())

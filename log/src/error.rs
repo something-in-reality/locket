@@ -2,6 +2,8 @@
 
 use std::io;
 
+use schema::declaration::Use;
+use schema::{Principal, TopicName};
 use serde::{Deserialize, Serialize};
 
 use crate::event::Offset;
@@ -24,36 +26,41 @@ pub enum Error {
         /// The offset of the key's newest event, or `None` where the key holds none.
         newest: Option<Offset>,
     },
-    /// The log refused the request: its author does not append to or read the topic, or the
-    /// request is malformed.
-    #[error("log refused request: {reason}")]
-    Refused {
-        /// The log's reason.
-        reason: String,
+    /// The author is not granted the topic for the use.
+    #[error("{author} may not {how} `{topic}`")]
+    PermissionDenied {
+        /// Who asked.
+        author: Principal,
+        /// The topic.
+        topic: TopicName,
+        /// The use it was asked for.
+        how: Use,
     },
-    /// No store that leads answered in time. An append that ends so may still be appended.
-    #[error("log unavailable: {reason}")]
-    Unavailable {
-        /// What was missing.
-        reason: String,
-    },
-    /// An event's value is not postcard of the type it is read as.
-    #[error("event undecodable")]
-    Undecodable(#[source] schema::Error),
+    /// No log host that leads answered in time. An append that ends so may still be appended.
+    #[error("log unavailable")]
+    Unavailable(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// A log host refused the request for good: its report.
+    #[error("log host rejected the request: {0}")]
+    Rejected(String),
+    /// An event's value, or a log host's answer, is not postcard of the type it is read as.
+    #[error("undecodable")]
+    Decode(#[source] postcard::Error),
     /// A store failed.
     #[error("log store failed")]
     Store(#[source] io::Error),
-    /// The answer of a store is not the log's encoding.
-    #[error("failed to decode log's answer")]
-    Wire(#[source] postcard::Error),
 }
 
 impl Error {
-    /// Returns whether the operation may succeed if retried as it is: no store that leads
+    /// Returns whether the operation may succeed if retried as it is: no log host that leads
     /// answered. A conflict, a refusal and a store's failure stand.
     #[must_use]
     pub fn is_transient(&self) -> bool {
-        matches!(self, Error::Unavailable { .. })
+        matches!(self, Error::Unavailable(_))
+    }
+
+    /// Returns the error of a log that did not answer for `reason`.
+    pub(crate) fn unavailable(reason: impl Into<String>) -> Error {
+        Error::Unavailable(reason.into().into())
     }
 }
 
@@ -64,19 +71,13 @@ impl From<fjall::Error> for Error {
 }
 
 impl From<Error> for schema::Error {
-    /// Returns `error` as the contract's: [`schema::Error::Retry`] where it is transient, and
-    /// [`schema::Error::Reject`] otherwise, its chain as text.
+    /// Returns `error` as a request answers it.
     fn from(error: Error) -> Self {
-        let text = schema::Report::new(&error).to_string();
-        if error.is_transient() {
-            schema::Error::Retry(text)
-        } else {
-            schema::Error::Reject(text)
-        }
+        schema::Error::of(&error, error.is_transient())
     }
 }
 
-/// An error as a store answers it.
+/// An error as a log host answers it; each text is that host's report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Failure {
     /// As [`Error::Conflict`].
@@ -86,11 +87,20 @@ pub(crate) enum Failure {
         /// The offset of the key's newest event.
         newest: Option<Offset>,
     },
-    /// As [`Error::Refused`].
-    Refused(String),
+    /// As [`Error::PermissionDenied`].
+    PermissionDenied {
+        /// Who asked.
+        author: Principal,
+        /// The topic.
+        topic: TopicName,
+        /// The use it was asked for.
+        how: Use,
+    },
+    /// As [`Error::Rejected`].
+    Rejected(String),
     /// As [`Error::Unavailable`].
     Unavailable(String),
-    /// A store that knows no leader, and did nothing of what it was asked: another store host
+    /// A store that knows no leader, and did nothing of what it was asked: another log host
     /// may lead. As [`Error::Unavailable`] where none does.
     Leaderless(String),
     /// As [`Error::Store`], with the failure's chain as text.
@@ -120,9 +130,12 @@ impl From<Failure> for Error {
     fn from(failure: Failure) -> Self {
         match failure {
             Failure::Conflict { index, newest } => Error::Conflict { index, newest },
-            Failure::Refused(reason) => Error::Refused { reason },
+            Failure::PermissionDenied { author, topic, how } => {
+                Error::PermissionDenied { author, topic, how }
+            }
+            Failure::Rejected(reason) => Error::Rejected(reason),
             Failure::Unavailable(reason) | Failure::Leaderless(reason) => {
-                Error::Unavailable { reason }
+                Error::unavailable(reason)
             }
             Failure::Store(reason) => Error::Store(io::Error::other(reason)),
         }
