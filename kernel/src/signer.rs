@@ -1,11 +1,12 @@
-//! `locket:identity`: each component's key, tokens and signatures, which the kernel serves from
-//! the P-256 key of the component's principal ([`Signer`]); and the same for `object`'s exchange
-//! of its own tokens ([`Objects`]).
+//! `locket:identity`: each component's tokens, signed by the P-256 key of its principal, and its
+//! keys and signatures by name, each a P-256 key its seed derives by the name under a context of
+//! its own, so no name gives the tokens' key ([`Signer`]); and `object`'s tokens for its
+//! exchange ([`Objects`]).
 
 use std::sync::{Arc, OnceLock, Weak};
 
 use futures::future::BoxFuture;
-use identity::Claims;
+use identity::{Claims, Component, Locket, Seed};
 use net::Message;
 use p256::ecdsa::SigningKey;
 use schema::{Error, Name, native};
@@ -20,10 +21,29 @@ use crate::state::State;
 use crate::web;
 use crate::wire::Head;
 
-/// What a principal signs with, and states of itself: its P-256 key, its tokens' issuer, its
-/// principal as their subject, and the audiences it may ask tokens for.
+/// The seed a component's named keys derive from: its own on a host, and the locket's on the
+/// operator's kernel, whose components act as the operator.
+enum Named {
+    Component(Seed<Component>),
+    Operator(Arc<Seed<Locket>>),
+}
+
+impl Named {
+    /// Returns the P-256 key named `name`.
+    fn key(&self, name: &str) -> SigningKey {
+        match self {
+            Named::Component(seed) => seed.named_p256_key(name),
+            Named::Operator(seed) => seed.named_p256_key(name),
+        }
+    }
+}
+
+/// What a principal signs with, and states of itself: the P-256 key of its tokens, the seed of
+/// its named keys, its tokens' issuer, its principal as their subject, and the audiences it may
+/// ask tokens for.
 pub(crate) struct Signer {
     key: Arc<SigningKey>,
+    named: Arc<Named>,
     /// The locket's relay as [`identity::issuer`] states it; `None` where the host's credential
     /// names no relay, and on the operator's kernel, which issues no token.
     issuer: Option<String>,
@@ -47,12 +67,16 @@ impl Signer {
     /// Returns the signer of the component `name` of the kernel `identity` is, which asks tokens
     /// for any audience, issued by `clock`'s wall time.
     pub(crate) fn of(identity: &Identity, name: &Name, clock: Clock) -> Signer {
-        let issuer = match identity {
-            Identity::Host(credential) => credential.relay().map(::identity::issuer),
-            Identity::Operator { .. } => None,
+        let (named, issuer) = match identity {
+            Identity::Host(credential) => (
+                Named::Component(credential.seed().component(name)),
+                credential.relay().map(::identity::issuer),
+            ),
+            Identity::Operator { seed, .. } => (Named::Operator(Arc::clone(seed)), None),
         };
         Signer {
             key: Arc::new(identity.p256_key(name)),
+            named: Arc::new(named),
             issuer,
             subject: identity.principal(name).to_string(),
             audiences: None,
@@ -96,9 +120,9 @@ impl served::Host for &Signer {}
 type Answer<T> = wasmtime::Result<Result<T, Failed>>;
 
 impl<T> served::HostWithStore<T> for Served {
-    async fn key(accessor: &Accessor<T, Self>) -> Answer<String> {
-        let key = accessor.with(|mut access| access.get().key.clone());
-        Ok(Ok(identity::jwk(&key)))
+    async fn key(accessor: &Accessor<T, Self>, name: String) -> Answer<String> {
+        let named = accessor.with(|mut access| Arc::clone(&access.get().named));
+        Ok(Ok(identity::jwk(&named.key(&name))))
     }
 
     async fn token(accessor: &Accessor<T, Self>, audience: String) -> Answer<String> {
@@ -116,9 +140,9 @@ impl<T> served::HostWithStore<T> for Served {
         })
     }
 
-    async fn sign(accessor: &Accessor<T, Self>, data: Vec<u8>) -> Answer<Vec<u8>> {
-        let key = accessor.with(|mut access| access.get().key.clone());
-        Ok(Ok(identity::sign(&key, &data).to_vec()))
+    async fn sign(accessor: &Accessor<T, Self>, name: String, data: Vec<u8>) -> Answer<Vec<u8>> {
+        let named = accessor.with(|mut access| Arc::clone(&access.get().named));
+        Ok(Ok(identity::sign(&named.key(&name), &data).to_vec()))
     }
 }
 

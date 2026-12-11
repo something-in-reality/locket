@@ -1,5 +1,8 @@
 memory = "512 MiB"
-runs = ["account"]
+runs = ["darwin"]
+
+[settings]
+guests = "/Library/Application Support/locket/guests"
 
 [grants]
-filesystem = { "images" = "read", "guests" = "write" }
+filesystem = { "guests" = "write" }

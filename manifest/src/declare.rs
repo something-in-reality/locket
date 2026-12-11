@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use identity::Credential;
+use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
 use schema::declaration::{self, Declaration, Platform, Setting};
 use schema::interface::OPENER;
 use schema::provider::dns::Kind;
@@ -284,6 +285,9 @@ pub(crate) fn declare(
         placed.hostnames = app.hostnames.clone();
         components.insert(name.clone(), placed);
     }
+    for (name, component) in &mut components {
+        hold(name, component, keys)?;
+    }
     let every: Vec<Name> = locket.hosts.keys().cloned().collect();
     let containers: BTreeSet<TopicName> = components
         .values()
@@ -340,7 +344,6 @@ pub(crate) fn declare(
                     host: name.to_string(),
                     platform: host.platform.into(),
                     settings: made.settings.clone(),
-                    image: image(host.platform),
                     credential: credential.to_bytes().to_vec(),
                     ports,
                 });
@@ -612,6 +615,38 @@ fn seal(component: &mut declaration::Component, setting: String, host: Name, sea
     }
 }
 
+/// Seals to each host of the component `name`, `component`, each key its grant `keys` names, as
+/// the setting of the key's name: the component's P-256 key of that name on the host, which
+/// `locket:identity` signs with by the name, as PKCS #8 in PEM.
+///
+/// # Errors
+///
+/// Returns [`Error::Settled`] for a key named as a setting the component states, and
+/// [`Error::Unkeyed`] for a host `keys` has no credential of.
+fn hold(name: &Name, component: &mut declaration::Component, keys: &Keys) -> Result<(), Error> {
+    for key in component.grants.keys.clone() {
+        if component.settings.contains_key(&key) {
+            return Err(Error::Settled {
+                component: name.clone(),
+                setting: key,
+            });
+        }
+        for host in component.hosts.clone() {
+            let credential = keys
+                .credentials
+                .get(&host)
+                .ok_or_else(|| Error::Unkeyed(host.clone()))?;
+            let held = credential.seed().component(name).named_p256_key(&key);
+            let pem = held
+                .to_pkcs8_pem(LineEnding::LF)
+                .expect("a P-256 key encodes as PKCS #8");
+            let sealed = Setting::seal(credential.seed(), name, &key, &pem);
+            seal(component, key.clone(), host, sealed);
+        }
+    }
+    Ok(())
+}
+
 /// The setting of a provider that holds its vendor's token.
 const TOKEN: &str = "token";
 
@@ -620,7 +655,7 @@ const TOKEN: &str = "token";
 ///
 /// # Errors
 ///
-/// Returns [`Error::Settled`] for a setting the kernel or the command gives, and the errors of
+/// Returns [`Error::Settled`] for a setting the kernel gives, and the errors of
 /// [`Component::grants`].
 fn placed(
     name: &Name,
@@ -630,8 +665,7 @@ fn placed(
     values: BTreeMap<String, String>,
     sealed: BTreeMap<String, BTreeMap<Name, Vec<u8>>>,
 ) -> Result<declaration::Component, Error> {
-    let given = |setting: &&String| setting::is_kernels(setting) || setting::is_commands(setting);
-    if let Some(setting) = values.keys().find(given) {
+    if let Some(setting) = values.keys().find(|setting| setting::is_kernels(setting)) {
         return Err(Error::Settled {
             component: name.clone(),
             setting: setting.clone(),

@@ -122,6 +122,7 @@ pub(crate) struct Records;
 impl Kind for Records {
     type Account = Zone;
     type Resource = Record;
+    type Content = ();
 
     fn resource(record: &Record) -> Resource {
         dns::resource(record)
@@ -149,7 +150,7 @@ impl Kind for Records {
         Ok(held)
     }
 
-    async fn create(zone: &Zone, record: &Record) -> Result<Record> {
+    async fn create(zone: &Zone, record: &Record, (): ()) -> Result<Record> {
         let write = dns::write(record, &provider::owner(&zone.locket))?;
         made(&zone.client.create_record(&zone.id().await?, &write).await?)
     }
@@ -185,6 +186,7 @@ pub(crate) struct Things;
 impl Kind for Things {
     type Account = Zone;
     type Resource = Resource;
+    type Content = ();
 
     fn resource(thing: &Resource) -> Resource {
         thing.clone()
@@ -215,7 +217,7 @@ impl Kind for Things {
         Ok(held.collect())
     }
 
-    async fn create(zone: &Zone, thing: &Resource) -> Result<Resource> {
+    async fn create(zone: &Zone, thing: &Resource, (): ()) -> Result<Resource> {
         zone.set(None, thing).await
     }
 

@@ -50,7 +50,7 @@ serde_json.workspace = true
 tracing.workspace = true
 wit-parser.workspace = true
 zeroize.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "signal", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt-multi-thread", "signal", "time"] }
 # A shell session's streams as the kernel's pipes.
 tokio-util.workspace = true
 

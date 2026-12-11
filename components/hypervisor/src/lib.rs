@@ -1,17 +1,19 @@
-//! `hypervisor`: makes and deletes a Mac's guests.
+//! `hypervisor`: makes, changes and deletes a Mac's guests.
 //!
-//! It exports `locket:machine/provider`, and reaches the Mac's hypervisor through its directory of
-//! guests, which its setting [`GUESTS`](locket::schema::setting::GUESTS) names and its `wasi:filesystem` grant writes; the image
-//! a guest's disk is made from is a file of the directory its setting
-//! [`IMAGES`](provider::image::IMAGES) names, which the grant reads.
+//! It runs on each Mac and exports `locket:machine/provider`; a guest's account is the Mac it
+//! runs on, and its table in `locket.toml` is the hypervisor's own guest file less what the locket
+//! states. It reaches the Mac's hypervisor through the guests' directory, which its setting
+//! [`GUESTS`] names and its `wasi:filesystem` grant writes, where a guest is its hypervisor's
+//! file, `<host>.toml`, and its directory, `<host>/` ([`guest`]). The Mac's system runs the
+//! hypervisor of each guest whose disk exists.
 //!
-//! A guest is made by writing its credential and its disk in its own directory of the guests'
-//! directory: the credential, which the Mac's hypervisor passes the guest as systemd's credential
-//! `locket` in an SMBIOS type 11 string, and the image decompressed; and the locket's
-//! [owner](provider::owner), of its id, the setting `locket-id`, beside it, with the guest's settings as they were stated: its table in
-//! `locket.toml` less its `account`, the Mac it runs on, `{ memory, disk, nested-virtualization }`,
-//! read in its grammar before the guest is made. The Mac's hypervisor runs a guest once its disk
-//! exists. A guest is deleted with its directory. A guest has no address.
+//! A guest is made from the image its request carries: its directory, with the locket's
+//! [owner](provider::owner) text, of its id, the setting `locket-id`, and its credential on the
+//! volume every provider attaches ([`provider::disk::volume`]); its file, which lists the volume
+//! as a read-only USB disk; and its disk, the image decompressed. A change of its table replaces
+//! its file, which the hypervisor applies while the guest runs or at its next start; a change of
+//! its platform makes it again. A guest is deleted with its file and its directory. A guest has
+//! no address.
 
 use bindings::exports::locket::machine::provider::Guest;
 use locket::component::types;
@@ -19,12 +21,15 @@ use locket::schema::Result;
 use locket::schema::provider::machine::{Held, Machine};
 use locket::schema::provider::{Account, Change, Outcome};
 use locket::setting;
-use provider::image::IMAGES;
+use wasip3::wit_bindgen::StreamReader;
 
 use crate::guests::{Guests, Mac};
 
 mod guest;
 mod guests;
+
+/// The setting that names the guests' directory, which `component.toml` states.
+const GUESTS: &str = "guests";
 
 /// The component: it exports `locket:machine/provider`.
 struct Component;
@@ -40,9 +45,10 @@ impl Guest for Component {
     async fn apply(
         _: Account,
         machines: Vec<Machine>,
-        consented: Vec<Change>,
-    ) -> std::result::Result<Vec<Outcome>, types::Error> {
-        Ok(provider::apply::<Guests>(&mac()?, &machines, &consented).await?)
+        consented: Change,
+        image: StreamReader<u8>,
+    ) -> std::result::Result<Outcome, types::Error> {
+        Ok(provider::apply::<Guests>(&mac()?, &machines, &consented, image).await?)
     }
 
     async fn machines(_: Account) -> std::result::Result<Vec<Held>, types::Error> {
@@ -55,11 +61,10 @@ impl Guest for Component {
     }
 }
 
-/// Returns the Mac the settings name: its directory of guests and of images.
+/// Returns the Mac the settings name: its guests' directory, and the locket's id.
 fn mac() -> Result<Mac> {
     Mac::new(
-        &setting::<String>(locket::schema::setting::GUESTS)?,
-        &setting::<String>(IMAGES)?,
+        setting(GUESTS)?,
         setting(locket::schema::setting::LOCKET_ID)?,
     )
 }

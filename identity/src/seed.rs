@@ -22,6 +22,8 @@ use crate::sealed::Sealed;
 ///
 /// - the seeds of the next level, by [`Name`] ([`Seed::child`]);
 /// - one ed25519 endpoint key ([`Seed::endpoint_key`]), whose public half is [`Seed::id`];
+/// - one P-256 key of its principal's tokens ([`Seed::p256_key`]), and one P-256 key by each
+///   name ([`Seed::named_p256_key`]);
 /// - one AES-256-SIV key ([`Seed::seal`], [`Seed::open`]).
 ///
 /// Each key derives under a context of the seed's level, so equal bytes at two levels hold
@@ -29,7 +31,7 @@ use crate::sealed::Sealed;
 ///
 /// A seed is neither `Clone` nor `Serialize`. Its bytes leave the crate only in a
 /// [`Credential`](crate::Credential), a new root seed file ([`Seed::create_new`]), the root's words
-/// ([`Seed::words`]) or a component's setting ([`Seed::to_hex`]). `Debug` names its level alone.
+/// ([`Seed::words`]). `Debug` names its level alone.
 ///
 /// # Examples
 ///
@@ -77,13 +79,11 @@ impl<L: Level> Seed<L> {
     /// # Examples
     ///
     /// ```
-    /// use identity::{Component, Root, Seed};
+    /// use identity::{Root, Seed};
     ///
-    /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
-    /// let component = host.component(&"runner".parse()?);
-    /// let read = Seed::<Component>::from_hex(&component.to_hex())?;
-    /// assert_eq!(read.id(), component.id());
-    /// assert!(Seed::<Component>::from_hex("07").is_err());
+    /// let root = Seed::<Root>::from_hex(&"07".repeat(32))?;
+    /// assert_eq!(root.id(), Seed::<Root>::from_hex(&"07".repeat(32))?.id());
+    /// assert!(Seed::<Root>::from_hex("07").is_err());
     /// # Ok::<(), identity::Error>(())
     /// ```
     ///
@@ -144,11 +144,12 @@ impl<L: Level> Seed<L> {
         Id::new(self.endpoint_key().public())
     }
 
-    /// Returns the seed's P-256 key: the key of its principal where the outside verifies it, an
-    /// OIDC token, ACME's account, a certificate.
+    /// Returns the seed's P-256 key: the key its principal's OIDC tokens are signed with, whose
+    /// public half an identity provider is given.
     ///
-    /// Its secret scalar is the first derivation under the seed's level's context and a round
-    /// byte, from 0, that is a scalar of the curve, nonzero and below its order.
+    /// Its secret scalar is the first derivation under its own context, of the seed's level's
+    /// context, the seed and a round byte from 0, that is a scalar of the curve, nonzero and below
+    /// its order. No [`Seed::named_p256_key`] is this key.
     ///
     /// # Examples
     ///
@@ -162,10 +163,50 @@ impl<L: Level> Seed<L> {
     /// ```
     #[must_use]
     pub fn p256_key(&self) -> p256::ecdsa::SigningKey {
+        self.p256(P256_KEY, &[])
+    }
+
+    /// Returns the seed's P-256 key named `name`: the key its principal signs with by that name,
+    /// an ACME account's or a certificate's.
+    ///
+    /// Its secret scalar is the first derivation under a context of its own, apart from
+    /// [`Seed::p256_key`]'s, of the seed's level's context, the seed, the length of `name` as 8
+    /// bytes little-endian, `name`, and a round byte from 0, that is a scalar of the curve, nonzero
+    /// and below its order. No name derives the key of the principal's tokens.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Root, Seed};
+    ///
+    /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
+    /// let proxy = host.component(&"reverse-proxy".parse()?);
+    /// let public = |key: p256::ecdsa::SigningKey| *key.verifying_key();
+    /// let one = public(proxy.named_p256_key("example.org"));
+    /// assert_eq!(one, public(proxy.named_p256_key("example.org")));
+    /// assert_ne!(one, public(proxy.named_p256_key("mail.example.org")));
+    /// assert_ne!(one, public(proxy.p256_key()));
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    #[must_use]
+    pub fn named_p256_key(&self, name: &str) -> p256::ecdsa::SigningKey {
+        let length = (name.len() as u64).to_le_bytes();
+        self.p256(NAMED_P256_KEY, &[&length, name.as_bytes()])
+    }
+
+    /// Returns the P-256 key whose secret scalar is the first derivation under `context`, of the
+    /// level's context, the seed, `material` and a round byte from 0, that is a scalar of the
+    /// curve.
+    fn p256(&self, context: &'static str, material: &[&[u8]]) -> p256::ecdsa::SigningKey {
         (0..=u8::MAX)
             .find_map(|round| {
-                let material = [L::ENDPOINT_KEY.as_bytes(), self.bytes.as_slice(), &[round]];
-                let derived: Zeroizing<[u8; 32]> = derive(P256_KEY, &material);
+                let round = [round];
+                let parts: Vec<&[u8]> = [L::ENDPOINT_KEY.as_bytes(), self.bytes.as_slice()]
+                    .into_iter()
+                    .chain(material.iter().copied())
+                    .chain([round.as_slice()])
+                    .collect();
+                let derived: Zeroizing<[u8; 32]> = derive(context, &parts);
                 p256::ecdsa::SigningKey::from_slice(derived.as_slice()).ok()
             })
             .expect("one of 256 derivations is a scalar of the curve")
@@ -262,8 +303,11 @@ impl<L: Parent> Seed<L> {
 /// component's name.
 const COMPONENT: &str = "locket 2026-12-04 unit seed";
 
-/// The context of a seed's P-256 key, beside its level's.
+/// The context of a seed's P-256 key, which signs its principal's tokens, beside its level's.
 const P256_KEY: &str = "locket 2026-12-11 p256 key";
+
+/// The context of a seed's named P-256 keys, beside its level's.
+const NAMED_P256_KEY: &str = "locket 2026-12-12 named p256 key";
 
 impl Seed<Locket> {
     /// Returns the locket's signature of `message`: ed25519 by its endpoint key, which its id
@@ -282,49 +326,6 @@ impl Seed<Locket> {
     #[must_use]
     pub fn sign(&self, message: &[u8]) -> Signature {
         self.endpoint_key().sign(message)
-    }
-}
-
-impl Seed<Component> {
-    /// Returns the seed's 32 bytes as 64 lowercase hex characters: the setting a host's kernel
-    /// hands the component, which [`Seed::from_hex`] reads.
-    #[must_use]
-    pub fn to_hex(&self) -> Zeroizing<String> {
-        Zeroizing::new(hex::encode(self.bytes.as_slice()))
-    }
-
-    /// Returns the 32 bytes the component derives under `context` from its seed followed by each
-    /// part of `material`: BLAKE3 `derive_key`, one context per kind of key the component
-    /// derives.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
-    /// let edge = host.component(&"reverse-proxy".parse()?);
-    /// const CONTEXT: &str = "example 2026-12-09 certificate key";
-    /// let one = edge.derive(CONTEXT, &[b"example.org"]);
-    /// assert_eq!(one, edge.derive(CONTEXT, &[b"example.org"]));
-    /// assert_ne!(one, edge.derive(CONTEXT, &[b"example.com"]));
-    /// # Ok::<(), identity::Error>(())
-    /// ```
-    #[must_use]
-    pub fn derive(&self, context: &'static str, material: &[&[u8]]) -> Zeroizing<[u8; 32]> {
-        let material: Vec<&[u8]> = std::iter::once(self.bytes.as_slice())
-            .chain(material.iter().copied())
-            .collect();
-        derive(context, &material)
-    }
-}
-
-impl std::str::FromStr for Seed<Component> {
-    type Err = Error;
-
-    /// Parses the setting a host's kernel hands the component, as [`Seed::from_hex`] does.
-    fn from_str(text: &str) -> Result<Self> {
-        Seed::from_hex(text)
     }
 }
 
@@ -718,6 +719,61 @@ mod tests {
             host.component(&name("runner")).id().to_string(),
             "d1d6f88725faddd36bfb746c44a553c6b3efe0de78add93003cde3c0171b365e"
         );
+    }
+
+    /// Returns the public half of `key` as its JWK's `x` and `y`.
+    fn coordinates(key: &p256::ecdsa::SigningKey) -> (String, String) {
+        let jwk: serde_json::Value = serde_json::from_str(&crate::jwk(key)).expect("a JWK");
+        let coordinate = |name: &str| jwk[name].as_str().expect("a coordinate").to_owned();
+        (coordinate("x"), coordinate("y"))
+    }
+
+    // The coordinates are computed by Python's `blake3` and `cryptography` from the known-answer
+    // root: they pin the named key's context and encoding of its name, so no edit re-keys a
+    // certificate or an account.
+    #[test]
+    fn a_named_key_derives_its_known_public_half() {
+        let host = fixture::known_root().child(&name("dev")).child(&name("dev-3"));
+        let proxy = host.component(&name("reverse-proxy"));
+        let named = (
+            "qxgunVgCEP2t5NuaG_9cr-8dYTH6_EQnmqM9uc15IBo".to_owned(),
+            "hzryR0oi3K1ScoRwQym8fBn_tbECyid3q7jHX-q61Ic".to_owned(),
+        );
+        assert_eq!(coordinates(&proxy.named_p256_key("example.org")), named);
+        let token = (
+            "4RfpYRXQ-_wy7L7v1hrA9Gn8EwUopVADKmbmiGSm6hE".to_owned(),
+            "SPWkOMsbS2V6AYKB-IyacXw_r-RLurRzf8T47-C6BxY".to_owned(),
+        );
+        assert_eq!(coordinates(&proxy.p256_key()), token);
+    }
+
+    #[test]
+    fn two_names_give_two_keys() {
+        let proxy = fixture::seed::<Component>([7; 32]);
+        let keys = ["example.org", "mail.example.org", "account", ""]
+            .map(|name| *proxy.named_p256_key(name).verifying_key());
+        assert_eq!(BTreeSet::from(keys.map(|key| key.to_sec1_bytes())).len(), keys.len());
+    }
+
+    #[test]
+    fn one_name_on_two_hosts_gives_two_keys() {
+        let locket = fixture::known_root().child(&name("dev"));
+        let key = |host: &str| {
+            let proxy = locket.child(&name(host)).component(&name("reverse-proxy"));
+            *proxy.named_p256_key("example.org").verifying_key()
+        };
+        assert_ne!(key("dev-3"), key("dev-4"));
+    }
+
+    proptest! {
+        // A named key derives under a context of its own, so no name gives the key the
+        // principal's tokens are signed with.
+        #[test]
+        fn no_name_gives_the_token_key(seed in any::<[u8; 32]>(), name in ".{0,64}") {
+            let component = fixture::seed::<Component>(seed);
+            let named = *component.named_p256_key(&name).verifying_key();
+            prop_assert_ne!(named, *component.p256_key().verifying_key());
+        }
     }
 
     #[test]

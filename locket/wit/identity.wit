@@ -1,20 +1,22 @@
 package locket:identity@1.0.0;
 
-/// The calling component's identity to what is outside the locket. The kernel signs with the
-/// component's P-256 key on its host, which derives from the locket's key by the component's
-/// principal; no component holds the private key.
+/// The calling component's identity to what is outside the locket. The kernel signs with keys of
+/// the component on its host, each a function of the locket's key, the component's principal, a
+/// name and P-256; no component holds the private key of one.
 interface identity {
     use locket:component/types@1.0.0.{error};
 
-    /// Returns the component's public key on this host: a JWK (RFC 7517) of its P-256 key.
-    key: async func() -> result<string, error>;
+    /// Returns the public half of the component's P-256 key named `name`: a JWK (RFC 7517) of the
+    /// key `sign` signs with by that name.
+    key: async func(name: string) -> result<string, error>;
 
     /// Returns an OIDC ID token (RFC 7519, ES256), valid an hour: its issuer the locket's relay,
     /// `https://<relay>`, its subject the component's principal, its audience `audience`. The
     /// component's grant names each audience it may ask for; a locket that states no relay
-    /// issues no token.
+    /// issues no token. Its key is the component's own, which no name gives.
     token: async func(audience: string) -> result<string, error>;
 
-    /// Returns the ES256 signature of `data`: its `r` and `s`, 64 bytes (RFC 7518 §3.4).
-    sign: async func(data: list<u8>) -> result<list<u8>, error>;
+    /// Returns the ES256 signature of `data` by the component's P-256 key named `name`: its `r`
+    /// and `s`, 64 bytes (RFC 7518 §3.4).
+    sign: async func(name: string, data: list<u8>) -> result<list<u8>, error>;
 }

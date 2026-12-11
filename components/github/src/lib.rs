@@ -33,11 +33,11 @@ impl Guest for Component {
         Ok(provider::plan::<Things>(&owner, &stated).await?)
     }
 
-    async fn apply(account: Account, consented: Vec<Change>) -> Result<Vec<Outcome>, types::Error> {
+    async fn apply(account: Account, consented: Change) -> Result<Outcome, types::Error> {
         let file: File = account.file.parse()?;
         let stated = file.stated(&account.name);
         let owner = Owner::new(setting(TOKEN)?, &account.name, file);
-        Ok(provider::apply::<Things>(&owner, &stated, &consented).await?)
+        Ok(provider::apply::<Things>(&owner, &stated, &consented, ()).await?)
     }
 }
 

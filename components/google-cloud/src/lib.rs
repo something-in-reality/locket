@@ -6,8 +6,7 @@
 //! reaches Google's APIs through `wasi:http/client`, granted the hosts `component.toml` states, as the service
 //! account whose JSON key its setting [`TOKEN`] holds, with Compute Admin and Storage Admin in
 //! each project; it takes the service account's access token for each request. A machine's image
-//! is a file of the directory its setting [`IMAGES`](provider::image::IMAGES) names, which its
-//! `wasi:filesystem` grant reads.
+//! is the stream of the request that makes it.
 //!
 //! A machine is a Compute Engine instance, `<locket>-<host>`, on the locket's network,
 //! `<locket>`, in auto mode with an MTU of 1500, made before the locket's first machine and
@@ -17,12 +16,12 @@
 //! disk's snapshot schedule is the resource policy `<locket>-<host>` of its region, made after
 //! the instance, attached to its boot disk, changed in place, and deleted after the instance. A
 //! machine whose zone or platform changes is replaced: its instance is deleted, then made again
-//! with the address of its region. Its boot disk is made from its image, which the project keeps
-//! as `<locket>-<hash>`, the hash of the image file, once imported: a new one replaces each other
-//! the locket keeps of its architecture, and those it keeps are deleted with its network. Its
-//! credential is on a second disk, a FAT volume labelled `locket`, which the host mounts at
-//! systemd's credential store, `/run/credstore`, where its unit imports it. An image is imported
-//! through a staging bucket, `<project>-<locket>-<host>`, deleted once the instance is made. Its
+//! with the address of its region. Its boot disk is made from its image, imported as the image
+//! `<locket>-<host>-boot`. Its credential is on a second disk, a FAT volume labelled `locket`,
+//! which the host mounts at systemd's credential store, `/run/credstore`, where its unit imports
+//! it. Each image is imported through a staging bucket, `<project>-<locket>-<host>`; the images
+//! and the bucket are deleted once the instance is made, with each other image the locket
+//! labelled. Its
 //! ports are admitted from anywhere by its firewall rule, `<locket>-<host>`. A host's bucket is a
 //! Cloud Storage bucket, `<project>-<locket>-<host>-<name>`. What the provider makes is labelled
 //! `locket` with the locket's id in z-base-32, its setting `locket-id`, or names the locket as its
@@ -39,7 +38,7 @@ use locket::schema::provider::cost::Month;
 use locket::schema::provider::machine::{Held, Machine};
 use locket::schema::provider::{Account, Change, Outcome};
 use locket::setting;
-use provider::image::IMAGES;
+use wasip3::wit_bindgen::StreamReader;
 
 use crate::bucket::Stored;
 use crate::client::Client;
@@ -84,10 +83,11 @@ impl Machines for Component {
     async fn apply(
         account: Account,
         machines: Vec<Machine>,
-        consented: Vec<Change>,
-    ) -> std::result::Result<Vec<Outcome>, types::Error> {
+        consented: Change,
+        image: StreamReader<u8>,
+    ) -> std::result::Result<Outcome, types::Error> {
         let project = project(&account)?;
-        Ok(provider::apply::<Instances>(&project, &machines, &consented).await?)
+        Ok(provider::apply::<Instances>(&project, &machines, &consented, image).await?)
     }
 
     async fn machines(account: Account) -> std::result::Result<Vec<Held>, types::Error> {
@@ -112,29 +112,21 @@ impl Buckets for Component {
     async fn apply(
         account: Account,
         buckets: Vec<Bucket>,
-        consented: Vec<Change>,
-    ) -> std::result::Result<Vec<Outcome>, types::Error> {
+        consented: Change,
+    ) -> std::result::Result<Outcome, types::Error> {
         let (project, stored) = stored(&account, &buckets)?;
-        let pools = pool::stated(&buckets, &locket()?)?;
-        let bindings = pool::bindings(&buckets, &stored);
-        let of = |kind: &str| -> Vec<Change> {
-            let consented = consented.iter();
-            consented
-                .filter(|change| change.resource().kind == kind)
-                .cloned()
-                .collect()
+        let outcome = match consented.resource().kind.as_str() {
+            pool::POOL => {
+                let pools = pool::stated(&buckets, &locket()?)?;
+                provider::apply::<pool::Pools>(&project, &pools, &consented, ()).await?
+            }
+            pool::BINDING => {
+                let bindings = pool::bindings(&buckets, &stored);
+                provider::apply::<pool::Bindings>(&project, &bindings, &consented, ()).await?
+            }
+            _ => provider::apply::<project::Buckets>(&project, &stored, &consented, ()).await?,
         };
-        let mut outcomes = provider::apply::<project::Buckets>(
-            &project,
-            &stored,
-            &of(locket::schema::provider::bucket::KIND),
-        )
-        .await?;
-        outcomes.extend(provider::apply::<pool::Pools>(&project, &pools, &of(pool::POOL)).await?);
-        outcomes.extend(
-            provider::apply::<pool::Bindings>(&project, &bindings, &of(pool::BINDING)).await?,
-        );
-        Ok(outcomes)
+        Ok(outcome)
     }
 
     async fn access(
@@ -163,12 +155,7 @@ fn locket() -> Result<Locket> {
 /// Returns the project `account`, reached as the service account the settings hold.
 fn project(account: &Account) -> Result<Project> {
     let key = auth::key(&setting::<String>(TOKEN)?)?;
-    Ok(Project::new(
-        account.name.clone(),
-        key,
-        locket()?,
-        setting(IMAGES)?,
-    ))
+    Ok(Project::new(account.name.clone(), key, locket()?))
 }
 
 /// Returns the project `account`, and the Cloud Storage bucket each of `buckets` is in it.
@@ -203,8 +190,6 @@ mod bindings {
             "locket:cost/types@1.0.0": ::locket::schema::provider::cost,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
-            "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
-            "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
             "wasi:http/types@0.3.2": ::wasip3::http::types,
             "wasi:http/client@0.3.2": ::wasip3::http::client,
             "wasi:config/store@0.2.0-rc.1": ::locket::config::store,

@@ -29,7 +29,7 @@ use crate::{Error, Role, parse};
 /// sockets = { listen = [8080], loopback = ["port"], connect = ["127.0.0.1:5432"] }
 /// http = ["api.example.org"]
 /// proc = ["git"]
-/// key = true
+/// keys = ["account-key"]                 # held in memory where a library signs with none other
 /// topics = { "verify:proof" = ["read", "watch"], "verify:request" = ["produce"] }
 /// containers = { "verify:proofs" = "read" }
 ///
@@ -274,7 +274,7 @@ impl Component {
             sockets: self.sockets(component, settings)?,
             http: grants.http.clone(),
             proc: grants.proc.clone(),
-            key: grants.key,
+            keys: grants.keys.clone(),
             audiences: grants.audiences.clone(),
             topics: grants.topics.clone(),
             containers: grants.containers.clone(),

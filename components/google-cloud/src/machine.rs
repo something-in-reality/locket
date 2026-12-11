@@ -3,13 +3,11 @@
 //!
 //! A machine's settings are [`Settings`]: its zone, its machine type, the size of its boot disk,
 //! its image's where none is stated, and its boot disk's snapshot schedule. Its instance is
-//! `<locket>-<host>`, labelled with the locket's id, the host and the platform, and holds the file
-//! name of its image in its metadata. It is on the locket's network, `<locket>`, in auto mode with
-//! an MTU of 1500, which carries the locket's owner text as its description: it is made before the
-//! locket's first machine and deleted after its last, with the boot images the locket keeps. A
-//! boot image the locket keeps is labelled with its id, or described by its mark, and with no
-//! host; once a new one is imported, each other the locket keeps of its architecture is deleted.
-//! Its ports are admitted from anywhere by the firewall rule `<locket>-<host>` of the locket's
+//! `<locket>-<host>`, labelled with the locket's id, the host and the platform. Its boot disk is
+//! made from the image `<locket>-<host>-boot`, imported from the image the request that makes it
+//! carries and deleted once the instance is made. It is on the locket's network, `<locket>`, in
+//! auto mode with an MTU of 1500, which carries the locket's owner text as its description: it is
+//! made before the locket's first machine and deleted after its last. Its ports are admitted from anywhere by the firewall rule `<locket>-<host>` of the locket's
 //! network, which targets the instance's tag of that name and carries the locket's owner text as its
 //! description. Its external address is the static address `<locket>-<host>` of its zone's
 //! region, premium tier, which carries the locket's owner text as its description: it is reserved before
@@ -22,12 +20,11 @@
 //! address is on one instance at a time, and the address is kept where the region is; its machine
 //! type, a larger disk, its snapshot schedule and its ports change in place.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bytesize::ByteSize;
 use jiff::SignedDuration;
 use locket::schema::identity::{self, Id};
-use locket::schema::object::Hash;
 use locket::schema::provider::Resource;
 use locket::schema::provider::machine::{self as machines, KIND, Machine, Platform, Ports};
 use locket::schema::{Error, Result};
@@ -35,7 +32,7 @@ use serde_json::{Value, json};
 
 use crate::settings::{Schedule, Settings, Zone};
 use crate::wire::{
-    Address, Bucket, Disk, Firewall, Image, Instance, MetadataItem, Network, ResourcePolicy,
+    Address, Bucket, Disk, Firewall, Image, Instance, Network, ResourcePolicy,
 };
 
 /// The label of what the locket makes, holding its id in z-base-32.
@@ -81,9 +78,6 @@ pub(crate) const HOST: &str = "locket-host";
 /// The label of an instance holding its platform.
 const PLATFORM: &str = "locket-platform";
 
-/// The metadata of an instance holding the file name of its image.
-const IMAGE: &str = "locket-image";
-
 /// The machine series whose disks are Hyperdisk, which take no Persistent Disk.
 const HYPERDISK: [&str; 9] = ["c4", "c4a", "c4d", "n4", "n4a", "n4d", "m4", "x4", "h4d"];
 
@@ -127,13 +121,12 @@ pub(crate) enum Step {
     Release { region: String, name: String },
     /// Makes the host's staging bucket, of this body ([`staging_bucket`]).
     MakeBucket(Value),
-    /// Uploads the machine's image file to `bucket`, imports it as the boot image `name` of
-    /// `architecture`, then deletes each image of `superseded`.
+    /// Uploads the image the request carries to `bucket`, and imports it as the boot image `name`
+    /// of `architecture`.
     ImportBoot {
         name: String,
         bucket: String,
         architecture: &'static str,
-        superseded: Vec<String>,
     },
     /// Uploads the volume of the machine's credential to `bucket`, and imports it as the image
     /// `name`, labelled with the machine's host.
@@ -217,7 +210,7 @@ pub(crate) fn staging_bucket(locket: &Locket, host: &str, name: &str, region: &s
 
 /// Returns whether making `stated` makes an instance: the project holds none of its host, or
 /// holds one of another zone or platform.
-pub(crate) fn makes(stated: &Machine, listed: &Listed, locket: &Locket) -> bool {
+fn makes(stated: &Machine, listed: &Listed, locket: &Locket) -> bool {
     let mut held = machines(listed, locket).into_iter();
     let held = held.find(|held| held.host == stated.host);
     held.is_none_or(|held| replaced(&held, stated))
@@ -234,33 +227,27 @@ fn imported(held: Option<&Image>, import: Step) -> Vec<Step> {
 }
 
 /// Returns the steps, in order, that make the machine of `host` in a project that holds
-/// `listed` what `stated` states, or delete it where `stated` is `None`. `boot` is the name of
-/// the image `stated`'s image file is kept as, read where its instance is made ([`makes`]).
+/// `listed` what `stated` states, or delete it where `stated` is `None`.
 ///
 /// What the locket holds of the host and `stated` does not keep is deleted first: the instance
 /// where it is deleted or replaced; each snapshot schedule but the one of a kept instance that
 /// states one, detached from its disk where the instance is kept; the firewall rule where no port
 /// is stated; each address of another region. Then what is stated and not held is made: the
 /// network; where an instance is made, its address, the staging bucket, the boot image and the
-/// credential's volume, then the instance; where it is kept, its machine type between a stop and
-/// a start, and its disk grown. Then what was staged is deleted, the firewall rule is made or
-/// changed, and the snapshot schedule made or changed and attached. Where `stated` is `None` and
-/// no other instance of the locket remains, the network and the boot images the locket keeps are
-/// deleted last.
+/// credential's volume, each image unless the project holds it ready, then the instance; where it
+/// is kept, its machine type between a stop and a start, and its disk grown. Then each image the
+/// locket labelled and the staging bucket are deleted, the firewall rule is made or changed, and
+/// the snapshot schedule made or changed and attached. Where `stated` is `None` and no other
+/// instance of the locket remains, the network is deleted last.
 ///
 /// # Errors
 ///
 /// [`Error::Reject`] where `stated` is no machine Compute Engine runs, its disk shrinks, or the
 /// project holds a thing of its names the locket did not make ([`check`]).
-///
-/// # Panics
-///
-/// Panics where an instance is made and `boot` is `None`.
 pub(crate) fn steps(
     host: &str,
     stated: Option<&Machine>,
     listed: &Listed,
-    boot: Option<&str>,
     locket: &Locket,
 ) -> Result<Vec<Step>> {
     check(stated.map(std::slice::from_ref).unwrap_or_default(), listed, locket)?;
@@ -297,9 +284,12 @@ pub(crate) fn steps(
     let staging = staging(&listed.project, &locket.name, host);
     let staged = (listed.buckets.iter())
         .any(|bucket| bucket.name == staging && locket.labels(&bucket.labels));
-    let volume = volume(&locket.name, host);
-    let volume_held = (listed.images.iter())
-        .find(|image| image.name == volume && locket.labels(&image.labels));
+    let labelled: Vec<&Image> = (listed.images.iter())
+        .filter(|image| locket.labels(&image.labels))
+        .collect();
+    let (boot, volume) = (boot(&locket.name, host), volume(&locket.name, host));
+    let boot_held = labelled.iter().copied().find(|image| image.name == boot);
+    let volume_held = labelled.iter().copied().find(|image| image.name == volume);
     let mut steps = Vec::new();
 
     if let Some(removed) = removed {
@@ -347,17 +337,12 @@ pub(crate) fn steps(
                 locket, host, &staging, region,
             )));
         }
-        let boot = boot.expect("the boot image of an instance made is named, as `makes` states");
-        let architecture = architecture(stated.platform)?;
-        let superseded = superseded(&listed.images, locket, boot, architecture);
-        let image = (listed.images.iter()).find(|image| image.name == boot && kept(image, locket));
         steps.extend(imported(
-            image,
+            boot_held,
             Step::ImportBoot {
-                name: boot.to_owned(),
+                name: boot.clone(),
                 bucket: staging.clone(),
-                architecture,
-                superseded: superseded.into_iter().map(str::to_owned).collect(),
+                architecture: architecture(stated.platform)?,
             },
         ));
         steps.extend(imported(
@@ -370,7 +355,7 @@ pub(crate) fn steps(
         steps.push(Step::Insert {
             name: name.clone(),
             settings: to.clone(),
-            boot: boot.to_owned(),
+            boot: boot.clone(),
             volume: volume.clone(),
         });
     }
@@ -407,9 +392,11 @@ pub(crate) fn steps(
         }
     }
 
-    if made || volume_held.is_some() {
-        steps.push(Step::DeleteImage(volume));
-    }
+    let staged_images = made.then_some([boot, volume]).into_iter().flatten();
+    let images: BTreeSet<String> = (labelled.iter().map(|image| image.name.clone()))
+        .chain(staged_images)
+        .collect();
+    steps.extend(images.into_iter().map(Step::DeleteImage));
     if made || staged {
         steps.push(Step::Unstage { bucket: staging });
     }
@@ -449,12 +436,8 @@ pub(crate) fn steps(
 
     let others = (listed.instances.iter())
         .any(|instance| ours(instance, locket) && instance.name != name);
-    if stated.is_none() && !others {
-        if network_held {
-            steps.push(Step::DeleteNetwork(locket.name.clone()));
-        }
-        let images = listed.images.iter().filter(|image| kept(image, locket));
-        steps.extend(images.map(|image| Step::DeleteImage(image.name.clone())));
+    if stated.is_none() && !others && network_held {
+        steps.push(Step::DeleteNetwork(locket.name.clone()));
     }
     Ok(steps)
 }
@@ -493,34 +476,9 @@ pub(crate) fn volume(locket: &str, host: &str) -> String {
     format!("{locket}-{host}-volume")
 }
 
-/// Returns the name of the image the locket keeps of the image file whose content `hash` names:
-/// `<locket>-<hash>`, the hash's first 32 digits.
-pub(crate) fn image(locket: &str, hash: &Hash) -> String {
-    let hash = hash.to_string();
-    format!("{locket}-{}", &hash[..32])
-}
-
-/// Returns whether `image` is one `locket` keeps for its instances' boot disks: labelled with the
-/// locket's id or described by its mark, and labelled with no host, as a credential's volume is.
-pub(crate) fn kept(image: &Image, locket: &Locket) -> bool {
-    let ours = locket.labels(&image.labels) || locket.marks(image.description.as_deref());
-    ours && !image.labels.contains_key(HOST)
-}
-
-/// Returns the names of the images of `images` that the boot image `name` of `architecture`
-/// replaces once imported: each other image `locket` keeps of that architecture.
-pub(crate) fn superseded<'i>(
-    images: &'i [Image],
-    locket: &Locket,
-    name: &str,
-    architecture: &str,
-) -> Vec<&'i str> {
-    let superseded = images.iter().filter(|image| {
-        kept(image, locket)
-            && image.name != name
-            && image.architecture.as_deref() == Some(architecture)
-    });
-    superseded.map(|image| image.name.as_str()).collect()
+/// Returns the name of the image `host`'s boot disk is made from: `<locket>-<host>-boot`.
+pub(crate) fn boot(locket: &str, host: &str) -> String {
+    format!("{locket}-{host}-boot")
 }
 
 /// Returns Compute Engine's name of `platform`'s architecture.
@@ -750,13 +708,6 @@ pub(crate) fn held(instance: &Instance, locket: &Locket, listed: &Listed) -> Opt
         "x86_64-linux" => Platform::X8664Linux,
         _ => return None,
     };
-    let image = instance
-        .metadata
-        .items
-        .iter()
-        .find(|item| item.key == IMAGE)?
-        .value
-        .clone();
     let zone = last(&instance.zone);
     let boot = instance.disks.iter().find(|disk| disk.boot);
     let disk = boot
@@ -786,7 +737,6 @@ pub(crate) fn held(instance: &Instance, locket: &Locket, listed: &Listed) -> Opt
         host,
         platform,
         settings: provider::written(&settings),
-        image,
         credential: Vec::new(),
         ports: admitted(firewall),
     })
@@ -949,15 +899,10 @@ pub(crate) fn insert(
         boot["diskSizeGb"] = json!(size.to_string());
     }
     let platform = machine.platform.to_string();
-    let image = MetadataItem {
-        key: IMAGE.into(),
-        value: machine.image.clone(),
-    };
     json!({
         "name": name,
         "machineType": format!("zones/{zone}/machineTypes/{machine_type}"),
         "labels": { LOCKET: locket.label(), HOST: machine.host, PLATFORM: platform },
-        "metadata": { "items": [image] },
         "tags": { "items": [name] },
         "disks": [
             { "boot": true, "autoDelete": true, "initializeParams": boot },
@@ -1007,11 +952,11 @@ mod tests {
     /// The name of the machine's staging bucket: `<project>-<locket>-<host>`.
     const STAGING: &str = "acme-test-forge";
 
+    /// The name of the image of the machine's boot disk: `<locket>-<host>-boot`.
+    const BOOT: &str = "test-forge-boot";
+
     /// The name of the image of the machine's credential: `<locket>-<host>-volume`.
     const VOLUME: &str = "test-forge-volume";
-
-    /// The name the locket keeps the machine's image file as.
-    const BOOT: &str = "test-boot";
 
     /// The path of the machine's snapshot schedule in `us-central1`.
     const POLICY: &str = "regions/us-central1/resourcePolicies/test-forge";
@@ -1042,7 +987,6 @@ mod tests {
             host: FORGE.to_owned(),
             platform: Platform::Aarch64Linux,
             settings: settings.to_owned(),
-            image: "nixos.raw.zst".to_owned(),
             credential: b"credential".to_vec(),
             ports: Ports {
                 tcp: vec![22],
@@ -1061,9 +1005,15 @@ mod tests {
         zone.parse().expect("a zone")
     }
 
-    /// Returns what a project holds once `machine` is made in it: the locket's network, the
-    /// machine's address, instance, boot disk, firewall rule and snapshot schedule, and the boot
-    /// image the locket keeps, each as the body that made it states it.
+    /// Returns the image `name` the locket labelled, of `status`.
+    fn labelled(name: &str, status: &str) -> Image {
+        let labels = json!({ LOCKET: locket().label() });
+        wire(json!({ "name": name, "labels": labels, "status": status }))
+    }
+
+    /// Returns what a project holds once `machine` is made in it: the locket's network, and the
+    /// machine's address, instance, boot disk, firewall rule and snapshot schedule, each as the
+    /// body that made it states it.
     fn made(machine: &Machine) -> Listed {
         let locket = locket();
         let settings = settings(machine).expect("the machine's settings");
@@ -1094,12 +1044,6 @@ mod tests {
             "source": format!("{LINK}/zones/{zone}/disks/{NAME}"),
             "diskSizeGb": settings.disk_gib().unwrap_or(10).to_string(),
         });
-        let image = json!({
-            "name": BOOT,
-            "labels": { LOCKET: locket.label() },
-            "status": READY,
-            "architecture": "ARM64",
-        });
         Listed {
             project: PROJECT.to_owned(),
             instances: vec![wire(json!({
@@ -1107,7 +1051,6 @@ mod tests {
                 "zone": format!("{LINK}/zones/{zone}"),
                 "machineType": machine_type,
                 "labels": labels,
-                "metadata": { "items": [{ "key": IMAGE, "value": machine.image }] },
                 "disks": [boot],
             }))],
             firewalls: firewall(machine, &locket).map(wire).into_iter().collect(),
@@ -1119,15 +1062,24 @@ mod tests {
             }))],
             policies,
             networks: vec![wire(auto_network(&locket))],
-            images: vec![wire(image)],
+            images: Vec::new(),
             buckets: Vec::new(),
         }
     }
 
-    /// Returns the steps that make a machine stated as `settings` whose project holds its network,
-    /// address and rule: its staging bucket, then `boot`, then its volume and its instance, then
-    /// what was staged deleted.
-    fn instance_made(settings: &str, boot: Vec<Step>) -> Vec<Step> {
+    /// Returns the import of the machine's boot image through its staging bucket.
+    fn import_boot() -> Step {
+        Step::ImportBoot {
+            name: BOOT.to_owned(),
+            bucket: STAGING.to_owned(),
+            architecture: "ARM64",
+        }
+    }
+
+    /// Returns the steps that make the instance of a machine stated as `settings` in a project
+    /// that holds its network and address: its staging bucket, then `boot`, then its volume and
+    /// its instance, then each image of `deleted` and the staging bucket deleted.
+    fn instance_made(settings: &str, boot: Vec<Step>, deleted: &[&str]) -> Vec<Step> {
         let bucket = staging_bucket(&locket(), FORGE, STAGING, "us-central1");
         let volume = Step::ImportVolume {
             name: VOLUME.to_owned(),
@@ -1139,13 +1091,12 @@ mod tests {
             boot: BOOT.to_owned(),
             volume: VOLUME.to_owned(),
         };
-        let unstaged = vec![
-            Step::DeleteImage(VOLUME.to_owned()),
-            Step::Unstage {
-                bucket: STAGING.to_owned(),
-            },
-        ];
-        [vec![Step::MakeBucket(bucket)], boot, vec![volume, insert], unstaged].concat()
+        let deleted = deleted.iter().map(|image| Step::DeleteImage((*image).to_owned()));
+        let unstaged = deleted.chain([Step::Unstage {
+            bucket: STAGING.to_owned(),
+        }]);
+        let made = [vec![Step::MakeBucket(bucket)], boot, vec![volume, insert]];
+        made.concat().into_iter().chain(unstaged).collect()
     }
 
     /// Returns the steps that make and attach the daily snapshot schedule of the machine in
@@ -1180,20 +1131,14 @@ mod tests {
                 body: reservation(&locket, FORGE),
             },
         ];
-        let boot = Step::ImportBoot {
-            name: BOOT.to_owned(),
-            bucket: STAGING.to_owned(),
-            architecture: "ARM64",
-            superseded: Vec::new(),
-        };
         let rule = Step::MakeRule(firewall(&machine, &locket).expect("a port"));
         let expected = [
             made.to_vec(),
-            instance_made(DAILY, vec![boot]),
+            instance_made(DAILY, vec![import_boot()], &[BOOT, VOLUME]),
             vec![rule],
             scheduled_daily("us-central1-a"),
         ];
-        let steps = steps(FORGE, Some(&machine), &listed, Some(BOOT), &locket);
+        let steps = steps(FORGE, Some(&machine), &listed, &locket);
         assert_eq!(steps, Ok(expected.concat()));
     }
 
@@ -1208,9 +1153,7 @@ mod tests {
         let mut staging = staging_bucket(&locket, FORGE, STAGING, "us-central1");
         staging["storageClass"] = json!("STANDARD");
         listed.buckets.push(wire(staging));
-        let labels = json!({ LOCKET: locket.label(), HOST: FORGE });
-        let volume = json!({ "name": VOLUME, "labels": labels, "status": READY });
-        listed.images.push(wire(volume));
+        listed.images.push(labelled(VOLUME, READY));
         let settings = settings(&machine).expect("the machine's settings");
         let insert = Step::Insert {
             name: NAME.to_owned(),
@@ -1219,14 +1162,16 @@ mod tests {
             volume: VOLUME.to_owned(),
         };
         let finished = [
+            import_boot(),
             insert,
+            Step::DeleteImage(BOOT.to_owned()),
             Step::DeleteImage(VOLUME.to_owned()),
             Step::Unstage {
                 bucket: STAGING.to_owned(),
             },
             Step::MakeRule(firewall(&machine, &locket).expect("a port")),
         ];
-        let steps = steps(FORGE, Some(&machine), &listed, Some(BOOT), &locket);
+        let steps = steps(FORGE, Some(&machine), &listed, &locket);
         let expected = [finished.to_vec(), scheduled_daily("us-central1-a")];
         assert_eq!(steps, Ok(expected.concat()));
     }
@@ -1235,7 +1180,7 @@ mod tests {
     fn a_machine_as_stated_takes_no_step() {
         for settings in [DAILY, PLAIN] {
             let machine = forge(settings);
-            let steps = steps(FORGE, Some(&machine), &made(&machine), None, &locket());
+            let steps = steps(FORGE, Some(&machine), &made(&machine), &locket());
             assert_eq!(steps, Ok(Vec::new()));
         }
     }
@@ -1257,7 +1202,7 @@ mod tests {
             },
             Step::Start { zone, name },
         ];
-        let steps = steps(FORGE, Some(&larger), &listed, None, &locket());
+        let steps = steps(FORGE, Some(&larger), &listed, &locket());
         assert_eq!(steps, Ok(retyped));
     }
 
@@ -1265,14 +1210,14 @@ mod tests {
     fn a_disk_grows_and_does_not_shrink() {
         let disk = |size: &str| forge(&PLAIN.replace(" }", &format!(r#", disk = "{size}" }}"#)));
         let listed = made(&disk("50GiB"));
-        let grown = steps(FORGE, Some(&disk("100GiB")), &listed, None, &locket());
+        let grown = steps(FORGE, Some(&disk("100GiB")), &listed, &locket());
         let resize = Step::Resize {
             zone: zone("us-central1-a"),
             name: NAME.to_owned(),
             gib: 100,
         };
         assert_eq!(grown, Ok(vec![resize]));
-        let shrunk = steps(FORGE, Some(&disk("20GiB")), &listed, None, &locket());
+        let shrunk = steps(FORGE, Some(&disk("20GiB")), &listed, &locket());
         assert_matches!(shrunk, Err(Error::Reject(_)));
     }
 
@@ -1288,11 +1233,11 @@ mod tests {
         ];
         let expected = [
             deleted,
-            instance_made(&moved, Vec::new()),
+            instance_made(&moved, vec![import_boot()], &[BOOT, VOLUME]),
             scheduled_daily("us-central1-b"),
         ];
         let listed = made(&forge(DAILY));
-        let steps = steps(FORGE, Some(&forge(&moved)), &listed, Some(BOOT), &locket());
+        let steps = steps(FORGE, Some(&forge(&moved)), &listed, &locket());
         assert_eq!(steps, Ok(expected.concat()));
     }
 
@@ -1314,10 +1259,10 @@ mod tests {
                 body: reservation(&locket, FORGE),
             },
         ];
-        let mut made_in = instance_made(&moved, Vec::new());
+        let mut made_in = instance_made(&moved, vec![import_boot()], &[BOOT, VOLUME]);
         made_in[0] = Step::MakeBucket(staging_bucket(&locket, FORGE, STAGING, "europe-west1"));
         let listed = made(&forge(PLAIN));
-        let steps = steps(FORGE, Some(&forge(&moved)), &listed, Some(BOOT), &locket);
+        let steps = steps(FORGE, Some(&forge(&moved)), &listed, &locket);
         assert_eq!(steps, Ok([moved_out, made_in].concat()));
     }
 
@@ -1336,12 +1281,9 @@ mod tests {
                 name: NAME.to_owned(),
             },
         ];
-        let last = vec![
-            Step::DeleteNetwork("test".to_owned()),
-            Step::DeleteImage(BOOT.to_owned()),
-        ];
-        let steps = |listed: &Listed| steps(FORGE, None, listed, None, &locket());
-        assert_eq!(steps(&listed), Ok([deleted.clone(), last].concat()));
+        let last = Step::DeleteNetwork("test".to_owned());
+        let steps = |listed: &Listed| steps(FORGE, None, listed, &locket());
+        assert_eq!(steps(&listed), Ok([deleted.clone(), vec![last]].concat()));
         let mut other = listed.instances[0].clone();
         other.name = "test-other".to_owned();
         other.labels.insert(HOST.to_owned(), "other".to_owned());
@@ -1352,7 +1294,7 @@ mod tests {
     #[test]
     fn nothing_the_locket_did_not_make_is_changed() {
         let machine = forge(DAILY);
-        let ours = steps(FORGE, None, &made(&machine), None, &locket());
+        let ours = steps(FORGE, None, &made(&machine), &locket());
         let mut listed = made(&machine);
         let zone = format!("{LINK}/zones/us-central1-a");
         let machine_type = format!("{zone}/machineTypes/e2-small");
@@ -1365,50 +1307,42 @@ mod tests {
         let region = format!("{LINK}/regions/europe-west1");
         let taken = json!({ "name": NAME, "description": "theirs", "region": region });
         listed.addresses.push(wire(taken));
-        assert_eq!(steps(FORGE, None, &listed, None, &locket()), ours);
-        let stated = steps(FORGE, Some(&machine), &listed, None, &locket());
+        assert_eq!(steps(FORGE, None, &listed, &locket()), ours);
+        let stated = steps(FORGE, Some(&machine), &listed, &locket());
         assert_matches!(stated, Err(Error::Reject(_)));
     }
 
     #[test]
-    fn a_boot_image_the_locket_keeps_ready_is_not_imported_again() {
+    fn a_boot_image_the_project_holds_ready_is_not_imported_again() {
         let machine = forge(PLAIN);
         let mut listed = made(&machine);
         listed.instances.clear();
         listed.disks.clear();
-        let steps = |listed: &Listed| steps(FORGE, Some(&machine), listed, Some(BOOT), &locket());
-        assert_eq!(steps(&listed), Ok(instance_made(PLAIN, Vec::new())));
+        listed.images.push(labelled(BOOT, READY));
+        let steps = |listed: &Listed| steps(FORGE, Some(&machine), listed, &locket());
+        let deleted = [BOOT, VOLUME];
+        assert_eq!(
+            steps(&listed),
+            Ok(instance_made(PLAIN, Vec::new(), &deleted))
+        );
         listed.images[0].status = Some("PENDING".to_owned());
-        let import = Step::ImportBoot {
-            name: BOOT.to_owned(),
-            bucket: STAGING.to_owned(),
-            architecture: "ARM64",
-            superseded: Vec::new(),
-        };
-        let reimported = vec![Step::DeleteImage(BOOT.to_owned()), import];
-        assert_eq!(steps(&listed), Ok(instance_made(PLAIN, reimported)));
+        let imported = vec![Step::DeleteImage(BOOT.to_owned()), import_boot()];
+        assert_eq!(
+            steps(&listed),
+            Ok(instance_made(PLAIN, imported, &deleted))
+        );
     }
 
     #[test]
-    fn an_imported_boot_image_deletes_each_other_the_locket_keeps_of_its_architecture() {
-        let locket = locket();
+    fn an_instance_made_deletes_its_boot_image() {
         let machine = forge(PLAIN);
         let mut listed = made(&machine);
         listed.instances.clear();
         listed.disks.clear();
-        let kept = |name: &str, architecture: &str| {
-            let labels = json!({ LOCKET: locket.label() });
-            let image = json!({ "name": name, "labels": labels, "architecture": architecture });
-            wire(image)
-        };
-        listed.images = vec![kept("test-old", "ARM64"), kept("test-x86", "X86_64")];
-        let import = Step::ImportBoot {
-            name: BOOT.to_owned(),
-            bucket: STAGING.to_owned(),
-            architecture: "ARM64",
-            superseded: vec!["test-old".to_owned()],
-        };
-        let steps = steps(FORGE, Some(&machine), &listed, Some(BOOT), &locket);
-        assert_eq!(steps, Ok(instance_made(PLAIN, vec![import])));
+        listed.images.push(labelled("test-0e5751c026e543b2", READY));
+        let steps = steps(FORGE, Some(&machine), &listed, &locket());
+        let deleted = ["test-0e5751c026e543b2", BOOT, VOLUME];
+        let made = instance_made(PLAIN, vec![import_boot()], &deleted);
+        assert_eq!(steps, Ok(made));
     }
 }

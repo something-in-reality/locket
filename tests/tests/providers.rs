@@ -5,11 +5,15 @@ use std::assert_matches;
 use std::collections::BTreeMap;
 use std::io::Cursor;
 
+use bytes::Bytes;
+use futures::StreamExt as _;
 use http::{Method, StatusCode};
+use kernel::Message;
 use locket_test::vendors::{self, ADDRESS, OWNER, PROJECT};
 use locket_test::{LOCKET, Sim};
-use schema::declaration::Platform;
-use schema::provider::{Account, Change, Stated as _, account, bucket, cost, dns, machine};
+use schema::provider::{
+    Account, Change, Outcome, Stated as _, account, bucket, cost, dns, machine,
+};
 use schema::{Error, Name};
 use serde_json::json;
 
@@ -46,14 +50,18 @@ role = "admin"
 description = "the site"
 "#;
 
-/// The Mac whose hypervisor makes guests, an account with no file.
-const MAC: &str = "laptop";
+/// The Mac whose hypervisor makes guests: the canonical locket's, an account with no file.
+static MAC: Name = Name::from_static("laptop");
+
+/// The Mac's guests' directory under its root, as `components/hypervisor/component.toml` states
+/// it.
+const GUESTS: &str = "Library/Application Support/locket/guests";
 
 /// The number of the Google stand-in's project, by which IAM names it.
 const NUMBER: &str = "123456789";
 
-/// Starts the canonical locket with the providers of the release and an account of each, its file
-/// written: the zone, the project, the owner and the Mac.
+/// Starts the canonical locket with the providers of the release and an account of each with a
+/// file, its file written: the zone, the project and the owner.
 async fn providers() -> Sim {
     Sim::builder(LOCKET)
         .release(&["cloudflare", "github", "google-cloud", "hypervisor"])
@@ -63,7 +71,6 @@ async fn providers() -> Sim {
             PROJECT_FILE,
         )
         .write(&format!("accounts/github/{OWNER}.toml"), OWNER_FILE)
-        .write(&format!("accounts/hypervisor/{MAC}.toml"), "")
         .start()
         .await
 }
@@ -83,9 +90,12 @@ async fn records_are_published_marked_as_the_lockets() {
         value: ADDRESS.into(),
     }];
     let plan = sim.request::<dns::Plan>(&CLOUDFLARE, None, records.clone().plan(zone.clone()));
-    let planned = plan.await.expect("a plan").value;
-    let apply = sim.request::<dns::Apply>(&CLOUDFLARE, None, records.apply(zone, planned));
-    apply.await.expect("applied");
+    for change in plan.await.expect("a plan").value {
+        let apply = records.clone().apply(zone.clone(), change);
+        sim.request::<dns::Apply>(&CLOUDFLARE, None, apply)
+            .await
+            .expect("applied");
+    }
     let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
     let held = json!({ "id": "r1", "zone_id": "z1", "type": "A", "name": "www.example.org",
         "content": "192.0.2.1", "ttl": 1, "comment": null });
@@ -105,9 +115,12 @@ async fn a_zone_is_held_to_its_file() {
         file: ZONE_FILE.into(),
     };
     let plan = sim.request::<account::Plan>(&CLOUDFLARE, None, ().plan(zone.clone()));
-    let planned = plan.await.expect("a plan").value;
-    let apply = sim.request::<account::Apply>(&CLOUDFLARE, None, ().apply(zone, planned));
-    apply.await.expect("applied");
+    for change in plan.await.expect("a plan").value {
+        let apply = ().apply(zone.clone(), change);
+        sim.request::<account::Apply>(&CLOUDFLARE, None, apply)
+            .await
+            .expect("applied");
+    }
     let cloudflare = sim.cloudflare();
     let patched = (Method::PATCH, "zones/z1/settings/ssl".to_owned());
     assert_eq!(cloudflare.writes(), [patched]);
@@ -125,9 +138,12 @@ async fn a_github_owner_is_held_to_its_file() {
         file: OWNER_FILE.into(),
     };
     let plan = sim.request::<account::Plan>(&GITHUB, None, ().plan(owner.clone()));
-    let planned = plan.await.expect("a plan").value;
-    let apply = sim.request::<account::Apply>(&GITHUB, None, ().apply(owner, planned));
-    apply.await.expect("applied");
+    for change in plan.await.expect("a plan").value {
+        let apply = ().apply(owner.clone(), change);
+        sim.request::<account::Apply>(&GITHUB, None, apply)
+            .await
+            .expect("applied");
+    }
     let github = sim.github();
     let invited = BTreeMap::from([("alice".to_owned(), "admin".to_owned())]);
     assert_eq!(
@@ -152,7 +168,6 @@ async fn a_machine_is_made_with_a_reserved_address_and_its_credential() {
         host: "forge".into(),
         platform: machine::Platform::Aarch64Linux,
         settings: r#"{ zone = "us-central1-a", machine-type = "c4a-standard-1" }"#.into(),
-        image: manifest::image(Platform::Aarch64Linux),
         credential: b"credential".to_vec(),
         ports: machine::Ports {
             tcp: Vec::new(),
@@ -160,9 +175,15 @@ async fn a_machine_is_made_with_a_reserved_address_and_its_credential() {
         },
     }];
     let plan = sim.request::<machine::Plan>(&GOOGLE, None, forge.clone().plan(acme.clone()));
-    let planned = plan.await.expect("a plan").value;
-    let apply = sim.request::<machine::Apply>(&GOOGLE, None, forge.apply(acme, planned));
-    apply.await.expect("made");
+    for change in plan.await.expect("a plan").value {
+        let apply = Message {
+            value: forge.clone().apply(acme.clone(), change),
+            streams: vec![futures::stream::iter([Ok(Bytes::from(vendors::image()))]).boxed()],
+        };
+        sim.request::<machine::Apply>(&GOOGLE, None, apply)
+            .await
+            .expect("made");
+    }
     let google = sim.google();
     let instance = &google.instances["test-forge"];
     let address = &instance["networkInterfaces"][0]["accessConfigs"][0]["natIP"];
@@ -192,7 +213,6 @@ async fn a_machine_whose_zone_changes_is_replaced_keeping_its_address() {
             host: "forge".into(),
             platform: machine::Platform::Aarch64Linux,
             settings: format!(r#"{{ zone = "{zone}", machine-type = "c4a-standard-1" }}"#),
-            image: manifest::image(Platform::Aarch64Linux),
             credential: b"credential".to_vec(),
             ports: machine::Ports {
                 tcp: Vec::new(),
@@ -207,44 +227,168 @@ async fn a_machine_whose_zone_changes_is_replaced_keeping_its_address() {
     };
     let (made, moved) = (forge("us-central1-a"), forge("us-central1-b"));
     let plan = sim.request::<machine::Plan>(&GOOGLE, None, made.clone().plan(acme.clone()));
-    let planned = plan.await.expect("a plan").value;
-    let apply = sim.request::<machine::Apply>(&GOOGLE, None, made.apply(acme.clone(), planned));
-    apply.await.expect("made");
+    for change in plan.await.expect("a plan").value {
+        let apply = Message {
+            value: made.clone().apply(acme.clone(), change),
+            streams: vec![futures::stream::iter([Ok(Bytes::from(vendors::image()))]).boxed()],
+        };
+        sim.request::<machine::Apply>(&GOOGLE, None, apply)
+            .await
+            .expect("made");
+    }
     let before = address(&sim);
     let plan = sim.request::<machine::Plan>(&GOOGLE, None, moved.clone().plan(acme.clone()));
     let planned = plan.await.expect("a plan").value;
-    assert_matches!(planned.as_slice(), [Change::Replace(_)]);
-    let apply = sim.request::<machine::Apply>(&GOOGLE, None, moved.apply(acme, planned));
-    apply.await.expect("replaced");
+    let [replace @ Change::Replace(_)] = planned.as_slice() else {
+        panic!("a plan other than one replacement: {planned:?}");
+    };
+    let apply = Message {
+        value: moved.apply(acme, replace.clone()),
+        streams: vec![futures::stream::iter([Ok(Bytes::from(vendors::image()))]).boxed()],
+    };
+    sim.request::<machine::Apply>(&GOOGLE, None, apply)
+        .await
+        .expect("replaced");
     assert_eq!(address(&sim), before);
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_guest_is_its_disk_in_the_guests_directory() {
+async fn a_guest_is_its_file_its_disk_and_its_credentials_volume() {
     let sim = providers().await;
     let mac = Account {
-        name: MAC.into(),
+        name: MAC.to_string(),
         file: String::new(),
     };
-    let guests = vec![machine::Machine {
+    let vm = vec![machine::Machine {
         host: "vm".into(),
         platform: machine::Platform::Aarch64Linux,
-        settings: r#"{ memory = "4GiB", disk = "20GiB" }"#.into(),
-        image: manifest::image(Platform::Aarch64Linux),
+        settings: r#"{ memory = "4GiB", disk_size = "20GiB" }"#.into(),
         credential: b"credential".to_vec(),
         ports: machine::Ports {
             tcp: Vec::new(),
             udp: Vec::new(),
         },
     }];
-    let plan = sim.request::<machine::Plan>(&HYPERVISOR, None, guests.clone().plan(mac.clone()));
+    let plan = sim.request::<machine::Plan>(&HYPERVISOR, Some(&MAC), vm.clone().plan(mac.clone()));
     let planned = plan.await.expect("a plan").value;
-    let apply = sim.request::<machine::Apply>(&HYPERVISOR, None, guests.apply(mac, planned));
-    apply.await.expect("applied");
-    let guest = (sim.directory()).join("command/state/operator/guests/vm");
-    assert!(guest.join("disk.raw").exists());
-    let credential = std::fs::read(guest.join("credential")).expect("the guest's credential");
-    assert_eq!(credential, b"credential");
+    let apply = Message {
+        value: vm.apply(mac, planned[0].clone()),
+        streams: vec![futures::stream::iter([Ok(Bytes::from(vendors::image()))]).boxed()],
+    };
+    let made = sim.request::<machine::Apply>(&HYPERVISOR, Some(&MAC), apply);
+    assert_matches!(made.await.map(|made| made.value), Ok(Outcome::Made(_)));
+    let guests = sim.root(&MAC).join(GUESTS);
+    let file = std::fs::read_to_string(guests.join("vm.toml")).expect("the guest's file");
+    let stated: toml::Table = r#"
+        name = "vm"
+        directory = "/Library/Application Support/locket/guests/vm"
+        memory = "4GiB"
+        disk_size = "20GiB"
+        usb = [{ image = "/Library/Application Support/locket/guests/vm/credential.img", read_only = true }]
+    "#
+    .parse()
+    .expect("TOML");
+    assert_eq!(file.parse::<toml::Table>().expect("TOML"), stated);
+    let disk = std::fs::read(guests.join("vm/disk.raw")).expect("the guest's disk");
+    assert_eq!(disk, vendors::disk());
+    let volume = std::fs::read(guests.join("vm/credential.img")).expect("the volume");
+    assert_eq!(vendors::credential(Cursor::new(volume)), b"credential");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_guests_changed_table_replaces_its_file_and_keeps_its_disk() {
+    let sim = providers().await;
+    let mac = Account {
+        name: MAC.to_string(),
+        file: String::new(),
+    };
+    let vm = |memory: &str| {
+        vec![machine::Machine {
+            host: "vm".into(),
+            platform: machine::Platform::Aarch64Linux,
+            settings: format!(r#"{{ memory = "{memory}" }}"#),
+            credential: b"credential".to_vec(),
+            ports: machine::Ports {
+                tcp: Vec::new(),
+                udp: Vec::new(),
+            },
+        }]
+    };
+    let plan = sim.request::<machine::Plan>(&HYPERVISOR, Some(&MAC), vm("4GiB").plan(mac.clone()));
+    let planned = plan.await.expect("a plan").value;
+    let apply = Message {
+        value: vm("4GiB").apply(mac.clone(), planned[0].clone()),
+        streams: vec![futures::stream::iter([Ok(Bytes::from(vendors::image()))]).boxed()],
+    };
+    let made = sim.request::<machine::Apply>(&HYPERVISOR, Some(&MAC), apply);
+    made.await.expect("made");
+    let guests = sim.root(&MAC).join(GUESTS);
+    std::fs::write(guests.join("vm/disk.raw"), b"used").expect("the guest writes its disk");
+    let plan = sim.request::<machine::Plan>(&HYPERVISOR, Some(&MAC), vm("8GiB").plan(mac.clone()));
+    let planned = plan.await.expect("a plan").value;
+    let [update @ Change::Update(_)] = planned.as_slice() else {
+        panic!("a plan other than one update: {planned:?}");
+    };
+    let apply = Message {
+        value: vm("8GiB").apply(mac, update.clone()),
+        streams: vec![futures::stream::empty().boxed()],
+    };
+    let changed = sim.request::<machine::Apply>(&HYPERVISOR, Some(&MAC), apply);
+    assert_matches!(changed.await.map(|changed| changed.value), Ok(Outcome::Made(_)));
+    let file = std::fs::read_to_string(guests.join("vm.toml")).expect("the guest's file");
+    let stated: toml::Table = r#"
+        name = "vm"
+        directory = "/Library/Application Support/locket/guests/vm"
+        memory = "8GiB"
+        usb = [{ image = "/Library/Application Support/locket/guests/vm/credential.img", read_only = true }]
+    "#
+    .parse()
+    .expect("TOML");
+    assert_eq!(file.parse::<toml::Table>().expect("TOML"), stated);
+    let disk = std::fs::read(guests.join("vm/disk.raw")).expect("the guest's disk");
+    assert_eq!(disk, b"used");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_guest_no_longer_stated_is_deleted_with_its_directory() {
+    let sim = providers().await;
+    let mac = Account {
+        name: MAC.to_string(),
+        file: String::new(),
+    };
+    let vm = vec![machine::Machine {
+        host: "vm".into(),
+        platform: machine::Platform::Aarch64Linux,
+        settings: "{}".into(),
+        credential: b"credential".to_vec(),
+        ports: machine::Ports {
+            tcp: Vec::new(),
+            udp: Vec::new(),
+        },
+    }];
+    let plan = sim.request::<machine::Plan>(&HYPERVISOR, Some(&MAC), vm.clone().plan(mac.clone()));
+    let planned = plan.await.expect("a plan").value;
+    let apply = Message {
+        value: vm.apply(mac.clone(), planned[0].clone()),
+        streams: vec![futures::stream::iter([Ok(Bytes::from(vendors::image()))]).boxed()],
+    };
+    let made = sim.request::<machine::Apply>(&HYPERVISOR, Some(&MAC), apply);
+    made.await.expect("made");
+    let none: Vec<machine::Machine> = Vec::new();
+    let plan = sim.request::<machine::Plan>(&HYPERVISOR, Some(&MAC), none.clone().plan(mac.clone()));
+    let planned = plan.await.expect("a plan").value;
+    let [delete @ Change::Delete(_)] = planned.as_slice() else {
+        panic!("a plan other than one deletion: {planned:?}");
+    };
+    let apply = Message {
+        value: none.apply(mac, delete.clone()),
+        streams: vec![futures::stream::empty().boxed()],
+    };
+    let deleted = sim.request::<machine::Apply>(&HYPERVISOR, Some(&MAC), apply);
+    assert_eq!(deleted.await.map(|deleted| deleted.value), Ok(Outcome::Deleted));
+    let guests = sim.root(&MAC).join(GUESTS);
+    let held = (guests.join("vm.toml").exists(), guests.join("vm").exists());
+    assert_eq!(held, (false, false));
 }
 
 #[tokio::test(start_paused = true)]

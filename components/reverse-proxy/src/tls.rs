@@ -1,19 +1,21 @@
 //! The server's TLS: rustls on aws-lc-rs, the certificate of each name, and the TLS-ALPN-01
 //! challenge certificate (RFC 8737) of each name being validated, for a ClientHello that offers
-//! `acme-tls/1`. A ClientHello of any other name is refused in the handshake.
+//! `acme-tls/1`. A ClientHello of any other name is refused in the handshake. Each certificate's
+//! key, and each challenge certificate's, is the component's key named by the name ([`Named`]),
+//! which signs through `locket:identity`.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use locket::schema::certificate::Certificate;
-use locket::schema::identity::{Component, Seed};
 use rustls::ServerConfig;
 use rustls::crypto::CryptoProvider;
+use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject as _;
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 
+use crate::key::Named;
 use crate::{Error, order};
 
 /// The ALPN protocol of TLS-ALPN-01.
@@ -36,22 +38,19 @@ pub(crate) struct Certificates(Mutex<Held>);
 
 impl Certificates {
     /// Serves the chain of each of this edge's certificates `own` for its name, answers for each
-    /// name of `answering` the challenge whose key authorization's digest it names, with the keys
-    /// `key` derives, and serves nothing else. A chain that cannot be served leaves the name's
-    /// chain served before; each is returned with why.
+    /// name of `answering` the challenge whose key authorization's digest it names, each with
+    /// the key named by its name, and serves nothing else. A chain that cannot be served leaves
+    /// the name's chain served before; each is returned with why.
     pub(crate) fn hold(
         &self,
         own: &[Certificate],
         answering: &BTreeMap<String, [u8; 32]>,
-        key: &Seed<Component>,
     ) -> Vec<(String, Error)> {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut named, mut challenges, mut refused) = (Served::new(), Served::new(), Vec::new());
         for Certificate { name, chain, .. } in own {
             let Some(chain) = chain else { continue };
-            match made(&held.named, name, chain, || {
-                certified(chain, crate::key::certificate(key, name))
-            }) {
+            match made(&held.named, name, chain, || certified(chain, Named::new(name)?)) {
                 Ok(served) => {
                     named.insert(name.clone(), served);
                 }
@@ -64,7 +63,7 @@ impl Certificates {
             }
         }
         for (name, digest) in answering {
-            let answer = || challenge(name, digest, crate::key::certificate(key, name));
+            let answer = || challenge(name, digest, Named::new(name)?);
             match made(&held.challenges, name, digest, answer) {
                 Ok(served) => {
                     challenges.insert(name.clone(), served);
@@ -130,19 +129,19 @@ pub(crate) fn config(certificates: Arc<Certificates>) -> Result<Arc<ServerConfig
     Ok(Arc::new(config))
 }
 
-/// Returns the certificate `chain`, as PEM, with its private `key`.
+/// Returns the certificate `chain`, as PEM, with `key`.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Tls`] where the chain is not PEM, and [`Error::Unsigned`] where `key` is
 /// not its certificate's.
-fn certified(chain: &str, key: PrivatePkcs8KeyDer<'static>) -> Result<Arc<CertifiedKey>, Error> {
+fn certified(chain: &str, key: Named) -> Result<Arc<CertifiedKey>, Error> {
     let chain = CertificateDer::pem_slice_iter(chain.as_bytes())
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| rustls::Error::General(error.to_string()))?;
-    let chain = Ok::<_, Error>(chain)?;
-    let certified = CertifiedKey::from_der(chain, key.into(), &provider());
-    Ok(Arc::new(certified.map_err(Error::Unsigned)?))
+    let certified = CertifiedKey::new(chain, Arc::new(key));
+    certified.keys_match().map_err(Error::Unsigned)?;
+    Ok(Arc::new(certified))
 }
 
 /// Returns the TLS-ALPN-01 certificate of `name`: self-signed with `key`, carrying `digest`, the
@@ -151,26 +150,17 @@ fn certified(chain: &str, key: PrivatePkcs8KeyDer<'static>) -> Result<Arc<Certif
 /// # Errors
 ///
 /// Returns [`Error::Order`] where `name` is not a DNS name.
-fn challenge(
-    name: &str,
-    digest: &[u8; 32],
-    key: PrivatePkcs8KeyDer<'static>,
-) -> Result<Arc<CertifiedKey>, Error> {
-    let pair = rcgen::KeyPair::try_from(&key).map_err(order("challenge certificate"))?;
+fn challenge(name: &str, digest: &[u8; 32], key: Named) -> Result<Arc<CertifiedKey>, Error> {
     let mut params = rcgen::CertificateParams::new(vec![name.to_owned()])
         .map_err(order("challenge certificate"))?;
     params.custom_extensions = vec![rcgen::CustomExtension::new_acme_identifier(digest)];
     let certificate = params
-        .self_signed(&pair)
+        .self_signed(&key)
         .map_err(order("challenge certificate"))?;
     // The certificate is self-signed with `key`, and its critical `acmeIdentifier` is one webpki
-    // does not parse, so the pair is made without `CertifiedKey::from_der`'s check of it.
-    let signing = provider()
-        .key_provider
-        .load_private_key(key.into())
-        .map_err(Error::Unsigned)?;
+    // does not parse, so the pair is made without `CertifiedKey::keys_match`'s check of it.
     Ok(Arc::new(CertifiedKey::new(
         vec![certificate.der().clone()],
-        signing,
+        Arc::new(key),
     )))
 }

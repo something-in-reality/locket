@@ -2,7 +2,7 @@
 //! fails is restarted, and a host runs exactly what the newest signed declaration states.
 
 use std::assert_matches;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -10,10 +10,14 @@ use futures::StreamExt as _;
 use futures::stream;
 use identity::EndpointId;
 use kernel::Message;
+use locket_test::guests::test::probe::probe::Fold;
 use locket_test::guests::verify::prover::prover::{Check, Proof, Prove, Workload};
 use locket_test::{LOCKET, Sim, seeds};
-use schema::declaration::{Component, Grants, Mode, Platform, Signed, Source};
+use log::Start;
+use schema::certificate::{self, Certificate};
+use schema::declaration::{Component, Grants, Mode, Platform, Signed, Source, Use};
 use schema::kernel::{Declare, Declared, Diagnostic, Ended, State, Status};
+use schema::log::Table;
 use schema::native;
 use schema::test::{CLOUD, GUEST, LAPTOP};
 use schema::{Event as _, Name, Placement, Principal};
@@ -507,4 +511,46 @@ async fn a_host_is_reached_at_the_id_the_key_derives() {
         let derived = EndpointId::from(locket.child(&host).id());
         assert_eq!(sim.kernel(&host).id(), derived);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_component_folds_a_topic_as_the_kernel_does() {
+    let sim = Sim::builder(LOCKET).release(&[]).start().await;
+    let topics = BTreeMap::from([(Certificate::TOPIC, BTreeSet::from([Use::Read]))]);
+    let grants = Grants {
+        topics,
+        ..Grants::default()
+    };
+    let probe = Component {
+        grants,
+        ..sim.guest("probe", &[CLOUD])
+    };
+    let probe = sim.place("probe", probe).await;
+    let certificates = sim.log_as(&Principal::Operator).topic::<Certificate>();
+    let certificate = |name: &str, chain: &str| Certificate {
+        host: CLOUD,
+        name: name.to_owned(),
+        chain: Some(chain.to_owned()),
+        challenge: None,
+    };
+    for (name, chain) in [("a.example.org", "one"), ("b.example.org", "one")] {
+        let set = certificates.set(&certificate(name, chain)).await;
+        set.expect("appended");
+    }
+    let replaced = certificates.set(&certificate("a.example.org", "two"));
+    replaced.await.expect("appended");
+    let removed = certificate::Key {
+        host: CLOUD,
+        name: "b.example.org".to_owned(),
+    };
+    let newest = certificates.delete(&removed).await.expect("appended");
+    let mut table = Table::<Certificate>::default();
+    let mut native = certificates.subscription(Start::Newest);
+    native.reach(&mut table, newest).await.expect("admitted");
+    let rows = table.iter().map(|(key, event)| {
+        let value = event.value.as_ref().map(schema::encode);
+        (key.to_owned(), u64::from(event.offset), value.unwrap_or_default())
+    });
+    let folded = sim.call(&probe, Fold { offset: newest.into() }).await;
+    assert_eq!(folded, Ok(rows.collect()));
 }

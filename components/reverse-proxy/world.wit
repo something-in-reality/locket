@@ -5,9 +5,10 @@ package locket:reverse-proxy-component;
 /// `hostnames`, hands each request for an app's hostname to the component it belongs to through
 /// `wasi:http/handler`, and carries a module's hostname to its host, through the `reverse-proxy`
 /// there by `CONNECT` where it is another; orders certificates from an ACME directory through
-/// `wasi:http/client`; writes the relay's certificate through `wasi:filesystem`; is told each
-/// change of `locket:declaration@2` and `locket:certificate@1`. On every host, answers the edge's
-/// `CONNECT` of a name of its own host through its exported `wasi:http/handler`.
+/// `wasi:http/client`, each certificate's key signing through `locket:identity`; writes the
+/// relay's certificate through `wasi:filesystem`; is told each change of `locket:declaration@2`
+/// and `locket:certificate@1`. On every host, answers the edge's `CONNECT` of a name of its own
+/// host through its exported `wasi:http/handler`.
 world reverse-proxy {
     import wasi:sockets/types@0.3.2;
     import wasi:http/handler@0.3.2;
@@ -16,6 +17,7 @@ world reverse-proxy {
     import wasi:filesystem/types@0.3.2;
     import wasi:filesystem/preopens@0.3.2;
     import locket:keyvalue/store@0.1.0;
+    import locket:identity/identity@1.0.0;
 
     export wasi:cli/run@0.3.2;
     export wasi:http/handler@0.3.2;

@@ -13,6 +13,8 @@ workspace = true
 [dependencies]
 identity.workspace = true
 schema.workspace = true
+# A key a component holds, as PKCS #8 in PEM.
+p256.workspace = true
 bytesize.workspace = true
 serde.workspace = true
 # The locket's files as nix reads them, and what it evaluates of them.

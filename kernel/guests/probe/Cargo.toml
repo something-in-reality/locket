@@ -11,5 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 futures.workspace = true
+# `Topic` and `Subscription`, and `schema`'s `Table`, which `fold` folds with.
+locket.workspace = true
 # `wasi:filesystem`'s flags.
 wit-bindgen = { workspace = true, features = ["bitflags"] }

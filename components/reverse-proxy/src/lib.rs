@@ -17,8 +17,9 @@
 //! its setting [`ACME`], each name it terminates and the relay's that it has no certificate of,
 //! or one with a third of its validity left, publishing the order's TLS-ALPN-01 challenge and
 //! then the certificate. It answers the challenge of every edge's order of a name it serves, its
-//! own first, since the CA may connect to any host the name points at. Every private key derives
-//! from its seed, the setting [`KEY`](locket::schema::setting::KEY), and a name ([`key`]).
+//! own first, since the CA may connect to any host the name points at. Each certificate's key is
+//! the component's key named by the certificate's name, which signs through `locket:identity`;
+//! the ACME account's and the relay certificate's are held in memory, as settings ([`key`]).
 //!
 //! Where the locket states a relay, the setting [`RELAY`](locket::schema::setting::RELAY), the
 //! edge writes the relay's certificate into its own state directory and answers the relay's
@@ -51,7 +52,7 @@ use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use locket::keyvalue::store::Bucket;
 use locket::schema::certificate::{self, Certificate};
 use locket::schema::declaration::Declaration;
-use locket::schema::identity::{Component, Id, Locket, Seed};
+use locket::schema::identity::{Id, Locket};
 use locket::schema::{Name, Report};
 use locket::{Topic, declaration, optional_setting, setting};
 use wasip3::clocks::{monotonic_clock, system_clock};
@@ -59,6 +60,8 @@ use wasip3::http::types::{ErrorCode, Request, Response};
 
 use acme::{Acme, Pending};
 use edge::{Edge, Ports};
+use key::Named;
+use rustls::pki_types::PrivatePkcs8KeyDer;
 use plan::{LEASE, State};
 use relay::{Admitted, Relay};
 use routes::Routes;
@@ -155,7 +158,6 @@ struct Settings {
     host: Name,
     /// The locket's id.
     locket: Id<Locket>,
-    key: Seed<Component>,
     acme: String,
     ports: Ports,
     /// The locket's relay, where it states one.
@@ -176,7 +178,6 @@ impl Settings {
         Ok(Settings {
             host: setting(locket::schema::setting::HOST)?,
             locket: setting(locket::schema::setting::LOCKET_ID)?,
-            key: setting(locket::schema::setting::KEY)?,
             acme: setting(ACME)?,
             ports: Ports {
                 https: setting(HTTPS)?,
@@ -260,7 +261,6 @@ async fn serve() -> Result<Infallible, Error> {
     let admitted = Rc::new(Admitted::new(settings.locket));
     let controller = Rc::new(Controller {
         host: settings.host.clone(),
-        key: settings.key,
         acme: settings.acme,
         ports: settings.ports,
         relay: settings.relay.clone(),
@@ -296,7 +296,6 @@ fn edges(declaration: Option<&Declaration>, host: &Name) -> bool {
 struct Controller {
     /// The host the edge runs on, whose certificates it serves and orders.
     host: Name,
-    key: Seed<Component>,
     /// The URL of the ACME directory.
     acme: String,
     ports: Ports,
@@ -384,7 +383,7 @@ impl Controller {
             }
             (plan, state.answering(now))
         };
-        for (name, error) in self.certificates.hold(&own, &answering, &self.key) {
+        for (name, error) in self.certificates.hold(&own, &answering) {
             eprintln!("certificate of {name} not served: {}", Report::new(&error));
         }
         self.write(&own).await?;
@@ -412,8 +411,7 @@ impl Controller {
         if self.written.borrow().as_ref() == Some(&chain) {
             return Ok(());
         }
-        let key = key::certificate(&self.key, &relay.name.to_ascii_lowercase());
-        relay::write(&chain, &key).await?;
+        relay::write(&chain, &key::held(key::RELAY)?).await?;
         *self.written.borrow_mut() = Some(chain);
         Ok(())
     }
@@ -475,8 +473,13 @@ impl Controller {
         if !self.state.borrow().proceeds(name, now()) {
             return Ok(None);
         }
-        let key = key::certificate(&self.key, name);
-        Ok(Some(pending.finish(name, &key).await?))
+        let relayed = (self.relay.as_ref()).is_some_and(|relay| relay.name.eq_ignore_ascii_case(name));
+        let chain = if relayed {
+            pending.finish(name, &key::held(key::RELAY)?).await?
+        } else {
+            pending.finish(name, &Named::new(name)?).await?
+        };
+        Ok(Some(chain))
     }
 
     /// Returns the account at the ACME directory, made the first time.
@@ -484,7 +487,7 @@ impl Controller {
         if let Some(account) = self.account.borrow().clone() {
             return Ok(account);
         }
-        let key = key::account(&self.key, &self.acme);
+        let key = PrivatePkcs8KeyDer::from(key::held(key::ACCOUNT)?.serialize_der());
         let account = Rc::new(Acme::new(&self.acme, key).await?);
         *self.account.borrow_mut() = Some(Rc::clone(&account));
         Ok(account)
@@ -511,7 +514,15 @@ mod bindings {
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
+            "locket:component/types@1.0.0": ::locket::component::types,
+            "locket:identity/identity@1.0.0": generate,
         },
+        // rustls and rcgen sign synchronously, within the async tasks of `wasi:cli/run` and
+        // `wasi:http/handler`: the call blocks the task until the kernel answers.
+        sync: [
+            "import:locket:identity/identity@1.0.0#key",
+            "import:locket:identity/identity@1.0.0#sign",
+        ],
     });
 
     export!(ReverseProxy with_types_in self);

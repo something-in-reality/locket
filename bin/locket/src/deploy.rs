@@ -15,8 +15,9 @@
 //! 3. [`Plan::ask`]: each provider is asked its plan. The [`Plan`] is shown.
 //! 4. [`step::steps`]: what the deploy does is decided from the plan, what was observed and the
 //!    person's consent, each [`Step`] with the steps it needs made before it; `diff` takes none.
-//!    [`step::next`] gives each step in turn, and [`Deploy::take`] takes it, writing what a
-//!    person reads, until no step is left whose needs were made.
+//!    [`step::next`] gives the step taken next, and [`Deploy::take`] takes it, writing what a
+//!    person reads; the steps are stated again from the plan as the steps taken left it, until
+//!    no step is left whose needs were made.
 //! 5. [`step::exit`]: how the deploy ends, from what each step made and how following the hosts
 //!    ended.
 
@@ -26,6 +27,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow};
 use backon::Retryable as _;
+use bytes::Bytes;
+use futures::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
 use identity::{Credential, Names, Root, Seed};
 use kernel::{Kernel, Message};
 use log::{Put, When};
@@ -33,8 +36,9 @@ use manifest::{Evaluated, Keys, Manifest};
 use schema::declaration::{Component, Declaration, Platform, Signed};
 use schema::kernel::Status;
 use schema::nix::{Import, Missing, STORE, StorePath};
-use schema::{Event as _, Name, native, setting};
+use schema::{Event as _, Name, native};
 use tokio::time::Instant;
+use tokio_util::io::ReaderStream;
 
 use crate::nix::Nix;
 use crate::operator::{self, ASK, BACKOFF, HANDED, Opened, ask, reached};
@@ -63,9 +67,6 @@ pub enum Refusal {
     /// Nix does not evaluate the files, or an app's flake.
     #[error("nix refused the files")]
     Nix(#[source] crate::nix::Error),
-    /// A path the command grants is not under its kernel's root.
-    #[error("`{}` is not under the kernel's root", .0.display())]
-    Outside(PathBuf),
     /// The operator's kernel keeps a declaration, and the log does not answer.
     #[error("the log does not answer")]
     Unreachable(#[source] log::Error),
@@ -157,28 +158,33 @@ pub async fn deploy(
         );
         writeln!(out, "{}", Line::new(Mark::Note, text))?;
     }
-    let steps = step::steps(&plan, &observed, consent);
-    let unmade = steps.iter().filter_map(|(step, _)| match step {
-        Step::Hand(host) => Some(host.clone()),
-        _ => None,
-    });
+    let unmade =
+        (step::steps(&plan, &observed, consent).into_iter()).filter_map(|(step, _)| match step {
+            Step::Hand(host) => Some(host),
+            _ => None,
+        });
     let mut deploy = Deploy {
         kernel: &kernel,
         operator: &operator,
-        plan: &plan,
+        plan,
         stating: &stating,
         providers,
         running: observed.running.clone(),
+        images: BTreeMap::new(),
         answered: BTreeMap::new(),
         unmade: unmade.collect(),
         followed: None,
     };
     let mut made = BTreeMap::new();
-    while let Some(step) = step::next(&steps, &made) {
-        let done = deploy.take(step, out).await?;
-        made.insert(step.clone(), done);
-    }
-    Ok(step::exit(&steps, &made, &plan, deploy.followed))
+    let steps = loop {
+        let steps = step::steps(&deploy.plan, &observed, consent);
+        let Some(step) = step::next(&steps, &made).cloned() else {
+            break steps;
+        };
+        let done = deploy.take(&step, out).await?;
+        made.insert(step, done);
+    };
+    Ok(step::exit(&steps, &made, &deploy.plan, deploy.followed))
 }
 
 /// What the files state, read before the operator's kernel starts: the locket's files as nix
@@ -220,7 +226,7 @@ impl Declaring {
         let release = machine.release.stated()?;
         let tokens = opened.directory.tokens(root)?;
         let files = &opened.directory.files;
-        let command = manifest::command(files, &release, &tokens, &given(machine)?)
+        let command = manifest::command(files, &release, &tokens, &BTreeMap::new())
             .map_err(Refusal::Manifest)?;
         let stated = Manifest::new(files, &opened.locket, &release, &evaluated);
         let (secrets, _) = stated.secrets().map_err(Refusal::Manifest)?;
@@ -333,14 +339,16 @@ struct Deploy<'a> {
     kernel: &'a Kernel,
     /// The operator.
     operator: &'a Operator<'a>,
-    /// The plan shown.
-    plan: &'a Plan,
+    /// The plan shown, its records as the step that states them again left them.
+    plan: Plan,
     /// What the plan was stated from.
     stating: &'a Stating<'a>,
     /// The providers the operator's kernel asks.
     providers: Providers<'a>,
     /// The declaration the hosts are brought to: the one running, until the plan's is signed.
     running: Option<Running>,
+    /// The file of the release's image of each platform realised.
+    images: BTreeMap<Platform, PathBuf>,
     /// Each host that took the declaration handed to it, with the addresses it answered.
     answered: BTreeMap<Name, Vec<String>>,
     /// Each host the declaration is to be handed to whose hand has not been taken.
@@ -367,22 +375,34 @@ impl Deploy<'_> {
                 Ok(true)
             }
             Step::BringIn(host) => self.bring_in(host, out).await,
-            Step::Image(platform) => image(self.operator.machine(), *platform, out).await,
-            Step::Machines(asked) => {
-                providers
-                    .apply(plan::of(&self.plan.machines, asked), out)
-                    .await
+            Step::Image(platform) => {
+                let Some(image) = image(self.operator.machine(), *platform, out).await? else {
+                    return Ok(false);
+                };
+                self.images.insert(*platform, image);
+                Ok(true)
             }
-            Step::Buckets(asked) => {
-                providers
-                    .apply(plan::of(&self.plan.buckets, asked), out)
-                    .await
+            Step::Machine(asked, change) => {
+                let image = self.plan.image(change).map(|platform| {
+                    (self.images.get(&platform))
+                        .expect("a change that makes a NixOS host is taken after its image")
+                });
+                let planned = plan::of(&self.plan.machines, asked);
+                let streams = || vec![read(image.map(PathBuf::as_path))];
+                providers.apply(planned, change, streams, out).await
+            }
+            Step::Bucket(asked, change) => {
+                let planned = plan::of(&self.plan.buckets, asked);
+                providers.apply(planned, change, Vec::new, out).await
             }
             Step::Records => self.records(out).await,
-            Step::Accounts(asked) => {
-                providers
-                    .apply(plan::of(&self.plan.accounts, asked), out)
-                    .await
+            Step::Record(asked, change) => {
+                let planned = plan::of(&self.plan.records, asked);
+                providers.apply(planned, change, Vec::new, out).await
+            }
+            Step::Account(asked, change) => {
+                let planned = plan::of(&self.plan.accounts, asked);
+                providers.apply(planned, change, Vec::new, out).await
             }
             Step::Sign => self.sign().map(|()| true),
             Step::Hand(host) => {
@@ -425,20 +445,17 @@ impl Deploy<'_> {
         Ok(brought.is_ok())
     }
 
-    /// Has each zone's provider make the changes of its plan of the records of the hostnames.
-    /// Where a hostname is pending, the records are stated again from every address observed now,
-    /// a provider's listing over a host's answer to its hand over its status, and each zone is
-    /// planned again, its plan written to `out`. Writes each outcome to `out`; returns whether
-    /// each was made.
+    /// States the records of the hostnames again from every address observed now, a provider's
+    /// listing over a host's answer to its hand over its status, and asks each zone's provider its
+    /// plan of them, writing each plan to `out`: the plan's records, none pending. Where the files
+    /// refuse the records or a provider answers no plan, writes why and leaves the plan as it
+    /// was. Returns whether the records were planned again.
     ///
     /// # Errors
     ///
     /// Returns the error of `out`.
-    async fn records(&self, out: &mut (dyn Write + Send)) -> Result<bool> {
+    async fn records(&mut self, out: &mut (dyn Write + Send)) -> Result<bool> {
         let providers = self.providers;
-        if self.plan.pending.is_empty() {
-            return providers.apply(&self.plan.records, out).await;
-        }
         let machines = self.plan.machines.iter().map(|planned| &planned.asked);
         let (listed, _) = providers.listed(machines).await;
         let addresses = plan::addresses(&self.stating.held, &self.answered, &listed);
@@ -457,7 +474,9 @@ impl Deploy<'_> {
         if records.iter().any(|planned| planned.plan.is_err()) {
             return Ok(false);
         }
-        providers.apply(&records, out).await
+        self.plan.records = records;
+        self.plan.pending.clear();
+        Ok(true)
     }
 
     /// Signs the plan's declaration under the locket's key, after the one running, and has the
@@ -610,37 +629,8 @@ async fn copy_to(
         .await
 }
 
-/// Returns the directory of the images the providers of the command's kernel make machines from,
-/// in the machine's state: each a copy of the image of the release a deploy realised.
-fn images_of(machine: &Machine) -> PathBuf {
-    machine.directories.state.join("images")
-}
-
-/// Returns the directory of the guests the machine runs, in its state, which a provider of guests
-/// writes each guest's disk in.
-fn guests_of(machine: &Machine) -> PathBuf {
-    machine.directories.state.join("guests")
-}
-
-/// Returns the settings the command gives the components of its kernel: the directory of images
-/// and the directory of guests, as a grant under the kernel's root names each.
-///
-/// # Errors
-///
-/// Returns [`Refusal::Outside`] where one is not under the kernel's root.
-pub fn given(machine: &Machine) -> Result<BTreeMap<String, String>, Refusal> {
-    let root = &machine.directories.root;
-    let images = granted(root, &images_of(machine))?;
-    let guests = granted(root, &guests_of(machine))?;
-    Ok(BTreeMap::from([
-        (setting::IMAGES.to_owned(), images),
-        (setting::GUESTS.to_owned(), guests),
-    ]))
-}
-
-/// Realises the image of the release of `platform` through nix, and copies it into the directory
-/// of images, as its provider reads it; writes a line where it fails to. Returns whether it was
-/// copied.
+/// Realises the image of the release of `platform` through nix, and returns its file; writes a
+/// line where it fails to, and returns `None`.
 ///
 /// # Errors
 ///
@@ -649,8 +639,7 @@ async fn image(
     machine: &Machine,
     platform: Platform,
     out: &mut (dyn Write + Send),
-) -> Result<bool> {
-    let image = manifest::image(platform);
+) -> Result<Option<PathBuf>> {
     let realised = async {
         let flake = machine
             .release
@@ -658,38 +647,34 @@ async fn image(
             .as_deref()
             .context("no release flake: `LOCKET_FLAKE` is not set")?;
         let output = PathBuf::from(machine.nix().image(flake, platform).await?.to_string());
-        let directory = images_of(machine);
-        std::fs::create_dir_all(&directory)
-            .with_context(|| format!("failed to make `{}`", directory.display()))?;
-        let from =
-            under(&machine.directories.root, &output).join(format!("base-{platform}.raw.zst"));
-        std::fs::copy(&from, directory.join(&image))
-            .with_context(|| format!("failed to copy `{}`", from.display()))?;
-        anyhow::Ok(())
+        let output = under(&machine.directories.root, &output);
+        anyhow::Ok(output.join(format!("base-{platform}.raw.zst")))
     };
-    if let Err(error) = realised.await {
-        let text = format!("image of {platform}: {error:#}");
-        writeln!(out, "{}", Line::new(Mark::Failed, text))?;
-        return Ok(false);
+    match realised.await {
+        Ok(file) => Ok(Some(file)),
+        Err(error) => {
+            let text = format!("image of {platform}: {error:#}");
+            writeln!(out, "{}", Line::new(Mark::Failed, text))?;
+            Ok(None)
+        }
     }
-    Ok(true)
+}
+
+/// Returns the stream of the bytes of the file `image`, opened as the stream is first read, or
+/// an empty stream where there is none.
+fn read(image: Option<&Path>) -> BoxStream<'static, schema::Result<Bytes>> {
+    let Some(image) = image else {
+        return stream::empty().boxed();
+    };
+    let file = stream::once(tokio::fs::File::open(image.to_owned()));
+    let content = file.map_ok(ReaderStream::new).try_flatten();
+    let content = content.map_err(|error| schema::Error::Retry(error.to_string()));
+    content.boxed()
 }
 
 /// Returns the absolute path `path` under `root`.
 fn under(root: &Path, path: &Path) -> PathBuf {
     root.join(path.strip_prefix("/").unwrap_or(path))
-}
-
-/// Returns `path` as a `filesystem` grant names it: absolute, under the kernel's `root`.
-///
-/// # Errors
-///
-/// Returns [`Refusal::Outside`] for a path not under `root`.
-fn granted(root: &Path, path: &Path) -> Result<String, Refusal> {
-    let relative = path
-        .strip_prefix(root)
-        .map_err(|_| Refusal::Outside(path.to_owned()))?;
-    Ok(Path::new("/").join(relative).display().to_string())
 }
 
 /// Asks `question` at the terminal, and returns whether the answer is `y` or `yes`.

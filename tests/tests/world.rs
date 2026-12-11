@@ -7,10 +7,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use identity::{Credential, Names};
 use locket_test::guests::test::probe::probe::{Allocate, Arguments, Now, Random, Settings};
 use locket_test::{LOCKET, Sim};
-use schema::Placement;
 use schema::declaration::{Component, Grants, Mode, Setting, World};
 use schema::kernel::{Ended, State};
 use schema::test::GUEST;
@@ -67,18 +65,8 @@ async fn a_component_reads_its_settings_and_the_kernels() {
         settings,
         ..sim.guest("probe", &[GUEST])
     };
-    let keyless = sim.place("keyless", probe.clone()).await;
-    let grants = Grants {
-        key: true,
-        ..Grants::default()
-    };
-    let keyed = sim.place("keyed", Component { grants, ..probe }).await;
+    let probe = sim.place("probe", probe).await;
     let root = schema::test::root(sim.seed());
-    let names = Names {
-        locket: schema::test::LOCKET,
-        host: GUEST,
-    };
-    let credential = Credential::new(&root, names, None);
     let id = root.child(&schema::test::LOCKET).id().to_string();
     let kernels = [
         ("colour", "blue"),
@@ -87,22 +75,9 @@ async fn a_component_reads_its_settings_and_the_kernels() {
         ("locket-id", &id),
     ];
     let kernels = kernels.map(|(name, value)| (name.to_owned(), value.to_owned()));
-    let read = async |placement: &Placement| {
-        let settings = sim.call(placement, Settings).await;
-        settings.map(|settings| settings.map(BTreeMap::from_iter))
-    };
-    assert_eq!(
-        read(&keyless).await,
-        Ok(Ok(BTreeMap::from(kernels.clone())))
-    );
-    let key = credential
-        .seed()
-        .component(&keyed.component)
-        .to_hex()
-        .to_string();
-    let mut with_key = BTreeMap::from(kernels);
-    with_key.insert("key".to_owned(), key);
-    assert_eq!(read(&keyed).await, Ok(Ok(with_key)));
+    let settings = sim.call(&probe, Settings).await;
+    let read = settings.map(|settings| settings.map(BTreeMap::from_iter));
+    assert_eq!(read, Ok(Ok(BTreeMap::from(kernels))));
 }
 
 #[tokio::test(start_paused = true)]

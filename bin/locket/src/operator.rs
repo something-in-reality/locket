@@ -19,7 +19,7 @@ use backon::{ExponentialBuilder, Retryable as _};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use identity::{Id, Locket, RelayUrl, Root, Seed};
-use kernel::{Directories, Kernel, Proc, Room};
+use kernel::{Directories, Kernel, Message, Proc, Room};
 use log::Offset;
 use manifest::HostFile;
 use schema::Name;
@@ -576,11 +576,29 @@ pub(crate) async fn ask<R: Request + Clone>(
     request: &R,
     within: Duration,
 ) -> schema::Result<R::Response> {
+    let message = || Message::from(request.clone());
+    send(kernel, host, component, message, within).await
+}
+
+/// Returns the response of the component `component` of the kernel of `host`, or of `kernel`
+/// itself where `host` is `None`, to the request `message` makes for each attempt, sent again
+/// with [`BACKOFF`] while it is answered `retry` until `within` has passed.
+///
+/// # Errors
+///
+/// Returns the request's error.
+pub(crate) async fn send<R: Request>(
+    kernel: &Kernel,
+    host: Option<&Name>,
+    component: &Name,
+    message: impl Fn() -> Message<R>,
+    within: Duration,
+) -> schema::Result<R::Response> {
     let sender = Name::from_static(native::KERNEL);
     let deadline = tokio::time::Instant::now() + within;
     let attempt = || async {
         let response = kernel
-            .request(&sender, host, component, request.clone())
+            .request::<R>(&sender, host, component, message())
             .await?;
         Ok(response.value)
     };

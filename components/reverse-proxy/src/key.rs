@@ -1,71 +1,155 @@
-//! The private keys of `reverse-proxy`, each a function of its seed, the setting
-//! [`KEY`](locket::schema::setting::KEY), a name and P-256: the key of each certificate, by its
-//! name; and the key of the account at each ACME directory, by the directory, which differs from
-//! every certificate's, as an ACME server refuses a certificate of the account's key.
+//! The keys of `reverse-proxy`.
+//!
+//! The key of each certificate it orders and serves is `locket:identity`'s, named by the
+//! certificate's hostname ([`Named`]): rustls's [`SigningKey`](rustls::sign::SigningKey) and
+//! rcgen's [`SigningKey`](rcgen::SigningKey) sign through `locket:identity`'s `sign`, so no
+//! certificate's private key is in the component.
+//!
+//! Two keys it holds in memory, each its grant `keys` names and the command seals to its host as
+//! the setting of the key's name ([`held`]), the key `locket:identity` signs with by that name:
+//!
+//! - [`ACCOUNT`], the ACME account's: instant-acme 0.8 signs an account's requests only with
+//!   a key it makes from PKCS #8 in memory, and has no external signer. Where it gains one, the
+//!   account signs through `locket:identity` and the setting goes.
+//! - [`RELAY`], the relay's certificate's: `iroh-relay`, a program of the host, reads the key
+//!   it terminates TLS with from a file, which the component writes.
 
-use locket::schema::identity::{Component, Seed};
-use p256::ecdsa::SigningKey;
-use p256::pkcs8::EncodePrivateKey as _;
-use rustls::pki_types::PrivatePkcs8KeyDer;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use locket::setting;
+use p256::ecdsa::{Signature, VerifyingKey};
+use p256::pkcs8::EncodePublicKey as _;
+use rustls::pki_types::SubjectPublicKeyInfoDer;
+use rustls::{SignatureAlgorithm, SignatureScheme};
 
-/// The BLAKE3 `derive_key` context of a certificate's key.
-const CERTIFICATE: &str = "locket 2026-12-11 reverse-proxy certificate key";
+use crate::Error;
+use crate::bindings::locket::identity::identity;
 
-/// The BLAKE3 `derive_key` context of an ACME account's key.
-const ACCOUNT: &str = "locket 2026-12-08 reverse-proxy account key";
+/// The setting, and the name of the key, of the ACME account.
+pub(crate) const ACCOUNT: &str = "account-key";
 
-/// Returns the private key of the certificate of the hostname `name`.
-pub(crate) fn certificate(seed: &Seed<Component>, name: &str) -> PrivatePkcs8KeyDer<'static> {
-    pkcs8(&p256(seed, CERTIFICATE, name))
+/// The setting, and the name of the key, of the relay's certificate.
+pub(crate) const RELAY: &str = "relay-key";
+
+/// The scheme every key of the component signs with: ECDSA over P-256 with SHA-256.
+const SCHEME: SignatureScheme = SignatureScheme::ECDSA_NISTP256_SHA256;
+
+/// The private key the setting `name` holds, PKCS #8 in PEM.
+///
+/// # Errors
+///
+/// Returns [`Error::Locket`] where the setting is absent, and [`Error::Order`] where it holds no
+/// key.
+pub(crate) fn held(name: &str) -> Result<rcgen::KeyPair, Error> {
+    let pem: String = setting(name)?;
+    rcgen::KeyPair::from_pem(&pem).map_err(crate::order("held key"))
 }
 
-/// Returns the private key of the account at the ACME directory `directory`.
-pub(crate) fn account(seed: &Seed<Component>, directory: &str) -> PrivatePkcs8KeyDer<'static> {
-    pkcs8(&p256(seed, ACCOUNT, directory))
+/// A P-256 key of the component's that `locket:identity` holds, by its name: its public half as
+/// SEC1 and as a SubjectPublicKeyInfo, and its signatures, ECDSA over SHA-256 in DER.
+#[derive(Debug, Clone)]
+pub(crate) struct Named {
+    name: String,
+    /// The public half as a SEC1 point, uncompressed.
+    point: Vec<u8>,
+    /// The public half as a SubjectPublicKeyInfo (RFC 5280), DER.
+    info: Vec<u8>,
 }
 
-/// Returns the P-256 key whose secret scalar is the first of the seed's derivations under
-/// `context` of `name` and a round byte, from 0, that is a scalar of the curve, nonzero and below
-/// its order.
-fn p256(seed: &Seed<Component>, context: &'static str, name: &str) -> SigningKey {
-    (0..=u8::MAX)
-        .find_map(|round| {
-            let derived = seed.derive(context, &[name.as_bytes(), &[round]]);
-            SigningKey::from_slice(derived.as_slice()).ok()
+impl Named {
+    /// Returns the component's key named `name`, its public half asked of `locket:identity`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Locket`] where `locket:identity` answers an error, and [`Error::Order`]
+    /// where its answer is no P-256 JWK.
+    pub(crate) fn new(name: &str) -> Result<Named, Error> {
+        let jwk = identity::key(name).map_err(locket::schema::Error::from)?;
+        let public = public(&jwk)?;
+        let point = VerifyingKey::from(public).to_sec1_point(false).as_bytes().to_vec();
+        let info = public
+            .to_public_key_der()
+            .map_err(crate::order("named key"))?
+            .as_bytes()
+            .to_vec();
+        Ok(Named {
+            name: name.to_owned(),
+            point,
+            info,
         })
-        .expect("one of 256 derivations is a scalar of the curve")
-}
-
-/// Returns `key` as PKCS #8.
-fn pkcs8(key: &SigningKey) -> PrivatePkcs8KeyDer<'static> {
-    let document = key.to_pkcs8_der().expect("a P-256 key encodes as PKCS #8");
-    PrivatePkcs8KeyDer::from(document.as_bytes().to_vec())
-}
-
-#[cfg(test)]
-mod tests {
-    use locket::schema::identity::{Component, Root, Seed};
-
-    use super::{account, certificate};
-
-    /// Returns `reverse-proxy`'s seed on the host `cloud` of the locket `example`.
-    fn seed() -> Seed<Component> {
-        let host = Seed::<Root>::from_hex(&"07".repeat(32))
-            .expect("a seed")
-            .child(&"example".parse().expect("a name"))
-            .child(&"cloud".parse().expect("a name"));
-        host.component(&"reverse-proxy".parse().expect("a name"))
     }
 
-    #[test]
-    fn a_certificate_key_derives_from_the_proxys_key_and_name() {
-        let seed = seed();
-        let key = |name| certificate(&seed, name).secret_pkcs8_der().to_vec();
-        assert_eq!(key("example.org"), key("example.org"));
-        assert_ne!(key("example.org"), key("mail.example.org"));
-        assert_ne!(
-            key("example.org"),
-            account(&seed, "example.org").secret_pkcs8_der().to_vec()
-        );
+    /// Returns the signature of `message` by the key: `locket:identity`'s `r` and `s`, as DER.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Locket`] where `locket:identity` answers an error, and [`Error::Order`]
+    /// where its answer is no ES256 signature.
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
+        let signed = identity::sign(&self.name, message).map_err(locket::schema::Error::from)?;
+        let signature = Signature::from_slice(&signed).map_err(crate::order("signature"))?;
+        Ok(signature.to_der().as_bytes().to_vec())
+    }
+}
+
+/// Returns the P-256 public key the JWK `jwk` states (RFC 7518 §6.2.1).
+///
+/// # Errors
+///
+/// Returns [`Error::Order`] where `jwk` is no JWK of a point of P-256.
+fn public(jwk: &str) -> Result<p256::PublicKey, Error> {
+    let unread = || std::io::Error::other("no JWK of a P-256 key");
+    let jwk: serde_json::Value = serde_json::from_str(jwk).map_err(crate::order("named key"))?;
+    if jwk["kty"] != "EC" || jwk["crv"] != "P-256" {
+        return Err(crate::order("named key")(unread()));
+    }
+    let coordinate = |name: &str| {
+        let text = jwk[name].as_str().ok_or_else(unread)?;
+        URL_SAFE_NO_PAD.decode(text).map_err(|_| unread())
+    };
+    let coordinates = coordinate("x").and_then(|x| Ok([vec![4], x, coordinate("y")?].concat()));
+    let point = coordinates.map_err(crate::order("named key"))?;
+    p256::PublicKey::from_sec1_bytes(&point).map_err(|_| crate::order("named key")(unread()))
+}
+
+impl rustls::sign::SigningKey for Named {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn rustls::sign::Signer>> {
+        offered
+            .contains(&SCHEME)
+            .then(|| Box::new(self.clone()) as Box<dyn rustls::sign::Signer>)
+    }
+
+    fn public_key(&self) -> Option<SubjectPublicKeyInfoDer<'_>> {
+        Some(SubjectPublicKeyInfoDer::from(self.info.as_slice()))
+    }
+
+    fn algorithm(&self) -> SignatureAlgorithm {
+        SignatureAlgorithm::ECDSA
+    }
+}
+
+impl rustls::sign::Signer for Named {
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rustls::Error> {
+        Named::sign(self, message).map_err(|error| rustls::Error::General(error.to_string()))
+    }
+
+    fn scheme(&self) -> SignatureScheme {
+        SCHEME
+    }
+}
+
+impl rcgen::PublicKeyData for Named {
+    fn der_bytes(&self) -> &[u8] {
+        &self.point
+    }
+
+    fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
+        &rcgen::PKCS_ECDSA_P256_SHA256
+    }
+}
+
+impl rcgen::SigningKey for Named {
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
+        Named::sign(self, message).map_err(|_| rcgen::Error::RemoteKeyError)
     }
 }

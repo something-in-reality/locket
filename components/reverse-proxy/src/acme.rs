@@ -77,6 +77,8 @@ impl fmt::Debug for Acme {
 
 impl Acme {
     /// Returns the account of `key` at the directory `directory`, created where it has none.
+    /// instant-acme signs the account's requests with `key` in memory alone: it is the setting
+    /// [`ACCOUNT`](crate::key::ACCOUNT).
     ///
     /// # Errors
     ///
@@ -147,7 +149,7 @@ impl Pending {
     }
 
     /// Sets the order's challenge ready, which the answer must be served by then, and returns the
-    /// chain of the certificate of `name` for its private `key`, as PEM, once issued.
+    /// chain of the certificate of `name` for `key`, as PEM, once issued.
     ///
     /// # Errors
     ///
@@ -157,7 +159,7 @@ impl Pending {
     pub(crate) async fn finish(
         mut self,
         name: &str,
-        key: &PrivatePkcs8KeyDer<'static>,
+        key: &impl rcgen::SigningKey,
     ) -> Result<String, Error> {
         let deadline = monotonic_clock::now() + LEASE * 1_000_000_000;
         let mut authorizations = self.order.authorizations();
@@ -187,12 +189,11 @@ impl Pending {
                 _ => pause(deadline).await?,
             }
         }
-        let pair = rcgen::KeyPair::try_from(key).map_err(failed("certificate request"))?;
         let mut params = rcgen::CertificateParams::new(vec![name.to_owned()])
             .map_err(failed("certificate request"))?;
         params.distinguished_name = rcgen::DistinguishedName::new();
         let request = params
-            .serialize_request(&pair)
+            .serialize_request(key)
             .map_err(failed("certificate request"))?;
         let finalized = self.order.finalize_csr(request.der()).await;
         finalized.map_err(failed("finalization refused"))?;

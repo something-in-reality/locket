@@ -192,6 +192,7 @@ pub(crate) struct Pools;
 impl Kind for Pools {
     type Account = Project;
     type Resource = Pool;
+    type Content = ();
 
     fn resource(pool: &Pool) -> Resource {
         let kids: Vec<&str> = pool.keys.keys().map(String::as_str).collect();
@@ -234,7 +235,7 @@ impl Kind for Pools {
         }])
     }
 
-    async fn create(project: &Project, pool: &Pool) -> Result<Pool> {
+    async fn create(project: &Project, pool: &Pool, (): ()) -> Result<Pool> {
         let url = format!(
             "{IAM}projects/{}/locations/global/workloadIdentityPools?workloadIdentityPoolId={}",
             project.client().project(),
@@ -325,6 +326,7 @@ impl Bindings {
 impl Kind for Bindings {
     type Account = Project;
     type Resource = Binding;
+    type Content = ();
 
     fn resource(binding: &Binding) -> Resource {
         Resource {
@@ -363,7 +365,7 @@ impl Kind for Bindings {
         Ok(held)
     }
 
-    async fn create(project: &Project, binding: &Binding) -> Result<Binding> {
+    async fn create(project: &Project, binding: &Binding, (): ()) -> Result<Binding> {
         let number = project.number().await?;
         let member = principal(&number, project.locket(), &binding.subject);
         Bindings::bind(project, &binding.bucket, &member, true).await?;
@@ -371,7 +373,7 @@ impl Kind for Bindings {
     }
 
     async fn update(project: &Project, _: &Binding, to: &Binding) -> Result<Binding> {
-        Bindings::create(project, to).await
+        Bindings::create(project, to, ()).await
     }
 
     async fn delete(project: &Project, binding: &Binding) -> Result<()> {

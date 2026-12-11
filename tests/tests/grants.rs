@@ -5,10 +5,11 @@ use std::assert_matches;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::Method;
-use identity::{Claims, Credential, Names};
+use identity::{Claims, Credential, Names, Seed};
 use locket_test::guests::test::probe::probe::{
     Bind, Connect, Directories, Fetch, Key, Run, Sign, Token, Write,
 };
@@ -17,8 +18,8 @@ use locket_test::guests::wasi::http::types::ErrorCode as HttpError;
 use locket_test::guests::wasi::sockets::types::ErrorCode as SocketError;
 use locket_test::{LOCKET, Sim};
 use schema::declaration::{Component, Grants, Mode, Sockets};
-use schema::test::GUEST;
-use schema::{Placement, Principal};
+use schema::test::{CLOUD, GUEST};
+use schema::{Name, Placement, Principal};
 
 /// A directory the probe is granted to write, as a test states it.
 const DATA: &str = "/data";
@@ -225,20 +226,101 @@ async fn a_locket_that_states_no_relay_issues_no_token() {
     assert_matches!(refused, Err(schema::Error::Reject(_)));
 }
 
-#[tokio::test(start_paused = true)]
-async fn the_kernel_signs_with_the_callers_derived_key() {
-    let (sim, probe) = started(Grants::default()).await;
+/// Returns the probe's seed on `host` of the canonical locket under `sim`'s root.
+fn probes_seed(sim: &Sim, probe: &Placement, host: Name) -> Seed<identity::Component> {
     let names = Names {
         locket: schema::test::LOCKET,
-        host: GUEST,
+        host,
     };
     let root = schema::test::root(sim.seed());
-    let seed = Credential::new(&root, names, None)
+    Credential::new(&root, names, None)
         .seed()
-        .component(&probe.component);
-    let key = seed.p256_key();
-    assert_eq!(sim.call(&probe, Key).await, Ok(identity::jwk(&key)));
-    let data = b"signed".to_vec();
-    let signed = sim.call(&probe, Sign { data: data.clone() }).await;
-    assert_eq!(signed, Ok(identity::sign(&key, &data).to_vec()));
+        .component(&probe.component)
+}
+
+/// Returns whether the JWK `key` verifies `signature`, ES256's `r` and `s`, of `data`.
+fn verifies(key: &str, data: &[u8], signature: &[u8]) -> bool {
+    let jwk: serde_json::Value = serde_json::from_str(key).expect("a JWK");
+    let coordinate = |name: &str| {
+        let text = jwk[name].as_str().expect("a coordinate");
+        URL_SAFE_NO_PAD.decode(text).expect("base64url")
+    };
+    let point = [vec![4], coordinate("x"), coordinate("y")].concat();
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point)
+        .verify(data, signature)
+        .is_ok()
+}
+
+/// Returns the probe's `sign` of `data` by the key named `name`.
+fn sign(name: &str, data: &[u8]) -> Sign {
+    Sign {
+        name: name.to_owned(),
+        data: data.to_vec(),
+    }
+}
+
+/// Returns the probe's `key` named `name`.
+fn key(name: &str) -> Key {
+    Key {
+        name: name.to_owned(),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_kernel_signs_by_name_with_the_callers_derived_key() {
+    let (sim, probe) = started(Grants::default()).await;
+    let named = probes_seed(&sim, &probe, GUEST).named_p256_key("example.org");
+    let held = sim.call(&probe, key("example.org")).await;
+    assert_eq!(held, Ok(identity::jwk(&named)));
+    let signed = sim.call(&probe, sign("example.org", b"signed")).await;
+    assert_eq!(signed, Ok(identity::sign(&named, b"signed").to_vec()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_is_the_public_half_of_what_sign_signs_with_by_its_name() {
+    let (sim, probe) = started(Grants::default()).await;
+    let public = sim.call(&probe, key("account")).await.expect("a key");
+    let signed = sim.call(&probe, sign("account", b"signed")).await;
+    assert!(verifies(&public, b"signed", &signed.expect("a signature")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_names_give_two_keys() {
+    let (sim, probe) = started(Grants::default()).await;
+    let one = sim.call(&probe, key("example.org")).await.expect("a key");
+    let other = sim.call(&probe, key("mail.example.org")).await.expect("a key");
+    assert_ne!(one, other);
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_name_on_two_hosts_gives_two_keys() {
+    let sim = Sim::builder(LOCKET).release(&[]).start().await;
+    let probe = sim.place("probe", sim.guest("probe", &[GUEST, CLOUD])).await;
+    let on_cloud = Placement {
+        host: CLOUD,
+        ..probe.clone()
+    };
+    let guests = sim.call(&probe, key("example.org")).await.expect("a key");
+    let clouds = sim.call(&on_cloud, key("example.org")).await.expect("a key");
+    assert_ne!(guests, clouds);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_signature_under_any_name_is_not_a_token_the_issuers_key_set_verifies() {
+    let (sim, probe) = started(Grants::default()).await;
+    let tokens = identity::jwk(&probes_seed(&sim, &probe, GUEST).p256_key());
+    let claims = Claims::new(
+        format!("https://{RELAY}"),
+        Principal::Component(probe.clone()).to_string(),
+        AUDIENCE.to_owned(),
+        0,
+    );
+    let signed = identity::token(&probes_seed(&sim, &probe, GUEST).p256_key(), &claims);
+    let (input, _) = signed.rsplit_once('.').expect("a signed token");
+    let subject = Principal::Component(probe.clone()).to_string();
+    for name in ["", "token", AUDIENCE, subject.as_str()] {
+        let forged = sim.call(&probe, sign(name, input.as_bytes())).await;
+        let forged = forged.expect("a signature");
+        assert!(!verifies(&tokens, input.as_bytes(), &forged), "{name:?}");
+    }
 }

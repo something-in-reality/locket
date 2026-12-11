@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use locket::http::Reason;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 /// A service account's key, as Google writes it as JSON.
 #[derive(Deserialize)]
@@ -154,25 +154,9 @@ pub(crate) struct Instance {
     #[serde(default)]
     pub(crate) labels: BTreeMap<String, String>,
     #[serde(default)]
-    pub(crate) metadata: Metadata,
-    #[serde(default)]
     pub(crate) disks: Vec<AttachedDisk>,
     #[serde(default)]
     pub(crate) network_interfaces: Vec<NetworkInterface>,
-}
-
-/// An instance's metadata.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Metadata {
-    #[serde(default)]
-    pub(crate) items: Vec<MetadataItem>,
-}
-
-/// One entry of an instance's metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct MetadataItem {
-    pub(crate) key: String,
-    pub(crate) value: String,
 }
 
 /// A disk attached to an instance.

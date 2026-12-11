@@ -2296,13 +2296,10 @@ dependencies = [
 name = "hypervisor"
 version = "1.0.0"
 dependencies = [
- "bytesize",
  "futures",
  "locket",
  "locket-provider",
- "serde",
- "serde_json",
- "serde_with",
+ "toml",
  "wasip3",
  "wit-bindgen",
 ]
@@ -3175,6 +3172,7 @@ dependencies = [
  "bytesize",
  "expect-test",
  "identity",
+ "p256",
  "schema",
  "serde",
  "serde_json",
@@ -4850,6 +4848,7 @@ dependencies = [
 name = "reverse-proxy"
 version = "1.0.0"
 dependencies = [
+ "base64 0.23.1",
  "bytes",
  "futures",
  "http",
@@ -4862,6 +4861,7 @@ dependencies = [
  "proxy-header",
  "rcgen",
  "rustls",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",

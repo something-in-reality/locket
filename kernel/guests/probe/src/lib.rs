@@ -216,16 +216,16 @@ impl Guest for Probe {
         Ok(config::get_all())
     }
 
-    async fn key() -> Result<String, Error> {
-        identity::key().await
+    async fn key(name: String) -> Result<String, Error> {
+        identity::key(name).await
     }
 
     async fn token(audience: String) -> Result<String, Error> {
         identity::token(audience).await
     }
 
-    async fn sign(data: Vec<u8>) -> Result<Vec<u8>, Error> {
-        identity::sign(data).await
+    async fn sign(name: String, data: Vec<u8>) -> Result<Vec<u8>, Error> {
+        identity::sign(name, data).await
     }
 
     async fn run(program: String, arguments: Vec<String>) -> Result<i32, Error> {
@@ -324,6 +324,28 @@ impl Guest for Probe {
             .lock()
             .map_err(|_| Error::Retry("poisoned".to_owned()))?;
         Ok(told.clone())
+    }
+
+    async fn fold(offset: u64) -> Result<Vec<(String, u64, Vec<u8>)>, Error> {
+        use ::locket::schema::certificate::Certificate;
+        use ::locket::schema::log::{Start, Table};
+        use ::locket::schema::{self, Error as Refusal};
+        use ::locket::topic::Topic;
+
+        let refused = |error| match error {
+            Refusal::Retry(reason) => Error::Retry(reason),
+            Refusal::Reject(reason) => Error::Reject(reason),
+        };
+        let certificates = Topic::<Certificate>::new();
+        let mut newest = certificates.subscribe(Start::Newest).await.map_err(refused)?;
+        let mut table = Table::default();
+        let reached = newest.reach(&mut table, offset.into()).await;
+        reached.map_err(refused)?;
+        let rows = table.iter().map(|(key, event)| {
+            let value = event.value.as_ref().map(schema::encode);
+            (key.to_owned(), event.offset.into(), value.unwrap_or_default())
+        });
+        Ok(rows.collect())
     }
 
     async fn write_object(

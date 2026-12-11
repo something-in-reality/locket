@@ -1,0 +1,108 @@
+package locket:log@1.0.0;
+
+/// The log: one ordered record of events, each on a topic, served by the component `log`.
+///
+/// An event is at an offset, one sequence across every topic, so a topic's offsets have gaps. It
+/// has a key, the empty key where it has none; a value, or none for the key's removal; its author,
+/// as the kernel that sent it names them; and the log's time. A key's newest event is its value.
+/// A topic is a WIT package's name with its major version, as `locket:build@2`.
+interface log {
+    use locket:component/types@1.0.0.{error};
+    use wasi:clocks/system-clock@0.3.2.{instant};
+
+    /// A position in the log.
+    type offset = u64;
+
+    /// A component on a host.
+    record placement {
+        component: string,
+        host: string,
+    }
+
+    /// Who an event is of.
+    variant principal {
+        /// A component, on the host named.
+        component(placement),
+        /// Whoever holds the locket's key.
+        operator,
+        /// Nobody known.
+        anonymous,
+    }
+
+    /// One event of a topic.
+    record event {
+        offset: offset,
+        key: string,
+        /// The value; none for the key's removal.
+        value: option<list<u8>>,
+        author: principal,
+        /// The log's time, never earlier than the event before.
+        time: instant,
+    }
+
+    /// What a subscription yields.
+    variant item {
+        event(event),
+        /// Every event of the subscription before this offset has been yielded. One follows the
+        /// events the topic held when the subscription was admitted, and one each batch read
+        /// after; each is above the one before.
+        bookmark(offset),
+    }
+
+    /// The events a subscription begins with.
+    enum start {
+        /// Every event the topic holds, then every event appended, in order.
+        all,
+        /// The newest event of each key the topic holds, in order, then each event appended,
+        /// less any that a newer event of its key, read in the same batch, replaces.
+        newest,
+    }
+
+    /// What a put requires of its key's newest event, as the log stood before its batch.
+    variant when {
+        /// The key holds no event, or its newest is a removal.
+        absent,
+        /// The key's newest event is at this offset.
+        at(offset),
+    }
+
+    /// One event to append.
+    record put {
+        topic: string,
+        key: string,
+        /// The value; none removes the key.
+        value: option<list<u8>>,
+        when: option<when>,
+    }
+
+    /// Why a batch was not appended: one put's condition did not hold.
+    record conflict {
+        /// The put, by its place in the batch.
+        index: u32,
+        /// The offset of its key's newest event; none where the key holds none.
+        newest: option<offset>,
+    }
+
+    /// Appends `puts`, every one or none, at consecutive offsets, and returns the first; or the
+    /// conflict of the first put whose condition does not hold.
+    ///
+    /// `reject` where the component may not write a put's topic, or a topic, key, value or the
+    /// batch is invalid or past its limit; `retry` where no log host that leads answered, and the
+    /// batch may still have been appended.
+    append: async func(puts: list<put>) -> result<result<offset, conflict>, error>;
+
+    /// Subscribes to `topic`, or to its key `key` alone, from `start`; returns once a log host
+    /// admits it.
+    ///
+    /// The stream ends only when dropped, or when the future resolves `reject` because a newer
+    /// declaration no longer lets the component read the topic. Across the loss of a log host the
+    /// kernel resumes it after the last item yielded, with no item repeated. `reject` where the
+    /// component may not read the topic, or the topic or key is invalid.
+    subscribe: async func(topic: string, key: option<string>, start: start)
+        -> result<tuple<stream<item>, future<result<_, error>>>, error>;
+}
+
+/// What a component that reads and writes the log imports.
+world imports {
+    import log;
+}

@@ -59,14 +59,14 @@ interface probe {
     /// `wasi:config/store`'s `get-all`.
     settings: async func() -> result<result<list<tuple<string, string>>, config-error>, error>;
 
-    /// `locket:identity`'s `key`.
-    key: async func() -> result<string, error>;
+    /// `locket:identity`'s `key` named `name`.
+    key: async func(name: string) -> result<string, error>;
 
     /// `locket:identity`'s `token` for `audience`.
     token: async func(audience: string) -> result<string, error>;
 
-    /// `locket:identity`'s `sign` of `data`.
-    sign: async func(data: list<u8>) -> result<list<u8>, error>;
+    /// `locket:identity`'s `sign` of `data` by the key named `name`.
+    sign: async func(name: string, data: list<u8>) -> result<list<u8>, error>;
 
     /// `locket:proc`'s `run` of `program` with `arguments`, its standard input empty: its exit
     /// status, once its standard output and error end.
@@ -93,6 +93,11 @@ interface probe {
 
     /// What the watcher of this instance was told, in order.
     watched: async func() -> result<list<told>, error>;
+
+    /// The table the crate `locket` folds of a `newest` subscription to `locket:certificate`,
+    /// through `locket:log`, once its end is past `offset`: each key that binds a value, the
+    /// offset of its newest event, and the event as postcard.
+    fold: async func(offset: u64) -> result<list<tuple<string, u64, list<u8>>>, error>;
 
     /// `locket:blobstore`'s `write-data` of `content` as the object `id`: its stream ends, and
     /// its future is `ok` where `finished` and dropped unwritten otherwise.

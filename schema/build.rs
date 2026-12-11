@@ -32,7 +32,7 @@ const PACKAGES: [&str; 11] = [
 /// each. Every other named type is wit-bindgen's, generated in `crate::provider::bindings`.
 const OWN: [(&str, &str, &str); 2] = [
     (
-        "locket:kernel/kernel@1.0.0",
+        "locket:kernel/kernel@2.0.0",
         "signed",
         "crate::declaration::Signed",
     ),

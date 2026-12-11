@@ -46,8 +46,8 @@ pub async fn cost(
     let release = machine.release.stated()?;
     let tokens = opened.directory.tokens(root)?;
     let files = &opened.directory.files;
-    let given = crate::deploy::given(&machine)?;
-    let command = manifest::command(files, &release, &tokens, &given).map_err(Refusal::Manifest)?;
+    let command =
+        manifest::command(files, &release, &tokens, &BTreeMap::new()).map_err(Refusal::Manifest)?;
     let operator = Operator::new(root, Address::from(&opened.locket), machine);
     let kernel = operator.kernel(command.clone()).await?;
     let costs = costs(&kernel, &command, &files.accounts).await;

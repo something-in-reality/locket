@@ -40,8 +40,8 @@ pub(crate) enum Identity {
     Host(Credential<Host>),
     /// The operator's kernel of the locket `locket`, under the locket's key.
     Operator {
-        /// The locket's seed.
-        seed: Seed<Locket>,
+        /// The locket's seed, which the signer of each of its components shares.
+        seed: Arc<Seed<Locket>>,
         /// The components it runs and the natives, as a declaration of no host: what its imports
         /// are routed by.
         own: Arc<Declaration>,
@@ -82,7 +82,7 @@ impl Identity {
             });
         }
         Identity::Operator {
-            seed,
+            seed: Arc::new(seed),
             own: Arc::new(own),
         }
     }

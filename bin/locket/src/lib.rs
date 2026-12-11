@@ -35,7 +35,7 @@ mod update;
 mod watch;
 
 pub use crate::cost::cost;
-pub use crate::deploy::{Consent, Refusal, deploy, given};
+pub use crate::deploy::{Consent, Refusal, deploy};
 pub use crate::files::{moved, seal};
 pub use crate::key::{credential, export as export_key, import as import_key, read as read_key};
 pub use crate::new::{New, app as new_app, decide as new_decide, locket as new_locket};

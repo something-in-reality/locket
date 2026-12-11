@@ -11,15 +11,17 @@ use std::fmt;
 use std::io::Write;
 
 use anyhow::Result;
-use kernel::Kernel;
-use manifest::{Addressed, Manifest, Note, Pending};
-use schema::declaration::{Built, Component, Declaration, Grants, Host, Mode, Source};
+use bytes::Bytes;
+use futures::stream::BoxStream;
+use kernel::{Kernel, Message};
+use manifest::{Addressed, Class, Manifest, Note, Pending};
+use schema::declaration::{Built, Component, Declaration, Grants, Host, Mode, Platform, Source};
 use schema::interface::{ACCOUNT, BUCKET, MACHINE};
 use schema::native::Request;
 use schema::provider::{self as providers, Change, Outcome, Stated, Update, bucket, dns, machine};
 use schema::{Hostname, Name, Retention};
 
-use crate::operator::{ASK, ask};
+use crate::operator::{ASK, ask, send};
 use crate::{Line, Mark, counted};
 
 /// A provider's account, as the command asks it: the vendor's component, and the account.
@@ -93,18 +95,23 @@ pub(crate) struct Providers<'a> {
 }
 
 impl Providers<'_> {
-    /// Returns the answer of the provider of `asked` to `request`: of the component of the
-    /// command's own kernel, or else of the one on the host its account names.
+    /// Returns the host whose component is the provider of `asked`: none where the command's own
+    /// kernel runs it, or else the host its account names.
+    fn host(&self, asked: &Asked) -> Option<Name> {
+        if self.command.contains_key(&asked.provider) {
+            None
+        } else {
+            asked.account.name.parse::<Name>().ok()
+        }
+    }
+
+    /// Returns the answer of the provider of `asked` to `request`.
     async fn ask<R: Request + Clone>(
         &self,
         asked: &Asked,
         request: &R,
     ) -> schema::Result<R::Response> {
-        let host = if self.command.contains_key(&asked.provider) {
-            None
-        } else {
-            asked.account.name.parse::<Name>().ok()
-        };
+        let host = self.host(asked);
         ask(self.kernel, host.as_ref(), &asked.provider, request, ASK).await
     }
 
@@ -233,55 +240,51 @@ impl Providers<'_> {
         (addresses, unlisted)
     }
 
-    /// Has the provider of each account of `plans` plan it again and make the changes of its
-    /// plan, writing the outcome of each to `out`; returns whether each was made.
+    /// Has the provider of `planned`'s account plan it again and make `change`, sending the
+    /// streams `streams` makes with each attempt of the request, and writes the outcome to `out`;
+    /// returns whether it was made.
     ///
     /// # Errors
     ///
     /// Returns the error of `out`.
-    pub(crate) async fn apply<'p, S: Stated + 'p>(
+    pub(crate) async fn apply<S: Stated>(
         &self,
-        plans: impl IntoIterator<Item = &'p Planned<S>>,
+        planned: &Planned<S>,
+        change: &Change,
+        streams: impl Fn() -> Vec<BoxStream<'static, schema::Result<Bytes>>>,
         out: &mut (dyn Write + Send),
     ) -> Result<bool> {
-        let mut made = true;
-        for Planned {
-            asked,
-            stated,
-            plan,
-        } in plans
-        {
-            let Some(changes) = plan.as_ref().ok().filter(|changes| !changes.is_empty()) else {
-                continue;
-            };
-            let request = (stated.clone()).apply(asked.account.clone(), changes.clone());
-            match self.ask(asked, &request).await {
-                Ok(outcomes) => {
-                    for outcome in &outcomes {
-                        made &= matches!(outcome, Outcome::Made(_) | Outcome::Deleted);
-                        writeln!(out, "{}", self::outcome(asked, outcome))?;
-                    }
-                }
-                Err(error) => {
-                    made = false;
-                    writeln!(
-                        out,
-                        "{}",
-                        Line::new(Mark::Failed, format!("{asked}: {error}"))
-                    )?;
-                }
+        let Planned { asked, stated, .. } = planned;
+        let request = (stated.clone()).apply(asked.account.clone(), change.clone());
+        let message = || Message {
+            value: request.clone(),
+            streams: streams(),
+        };
+        let host = self.host(asked);
+        match send(self.kernel, host.as_ref(), &asked.provider, message, ASK).await {
+            Ok(outcome) => {
+                writeln!(out, "{}", self::outcome(asked, &outcome))?;
+                Ok(matches!(outcome, Outcome::Made(_) | Outcome::Deleted))
+            }
+            Err(error) => {
+                let line = Line::new(Mark::Failed, format!("{asked}: {error}"));
+                writeln!(out, "{line}")?;
+                Ok(false)
             }
         }
-        Ok(made)
     }
 }
 
 /// Returns the plan of the account `asked` of `plans`.
-pub(crate) fn of<'p, S>(
-    plans: &'p [Planned<S>],
-    asked: &'p Asked,
-) -> impl Iterator<Item = &'p Planned<S>> {
-    plans.iter().filter(move |planned| planned.asked == *asked)
+///
+/// # Panics
+///
+/// Panics where `plans` holds no plan of `asked`.
+pub(crate) fn of<'p, S>(plans: &'p [Planned<S>], asked: &Asked) -> &'p Planned<S> {
+    plans
+        .iter()
+        .find(|planned| planned.asked == *asked)
+        .expect("a step's account is one of the plan's")
 }
 
 /// Returns each host's addresses observed: as its kernel's status holds them in `held`, over that
@@ -389,10 +392,19 @@ impl Plan {
         })
     }
 
-    /// Returns each host whose machine a plan creates or replaces, with its account.
+    /// Returns each host whose machine a plan creates or replaces, with its account and the
+    /// change that makes it.
     #[must_use]
-    pub(crate) fn makes(&self) -> BTreeMap<Name, &Asked> {
+    pub(crate) fn makes(&self) -> BTreeMap<Name, (&Asked, &Change)> {
         makes(&self.machines)
+    }
+
+    /// Returns the platform of the NixOS host whose machine `change` makes: the platform whose
+    /// image the change is sent with. `None` for a change that makes no machine of a NixOS host.
+    #[must_use]
+    pub(crate) fn image(&self, change: &Change) -> Option<Platform> {
+        let platform = self.declaration.hosts.get(&made(change)?)?.platform;
+        (Class::from(platform) == Class::Nixos).then_some(platform)
     }
 
     /// Returns whether the declaration states anything but its serial differently from the one
@@ -542,19 +554,23 @@ fn outcome(asked: &Asked, outcome: &Outcome) -> Line {
     Line::new(mark, format!("{asked}: {outcome}"))
 }
 
-/// Returns each host whose machine one of `machines` creates or replaces, with its account.
-fn makes(machines: &[Planned<Vec<machine::Machine>>]) -> BTreeMap<Name, &Asked> {
+/// Returns each host whose machine one of `machines` creates or replaces, with its account and
+/// the change that makes it.
+fn makes(machines: &[Planned<Vec<machine::Machine>>]) -> BTreeMap<Name, (&Asked, &Change)> {
     let planned =
         (machines.iter()).filter_map(|planned| Some((&planned.asked, planned.plan.as_ref().ok()?)));
     let made = planned.flat_map(|(asked, changes)| {
-        changes.iter().filter_map(move |change| match change {
-            Change::Create(made) | Change::Replace(Update { to: made, .. }) => {
-                Some((made.name.parse().ok()?, asked))
-            }
-            Change::Update(_) | Change::Delete(_) => None,
-        })
+        (changes.iter()).filter_map(move |change| Some((made(change)?, (asked, change))))
     });
     made.collect()
+}
+
+/// Returns the host whose machine `change` creates or replaces.
+fn made(change: &Change) -> Option<Name> {
+    match change {
+        Change::Create(made) | Change::Replace(Update { to: made, .. }) => made.name.parse().ok(),
+        Change::Update(_) | Change::Delete(_) => None,
+    }
 }
 
 /// Returns whether `a` and `b` state the same, whatever their serials.
@@ -867,8 +883,8 @@ fn reached(grants: &Grants) -> String {
     if !grants.proc.is_empty() {
         parts.push(format!("proc {}", grants.proc.join(", ")));
     }
-    if grants.key {
-        parts.push("key".to_owned());
+    if !grants.keys.is_empty() {
+        parts.push(format!("keys {}", grants.keys.join(", ")));
     }
     if !grants.topics.is_empty() {
         let topics = grants.topics.iter().map(|(topic, uses)| {

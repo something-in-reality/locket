@@ -8,11 +8,11 @@ use http::Method;
 use locket::schema::provider::Resource;
 use locket::schema::provider::machine::{self as machines, Machine};
 use locket::schema::{Error, Result};
-use provider::image::{self, File, Image};
+use provider::image::Image;
 use provider::{Held, Kind};
 use serde::de::IgnoredAny;
 use serde_json::json;
-use wasip3::filesystem::types::Descriptor;
+use wasip3::wit_bindgen::StreamReader;
 
 use crate::archive::Archive;
 use crate::bucket::Stored;
@@ -30,12 +30,11 @@ const BOOT: &str = "disk.tar.gz";
 /// The object of a staging bucket that holds the archive of a credential's volume.
 const VOLUME: &str = "volume.tar.gz";
 
-/// The project, for one request: its client, the locket, and the directory of images.
+/// The project, for one request: its client and the locket.
 #[derive(Debug)]
 pub(crate) struct Project {
     client: Client,
     locket: Locket,
-    images: String,
 }
 
 /// Returns the error of an archive that failed to write.
@@ -96,19 +95,12 @@ impl Project {
         })
     }
 
-    /// Returns the project `project`, reached as the service account of `key`, for `locket`, its
-    /// images in the directory granted at `images`.
-    pub(crate) fn new(project: String, key: Key, locket: Locket, images: String) -> Project {
+    /// Returns the project `project`, reached as the service account of `key`, for `locket`.
+    pub(crate) fn new(project: String, key: Key, locket: Locket) -> Project {
         Project {
             client: Client::new(project, key),
             locket,
-            images,
         }
-    }
-
-    /// Returns the directory of images.
-    fn images(&self) -> Result<Descriptor> {
-        locket::filesystem::directory(&self.images)
     }
 
     /// Begins the upload of the archive of a disk of `size` bytes as `object` of the bucket
@@ -192,40 +184,47 @@ impl Project {
         Ok(machine::addressed(&self.listed().await?, &self.locket))
     }
 
-    /// Makes the machine of `host` what `stated` states, or deletes it where `stated` is `None`:
-    /// lists the project, names the boot image where an instance is made ([`machine::makes`]),
-    /// and takes each of [`machine::steps`] in order.
-    async fn converge(&self, host: &str, stated: Option<&Machine>) -> Result<()> {
+    /// Makes the machine of `host` what `stated` states, from `image` where it makes its instance,
+    /// or deletes it where `stated` is `None`: lists the project and takes each of
+    /// [`machine::steps`] in order.
+    async fn converge(
+        &self,
+        host: &str,
+        stated: Option<&Machine>,
+        mut image: Option<StreamReader<u8>>,
+    ) -> Result<()> {
         let listed = self.listed().await?;
-        let made = stated.filter(|stated| machine::makes(stated, &listed, &self.locket));
-        let boot = match made {
-            Some(made) => {
-                let hash = image::hash(&self.images()?, &made.image).await?;
-                Some(machine::image(&self.locket.name, &hash))
-            }
-            None => None,
-        };
-        let steps = machine::steps(host, stated, &listed, boot.as_deref(), &self.locket)?;
-        for step in &steps {
-            self.take(step, stated).await?;
+        for step in &machine::steps(host, stated, &listed, &self.locket)? {
+            self.take(step, stated, &mut image).await?;
         }
         Ok(())
     }
 
-    /// Makes `machine` what it states, and returns it as the project then holds it.
-    async fn hold(&self, machine: &Machine) -> Result<Machine> {
-        self.converge(&machine.host, Some(machine)).await?;
+    /// Makes `machine` what it states, from `image` where it makes its instance, and returns it as
+    /// the project then holds it.
+    async fn hold(&self, machine: &Machine, image: Option<StreamReader<u8>>) -> Result<Machine> {
+        self.converge(&machine.host, Some(machine), image).await?;
         self.machine(&machine.host).await
     }
 
     /// Sends `step`, a step toward what `machine` states, or toward its deletion where it is
-    /// `None`.
+    /// `None`. [`Step::ImportBoot`] alone reads `image`, and takes it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Retry`] where the step imports a boot image and `image` is `None`: the change
+    /// was planned as no making of an instance, and a new plan makes it.
     ///
     /// # Panics
     ///
     /// Panics where `step` uploads or makes an instance and `machine` is `None`, which
     /// [`machine::steps`] never yields.
-    pub(crate) async fn take(&self, step: &Step, machine: Option<&Machine>) -> Result<()> {
+    pub(crate) async fn take(
+        &self,
+        step: &Step,
+        machine: Option<&Machine>,
+        image: &mut Option<StreamReader<u8>>,
+    ) -> Result<()> {
         let stated = || machine.expect("steps upload and make an instance of a stated machine");
         let client = &self.client;
         let compute = |path: &str| client.compute(path);
@@ -251,9 +250,11 @@ impl Project {
                 name,
                 bucket,
                 architecture,
-                superseded,
             } => {
-                let mut disk: Image<File> = image::open(&self.images()?, &stated().image).await?;
+                let image = image.take().ok_or_else(|| {
+                    Error::Retry(format!("the request that makes `{name}` carries no image"))
+                })?;
+                let mut disk = Image::new(image).await?;
                 let mut staged = self.stage(bucket, BOOT, disk.size()).await?;
                 while let Some(bytes) = disk.next().await? {
                     staged.write(bytes).await?;
@@ -261,11 +262,7 @@ impl Project {
                 staged.finish().await?;
                 let labels = json!({ LOCKET: self.locket.label() });
                 self.import(name, bucket, BOOT, labels, Some(architecture))
-                    .await?;
-                for image in superseded {
-                    self.delete_image(image).await?;
-                }
-                Ok(())
+                    .await
             }
             Step::ImportVolume { name, bucket } => {
                 let machine = stated();
@@ -383,6 +380,7 @@ pub(crate) struct Instances;
 impl Kind for Instances {
     type Account = Project;
     type Resource = Machine;
+    type Content = StreamReader<u8>;
 
     fn resource(machine: &Machine) -> Resource {
         machine::resource(machine)
@@ -403,20 +401,29 @@ impl Kind for Instances {
         Ok(held.into_iter().map(Held::owned).collect())
     }
 
-    async fn create(project: &Project, machine: &Machine) -> Result<Machine> {
-        project.hold(machine).await
+    async fn create(
+        project: &Project,
+        machine: &Machine,
+        image: StreamReader<u8>,
+    ) -> Result<Machine> {
+        project.hold(machine, Some(image)).await
     }
 
     async fn update(project: &Project, _: &Machine, to: &Machine) -> Result<Machine> {
-        project.hold(to).await
+        project.hold(to, None).await
     }
 
-    async fn replace(project: &Project, _: &Machine, to: &Machine) -> Result<Machine> {
-        project.hold(to).await
+    async fn replace(
+        project: &Project,
+        _: &Machine,
+        to: &Machine,
+        image: StreamReader<u8>,
+    ) -> Result<Machine> {
+        project.hold(to, Some(image)).await
     }
 
     async fn delete(project: &Project, machine: &Machine) -> Result<()> {
-        project.converge(&machine.host, None).await
+        project.converge(&machine.host, None, None).await
     }
 }
 
@@ -427,6 +434,7 @@ pub(crate) struct Buckets;
 impl Kind for Buckets {
     type Account = Project;
     type Resource = Stored;
+    type Content = ();
 
     fn resource(stored: &Stored) -> Resource {
         bucket::resource(stored)
@@ -440,7 +448,7 @@ impl Kind for Buckets {
         Ok(held.collect())
     }
 
-    async fn create(project: &Project, stored: &Stored) -> Result<Stored> {
+    async fn create(project: &Project, stored: &Stored, (): ()) -> Result<Stored> {
         let url = format!("{STORAGE}b?project={}", project.client.project());
         let body = bucket::insert(stored, &project.locket);
         let made: wire::Bucket = project.client.call(Method::POST, &url, Some(&body)).await?;

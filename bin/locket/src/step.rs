@@ -4,13 +4,15 @@
 //!
 //! [`steps`] states them; [`next`] gives the one taken next from what each step taken made; and
 //! [`exit`] gives how the deploy ends. A step whose need was not made is never taken, so a
-//! failure stops only what follows from it.
+//! failure stops only what follows from it. Each change of a provider's plan is a step of its
+//! own. Taking [`Step::Records`] states the plan's records again, so the steps are stated again
+//! after each step taken.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use manifest::Class;
 use schema::Name;
 use schema::declaration::{Declaration, Platform};
+use schema::provider::Change;
 
 use crate::Exit;
 use crate::deploy::{Consent, Observed};
@@ -23,17 +25,20 @@ pub(crate) enum Step {
     Ask(String),
     /// Brings this Mac in as the host.
     BringIn(Name),
-    /// Realises the release's image of the platform, which a provider makes machines from.
+    /// Realises the release's image of the platform: the file a provider makes machines from.
     Image(Platform),
-    /// Has the account's provider make the changes of its plan of the machines.
-    Machines(Asked),
-    /// Has the account's provider make the changes of its plan of the buckets.
-    Buckets(Asked),
-    /// States the hostnames' records from the addresses observed, and has each zone's provider
-    /// make the changes of its plan of them.
+    /// Has the account's provider make the change of its plan of the machines.
+    Machine(Asked, Change),
+    /// Has the account's provider make the change of its plan of the buckets.
+    Bucket(Asked, Change),
+    /// States the hostnames' records from the addresses observed, and asks each zone's provider
+    /// its plan of them: the plan's records, none pending.
     Records,
-    /// Has the account's provider make the changes of its plan of the account.
-    Accounts(Asked),
+    /// Has the zone's provider make the change of its plan of the records, once no hostname is
+    /// pending.
+    Record(Asked, Change),
+    /// Has the account's provider make the change of its plan of the account.
+    Account(Asked, Change),
     /// Signs the declaration, which the operator's kernel keeps.
     Sign,
     /// Hands the host the signed declaration.
@@ -51,7 +56,11 @@ pub(crate) enum Step {
 ///
 /// The deploy signs the plan's declaration where it states something the one running does not,
 /// or an attempt of the one running was rejected; it brings the hosts to that declaration, or
-/// else to the one running.
+/// else to the one running. Each change of each provider's plan is one step. A host is handed
+/// the declaration where it is behind its serial, or where a hostname of it is pending and no
+/// change makes its machine: its answer holds the addresses the records are stated from. Each
+/// change of the records needs [`Step::Records`] where it is a step, so no record changes while a
+/// hostname is pending.
 pub(crate) fn steps(
     plan: &Plan,
     observed: &Observed,
@@ -66,7 +75,7 @@ pub(crate) fn steps(
         _ => &plan.declaration,
     };
     let makes = plan.makes();
-    let machines = |asked: &Asked| Step::Machines(asked.clone());
+    let machine = |(asked, change): (&Asked, &Change)| Step::Machine(asked.clone(), change.clone());
     let mut steps: Vec<(Step, BTreeSet<Step>)> = Vec::new();
     if consent == Consent::Ask && (plan.changes() || observed.rejected) {
         steps.push((Step::Ask(plan.question()), BTreeSet::new()));
@@ -74,42 +83,43 @@ pub(crate) fn steps(
     if let Some(host) = &plan.bring_in {
         steps.push((Step::BringIn(host.clone()), BTreeSet::new()));
     }
-    let nixos = |host: &Name| {
-        let platform = plan.declaration.hosts.get(host)?.platform;
-        (Class::from(platform) == Class::Nixos).then_some(platform)
-    };
-    let images: BTreeSet<Platform> = makes.keys().filter_map(nixos).collect();
+    let images: BTreeSet<Platform> = (changes(&plan.machines))
+        .filter_map(|(_, change)| plan.image(change))
+        .collect();
     steps.extend(
         images
             .into_iter()
             .map(|platform| (Step::Image(platform), BTreeSet::new())),
     );
-    for asked in changing(&plan.machines) {
-        let made = makes.iter().filter(|(_, by)| **by == asked);
-        let images = made.filter_map(|(host, _)| nixos(host)).map(Step::Image);
-        steps.push((machines(asked), images.collect()));
+    for made in changes(&plan.machines) {
+        let image = plan.image(made.1).map(Step::Image);
+        steps.push((machine(made), image.into_iter().collect()));
     }
-    for asked in changing(&plan.buckets) {
-        steps.push((Step::Buckets(asked.clone()), BTreeSet::new()));
-    }
-    if changing(&plan.records).next().is_some() || !plan.pending.is_empty() {
+    steps.extend(each(&plan.buckets, Step::Bucket, &BTreeSet::new()));
+    if !plan.pending.is_empty() {
         let awaited = plan
             .pending
             .iter()
             .map(|pending| match makes.get(&pending.host) {
-                Some(asked) => machines(asked),
+                Some(&made) => machine(made),
                 None => Step::Hand(pending.host.clone()),
             });
         steps.push((Step::Records, awaited.collect()));
     }
-    for asked in changing(&plan.accounts) {
-        steps.push((Step::Accounts(asked.clone()), BTreeSet::new()));
-    }
+    let planned = BTreeSet::from([Step::Records]);
+    steps.extend(each(&plan.records, Step::Record, &planned));
+    steps.extend(each(&plan.accounts, Step::Account, &BTreeSet::new()));
     if signs {
         steps.push((Step::Sign, BTreeSet::new()));
     }
-    for host in behind(declaration, &observed.serials) {
-        let made = makes.get(&host).map(|asked| machines(asked));
+    let unmade = (plan.pending.iter())
+        .map(|pending| &pending.host)
+        .filter(|host| !makes.contains_key(*host));
+    let handed: BTreeSet<Name> = behind(declaration, &observed.serials)
+        .chain(unmade.cloned())
+        .collect();
+    for host in handed {
+        let made = makes.get(&host).map(|&made| machine(made));
         let needs = [Some(Step::Sign), made, Some(Step::BringIn(host.clone()))];
         steps.push((Step::Hand(host), needs.into_iter().flatten().collect()));
     }
@@ -138,18 +148,33 @@ pub(crate) fn steps(
     steps
 }
 
-/// Returns the account of each of `plans` whose plan holds a change.
-fn changing<S>(plans: &[Planned<S>]) -> impl Iterator<Item = &Asked> {
-    let changes = |planned: &&Planned<S>| planned.plan.as_ref().is_ok_and(|c| !c.is_empty());
-    plans.iter().filter(changes).map(|planned| &planned.asked)
+/// Returns each change of each of `plans`, with its account, in the plans' order.
+fn changes<S>(plans: &[Planned<S>]) -> impl Iterator<Item = (&Asked, &Change)> {
+    plans.iter().flat_map(|planned| {
+        let changes = planned.plan.as_deref().unwrap_or_default();
+        changes.iter().map(move |change| (&planned.asked, change))
+    })
+}
+
+/// Returns the step `step` makes of each change of each of `plans`, each needing `needs`.
+fn each<S>(
+    plans: &[Planned<S>],
+    step: fn(Asked, Change) -> Step,
+    needs: &BTreeSet<Step>,
+) -> impl Iterator<Item = (Step, BTreeSet<Step>)> {
+    let step = move |(asked, change): (&Asked, &Change)| step(asked.clone(), change.clone());
+    changes(plans).map(move |change| (step(change), needs.clone()))
 }
 
 /// Returns the hosts of `declaration` that have not answered, in `kept`, that they keep its
-/// serial: those it is handed to.
-fn behind(declaration: &Declaration, kept: &BTreeMap<Name, Option<u64>>) -> Vec<Name> {
+/// serial.
+fn behind<'d>(
+    declaration: &'d Declaration,
+    kept: &'d BTreeMap<Name, Option<u64>>,
+) -> impl Iterator<Item = Name> + 'd {
     let current = |host: &Name| kept.get(host).copied().flatten() == Some(declaration.serial);
     let hosts = declaration.hosts.keys();
-    hosts.filter(|host| !current(host)).cloned().collect()
+    hosts.filter(move |host| !current(host)).cloned()
 }
 
 /// Returns the step taken next of `steps`, given whether each step taken was `made`: the first
@@ -166,17 +191,19 @@ pub(crate) fn next<'s>(
     taken.map(|(step, _)| step)
 }
 
-/// Returns how the deploy of `plan` ends, given whether each of `steps` taken was `made` and how
-/// following the hosts ended: failed where a provider answered no plan, or a step was not made
-/// or not taken; else as following ended; converged where nothing was followed.
+/// Returns how the deploy of `plan` ends, given the `steps` last stated, whether each step taken
+/// was `made`, and how following the hosts ended: failed where a provider answered no plan, a
+/// step taken was not made, or a step of `steps` was not taken; else as following ended;
+/// converged where nothing was followed.
 pub(crate) fn exit(
     steps: &[(Step, BTreeSet<Step>)],
     made: &BTreeMap<Step, bool>,
     plan: &Plan,
     followed: Option<Exit>,
 ) -> Exit {
-    let unmade = steps.iter().any(|(step, _)| made.get(step) != Some(&true));
-    if plan.failed() || unmade {
+    let unmade = made.values().any(|made| !made);
+    let untaken = steps.iter().any(|(step, _)| !made.contains_key(step));
+    if plan.failed() || unmade || untaken {
         Exit::Failed
     } else {
         followed.unwrap_or(Exit::Converged)
@@ -193,7 +220,10 @@ mod tests {
     use schema::provider::{Account, Change, Resource, machine};
     use schema::test::{CLOUD, GUEST, HOSTNAME, LAPTOP, LOCKET};
 
-    use super::Step::{Ask, Buckets, Copy, Follow, Hand, Image, Machines, Publish, Records, Sign};
+    use super::Step::{
+        Account as Accounted, Ask, Bucket, Copy, Follow, Hand, Image, Machine, Publish, Record,
+        Records, Sign,
+    };
     use super::{Step, exit, next, steps};
     use crate::deploy::{Consent, Observed};
     use crate::plan::{Asked, Plan, Planned};
@@ -208,6 +238,20 @@ mod tests {
                 file: String::new(),
             },
         }
+    }
+
+    /// The thing of `kind` named `name`, in no state.
+    fn resource(kind: &str, name: &str) -> Resource {
+        Resource {
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+            state: String::new(),
+        }
+    }
+
+    /// The change that makes the machine of `host`.
+    fn create(host: &Name) -> Change {
+        Change::Create(resource("machine", host))
     }
 
     /// The plan of the canonical declaration at `serial`, over the one `running`, that changes
@@ -260,17 +304,22 @@ mod tests {
         }
     }
 
-    /// The plan of the account `asked` that makes the machine of `host`.
-    fn making(asked: &Asked, host: &Name) -> Planned<Vec<machine::Machine>> {
-        let made = Resource {
-            kind: "machine".to_owned(),
-            name: host.to_string(),
-            state: String::new(),
-        };
+    /// The plan of the account `asked` that makes `changes`.
+    fn planned<S: Default>(asked: &Asked, changes: Vec<Change>) -> Planned<S> {
         Planned {
             asked: asked.clone(),
-            stated: Vec::new(),
-            plan: Ok(vec![Change::Create(made)]),
+            stated: S::default(),
+            plan: Ok(changes),
+        }
+    }
+
+    /// The hostname of the canonical locket, pending on `CLOUD`.
+    fn pending() -> Pending {
+        Pending {
+            name: HOSTNAME,
+            host: CLOUD,
+            vendor: Name::from_static("cloudflare"),
+            account: "example.org".to_owned(),
         }
     }
 
@@ -421,44 +470,71 @@ mod tests {
     }
 
     #[test]
-    fn a_host_is_handed_the_declaration_after_its_machine_is_made() {
-        let account = asked("google-cloud", "acme");
+    fn each_change_of_a_plan_is_one_step() {
+        let (buckets, accounts) = (asked("google-cloud", "acme"), asked("cloudflare", "acme"));
+        let (old, new) = (resource("bucket", "old"), resource("bucket", "new"));
+        let setting = Change::Create(resource("setting", "ssl"));
         let plan = Plan {
-            machines: vec![making(&account, &CLOUD)],
-            ..plan(None, 1)
-        };
-        let steps = needs(&steps(&plan, &first(), Consent::Yes));
-        let image = Image(Platform::Aarch64Linux);
-        assert_eq!(steps.get(&image), Some(&set([])));
-        assert_eq!(steps.get(&Machines(account.clone())), Some(&set([image])));
-        assert_eq!(
-            steps.get(&Hand(CLOUD)),
-            Some(&set([Sign, Machines(account)]))
-        );
-    }
-
-    #[test]
-    fn a_providers_failure_stops_only_what_follows_from_it() {
-        let (machines, buckets) = (asked("google-cloud", "acme"), asked("cloudflare", "acme"));
-        let plan = Plan {
-            machines: vec![making(&machines, &CLOUD)],
-            buckets: vec![Planned {
-                asked: buckets.clone(),
-                stated: Vec::new(),
-                plan: Ok(vec![Change::Delete(Resource {
-                    kind: "bucket".to_owned(),
-                    name: "old".to_owned(),
-                    state: String::new(),
-                })]),
-            }],
+            buckets: vec![planned(
+                &buckets,
+                vec![Change::Delete(old.clone()), Change::Create(new.clone())],
+            )],
+            accounts: vec![planned(&accounts, vec![setting.clone()])],
             ..plan(None, 1)
         };
         let steps = steps(&plan, &first(), Consent::Yes);
-        let made = taken(&steps, &[Machines(machines.clone())]);
+        let changes: Vec<(Step, BTreeSet<Step>)> = (steps.into_iter())
+            .filter(|(step, _)| matches!(step, Bucket(..) | Accounted(..)))
+            .collect();
+        let expected = vec![
+            (Bucket(buckets.clone(), Change::Delete(old)), set([])),
+            (Bucket(buckets, Change::Create(new)), set([])),
+            (Accounted(accounts, setting), set([])),
+        ];
+        assert_eq!(changes, expected);
+    }
+
+    #[test]
+    fn a_machine_made_needs_its_platforms_image() {
+        let account = asked("google-cloud", "acme");
+        let deleted = Change::Delete(resource("machine", "old"));
+        let plan = Plan {
+            machines: vec![planned::<Vec<machine::Machine>>(
+                &account,
+                vec![create(&CLOUD), create(&LAPTOP), deleted.clone()],
+            )],
+            ..plan(None, 1)
+        };
+        let steps = steps(&plan, &first(), Consent::Yes);
+        let machines: Vec<(Step, BTreeSet<Step>)> = (steps.into_iter())
+            .filter(|(step, _)| matches!(step, Image(_) | Machine(..)))
+            .collect();
+        let image = Image(Platform::Aarch64Linux);
+        let expected = vec![
+            (image.clone(), set([])),
+            (Machine(account.clone(), create(&CLOUD)), set([image])),
+            (Machine(account.clone(), create(&LAPTOP)), set([])),
+            (Machine(account, deleted), set([])),
+        ];
+        assert_eq!(machines, expected);
+    }
+
+    #[test]
+    fn a_change_that_fails_stops_only_what_follows_from_it() {
+        let account = asked("google-cloud", "acme");
+        let plan = Plan {
+            machines: vec![planned::<Vec<machine::Machine>>(
+                &account,
+                vec![create(&CLOUD), create(&GUEST)],
+            )],
+            ..plan(None, 1)
+        };
+        let steps = steps(&plan, &first(), Consent::Yes);
+        let made = taken(&steps, &[Machine(account.clone(), create(&CLOUD))]);
         let expected = BTreeMap::from([
             (Image(Platform::Aarch64Linux), true),
-            (Machines(machines), false),
-            (Buckets(buckets), true),
+            (Machine(account.clone(), create(&CLOUD)), false),
+            (Machine(account, create(&GUEST)), true),
             (Sign, true),
             (Hand(GUEST), true),
             (Hand(LAPTOP), true),
@@ -467,7 +543,131 @@ mod tests {
             (Publish, true),
             (Follow, true),
         ]);
-        assert_eq!(made, expected);
+        let ended = exit(&steps, &made, &plan, Some(Exit::Converged));
+        assert_eq!((made, ended), (expected, Exit::Failed));
+    }
+
+    #[test]
+    fn a_host_is_handed_the_declaration_after_the_change_that_makes_it() {
+        let account = asked("google-cloud", "acme");
+        let plan = Plan {
+            machines: vec![planned::<Vec<machine::Machine>>(
+                &account,
+                vec![create(&CLOUD)],
+            )],
+            ..plan(None, 1)
+        };
+        let steps = needs(&steps(&plan, &first(), Consent::Yes));
+        assert_eq!(
+            steps.get(&Hand(CLOUD)),
+            Some(&set([Sign, Machine(account, create(&CLOUD))]))
+        );
+    }
+
+    #[test]
+    fn the_records_of_an_edge_with_no_address_are_planned_again_after_its_hand() {
+        let plan = Plan {
+            pending: vec![pending()],
+            ..plan(None, 1)
+        };
+        let steps = needs(&steps(&plan, &first(), Consent::Yes));
+        assert_eq!(steps.get(&Records), Some(&set([Hand(CLOUD)])));
+    }
+
+    #[test]
+    fn the_records_of_a_made_edge_are_planned_again_after_its_machine() {
+        let account = asked("google-cloud", "acme");
+        let plan = Plan {
+            machines: vec![planned::<Vec<machine::Machine>>(
+                &account,
+                vec![create(&CLOUD)],
+            )],
+            pending: vec![pending()],
+            ..plan(None, 1)
+        };
+        let steps = needs(&steps(&plan, &first(), Consent::Yes));
+        assert_eq!(
+            steps.get(&Records),
+            Some(&set([Machine(account, create(&CLOUD))]))
+        );
+    }
+
+    #[test]
+    fn an_edge_with_no_address_that_keeps_the_declaration_is_handed_it_again() {
+        let observed = observed();
+        let running = observed
+            .running
+            .as_ref()
+            .map(|running| &running.declaration);
+        let plan = Plan {
+            pending: vec![pending()],
+            ..plan(running, 2)
+        };
+        let steps = steps(&plan, &observed, Consent::Yes);
+        let expected = vec![
+            (Records, set([Hand(CLOUD)])),
+            (Hand(CLOUD), set([])),
+            (Copy(GUEST), set([])),
+            (Copy(LAPTOP), set([])),
+            (Follow, set([Copy(GUEST), Copy(LAPTOP)])),
+        ];
+        assert_eq!(steps, expected);
+    }
+
+    #[test]
+    fn the_records_planned_again_are_each_a_step() {
+        let zone = asked("cloudflare", "example.org");
+        let (held, stated) = (resource("record", "old"), resource("record", "example.org"));
+        let plan = Plan {
+            records: vec![planned(
+                &zone,
+                vec![Change::Delete(held.clone()), Change::Create(stated.clone())],
+            )],
+            ..plan(None, 1)
+        };
+        let steps = steps(&plan, &first(), Consent::Yes);
+        let records: Vec<(Step, BTreeSet<Step>)> = (steps.into_iter())
+            .filter(|(step, _)| matches!(step, Records | Record(..)))
+            .collect();
+        let expected = vec![
+            (Record(zone.clone(), Change::Delete(held)), set([])),
+            (Record(zone, Change::Create(stated)), set([])),
+        ];
+        assert_eq!(records, expected);
+    }
+
+    #[test]
+    fn no_record_changes_while_a_hostname_is_pending() {
+        let zone = asked("cloudflare", "example.org");
+        let record = Record(
+            zone.clone(),
+            Change::Delete(resource("record", "example.org")),
+        );
+        let plan = Plan {
+            records: vec![planned(
+                &zone,
+                vec![Change::Delete(resource("record", "example.org"))],
+            )],
+            pending: vec![pending()],
+            ..plan(None, 1)
+        };
+        let steps = steps(&plan, &first(), Consent::Yes);
+        let made = taken(&steps, &[Records]);
+        let ended = (
+            needs(&steps).get(&record).cloned(),
+            made.contains_key(&record),
+            exit(&steps, &made, &plan, Some(Exit::Converged)),
+        );
+        assert_eq!(ended, (Some(set([Records])), false, Exit::Failed));
+    }
+
+    #[test]
+    fn a_change_not_made_fails_the_deploy_though_the_plan_no_longer_lists_it() {
+        let plan = plan(None, 1);
+        let steps = steps(&plan, &first(), Consent::Yes);
+        let mut made = taken(&steps, &[]);
+        let record = Change::Create(resource("record", "example.org"));
+        made.insert(Record(asked("cloudflare", "example.org"), record), false);
         assert_eq!(
             exit(&steps, &made, &plan, Some(Exit::Converged)),
             Exit::Failed
@@ -489,40 +689,6 @@ mod tests {
         ]);
         assert_eq!(made, expected);
         assert_eq!(exit(&steps, &made, &plan, None), Exit::Failed);
-    }
-
-    #[test]
-    fn the_records_of_an_edge_with_no_address_wait_for_its_hand() {
-        let plan = Plan {
-            pending: vec![Pending {
-                name: HOSTNAME,
-                host: CLOUD,
-                vendor: Name::from_static("cloudflare"),
-                account: "example.org".to_owned(),
-            }],
-            ..plan(None, 1)
-        };
-        let steps = steps(&plan, &first(), Consent::Yes);
-        assert_eq!(needs(&steps).get(&Records), Some(&set([Hand(CLOUD)])));
-        let order = order(&steps);
-        assert_eq!(order[..3], [Sign, Hand(CLOUD), Records]);
-    }
-
-    #[test]
-    fn the_records_of_a_made_edge_wait_for_its_machine() {
-        let account = asked("google-cloud", "acme");
-        let plan = Plan {
-            machines: vec![making(&account, &CLOUD)],
-            pending: vec![Pending {
-                name: HOSTNAME,
-                host: CLOUD,
-                vendor: Name::from_static("cloudflare"),
-                account: "example.org".to_owned(),
-            }],
-            ..plan(None, 1)
-        };
-        let steps = needs(&steps(&plan, &first(), Consent::Yes));
-        assert_eq!(steps.get(&Records), Some(&set([Machines(account)])));
     }
 
     #[test]

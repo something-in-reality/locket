@@ -220,6 +220,7 @@ pub(crate) struct Things;
 impl Kind for Things {
     type Account = Owner;
     type Resource = Resource;
+    type Content = ();
 
     fn resource(thing: &Resource) -> Resource {
         thing.clone()
@@ -235,7 +236,7 @@ impl Kind for Things {
         Ok(holds.into_iter().map(Held::owned).collect())
     }
 
-    async fn create(owner: &Owner, thing: &Resource) -> Result<Resource> {
+    async fn create(owner: &Owner, thing: &Resource, (): ()) -> Result<Resource> {
         let held = owner.make(None, thing).await?;
         Ok(resource(&thing.kind, &thing.name, &held))
     }

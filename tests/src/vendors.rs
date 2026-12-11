@@ -1000,8 +1000,15 @@ pub(crate) fn frame(disk: &[u8]) -> Vec<u8> {
     frame
 }
 
-/// Returns a raw GPT disk of [`DISK`] bytes whose ESP is a FAT volume holding `EFI/BOOT`.
-pub(crate) fn disk() -> Vec<u8> {
+/// Returns the release's image of a Linux platform, as nix realises it: [`disk`] as a zstd frame
+/// that states its size.
+pub fn image() -> Vec<u8> {
+    frame(&disk())
+}
+
+/// Returns a raw GPT disk of 4 MiB whose ESP is a FAT volume holding `EFI/BOOT`: the disk of the
+/// release's [`image`].
+pub fn disk() -> Vec<u8> {
     let mut disk = Cursor::new(vec![0; DISK]);
     let table = gpt::GptConfig::new().writable(true);
     let mut table = table.create_from_device(&mut disk, None).expect("a table");

@@ -373,8 +373,11 @@ pub struct Grants<P = u16> {
     pub http: Vec<String>,
     /// `locket:proc`: the programs it runs, by name.
     pub proc: Vec<String>,
-    /// The key its host derives for it, which it reads as the setting `key`.
-    pub key: bool,
+    /// The names of the P-256 keys it holds itself, each sealed to each of its hosts as the setting
+    /// of its name, PKCS #8 in PEM: the key `locket:identity` signs with by that name. A key is
+    /// held where a library it uses signs only with a key in memory; every other signature is
+    /// `locket:identity`'s.
+    pub keys: Vec<String>,
     /// `locket:identity`: the audiences it asks tokens for.
     pub audiences: Vec<String>,
     /// `locket:keyvalue`: the topics it uses, and how.
@@ -394,7 +397,7 @@ impl<P> Default for Grants<P> {
             sockets: Sockets::default(),
             http: Vec::new(),
             proc: Vec::new(),
-            key: false,
+            keys: Vec::new(),
             audiences: Vec::new(),
             topics: BTreeMap::new(),
             containers: BTreeMap::new(),
@@ -1067,15 +1070,15 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Signed f080ca28107b4521
-            Declaration 7fbbc79176a4b3d6
+            Declaration ed93823d0cd05e79
             Host 984af3fb9c0d5e4e
             Platform 91d79741f9eda383
             Machine b8be30b0b91c6c78
-            Component cdea5fca4ffb7697
+            Component 3f19a6b86df73b27
             Source 34d66e49ac0b9c37
             World 8f906a1f47187c91
             Setting 7abaeaeaa71feb77
-            Grants bc2d1888c976b182
+            Grants 563099c671a03d8d
             Mode 1d104b3630824737
             Sockets f3b0631554cecc95
             Use 0cb41a13f2146c8d

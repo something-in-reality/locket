@@ -1,5 +1,5 @@
-//! The Mac's guests, as one request reaches them: the directory of guests and the directory of
-//! images, each a `wasi:filesystem` grant.
+//! The Mac's guests, as one request reaches them: the guests' directory, a `wasi:filesystem`
+//! grant.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -9,154 +9,181 @@ use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::Resource;
 use locket::schema::provider::machine::Machine;
 use locket::schema::{Error, Result};
-use provider::{Held, Kind, image};
+use provider::image::Image;
+use provider::{Held, Kind};
 use wasip3::filesystem::types::{
     Descriptor, DescriptorFlags, DescriptorType, DirectoryEntry, ErrorCode, OpenFlags, PathFlags,
 };
+use wasip3::wit_bindgen::StreamReader;
 
-use crate::guest::{self, CREDENTIAL, DISK, Found, MADE, Made, PART};
+use crate::guest::{self, DISK, Found, OWNER, PART, VOLUME};
 
-/// The Mac, for one request: its directory of guests, the images, and the locket's id.
+/// The Mac, for one request: its guests' directory, at its path, and the locket's id.
 #[derive(Debug)]
 pub(crate) struct Mac {
     guests: Descriptor,
-    images: Descriptor,
+    path: String,
     locket: Id<Locket>,
 }
 
 impl Mac {
-    /// Returns the guests in the directory granted at `guests`, made from the images in the one
-    /// granted at `images`, for the locket `locket`.
+    /// Returns the guests in the directory granted at `guests`, for the locket `locket`.
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] where either directory is not granted.
-    pub(crate) fn new(guests: &str, images: &str, locket: Id<Locket>) -> Result<Mac> {
+    /// [`Error::Reject`] where the directory is not granted.
+    pub(crate) fn new(guests: String, locket: Id<Locket>) -> Result<Mac> {
         Ok(Mac {
-            guests: locket::filesystem::directory(guests)?,
-            images: locket::filesystem::directory(images)?,
+            guests: locket::filesystem::directory(&guests)?,
+            path: guests,
             locket,
         })
     }
 
-    /// Returns each guest's directory, as it is read.
+    /// Returns each guest's files, as they are read: each host whose file or directory the
+    /// guests' directory holds.
     async fn found(&self) -> Result<Vec<Found>> {
-        let mut found = Vec::new();
-        for entry in entries(&self.guests, "the guests").await? {
-            if !matches!(entry.type_, DescriptorType::Directory) {
-                continue;
-            }
-            let host = entry.name;
-            let made = read(&self.guests, &format!("{host}/{MADE}")).await?;
-            let made = made.and_then(|made| serde_json::from_slice::<Made>(&made).ok());
+        let mut hosts: Vec<String> = (entries(&self.guests, "the guests").await?)
+            .into_iter()
+            .filter_map(|entry| {
+                let directory = matches!(entry.type_, DescriptorType::Directory);
+                guest::host_of(&entry.name, directory)
+            })
+            .collect();
+        hosts.sort();
+        hosts.dedup();
+        let mut found = Vec::with_capacity(hosts.len());
+        for host in hosts {
+            let file = read(&self.guests, &guest::file_name(&host)).await?;
+            let owner = read(&self.guests, &format!("{host}/{OWNER}")).await?;
             let disk = exists(&self.guests, &format!("{host}/{DISK}")).await?;
-            found.push(Found { host, made, disk });
+            found.push(Found {
+                host,
+                file: file.map(|file| String::from_utf8_lossy(&file).into_owned()),
+                owner: owner.map(|owner| String::from_utf8_lossy(&owner).into_owned()),
+                disk,
+            });
         }
         Ok(found)
     }
 
-    /// Returns the host of each guest the locket made.
-    pub(crate) async fn hosts(&self) -> Result<Vec<String>> {
-        let held = guest::held(&self.found().await?, &self.locket);
-        let made = held.into_iter().filter(|held| held.owned);
-        Ok(made.map(|held| held.thing.host).collect())
+    /// Returns each guest, with whether the locket made it.
+    async fn held(&self) -> Result<Vec<Held<Machine>>> {
+        Ok(guest::held(&self.found().await?, &self.path, &self.locket))
     }
 
-    /// Makes the guest `machine`, and returns it as made.
-    async fn make(&self, machine: Machine) -> Result<Machine> {
-        let host = machine.host.clone();
-        guest::name(&host)?;
-        guest::settings(&machine)?;
-        if exists(&self.guests, &format!("{host}/{DISK}")).await? {
-            return Err(Error::Reject(format!("guest `{host}` has a disk")));
-        }
+    /// Returns the host of each guest the locket made.
+    pub(crate) async fn hosts(&self) -> Result<Vec<String>> {
+        let held = self.held().await?.into_iter();
+        Ok(held
+            .filter(|held| held.owned)
+            .map(|held| held.thing.host)
+            .collect())
+    }
+
+    /// Writes `machine`'s guest file in place of the one there, and returns the guest as it then
+    /// holds.
+    async fn place(&self, machine: &Machine) -> Result<Machine> {
+        let file = guest::file(machine, &self.path)?;
+        let name = guest::file_name(&machine.host);
+        self.replace(&name, file.as_bytes().to_vec()).await?;
+        let table = guest::table(&file, &self.path, &machine.host);
+        Ok(guest::machine(machine.host.clone(), table))
+    }
+
+    /// Makes the guest `machine` from `image`: its directory, with the locket's owner text and
+    /// its credential's volume; its file; and then its disk, the image decompressed, written
+    /// beside its place and renamed there once whole, so the hypervisor never boots part of one.
+    /// Returns the guest as the Mac then holds it.
+    async fn make(&self, machine: &Machine, image: StreamReader<u8>) -> Result<Machine> {
+        let host = &machine.host;
+        let mut image = Image::new(image).await?;
         match self.guests.create_directory_at(host.clone()).await {
             Ok(()) | Err(ErrorCode::Exist) => {}
             Err(code) => return Err(failed(&format!("make guest `{host}`"), code)),
         }
-        let mut image = image::open(&self.images, &machine.image).await?;
-        let (create, flags) = (
-            OpenFlags::CREATE | OpenFlags::TRUNCATE,
-            DescriptorFlags::WRITE,
-        );
-        let credential = format!("{host}/{CREDENTIAL}");
-        let file = open(&self.guests, &credential, create, flags).await?;
-        write(&file, 0, machine.credential.clone()).await?;
-        drop(file);
-        let (part_path, disk_path) = (format!("{host}/{PART}"), format!("{host}/{DISK}"));
-        let part = open(&self.guests, &part_path, create, flags).await?;
+        let owner = provider::owner(&self.locket).into_bytes();
+        self.replace(&format!("{host}/{OWNER}"), owner).await?;
+        let volume = provider::disk::volume(&machine.credential).map_err(|error| {
+            Error::Reject(format!("failed to write the volume of `{host}`: {error}"))
+        })?;
+        self.replace(&format!("{host}/{VOLUME}"), volume).await?;
+        let made = self.place(machine).await?;
+        let (part, disk) = (format!("{host}/{DISK}{PART}"), format!("{host}/{DISK}"));
+        let file = create(&self.guests, &part).await?;
         let mut at = 0;
         while let Some(bytes) = image.next().await? {
             if bytes.iter().any(|&byte| byte != 0) {
-                write(&part, at, bytes.to_vec()).await?;
+                write(&file, at, bytes.to_vec()).await?;
             }
             at += bytes.len() as u64;
         }
         let writing = |code| failed(&format!("write the disk of guest `{host}`"), code);
-        part.set_size(image.size()).await.map_err(writing)?;
-        part.sync_data().await.map_err(writing)?;
-        drop(part);
-        let made = Made::of(&machine, &provider::owner(&self.locket));
-        let json = serde_json::to_vec(&made).expect("what a guest is made as serializes to JSON");
-        let file = open(&self.guests, &format!("{host}/{MADE}"), create, flags).await?;
-        write(&file, 0, json).await?;
+        file.set_size(image.size()).await.map_err(writing)?;
+        file.sync_data().await.map_err(writing)?;
         drop(file);
-        let renamed = self
-            .guests
-            .rename_at(part_path, &self.guests, disk_path)
-            .await;
+        let renamed = self.guests.rename_at(part, &self.guests, disk).await;
         renamed.map_err(writing)?;
-        Ok(made.machine(host))
+        Ok(made)
     }
 
-    /// Deletes the guest `host` with its directory, where the locket made it.
+    /// Deletes the guest `host`: its file, then its directory with all it holds.
     async fn delete(&self, host: &str) -> Result<()> {
-        guest::name(host)?;
-        let found = self.found().await?;
-        match found.into_iter().find(|found| found.host == host) {
-            None => Ok(()),
-            Some(found) if guest::ours(&found, &self.locket) => {
-                remove(&self.guests, host.to_owned()).await
-            }
-            Some(_) => Err(Error::Reject(format!(
-                "guest `{host}` was not made by this locket"
-            ))),
+        let name = guest::file_name(host);
+        match self.guests.unlink_file_at(name.clone()).await {
+            Ok(()) | Err(ErrorCode::NoEntry) => {}
+            Err(code) => return Err(failed(&format!("delete `{name}`"), code)),
         }
+        if exists(&self.guests, host).await? {
+            remove(&self.guests, host.to_owned()).await?;
+        }
+        Ok(())
+    }
+
+    /// Writes `bytes` as the file `path`, written beside it and renamed there once whole.
+    async fn replace(&self, path: &str, bytes: Vec<u8>) -> Result<()> {
+        let part = format!("{path}{PART}");
+        let file = create(&self.guests, &part).await?;
+        write(&file, 0, bytes).await?;
+        let writing = |code| failed(&format!("write `{path}`"), code);
+        file.sync_data().await.map_err(writing)?;
+        drop(file);
+        let renamed = self.guests.rename_at(part, &self.guests, path.to_owned()).await;
+        renamed.map_err(writing)
     }
 }
 
-/// The Mac's guests: each made once, and deleted with its directory.
+/// The Mac's guests: each made from the image its request carries, changed by its file, made
+/// again where its platform changes, and deleted with its directory.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Guests;
 
 impl Kind for Guests {
     type Account = Mac;
     type Resource = Machine;
+    type Content = StreamReader<u8>;
 
     fn resource(machine: &Machine) -> Resource {
         guest::resource(machine)
     }
 
-    /// Returns `stated`: what a guest runs, and how much of the Mac, its systems decide, so a
-    /// guest held is left whatever is stated of it.
-    fn as_stated(_: &Machine, stated: &Machine) -> Machine {
-        stated.clone()
+    fn replaces(from: &Machine, to: &Machine) -> bool {
+        from.platform != to.platform
     }
 
     async fn list(mac: &Mac, stated: &[Machine]) -> Result<Vec<Held<Machine>>> {
-        guest::check(stated)?;
-        Ok(guest::held(&mac.found().await?, &mac.locket))
+        for machine in stated {
+            guest::file(machine, &mac.path)?;
+        }
+        mac.held().await
     }
 
-    async fn create(mac: &Mac, machine: &Machine) -> Result<Machine> {
-        mac.make(machine.clone()).await
+    async fn create(mac: &Mac, machine: &Machine, image: StreamReader<u8>) -> Result<Machine> {
+        mac.make(machine, image).await
     }
 
-    async fn update(_: &Mac, _: &Machine, to: &Machine) -> Result<Machine> {
-        Err(Error::Reject(format!(
-            "guest `{}` is made once, and its Mac's system changes it",
-            to.host
-        )))
+    async fn update(mac: &Mac, _: &Machine, to: &Machine) -> Result<Machine> {
+        mac.place(to).await
     }
 
     async fn delete(mac: &Mac, machine: &Machine) -> Result<()> {
@@ -164,15 +191,15 @@ impl Kind for Guests {
     }
 }
 
-/// Opens `path` of `directory`.
-async fn open(
-    directory: &Descriptor,
-    path: &str,
-    open: OpenFlags,
-    flags: DescriptorFlags,
-) -> Result<Descriptor> {
+/// Opens `path` of `directory` to write, made empty.
+async fn create(directory: &Descriptor, path: &str) -> Result<Descriptor> {
     let opened = directory
-        .open_at(PathFlags::empty(), path.to_owned(), open, flags)
+        .open_at(
+            PathFlags::empty(),
+            path.to_owned(),
+            OpenFlags::CREATE | OpenFlags::TRUNCATE,
+            DescriptorFlags::WRITE,
+        )
         .await;
     opened.map_err(|code| failed(&format!("open `{path}`"), code))
 }
@@ -197,16 +224,15 @@ async fn exists(directory: &Descriptor, path: &str) -> Result<bool> {
 
 /// Returns the bytes of the file `path` of `directory`, or `None` where it holds none.
 async fn read(directory: &Descriptor, path: &str) -> Result<Option<Vec<u8>>> {
-    let flags = DescriptorFlags::READ;
-    let file = match directory
+    let opened = directory
         .open_at(
             PathFlags::empty(),
             path.to_owned(),
             OpenFlags::empty(),
-            flags,
+            DescriptorFlags::READ,
         )
-        .await
-    {
+        .await;
+    let file = match opened {
         Ok(file) => file,
         Err(ErrorCode::NoEntry | ErrorCode::NotDirectory) => return Ok(None),
         Err(code) => return Err(failed(&format!("read `{path}`"), code)),
@@ -238,13 +264,15 @@ async fn write(file: &Descriptor, offset: u64, bytes: Vec<u8>) -> Result<()> {
 /// Removes `path` of `directory`, a directory, with all it holds.
 fn remove(directory: &Descriptor, path: String) -> Pin<Box<dyn Future<Output = Result<()>> + '_>> {
     Box::pin(async move {
-        let listed = open(
-            directory,
-            &path,
-            OpenFlags::DIRECTORY,
-            DescriptorFlags::READ,
-        )
-        .await?;
+        let listed = directory
+            .open_at(
+                PathFlags::empty(),
+                path.clone(),
+                OpenFlags::DIRECTORY,
+                DescriptorFlags::READ,
+            )
+            .await
+            .map_err(|code| failed(&format!("open `{path}`"), code))?;
         for entry in entries(&listed, &format!("`{path}`")).await? {
             let inner = format!("{path}/{}", entry.name);
             if matches!(entry.type_, DescriptorType::Directory) {

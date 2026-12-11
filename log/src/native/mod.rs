@@ -1,6 +1,6 @@
 //! [`Component`], `log` as a native component of a kernel: the client everywhere, the store on the
-//! `log` hosts, and `locket:keyvalue` for each importer ([`add_to_linker`]); [`tell`] calls a
-//! watcher's export.
+//! `log` hosts, and `locket:log` and `locket:keyvalue` for each importer ([`add_to_linker`]);
+//! [`tell`] calls a watcher's export.
 //!
 //! The `log` hosts are the declaration's `logs`; a host among them opens its store and applies
 //! the declaration's members and topics to it. The first of them begins the log where no member's
@@ -17,6 +17,7 @@
 
 mod bindings;
 pub(crate) mod keyvalue;
+mod link;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -193,8 +194,8 @@ fn own(host: Option<&Name>) -> Principal {
     })
 }
 
-/// Defines `locket:keyvalue`'s `store`, `atomics` and `batch` in `linker`, over the [`View`]
-/// `get` returns of an importer's store.
+/// Defines `locket:log/log`, and `locket:keyvalue`'s `store`, `atomics` and `batch`, in `linker`,
+/// over the [`View`] `get` returns of an importer's store.
 ///
 /// # Errors
 ///
@@ -204,6 +205,7 @@ pub fn add_to_linker<T: Send + 'static>(
     get: fn(&mut T) -> View<'_>,
 ) -> wasmtime::Result<()> {
     use bindings::locket::keyvalue::{atomics, batch, store};
+    link::add_to_linker(linker, get)?;
     store::add_to_linker::<T, Served>(linker, get)?;
     atomics::add_to_linker::<T, Served>(linker, get)?;
     batch::add_to_linker::<T, Served>(linker, get)

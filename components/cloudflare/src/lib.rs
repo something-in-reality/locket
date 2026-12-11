@@ -50,11 +50,11 @@ impl Records for Component {
     async fn apply(
         account: Account,
         records: Vec<Record>,
-        consented: Vec<Change>,
-    ) -> std::result::Result<Vec<Outcome>, types::Error> {
+        consented: Change,
+    ) -> std::result::Result<Outcome, types::Error> {
         let records = canonical(&records)?;
         let zone = zone(&account)?;
-        Ok(provider::apply::<zone::Records>(&zone, &records, &consented).await?)
+        Ok(provider::apply::<zone::Records>(&zone, &records, &consented, ()).await?)
     }
 }
 
@@ -67,12 +67,12 @@ impl Accounts for Component {
 
     async fn apply(
         account: Account,
-        consented: Vec<Change>,
-    ) -> std::result::Result<Vec<Outcome>, types::Error> {
+        consented: Change,
+    ) -> std::result::Result<Outcome, types::Error> {
         let file: File = account.file.parse()?;
         let zone = zone(&account)?;
         let stated = file.stated(zone.name());
-        Ok(provider::apply::<Things>(&zone, &stated, &consented).await?)
+        Ok(provider::apply::<Things>(&zone, &stated, &consented, ()).await?)
     }
 }
 

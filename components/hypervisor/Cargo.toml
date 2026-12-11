@@ -1,6 +1,6 @@
 [package]
 name = "hypervisor"
-description = "Makes and deletes a Mac's guests"
+description = "Makes, changes and deletes a Mac's guests"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -16,10 +16,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 locket = { workspace = true, features = ["filesystem"] }
 provider.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-serde_with.workspace = true
-bytesize.workspace = true
+# A guest's file: the hypervisor's TOML.
+toml.workspace = true
 futures.workspace = true
 wasip3.workspace = true
 wit-bindgen.workspace = true

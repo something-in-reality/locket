@@ -1,6 +1,8 @@
 //! [`Network`], Raft's RPCs between stores, carried to each store's host on the log's protocol
-//! and refused by any store but the one they are for. A snapshot's file is sent in chunks.
+//! and refused by any store but the one they are for. A snapshot's file is sent in chunks. The
+//! network tells which stores did not answer the last RPC Raft sent them.
 
+use std::collections::BTreeSet;
 use std::os::unix::fs::FileExt;
 use std::time::Duration;
 
@@ -11,6 +13,7 @@ use openraft::raft::{
 };
 use openraft::{EmptyNode, OptionalSend, RaftNetworkV2};
 use serde::de::DeserializeOwned;
+use tokio::sync::watch;
 
 use crate::consensus::{Member, Snapshot, Types, Vote, decode, encode, minted};
 use crate::error::{Error, Failure};
@@ -24,6 +27,8 @@ const CHUNK: usize = 1 << 20;
 pub(crate) struct Network {
     /// How this host reaches the others.
     pub(crate) hosts: Hosts,
+    /// The stores Raft sends to whose last RPC had no answer.
+    pub(crate) unreached: watch::Sender<BTreeSet<Member>>,
 }
 
 impl RaftNetworkFactory<Types> for Network {
@@ -33,6 +38,7 @@ impl RaftNetworkFactory<Types> for Network {
         Connection {
             target,
             hosts: self.hosts.clone(),
+            unreached: self.unreached.clone(),
         }
     }
 }
@@ -41,9 +47,27 @@ impl RaftNetworkFactory<Types> for Network {
 pub(crate) struct Connection {
     target: Member,
     hosts: Hosts,
+    unreached: watch::Sender<BTreeSet<Member>>,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.answered(true);
+    }
 }
 
 impl Connection {
+    /// Holds the target among the stores unreached unless it `answered`.
+    fn answered(&self, answered: bool) {
+        self.unreached.send_if_modified(|unreached| {
+            if answered {
+                unreached.remove(&self.target)
+            } else {
+                unreached.insert(self.target.clone())
+            }
+        });
+    }
+
     /// Sends `rpc` to the target, and returns its answer, a `T`, within `ttl`.
     ///
     /// # Errors
@@ -51,6 +75,17 @@ impl Connection {
     /// [`Unreachable`] if the target does not answer within `ttl`, or answers with a failure or
     /// other than a `T`.
     async fn call<T: DeserializeOwned>(
+        &self,
+        rpc: Rpc,
+        ttl: Duration,
+    ) -> Result<T, Unreachable<Types>> {
+        let answer = self.send(rpc, ttl).await;
+        self.answered(answer.is_ok());
+        answer
+    }
+
+    /// Sends `rpc` to the target, as [`Connection::call`] does.
+    async fn send<T: DeserializeOwned>(
         &self,
         rpc: Rpc,
         ttl: Duration,

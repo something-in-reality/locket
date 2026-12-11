@@ -30,7 +30,10 @@ rustls.workspace = true
 tokio-rustls.workspace = true
 instant-acme.workspace = true
 rcgen.workspace = true
+# A named key's public half, a JWK as `locket:identity` answers it, and its signatures as DER.
 p256.workspace = true
+serde_json.workspace = true
+base64.workspace = true
 x509-parser.workspace = true
 
 [dev-dependencies]

@@ -1,4 +1,4 @@
-package locket:kernel@1.0.0;
+package locket:kernel@2.0.0;
 
 /// The kernel's own requests: a declaration handed over, and the one it keeps. Native in every
 /// kernel.

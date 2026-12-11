@@ -31,7 +31,7 @@
 //!
 //! | Principal | Holds |
 //! |---|---|
-//! | NixOS host | A `Credential<Host>`, systemd's credential `locket`: from a hypervisor's SMBIOS string, a provider's volume, or [`Credential::PATH`] on a host a person brings |
+//! | NixOS host | A `Credential<Host>`, systemd's credential `locket`: from the volume a provider attaches, or [`Credential::PATH`] on a host a person brings |
 //! | Mac | A `Credential<Host>` at [`Credential::DARWIN_PATH`] |
 //! | Component | Nothing: its host's kernel derives its seed, signs with it, and hands it over as the setting `key` where the component's grants name it |
 //!

@@ -98,7 +98,7 @@ pub enum Error {
         /// What it holds.
         value: String,
     },
-    /// A component states a setting the kernel or the `locket` command gives.
+    /// A component states a setting the kernel gives.
     #[error("`{component}` states `{setting}`, which locket sets")]
     Settled {
         /// The component.

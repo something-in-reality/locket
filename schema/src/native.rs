@@ -43,7 +43,7 @@ pub const SSH: &str = "ssh";
 /// Its value crosses as postcard; a stream it carries each way is the wire's.
 pub trait Request: Serialize + DeserializeOwned + Schema + Send + 'static {
     /// The interface whose handler takes the request, as a world names it:
-    /// `locket:kernel/kernel@1.0.0`.
+    /// `locket:kernel/kernel@2.0.0`.
     const INTERFACE: &'static str;
     /// The function of the interface it calls.
     const FUNCTION: &'static str;
@@ -113,11 +113,17 @@ pub fn kernel() -> World {
     )
 }
 
-/// Returns `log`'s world: it serves the topics as buckets, and tells each watcher its events.
+/// Returns `log`'s world: it serves the log's two verbs and the topics as buckets, and tells
+/// each watcher its events.
 pub fn log() -> World {
     world(
         &[KEYVALUE_WATCHER],
-        &[KEYVALUE_STORE, KEYVALUE_ATOMICS, KEYVALUE_BATCH],
+        &[
+            crate::interface::LOG,
+            KEYVALUE_STORE,
+            KEYVALUE_ATOMICS,
+            KEYVALUE_BATCH,
+        ],
     )
 }
 

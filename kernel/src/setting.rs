@@ -4,8 +4,7 @@
 //! seed ([`Setting::seal`]), bound to the component's name and the setting's; on a kernel it does
 //! not reach, the component lacks the setting. Beside its own, a component reads
 //! [`schema::setting::LOCKET`] and [`schema::setting::LOCKET_ID`]; on a host's kernel also
-//! [`schema::setting::HOST`], [`schema::setting::RELAY`] where the locket states a relay, and,
-//! where it is granted `key`, [`schema::setting::KEY`]: the seed its host derives for it.
+//! [`schema::setting::HOST`], and [`schema::setting::RELAY`] where the locket states a relay.
 
 use schema::Name;
 use schema::declaration::{Component, Declaration, Setting};
@@ -69,10 +68,6 @@ pub(crate) fn variables(
         variables.insert(schema::setting::HOST, credential.names().host.as_str());
         if let Some(relay) = credential.relay().and_then(|relay| relay.host_str()) {
             variables.insert(schema::setting::RELAY, relay);
-        }
-        if component.grants.key {
-            let key = credential.seed().component(name).to_hex();
-            variables.insert(schema::setting::KEY, key.as_str());
         }
     }
     Ok(variables)

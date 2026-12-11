@@ -66,6 +66,7 @@ mod bindings {
             package locket:guest;
 
             world guest {
+                import locket:log/log@1.0.0;
                 import locket:keyvalue/store@0.1.0;
                 import locket:keyvalue/atomics@0.1.0;
                 import locket:keyvalue/batch@0.1.0;
@@ -76,16 +77,19 @@ mod bindings {
         "#,
         path: [
             "wit/component.wit",
+            "wit/deps/clocks.wit",
+            "wit/log.wit",
             "wit/proc.wit",
             "wit/keyvalue",
             "wit/blobstore",
             "wit/deps/config",
         ],
+        with: { "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock },
         generate_all,
     });
 }
 
-pub use bindings::locket::{blobstore, component, keyvalue, proc};
+pub use bindings::locket::{blobstore, component, keyvalue, log, proc};
 pub use bindings::wasi::config;
 
 #[cfg(feature = "filesystem")]
@@ -94,6 +98,7 @@ pub mod filesystem;
 pub mod http;
 #[cfg(feature = "sockets")]
 pub mod tcp;
+pub mod topic;
 
 use bindings::{wit_future, wit_stream};
 use blobstore::blobstore::get_container;

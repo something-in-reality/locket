@@ -59,6 +59,8 @@ pub mod interface {
     /// `wasi:http/handler`: a component that imports it is at the edge, and one that exports it
     /// serves names.
     pub const HTTP_HANDLER: &str = "wasi:http/handler@0.3.2";
+    /// `locket:log/log`: the log's two verbs, `append` and `subscribe`. Its exporter is the log.
+    pub const LOG: &str = "locket:log/log@1.0.0";
     /// `locket:keyvalue/store`: a topic as a bucket. Its exporter is the log.
     pub const KEYVALUE_STORE: &str = "locket:keyvalue/store@0.1.0";
     /// `locket:keyvalue/atomics`: a conditional event.
@@ -182,28 +184,12 @@ pub mod setting {
     /// The locket's id, as its 64 hexadecimal digits: the public key its declarations are
     /// signed with.
     pub const LOCKET_ID: &str = "locket-id";
-    /// The key the component's host derives for it, as 64 hexadecimal digits: set where the
-    /// component is granted `key`.
-    pub const KEY: &str = "key";
     /// The DNS name the locket's relay is served at: set on a host of a locket that states one.
     pub const RELAY: &str = "relay";
 
     /// Returns whether `name` is a setting the kernel gives, which no file states.
     pub fn is_kernels(name: &str) -> bool {
-        matches!(name, HOST | LOCKET | LOCKET_ID | KEY | RELAY)
-    }
-
-    /// The directory of the images of the `locket` command's release, each `<platform>.raw.zst`:
-    /// set where a component's `filesystem` grant names it.
-    pub const IMAGES: &str = "images";
-
-    /// The directory of the guests the machine running the `locket` command runs, each
-    /// `<host>/`: set where a component's `filesystem` grant names it.
-    pub const GUESTS: &str = "guests";
-
-    /// Returns whether `name` is a setting the `locket` command gives, which no file states.
-    pub fn is_commands(name: &str) -> bool {
-        matches!(name, IMAGES | GUESTS)
+        matches!(name, HOST | LOCKET | LOCKET_ID | RELAY)
     }
 }
 
@@ -390,7 +376,7 @@ mod tests {
                 package locket:schema-test;
 
                 world types {
-                    import locket:kernel/kernel@1.0.0;
+                    import locket:kernel/kernel@2.0.0;
                     import locket:nix/store@1.0.0;
                 }
             "#,

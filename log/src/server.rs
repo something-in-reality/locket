@@ -14,9 +14,11 @@ use std::time::Duration;
 use fjall::Database;
 use futures::{SinkExt as _, StreamExt as _};
 use openraft::errors::{ClientWriteError, InitializeError, LinearizableReadError, RaftError};
+use openraft::async_runtime::watch::WatchReceiver as _;
 use openraft::raft::SnapshotResponse;
 use openraft::{
-    ChangeMembers, Config, EmptyNode, RaftMetrics, ReadPolicy, ServerState, SnapshotPolicy,
+    ChangeMembers, Config, EmptyNode, LogIdOptionExt as _, LogIndexOptionExt as _, RaftMetrics,
+    ReadPolicy, ServerState, SnapshotPolicy,
 };
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
@@ -55,10 +57,11 @@ pub(crate) const DEADLINE: Duration = Duration::from_secs(5);
 /// The most a store holds a request for the next event before it answers none.
 const WAIT: Duration = Duration::from_secs(10);
 
-/// How often the leader brings the members and what the topics keep to the configuration's.
-const MEMBERSHIP: Duration = Duration::from_secs(1);
+/// The first and the longest wait before a store brings the log toward its configuration again
+/// while a declared host does not answer; it doubles with each attempt.
+const MEMBERSHIP: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(10));
 
-/// How often the leader expires the events older than their topic's period.
+/// The least time between two expiries of the events older than their topic's period.
 const EXPIRY: Duration = Duration::from_secs(60);
 
 /// How often a store builds a snapshot whatever it applied since: a file under its directory's
@@ -95,6 +98,8 @@ pub(crate) struct Inner {
     /// The clock a server stamps events by.
     clock: Arc<dyn HostWallClock + Send + Sync>,
     configuration: watch::Sender<Configuration>,
+    /// The stores Raft sends to whose last RPC had no answer, as the [`Network`] tells.
+    unreached: watch::Sender<BTreeSet<Member>>,
 }
 
 impl Server {
@@ -148,8 +153,10 @@ impl Server {
         let config = config
             .validate()
             .expect("the log's timings are a valid Raft configuration");
+        let unreached = watch::Sender::default();
         let network = Network {
             hosts: hosts.clone(),
+            unreached: unreached.clone(),
         };
         let made = Raft::new(
             member.clone(),
@@ -168,6 +175,7 @@ impl Server {
             hosts,
             clock,
             configuration: watch::channel(Configuration::default()).0,
+            unreached,
         });
         let converging = tokio::spawn(converge(Arc::downgrade(&inner)));
         Ok(Server {
@@ -189,10 +197,8 @@ impl Server {
     /// configuration excludes this host. [`Error::Store`] if the store failed.
     pub(crate) async fn configure(&self, configuration: Configuration) -> Result<()> {
         self.inner.configuration.send_replace(configuration.clone());
-        self.inner
-            .converge(&configuration, true)
-            .await
-            .map_err(Error::from)
+        let converged = self.inner.converge(&configuration).await;
+        converged.map(drop).map_err(Error::from)
     }
 
     /// Stops the server's part in the log: Raft shuts down, and the store closes once the
@@ -244,35 +250,65 @@ fn leader(metrics: &RaftMetrics<Types>) -> Option<Member> {
     (*leader != metrics.id || leads).then(|| leader.clone())
 }
 
-/// Brings the log toward its configuration while the server is open: every [`MEMBERSHIP`],
-/// expiring events every [`EXPIRY`]; and builds a snapshot every [`SNAPSHOT_EVERY`].
+/// Brings the log toward its configuration while the server is open: once, and again whenever
+/// the configuration, Raft's state or members, or the stores that answer Raft change; when an
+/// event of a period's topic next expires; and, while the members are not settled or the round
+/// fails, after a wait of [`MEMBERSHIP`]. Builds a snapshot every [`SNAPSHOT_EVERY`].
 async fn converge(inner: Weak<Inner>) {
-    let mut membership = tokio::time::interval(MEMBERSHIP);
-    let mut expiry = tokio::time::interval(EXPIRY);
+    let Some(held) = inner.upgrade() else {
+        return;
+    };
+    let mut configuration = held.configuration.subscribe();
+    let mut raft = held.raft.server_metrics();
+    let mut unreached = held.unreached.subscribe();
+    drop(held);
     let mut snapshot = tokio::time::interval(SNAPSHOT_EVERY);
     snapshot.tick().await;
+    let mut attempts = 0;
     loop {
-        let expire = tokio::select! {
-            biased;
-            _ = membership.tick() => false,
-            _ = expiry.tick() => true,
-            _ = snapshot.tick() => {
-                let Some(inner) = inner.upgrade() else {
-                    return;
-                };
-                if let Err(error) = inner.raft.trigger().snapshot().await {
-                    tracing::warn!(member = %inner.member, %error, "failed to build a snapshot");
-                }
-                continue;
-            }
-        };
-        let Some(inner) = inner.upgrade() else {
+        let Some(held) = inner.upgrade() else {
             return;
         };
-        let configuration = inner.configuration.borrow().clone();
-        if let Err(failure) = inner.converge(&configuration, expire).await {
-            let error = Error::from(failure);
-            tracing::warn!(member = %inner.member, error = %error, "failed to converge log");
+        let stated = configuration.borrow_and_update().clone();
+        let converged = held.converge(&stated).await.map_err(Error::from);
+        if let Err(error) = &converged {
+            tracing::warn!(member = %held.member, error = %error, "failed to converge log");
+        }
+        let due = match converged {
+            Ok((true, expiry)) => {
+                attempts = 0;
+                expiry
+            }
+            Ok((false, _)) | Err(_) => {
+                attempts += 1;
+                Some(crate::backoff(MEMBERSHIP.0, MEMBERSHIP.1, attempts))
+            }
+        };
+        drop(held);
+        let due = async {
+            match due {
+                Some(due) => tokio::time::sleep(due).await,
+                None => std::future::pending().await,
+            }
+        };
+        let changed = tokio::select! {
+            biased;
+            changed = configuration.changed() => changed.is_ok(),
+            changed = raft.changed() => changed.is_ok(),
+            changed = unreached.changed() => changed.is_ok(),
+            _ = snapshot.tick() => {
+                let Some(held) = inner.upgrade() else {
+                    return;
+                };
+                if let Err(error) = held.raft.trigger().snapshot().await {
+                    tracing::warn!(member = %held.member, %error, "failed to build a snapshot");
+                }
+                true
+            }
+            () = due => true,
+        };
+        if !changed {
+            return;
         }
     }
 }
@@ -284,31 +320,96 @@ impl Inner {
     }
 
     /// Begins the log where no member holds one, then, where this store leads, brings the
-    /// members and what the topics keep to `configuration`, and expires events where `expire`.
-    async fn converge(&self, configuration: &Configuration, expire: bool) -> Result<(), Failure> {
-        self.begin(&configuration.members).await?;
-        self.reconcile(&configuration.members).await?;
-        self.retain(&configuration.topics, expire).await
+    /// members and what the topics keep to `configuration`, and expires the events older than
+    /// their topic's period.
+    ///
+    /// The round identifies each declared host once, then makes the change [`next`] returns and
+    /// reads Raft's members again, until none is to change.
+    ///
+    /// Returns whether the members are settled, every declared host having answered or the
+    /// members being another store's to change, and the time until an event next expires, as
+    /// [`retain`](Inner::retain) returns it.
+    async fn converge(
+        &self,
+        configuration: &Configuration,
+    ) -> Result<(bool, Option<Duration>), Failure> {
+        let identified = configuration.members.iter().map(|host| async move {
+            (host.clone(), self.identify(host).await.ok())
+        });
+        let declared = futures::future::join_all(identified).await;
+        let mut held = self.members(declared.into_iter().collect());
+        while let Some(change) = next(
+            &self.member,
+            self.logged().await?,
+            self.raft.as_leader().is_ok(),
+            &held,
+        ) {
+            self.change(change).await?;
+            held = self.members(held.declared);
+        }
+        let follows = self.logged().await? && self.raft.as_leader().is_err();
+        let settled = follows || held.declared.values().all(Option::is_some);
+        Ok((settled, self.retain(&configuration.topics).await?))
     }
 
-    /// Initialises a new log of `members`, each by the id its store answers, where this host is
-    /// the first member and no member's store holds a log: the locket's first, or one whose every
-    /// store was lost. A member that does not answer leaves it to the next attempt.
-    async fn begin(&self, members: &[String]) -> Result<(), Failure> {
-        if members.first() != Some(&self.member.host) || self.logged().await? {
-            return Ok(());
+    /// Returns the members this store's Raft holds, with the store each host of `declared`
+    /// answers.
+    fn members(&self, declared: BTreeMap<String, Option<(Member, bool)>>) -> Members {
+        let threshold = self.raft.config().replication_lag_threshold;
+        let metrics = self.raft.metrics();
+        let metrics = metrics.borrow_watched();
+        let membership = metrics.membership_config.membership();
+        let learners: BTreeSet<Member> = membership.non_write_voter_ids().collect();
+        let lags = |learner: &&Member| {
+            let replication = metrics.replication.as_ref();
+            let matched = replication.and_then(|replication| replication.get(*learner));
+            matched.is_none_or(|matched| {
+                let last = metrics.last_log_index.next_index();
+                last.saturating_sub(matched.next_index()) > threshold
+            })
+        };
+        Members {
+            voters: membership.voter_ids().collect(),
+            lagging: learners.iter().filter(lags).cloned().collect(),
+            learners,
+            joint: membership.get_joint_config().len() > 1,
+            declared,
         }
-        let mut stores = BTreeSet::new();
-        for host in members {
-            let (member, logged) = self.identify(host).await?;
-            if logged {
-                return Ok(());
+    }
+
+    /// Makes `change` to the log's members.
+    async fn change(&self, change: Change) -> Result<(), Failure> {
+        let unavailable = |error: &dyn fmt::Display| Failure::Unavailable(error.to_string());
+        match change {
+            Change::Begin(stores) => match self.raft.initialize(stores).await {
+                Ok(()) | Err(RaftError::APIError(InitializeError::NotAllowed(_))) => Ok(()),
+                Err(error) => Err(Failure::store(&error)),
+            },
+            Change::Learn(store) => {
+                let added = self.raft.add_learner(store, EmptyNode::new(), false);
+                let added = within(added).await?;
+                added.map(drop).map_err(|error| unavailable(&error))
             }
-            stores.insert(member);
-        }
-        match self.raft.initialize(stores).await {
-            Ok(()) | Err(RaftError::APIError(InitializeError::NotAllowed(_))) => Ok(()),
-            Err(error) => Err(Failure::store(&error)),
+            Change::Await(store) => {
+                let lag = self.raft.config().replication_lag_threshold;
+                let wait = self.raft.wait(Some(DEADLINE));
+                let caught_up = wait.replication(store, None, lag).await;
+                caught_up.map(drop).map_err(|error| unavailable(&error))
+            }
+            Change::Vote(stores) => {
+                let changed = self
+                    .raft
+                    .change_membership(ChangeMembers::ReplaceAllVoters(stores), false);
+                let changed = within(changed).await?;
+                changed.map(drop).map_err(|error| unavailable(&error))
+            }
+            Change::Remove(stores) => {
+                let removed = self
+                    .raft
+                    .change_membership(ChangeMembers::RemoveNodes(stores), false);
+                let removed = within(removed).await?;
+                removed.map(drop).map_err(|error| unavailable(&error))
+            }
         }
     }
 
@@ -338,95 +439,23 @@ impl Inner {
         Ok((member, identity.logged))
     }
 
-    /// Returns whether the membership is joint: two configurations, of a change cut short.
-    async fn joint(&self) -> bool {
-        let metrics = self.raft.wait(Some(Duration::ZERO));
-        let metrics = metrics.metrics(|_| true, "the metrics").await;
-        metrics.is_ok_and(|metrics| {
-            metrics
-                .membership_config
-                .membership()
-                .get_joint_config()
-                .len()
-                > 1
-        })
-    }
-
-    /// Brings the members to the stores of `members` where this store leads: adds each new store
-    /// as a learner, makes the set the voters once each has caught up, and removes the rest. A
-    /// host that does not answer keeps the stores it has. A joint membership, of a change cut
-    /// short between its two entries, is brought to the set too.
-    async fn reconcile(&self, members: &[String]) -> Result<(), Failure> {
-        if members.is_empty() || self.raft.as_leader().is_err() {
-            return Ok(());
-        }
-        let unavailable = |error: &dyn fmt::Display| Failure::Unavailable(error.to_string());
-        let voters: BTreeSet<Member> = self.raft.voter_ids().collect();
-        let learners: BTreeSet<Member> = self.raft.learner_ids().collect();
-        let mut target = BTreeSet::new();
-        for host in members {
-            match self.identify(host).await {
-                Ok((member, _)) => {
-                    target.insert(member);
-                }
-                Err(_) => target.extend(
-                    voters
-                        .iter()
-                        .chain(&learners)
-                        .filter(|member| member.host == *host)
-                        .cloned(),
-                ),
-            }
-        }
-        let lag = self.raft.config().replication_lag_threshold;
-        for member in target.difference(&voters) {
-            if !learners.contains(member) {
-                let added = self
-                    .raft
-                    .add_learner(member.clone(), EmptyNode::new(), false);
-                within(added).await?.map_err(|error| unavailable(&error))?;
-            }
-            let wait = self.raft.wait(Some(DEADLINE));
-            let caught_up = wait.replication(member.clone(), None, lag).await;
-            caught_up.map_err(|error| unavailable(&error))?;
-        }
-        if voters != target || self.joint().await {
-            let changed = self
-                .raft
-                .change_membership(ChangeMembers::ReplaceAllVoters(target.clone()), false);
-            within(changed)
-                .await?
-                .map_err(|error| unavailable(&error))?;
-        }
-        let strays: BTreeSet<Member> = self
-            .raft
-            .learner_ids()
-            .filter(|member| !target.contains(member))
-            .collect();
-        if !strays.is_empty() {
-            let removed = self
-                .raft
-                .change_membership(ChangeMembers::RemoveNodes(strays), false);
-            within(removed)
-                .await?
-                .map_err(|error| unavailable(&error))?;
-        }
-        Ok(())
-    }
-
     /// Proposes, where this store leads, what each topic keeps where the log holds otherwise, and
-    /// where `expire`, the expiry of each topic of a period that holds older events.
+    /// the expiry of each topic of a period that holds older events.
+    ///
+    /// Returns the time until an event of a period's topic next expires, [`EXPIRY`] at the least:
+    /// a period, for a topic that holds no event. `None` where this store does not lead or no
+    /// topic keeps a period.
     async fn retain(
         &self,
         topics: &BTreeMap<TopicName, Retention>,
-        expire: bool,
-    ) -> Result<(), Failure> {
+    ) -> Result<Option<Duration>, Failure> {
         if self.raft.as_leader().is_err() {
-            return Ok(());
+            return Ok(None);
         }
         let machine = self.machine.clone();
         let kept = blocking(move || machine.keeps()).await?;
         let named: BTreeSet<&TopicName> = topics.keys().chain(kept.keys()).collect();
+        let mut next: Option<u64> = None;
         for topic in named {
             let keep = topics.get(topic).copied().unwrap_or(Retention::Forever);
             if kept.get(topic).copied().unwrap_or(Retention::Forever) != keep {
@@ -436,23 +465,27 @@ impl Inner {
             let Retention::Period(period) = keep else {
                 continue;
             };
-            if !expire {
-                continue;
-            }
-            let before = self.now().saturating_sub(period.saturating_mul(1000));
+            let (period, now) = (period.saturating_mul(1000), self.now());
+            let before = now.saturating_sub(period);
             let (machine, held) = (self.machine.clone(), topic.clone());
             let oldest = blocking(move || machine.oldest(&held)).await?;
-            if oldest.is_some_and(|oldest| oldest < before) {
-                let expire = Command::Expire {
-                    topic: topic.clone(),
-                    before,
-                    author: self.own()?,
-                    time: self.now(),
-                };
-                self.propose(expire).await?;
-            }
+            let expires = match oldest {
+                Some(oldest) if oldest < before => {
+                    let expire = Command::Expire {
+                        topic: topic.clone(),
+                        before,
+                        author: self.own()?,
+                        time: now,
+                    };
+                    self.propose(expire).await?;
+                    0
+                }
+                Some(oldest) => oldest - before,
+                None => period,
+            };
+            next = Some(next.map_or(expires, |next| next.min(expires)));
         }
-        Ok(())
+        Ok(next.map(|next| Duration::from_millis(next).max(EXPIRY)))
     }
 
     /// Proposes `command` as one entry, and returns its outcome once this store applied it.
@@ -827,4 +860,286 @@ async fn within<T>(future: impl Future<Output = T>) -> Result<T, Failure> {
     tokio::time::timeout(DEADLINE, future)
         .await
         .map_err(|_| Failure::Unavailable(format!("no quorum answered within {DEADLINE:?}")))
+}
+
+/// The log's members as its leader holds them, and the store each declared host answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Members {
+    /// The stores a majority counts.
+    voters: BTreeSet<Member>,
+    /// The stores that replicate and are not counted.
+    learners: BTreeSet<Member>,
+    /// The learners whose replication lags past Raft's threshold.
+    lagging: BTreeSet<Member>,
+    /// Whether two configurations are in effect, of a change cut short.
+    joint: bool,
+    /// Each declared `log` host, with the store it answers and whether that store holds a log;
+    /// `None` where it does not answer.
+    declared: BTreeMap<String, Option<(Member, bool)>>,
+}
+
+/// The next change of the log's members.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Change {
+    /// Initialises a new log of the stores.
+    Begin(BTreeSet<Member>),
+    /// Adds the store as a learner.
+    Learn(Member),
+    /// Waits for the learner to catch up.
+    Await(Member),
+    /// Makes the stores the voters.
+    Vote(BTreeSet<Member>),
+    /// Removes the learners.
+    Remove(BTreeSet<Member>),
+}
+
+/// Returns the next change that brings the members `held` to the stores of its declared hosts,
+/// as the store `member` decides it: `leads` where it leads, `logged` where it holds a log.
+/// `None` where nothing is to change, or the change is not this store's to make.
+///
+/// The first declared host begins a log of every declared host's store once each answers and
+/// none holds a log. The leader brings the voters to the store each declared host answers, a
+/// host that does not answer keeping the stores the log holds of it: it adds each such store as
+/// a learner and waits for it to catch up, then makes the stores the voters where the voters
+/// differ or the membership is joint, then removes the learners outside them.
+fn next(member: &Member, logged: bool, leads: bool, held: &Members) -> Option<Change> {
+    let first = held.declared.keys().next()?;
+    if !logged {
+        if *first != member.host {
+            return None;
+        }
+        let stores: Option<BTreeSet<Member>> = (held.declared.values())
+            .map(|answer| answer.clone().filter(|(_, holds)| !holds).map(|(store, _)| store))
+            .collect();
+        return stores.map(Change::Begin);
+    }
+    if !leads {
+        return None;
+    }
+    let target: BTreeSet<Member> = (held.declared.iter())
+        .flat_map(|(host, answer)| {
+            let kept = (held.voters.iter().chain(&held.learners))
+                .filter(move |store| answer.is_none() && store.host == *host);
+            answer.iter().map(|(store, _)| store).chain(kept)
+        })
+        .cloned()
+        .collect();
+    let unready = target.difference(&held.voters).find_map(|store| {
+        if !held.learners.contains(store) {
+            Some(Change::Learn(store.clone()))
+        } else if held.lagging.contains(store) {
+            Some(Change::Await(store.clone()))
+        } else {
+            None
+        }
+    });
+    if unready.is_some() {
+        return unready;
+    }
+    if held.voters != target || held.joint {
+        return Some(Change::Vote(target));
+    }
+    let strays: BTreeSet<Member> = held.learners.difference(&target).cloned().collect();
+    (!strays.is_empty()).then_some(Change::Remove(strays))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Returns the store of `host` whose id is `id`.
+    fn store(host: &str, id: u128) -> Member {
+        Member {
+            host: host.to_owned(),
+            store: id,
+        }
+    }
+
+    #[test]
+    fn the_first_member_begins_a_log_once_every_member_answers_and_none_holds_one() {
+        let fresh = Members {
+            voters: BTreeSet::new(),
+            learners: BTreeSet::new(),
+            lagging: BTreeSet::new(),
+            joint: false,
+            declared: BTreeMap::from([
+                ("cloud".to_owned(), Some((store("cloud", 1), false))),
+                ("guest".to_owned(), Some((store("guest", 2), false))),
+            ]),
+        };
+        let held = Members {
+            declared: BTreeMap::from([
+                ("cloud".to_owned(), Some((store("cloud", 1), false))),
+                ("guest".to_owned(), Some((store("guest", 2), true))),
+            ]),
+            ..fresh.clone()
+        };
+        let begun = Change::Begin(BTreeSet::from([store("cloud", 1), store("guest", 2)]));
+        assert_eq!(
+            [
+                next(&store("cloud", 1), false, false, &fresh),
+                next(&store("guest", 2), false, false, &fresh),
+                next(&store("cloud", 1), false, false, &held),
+            ],
+            [Some(begun), None, None]
+        );
+    }
+
+    #[test]
+    fn a_log_is_not_begun_while_a_member_does_not_answer() {
+        let held = Members {
+            voters: BTreeSet::new(),
+            learners: BTreeSet::new(),
+            lagging: BTreeSet::new(),
+            joint: false,
+            declared: BTreeMap::from([
+                ("cloud".to_owned(), Some((store("cloud", 1), false))),
+                ("guest".to_owned(), None),
+            ]),
+        };
+        assert_eq!(next(&store("cloud", 1), false, false, &held), None);
+    }
+
+    #[test]
+    fn only_the_leader_changes_the_members() {
+        let held = Members {
+            voters: BTreeSet::from([store("cloud", 1)]),
+            learners: BTreeSet::new(),
+            lagging: BTreeSet::new(),
+            joint: false,
+            declared: BTreeMap::from([
+                ("cloud".to_owned(), Some((store("cloud", 1), true))),
+                ("guest".to_owned(), Some((store("guest", 2), false))),
+            ]),
+        };
+        let undeclared = Members {
+            declared: BTreeMap::new(),
+            ..held.clone()
+        };
+        assert_eq!(
+            [
+                next(&store("cloud", 1), true, false, &held),
+                next(&store("cloud", 1), true, true, &undeclared),
+                next(&store("cloud", 1), true, true, &held),
+            ],
+            [None, None, Some(Change::Learn(store("guest", 2)))]
+        );
+    }
+
+    #[test]
+    fn a_declared_store_is_added_as_a_learner_then_awaited_then_made_a_voter() {
+        let unknown = Members {
+            voters: BTreeSet::from([store("cloud", 1)]),
+            learners: BTreeSet::new(),
+            lagging: BTreeSet::new(),
+            joint: false,
+            declared: BTreeMap::from([
+                ("cloud".to_owned(), Some((store("cloud", 1), true))),
+                ("guest".to_owned(), Some((store("guest", 2), false))),
+            ]),
+        };
+        let lagging = Members {
+            learners: BTreeSet::from([store("guest", 2)]),
+            lagging: BTreeSet::from([store("guest", 2)]),
+            ..unknown.clone()
+        };
+        let caught_up = Members {
+            lagging: BTreeSet::new(),
+            ..lagging.clone()
+        };
+        assert_eq!(
+            [&unknown, &lagging, &caught_up].map(|held| next(&store("cloud", 1), true, true, held)),
+            [
+                Some(Change::Learn(store("guest", 2))),
+                Some(Change::Await(store("guest", 2))),
+                Some(Change::Vote(BTreeSet::from([
+                    store("cloud", 1),
+                    store("guest", 2)
+                ]))),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_host_that_does_not_answer_keeps_its_stores() {
+        let held = Members {
+            voters: BTreeSet::from([store("cloud", 1), store("guest", 2)]),
+            learners: BTreeSet::from([store("laptop", 3)]),
+            lagging: BTreeSet::new(),
+            joint: false,
+            declared: BTreeMap::from([
+                ("cloud".to_owned(), Some((store("cloud", 1), true))),
+                ("guest".to_owned(), None),
+                ("laptop".to_owned(), Some((store("laptop", 3), true))),
+            ]),
+        };
+        let voters = BTreeSet::from([store("cloud", 1), store("guest", 2), store("laptop", 3)]);
+        assert_eq!(
+            next(&store("cloud", 1), true, true, &held),
+            Some(Change::Vote(voters))
+        );
+    }
+
+    #[test]
+    fn a_store_no_longer_declared_is_removed_after_the_voters_change() {
+        let held = Members {
+            voters: BTreeSet::from([store("cloud", 1), store("guest", 2)]),
+            learners: BTreeSet::from([store("guest", 4), store("laptop", 3)]),
+            lagging: BTreeSet::new(),
+            joint: false,
+            declared: BTreeMap::from([
+                ("cloud".to_owned(), Some((store("cloud", 1), true))),
+                ("guest".to_owned(), Some((store("guest", 4), true))),
+            ]),
+        };
+        let voted = Members {
+            voters: BTreeSet::from([store("cloud", 1), store("guest", 4)]),
+            learners: BTreeSet::from([store("laptop", 3)]),
+            ..held.clone()
+        };
+        assert_eq!(
+            [&held, &voted].map(|held| next(&store("cloud", 1), true, true, held)),
+            [
+                Some(Change::Vote(BTreeSet::from([
+                    store("cloud", 1),
+                    store("guest", 4)
+                ]))),
+                Some(Change::Remove(BTreeSet::from([store("laptop", 3)]))),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_joint_membership_is_brought_to_the_declared_stores() {
+        let held = Members {
+            voters: BTreeSet::from([store("cloud", 1), store("guest", 2)]),
+            learners: BTreeSet::new(),
+            lagging: BTreeSet::new(),
+            joint: true,
+            declared: BTreeMap::from([
+                ("cloud".to_owned(), Some((store("cloud", 1), true))),
+                ("guest".to_owned(), Some((store("guest", 2), true))),
+            ]),
+        };
+        let voters = BTreeSet::from([store("cloud", 1), store("guest", 2)]);
+        assert_eq!(
+            next(&store("cloud", 1), true, true, &held),
+            Some(Change::Vote(voters))
+        );
+    }
+
+    #[test]
+    fn members_as_declared_change_nothing() {
+        let held = Members {
+            voters: BTreeSet::from([store("cloud", 1), store("guest", 2)]),
+            learners: BTreeSet::new(),
+            lagging: BTreeSet::new(),
+            joint: false,
+            declared: BTreeMap::from([
+                ("cloud".to_owned(), Some((store("cloud", 1), true))),
+                ("guest".to_owned(), Some((store("guest", 2), true))),
+            ]),
+        };
+        assert_eq!(next(&store("cloud", 1), true, true, &held), None);
+    }
 }

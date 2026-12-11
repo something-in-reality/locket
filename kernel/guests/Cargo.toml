@@ -13,3 +13,10 @@ publish = false
 futures = { version = "0.3", default-features = false, features = ["async-await", "std"] }
 wit-bindgen = { version = "0.64", default-features = false, features = ["async", "async-spawn", "inter-task-wakeup", "macros", "realloc", "std"] }
 wasip3 = "0.11"
+# What a locket component is written against: the probe folds a topic through it.
+locket = { path = "../../locket" }
+
+# As the root's: ring's getrandom reads randomness through `wasi` 0.11, which the shim answers
+# with WASI 0.3.
+[patch.crates-io]
+wasi = { path = "../../shim/wasi" }

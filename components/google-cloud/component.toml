@@ -3,4 +3,3 @@ runs = ["account"]
 
 [grants]
 http = ["oauth2.googleapis.com", "compute.googleapis.com", "storage.googleapis.com", "bigquery.googleapis.com", "cloudresourcemanager.googleapis.com", "iam.googleapis.com"]
-filesystem = { "images" = "read" }

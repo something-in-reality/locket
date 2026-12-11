@@ -440,8 +440,7 @@ async fn operator(
         .release
         .stated()
         .expect("the release states its components");
-    let given = locket_cli::given(&machine).expect("the command's directories");
-    let components = manifest::command(&opened.directory.files, &stated, &tokens, &given)
+    let components = manifest::command(&opened.directory.files, &stated, &tokens, &BTreeMap::new())
         .expect("the command's components");
     let address = locket_cli::Address::from(&opened.locket);
     let operator = locket_cli::Operator::new(root, address, machine);
