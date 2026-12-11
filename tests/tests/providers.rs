@@ -96,16 +96,17 @@ async fn records_are_published_marked_as_the_lockets() {
             .expect("applied");
     }
     let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
-    let held = json!({ "id": "r1", "zone_id": "z1", "type": "A", "name": "www.example.org",
-        "content": "192.0.2.1", "ttl": 1, "comment": null });
-    let made = json!({ "id": "r2", "zone_id": "z1", "type": "A", "name": ZONE, "content": ADDRESS,
+    let made = json!({ "id": "r1", "zone_id": "z1", "type": "A", "name": ZONE, "content": ADDRESS,
         "ttl": 1, "comment": provider::owner(&locket.id()) });
-    assert_eq!(sim.cloudflare().records, [held, made]);
+    let held = json!({ "id": "r2", "zone_id": "z1", "type": "A", "name": "www.example.org",
+        "content": "192.0.2.1", "ttl": 1, "comment": null });
+    assert_eq!(sim.cloudflare().records, [made, held]);
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_zone_is_held_to_its_file() {
     let sim = providers().await;
+    let started = sim.cloudflare().writes();
     sim.cloudflare()
         .settings
         .insert("ssl".into(), json!("full"));
@@ -122,7 +123,7 @@ async fn a_zone_is_held_to_its_file() {
     }
     let cloudflare = sim.cloudflare();
     let patched = (Method::PATCH, "zones/z1/settings/ssl".to_owned());
-    assert_eq!(cloudflare.writes(), [patched]);
+    assert_eq!(cloudflare.writes(), [started, vec![patched]].concat());
     let settings = BTreeMap::from([("ssl".to_owned(), json!("strict"))]);
     assert_eq!(cloudflare.settings, settings);
 }
@@ -159,6 +160,8 @@ async fn a_github_owner_is_held_to_its_file() {
 #[tokio::test(start_paused = true)]
 async fn a_machine_is_made_with_a_reserved_address_and_its_credential() {
     let sim = providers().await;
+    let addresses = sim.google().addresses.clone();
+    let uploaded = sim.google().uploaded.len();
     let acme = Account {
         name: PROJECT.into(),
         file: PROJECT_FILE.into(),
@@ -186,13 +189,11 @@ async fn a_machine_is_made_with_a_reserved_address_and_its_credential() {
     let google = sim.google();
     let instance = &google.instances["test-forge"];
     let address = &instance["networkInterfaces"][0]["accessConfigs"][0]["natIP"];
-    let reserved = google
-        .addresses
-        .values()
-        .map(|reserved| &reserved["address"]);
+    let reserved = (google.addresses.iter())
+        .filter(|(name, _)| !addresses.contains_key(*name))
+        .map(|(_, reserved)| &reserved["address"]);
     assert_eq!(reserved.collect::<Vec<_>>(), [address]);
-    let staged = google
-        .uploaded
+    let staged = google.uploaded[uploaded..]
         .iter()
         .find(|(object, _)| object.ends_with("volume.tar.gz"));
     let (_, archive) = staged.expect("the credential's volume is staged");

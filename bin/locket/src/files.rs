@@ -24,11 +24,11 @@ use crate::{Exit, Machine, Refusal, key};
 
 /// The locket's directory, and its files.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Directory {
+pub(crate) struct Directory {
     /// The directory.
-    pub path: PathBuf,
+    pub(crate) path: PathBuf,
     /// Its files.
-    pub files: Files,
+    pub(crate) files: Files,
 }
 
 /// The sealed settings of a declaration: by component and setting, the bytes sealed to each host.
@@ -38,7 +38,7 @@ impl Directory {
     /// Returns the nearest of `path` and the directories above it that holds a locket's files,
     /// `locket.toml` or `chain/`; `None` where none does.
     #[must_use]
-    pub fn nearest(path: &Path) -> Option<&Path> {
+    pub(crate) fn nearest(path: &Path) -> Option<&Path> {
         path.ancestors().find(|directory| {
             directory.join(Files::LOCKET).is_file() || directory.join(Files::CHAIN).is_dir()
         })
@@ -52,7 +52,7 @@ impl Directory {
     ///
     /// Returns an error where a file or a directory does not read, and [`Refusal::Manifest`]
     /// where `manifest` refuses the files.
-    pub fn read(path: &Path, lockets: &BTreeMap<String, Read>) -> Result<Directory> {
+    pub(crate) fn read(path: &Path, lockets: &BTreeMap<String, Read>) -> Result<Directory> {
         let mut toml = Vec::new();
         let mut sealed = Vec::new();
         for (vendor, directory) in entries(&path.join(Files::ACCOUNTS))? {
@@ -97,7 +97,7 @@ impl Directory {
     ///
     /// Returns an error where the file does not read, does not open under the key, or holds no
     /// text.
-    pub fn open(&self, root: &Seed<Root>, file: &SecretFile) -> Result<Zeroizing<String>> {
+    pub(crate) fn open(&self, root: &Seed<Root>, file: &SecretFile) -> Result<Zeroizing<String>> {
         let path = PathBuf::from(file.to_string());
         let opened = unseal(root, &self.path, &path)?
             .with_context(|| format!("the secret `{file}` is missing"))?;
@@ -111,7 +111,7 @@ impl Directory {
     /// # Errors
     ///
     /// As [`Directory::open`].
-    pub fn tokens(&self, root: &Seed<Root>) -> Result<BTreeMap<Name, String>> {
+    pub(crate) fn tokens(&self, root: &Seed<Root>) -> Result<BTreeMap<Name, String>> {
         let mut tokens = BTreeMap::new();
         for vendor in self.files.accounts.keys() {
             let file = SecretFile::Token {
@@ -130,7 +130,7 @@ impl Directory {
     /// # Errors
     ///
     /// As [`Directory::open`].
-    pub fn sealed(
+    pub(crate) fn sealed(
         &self,
         root: &Seed<Root>,
         locket: &Seed<Locket>,
@@ -234,7 +234,12 @@ fn associated(path: &Path) -> Result<String> {
 /// # Errors
 ///
 /// Returns an error where `value` is no text, or the file does not write.
-pub(crate) fn write(root: &Seed<Root>, directory: &Path, file: &SecretFile, value: &[u8]) -> Result<()> {
+pub(crate) fn write(
+    root: &Seed<Root>,
+    directory: &Path,
+    file: &SecretFile,
+    value: &[u8],
+) -> Result<()> {
     if std::str::from_utf8(value).is_err() {
         bail!("the secret is no text");
     }

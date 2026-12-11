@@ -6,15 +6,14 @@ mod subscription;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
-use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use fjall::Database;
 use futures::{SinkExt as _, StreamExt as _};
-use openraft::errors::{ClientWriteError, InitializeError, LinearizableReadError, RaftError};
 use openraft::async_runtime::watch::WatchReceiver as _;
+use openraft::errors::{ClientWriteError, InitializeError, LinearizableReadError, RaftError};
 use openraft::raft::SnapshotResponse;
 use openraft::{
     ChangeMembers, Config, EmptyNode, LogIdOptionExt as _, LogIndexOptionExt as _, RaftMetrics,
@@ -30,11 +29,12 @@ use crate::consensus::{
 };
 use crate::entries::Entries;
 use crate::error::{Error, Failure, Result};
-use crate::event::{Configuration, Offset, Put, Record};
+use crate::event::{Configuration, Offset, Put};
 use crate::machine::{MAX_KEY, Machine, blocking};
 use crate::network::Network;
-use crate::wire::{AppendReply, Hosts, Identity, Operation, Request, Rpc, framed};
+use crate::wire::{AppendReply, Hosts, Identity, Request, Rpc, framed};
 use schema::declaration::{Declaration, Mode};
+use schema::log::Conflict;
 use schema::native::LOG;
 use schema::{Name, Placement, Principal, Retention, TopicName};
 
@@ -53,9 +53,6 @@ const SNAPSHOT_AFTER: u64 = 10_000;
 /// The most a store waits for a leader, for a quorum to commit an entry or confirm a read, and
 /// a `log` host's `log` for its store to open.
 pub(crate) const DEADLINE: Duration = Duration::from_secs(5);
-
-/// The most a store holds a request for the next event before it answers none.
-const WAIT: Duration = Duration::from_secs(10);
 
 /// The first and the longest wait before a store brings the log toward its configuration again
 /// while a declared host does not answer; it doubles with each attempt.
@@ -332,9 +329,10 @@ impl Inner {
         &self,
         configuration: &Configuration,
     ) -> Result<(bool, Option<Duration>), Failure> {
-        let identified = configuration.members.iter().map(|host| async move {
-            (host.clone(), self.identify(host).await.ok())
-        });
+        let identified = configuration
+            .members
+            .iter()
+            .map(|host| async move { (host.clone(), self.identify(host).await.ok()) });
         let declared = futures::future::join_all(identified).await;
         let mut held = self.members(declared.into_iter().collect());
         while let Some(change) = next(
@@ -575,15 +573,15 @@ impl Inner {
                 };
                 encode(&identified)
             }
-            Ok(Request::Log { author, operation }) if from.vouches(&author) => {
-                self.operate(&author, operation, true).await
+            Ok(Request::Append { author, puts }) if from.vouches(&author) => {
+                self.operate(&author, puts, true).await
             }
-            Ok(Request::Log { author, .. }) => {
+            Ok(Request::Append { author, .. }) => {
                 let refused = Failure::Rejected(format!("{from} may not ask as {author}"));
                 encode(&Err::<(), _>(refused))
             }
-            Ok(Request::Forward { author, operation }) => match self.store_host(from) {
-                Ok(()) => self.operate(&author, operation, false).await,
+            Ok(Request::Forward { author, puts }) => match self.store_host(from) {
+                Ok(()) => self.operate(&author, puts, false).await,
                 Err(refused) => encode(&Err::<(), _>(refused)),
             },
         }
@@ -671,42 +669,29 @@ impl Inner {
         installed.map_err(|error| Failure::store(&error))
     }
 
-    /// Answers `operation`, which `author` asked: as the leader, or, where `forward` and another
-    /// store leads, with the leader's answer.
+    /// Answers the append of `puts`, which `author` asked: as the leader, or, where `forward`
+    /// and another store leads, with the leader's answer.
     ///
     /// A store that knows no leader first waits for one, for at most [`DEADLINE`]: a store
     /// configured a moment before has not yet elected one, and one not yet configured may be.
-    async fn operate(&self, author: &Principal, operation: Operation, forward: bool) -> Vec<u8> {
+    async fn operate(&self, author: &Principal, puts: Vec<Put>, forward: bool) -> Vec<u8> {
         let leader = self.leader().await;
         if forward
             && let Some(leader) = leader
             && leader != self.member
         {
-            return self.forward(&leader.host, author, operation).await;
+            return self.forward(&leader.host, author, puts).await;
         }
-        match operation {
-            Operation::Append(puts) => encode(&self.append(author, puts).await),
-            Operation::Keys {
-                topic,
-                after,
-                limit,
-            } => {
-                let read = move |machine: &Machine, topic: &TopicName| {
-                    machine.keys(topic, after.as_deref(), limit)
-                };
-                encode(&self.read(author, topic, read).await)
-            }
-            Operation::Range { topic, from, limit } => {
-                let read =
-                    move |machine: &Machine, topic: &TopicName| machine.range(topic, from, limit);
-                encode(&self.read(author, topic, read).await)
-            }
-            Operation::Next { topic, from } => encode(&self.next(author, topic, from).await),
-        }
+        encode(&self.append(author, puts).await)
     }
 
-    /// Appends `puts` as `author`'s, stamped with this leader's time.
-    async fn append(&self, author: &Principal, puts: Vec<Put>) -> Result<Range<Offset>, Failure> {
+    /// Appends `puts` as `author`'s, stamped with this leader's time, and returns the offset of
+    /// the first; or the conflict of the first put whose condition does not hold.
+    async fn append(
+        &self,
+        author: &Principal,
+        puts: Vec<Put>,
+    ) -> Result<Result<Offset, Conflict>, Failure> {
         for put in &puts {
             self.granted(author, &put.topic, Mode::Write)?;
             let (key, value) = (put.key.len(), put.value.as_ref().map_or(0, Vec::len));
@@ -730,60 +715,20 @@ impl Inner {
             return Err(Failure::Rejected(reason));
         }
         match self.propose(command).await? {
-            Outcome::Appended(offsets) => Ok(offsets),
-            Outcome::Conflict { index, newest } => Err(Failure::Conflict { index, newest }),
+            Outcome::Appended(offsets) => Ok(Ok(offsets.start)),
+            Outcome::Conflict(conflict) => Ok(Err(conflict)),
             Outcome::Applied => Err(Failure::Store(String::from(
                 "append was applied as another entry",
             ))),
         }
     }
 
-    /// Returns what `read` reads of `topic` once the read is linearizable, where `author` reads
-    /// it.
-    async fn read<T: Send + 'static>(
-        &self,
-        author: &Principal,
-        topic: TopicName,
-        read: impl FnOnce(&Machine, &TopicName) -> io::Result<T> + Send + 'static,
-    ) -> Result<T, Failure> {
-        self.granted(author, &topic, Mode::Read)?;
-        self.linearize().await?;
-        let machine = self.machine.clone();
-        Ok(blocking(move || read(&machine, &topic)).await?)
-    }
-
-    /// Returns the first event of `topic` at or after `from`, waiting for it for at most
-    /// [`WAIT`], where `author` reads it.
-    async fn next(
-        &self,
-        author: &Principal,
-        topic: TopicName,
-        from: Offset,
-    ) -> Result<Option<Record>, Failure> {
-        self.granted(author, &topic, Mode::Read)?;
-        self.linearize().await?;
-        let deadline = tokio::time::Instant::now() + WAIT;
-        let mut end = self.machine.end();
-        loop {
-            end.mark_unchanged();
-            let (machine, topic) = (self.machine.clone(), topic.clone());
-            let found = blocking(move || machine.range(&topic, from, 1)).await?;
-            if let Some(event) = found.into_iter().next() {
-                return Ok(Some(event));
-            }
-            match tokio::time::timeout_at(deadline, end.changed()).await {
-                Err(_) => return Ok(None),
-                Ok(Err(_)) => return Err(Failure::Unavailable(String::from("store closed"))),
-                Ok(Ok(())) => {}
-            }
-        }
-    }
-
-    /// Sends `operation`, which `author` asked, to the leader on `leader`, and returns its answer.
-    async fn forward(&self, leader: &str, author: &Principal, operation: Operation) -> Vec<u8> {
+    /// Sends the append of `puts`, which `author` asked, to the leader on `leader`, and returns
+    /// its answer.
+    async fn forward(&self, leader: &str, author: &Principal, puts: Vec<Put>) -> Vec<u8> {
         let request = Request::Forward {
             author: author.clone(),
-            operation,
+            puts,
         };
         match self.hosts.send(leader, &encode(&request)).await {
             Ok(answer) => answer,
@@ -894,7 +839,12 @@ fn next(member: &Member, logged: bool, leads: bool, held: &Members) -> Option<Ch
             return None;
         }
         let stores: Option<BTreeSet<Member>> = (held.declared.values())
-            .map(|answer| answer.clone().filter(|(_, holds)| !holds).map(|(store, _)| store))
+            .map(|answer| {
+                answer
+                    .clone()
+                    .filter(|(_, holds)| !holds)
+                    .map(|(store, _)| store)
+            })
             .collect();
         return stores.map(Change::Begin);
     }

@@ -74,7 +74,7 @@ pub(crate) async fn read(
     let published = log.topic::<Signed>();
     let mut failures = 0;
     loop {
-        let mut newest = published.subscription(Start::Newest);
+        let mut newest = published.subscribe(Start::Newest);
         loop {
             let item = tokio::select! {
                 biased;
@@ -133,7 +133,7 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, log
         return;
     };
     let statuses = log.topic::<Status>();
-    let mut logged = statuses.key_subscription(&host, Start::Newest);
+    let mut logged = statuses.subscribe_key(&host, Start::Newest);
     let mut table = Table::default();
     let mut published: Option<(Offset, Status)> = None;
     let mut every = tokio::time::interval_at(tokio::time::Instant::now() + STATUS, STATUS);
@@ -171,7 +171,7 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, log
                 tracing::debug!("reading the status failed: {error}");
                 failures += 1;
                 tokio::time::sleep(backoff(failures)).await;
-                logged = statuses.key_subscription(&host, Start::Newest);
+                logged = statuses.subscribe_key(&host, Start::Newest);
                 table = Table::default();
             },
             _ = every.tick() => due = true,

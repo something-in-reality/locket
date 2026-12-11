@@ -102,17 +102,19 @@ async fn an_http_request_reaches_only_granted_hosts() {
         ..Grants::default()
     })
     .await;
+    let started = (
+        sim.github().requests.clone(),
+        sim.cloudflare().requests.clone(),
+    );
     let fetch = |host: &str| Fetch {
         url: format!("https://{host}/orgs/example"),
     };
     assert_eq!(sim.call(&probe, fetch(GITHUB)).await, Ok(Ok(200)));
     let refused = sim.call(&probe, fetch(CLOUDFLARE)).await;
     assert_eq!(refused, Ok(Err(HttpError::HttpRequestDenied)));
-    assert_eq!(
-        sim.github().requests,
-        [(Method::GET, "orgs/example".to_owned())]
-    );
-    assert_eq!(sim.cloudflare().requests, []);
+    let fetched = vec![(Method::GET, "orgs/example".to_owned())];
+    assert_eq!(sim.github().requests, [started.0, fetched].concat());
+    assert_eq!(sim.cloudflare().requests, started.1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -286,20 +288,28 @@ async fn a_key_is_the_public_half_of_what_sign_signs_with_by_its_name() {
 async fn two_names_give_two_keys() {
     let (sim, probe) = started(Grants::default()).await;
     let one = sim.call(&probe, key("example.org")).await.expect("a key");
-    let other = sim.call(&probe, key("mail.example.org")).await.expect("a key");
+    let other = sim
+        .call(&probe, key("mail.example.org"))
+        .await
+        .expect("a key");
     assert_ne!(one, other);
 }
 
 #[tokio::test(start_paused = true)]
 async fn one_name_on_two_hosts_gives_two_keys() {
     let sim = Sim::builder(LOCKET).start().await;
-    let probe = sim.place("probe", sim.guest("probe", &[GUEST, CLOUD])).await;
+    let probe = sim
+        .place("probe", sim.guest("probe", &[GUEST, CLOUD]))
+        .await;
     let on_cloud = Placement {
         host: CLOUD,
         ..probe.clone()
     };
     let guests = sim.call(&probe, key("example.org")).await.expect("a key");
-    let clouds = sim.call(&on_cloud, key("example.org")).await.expect("a key");
+    let clouds = sim
+        .call(&on_cloud, key("example.org"))
+        .await
+        .expect("a key");
     assert_ne!(guests, clouds);
 }
 

@@ -66,12 +66,7 @@ impl<T: Send + 'static> wit::HostWithStore<T> for Served {
             Err(refusal) => return Ok(Err(refusal)),
         };
         Ok(match log.append(puts).await {
-            Ok(appended) => Ok(Ok(appended.start.into())),
-            Err(Error::Conflict { index, newest }) => Ok(Err(Conflict {
-                index: u32::try_from(index).unwrap_or(u32::MAX),
-                newest,
-            }
-            .into())),
+            Ok(appended) => Ok(appended.map(Into::into).map_err(Into::into)),
             Err(error) => Err(refused(&error)),
         })
     }
@@ -87,7 +82,7 @@ impl<T: Send + 'static> wit::HostWithStore<T> for Served {
             Ok(topic) => topic,
             Err(error) => return Ok(Err(Refusal::Reject(error.to_string()))),
         };
-        let mut subscription = log.subscription(&topic, key.as_deref(), start.into());
+        let mut subscription = log.subscribe(&topic, key.as_deref(), start.into());
         let first = match subscription.next().await {
             Some(Ok(first)) => first,
             Some(Err(error)) => return Ok(Err(refused(&error))),

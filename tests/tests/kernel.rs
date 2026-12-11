@@ -378,7 +378,10 @@ async fn a_host_starts_from_its_kept_declaration_without_the_log() {
         sim.state(&prover, |state| *state == State::Running).await;
         assert_eq!(
             sim.kernel(&GUEST).status(),
-            schema::test::status(&kept, &GUEST)
+            Status {
+                addresses: sim.addresses(&GUEST),
+                ..schema::test::status(&kept, &GUEST)
+            }
         );
     }
 }
@@ -390,7 +393,10 @@ async fn a_host_runs_only_the_components_placed_on_it() {
         declaration.components.remove(&prover.component);
     })
     .await;
-    let status = schema::test::status(&sim.declaration(), &GUEST);
+    let status = Status {
+        addresses: sim.addresses(&GUEST),
+        ..schema::test::status(&sim.declaration(), &GUEST)
+    };
     assert_eq!(sim.kernel(&GUEST).status(), status);
     let removed = sim
         .request(&prover.component, Some(&GUEST), check(b"x"))
@@ -544,12 +550,23 @@ async fn a_component_folds_a_topic_as_the_kernel_does() {
     };
     let newest = certificates.delete(&removed).await.expect("appended");
     let mut table = Table::<Certificate>::default();
-    let mut native = certificates.subscription(Start::Newest);
+    let mut native = certificates.subscribe(Start::Newest);
     native.reach(&mut table, newest).await.expect("admitted");
     let rows = table.iter().map(|(key, event)| {
         let value = event.value.as_ref().map(schema::encode);
-        (key.to_owned(), u64::from(event.offset), value.unwrap_or_default())
+        (
+            key.to_owned(),
+            u64::from(event.offset),
+            value.unwrap_or_default(),
+        )
     });
-    let folded = sim.call(&probe, Fold { offset: newest.into() }).await;
+    let folded = sim
+        .call(
+            &probe,
+            Fold {
+                offset: newest.into(),
+            },
+        )
+        .await;
     assert_eq!(folded, Ok(rows.collect()));
 }

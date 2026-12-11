@@ -114,13 +114,13 @@ impl Objects {
         let target = self.granted(to.0, Mode::Write)?;
         let (event, object) = self.object(&source, from.1).await?;
         let removal = put(source.clone(), from.1.to_owned(), None).when(When::At(event.offset));
-        let moved = self.append(vec![removal, put(target, to.1, Some(&object))]);
-        match moved.await {
-            Err(Error::Log(log::Error::Conflict { .. })) => Err(Error::Precondition {
+        let puts = vec![removal, put(target, to.1, Some(&object))];
+        match self.log.append(puts).await.map_err(Error::Log)? {
+            Err(_) => Err(Error::Precondition {
                 container: source,
                 name: from.1.to_owned(),
             }),
-            moved => moved,
+            Ok(_) => Ok(()),
         }
     }
 
@@ -139,7 +139,7 @@ impl Objects {
         topic: &TopicName,
         name: &str,
     ) -> Result<Option<(Record, Object)>, Error> {
-        let Some(event) = self.log.get(topic, name).await.map_err(Error::Log)? else {
+        let Some(event) = self.log.newest(topic, name).await.map_err(Error::Log)? else {
             return Ok(None);
         };
         let Some(value) = &event.value else {
@@ -152,13 +152,13 @@ impl Objects {
     /// Returns the keys of `topic` that name an object, in order: the fold of the topic as it
     /// stands.
     async fn keys(&self, topic: &TopicName) -> Result<Vec<String>, Error> {
-        let mut newest = self.log.subscription(topic, None, Start::Newest);
+        let mut newest = self.log.subscribe(topic, None, Start::Newest);
         let mut stood = Table::<Object>::default();
         newest.changed(&mut stood).await.map_err(Error::Log)?;
         Ok(stood.iter().map(|(name, _)| name.to_owned()).collect())
     }
 
-    /// Appends `puts` as the component's, every one or none.
+    /// Appends `puts`, which state no condition, as the component's, every one or none.
     async fn append(&self, puts: Vec<Put>) -> Result<(), Error> {
         if puts.is_empty() {
             return Ok(());

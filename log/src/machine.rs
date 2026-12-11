@@ -42,6 +42,7 @@ use crate::consensus::{
     Command, Entry, LogId, Membership, Outcome, Snapshot, SnapshotMeta, Types, decode, encode,
     minted,
 };
+use schema::log::Conflict;
 use schema::{Principal, Retention, TopicName};
 
 use crate::event::{Offset, Put, Record, When, from_key, to_key};
@@ -203,11 +204,6 @@ impl Machine {
         Ok(machine)
     }
 
-    /// Returns the offset the next event takes, as each apply moves it.
-    pub(crate) fn end(&self) -> watch::Receiver<Offset> {
-        self.end.subscribe()
-    }
-
     /// Returns the offset the next event takes, as each apply that appends to `topic` moves
     /// it.
     pub(crate) fn follow(&self, topic: &TopicName) -> watch::Receiver<Offset> {
@@ -286,62 +282,6 @@ impl Machine {
             }
         }
         Ok(())
-    }
-
-    /// Returns up to `limit` of the keys of `topic` whose newest event holds a value, in order,
-    /// after `after` where given.
-    pub(crate) fn keys(
-        &self,
-        topic: &TopicName,
-        after: Option<&str>,
-        limit: usize,
-    ) -> io::Result<Vec<String>> {
-        let _reading = self.reading();
-        let (Some(index), Some(events)) = (
-            self.existing(&self.name(KEYS, topic))?,
-            self.existing(&self.name(EVENTS, topic))?,
-        ) else {
-            return Ok(Vec::new());
-        };
-        let start = after.map_or(std::ops::Bound::Unbounded, |after| {
-            std::ops::Bound::Excluded(index_key(after))
-        });
-        let mut keys = Vec::new();
-        for item in index.range::<Vec<u8>, _>((start, std::ops::Bound::Unbounded)) {
-            if keys.len() == limit {
-                break;
-            }
-            let (key, offset) = item.into_inner().map_err(io::Error::other)?;
-            let stored = stored_at(&events, offset_of(&offset)?)?;
-            if stored.value.is_some() {
-                let key = String::from_utf8(key[1..].to_vec())
-                    .map_err(|_| invalid(String::from("key of the index not UTF-8")))?;
-                keys.push(key);
-            }
-        }
-        Ok(keys)
-    }
-
-    /// Returns up to `limit` of the events of `topic` at or after `from`, in order.
-    pub(crate) fn range(
-        &self,
-        topic: &TopicName,
-        from: Offset,
-        limit: usize,
-    ) -> io::Result<Vec<Record>> {
-        let _reading = self.reading();
-        let Some(events) = self.existing(&self.name(EVENTS, topic))? else {
-            return Ok(Vec::new());
-        };
-        events
-            .range(to_key(from)..)
-            .take(limit)
-            .map(|item| {
-                let (key, value) = item.into_inner().map_err(io::Error::other)?;
-                let stored: Stored = decode(&value)?;
-                Ok(stored.event(topic, offset_of(&key)?))
-            })
-            .collect()
     }
 
     /// Returns the time of the oldest event of `topic`, or `None` where it holds none.
@@ -476,8 +416,10 @@ impl Machine {
                 When::At(offset) => newest.as_ref().is_some_and(|(at, _)| *at == offset),
             };
             if !holds {
-                let newest = newest.map(|(offset, _)| offset);
-                return Ok(Outcome::Conflict { index, newest });
+                return Ok(Outcome::Conflict(Conflict {
+                    index: u32::try_from(index).unwrap_or(u32::MAX),
+                    newest: newest.map(|(offset, _)| offset),
+                }));
             }
         }
         counters.clock = counters.clock.max(time);
@@ -1274,9 +1216,15 @@ mod tests {
             topic: NOTES,
             keep: Retention::Compact,
         };
-        apply(&machine, [append(1, &["a", "", "a"]), compact, append(2, &[""])]);
+        apply(
+            &machine,
+            [append(1, &["a", "", "a"]), compact, append(2, &[""])],
+        );
         let operator = Principal::Operator;
-        let newest = [event(2, "a", true, &operator, 1), event(3, "", true, &operator, 2)];
+        let newest = [
+            event(2, "a", true, &operator, 1),
+            event(3, "", true, &operator, 2),
+        ];
         assert_eq!(held(&machine, 0), newest);
     }
 
@@ -1293,7 +1241,10 @@ mod tests {
             author: log.clone(),
             time,
         };
-        apply(&machine, [append(1, &["a"]), append(5, &["b"]), expire(3, 9)]);
+        apply(
+            &machine,
+            [append(1, &["a"]), append(5, &["b"]), expire(3, 9)],
+        );
         let kept = event(1, "b", true, &Principal::Operator, 5);
         assert_eq!(held(&machine, 0), [kept, event(2, "a", false, &log, 9)]);
     }

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
+use std::net::IpAddr;
 use std::ops::Range;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -119,10 +120,10 @@ impl Network {
         }))
     }
 
-    /// Returns the endpoint `id` on the network, in place of any endpoint `id` before it, which
-    /// accepts nothing more.
+    /// Returns the endpoint `id` on the network, holding the IP addresses `addresses`, in place
+    /// of any endpoint `id` before it, which accepts nothing more.
     #[must_use]
-    pub fn endpoint(&self, id: EndpointId) -> Endpoint {
+    pub fn endpoint(&self, id: EndpointId, addresses: BTreeSet<IpAddr>) -> Endpoint {
         let (arrived, inbox) = Inbox::new();
         let mut links = lock(&self.0.links);
         let number = links.next;
@@ -131,6 +132,7 @@ impl Network {
         drop(links);
         Endpoint::memory(Port {
             id,
+            addresses,
             network: self.clone(),
             number,
             inbox,
@@ -276,6 +278,8 @@ impl Network {
 #[derive(Debug, Clone)]
 pub(crate) struct Port {
     id: EndpointId,
+    /// The IP addresses the endpoint holds.
+    addresses: BTreeSet<IpAddr>,
     network: Network,
     /// The endpoint's number, by which the network tells it from another of its id.
     number: u64,
@@ -286,6 +290,11 @@ impl Port {
     /// Returns the endpoint's id.
     pub(crate) fn id(&self) -> EndpointId {
         self.id
+    }
+
+    /// Returns the IP addresses the endpoint holds.
+    pub(crate) fn addresses(&self) -> &BTreeSet<IpAddr> {
+        &self.addresses
     }
 
     /// Leaves the network: what arrives at the endpoint is dropped, and what is in flight to it
@@ -446,8 +455,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_partition_ends_streams_in_flight_with_an_error() {
         let network = Network::new(0);
-        let a = network.endpoint(SecretKey::from_bytes(&[1; 32]).public());
-        let b = network.endpoint(SecretKey::from_bytes(&[2; 32]).public());
+        let a = network.endpoint(SecretKey::from_bytes(&[1; 32]).public(), BTreeSet::new());
+        let b = network.endpoint(SecretKey::from_bytes(&[2; 32]).public(), BTreeSet::new());
         let streams: Vec<BoxStream<'static, schema::Result<Bytes>>> =
             vec![Box::pin(futures::stream::pending())];
         let called = a.call(

@@ -13,6 +13,7 @@ use openraft_rt_tokio::TokioRuntime;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use schema::log::Conflict;
 use schema::{Principal, Retention, TopicName};
 
 use crate::event::{Offset, Put};
@@ -119,13 +120,8 @@ impl fmt::Display for Command {
 pub(crate) enum Outcome {
     /// An append's events are at these offsets.
     Appended(Range<Offset>),
-    /// An append's put at `index` found its key's newest event at `newest`; nothing was appended.
-    Conflict {
-        /// The put whose condition failed.
-        index: usize,
-        /// The offset of the key's newest event.
-        newest: Option<Offset>,
-    },
+    /// A put of an append found its key's newest event otherwise; nothing was appended.
+    Conflict(Conflict),
     /// The entry holds no append.
     Applied,
 }

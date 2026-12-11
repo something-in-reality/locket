@@ -4,7 +4,6 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::io;
-use std::ops::Range;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::task::{Context, Poll};
@@ -12,7 +11,7 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use futures::stream::{self, BoxStream, Stream};
-use schema::log::{Item, Start, Table};
+use schema::log::{Conflict, Item, Start, Table};
 use schema::native::LOG;
 use schema::{Name, Placement, Principal, TopicName};
 use serde::de::DeserializeOwned;
@@ -22,7 +21,7 @@ use crate::consensus::{decode, encode};
 use crate::error::{Error, Failure, Result};
 use crate::event::{Offset, Put, Record};
 use crate::server::{DEADLINE, Inner};
-use crate::wire::{Hosts, Operation, Page, Reader, Request, Subscribe};
+use crate::wire::{Hosts, Page, Reader, Request, Subscribe};
 
 /// The wait before a subscription is opened again after its first transient failure; it doubles
 /// with each failure after, up to [`LONGEST`].
@@ -87,16 +86,21 @@ impl Log {
         &self.author
     }
 
-    /// Appends `puts`, every one or none, at consecutive offsets, and returns their offsets.
+    /// Appends `puts`, every one or none, at consecutive offsets, and returns the first; or the
+    /// conflict of the first put whose condition does not hold.
     ///
     /// # Errors
     ///
-    /// [`Error::Conflict`] if a put's condition does not hold; [`Error::PermissionDenied`] if the
-    /// author does not append to a put's topic; [`Error::Rejected`] if a key, a value or the
-    /// batch is past its limit; [`Error::Unavailable`] if no store that leads answered, where
-    /// the puts may still be appended.
-    pub async fn append(&self, puts: Vec<Put>) -> Result<Range<Offset>> {
-        self.call(Operation::Append(puts), false).await
+    /// [`Error::PermissionDenied`] if the author does not write a put's topic;
+    /// [`Error::Rejected`] if a key, a value or the batch is past its limit;
+    /// [`Error::Unavailable`] if no store that leads answered, where the puts may still be
+    /// appended.
+    pub async fn append(&self, puts: Vec<Put>) -> Result<Result<Offset, Conflict>> {
+        let request = Request::Append {
+            author: self.author.clone(),
+            puts,
+        };
+        self.inner.append(&encode(&request)).await
     }
 
     /// Subscribes to `topic`, or to its key `key` alone, from `start`: the events it holds, a
@@ -107,7 +111,7 @@ impl Log {
     /// repeats none. It ends after the first failure that is not transient, which it yields:
     /// [`Error::PermissionDenied`] where the author does not read the topic, or no longer does.
     #[must_use]
-    pub fn subscription(&self, topic: &TopicName, key: Option<&str>, start: Start) -> Subscription {
+    pub fn subscribe(&self, topic: &TopicName, key: Option<&str>, start: Start) -> Subscription {
         let source = Source {
             hosts: self.inner.hosts.watching(),
             asked: self.asked(topic, key, start),
@@ -137,7 +141,7 @@ impl Log {
     ///
     /// [`Error::PermissionDenied`] if the author does not read `topic`; [`Error::Unavailable`] if
     /// no store that leads answered.
-    pub async fn get(&self, topic: &TopicName, key: &str) -> Result<Option<Record>> {
+    pub async fn newest(&self, topic: &TopicName, key: &str) -> Result<Option<Record>> {
         let asked = self.asked(topic, Some(key), Start::Newest);
         let mut pages = self.inner.subscribe(&asked).await?;
         let mut newest = None;
@@ -168,19 +172,6 @@ impl Log {
             start,
             from: Offset::default(),
         }
-    }
-
-    /// Asks a `log` host `operation` on behalf of the author.
-    pub(crate) async fn call<T: DeserializeOwned>(
-        &self,
-        operation: Operation,
-        repeatable: bool,
-    ) -> Result<T> {
-        let request = Request::Log {
-            author: self.author.clone(),
-            operation,
-        };
-        self.inner.call(encode(&request), repeatable).await
     }
 }
 
@@ -221,18 +212,18 @@ impl Client {
         first.iter().chain(rest).cloned().collect()
     }
 
-    /// Asks a `log` host `request`, and returns its answer, a `T`.
+    /// Asks a `log` host `request`, an append, and returns its answer.
     ///
-    /// A `log` host that cannot be reached is passed over where `repeatable`; otherwise its
-    /// failure ends the call, as the store may have done what it was asked. A `log` host that
-    /// knows no leader did nothing, and is passed over.
-    async fn call<T: DeserializeOwned>(&self, request: Vec<u8>, repeatable: bool) -> Result<T> {
+    /// A `log` host that knows no leader did nothing, and is passed over. One that cannot be
+    /// reached ends the call, as the store may have appended what it was asked.
+    async fn append(&self, request: &[u8]) -> Result<Result<Offset, Conflict>> {
         let stores = self.hosts.stores();
         let mut reason = String::from("no store host is configured");
         for host in self.order(&stores) {
-            match self.send(&host, &request).await {
+            match self.send(&host, request).await {
                 Ok(answer) => {
-                    let answer = postcard::from_bytes::<Result<T, Failure>>(&answer);
+                    type Answer = Result<Result<Offset, Conflict>, Failure>;
+                    let answer = postcard::from_bytes::<Answer>(&answer);
                     match answer.map_err(Error::Decode)? {
                         Err(Failure::Leaderless(leaderless)) => {
                             reason = leaderless;
@@ -247,9 +238,7 @@ impl Client {
                 Err(error) => {
                     reason = format!("failed to reach `{host}`: {error}");
                     self.set_first(following(&stores, &host));
-                    if !repeatable {
-                        break;
-                    }
+                    break;
                 }
             }
         }

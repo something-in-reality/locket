@@ -75,7 +75,7 @@ impl Release {
 /// # Errors
 ///
 /// Returns wit-parser's error where the package does not resolve or states no one world.
-pub fn world(directory: &Path) -> Result<World> {
+pub(crate) fn world(directory: &Path) -> Result<World> {
     let mut resolve = Resolve::default();
     let (package, _) = resolve
         .push_dir(directory)
@@ -140,7 +140,9 @@ mod tests {
     fn resolve(world: &str) -> World {
         let mut resolve = Resolve::default();
         let text = format!("{INTERFACES}\n{world}");
-        let package = resolve.push_str("example.wit", &text).expect("the package resolves");
+        let package = resolve
+            .push_str("example.wit", &text)
+            .expect("the package resolves");
         resolved(&resolve, package).expect("one world")
     }
 

@@ -188,6 +188,7 @@ impl Reading {
         if state.borrow_watched().state != ServerState::Leader {
             return Err(self.inner.not_leading());
         }
-        self.inner.granted(&self.asked.author, &self.asked.topic, Mode::Read)
+        self.inner
+            .granted(&self.asked.author, &self.asked.topic, Mode::Read)
     }
 }

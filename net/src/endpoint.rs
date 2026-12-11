@@ -140,13 +140,14 @@ impl Endpoint {
     }
 
     /// Returns the IP addresses the endpoint holds: on iroh, its interfaces', and those its relays
-    /// observe it at, public where it is reached from the internet; none in memory.
+    /// observe it at, public where it is reached from the internet; in memory, those it joined the
+    /// network with.
     #[must_use]
     pub fn addresses(&self) -> BTreeSet<IpAddr> {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.addresses(),
             #[cfg(feature = "test-utils")]
-            Kind::Memory(_) => BTreeSet::new(),
+            Kind::Memory(port) => port.addresses().clone(),
         }
     }
 
@@ -156,9 +157,9 @@ impl Endpoint {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.watch_addresses(),
             #[cfg(feature = "test-utils")]
-            Kind::Memory(_) => {
+            Kind::Memory(port) => {
                 use futures::StreamExt as _;
-                let held = futures::stream::once(std::future::ready(BTreeSet::new()));
+                let held = futures::stream::once(std::future::ready(port.addresses().clone()));
                 held.chain(futures::stream::pending()).boxed()
             }
         }

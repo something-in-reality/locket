@@ -84,21 +84,21 @@ pub(crate) enum Request {
     },
     /// Answered with the store on the host as an [`Identity`].
     Identify,
-    /// An operation of the log, from any kernel, on behalf of `author`, whom the kernel that
-    /// sent it vouches for.
-    Log {
-        /// Who asks, as the kernel names them.
+    /// A batch to append, from any kernel, on behalf of `author`, whom the kernel that sent it
+    /// vouches for. Answered with a `Result<Offset, Conflict>`: the offset of its first event.
+    Append {
+        /// Who appends, as the kernel names them.
         author: Principal,
-        /// What they ask.
-        operation: Operation,
+        /// The batch.
+        puts: Vec<Put>,
     },
-    /// An operation a `log` host that does not lead forwards to the leader, as `author` asked
-    /// it; answered as [`Request::Log`] is.
+    /// A batch a `log` host that does not lead forwards to the leader, as `author` asked it;
+    /// answered as [`Request::Append`] is.
     Forward {
-        /// Who asks, as the kernel names them.
+        /// Who appends, as the kernel names them.
         author: Principal,
-        /// What they ask.
-        operation: Operation,
+        /// The batch.
+        puts: Vec<Put>,
     },
     /// A subscription, from any kernel, whose author the kernel that sent it vouches for.
     /// Answered with a [`Page`] of no items once it is admitted, then each page read.
@@ -143,39 +143,6 @@ pub(crate) enum Rpc {
         transfer: u128,
         /// The file's length.
         length: u64,
-    },
-}
-
-/// An operation of the log.
-#[derive(Debug, Serialize, Deserialize)]
-pub(crate) enum Operation {
-    /// Answered with a `Range<Offset>`.
-    Append(Vec<Put>),
-    /// Answered with a `Vec<String>`.
-    Keys {
-        /// The topic.
-        topic: TopicName,
-        /// The key the first key answered is after.
-        after: Option<String>,
-        /// The most keys to answer.
-        limit: usize,
-    },
-    /// Answered with a `Vec<Record>`.
-    Range {
-        /// The topic.
-        topic: TopicName,
-        /// The offset the first event answered is at or after.
-        from: Offset,
-        /// The most events to answer.
-        limit: usize,
-    },
-    /// Answered with an `Option<Record>`: the topic's first event at or after `from`, or `None`
-    /// where none came within the store's wait.
-    Next {
-        /// The topic.
-        topic: TopicName,
-        /// The offset the event answered is at or after.
-        from: Offset,
     },
 }
 

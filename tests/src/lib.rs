@@ -29,7 +29,7 @@ pub mod vendors;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -41,7 +41,7 @@ use http_body_util::Full;
 use identity::{Credential, EndpointId, Names, RelayUrl, Root, Seed};
 use kernel::{Directories, Kernel, Message, Room};
 use log::Start;
-use manifest::{Evaluated, Evaluation, Keys, SecretFile};
+use manifest::{Evaluation, SecretFile};
 use object_store::ObjectStoreExt as _;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
@@ -429,7 +429,7 @@ impl Command {
             };
             async move {
                 let endpoint = hosts
-                    .endpoint(seed.endpoint_key(), EndpointId::from(seed.id()))
+                    .endpoint(seed.endpoint_key(), EndpointId::from(seed.id()), BTreeSet::new())
                     .await;
                 let builder = Kernel::operator(name, seed, components, endpoint, directories)
                     .release(&hosts.release)
@@ -989,6 +989,12 @@ impl Sim {
         kernel.unwrap_or_else(|| panic!("`{host}`'s kernel does not run"))
     }
 
+    /// Returns the IP addresses the host's machine holds, which its kernel's endpoint holds.
+    #[must_use]
+    pub fn addresses(&self, host: &Name) -> BTreeSet<IpAddr> {
+        self.hosts.addresses(host)
+    }
+
     /// Returns the directory a path of the host is under: `/run/secrets` is
     /// `root(host).join("run/secrets")`.
     #[must_use]
@@ -997,7 +1003,7 @@ impl Sim {
     }
 
     /// Sends `request` as the operator to `to` on the kernel of `on`, the operator's own where
-    /// `None`.
+    /// `None`, the operator's kernel introduced first ([`Sim::introduce`]).
     ///
     /// # Errors
     ///
@@ -1008,6 +1014,7 @@ impl Sim {
         on: Option<&Name>,
         request: impl Into<Message<R>>,
     ) -> schema::Result<Message<R::Response>> {
+        self.introduce();
         let kernel = Name::from_static(native::KERNEL);
         self.operator.request(&kernel, on, to, request).await
     }
@@ -1137,7 +1144,7 @@ impl Sim {
     /// Panics where the log refuses the operator, or [`WAIT`] passes first.
     async fn stood(&self, topic: &TopicName, start: Start) -> Vec<Record> {
         self.introduce();
-        let mut subscription = self.operator.log().subscription(topic, None, start);
+        let mut subscription = self.operator.log().subscribe(topic, None, start);
         let mut events = Vec::new();
         let read = async {
             while let Some(item) = subscription.next().await {
@@ -1424,7 +1431,7 @@ impl Sim {
     }
 
     /// Returns the log as `principal` reaches it from the kernel of its host: the operator's for
-    /// the operator and for nobody.
+    /// the operator and for nobody, introduced first ([`Sim::introduce`]).
     ///
     /// # Panics
     ///
@@ -1433,7 +1440,10 @@ impl Sim {
     pub fn log_as(&self, principal: &Principal) -> log::Log {
         match principal.placement() {
             Some(placement) => self.kernel(&placement.host).log().by(principal.clone()),
-            None => self.operator.log().by(principal.clone()),
+            None => {
+                self.introduce();
+                self.operator.log().by(principal.clone())
+            }
         }
     }
 
@@ -1456,7 +1466,7 @@ impl Sim {
         let seed = credential.seed();
         let endpoint = self
             .hosts
-            .endpoint(seed.endpoint_key(), EndpointId::from(seed.id()))
+            .endpoint(seed.endpoint_key(), EndpointId::from(seed.id()), BTreeSet::new())
             .await;
         let directory = self.directory().join("strangers").join(host.as_str());
         let directories = Directories {

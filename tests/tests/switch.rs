@@ -14,14 +14,13 @@ const CONFIRM_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Starts the canonical locket.
 async fn switching() -> Sim {
-    Sim::builder(LOCKET)
-        .start()
-        .await
+    Sim::new(LOCKET).await
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_switch_is_published_at_each_stage() {
     let sim = switching().await;
+    let started = sim.machine(&GUEST).ops();
     let switch = sim.switch(&GUEST).await;
     let new = switch.system.clone().expect("a system");
     let stages = sim.stages(&GUEST, switch.serial).await;
@@ -33,7 +32,7 @@ async fn a_switch_is_published_at_each_stage() {
         Op::Profile(new.clone()),
         Op::Installed(new),
     ];
-    assert_eq!(sim.machine(&GUEST).ops(), ops);
+    assert_eq!(sim.machine(&GUEST).ops(), [started, ops.to_vec()].concat());
 }
 
 #[tokio::test(start_paused = true)]
@@ -72,7 +71,7 @@ async fn a_failed_activation_is_published_with_its_result() {
 async fn a_system_changing_linux_reboots_and_confirms() {
     let sim = switching().await;
     let guest = sim.machine(&GUEST);
-    let from = guest.state().boot_id;
+    let (from, started) = (guest.state().boot_id, guest.ops());
     let new = sim.nix().change(&GUEST);
     sim.nix().kernel(&new.path, "c-linux-7.3.7");
     let path = new.path.clone();
@@ -89,7 +88,7 @@ async fn a_system_changing_linux_reboots_and_confirms() {
         Op::Rebooted,
         Op::Confirmed,
     ];
-    assert_eq!(guest.ops(), ops);
+    assert_eq!(guest.ops(), [started, ops.to_vec()].concat());
 }
 
 #[tokio::test(start_paused = true)]
@@ -116,10 +115,11 @@ async fn a_boot_that_fails_falls_back_and_is_published() {
 #[tokio::test(start_paused = true)]
 async fn a_host_already_running_its_system_switches_without_activating() {
     let sim = switching().await;
+    let started = sim.machine(&GUEST).ops();
     sim.declare(|_| ()).await;
     let switch = sim.switched(&GUEST, sim.declaration().serial).await;
     assert_eq!(switch.stage, Done(Ok(())));
-    assert_eq!(sim.machine(&GUEST).ops(), []);
+    assert_eq!(sim.machine(&GUEST).ops(), started);
 }
 
 #[tokio::test(start_paused = true)]
@@ -182,10 +182,7 @@ async fn a_builders_refusal_ends_the_switch() {
 #[tokio::test(start_paused = true)]
 async fn an_unreached_builder_leaves_the_switch_fetching() {
     for seed in seeds() {
-        let sim = Sim::builder(LOCKET)
-            .seed(seed)
-            .start()
-            .await;
+        let sim = Sim::builder(LOCKET).seed(seed).start().await;
         sim.partition(&CLOUD, &GUEST);
         let new = sim.nix().change(&CLOUD);
         sim.declare(|declaration| {

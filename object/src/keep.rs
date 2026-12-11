@@ -128,7 +128,7 @@ async fn kept(shared: &Shared, unnamed: &mut Unnamed) -> Result<(), Error> {
 /// Returns the object each event the log holds of `container` names: every event, not each key's
 /// newest alone, read up to the first bookmark.
 async fn objects(shared: &Shared, container: &TopicName) -> Result<Vec<Object>, Error> {
-    let mut items = shared.log.subscription(container, None, Start::All);
+    let mut items = shared.log.subscribe(container, None, Start::All);
     let mut objects = Vec::new();
     loop {
         match items.next().await {

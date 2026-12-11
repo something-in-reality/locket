@@ -14,10 +14,21 @@ use schema::test::{CLOUD, GUEST, LAPTOP};
 async fn a_deploy_converges_every_host_on_the_declaration() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET).seed(seed).undeclared().start().await;
-        assert_matches!(sim.run(Verb::Deploy { locket: None, yes: true }).await.exit, Ok(Exit::Converged));
+        assert_matches!(
+            sim.run(Verb::Deploy {
+                locket: None,
+                yes: true
+            })
+            .await
+            .exit,
+            Ok(Exit::Converged)
+        );
         let declaration = sim.declaration();
         for host in [LAPTOP, GUEST, CLOUD] {
-            let status = schema::test::status(&declaration, &host);
+            let status = Status {
+                addresses: sim.addresses(&host),
+                ..schema::test::status(&declaration, &host)
+            };
             assert_eq!(sim.kernel(&host).status(), status);
         }
     }
@@ -27,13 +38,18 @@ async fn a_deploy_converges_every_host_on_the_declaration() {
 async fn a_deploy_switches_only_hosts_whose_system_changed() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET).seed(seed).start().await;
-        sim.until(async || sim.newest::<Status>(&LAPTOP).await)
-            .await;
+        let started = [LAPTOP, CLOUD].map(|host| sim.machine(&host).ops());
         let new = sim.nix().change(&GUEST);
-        sim.run(Verb::Deploy { locket: None, yes: true }).await;
+        sim.run(Verb::Deploy {
+            locket: None,
+            yes: true,
+        })
+        .await;
         assert!(sim.machine(&GUEST).ops().contains(&Op::Activated(new.path)));
-        assert_eq!(sim.machine(&LAPTOP).ops(), []);
-        assert_eq!(sim.machine(&CLOUD).ops(), []);
+        assert_eq!(
+            [LAPTOP, CLOUD].map(|host| sim.machine(&host).ops()),
+            started
+        );
     }
 }
 
@@ -66,7 +82,11 @@ async fn a_request_answers_the_same_on_this_host_or_another() {
 async fn a_host_made_again_converges_at_the_next_deploy() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET).seed(seed).undeclared().start().await;
-        sim.run(Verb::Deploy { locket: None, yes: true }).await;
+        sim.run(Verb::Deploy {
+            locket: None,
+            yes: true,
+        })
+        .await;
         let declaration = sim.declaration();
         let system = declaration.hosts[&GUEST]
             .system
@@ -74,12 +94,19 @@ async fn a_host_made_again_converges_at_the_next_deploy() {
             .expect("a system")
             .path;
         sim.lose(&GUEST).await;
-        sim.run(Verb::Deploy { locket: None, yes: true }).await;
+        sim.run(Verb::Deploy {
+            locket: None,
+            yes: true,
+        })
+        .await;
         let guest = sim.machine(&GUEST);
         sim.until(async || (guest.state().current == system).then_some(()))
             .await;
         sim.settled().await;
-        let status = schema::test::status(&declaration, &GUEST);
+        let status = Status {
+            addresses: sim.addresses(&GUEST),
+            ..schema::test::status(&declaration, &GUEST)
+        };
         assert_eq!(sim.kernel(&GUEST).status(), status);
     }
 }
@@ -89,10 +116,7 @@ fn a_run_replays_identically_from_its_seed() {
     for seed in seeds() {
         let runs = [(); 2].map(|()| {
             locket_test::run(seed, async {
-                let sim = Sim::builder(LOCKET)
-                    .seed(seed)
-                    .start()
-                    .await;
+                let sim = Sim::builder(LOCKET).seed(seed).start().await;
                 let faults = sim.faults(&[GUEST, CLOUD]);
                 sim.switch(&GUEST).await;
                 let faults = faults.end().await;

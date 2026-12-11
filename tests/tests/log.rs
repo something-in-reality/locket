@@ -11,7 +11,7 @@ use locket_test::{EPOCH, LOCKET, Sim, Verb, seeds};
 use log::{Put, Start, When};
 use schema::declaration::{Component, Grants, Mode, Signed};
 use schema::kernel::{Diagnostic, Status};
-use schema::log::{Item, Table};
+use schema::log::{Conflict, Item, Table};
 use schema::test::{CLOUD, GUEST};
 use schema::{Event as _, Name, Principal, Retention, TopicName};
 
@@ -87,7 +87,11 @@ async fn a_log_host_lost_loses_nothing() {
         let ledger = sim.ledger();
         tokio::time::sleep(Duration::from_secs(10)).await;
         sim.lose(&STORE).await;
-        sim.run(Verb::Deploy { locket: None, yes: true }).await;
+        sim.run(Verb::Deploy {
+            locket: None,
+            yes: true,
+        })
+        .await;
         tokio::time::sleep(Duration::from_secs(30)).await;
         sim.stop(&GUEST).await;
         sim.held(ledger).await;
@@ -107,7 +111,7 @@ async fn every_host_reads_one_order() {
         let mut orders = Vec::new();
         for host in [GUEST, CLOUD, STORE] {
             let log = sim.kernel(&host).log().clone();
-            let mut items = log.subscription(&Diagnostic::TOPIC, None, Start::All);
+            let mut items = log.subscribe(&Diagnostic::TOPIC, None, Start::All);
             let mut order = Vec::new();
             while let Some(Item::Event(record)) = items.next().await.transpose().expect("read") {
                 order.push((record.offset, record.key));
@@ -155,10 +159,18 @@ async fn a_conflict_names_the_keys_newest_offset() {
         value: Some(vec![1]),
         when: None,
     };
-    let read = log.append(vec![put.clone()]).await.expect("appended").start;
-    let newer = log.append(vec![put.clone()]).await.expect("appended").start;
+    let read = log
+        .append(vec![put.clone()])
+        .await
+        .expect("appended")
+        .expect("no conflict");
+    let newer = log
+        .append(vec![put.clone()])
+        .await
+        .expect("appended")
+        .expect("no conflict");
     let stale = log.append(vec![put.when(When::At(read))]).await;
-    assert_matches!(stale, Err(log::Error::Conflict { index: 0, newest: Some(newest) }) if newest == newer);
+    assert_matches!(stale, Ok(Err(Conflict { index: 0, newest: Some(newest) })) if newest == newer);
 }
 
 #[tokio::test(start_paused = true)]
@@ -175,10 +187,13 @@ async fn a_batch_is_appended_whole_or_not_at_all() {
         key: "b".to_owned(),
         ..a.clone()
     };
-    log.append(vec![b.clone()]).await.expect("appended");
+    log.append(vec![b.clone()])
+        .await
+        .expect("appended")
+        .expect("no conflict");
     let before = sim.records(&NOTES).await;
     let batch = log.append(vec![a, b.when(When::Absent)]).await;
-    assert_matches!(batch, Err(log::Error::Conflict { index: 1, .. }));
+    assert_matches!(batch, Ok(Err(Conflict { index: 1, .. })));
     assert_eq!(sim.records(&NOTES).await, before);
 }
 
@@ -224,15 +239,23 @@ async fn a_topic_is_read_and_written_only_as_granted() {
         };
         match log.append(vec![put]).await {
             Ok(_) => assert!(writes, "{name} wrote"),
-            Err(log::Error::PermissionDenied { author: denied, topic, how }) => {
+            Err(log::Error::PermissionDenied {
+                author: denied,
+                topic,
+                how,
+            }) => {
                 assert!(!writes, "{name} did not write");
                 assert_eq!((denied, topic, how), (author.clone(), NOTES, Mode::Write));
             }
             Err(error) => panic!("{name}: {error}"),
         }
-        match log.subscription(&NOTES, None, Start::Newest).next().await {
+        match log.subscribe(&NOTES, None, Start::Newest).next().await {
             Some(Ok(_)) => assert!(reads, "{name} read"),
-            Some(Err(log::Error::PermissionDenied { author: denied, topic, how })) => {
+            Some(Err(log::Error::PermissionDenied {
+                author: denied,
+                topic,
+                how,
+            })) => {
                 assert!(!reads, "{name} did not read");
                 assert_eq!((denied, topic, how), (author, NOTES, Mode::Read));
             }
@@ -259,12 +282,22 @@ async fn a_keys_newest_event_is_its_value_and_a_removal_unbinds_it() {
         value: None,
         ..one.clone()
     };
-    log.append(vec![one, two]).await.expect("appended");
-    let newest = log.get(&NOTES, "a").await.expect("the log answers");
-    assert_eq!(newest.and_then(|record| record.value), Some(vec![2]));
-    log.append(vec![removal]).await.expect("appended");
-    let newest = log.get(&NOTES, "a").await.expect("the log answers");
-    assert_eq!(newest.map(|record| record.value), Some(None));
+    log.append(vec![one, two])
+        .await
+        .expect("appended")
+        .expect("no conflict");
+    let newest = async || {
+        let mut items = log.subscribe(&NOTES, Some("a"), Start::Newest);
+        let mut table = Table::<u8>::default();
+        items.changed(&mut table).await.expect("admitted");
+        table.get("a").map(|record| record.value)
+    };
+    assert_eq!(newest().await, Some(Some(2)));
+    log.append(vec![removal])
+        .await
+        .expect("appended")
+        .expect("no conflict");
+    assert_eq!(newest().await, None);
     let values: Vec<_> = sim
         .records(&NOTES)
         .await
@@ -283,20 +316,11 @@ async fn an_event_with_no_key_is_the_empty_keys() {
         component: Name::from_static("kernel"),
         line: "a line".to_owned(),
     };
-    let offset = log
-        .append(vec![Put::publish(&line)])
-        .await
-        .expect("appended")
-        .start;
-    let newest = log
-        .get(&Diagnostic::TOPIC, "")
-        .await
-        .expect("the log answers");
+    let diagnostics = log.topic::<Diagnostic>();
+    let offset = diagnostics.publish(&line).await.expect("appended");
+    let newest = diagnostics.newest().await.expect("the log answers");
     let newest = newest.map(|record| (record.offset, record.key, record.value));
-    assert_eq!(
-        newest,
-        Some((offset, String::new(), Some(schema::encode(&line))))
-    );
+    assert_eq!(newest, Some((offset, String::new(), Some(line))));
 }
 
 #[tokio::test(start_paused = true)]
@@ -317,7 +341,7 @@ async fn offsets_are_one_sequence_across_topics() {
         .append(vec![note.clone(), other, note])
         .await
         .expect("appended")
-        .start;
+        .expect("no conflict");
     let offsets = async |topic: &TopicName| {
         let records = sim.records(topic).await.into_iter();
         records.map(|record| record.offset).collect::<Vec<_>>()
@@ -353,12 +377,14 @@ async fn each_event_is_stamped_with_its_author_and_the_logs_time() {
     sim.log_as(&author)
         .append(vec![put.clone()])
         .await
-        .expect("appended");
+        .expect("appended")
+        .expect("no conflict");
     tokio::time::sleep(Duration::from_secs(60)).await;
     sim.log_as(&author)
         .append(vec![put])
         .await
-        .expect("appended");
+        .expect("appended")
+        .expect("no conflict");
     let records = sim.records(&NOTES).await;
     let authors: Vec<_> = records.iter().map(|record| record.author.clone()).collect();
     assert_eq!(authors, [author.clone(), author]);
@@ -383,15 +409,20 @@ async fn a_subscription_yields_the_topic_as_it_stood_then_a_bookmark_then_each_b
     let held = log
         .append(vec![put.clone(), put.clone()])
         .await
-        .expect("appended");
-    let mut items = log.subscription(&NOTES, None, Start::All);
+        .expect("appended")
+        .expect("no conflict");
+    let mut items = log.subscribe(&NOTES, None, Start::All);
     let mut offset = async || match items.next().await.expect("an item").expect("admitted") {
         Item::Event(record) => Ok(record.offset),
-        Item::Bookmark(offset) => Err(offset >= held.end),
+        Item::Bookmark(offset) => Err(offset >= held.next().next()),
     };
     let stood = [offset().await, offset().await, offset().await];
-    assert_eq!(stood, [Ok(held.start), Ok(held.start.next()), Err(true)]);
-    let appended = log.append(vec![put]).await.expect("appended").start;
+    assert_eq!(stood, [Ok(held), Ok(held.next()), Err(true)]);
+    let appended = log
+        .append(vec![put])
+        .await
+        .expect("appended")
+        .expect("no conflict");
     assert_eq!([offset().await, offset().await], [Ok(appended), Err(true)]);
 }
 
@@ -406,8 +437,11 @@ async fn a_newest_subscription_never_yields_an_event_its_batch_replaces() {
         when: None,
     };
     let held = vec![put("a", 1), put("b", 1), put("a", 2)];
-    log.append(held).await.expect("appended");
-    let mut items = log.subscription(&NOTES, None, Start::Newest);
+    log.append(held)
+        .await
+        .expect("appended")
+        .expect("no conflict");
+    let mut items = log.subscribe(&NOTES, None, Start::Newest);
     let mut value = async || match items.next().await.expect("an item").expect("admitted") {
         Item::Event(record) => Some((record.key, record.value)),
         Item::Bookmark(_) => None,
@@ -416,7 +450,10 @@ async fn a_newest_subscription_never_yields_an_event_its_batch_replaces() {
     let stood = [value().await, value().await, value().await];
     assert_eq!(stood, [event("b", 1), event("a", 2), None]);
     let batch = vec![put("a", 3), put("c", 1), put("a", 4)];
-    log.append(batch).await.expect("appended");
+    log.append(batch)
+        .await
+        .expect("appended")
+        .expect("no conflict");
     let batch = [value().await, value().await, value().await];
     assert_eq!(batch, [event("c", 1), event("a", 4), None]);
 }
@@ -424,7 +461,11 @@ async fn a_newest_subscription_never_yields_an_event_its_batch_replaces() {
 #[tokio::test(start_paused = true)]
 async fn a_fold_resumed_after_any_offset_equals_the_fold_from_the_start() {
     for seed in seeds() {
-        for keep in [Retention::Forever, Retention::Period(60), Retention::Compact] {
+        for keep in [
+            Retention::Forever,
+            Retention::Period(60),
+            Retention::Compact,
+        ] {
             let sim = Sim::builder(LOCKET).seed(seed).start().await;
             sim.declare(|declaration| {
                 declaration.topics.insert(NOTES, keep);
@@ -440,7 +481,7 @@ async fn a_fold_resumed_after_any_offset_equals_the_fold_from_the_start() {
             };
             let reader = Principal::Component(sim.place("reader", reader).await);
             let log = sim.log_as(&Principal::Operator);
-            let mut resumed = sim.log_as(&reader).subscription(&NOTES, None, Start::Newest);
+            let mut resumed = sim.log_as(&reader).subscribe(&NOTES, None, Start::Newest);
             let (mut folded, mut newest) = (Table::<u8>::default(), None);
             for append in 0..=APPENDS {
                 if append == seed % APPENDS {
@@ -455,18 +496,24 @@ async fn a_fold_resumed_after_any_offset_equals_the_fold_from_the_start() {
                     value: (append % 4 != 3).then(|| vec![u8::try_from(append).expect("small")]),
                     when: None,
                 };
-                newest = Some(log.append(vec![put]).await.expect("appended").start);
+                newest = Some(
+                    log.append(vec![put])
+                        .await
+                        .expect("appended")
+                        .expect("no conflict"),
+                );
                 tokio::time::sleep(BETWEEN).await;
             }
             sim.heal(&GUEST, &CLOUD);
             let newest = newest.expect("appended");
             resumed.reach(&mut folded, newest).await.expect("admitted");
             let mut whole = Table::<u8>::default();
-            let mut fresh = log.subscription(&NOTES, None, Start::Newest);
+            let mut fresh = log.subscribe(&NOTES, None, Start::Newest);
             fresh.reach(&mut whole, newest).await.expect("admitted");
             let rows = |table: &Table<u8>| -> Vec<_> {
                 let rows = table.iter();
-                rows.map(|(key, record)| (key.to_owned(), record.clone())).collect()
+                rows.map(|(key, record)| (key.to_owned(), record.clone()))
+                    .collect()
             };
             assert_eq!(rows(&folded), rows(&whole), "{keep:?} under seed {seed}");
         }
@@ -478,7 +525,7 @@ async fn a_subscription_outlasts_the_loss_of_a_log_host_without_a_repeat() {
     for seed in seeds() {
         let sim = Sim::builder(LOGS).seed(seed).start().await;
         let log = sim.log_as(&Principal::Operator);
-        let mut items = log.subscription(&Diagnostic::TOPIC, None, Start::All);
+        let mut items = log.subscribe(&Diagnostic::TOPIC, None, Start::All);
         let mut read = Vec::new();
         for (lost, writer) in [(GUEST, CLOUD), (CLOUD, STORE), (STORE, GUEST)] {
             sim.stop(&lost).await;
@@ -516,7 +563,7 @@ async fn a_subscription_ends_rejected_once_its_grant_is_withdrawn() {
         ..sim.guest("probe", &[CLOUD])
     };
     let reader = Principal::Component(sim.place("reader", reader).await);
-    let mut items = sim.log_as(&reader).subscription(&NOTES, None, Start::All);
+    let mut items = sim.log_as(&reader).subscribe(&NOTES, None, Start::All);
     assert_matches!(items.next().await, Some(Ok(Item::Bookmark(_))));
     sim.declare(|declaration| {
         let reader = declaration.components.get_mut("reader");
@@ -535,7 +582,7 @@ async fn a_subscription_ends_rejected_once_its_grant_is_withdrawn() {
 async fn an_append_is_folded_once_the_table_reaches_its_offset() {
     let sim = logged().await;
     let log = sim.log_as(&Principal::Operator);
-    let mut notes = log.subscription(&NOTES, None, Start::Newest);
+    let mut notes = log.subscribe(&NOTES, None, Start::Newest);
     let mut table = Table::<u8>::default();
     let put = Put {
         topic: NOTES,
@@ -543,7 +590,11 @@ async fn an_append_is_folded_once_the_table_reaches_its_offset() {
         value: Some(vec![7]),
         when: None,
     };
-    let appended = log.append(vec![put]).await.expect("appended").start;
+    let appended = log
+        .append(vec![put])
+        .await
+        .expect("appended")
+        .expect("no conflict");
     notes.reach(&mut table, appended).await.expect("admitted");
     let folded = table.get("a").map(|record| (record.offset, record.value));
     assert_eq!(folded, Some((appended, Some(7))));
@@ -581,7 +632,10 @@ async fn a_compacted_topic_keeps_the_newest_of_each_key() {
             value: Some(vec![value]),
             when: None,
         };
-        log.append(vec![put]).await.expect("appended");
+        log.append(vec![put])
+            .await
+            .expect("appended")
+            .expect("no conflict");
     }
     tokio::time::sleep(Duration::from_secs(10)).await;
     let records = sim.records(&NOTES).await.into_iter();
@@ -609,7 +663,10 @@ async fn a_period_topic_drops_events_older_than_its_period() {
         value: Some(vec![1]),
         when: None,
     };
-    log.append(vec![old]).await.expect("appended");
+    log.append(vec![old])
+        .await
+        .expect("appended")
+        .expect("no conflict");
     tokio::time::sleep(Duration::from_secs(180)).await;
     let new = Put {
         topic: NOTES,
@@ -617,7 +674,10 @@ async fn a_period_topic_drops_events_older_than_its_period() {
         value: Some(vec![1]),
         when: None,
     };
-    log.append(vec![new]).await.expect("appended");
+    log.append(vec![new])
+        .await
+        .expect("appended")
+        .expect("no conflict");
     let records = sim.records(&NOTES).await.into_iter();
     let kept: Vec<_> = records.map(|record| (record.key, record.value)).collect();
     assert_eq!(
@@ -643,7 +703,11 @@ async fn only_the_first_declaration_begins_a_log() {
         let sim = Sim::builder(LOGS).seed(seed).undeclared().start().await;
         let status = sim.kernel(&GUEST).log().topic::<Status>();
         assert_matches!(status.get(&GUEST).await, Err(log::Error::Unavailable(_)));
-        sim.run(Verb::Deploy { locket: None, yes: true }).await;
+        sim.run(Verb::Deploy {
+            locket: None,
+            yes: true,
+        })
+        .await;
         assert_matches!(status.get(&GUEST).await, Ok(Some(_)));
     }
 }

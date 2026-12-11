@@ -46,7 +46,7 @@ impl<E: schema::Event> Topic<E> {
     ///
     /// # Errors
     ///
-    /// As [`Log::get`], and [`Error::Decode`] where the value is no `E`.
+    /// As [`Topic::get`].
     pub async fn newest(&self) -> Result<Option<Record<E>>>
     where
         E: schema::Event<Key = ()>,
@@ -54,11 +54,13 @@ impl<E: schema::Event> Topic<E> {
         self.read("").await
     }
 
-    /// Returns the newest event of `key`, where it holds a value.
+    /// Returns the newest event of `key`, where it holds a value: a subscription to the key,
+    /// read to its first bookmark on the first `log` host that admits it.
     ///
     /// # Errors
     ///
-    /// As [`Log::get`], and [`Error::Decode`] where the value is no `E`.
+    /// [`Error::PermissionDenied`] if the author does not read the topic; [`Error::Unavailable`]
+    /// if no store that leads answered; [`Error::Decode`] where the value is no `E`.
     pub async fn get(&self, key: &E::Key) -> Result<Option<Record<E>>>
     where
         E::Key: fmt::Display,
@@ -75,8 +77,7 @@ impl<E: schema::Event> Topic<E> {
     where
         E::Key: fmt::Display,
     {
-        let appended = self.log.append(vec![Put::set(event)]).await?;
-        Ok(appended.start)
+        self.put(Put::set(event)).await
     }
 
     /// Publishes `event` as its key's newest while `when` holds of the key's newest event, and
@@ -84,19 +85,12 @@ impl<E: schema::Event> Topic<E> {
     ///
     /// # Errors
     ///
-    /// As [`Log::append`], but a conflict.
+    /// As [`Log::append`].
     pub async fn set_when(&self, event: &E, when: When) -> Result<Result<Offset, Conflict>>
     where
         E::Key: fmt::Display,
     {
-        match self.log.append(vec![Put::set(event).when(when)]).await {
-            Ok(appended) => Ok(Ok(appended.start)),
-            Err(Error::Conflict { index, newest }) => Ok(Err(Conflict {
-                index: u32::try_from(index).unwrap_or(u32::MAX),
-                newest,
-            })),
-            Err(error) => Err(error),
-        }
+        self.log.append(vec![Put::set(event).when(when)]).await
     }
 
     /// Publishes `event` on a topic whose events have no key, and returns its offset.
@@ -108,8 +102,7 @@ impl<E: schema::Event> Topic<E> {
     where
         E: schema::Event<Key = ()>,
     {
-        let appended = self.log.append(vec![Put::publish(event)]).await?;
-        Ok(appended.start)
+        self.put(Put::publish(event)).await
     }
 
     /// Publishes the removal of `key`, and returns its offset.
@@ -121,30 +114,35 @@ impl<E: schema::Event> Topic<E> {
     where
         E::Key: fmt::Display,
     {
-        let appended = self.log.append(vec![Put::delete::<E>(key)]).await?;
-        Ok(appended.start)
+        self.put(Put::delete::<E>(key)).await
     }
 
-    /// Subscribes to the topic from `start`, as [`Log::subscription`] does; a
+    /// Subscribes to the topic from `start`, as [`Log::subscribe`] does; a
     /// [`Table`](schema::log::Table) of `E` folds what it yields.
     #[must_use]
-    pub fn subscription(&self, start: Start) -> Subscription {
-        self.log.subscription(&E::TOPIC, None, start)
+    pub fn subscribe(&self, start: Start) -> Subscription {
+        self.log.subscribe(&E::TOPIC, None, start)
     }
 
-    /// Subscribes to `key` alone of the topic from `start`, as [`Log::subscription`] does.
+    /// Subscribes to `key` alone of the topic from `start`, as [`Log::subscribe`] does.
     #[must_use]
-    pub fn key_subscription(&self, key: &E::Key, start: Start) -> Subscription
+    pub fn subscribe_key(&self, key: &E::Key, start: Start) -> Subscription
     where
         E::Key: fmt::Display,
     {
         let key = key.to_string();
-        self.log.subscription(&E::TOPIC, Some(&key), start)
+        self.log.subscribe(&E::TOPIC, Some(&key), start)
+    }
+
+    /// Appends `put`, which states no condition, and returns its offset.
+    async fn put(&self, put: Put) -> Result<Offset> {
+        let appended = self.log.append(vec![put]).await?;
+        appended.map_err(|_| Error::Rejected(String::from("an unconditional append conflicted")))
     }
 
     /// Returns the newest event of `key`, where it holds a value.
     async fn read(&self, key: &str) -> Result<Option<Record<E>>> {
-        let Some(event) = self.log.get(&E::TOPIC, key).await? else {
+        let Some(event) = self.log.newest(&E::TOPIC, key).await? else {
             return Ok(None);
         };
         let event = event.decode::<E>().map_err(Error::Decode)?;

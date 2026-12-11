@@ -2,7 +2,8 @@
 //! declaration [`Running`] and hands it to each host that keeps an older one.
 //!
 //! A request the operator's kernel sends is sent again with backoff while it is answered `retry`
-//! ([`ask`]), and a read of the log while its error is transient ([`reached`]).
+//! ([`ask`]), and an operation of the log while its error is transient ([`retried`]); a read of
+//! the log by its subscriptions is given [`REACH`] to answer ([`reached`]).
 //!
 //! The operator's kernel keeps its blob store in memory for every subcommand, so any number of
 //! commands run at once; a deploy alone takes the lock of the locket's state ([`Operator::lock`]),
@@ -37,11 +38,11 @@ pub(crate) const HANDED: Duration = Duration::from_secs(10);
 /// How long a request answered `retry` is sent again for.
 pub(crate) const ASK: Duration = Duration::from_secs(120);
 
-/// How long the log is read again while it does not answer.
+/// How long the log is given to answer.
 const REACH: Duration = Duration::from_secs(30);
 
-/// The backoff between the attempts of a request answered `retry`, and of a read of the log that
-/// failed for now.
+/// The backoff between the attempts of a request answered `retry`, and of an operation of the
+/// log that failed for now.
 pub(crate) const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_millis(50))
     .with_max_delay(Duration::from_secs(2))
@@ -65,17 +66,17 @@ pub(crate) struct Within {
 
 /// The locket's files, opened, and the locket the command acts on.
 #[derive(Debug, Clone)]
-pub struct Opened {
+pub(crate) struct Opened {
     /// The locket's directory and its files.
-    pub directory: Directory,
+    pub(crate) directory: Directory,
     /// The locket.
-    pub locket: manifest::Locket,
+    pub(crate) locket: manifest::Locket,
 }
 
 impl Opened {
     /// Returns the locket's seed, which `root` derives by its name.
     #[must_use]
-    pub fn seed(&self, root: &Seed<Root>) -> Seed<Locket> {
+    pub(crate) fn seed(&self, root: &Seed<Root>) -> Seed<Locket> {
         root.child(&self.locket.name)
     }
 
@@ -86,7 +87,7 @@ impl Opened {
     ///
     /// Returns the errors of [`Directory::read`], and [`Refusal::Manifest`] where the files
     /// state no such locket.
-    pub fn read(
+    pub(crate) fn read(
         directory: &Path,
         lockets: &BTreeMap<String, manifest::Read>,
         locket: Option<&Name>,
@@ -182,11 +183,11 @@ impl Within {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Address {
     /// The locket's name.
-    pub locket: Name,
+    pub(crate) locket: Name,
     /// The locket's relay; `None` for iroh's alone.
-    pub relay: Option<RelayUrl>,
+    pub(crate) relay: Option<RelayUrl>,
     /// The hosts asked for the declaration each keeps.
-    pub hosts: Vec<Name>,
+    pub(crate) hosts: Vec<Name>,
 }
 
 impl From<&manifest::Locket> for Address {
@@ -216,15 +217,15 @@ impl From<HostFile> for Address {
 #[derive(Debug, Clone)]
 pub(crate) struct Running {
     /// The declaration, signed.
-    pub signed: Signed,
+    pub(crate) signed: Signed,
     /// What it declares.
-    pub declaration: Declaration,
+    pub(crate) declaration: Declaration,
     /// The offset of the log's newest event on `locket:declaration`, on which a publish is
     /// conditional; `None` where the log holds none.
-    pub after: Option<Offset>,
+    pub(crate) after: Option<Offset>,
     /// Whether that event holds this declaration; `false` where a deploy handed it to the hosts
     /// and did not publish it.
-    pub published: bool,
+    pub(crate) published: bool,
 }
 
 /// The operator of one locket on a machine: the key, how the locket is reached, and the machine.
@@ -238,7 +239,11 @@ pub(crate) struct Operator<'a> {
 impl<'a> Operator<'a> {
     /// Returns the operator of the locket `address` reaches, whose key is `root`, on `machine`.
     #[must_use]
-    pub(crate) fn new(root: &'a Seed<Root>, address: Address, machine: &'a Machine) -> Operator<'a> {
+    pub(crate) fn new(
+        root: &'a Seed<Root>,
+        address: Address,
+        machine: &'a Machine,
+    ) -> Operator<'a> {
         Operator {
             root,
             address,
@@ -385,7 +390,7 @@ impl<'a> Operator<'a> {
             serials.insert(host, Some(kept.serial));
         }
         let declarations = kernel.log().topic::<Signed>();
-        let newest = reached(|| declarations.newest())
+        let newest = retried(|| declarations.newest())
             .await
             .map_err(Refusal::Unreachable)?;
         let after = newest.as_ref().map(|event| event.offset);
@@ -512,18 +517,36 @@ pub(crate) async fn send<R: Request>(
         .await
 }
 
-/// Returns what `read` returns once it is not a transient error of the log, reading again with
-/// [`BACKOFF`] for [`REACH`].
+/// Returns what `read`, a read of the log by its subscriptions, returns within [`REACH`].
+///
+/// # Errors
+///
+/// Returns the error of `read`, or [`log::Error::Unavailable`] whose source is
+/// [`Elapsed`](tokio::time::error::Elapsed) once [`REACH`] has passed.
+pub(crate) async fn reached<T>(
+    read: impl Future<Output = std::result::Result<T, log::Error>>,
+) -> std::result::Result<T, log::Error> {
+    match tokio::time::timeout(REACH, read).await {
+        Ok(read) => read,
+        Err(elapsed) => Err(log::Error::Unavailable(Box::new(elapsed))),
+    }
+}
+
+/// Returns what `operation` returns once it is not a transient error of the log, calling it
+/// again with [`BACKOFF`] for [`REACH`]: an append, or a read of one key.
 ///
 /// # Errors
 ///
 /// Returns the log's error that is not transient, or the last one once [`REACH`] has passed.
-pub(crate) async fn reached<T, F>(read: impl FnMut() -> F) -> std::result::Result<T, log::Error>
+pub(crate) async fn retried<T, F>(
+    operation: impl FnMut() -> F,
+) -> std::result::Result<T, log::Error>
 where
     F: Future<Output = std::result::Result<T, log::Error>>,
 {
     let deadline = tokio::time::Instant::now() + REACH;
-    read.retry(BACKOFF)
+    operation
+        .retry(BACKOFF)
         .when(|error: &log::Error| error.is_transient() && tokio::time::Instant::now() < deadline)
         .await
 }

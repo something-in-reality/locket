@@ -6,26 +6,12 @@ use schema::declaration::Mode;
 use schema::{Principal, TopicName};
 use serde::{Deserialize, Serialize};
 
-use crate::event::Offset;
-
 /// The result of a `log` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// Why the log did not do what it was asked.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// A conditional event found its key's newest event otherwise; nothing of its batch is
-    /// appended.
-    #[error(
-        "put {index} found its key's newest event at {}",
-        newest.map_or_else(|| String::from("none"), |offset| format!("offset {offset}"))
-    )]
-    Conflict {
-        /// The put whose condition failed, by its place in the batch.
-        index: usize,
-        /// The offset of the key's newest event, or `None` where the key holds none.
-        newest: Option<Offset>,
-    },
     /// The author is not granted to reach the topic so.
     #[error("{author} may not {how} `{topic}`")]
     PermissionDenied {
@@ -52,7 +38,7 @@ pub enum Error {
 
 impl Error {
     /// Returns whether the operation may succeed if retried as it is: no log host that leads
-    /// answered. A conflict, a refusal and a store's failure stand.
+    /// answered. A refusal and a store's failure stand.
     #[must_use]
     pub fn is_transient(&self) -> bool {
         matches!(self, Error::Unavailable(_))
@@ -80,13 +66,6 @@ impl From<Error> for schema::Error {
 /// An error as a log host answers it; each text is that host's report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Failure {
-    /// As [`Error::Conflict`].
-    Conflict {
-        /// The put whose condition failed.
-        index: usize,
-        /// The offset of the key's newest event.
-        newest: Option<Offset>,
-    },
     /// As [`Error::PermissionDenied`].
     PermissionDenied {
         /// Who asked.
@@ -129,7 +108,6 @@ impl From<io::Error> for Failure {
 impl From<Failure> for Error {
     fn from(failure: Failure) -> Self {
         match failure {
-            Failure::Conflict { index, newest } => Error::Conflict { index, newest },
             Failure::PermissionDenied { author, topic, how } => {
                 Error::PermissionDenied { author, topic, how }
             }
@@ -150,10 +128,6 @@ mod tests {
     fn only_an_unanswered_log_is_transient() {
         let topic = TopicName::from_static("test:notes@1");
         let errors = [
-            Error::Conflict {
-                index: 0,
-                newest: None,
-            },
             Error::PermissionDenied {
                 author: Principal::Anonymous,
                 topic,
@@ -165,6 +139,6 @@ mod tests {
             Error::Store(io::Error::other("failed")),
         ];
         let transient = errors.map(|error| error.is_transient());
-        assert_eq!(transient, [false, false, true, false, false, false]);
+        assert_eq!(transient, [false, true, false, false, false]);
     }
 }

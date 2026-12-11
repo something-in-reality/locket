@@ -1,7 +1,8 @@
 //! [`Hosts`]: a simulation's hosts as machines, each running a kernel that stops, starts, is lost
 //! and is made.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -34,6 +35,10 @@ const MAC: [&str; 1] = ["Library/Application Support/locket/guests"];
 /// The file of a host that holds the id of the boot it runs.
 const BOOT_ID: &str = "proc/sys/kernel/random/boot_id";
 
+/// The network a machine a person brings is addressed in: TEST-NET-2, 198.51.100.0/24, of the
+/// documentation ranges.
+const BROUGHT: [u8; 3] = [198, 51, 100];
+
 /// The hosts of a simulation, and what each reaches.
 pub(crate) struct Hosts {
     /// The simulation's directory: each host's under `hosts/<host>`.
@@ -52,6 +57,9 @@ pub(crate) struct Hosts {
     pub(crate) nix: Nix,
     pub(crate) internet: Internet,
     machines: Mutex<BTreeMap<Name, Machine>>,
+    /// The address of each machine a person brings, by its host, given as the host first
+    /// starts.
+    brought: Mutex<BTreeMap<Name, IpAddr>>,
     /// The store each host's `object` keeps its objects in, as its disk does: in memory, so
     /// every read and write of it is ordered with the simulation's tasks.
     stores: Mutex<BTreeMap<Name, InMemory>>,
@@ -101,6 +109,7 @@ impl Hosts {
             },
             relay: made.relay,
             machines: Mutex::default(),
+            brought: Mutex::default(),
             stores: Mutex::default(),
             running: Mutex::default(),
             me: me.clone(),
@@ -145,17 +154,48 @@ impl Hosts {
         lock(&self.running).clone()
     }
 
-    /// Returns the endpoint of a kernel of the key `key`'s seed `id`: on loopback by iroh, or on
-    /// the network in memory.
-    pub(crate) async fn endpoint(&self, key: SecretKey, id: EndpointId) -> net::Endpoint {
+    /// Returns the endpoint of a kernel of the key `key`'s seed `id`: on loopback by iroh, which
+    /// holds the addresses of loopback's interface, or on the network in memory, holding
+    /// `addresses`.
+    pub(crate) async fn endpoint(
+        &self,
+        key: SecretKey,
+        id: EndpointId,
+        addresses: BTreeSet<IpAddr>,
+    ) -> net::Endpoint {
         match &self.loopback {
             Some(loopback) => {
                 let endpoint = net::Endpoint::builder(key).loopback(loopback);
                 let endpoint = endpoint.alpns(kernel::ALPNS).bind();
                 endpoint.await.expect("the endpoint binds on loopback")
             }
-            None => self.network.endpoint(id),
+            None => self.network.endpoint(id, addresses),
         }
+    }
+
+    /// Returns the IP addresses of the machine of `host`: the public address the vendor's
+    /// stand-in that made it lists of its instance, or, for a machine a person brings, the next
+    /// address of [`BROUGHT`] as it first starts.
+    ///
+    /// # Panics
+    ///
+    /// Panics where a person brings more machines than [`BROUGHT`] holds.
+    pub(crate) fn addresses(&self, host: &Name) -> BTreeSet<IpAddr> {
+        let instance = format!("{}-{host}", self.locket);
+        let google = lock(&self.internet.vendors.google);
+        let listed = google.instances.get(&instance).and_then(|instance| {
+            let address = &instance["networkInterfaces"][0]["accessConfigs"][0]["natIP"];
+            address.as_str()?.parse().ok()
+        });
+        drop(google);
+        let address = listed.unwrap_or_else(|| {
+            let mut brought = lock(&self.brought);
+            let next = u8::try_from(brought.len() + 1).expect("fewer than 255 machines brought");
+            let [a, b, c] = BROUGHT;
+            let next = IpAddr::V4(Ipv4Addr::new(a, b, c, next));
+            *brought.entry(host.clone()).or_insert(next)
+        });
+        BTreeSet::from([address])
     }
 
     /// Starts the kernel of `host` from its directories, as at boot: it runs the declaration it
@@ -172,8 +212,9 @@ impl Hosts {
         };
         let credential = Credential::new(&self.root, names, self.relay.clone());
         let seed = credential.seed();
+        let addresses = self.addresses(host);
         let endpoint = self
-            .endpoint(seed.endpoint_key(), EndpointId::from(seed.id()))
+            .endpoint(seed.endpoint_key(), EndpointId::from(seed.id()), addresses)
             .await;
         let directories = self.directories(host);
         let platform = self.nix.stated(host);

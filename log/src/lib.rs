@@ -12,12 +12,12 @@
 //! declaration it follows. A [`Log`] is the log as one principal of any kernel reaches it.
 //!
 //! The logs of two kernels speak the protocol [`ALPN`] on the kernels' endpoints: one request
-//! per stream, to the host the declaration lists. A Raft RPC, a client's operation, an operation
+//! per stream, to the host the declaration lists. A Raft RPC, a client's append, an append
 //! forwarded to the leader and a subscription all go so. The kernel that accepts a stream names
 //! who opened it ([`Component::serve`]).
 //!
 //! The log has two verbs. [`Log::append`] appends a batch, each put conditional on its key's
-//! newest event where it states [`When`]. [`Log::subscription`] reads one topic, or one key of
+//! newest event where it states [`When`]. [`Log::subscribe`] reads one topic, or one key of
 //! it, from a [`Start`]: the events it holds, a bookmark, then each batch appended and its
 //! bookmark, as [`schema::log::Item`]s. A [`schema::log::Table`] is the fold of a subscription,
 //! a point read is a key's subscription taken to its first bookmark, and [`Topic`] reads and
@@ -35,7 +35,6 @@ mod machine;
 mod native;
 mod network;
 mod server;
-mod table;
 mod topic;
 mod wire;
 
@@ -43,7 +42,6 @@ pub use crate::client::{Log, Subscription};
 pub use crate::error::{Error, Result};
 pub use crate::event::{Offset, Put, Record, When};
 pub use crate::native::{Component, View, add_to_linker};
-pub use crate::table::{Item, Table};
 pub use crate::topic::Topic;
 pub use schema::log::{Conflict, Start};
 

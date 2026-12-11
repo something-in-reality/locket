@@ -41,7 +41,7 @@ use tokio::time::Instant;
 use tokio_util::io::ReaderStream;
 
 use crate::nix::Nix;
-use crate::operator::{self, ASK, BACKOFF, HANDED, Opened, ask, reached};
+use crate::operator::{self, ASK, BACKOFF, HANDED, Opened, ask, reached, retried};
 use crate::plan::{self, Plan, Providers, Stating};
 use crate::step::{self, Step};
 use crate::watch::{self, QUIET};
@@ -285,7 +285,7 @@ impl Observed {
         let (running, serials) = operator.running(kernel).await?;
         let (statuses, rejected) = match &running {
             Some(running) => {
-                let statuses = reached(|| watch::statuses(kernel.log()))
+                let statuses = reached(watch::statuses(kernel.log()))
                     .await
                     .map_err(Refusal::Unreachable)?;
                 (
@@ -578,9 +578,9 @@ async fn publish(kernel: &Kernel, current: &Running) -> Result<()> {
         when: Some(current.after.map_or(When::Absent, When::At)),
     };
     let log = kernel.log();
-    match reached(|| log.append(vec![put.clone()])).await {
-        Ok(_) => Ok(()),
-        Err(log::Error::Conflict { .. }) => Err(Refusal::Superseded.into()),
+    match retried(|| log.append(vec![put.clone()])).await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(_)) => Err(Refusal::Superseded.into()),
         Err(error) => Err(anyhow!(error).context("failed to publish the declaration")),
     }
 }

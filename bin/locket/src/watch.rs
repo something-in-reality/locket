@@ -13,16 +13,16 @@ use anyhow::{Result, anyhow};
 use futures::StreamExt as _;
 use jiff::{SignedDuration, Timestamp};
 use kernel::Kernel;
-use log::{Item, Offset, Table};
+use log::Subscription;
 use schema::Name;
 use schema::declaration::{Built, Declaration};
 use schema::kernel::{Diagnostic, State, Status};
+use schema::log::{Item, Start, Table};
 use schema::nix::{Build, BuildError, BuildStage, Stage, StorePath, Switch, SwitchError};
-use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::deploy::Refusal;
-use crate::operator::Within;
+use crate::operator::{Within, reached};
 use crate::{Exit, Line, Machine, Mark, Operator, counted, key};
 
 /// How long a deploy follows the hosts while none of them moves.
@@ -243,34 +243,34 @@ impl Following {
 
 /// The tables of what the hosts publish on the log, kept current: each host's status and newest
 /// switch, and each derivation's newest build.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Tables {
-    statuses: watch::Receiver<Table<Status>>,
-    switches: watch::Receiver<Table<Switch>>,
-    builds: watch::Receiver<Table<Build>>,
+    statuses: Followed<Status>,
+    switches: Followed<Switch>,
+    builds: Followed<Build>,
 }
 
 impl Tables {
-    /// Reads the tables of `log`.
+    /// Subscribes to the topics of `log`, and folds each to its first bookmark: the tables as
+    /// the topics stand.
     async fn read(log: &log::Log) -> Result<Tables, log::Error> {
-        let topics = (
-            log.topic::<Status>(),
-            log.topic::<Switch>(),
-            log.topic::<Build>(),
-        );
-        let (statuses, switches, builds) =
-            tokio::try_join!(topics.0.table(), topics.1.table(), topics.2.table())?;
-        Ok(Tables {
-            statuses,
-            switches,
-            builds,
-        })
+        let mut tables = Tables {
+            statuses: Followed::new(log),
+            switches: Followed::new(log),
+            builds: Followed::new(log),
+        };
+        tokio::try_join!(
+            tables.statuses.changed(),
+            tables.switches.changed(),
+            tables.builds.changed(),
+        )?;
+        Ok(tables)
     }
 
     /// Returns each host of `declaration` with its standing and its status.
     fn standings(&self, declaration: &Declaration) -> BTreeMap<Name, (Standing, Option<Status>)> {
-        let (statuses, switches) = (self.statuses.borrow(), self.switches.borrow());
-        let builds: BTreeMap<StorePath, Build> = (self.builds.borrow().iter())
+        let (statuses, switches) = (&self.statuses.table, &self.switches.table);
+        let builds: BTreeMap<StorePath, Build> = (self.builds.table.iter())
             .filter_map(|(_, event)| {
                 let build = event.value.clone()?;
                 Some((build.derivation.clone(), build))
@@ -296,8 +296,8 @@ impl Tables {
         })
     }
 
-    /// Returns once a table has changed since this was last returned; `false` where a table no
-    /// longer follows its topic.
+    /// Returns once a table is folded to its subscription's next bookmark; `false` where a
+    /// subscription has ended. A table whose fold is cut short keeps the items it read.
     async fn changed(&mut self) -> bool {
         tokio::select! {
             biased;
@@ -308,14 +308,41 @@ impl Tables {
     }
 }
 
+/// A subscription to `E`'s topic from the newest event of each key, and the table it folds.
+#[derive(Debug)]
+struct Followed<E> {
+    subscription: Subscription,
+    table: Table<E>,
+}
+
+impl<E: schema::Event> Followed<E> {
+    /// Subscribes to `E`'s topic on `log`, with nothing yet folded.
+    fn new(log: &log::Log) -> Followed<E> {
+        Followed {
+            subscription: log.topic::<E>().subscribe(Start::Newest),
+            table: Table::default(),
+        }
+    }
+
+    /// Folds the subscription into the table to its next bookmark.
+    ///
+    /// # Errors
+    ///
+    /// As [`Subscription::changed`].
+    async fn changed(&mut self) -> Result<(), log::Error> {
+        self.subscription.changed(&mut self.table).await
+    }
+}
+
 /// Returns each host's newest status that `log` holds.
 ///
 /// # Errors
 ///
 /// Returns the log's error.
 pub(crate) async fn statuses(log: &log::Log) -> Result<BTreeMap<Name, Status>, log::Error> {
-    let table = log.topic::<Status>().table().await?;
-    let table = table.borrow();
+    let mut table = Table::<Status>::default();
+    let mut subscription = log.topic::<Status>().subscribe(Start::Newest);
+    subscription.changed(&mut table).await?;
     let statuses = table.iter().filter_map(|(_, event)| {
         let status = event.value.clone()?;
         Some((status.host.clone(), status))
@@ -330,18 +357,19 @@ pub(crate) async fn statuses(log: &log::Log) -> Result<BTreeMap<Name, Status>, l
 ///
 /// Returns [`Refusal::Unreachable`] where the log does not answer.
 pub(crate) async fn rejected(kernel: &Kernel, declaration: &Declaration) -> Result<bool> {
-    let tables = Tables::read(kernel.log())
+    let tables = reached(Tables::read(kernel.log()))
         .await
         .map_err(Refusal::Unreachable)?;
     Ok(tables.rejected(declaration))
 }
 
 /// Follows the hosts of `declaration` on the log of `kernel`, each of `unmade` failed, writing
-/// each line [`Following::fold`] returns to `out`, until it returns how following ends.
+/// each line [`Following::fold`] returns to `out`, until it returns how following ends. Where
+/// the tables are not read by [`QUIET`] after a host last moved, following ends unfinished.
 ///
 /// # Errors
 ///
-/// Returns the error of `out`.
+/// Returns the error of `out`, and [`Refusal::Unreachable`] where the log refuses the read.
 pub(crate) async fn follow(
     kernel: &Kernel,
     declaration: &Declaration,
@@ -351,13 +379,11 @@ pub(crate) async fn follow(
     let mut following = Following::default();
     let mut moved = Instant::now();
     loop {
-        let Ok(mut tables) = Tables::read(kernel.log()).await else {
-            if moved.elapsed() >= QUIET {
-                return Ok(Exit::Unfinished);
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            continue;
+        let read = tokio::time::timeout_at(moved + QUIET, Tables::read(kernel.log()));
+        let Ok(tables) = read.await else {
+            return Ok(Exit::Unfinished);
         };
+        let mut tables = tables.map_err(Refusal::Unreachable)?;
         loop {
             let standings = tables.standings(declaration).into_iter();
             let standings: BTreeMap<Name, Standing> = standings
@@ -386,9 +412,9 @@ pub(crate) async fn follow(
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Shown {
     /// Adds each host's system beneath it.
-    pub long: bool,
+    pub(crate) long: bool,
     /// Shows the hosts again as what the log holds changes, until interrupted.
-    pub watch: bool,
+    pub(crate) watch: bool,
 }
 
 /// Returns the lines `status` shows of `standings`: each host's version, serial and running
@@ -468,7 +494,7 @@ pub(crate) async fn status(
     let address = within.address(machine, locket).await?;
     let operator = Operator::new(&root, address, machine);
     let (kernel, declaration) = published(&operator).await?;
-    let mut tables = Tables::read(kernel.log())
+    let mut tables = reached(Tables::read(kernel.log()))
         .await
         .map_err(Refusal::Unreachable)?;
     let mut last = None;
@@ -489,7 +515,7 @@ pub(crate) async fn status(
             return Ok(verdict(marks).unwrap_or(Exit::Unfinished));
         }
         if !tables.changed().await {
-            tables = Tables::read(kernel.log())
+            tables = reached(Tables::read(kernel.log()))
                 .await
                 .map_err(Refusal::Unreachable)?;
         }
@@ -604,17 +630,17 @@ pub(crate) async fn logs(
     let log = kernel.log();
     let now = || Timestamp::try_from(kernel.now()).unwrap_or(Timestamp::UNIX_EPOCH);
     let (started, mut live) = (now(), false);
-    let mut events = std::pin::pin!(log.subscribe(&Diagnostic::TOPIC, Offset::default()));
+    let mut events = log.subscribe(&Diagnostic::TOPIC, None, Start::All);
     while let Some(item) = events.next().await {
         match item.map_err(Refusal::Unreachable)? {
-            Item::Record(event) => {
+            Item::Event(event) => {
                 let now = if live { now() } else { started };
                 if let Some(line) = line(query, &event, now) {
                     writeln!(out, "{line}")?;
                 }
             }
-            Item::Live if !query.follow => break,
-            Item::Live => live = true,
+            Item::Bookmark(_) if !query.follow => break,
+            Item::Bookmark(_) => live = true,
         }
     }
     Ok(Exit::Converged)
