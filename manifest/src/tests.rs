@@ -7,7 +7,7 @@ use std::path::Path;
 use expect_test::expect;
 use identity::{Credential, Names};
 use p256::pkcs8::DecodePrivateKey as _;
-use schema::declaration::{self, Grants, Machine, Mode, Platform, Setting, Sockets, Use, World};
+use schema::declaration::{self, Grants, Machine, Mode, Platform, Setting, Sockets, World};
 use schema::interface::HTTP_HANDLER;
 use schema::kernel::Status;
 use schema::provider::bucket::BucketAccess;
@@ -2570,27 +2570,13 @@ fn a_granted_topic_is_a_stated_topic() {
     let mut fixture = Fixture::new();
     let topic = TopicName::from_static("locket:absent@1");
     let nixos = fixture.release.get_mut(&NIXOS).expect("nixos");
-    let read = BTreeSet::from([Use::Read]);
-    nixos.component.grants.topics.insert(topic.clone(), read);
+    let granted = &mut nixos.component.grants.topics;
+    granted.insert(topic.clone(), Mode::Read);
     let unknown = Error::UnknownTopic {
         component: NIXOS,
         topic,
     };
     assert_eq!(fixture.declare(), Err(unknown));
-}
-
-#[test]
-fn a_watch_grant_requires_the_watcher_export() {
-    let mut fixture = Fixture::new();
-    let secrets = fixture.release.get_mut(&SECRETS).expect("secrets");
-    let watch = BTreeSet::from([Use::Watch]);
-    secrets.component.grants.topics.insert(Status::TOPIC, watch);
-    let unhandled = Error::Unhandled {
-        component: SECRETS,
-        topic: Status::TOPIC,
-        how: Use::Watch,
-    };
-    assert_eq!(fixture.declare(), Err(unhandled));
 }
 
 #[test]

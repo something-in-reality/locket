@@ -13,4 +13,4 @@ keys = ["account-key", "relay-key"]
 state = true
 sockets = { listen = [80, 443], loopback = ["relay-access"], connect = ["127.0.0.1:7843"], hostnames = true }
 http = ["acme-v02.api.letsencrypt.org"]
-topics = { "locket:declaration@2" = ["read", "watch"], "locket:certificate@1" = ["read", "watch", "produce"] }
+topics = { "locket:declaration@3" = "read", "locket:certificate@1" = "write" }

@@ -1,19 +1,25 @@
 //! `site`: the pages of the verification tool.
 //!
-//! `/` lists the proofs of `verify:proofs@1`; its form posts to `/prove`, which asks
+//! `run` folds `verify:proofs@1` into the instance's table of proofs for as long as the instance
+//! runs. `/` lists the table's proofs; its form posts to `/prove`, which asks
 //! `verify:prover` for a proof and sends the person back to `/`. A form from another site is
 //! refused. `/transcript/<workload>` is the transcript of the workload's proof, streamed from
-//! `verify:transcripts@1`.
+//! `verify:transcripts@1`. A page that reads the table before it holds the topic as it stood
+//! answers `503`.
 
+use std::convert::Infallible;
 use std::fmt::Write as _;
+use std::sync::{LazyLock, Mutex, PoisonError};
 
-use bindings::exports::wasi::http::handler::Guest;
+use bindings::exports::wasi::cli::run;
+use bindings::exports::wasi::http::handler;
 use bindings::verify::prover::prover;
 use bytes::Bytes;
 use http::header::{self, HeaderValue};
 use http::request::Parts;
 use http::{Method, StatusCode};
 use http_body_util::{BodyExt as _, Full, Limited};
+use locket::schema::log::{Start, Table};
 use locket::schema::{Error, Result};
 use locket::{Container, Topic};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -192,10 +198,48 @@ fn escape(text: &str) -> String {
         })
 }
 
-/// The component: it exports `wasi:http/handler`.
+/// The proofs of `verify:proofs@1`, as `run` last folded them.
+static PROOFS: LazyLock<Mutex<Table<Proof>>> = LazyLock::new(Mutex::default);
+
+/// Returns what `read` reads of the proofs.
+///
+/// # Errors
+///
+/// Returns [`Error::Retry`] until the table holds the topic as it stood.
+fn folded<T>(read: impl FnOnce(&Table<Proof>) -> T) -> Result<T> {
+    let proofs = PROOFS.lock().unwrap_or_else(PoisonError::into_inner);
+    if !proofs.caught_up() {
+        return Err(Error::Retry(String::from("the proofs are not read yet")));
+    }
+    Ok(read(&proofs))
+}
+
+/// Folds `verify:proofs@1` from each key's newest event into [`PROOFS`], at each bookmark.
+///
+/// # Errors
+///
+/// Returns the error that ended the subscription.
+async fn follow() -> Result<Infallible> {
+    let mut subscription = Topic::<Proof>::new().subscribe(Start::Newest).await?;
+    let mut table = Table::default();
+    loop {
+        subscription.changed(&mut table).await?;
+        *PROOFS.lock().unwrap_or_else(PoisonError::into_inner) = table.clone();
+    }
+}
+
+/// The component: it exports `wasi:cli/run` and `wasi:http/handler`.
 struct Site;
 
-impl Guest for Site {
+impl run::Guest for Site {
+    async fn run() -> std::result::Result<(), ()> {
+        let Err(error) = follow().await;
+        eprintln!("the proofs are not followed: {error}");
+        Err(())
+    }
+}
+
+impl handler::Guest for Site {
     async fn handle(request: Request) -> std::result::Result<Response, ErrorCode> {
         let (parts, body) = http_from_wasi_request(request)?.into_parts();
         let path = parts.uri.path();
@@ -208,7 +252,7 @@ impl Guest for Site {
                 ),
                 Err(error) => failed(&error),
             },
-            (&Method::GET, "/", _) => match listed().await {
+            (&Method::GET, "/", _) => match listed() {
                 Ok(listed) => html(StatusCode::OK, proofs(&listed)),
                 Err(error) => failed(&error),
             },
@@ -226,9 +270,12 @@ impl Guest for Site {
     }
 }
 
-/// Returns every proof of `verify:proofs@1`.
-async fn listed() -> Result<Vec<Proof>> {
-    Topic::<Proof>::open().await?.values().await
+/// Returns every proof of `verify:proofs@1`, in their workloads' order.
+fn listed() -> Result<Vec<Proof>> {
+    folded(|table| {
+        let proofs = table.iter().filter_map(|(_, proof)| proof.value.clone());
+        proofs.collect()
+    })
 }
 
 /// Asks for the proof the form `body` states, and answers the redirect to `/`; refuses a form of
@@ -264,7 +311,8 @@ async fn read(body: IncomingRequestBody) -> Option<Bytes> {
 /// Returns the response whose body is the transcript of `workload`'s proof, its object's stream
 /// itself; `None` where the workload has no proof.
 async fn transcript(workload: String) -> Result<Option<Response>> {
-    let Some(proof) = Topic::<Proof>::open().await?.get(&workload).await? else {
+    let proof = folded(|table| table.get(&workload).and_then(|proof| proof.value.clone()))?;
+    let Some(proof) = proof else {
         return Ok(None);
     };
     let container = Container::open(&TRANSCRIPTS).await?;
@@ -284,7 +332,7 @@ async fn transcript(workload: String) -> Result<Option<Response>> {
     Ok(Some(response))
 }
 
-/// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Site`].
+/// wit-bindgen's bindings of the world in `world.wit`, and the exports of [`Site`].
 mod bindings {
     #![allow(unsafe_code)]
 
@@ -295,13 +343,14 @@ mod bindings {
         world: "verify:site-component/site",
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
-            "locket:keyvalue/store@0.1.0": ::locket::keyvalue::store,
-            "locket:keyvalue/batch@0.1.0": ::locket::keyvalue::batch,
+            "locket:log/log@1.0.0": ::locket::log::log,
             "locket:blobstore/types@0.1.0": ::locket::blobstore::types,
             "locket:blobstore/container@0.1.0": ::locket::blobstore::container,
             "locket:blobstore/blobstore@0.1.0": ::locket::blobstore::blobstore,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
+            "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:http/types@0.3.2": ::wasip3::http::types,
+            "wasi:cli/run@0.3.2": generate,
             "verify:prover/prover@1.0.0": generate,
         },
     });

@@ -17,3 +17,4 @@ crate-type = ["cdylib", "rlib"]
 locket.workspace = true
 verify.workspace = true
 wit-bindgen.workspace = true
+wasip3.workspace = true

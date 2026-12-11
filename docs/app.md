@@ -18,8 +18,8 @@ The crate depends on `locket` from locket's repository; its first build writes `
 ## The world
 
 The world is the app's whole authority: it reaches what it imports and nothing else, and is asked
-for what it exports. WASI's interfaces are 0.3.2's; `locket:keyvalue` and `locket:blobstore` are
-WASI's drafts in 0.3's idiom.
+for what it exports. WASI's interfaces are 0.3.2's; `locket:blobstore` is WASI's draft in 0.3's
+idiom, and `locket:log` is locket's own, written as WASI's are.
 
 | An import | Reaches |
 |---|---|
@@ -28,7 +28,7 @@ WASI's drafts in 0.3's idiom.
 | `wasi:http/client` | The hosts its grant names |
 | `wasi:sockets`, `wasi:filesystem` | The ports, addresses and directories its grant names |
 | `locket:identity` | Tokens for the audiences its grant names |
-| `locket:keyvalue` | The topics its grant names, each a bucket |
+| `locket:log` | The topics its grant names, each to read or to write |
 | `locket:blobstore` | The containers its grant names |
 | Another interface | The component that exports it |
 
@@ -36,7 +36,6 @@ WASI's drafts in 0.3's idiom.
 |---|---|
 | `wasi:http/handler` | Asked each request for the app's hostnames |
 | `wasi:cli/run` | Run once the app is loaded |
-| `locket:keyvalue/watcher` | Told each change of the topics it watches |
 | Another interface | Asked each request another component makes of it |
 
 Between two components an interface passes values and `stream<u8>`, no `resource`, and each
@@ -51,7 +50,7 @@ memory = "64 MiB"                       # the most memory an instance holds
 greeting = "hello"
 
 [grants]
-topics = { "app:visits@1" = ["read", "watch", "produce"] }
+topics = { "app:visits@1" = "write" }            # or "read"; "write" also reads
 containers = { "app:uploads@1" = "write" }        # or "read"
 http = ["api.example.org"]
 sockets = { listen = [8080], loopback = ["port"], connect = ["127.0.0.1:5432"] }
@@ -72,9 +71,17 @@ number or a setting that holds one. With no `component.toml`, an app requires 64
 A *topic* is a sequence of events on the log, named with its major version, `app:visits@1`; a
 changed shape is a new name. Each event has a key, and a key's newest event is its value.
 `locket::Topic<E>` reads and writes a topic of one event type `E`, which implements
-`schema::Event` (its `TOPIC`, its `Key`, and `key()`) and is stored as its postcard: `get`, `set`,
-`delete`, `keys`, `values`, and `cas` then `swap`, which publishes only while the key's newest
-event is the one read. A topic whose events have no key holds its newest, read with `newest`.
+`schema::Event` (its `TOPIC`, its `Key`, and `key()`) and is stored as its postcard: `set`,
+`delete`, `get`, and `set_when`, which appends only while its `When` holds of the key's newest
+event, and otherwise returns the conflict, which names that event's offset. A topic whose events
+have no key is written with `publish` and read with `newest`.
+
+`Topic::subscribe` returns a `Subscription`: the topic as it stands, then as it changes, with a
+bookmark after each batch. `changed` folds it into a `schema::log::Table`, the newest event of
+each key, up to the next bookmark; `reach` folds until the table holds the offset an append
+returned. An app's state is that fold: a component that acts on events subscribes from
+`wasi:cli/run` and keeps the table for as long as its instance runs, and its handlers read the
+table (`examples/site`).
 
 A *container* is a topic of objects: content too large for an event, by name.
 `locket::Container` writes an object whole through a `Writer` and reads it through a `Reader`,
@@ -106,12 +113,13 @@ builder builds `component.wasm`, and each host fetches and runs it. A hostname i
 
 - The log is one Raft group for every topic. An append is synced on a majority of the `log` hosts
   before it is acknowledged; a read is confirmed by the leader, a round trip from other hosts.
-- A topic is read by key alone, with no prefix, range or index; anything else is a fold the app
-  keeps in memory. `Topic::values` reads a page of 256 keys a request.
-- An app reads no topic's history in order. A watcher is told each key's newest event, never one
-  a newer replaced, and the whole topic again each time its kernel starts.
-- A value is held in memory whole; a large value is an object. An object that no key's newest
-  event of a granted container names is deleted after a day.
+- A topic has one read, a subscription of the whole topic or of one key, from `all`, every event
+  it holds, or `newest`, each key's newest event, then each change less any that a newer of its
+  key in the same batch replaces. Anything else is a fold the app keeps in memory, read again each
+  time its instance starts.
+- An append is conditional on a key's newest offset alone, with no other comparison.
+- A value is at most 1 MiB and held in memory whole; a larger one is an object. An object that no
+  key's newest event of a granted container names is deleted after a day.
 - An app runs one instance per host, on one core, within its `memory`; a request that computes
   long delays every other. A trap ends the instance: each request in flight is answered `retry`,
   and the instance restarts after a second, doubling to a minute.

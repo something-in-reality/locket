@@ -216,7 +216,7 @@ impl Declaring {
         locket: Option<&Name>,
         machine: &Machine,
     ) -> Result<Declaring> {
-        let directory = within.files();
+        let directory = &within.files()?;
         let nix = machine.nix();
         let printed = nix.evaluate(directory).await.map_err(Refusal::Nix)?;
         let opened = Opened::read(directory, &printed.lockets, locket)?;
@@ -225,7 +225,7 @@ impl Declaring {
             let app = nix.app(&source).await.map_err(Refusal::Nix)?;
             evaluated.apps.insert(name, app);
         }
-        let release = machine.release.stated()?;
+        let release = machine.release.clone()?.stated()?;
         let tokens = opened.directory.tokens(root)?;
         let files = &opened.directory.files;
         let command = manifest::command(files, &release, &tokens)
@@ -649,13 +649,11 @@ async fn image(
     out: &mut (dyn Write + Send),
 ) -> Result<Option<PathBuf>> {
     let realised = async {
-        let flake = machine
-            .release
-            .flake
-            .as_deref()
+        let release = machine.release.clone()?;
+        let flake = (release.flake.as_deref())
             .context("no release flake: `LOCKET_FLAKE` is not set")?;
         let output = PathBuf::from(machine.nix().image(flake, platform).await?.to_string());
-        let output = under(&machine.directories.root, &output);
+        let output = under(&machine.root, &output);
         anyhow::Ok(output.join(format!("base-{platform}.raw.zst")))
     };
     match realised.await {

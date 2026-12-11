@@ -5,17 +5,14 @@
 //! with [`Source::Native`](crate::declaration::Source::Native). The `locket` command adds each of
 //! [`components`] to the declaration it signs.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use postcard_schema::Schema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::declaration::{Grants, Mode, Signed, Use, World};
-use crate::interface::{
-    BLOBSTORE, BLOBSTORE_CONTAINER, BLOBSTORE_TYPES, IDENTITY, KEYVALUE_ATOMICS, KEYVALUE_BATCH,
-    KEYVALUE_STORE, KEYVALUE_WATCHER,
-};
+use crate::declaration::{Grants, Mode, Signed, World};
+use crate::interface::{BLOBSTORE, BLOBSTORE_CONTAINER, BLOBSTORE_TYPES, IDENTITY};
 use crate::kernel::{Declare, Diagnostic, Status};
 use crate::ssh::Open;
 use crate::{Event, Name, TopicName};
@@ -58,7 +55,6 @@ pub trait Request: Serialize + DeserializeOwned + Schema + Send + 'static {
 pub fn components<'a>(
     containers: impl IntoIterator<Item = &'a TopicName>,
 ) -> [(Name, World, Grants); 5] {
-    use Use::{Produce, Read};
     let read = containers
         .into_iter()
         .map(|container| (container.clone(), Mode::Read))
@@ -67,11 +63,14 @@ pub fn components<'a>(
         (
             Name::from_static(KERNEL),
             kernel(),
-            topics(&[
-                (Signed::TOPIC, &[Read]),
-                (Status::TOPIC, &[Produce]),
-                (Diagnostic::TOPIC, &[Produce]),
-            ]),
+            Grants {
+                topics: BTreeMap::from([
+                    (Signed::TOPIC, Mode::Read),
+                    (Status::TOPIC, Mode::Write),
+                    (Diagnostic::TOPIC, Mode::Write),
+                ]),
+                ..Grants::default()
+            },
         ),
         (Name::from_static(LOG), log(), Grants::default()),
         (
@@ -87,51 +86,25 @@ pub fn components<'a>(
     ]
 }
 
-/// Returns the grants of the topics `uses` names, each used so.
-fn topics(uses: &[(TopicName, &[Use])]) -> Grants {
-    let topics = uses
-        .iter()
-        .map(|(topic, uses)| {
-            (
-                topic.clone(),
-                uses.iter().copied().collect::<BTreeSet<Use>>(),
-            )
-        })
-        .collect();
-    Grants {
-        topics,
-        ..Grants::default()
-    }
-}
-
 /// Returns the kernel's world: it reads `locket:declaration`, publishes `locket:status` and
 /// `locket:diagnostic`, handles and sends [`Declare`], and serves each component its identity.
 pub fn kernel() -> World {
     world(
-        &[KEYVALUE_STORE, Declare::INTERFACE],
+        &[crate::interface::LOG, Declare::INTERFACE],
         &[Declare::INTERFACE, IDENTITY],
     )
 }
 
-/// Returns `log`'s world: it serves the log's two verbs and the topics as buckets, and tells
-/// each watcher its events.
+/// Returns `log`'s world: it serves the log's two verbs, `append` and `subscribe`.
 pub fn log() -> World {
-    world(
-        &[KEYVALUE_WATCHER],
-        &[
-            crate::interface::LOG,
-            KEYVALUE_STORE,
-            KEYVALUE_ATOMICS,
-            KEYVALUE_BATCH,
-        ],
-    )
+    world(&[], &[crate::interface::LOG])
 }
 
 /// Returns `object`'s world: it serves containers, whose objects are events of their topics, and
 /// reads and writes content through `object` of a host of the role `object`.
 pub fn object() -> World {
     world(
-        &[KEYVALUE_STORE, crate::object::INTERFACE],
+        &[crate::interface::LOG, crate::object::INTERFACE],
         &[
             BLOBSTORE_TYPES,
             BLOBSTORE_CONTAINER,

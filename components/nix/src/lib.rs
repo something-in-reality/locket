@@ -1,58 +1,58 @@
 //! `nix`: makes what the declaration states of its builder's platforms, and serves its store.
 //!
-//! Told each declaration of `locket:declaration@2`, it takes each store path the builder makes
-//! ([`Declaration::builds`]) that its store lacks, in turn, as [`due`] states of the path's
-//! build on `locket:build@2`: a build of the declaration's serial that failed stands, one that
-//! ended `Ok` is begun again, since the store lacks what it made, as a builder made again does;
-//! and any other is begun or resumed. It realises the derivation with nix's own substituters
-//! ([`build::arguments`]), roots the output, and publishes the build's end: done, or why it
-//! failed. Then the links of [`ROOTS`](nix_store::store::ROOTS) it owns are brought to what it
-//! makes, so nix's collector may delete what no declaration needs.
+//! Its `wasi:cli/run` subscribes to `locket:declaration@3` ([`nix_store::reconcile`]), and for
+//! each declaration that becomes the newest takes each store path the builder makes
+//! ([`Declaration::builds`]) that its store lacks, in turn, as [`due`] states of the path's build
+//! on `locket:build@2`: a build of the declaration's serial that failed stands, one that ended
+//! `Ok` is begun again, since the store lacks what it made, as a builder made again does; and any
+//! other is begun or resumed. Each build it publishes is conditional on the one it read. It
+//! realises the derivation with nix's own substituters ([`build::arguments`]), roots the output,
+//! and publishes the build's end: done, or why it failed. Then the links of
+//! [`ROOTS`](nix_store::store::ROOTS) it owns are brought to what it makes, so nix's collector
+//! may delete what no declaration needs.
 //!
 //! It exports `locket:nix/store` over its host's store: a path its store lacks is answered as
-//! [`build::unserved`] states, `retry` while it is being built and `reject` once its build
-//! failed.
+//! [`build::unserved`] states under the declaration `run` holds, `retry` while it is being built
+//! or no declaration is held, and `reject` once its build failed.
 
 mod build;
 
-use bindings::exports::locket::keyvalue::watcher;
+use std::sync::{Arc, Mutex, PoisonError};
+
 use bindings::exports::locket::nix::store::{self as served, Exported};
+use bindings::exports::wasi::cli::run;
 use locket::component::types::Error;
-use locket::keyvalue::store::Bucket;
 use locket::schema::declaration::{Built, Declaration};
+use locket::schema::log::When;
 use locket::schema::nix::{Build, BuildStage, Due, StorePath, due};
 use locket::schema::{Name, Report};
-use locket::{Topic, open, retry, setting};
+use locket::{Topic, setting};
 use nix_store::log::{nix, output};
 use nix_store::{Result, store};
 
 use crate::build::BUILT;
 
-/// The component: it exports `locket:keyvalue/watcher` and `locket:nix/store`.
+/// The declaration the newest round makes, which `locket:nix/store` answers under. A static, not
+/// a thread local: each component-model task, `run` and each request, holds thread locals of its
+/// own.
+static NEWEST: Mutex<Option<Arc<Declaration>>> = Mutex::new(None);
+
+/// The component: it exports `wasi:cli/run` and `locket:nix/store`.
 struct Nix;
 
-impl watcher::Guest for Nix {
-    async fn on_set(_: Bucket, _: String, value: Vec<u8>) {
-        if let Err(error) = retry(
-            "making what the declaration states",
-            nix_store::Error::is_transient,
-            || told(&value),
-        )
-        .await
-        {
-            eprintln!("not made: {}", Report::new(&error));
-        }
+impl run::Guest for Nix {
+    async fn run() -> std::result::Result<(), ()> {
+        let Err(error) = nix_store::reconcile("making what the declaration states", round).await;
+        eprintln!("nix stopped: {}", Report::new(&error));
+        Err(())
     }
-
-    async fn on_delete(_: Bucket, _: String) {}
 }
 
-/// Makes each store path the declaration `value` encodes states of this builder, where the
-/// locket's key signed it, and roots what it makes.
-async fn told(value: &[u8]) -> Result<()> {
+/// Holds `declaration` as the newest, makes each store path it states of this builder that its
+/// store lacks, and roots what it makes.
+async fn round(declaration: Arc<Declaration>) -> Result<()> {
+    *NEWEST.lock().unwrap_or_else(PoisonError::into_inner) = Some(declaration.clone());
     let host: Name = setting(locket::schema::setting::HOST)?;
-    let declaration = open(&locket::schema::decode(value)?)?;
-    let builds = Topic::<Build>::open().await?;
     let made: Vec<&Built> = declaration.builds(&host).collect();
     let paths: Vec<StorePath> = made.iter().map(|built| built.path.clone()).collect();
     let lacking = store::missing(&paths).await?;
@@ -60,7 +60,7 @@ async fn told(value: &[u8]) -> Result<()> {
         .into_iter()
         .filter(|built| lacking.contains(&built.path))
     {
-        make(&declaration, &builds, built).await?;
+        make(&declaration, built).await?;
     }
     let held = store::missing(&paths).await?;
     let kept: Vec<StorePath> = paths
@@ -71,26 +71,34 @@ async fn told(value: &[u8]) -> Result<()> {
 }
 
 /// Makes `built`, which the store lacks, for `declaration` where its build of the declaration's
-/// serial is due or ended `Ok`, and publishes the build's end.
-async fn make(declaration: &Declaration, builds: &Topic<Build>, built: &Built) -> Result<()> {
+/// serial is due or ended `Ok`, and publishes the build's end, each build conditional on the
+/// newest read or published.
+async fn make(declaration: &Declaration, built: &Built) -> Result<()> {
+    let builds = Topic::<Build>::new();
     let derivation = &built.derivation.path;
-    let cas = builds.cas(derivation).await?;
+    let read = builds.get(derivation).await?;
+    let when = read
+        .as_ref()
+        .map_or(When::Absent, |event| When::At(event.offset));
+    let last = read.as_ref().and_then(|event| event.value.as_ref());
     let publish = |stage| Build {
         derivation: derivation.clone(),
         serial: declaration.serial,
         stage,
     };
-    let attempt = cas.current().map(Build::attempt);
-    let made = cas
-        .current()
-        .is_some_and(|build| build.stage == BuildStage::Done(Ok(())));
-    let cas = match due(declaration.serial, attempt) {
+    let made = last.is_some_and(|build| build.stage == BuildStage::Done(Ok(())));
+    let when = match due(declaration.serial, last.map(Build::attempt)) {
         Due::Done if !made => return Ok(()),
-        Due::Resume => cas,
-        Due::Done | Due::Begin => match builds.swap(cas, &publish(BuildStage::Building)).await? {
-            Ok(()) => builds.cas(derivation).await?,
-            Err(_) => return Ok(()),
-        },
+        Due::Resume => when,
+        Due::Done | Due::Begin => {
+            match builds
+                .set_when(&publish(BuildStage::Building), when)
+                .await?
+            {
+                Ok(offset) => When::At(offset),
+                Err(_) => return Ok(()),
+            }
+        }
     };
     let outcome = match realise(built).await {
         Err(error) if error.is_transient() => return Err(error),
@@ -98,7 +106,7 @@ async fn make(declaration: &Declaration, builds: &Topic<Build>, built: &Built) -
         Ok(()) => Ok(()),
     };
     if builds
-        .swap(cas, &publish(BuildStage::Done(outcome)))
+        .set_when(&publish(BuildStage::Done(outcome)), when)
         .await?
         .is_err()
     {
@@ -145,25 +153,22 @@ impl served::Guest for Nix {
     }
 }
 
-/// Returns why this builder does not serve `paths` now, where its store lacks one.
+/// Returns why this builder does not serve `paths` now, where its store lacks one, under the
+/// declaration [`NEWEST`] holds.
 async fn serves(paths: &[StorePath]) -> std::result::Result<(), Error> {
     let lacking = store::missing(paths).await.map_err(answered)?;
     let Some(path) = lacking.first() else {
         return Ok(());
     };
     let host: Name = setting(locket::schema::setting::HOST)?;
-    let declaration = locket::declaration().await?;
-    let declaration = declaration
-        .ok_or_else(|| locket::schema::Error::Retry("no declaration is published".into()))?;
+    let declaration = NEWEST.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let declaration =
+        declaration.ok_or_else(|| locket::schema::Error::Retry("no declaration is held".into()))?;
     let build = match build::making(&declaration, &host, path) {
-        Some(built) => {
-            Topic::<Build>::open()
-                .await?
-                .get(&built.derivation.path)
-                .await?
-        }
+        Some(built) => Topic::<Build>::new().get(&built.derivation.path).await?,
         None => None,
     };
+    let build = build.and_then(|event| event.value);
     Err(build::unserved(&declaration, &host, path, build.as_ref()).into())
 }
 
@@ -200,8 +205,7 @@ mod bindings {
         world: "locket:nix-component/nix",
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
-            "locket:keyvalue/store@0.1.0": ::locket::keyvalue::store,
-            "locket:keyvalue/atomics@0.1.0": ::locket::keyvalue::atomics,
+            "locket:log/log@1.0.0": ::locket::log::log,
             "locket:proc/proc@1.0.0": ::locket::proc::proc,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,

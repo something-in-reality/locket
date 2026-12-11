@@ -41,11 +41,7 @@ pub(crate) async fn ssh(
     let (user, host) = match target.split_once('@') {
         Some((user, host)) if !user.is_empty() => (user.to_owned(), host),
         Some(_) => return Err(anyhow!("invalid target: missing user before `@`")),
-        None => {
-            let user = machine.user.clone();
-            let user = user.context("no user named and `$USER` is not set")?;
-            (user, target)
-        }
+        None => (machine.user.clone()?, target),
     };
     let host: HostRef = host
         .parse()

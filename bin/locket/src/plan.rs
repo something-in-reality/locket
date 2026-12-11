@@ -887,10 +887,10 @@ fn reached(grants: &Grants) -> String {
         parts.push(format!("keys {}", grants.keys.join(", ")));
     }
     if !grants.topics.is_empty() {
-        let topics = grants.topics.iter().map(|(topic, uses)| {
-            let uses: Vec<String> = uses.iter().map(ToString::to_string).collect();
-            format!("{topic} {}", uses.join("+"))
-        });
+        let topics = grants
+            .topics
+            .iter()
+            .map(|(topic, how)| format!("{topic} {}", mode(how)));
         parts.push(format!("topics {}", listed(topics.collect())));
     }
     if !grants.containers.is_empty() {

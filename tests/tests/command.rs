@@ -2,11 +2,15 @@
 //! and follows every host to the declaration; `status` reads the hosts from the log.
 
 use std::assert_matches;
+use std::time::Duration;
 
-use locket_test::{Consent, Exit, LOCKET, Op, QUIET, Refusal, Sim, expect, seeds};
+use locket_test::{Exit, LOCKET, Op, Refusal, Sim, Verb, expect, seeds};
 use schema::declaration::Signed;
 use schema::kernel::Status;
 use schema::test::{CLOUD, GUEST, LAPTOP};
+
+/// The design's ten minutes: a deploy that sees nothing move for them ends unfinished.
+const TEN_MINUTES: Duration = Duration::from_secs(600);
 
 /// The canonical locket with a second app, `mirror`, at the hostname of `site`.
 const TWICE: &str = r#"
@@ -46,23 +50,23 @@ hostnames = ["example.org"]
 async fn nothing_outside_the_locket_changes_before_consent() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET).seed(seed).start().await;
-        let signed = sim.events::<Signed>().await;
+        let outside = async || {
+            let writes = [sim.cloudflare().writes(), sim.github().writes(), sim.google().writes()];
+            let ops = [LAPTOP, GUEST, CLOUD].map(|host| sim.machine(&host).ops());
+            (writes, sim.events::<Signed>().await, ops)
+        };
+        let started = outside().await;
         sim.nix().change(&GUEST);
-        assert_matches!(sim.deploy(Consent::Diff).await.exit, Ok(Exit::Converged));
-        assert_eq!(sim.cloudflare().writes(), []);
-        assert_eq!(sim.github().writes(), []);
-        assert_eq!(sim.google().writes(), []);
-        assert_eq!(sim.events::<Signed>().await, signed);
-        for host in [LAPTOP, GUEST, CLOUD] {
-            assert_eq!(sim.machine(&host).ops(), []);
-        }
+        let diff = sim.run(Verb::Diff { locket: None }).await;
+        assert_matches!(diff.exit, Ok(Exit::Converged));
+        assert_eq!(outside().await, started);
     }
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_refusal_changes_nothing() {
     let sim = Sim::builder(TWICE).undeclared().start().await;
-    let shown = sim.deploy(Consent::Yes).await;
+    let shown = sim.run(Verb::Deploy { locket: None, yes: true }).await;
     assert_matches!(
         shown.exit,
         Err(Refusal::Manifest(manifest::Error::ServedTwice(_)))
@@ -74,15 +78,33 @@ async fn a_refusal_changes_nothing() {
 #[tokio::test(start_paused = true)]
 async fn a_deploy_without_a_terminal_needs_yes() {
     let sim = Sim::builder(LOCKET).undeclared().start().await;
-    let shown = sim.deploy(Consent::Ask).await;
+    let shown = sim.run(Verb::Deploy { locket: None, yes: false }).await;
     assert_matches!(shown.exit, Err(Refusal::Unasked));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_deploy_the_person_declines_changes_nothing() {
+    for seed in seeds() {
+        let sim = Sim::builder(LOCKET).seed(seed).start().await;
+        let outside = async || {
+            let writes = [sim.cloudflare().writes(), sim.github().writes(), sim.google().writes()];
+            let ops = [LAPTOP, GUEST, CLOUD].map(|host| sim.machine(&host).ops());
+            (writes, sim.events::<Signed>().await, ops)
+        };
+        let started = outside().await;
+        sim.nix().change(&GUEST);
+        sim.type_line("n");
+        let shown = sim.run(Verb::Deploy { locket: None, yes: false }).await;
+        assert_matches!(shown.exit, Err(Refusal::Cancelled));
+        assert_eq!(outside().await, started);
+    }
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_first_declaration_is_serial_one() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET).seed(seed).undeclared().start().await;
-        sim.deploy(Consent::Yes).await;
+        sim.run(Verb::Deploy { locket: None, yes: true }).await;
         assert_eq!(sim.declaration().serial, 1);
     }
 }
@@ -91,9 +113,9 @@ async fn the_first_declaration_is_serial_one() {
 async fn an_unchanged_declaration_is_not_signed_again() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET).seed(seed).undeclared().start().await;
-        sim.deploy(Consent::Yes).await;
+        sim.run(Verb::Deploy { locket: None, yes: true }).await;
         let signed = sim.events::<Signed>().await;
-        assert_matches!(sim.deploy(Consent::Yes).await.exit, Ok(Exit::Converged));
+        assert_matches!(sim.run(Verb::Deploy { locket: None, yes: true }).await.exit, Ok(Exit::Converged));
         assert_eq!(sim.events::<Signed>().await, signed);
     }
 }
@@ -102,7 +124,7 @@ async fn an_unchanged_declaration_is_not_signed_again() {
 async fn a_first_deploy_hands_hosts_the_declaration_before_the_log() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET).seed(seed).undeclared().start().await;
-        assert_matches!(sim.deploy(Consent::Yes).await.exit, Ok(Exit::Converged));
+        assert_matches!(sim.run(Verb::Deploy { locket: None, yes: true }).await.exit, Ok(Exit::Converged));
         for host in [LAPTOP, GUEST, CLOUD] {
             let kept = sim.kernel(&host).declaration().map(|kept| kept.serial);
             assert_eq!(kept, Some(1));
@@ -116,12 +138,12 @@ async fn a_failed_build_fails_the_deploy_and_switches_no_host() {
         let sim = Sim::builder(LOCKET).seed(seed).start().await;
         sim.until(async || sim.newest::<Status>(&LAPTOP).await)
             .await;
+        let ops = [LAPTOP, GUEST, CLOUD].map(|host| sim.machine(&host).ops());
         let new = sim.nix().change(&GUEST);
         sim.nix().fail(&new.derivation.path);
-        assert_matches!(sim.deploy(Consent::Yes).await.exit, Ok(Exit::Failed));
-        for host in [LAPTOP, GUEST, CLOUD] {
-            assert_eq!(sim.machine(&host).ops(), []);
-        }
+        let deploy = sim.run(Verb::Deploy { locket: None, yes: true }).await;
+        assert_matches!(deploy.exit, Ok(Exit::Failed));
+        assert_eq!([LAPTOP, GUEST, CLOUD].map(|host| sim.machine(&host).ops()), ops);
     }
 }
 
@@ -134,15 +156,15 @@ async fn a_deploy_nothing_moves_for_ten_minutes_is_unfinished() {
         sim.nix().change(&GUEST);
         sim.nix().hold();
         let started = tokio::time::Instant::now();
-        assert_matches!(sim.deploy(Consent::Yes).await.exit, Ok(Exit::Unfinished));
-        assert!(started.elapsed() >= QUIET);
+        assert_matches!(sim.run(Verb::Deploy { locket: None, yes: true }).await.exit, Ok(Exit::Unfinished));
+        assert!(started.elapsed() >= TEN_MINUTES);
     }
 }
 
 #[tokio::test(start_paused = true)]
 async fn one_deploy_runs_at_a_time_on_a_machine() {
     let sim = Sim::builder(LOCKET).undeclared().start().await;
-    let (first, second) = tokio::join!(sim.deploy(Consent::Yes), sim.deploy(Consent::Yes));
+    let (first, second) = tokio::join!(sim.run(Verb::Deploy { locket: None, yes: true }), sim.run(Verb::Deploy { locket: None, yes: true }));
     assert_matches!(
         (first.exit, second.exit),
         (Ok(Exit::Converged), Err(Refusal::Locked(_)))
@@ -154,11 +176,11 @@ async fn one_deploy_runs_at_a_time_on_a_machine() {
 async fn a_deploy_after_another_published_is_superseded() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET).seed(seed).undeclared().start().await;
-        sim.deploy(Consent::Yes).await;
+        sim.run(Verb::Deploy { locket: None, yes: true }).await;
         sim.nix().change(&GUEST);
         let (first, second) = tokio::join!(
-            sim.deploy_from("first", Consent::Yes),
-            sim.deploy_from("second", Consent::Yes),
+            sim.run_from("first", Verb::Deploy { locket: None, yes: true }),
+            sim.run_from("second", Verb::Deploy { locket: None, yes: true }),
         );
         assert_matches!(
             (first.exit, second.exit),
@@ -174,7 +196,7 @@ async fn the_command_learns_the_running_declaration_from_the_hosts() {
         sim.declare(|_| ()).await;
         let running = sim.declaration().serial;
         sim.nix().change(&GUEST);
-        sim.deploy(Consent::Yes).await;
+        sim.run(Verb::Deploy { locket: None, yes: true }).await;
         assert_eq!(sim.declaration().serial, running + 1);
     }
 }
@@ -182,7 +204,7 @@ async fn the_command_learns_the_running_declaration_from_the_hosts() {
 #[tokio::test(start_paused = true)]
 async fn the_plan_shows_every_grant_and_each_providers_changes() {
     let sim = Sim::builder(LOCKET).undeclared().start().await;
-    let shown = sim.deploy(Consent::Diff).await;
+    let shown = sim.run(Verb::Diff { locket: None }).await;
     assert_matches!(shown.exit, Ok(Exit::Converged));
     expect![[r#"
         + host cloud: aarch64-linux, made by `google-cloud` in `acme` { machine-type = "c4a-standard-1", zone = "australia-southeast1-b" }
@@ -228,7 +250,12 @@ async fn status_shows_each_hosts_serial_and_components() {
     for host in [LAPTOP, GUEST, CLOUD] {
         sim.switched(&host, 1).await;
     }
-    let shown = sim.status().await;
+    let status = Verb::Status {
+        locket: None,
+        watch: false,
+        long: false,
+    };
+    let shown = sim.run(status).await;
     assert_matches!(shown.exit, Ok(Exit::Converged));
     expect![[r#"
         ✓ cloud: 1.0.0, serial 1, 9 of 9 components running
@@ -242,7 +269,7 @@ async fn status_shows_each_hosts_serial_and_components() {
 async fn a_mac_running_deploy_is_brought_in() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET).seed(seed).undeclared().start().await;
-        assert_matches!(sim.deploy(Consent::Yes).await.exit, Ok(Exit::Converged));
+        assert_matches!(sim.run(Verb::Deploy { locket: None, yes: true }).await.exit, Ok(Exit::Converged));
         let declaration = sim.declaration();
         let system = declaration.hosts[&LAPTOP]
             .system
@@ -257,7 +284,7 @@ async fn a_mac_running_deploy_is_brought_in() {
 #[tokio::test(start_paused = true)]
 async fn cost_notes_an_account_with_no_billing_export() {
     let sim = Sim::new(LOCKET).await;
-    let shown = sim.cost().await;
+    let shown = sim.run(Verb::Cost { locket: None }).await;
     assert_matches!(shown.exit, Ok(Exit::Converged));
     expect![[r#"
         google-cloud acme

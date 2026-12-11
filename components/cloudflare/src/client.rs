@@ -4,7 +4,7 @@ use std::fmt;
 
 use bytes::Bytes;
 use http::{Method, StatusCode};
-use locket::http::Answer;
+use provider::http::Answer;
 use locket::schema::{Error, Result};
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::Value;
@@ -50,8 +50,8 @@ impl Client {
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
-        let request = locket::http::request(method, url.as_str(), &self.token, body)?;
-        locket::http::send(request).await
+        let request = provider::http::request(method, url.as_str(), &self.token, body)?;
+        provider::http::send(request).await
     }
 
     /// Sends `method` to `path` with `query` and `body`, and returns the answer.
@@ -129,7 +129,7 @@ impl Client {
     /// it.
     pub(crate) async fn set_setting(&self, zone: &str, id: &str, value: &Value) -> Result<Setting> {
         let path = format!("zones/{zone}/settings/{id}");
-        let body = locket::http::json(&serde_json::json!({ "value": value }));
+        let body = provider::http::json(&serde_json::json!({ "value": value }));
         Ok(self.call(Method::PATCH, &path, &[], body).await?.result)
     }
 
@@ -146,7 +146,7 @@ impl Client {
     /// Cloudflare then holds them.
     pub(crate) async fn put_bot_management(&self, zone: &str, fields: &Value) -> Result<Value> {
         let path = format!("zones/{zone}/bot_management");
-        let body = locket::http::json(fields);
+        let body = provider::http::json(fields);
         Ok(self.call(Method::PUT, &path, &[], body).await?.result)
     }
 
@@ -162,7 +162,7 @@ impl Client {
         record: &WriteRecord,
     ) -> Result<DnsRecord> {
         let path = format!("zones/{zone}/dns_records");
-        let body = locket::http::json(record);
+        let body = provider::http::json(record);
         Ok(self.call(Method::POST, &path, &[], body).await?.result)
     }
 
@@ -175,7 +175,7 @@ impl Client {
         record: &WriteRecord,
     ) -> Result<DnsRecord> {
         let path = format!("zones/{zone}/dns_records/{id}");
-        let body = locket::http::json(record);
+        let body = provider::http::json(record);
         Ok(self.call(Method::PATCH, &path, &[], body).await?.result)
     }
 

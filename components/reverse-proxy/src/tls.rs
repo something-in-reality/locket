@@ -50,7 +50,9 @@ impl Certificates {
         let (mut named, mut challenges, mut refused) = (Served::new(), Served::new(), Vec::new());
         for Certificate { name, chain, .. } in own {
             let Some(chain) = chain else { continue };
-            match made(&held.named, name, chain, || certified(chain, Named::new(name)?)) {
+            match made(&held.named, name, chain, || {
+                certified(chain, Named::new(name)?)
+            }) {
                 Ok(served) => {
                     named.insert(name.clone(), served);
                 }

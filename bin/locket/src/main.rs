@@ -20,7 +20,7 @@ fn main() -> ExitCode {
         .context("failed to start the runtime")
         .and_then(|runtime| {
             let ran = runtime.block_on(async {
-                let machine = Machine::this()?;
+                let machine = Machine::this();
                 tokio::select! {
                     exit = locket_cli::run(arguments, &machine) => exit,
                     interrupted = tokio::signal::ctrl_c() => {

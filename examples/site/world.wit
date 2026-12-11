@@ -1,12 +1,12 @@
 package verify:site-component;
 
-/// The pages of the verification tool: the proofs of `verify:proofs@1`, a form that asks
-/// `verify:prover` for a proof, and each transcript of `verify:transcripts@1`.
+/// The pages of the verification tool: the proofs of `verify:proofs@1`, which `run` folds, a
+/// form that asks `verify:prover` for a proof, and each transcript of `verify:transcripts@1`.
 world site {
     import verify:prover/prover@1.0.0;
-    import locket:keyvalue/store@0.1.0;
-    import locket:keyvalue/batch@0.1.0;
+    import locket:log/log@1.0.0;
     import locket:blobstore/blobstore@0.1.0;
 
+    export wasi:cli/run@0.3.2;
     export wasi:http/handler@0.3.2;
 }

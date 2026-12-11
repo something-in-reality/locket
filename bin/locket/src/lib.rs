@@ -39,12 +39,13 @@ mod watch;
 pub use crate::cost::cost;
 pub use crate::deploy::{Consent, Refusal, deploy};
 pub use crate::files::write as seal;
-pub use crate::machine::{Kernels, Machine, Terminal};
-pub use crate::operator::{Address, Opened, Operator, Within};
-pub use crate::release::{Release, WASM, world};
+pub use crate::machine::{Kernels, Machine, Terminal, Unset};
+pub use crate::operator::{Address, Opened, Operator};
+pub use crate::release::{Release, world};
 pub use crate::watch::{Moment, QUIET, Shown, status};
 
 use crate::line::{Line, Mark, counted};
+use crate::operator::Within;
 use crate::watch::Query;
 
 /// Run your machines and accounts
@@ -186,7 +187,7 @@ pub enum KeyAction {
 /// Returns a [`Refusal`] where the command refuses before anything outside the locket changes,
 /// and the errors of the key, the files, nix, the operator's kernel and the terminal.
 pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit> {
-    let within = Within::new(arguments.directory, &machine.working)?;
+    let within = Within::new(arguments.directory, &machine.working);
     let mut out = machine.terminal.out();
     let out = &mut *out;
     match arguments.verb {

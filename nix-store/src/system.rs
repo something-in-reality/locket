@@ -14,8 +14,9 @@ use std::str::FromStr;
 use locket::proc::proc::Command;
 use locket::schema::Name;
 use locket::schema::declaration::Declaration;
+use locket::schema::log::{Start, Table};
 use locket::schema::nix::{Due, Stage, StorePath, Switch, due};
-use locket::{Cas, Process, Topic};
+use locket::{Process, Subscription, Topic};
 
 use crate::store;
 use crate::{Error, Result};
@@ -138,7 +139,7 @@ pub async fn imaged(
     host: &str,
     target: &Target,
     stage: Option<&Stage>,
-    switches: Switches,
+    switches: &mut Switches,
 ) -> Result<bool> {
     let stage = match stage {
         Some(Stage::Done(_)) => return Ok(false),
@@ -205,57 +206,68 @@ impl Links {
     }
 }
 
-/// The host's newest switch as read, which the next switch published is conditional on.
+/// The host's switches on `locket:switch@3`, folded as they change: its newest, which the next
+/// switch published is conditional on.
 #[derive(Debug)]
 pub struct Switches {
-    topic: Topic<Switch>,
     host: Name,
-    cas: Cas<Switch>,
+    subscription: Subscription<Switch>,
+    table: Table<Switch>,
 }
 
 impl Switches {
-    /// Reads the newest switch of `host`.
+    /// Subscribes to the switches of `host`, and folds them as they stand.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Locket`] where the log cannot answer, or the component is not granted to
     /// read `locket:switch@3`.
     pub async fn read(host: &Name) -> Result<Switches> {
-        let topic = Topic::<Switch>::open().await?;
-        let cas = topic.cas(host).await?;
+        let topic = Topic::<Switch>::new();
+        let mut subscription = topic.subscribe_key(host, Start::Newest).await?;
+        let mut table = Table::default();
+        subscription.changed(&mut table).await?;
         Ok(Switches {
-            topic,
             host: host.clone(),
-            cas,
+            subscription,
+            table,
         })
     }
 
     /// Returns the host's newest switch; `None` where it has none.
     pub fn last(&self) -> Option<&Switch> {
-        self.cas.current()
+        let newest = self.table.get(self.host.as_str());
+        newest.and_then(|event| event.value.as_ref())
     }
 
-    /// Publishes the switch toward `target` at `stage`, where the host's newest switch is still
-    /// the one read, and returns whether it was.
+    /// Publishes the switch toward `target` at `stage`, where the host's newest switch is
+    /// [`last`](Switches::last), and returns whether it was. `last` is then the switch published,
+    /// or, after a conflict, the host's newest as it is read again.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Locket`] where the log cannot take it: a `log` host is unreachable, or
-    /// the component is not granted to produce `locket:switch@3`.
-    pub async fn publish(self, target: &Target, stage: Stage) -> Result<bool> {
+    /// the component is not granted to write `locket:switch@3`.
+    pub async fn publish(&mut self, target: &Target, stage: Stage) -> Result<bool> {
         let switch = Switch {
-            host: self.host,
+            host: self.host.clone(),
             serial: target.serial,
             system: target.system.clone(),
             stage,
         };
-        Ok(self.topic.swap(self.cas, &switch).await?.is_ok())
+        let when = self.table.when(self.host.as_str());
+        let appended = Topic::<Switch>::new().set_when(&switch, when).await?;
+        match appended {
+            Ok(offset) => self.subscription.reach(&mut self.table, offset).await?,
+            Err(_) => *self = Switches::read(&self.host).await?,
+        }
+        Ok(appended.is_ok())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use schema_test::test::{GUEST, declaration, path};
+    use locket::schema::test::{GUEST, declaration, path};
 
     use super::*;
 

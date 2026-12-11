@@ -2,7 +2,7 @@
 
 use std::io;
 
-use schema::declaration::Use;
+use schema::declaration::Mode;
 use schema::{Principal, TopicName};
 use serde::{Deserialize, Serialize};
 
@@ -26,15 +26,15 @@ pub enum Error {
         /// The offset of the key's newest event, or `None` where the key holds none.
         newest: Option<Offset>,
     },
-    /// The author is not granted the topic for the use.
+    /// The author is not granted to reach the topic so.
     #[error("{author} may not {how} `{topic}`")]
     PermissionDenied {
         /// Who asked.
         author: Principal,
         /// The topic.
         topic: TopicName,
-        /// The use it was asked for.
-        how: Use,
+        /// How it asked to reach it.
+        how: Mode,
     },
     /// No log host that leads answered in time. An append that ends so may still be appended.
     #[error("log unavailable")]
@@ -93,8 +93,8 @@ pub(crate) enum Failure {
         author: Principal,
         /// The topic.
         topic: TopicName,
-        /// The use it was asked for.
-        how: Use,
+        /// How it asked to reach it.
+        how: Mode,
     },
     /// As [`Error::Rejected`].
     Rejected(String),
@@ -157,7 +157,7 @@ mod tests {
             Error::PermissionDenied {
                 author: Principal::Anonymous,
                 topic,
-                how: Use::Produce,
+                how: Mode::Write,
             },
             Error::unavailable("no log host answered"),
             Error::Rejected(String::from("refused")),

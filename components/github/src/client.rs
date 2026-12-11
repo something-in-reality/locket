@@ -4,7 +4,7 @@ use std::fmt;
 
 use bytes::Bytes;
 use http::{Method, StatusCode, header};
-use locket::http::Answer;
+use provider::http::Answer;
 use locket::schema::{Error, Result};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -52,8 +52,8 @@ impl Client {
 
     /// Sends `method` to `url` with `body` as JSON, and returns the answer, whatever its status.
     async fn send(&self, method: Method, url: &str, body: Option<&Value>) -> Result<Answer> {
-        let body = body.map_or_else(Bytes::new, locket::http::json);
-        let mut request = locket::http::request(method, url, &self.token, body)?;
+        let body = body.map_or_else(Bytes::new, provider::http::json);
+        let mut request = provider::http::request(method, url, &self.token, body)?;
         let headers = request.headers_mut();
         headers.insert(
             header::ACCEPT,
@@ -63,7 +63,7 @@ impl Client {
             "x-github-api-version",
             header::HeaderValue::from_static(VERSION),
         );
-        locket::http::send(request).await
+        provider::http::send(request).await
     }
 
     /// Returns the URL of `route` of the API.

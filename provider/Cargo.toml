@@ -1,6 +1,6 @@
 [package]
 name = "locket-provider"
-description = "What locket's providers share: the plan, a machine's image and its credential"
+description = "What locket's providers share: the plan, a vendor's REST API, a machine's image and its credential"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -11,7 +11,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-locket.workspace = true
+# Requests through `wasi:http/client`, which `http` builds on.
+locket = { workspace = true, features = ["http"] }
+bytes.workspace = true
+http.workspace = true
 wasip3.workspace = true
 ruzstd.workspace = true
 fatfs.workspace = true

@@ -7,6 +7,7 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures::channel::oneshot;
@@ -22,8 +23,8 @@ use wasip3::clocks::monotonic_clock;
 use crate::plan::LEASE;
 use crate::{Error, order as failed};
 
-/// How long to wait between two polls of an order, in nanoseconds.
-const POLL: u64 = 1_000_000_000;
+/// How long to wait between two polls of an order.
+const POLL: Duration = Duration::from_secs(1);
 
 /// instant-acme's transport: `wasi:http/client`.
 ///
@@ -55,13 +56,10 @@ async fn send(
     let (parts, body) = request.into_parts();
     let Ok(body) = body.collect().await;
     let request = http::Request::from_parts(parts, body.to_bytes());
-    let answer = client::send(request)
+    let response = client::send(request)
         .await
         .map_err(|error| instant_acme::Error::Other(Box::new(error)))?;
-    let mut response = http::Response::new(Full::new(answer.body));
-    *response.status_mut() = answer.status;
-    *response.headers_mut() = answer.headers;
-    Ok(BytesResponse::from(response))
+    Ok(BytesResponse::from(response.map(Full::new)))
 }
 
 /// An account at an ACME directory.
@@ -211,7 +209,7 @@ impl Pending {
     }
 }
 
-/// Waits [`POLL`], by `wasi:clocks`.
+/// Waits [`POLL`].
 ///
 /// # Errors
 ///
@@ -220,7 +218,7 @@ async fn pause(deadline: u64) -> Result<(), Error> {
     if monotonic_clock::now() >= deadline {
         return Err(stopped("order", "order timed out"));
     }
-    monotonic_clock::wait_for(POLL).await;
+    locket::sleep(POLL).await;
     Ok(())
 }
 

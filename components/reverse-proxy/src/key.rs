@@ -66,7 +66,10 @@ impl Named {
     pub(crate) fn new(name: &str) -> Result<Named, Error> {
         let jwk = identity::key(name).map_err(locket::schema::Error::from)?;
         let public = public(&jwk)?;
-        let point = VerifyingKey::from(public).to_sec1_point(false).as_bytes().to_vec();
+        let point = VerifyingKey::from(public)
+            .to_sec1_point(false)
+            .as_bytes()
+            .to_vec();
         let info = public
             .to_public_key_der()
             .map_err(crate::order("named key"))?

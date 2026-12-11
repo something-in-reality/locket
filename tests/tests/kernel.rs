@@ -2,7 +2,7 @@
 //! fails is restarted, and a host runs exactly what the newest signed declaration states.
 
 use std::assert_matches;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -15,7 +15,7 @@ use locket_test::guests::verify::prover::prover::{Check, Proof, Prove, Workload}
 use locket_test::{LOCKET, Sim, seeds};
 use log::Start;
 use schema::certificate::{self, Certificate};
-use schema::declaration::{Component, Grants, Mode, Platform, Signed, Source, Use};
+use schema::declaration::{Component, Grants, Mode, Platform, Signed, Source};
 use schema::kernel::{Declare, Declared, Diagnostic, Ended, State, Status};
 use schema::log::Table;
 use schema::native;
@@ -252,7 +252,7 @@ async fn a_component_whose_file_is_absent_is_missing() {
     let file = sim
         .root(&CLOUD)
         .join(path.0.trim_start_matches('/'))
-        .join(locket_cli::WASM);
+        .join(schema::declaration::WASM);
     assert_eq!(
         missing,
         State::Missing {
@@ -516,7 +516,7 @@ async fn a_host_is_reached_at_the_id_the_key_derives() {
 #[tokio::test(start_paused = true)]
 async fn a_component_folds_a_topic_as_the_kernel_does() {
     let sim = Sim::builder(LOCKET).release(&[]).start().await;
-    let topics = BTreeMap::from([(Certificate::TOPIC, BTreeSet::from([Use::Read]))]);
+    let topics = BTreeMap::from([(Certificate::TOPIC, Mode::Read)]);
     let grants = Grants {
         topics,
         ..Grants::default()

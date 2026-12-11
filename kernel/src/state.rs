@@ -38,8 +38,9 @@ pub(crate) struct State {
     /// The hooks of an imported `wasi:http/handler`: the kernel, which routes by name.
     router: web::Router,
     config: WasiConfigVariables,
-    /// What `log` reaches: the topics its grant names, as the component reads and writes them.
-    pub(crate) log: log::Context,
+    /// What `log` reaches: the log as the component reaches it, held to its grant by the `log`
+    /// host.
+    pub(crate) log: log::Log,
     /// What `object` reaches: the containers its grant names.
     pub(crate) object: object::Context,
     /// What `locket:identity` signs with: the component's key, within its grant's audiences.
@@ -76,12 +77,6 @@ impl fmt::Debug for State {
 }
 
 impl State {
-    /// Returns the instance's resource table: where native code that calls an export pushes the
-    /// resources it hands the instance.
-    pub(crate) fn table(&mut self) -> &mut ResourceTable {
-        &mut self.table
-    }
-
     /// Returns the state of the `generation`th instance of the component `name`, which
     /// `component` states in `declaration`, on `inner`'s host.
     ///
@@ -147,9 +142,7 @@ impl State {
                 component: name.clone(),
             },
             config: crate::setting::variables(&inner.identity, declaration, name, component)?,
-            log: natives
-                .log
-                .context(principal.clone(), grants.topics.clone()),
+            log: natives.log.log(principal.clone()),
             object: natives.object.context(principal, grants.containers.clone()),
             identity: Signer::new(inner, name, Some(grants.audiences.clone())),
             proc: proc::Granted::new(&grants.proc, natives.proc.clone()),
@@ -260,7 +253,7 @@ pub(crate) fn linker(
     }
     if natives.contains(native::LOG) {
         log::add_to_linker(&mut linker, |state: &mut State| {
-            log::View::new(&mut state.table, &state.log)
+            log::View::new(&state.log)
         })?;
     }
     if natives.contains(native::OBJECT) {

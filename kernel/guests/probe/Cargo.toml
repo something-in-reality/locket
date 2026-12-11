@@ -1,5 +1,5 @@
 # Exports `test:probe/probe`: each function uses one import of its world and answers what the
-# import answered; and `locket:keyvalue/watcher`, which keeps what it is told.
+# import answered.
 [package]
 name = "guest-probe"
 edition.workspace = true

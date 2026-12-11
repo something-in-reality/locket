@@ -6,7 +6,7 @@ use std::io::{self, BufRead as _, IsTerminal as _, Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use identity::{Locket, RelayUrl, Seed};
@@ -46,16 +46,18 @@ pub struct Machine {
     /// The directory the command runs in.
     pub working: PathBuf,
     /// The key's file.
-    pub key: PathBuf,
+    pub key: Result<PathBuf, Unset>,
     /// The user a shell is opened as where the target names none.
-    pub user: Option<String>,
+    pub user: Result<String, Unset>,
     /// Runs its programs: `nix`, `nix-store`, `sudo`.
     pub proc: Arc<dyn Proc>,
-    /// The directories of the operator's kernels: a path a grant names is under `root`, and each
-    /// locket's state is `state/<locket>`.
-    pub directories: Directories,
+    /// The directory its paths are under: a path a grant names, a store path nix prints, the
+    /// host file.
+    pub root: PathBuf,
+    /// The directory of the operator's kernels' state: each locket's is `<state>/<locket>`.
+    pub state: Result<PathBuf, Unset>,
     /// The release the command is installed with.
-    pub release: Release,
+    pub release: Result<Release, Unset>,
     /// Makes the operator's kernel: its endpoint, wall clock, seed and internet.
     pub kernels: Kernels,
     /// The terminal a person runs the command at.
@@ -85,17 +87,31 @@ pub trait Terminal: Send + Sync {
     fn is_terminal(&self) -> bool;
 }
 
+/// A part of the machine its environment does not state, which a command that uses it refuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Unset {
+    /// Neither `$LOCKET_KEY_FILE` nor the home directory is known.
+    #[error("no home directory, and no `$LOCKET_KEY_FILE`")]
+    Key,
+    /// `$USER` is not set.
+    #[error("no user named and `$USER` is not set")]
+    User,
+    /// Neither `$XDG_STATE_HOME` nor the home directory is known.
+    #[error("no home directory for the kernel's state")]
+    State,
+    /// `LOCKET_COMPONENTS` is not set.
+    #[error("no release: `LOCKET_COMPONENTS` is not set")]
+    Release,
+}
+
 impl Machine {
     /// Returns the machine this process runs on: its node name and system, the working
-    /// directory, `$LOCKET_KEY_FILE` or `~/.config/locket/key`, `$USER`, `$XDG_STATE_HOME` or
-    /// `~/.local/state`, the release `LOCKET_COMPONENTS` and `LOCKET_FLAKE` name, the system's
-    /// programs, a kernel on iroh, and standard input, output and error.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error where the working directory does not read, no home directory is known
-    /// for the key or the kernels' state, or `LOCKET_COMPONENTS` is not set.
-    pub fn this() -> Result<Machine> {
+    /// directory, `$LOCKET_KEY_FILE` or `~/.config/locket/key`, `$USER`, `/`, `$XDG_STATE_HOME`
+    /// or `~/.local/state`, the release `LOCKET_COMPONENTS` and `LOCKET_FLAKE` name, the
+    /// system's programs, a kernel on iroh, and standard input, output and error. A part the
+    /// environment does not state is [`Unset`].
+    #[must_use]
+    pub fn this() -> Machine {
         let uname = rustix::system::uname();
         let nodename = uname.nodename().to_string_lossy();
         let name = nodename.split('.').next().unwrap_or_default();
@@ -120,28 +136,26 @@ impl Machine {
             }
             .boxed()
         });
-        Ok(Machine {
+        Machine {
             name: name.to_ascii_lowercase(),
             system: format!("{}-{os}", std::env::consts::ARCH),
-            working: std::env::current_dir().context("failed to read the working directory")?,
-            key: key()?,
-            user: std::env::var("USER").ok(),
+            working: PathBuf::from("."),
+            key: key(),
+            user: std::env::var("USER").map_err(|_| Unset::User),
             proc: Arc::new(kernel::SystemProc),
-            directories: Directories {
-                root: "/".into(),
-                state: state()?,
-            },
-            release: release()?,
+            root: PathBuf::from("/"),
+            state: state(),
+            release: release(),
             kernels,
             terminal: Arc::new(Stdio),
-        })
+        }
     }
 
     /// Returns nix, as the machine runs it.
     pub(crate) fn nix(&self) -> Nix<'_> {
         Nix {
             proc: &*self.proc,
-            root: &self.directories.root,
+            root: &self.root,
         }
     }
 
@@ -178,7 +192,7 @@ impl Machine {
         let relative = Path::new(HostFile::PATH)
             .strip_prefix("/")
             .expect("the host file's path is absolute");
-        let path = self.directories.root.join(relative);
+        let path = self.root.join(relative);
         let text = match std::fs::read_to_string(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             read => read.with_context(|| format!("failed to read `{}`", path.display()))?,
@@ -195,40 +209,41 @@ impl std::fmt::Debug for Machine {
             .field("working", &self.working)
             .field("key", &self.key)
             .field("user", &self.user)
-            .field("directories", &self.directories)
+            .field("root", &self.root)
+            .field("state", &self.state)
             .field("release", &self.release)
             .finish_non_exhaustive()
     }
 }
 
 /// Returns the path of the key's file: `$LOCKET_KEY_FILE`, or `~/.config/locket/key`.
-fn key() -> Result<PathBuf> {
+fn key() -> Result<PathBuf, Unset> {
     if let Some(path) = std::env::var_os("LOCKET_KEY_FILE") {
         return Ok(path.into());
     }
-    let home = std::env::home_dir().context("no home directory, and no `$LOCKET_KEY_FILE`")?;
+    let home = std::env::home_dir().ok_or(Unset::Key)?;
     Ok(home.join(".config/locket/key"))
 }
 
 /// Returns the directory of the operator's kernels' state: `locket` in `$XDG_STATE_HOME`, or in
 /// `~/.local/state`.
-fn state() -> Result<PathBuf> {
+fn state() -> Result<PathBuf, Unset> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|directory| directory.is_absolute())
         .or_else(|| std::env::home_dir().map(|home| home.join(".local/state")))
-        .ok_or_else(|| anyhow!("no home directory for the kernel's state"))?;
+        .ok_or(Unset::State)?;
     Ok(base.join("locket"))
 }
 
 /// Returns the release this build of `locket` is installed with: the components of the
 /// directory `LOCKET_COMPONENTS` names, and the flake `LOCKET_FLAKE` names, each as built or else
 /// as set.
-fn release() -> Result<Release> {
+fn release() -> Result<Release, Unset> {
     let components = option_env!("LOCKET_COMPONENTS")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("LOCKET_COMPONENTS").map(PathBuf::from))
-        .context("no release: `LOCKET_COMPONENTS` is not set")?;
+        .ok_or(Unset::Release)?;
     let flake = option_env!("LOCKET_FLAKE")
         .map(str::to_owned)
         .or_else(|| std::env::var("LOCKET_FLAKE").ok());

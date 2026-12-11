@@ -4,7 +4,7 @@
 use std::assert_matches;
 
 use locket_test::guests::verify::prover::prover::{Check, Proof};
-use locket_test::{Consent, Exit, LOCKET, Op, Sim, seeds};
+use locket_test::{Exit, LOCKET, Op, Sim, Verb, seeds};
 use schema::Placement;
 use schema::kernel::{State, Status};
 use schema::nix::Switch;
@@ -14,7 +14,7 @@ use schema::test::{CLOUD, GUEST, LAPTOP};
 async fn a_deploy_converges_every_host_on_the_declaration() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET).seed(seed).undeclared().start().await;
-        assert_matches!(sim.deploy(Consent::Yes).await.exit, Ok(Exit::Converged));
+        assert_matches!(sim.run(Verb::Deploy { locket: None, yes: true }).await.exit, Ok(Exit::Converged));
         let declaration = sim.declaration();
         for host in [LAPTOP, GUEST, CLOUD] {
             let status = schema::test::status(&declaration, &host);
@@ -30,7 +30,7 @@ async fn a_deploy_switches_only_hosts_whose_system_changed() {
         sim.until(async || sim.newest::<Status>(&LAPTOP).await)
             .await;
         let new = sim.nix().change(&GUEST);
-        sim.deploy(Consent::Yes).await;
+        sim.run(Verb::Deploy { locket: None, yes: true }).await;
         assert!(sim.machine(&GUEST).ops().contains(&Op::Activated(new.path)));
         assert_eq!(sim.machine(&LAPTOP).ops(), []);
         assert_eq!(sim.machine(&CLOUD).ops(), []);
@@ -66,7 +66,7 @@ async fn a_request_answers_the_same_on_this_host_or_another() {
 async fn a_host_made_again_converges_at_the_next_deploy() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET).seed(seed).undeclared().start().await;
-        sim.deploy(Consent::Yes).await;
+        sim.run(Verb::Deploy { locket: None, yes: true }).await;
         let declaration = sim.declaration();
         let system = declaration.hosts[&GUEST]
             .system
@@ -74,7 +74,7 @@ async fn a_host_made_again_converges_at_the_next_deploy() {
             .expect("a system")
             .path;
         sim.lose(&GUEST).await;
-        sim.deploy(Consent::Yes).await;
+        sim.run(Verb::Deploy { locket: None, yes: true }).await;
         let guest = sim.machine(&GUEST);
         sim.until(async || (guest.state().current == system).then_some(()))
             .await;

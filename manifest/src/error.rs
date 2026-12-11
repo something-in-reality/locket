@@ -1,6 +1,5 @@
 //! Why the files state no declaration.
 
-use schema::declaration::Use;
 use schema::{Hostname, Name, TopicName};
 
 use crate::{SecretFile, SecretName};
@@ -198,16 +197,5 @@ pub enum Error {
         component: Name,
         /// The topic.
         topic: TopicName,
-    },
-    /// A component is granted to watch a topic, and does not export the handler it would be told
-    /// the topic's events through.
-    #[error("`{component}` is granted to {how} `{topic}`, and does not export its handler")]
-    Unhandled {
-        /// The component.
-        component: Name,
-        /// The topic.
-        topic: TopicName,
-        /// How it is granted the topic.
-        how: Use,
     },
 }

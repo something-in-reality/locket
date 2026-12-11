@@ -1,6 +1,6 @@
 //! GitHub's REST API, as far as owners, organizations, memberships and repositories.
 
-use locket::http::Reason;
+use provider::http::Reason;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 

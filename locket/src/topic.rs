@@ -3,7 +3,9 @@
 //! [`Table`](schema::log::Table) folds.
 
 use std::fmt;
+use std::future::Future;
 use std::marker::PhantomData;
+use std::pin::Pin;
 
 use schema::log::{Conflict, Item, Offset, Put, Record, Start, Table, When};
 use schema::{Error, Event, Placement, Principal, Result};
@@ -193,11 +195,26 @@ fn unconditional(appended: std::result::Result<Offset, Conflict>) -> Result<Offs
 /// A subscription to `E`'s topic: each [`Item`] of it, which [`Subscription::changed`] folds
 /// into a [`Table`]. Across the loss of a `log` host the kernel resumes it, with no item
 /// repeated; dropped, it ends.
+///
+/// Its methods are cancel safe: the read of an item outlives the call that began it, so a call
+/// dropped before it returns loses no item, and the next call takes the item up.
 pub struct Subscription<E> {
-    items: StreamReader<wit::Item>,
+    /// The read of the next item; `None` once the items have ended.
+    read: Option<Read>,
     /// How the subscription ended, read once its items end.
     end: Option<FutureReader<std::result::Result<(), Refusal>>>,
     event: PhantomData<fn() -> E>,
+}
+
+/// The read of a stream's next item: the stream again, and the item, `None` at its end.
+type Read = Pin<Box<dyn Future<Output = (StreamReader<wit::Item>, Option<wit::Item>)> + Send>>;
+
+/// Returns the read of the next item of `items`.
+fn read(mut items: StreamReader<wit::Item>) -> Read {
+    Box::pin(async move {
+        let item = items.next().await;
+        (items, item)
+    })
 }
 
 impl<E: Event> fmt::Debug for Subscription<E> {
@@ -215,7 +232,7 @@ impl<E: Event> Subscription<E> {
         };
         let (items, end) = wit::subscribe(E::TOPIC.to_string(), key, start).await?;
         Ok(Subscription {
-            items,
+            read: Some(read(items)),
             end: Some(end),
             event: PhantomData,
         })
@@ -228,8 +245,12 @@ impl<E: Event> Subscription<E> {
     /// Returns [`Error::Reject`] once the subscription has ended: a newer declaration no longer
     /// lets the component read the topic.
     pub async fn next(&mut self) -> Result<Item> {
-        if let Some(item) = self.items.next().await {
-            return Ok(item_of::<E>(item));
+        if let Some(reading) = &mut self.read {
+            let (items, item) = reading.await;
+            self.read = item.is_some().then(|| read(items));
+            if let Some(item) = item {
+                return Ok(item_of::<E>(item));
+            }
         }
         if let Some(end) = self.end.take() {
             end.await?;
@@ -239,7 +260,8 @@ impl<E: Event> Subscription<E> {
 
     /// Folds each item into `table` up to the next bookmark: `table` then holds the topic as it
     /// stood. An event whose value is no `E` is folded as [`Table::apply`] folds it, and written
-    /// to standard error.
+    /// to standard error. A call dropped before it returns leaves `table` with the items folded
+    /// so far, and a later call folds on to the bookmark.
     ///
     /// # Errors
     ///

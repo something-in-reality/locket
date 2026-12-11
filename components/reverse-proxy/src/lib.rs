@@ -11,8 +11,10 @@
 //! passed to the relay. The HTTP port redirects to HTTPS. On every host, its exported
 //! `wasi:http/handler` answers the edge's `CONNECT` of a hostname of its own host ([`connect`]).
 //!
-//! Told each change of `locket:declaration@2` and `locket:certificate@1`, and at least every
-//! fifteen minutes, an edge reads both again. A certificate is its host's alone: the edge serves
+//! `run` subscribes to `locket:declaration@3`, and holds the newest declaration the locket's key
+//! signed for the exported handler. Once the declaration lists the host among the edges, it
+//! subscribes to `locket:certificate@1` too, and reconciles at each change of either topic, at
+//! the end of each of its orders, and at least every fifteen minutes. A certificate is its host's alone: the edge serves
 //! the certificates the topic holds for its own host, and orders by ACME, from the directory of
 //! its setting [`ACME`], each name it terminates and the relay's that it has no certificate of,
 //! or one with a third of its validity left, publishing the order's TLS-ALPN-01 challenge and
@@ -39,32 +41,33 @@ mod tls;
 use std::cell::RefCell;
 
 use std::convert::Infallible;
-use std::pin::{Pin, pin};
+use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use bindings::exports::locket::keyvalue::watcher;
 use bindings::exports::wasi::cli::run;
 use bindings::exports::wasi::http::handler;
-use futures::StreamExt as _;
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use futures::{FutureExt as _, StreamExt as _};
 
-use locket::keyvalue::store::Bucket;
 use locket::schema::certificate::{self, Certificate};
 use locket::schema::declaration::Declaration;
 use locket::schema::identity::{Id, Locket};
+use locket::schema::log::{Offset, Start, Table};
 use locket::schema::{Name, Report};
-use locket::{Topic, declaration, optional_setting, setting};
-use wasip3::clocks::{monotonic_clock, system_clock};
+use locket::{Declarations, Subscription, Topic, optional_setting, setting};
+use tokio::sync::watch;
+use wasip3::clocks::system_clock;
 use wasip3::http::types::{ErrorCode, Request, Response};
 
 use acme::{Acme, Pending};
 use edge::{Edge, Ports};
 use key::Named;
-use rustls::pki_types::PrivatePkcs8KeyDer;
 use plan::{LEASE, State};
 use relay::{Admitted, Relay};
 use routes::Routes;
+use rustls::pki_types::PrivatePkcs8KeyDer;
 use tls::Certificates;
 
 /// The setting that holds the URL of the ACME directory certificates are ordered from.
@@ -193,19 +196,26 @@ fn now() -> u64 {
     u64::try_from(system_clock::now().seconds).unwrap_or(0)
 }
 
-/// What wakes the controller, once `run` has made it. A static, not a thread local: each
-/// component-model task, the watcher's calls and `run`, holds thread locals of its own.
-static WAKE: OnceLock<UnboundedSender<()>> = OnceLock::new();
+/// The declaration `run` holds: the newest of `locket:declaration@3` the locket's key signed. A
+/// static, not a thread local: each component-model task, `run` and each request, holds thread
+/// locals of its own.
+static DECLARATION: Mutex<Option<Arc<Declaration>>> = Mutex::new(None);
 
-/// Wakes the controller, where `run` has made it; before, `run`'s first round reads the topics.
-fn wake() {
-    if let Some(wake) = WAKE.get() {
-        let _ = wake.unbounded_send(());
-    }
+/// Returns the declaration `run` holds.
+fn declared() -> Option<Arc<Declaration>> {
+    let held = DECLARATION.lock().unwrap_or_else(PoisonError::into_inner);
+    held.clone()
 }
 
-/// The component: it exports `wasi:cli/run`, `locket:keyvalue/watcher` and
-/// `wasi:http/handler`.
+/// Holds `declaration` as [`DECLARATION`], and returns it.
+fn hold(declaration: Declaration) -> Arc<Declaration> {
+    let declaration = Arc::new(declaration);
+    let mut held = DECLARATION.lock().unwrap_or_else(PoisonError::into_inner);
+    *held = Some(Arc::clone(&declaration));
+    declaration
+}
+
+/// The component: it exports `wasi:cli/run` and `wasi:http/handler`.
 struct ReverseProxy;
 
 impl run::Guest for ReverseProxy {
@@ -219,37 +229,31 @@ impl run::Guest for ReverseProxy {
     }
 }
 
-impl watcher::Guest for ReverseProxy {
-    async fn on_set(_: Bucket, _: String, _: Vec<u8>) {
-        wake();
-    }
-
-    async fn on_delete(_: Bucket, _: String) {
-        wake();
-    }
-}
-
 impl handler::Guest for ReverseProxy {
-    /// Answers the edge's `CONNECT` of a name of this host ([`connect::answer`]).
+    /// Answers the edge's `CONNECT` of a name of this host ([`connect::answer`]), as the
+    /// declaration `run` holds states it.
     async fn handle(request: Request) -> Result<Response, ErrorCode> {
         let host: Name = setting(locket::schema::setting::HOST)
             .map_err(|error| ErrorCode::InternalError(Some(error.to_string())))?;
-        let declaration = declaration()
-            .await
-            .map_err(|error| ErrorCode::InternalError(Some(error.to_string())))?;
-        connect::answer(request, &host, declaration.as_ref()).await
+        connect::answer(request, &host, declared().as_deref()).await
     }
 }
 
-/// Waits until the declaration lists this host among the edges, then serves the edge's ports
-/// and holds its certificates until a listener ends or the host is no longer an edge.
+/// Subscribes to the declaration and waits until it lists this host among the edges, then
+/// subscribes to the certificates, serves the edge's ports and holds its certificates until a
+/// listener ends, a subscription ends, or the host is no longer an edge.
 async fn serve() -> Result<Infallible, Error> {
     let settings = Settings::read()?;
-    let (sender, mut woken) = mpsc::unbounded();
-    WAKE.set(sender).expect("an instance runs once");
-    while !edges(declaration().await?.as_ref(), &settings.host) {
-        woken.next().await;
+    let mut declarations = locket::declarations().await?;
+    loop {
+        let declaration = hold(declarations.next().await?);
+        if edges(Some(&*declaration), &settings.host) {
+            break;
+        }
     }
+    let mut certified = Topic::<Certificate>::new().subscribe(Start::Newest).await?;
+    let mut held = Table::default();
+    certified.changed(&mut held).await?;
     let certificates = Arc::new(Certificates::default());
     let (ended, mut listeners) = mpsc::unbounded();
     let edge = Rc::new(Edge::new(
@@ -259,6 +263,7 @@ async fn serve() -> Result<Infallible, Error> {
     ));
     edge.route(Routes::new(None, &settings.host, settings.ports, None))?;
     let admitted = Rc::new(Admitted::new(settings.locket));
+    let (ordered, orders) = mpsc::unbounded();
     let controller = Rc::new(Controller {
         host: settings.host.clone(),
         acme: settings.acme,
@@ -270,6 +275,8 @@ async fn serve() -> Result<Infallible, Error> {
         certificates,
         account: RefCell::new(None),
         state: RefCell::new(State::new(&settings.host)),
+        planned: watch::Sender::new(Offset::default()),
+        ordered,
     });
     let ended = async move {
         match listeners.next().await {
@@ -277,8 +284,10 @@ async fn serve() -> Result<Infallible, Error> {
             None => std::future::pending().await,
         }
     };
-    let mut stopping: Vec<Pin<Box<dyn Future<Output = Error>>>> =
-        vec![Box::pin(ended), Box::pin(controller.reconcile(woken))];
+    let mut stopping: Vec<Pin<Box<dyn Future<Output = Error>>>> = vec![
+        Box::pin(ended),
+        Box::pin(controller.reconcile(declarations, certified, held, orders)),
+    ];
     if let Some(relay) = settings.relay {
         stopping.push(Box::pin(relay::admit(admitted, relay.access)));
     }
@@ -308,15 +317,27 @@ struct Controller {
     /// The account at the directory, once made.
     account: RefCell<Option<Rc<Acme>>>,
     state: RefCell<State>,
+    /// The end of the certificate table the plan last held.
+    planned: watch::Sender<Offset>,
+    /// What an order sends as it ends, which wakes the controller.
+    ordered: UnboundedSender<()>,
 }
 
 impl Controller {
-    /// Reconciles each time it is woken, a name falls due, or [`LEASE`] passes; after a failure,
-    /// again after [`plan::backoff`]. Returns once the host is no longer an edge.
-    async fn reconcile(self: Rc<Self>, mut woken: UnboundedReceiver<()>) -> Error {
+    /// Reconciles at each declaration of `declarations`, at each change of `certified`, which
+    /// `certificates` folds, at the end of each order `orders` tells of, when a name falls due,
+    /// and once [`LEASE`] passes; after a failure, again after [`plan::backoff`]. Returns once a
+    /// subscription ends or the host is no longer an edge.
+    async fn reconcile(
+        self: Rc<Self>,
+        mut declarations: Declarations,
+        mut certified: Subscription<Certificate>,
+        mut certificates: Table<Certificate>,
+        mut orders: UnboundedReceiver<()>,
+    ) -> Error {
         let mut failures: u32 = 0;
         loop {
-            let wake = match self.round().await {
+            let wake = match self.round(&certificates).await {
                 Ok(wake) => {
                     failures = 0;
                     wake
@@ -330,41 +351,57 @@ impl Controller {
             };
             let now = now();
             let wake = wake.unwrap_or(u64::MAX).min(now + LEASE);
-            let timer = monotonic_clock::wait_for(wake.saturating_sub(now) * 1_000_000_000);
-            futures::future::select(woken.next(), pin!(timer)).await;
-            while woken.try_recv().is_ok() {}
+            let wait = Duration::from_secs(wake.saturating_sub(now));
+            futures::select! {
+                declaration = declarations.next().fuse() => match declaration {
+                    Ok(declaration) => {
+                        hold(declaration);
+                    }
+                    Err(error) => return error.into(),
+                },
+                changed = certified.changed(&mut certificates).fuse() => {
+                    if let Err(error) = changed {
+                        return error.into();
+                    }
+                },
+                _ = orders.next() => {},
+                () = locket::sleep(wait).fuse() => {},
+            }
+            while orders.try_recv().is_ok() {}
         }
     }
 
-    /// Reads the declaration and the certificates; routes the edge's ports, serves this edge's
-    /// certificates, writes the relay's, answers the challenge of each name it serves that the
-    /// plan names, removes its certificates no name needs, and begins each order due. Returns when
-    /// the next name falls due.
+    /// Routes the edge's ports by the declaration `run` holds; serves this edge's certificates
+    /// among `certificates`, writes the relay's, answers the challenge of each name it serves
+    /// that the plan names, removes its certificates no name needs, and begins each order due.
+    /// Returns when the next name falls due.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Unedged`] where the declaration no longer lists the host among the
     /// edges, and the error of a step that failed.
-    async fn round(self: &Rc<Self>) -> Result<Option<u64>, Error> {
-        let declaration = declaration().await?;
-        if declaration.is_some() && !edges(declaration.as_ref(), &self.host) {
+    async fn round(
+        self: &Rc<Self>,
+        certificates: &Table<Certificate>,
+    ) -> Result<Option<u64>, Error> {
+        let declaration = declared();
+        let declaration = declaration.as_deref();
+        if declaration.is_some() && !edges(declaration, &self.host) {
             return Err(Error::Unedged);
         }
         let relay = self
             .relay
             .as_ref()
             .map(|relay| (relay.name.as_str(), relay.address));
-        let routes = Routes::new(declaration.as_ref(), &self.host, self.ports, relay);
-        let names = declaration.as_ref().map(|_| routes.certified());
-        if let Some(declaration) = &declaration {
+        let routes = Routes::new(declaration, &self.host, self.ports, relay);
+        let names = declaration.map(|_| routes.certified());
+        if let Some(declaration) = declaration {
             self.admitted.declare(declaration);
         }
         self.edge.route(routes)?;
-        let topic = Topic::<Certificate>::open().await?;
-        let (own, others): (Vec<_>, Vec<_>) = topic
-            .values()
-            .await?
-            .into_iter()
+        let (own, others): (Vec<_>, Vec<_>) = certificates
+            .iter()
+            .filter_map(|(_, held)| held.value.clone())
             .partition(|held| held.host == self.host);
         let served = |held: &Certificate| {
             names
@@ -383,6 +420,7 @@ impl Controller {
             }
             (plan, state.answering(now))
         };
+        self.planned.send_replace(certificates.end());
         for (name, error) in self.certificates.hold(&own, &answering) {
             eprintln!("certificate of {name} not served: {}", Report::new(&error));
         }
@@ -390,6 +428,7 @@ impl Controller {
         for (name, chain) in plan.order {
             wit_bindgen::spawn_local(Rc::clone(self).obtain(name, chain));
         }
+        let topic = Topic::<Certificate>::new();
         for name in plan.remove {
             topic.delete(&self.held(name)).await?;
         }
@@ -432,14 +471,14 @@ impl Controller {
             eprintln!("certificate of {name} not obtained: {}", Report::new(error));
         }
         self.state.borrow_mut().end(&name, ordered.is_ok(), now());
-        wake();
+        let _ = self.ordered.unbounded_send(());
     }
 
     /// Orders the certificate of `name`: begins the order, publishes its challenge beside
     /// `chain`, and proceeds where the plan says so; then publishes the certificate issued, or
     /// withdraws the challenge, keeping `chain`.
-    async fn order(self: &Rc<Self>, name: &str, chain: Option<String>) -> Result<(), Error> {
-        let topic = Topic::<Certificate>::open().await?;
+    async fn order(&self, name: &str, chain: Option<String>) -> Result<(), Error> {
+        let topic = Topic::<Certificate>::new();
         let pending = self.account().await?.order(name).await?;
         let event = |chain, challenge| Certificate {
             host: self.host.clone(),
@@ -447,10 +486,10 @@ impl Controller {
             chain,
             challenge,
         };
-        topic
+        let published = topic
             .set(&event(chain.clone(), Some(pending.digest())))
             .await?;
-        let issued = self.proceed(name, pending).await;
+        let issued = self.proceed(name, pending, published).await;
         let ended = match &issued {
             Ok(Some(issued)) => event(Some(issued.clone()), None),
             Ok(None) | Err(_) => event(chain, None),
@@ -459,21 +498,23 @@ impl Controller {
         issued.map(drop)
     }
 
-    /// Reads the topics again, its challenge published, and finishes `pending` where the plan
-    /// says this edge's order of `name` proceeds: returns the chain issued, or `None` where it
-    /// withdraws.
+    /// Waits until the plan holds the certificate table past `published`, the offset of the
+    /// event of its challenge, and finishes `pending` where the plan says this edge's order of
+    /// `name` proceeds: returns the chain issued, or `None` where it withdraws.
     async fn proceed(
-        self: &Rc<Self>,
+        &self,
         name: &str,
         pending: Pending,
+        published: Offset,
     ) -> Result<Option<String>, Error> {
-        let round: Pin<Box<dyn Future<Output = Result<Option<u64>, Error>> + '_>> =
-            Box::pin(self.round());
-        round.await?;
+        let mut planned = self.planned.subscribe();
+        let reached = planned.wait_for(|end| *end > published).await;
+        drop(reached.expect("the controller holds the plan's sender"));
         if !self.state.borrow().proceeds(name, now()) {
             return Ok(None);
         }
-        let relayed = (self.relay.as_ref()).is_some_and(|relay| relay.name.eq_ignore_ascii_case(name));
+        let relayed =
+            (self.relay.as_ref()).is_some_and(|relay| relay.name.eq_ignore_ascii_case(name));
         let chain = if relayed {
             pending.finish(name, &key::held(key::RELAY)?).await?
         } else {
@@ -504,8 +545,7 @@ mod bindings {
         path: ".",
         world: "locket:reverse-proxy-component/reverse-proxy",
         with: {
-            "locket:keyvalue/store@0.1.0": ::locket::keyvalue::store,
-            "locket:keyvalue/batch@0.1.0": ::locket::keyvalue::batch,
+            "locket:log/log@1.0.0": ::locket::log::log,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:sockets/types@0.3.2": ::wasip3::sockets::types,
             "wasi:http/types@0.3.2": ::wasip3::http::types,
@@ -519,7 +559,8 @@ mod bindings {
             "locket:identity/identity@1.0.0": generate,
         },
         // rustls and rcgen sign synchronously, within the async tasks of `wasi:cli/run` and
-        // `wasi:http/handler`: the call blocks the task until the kernel answers.
+        // `wasi:http/handler`: the call blocks the task until the kernel answers. `locket`'s
+        // binding of `locket:identity` is async, so the component binds `key` and `sign` itself.
         sync: [
             "import:locket:identity/identity@1.0.0#key",
             "import:locket:identity/identity@1.0.0#sign",

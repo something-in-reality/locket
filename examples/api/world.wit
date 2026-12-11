@@ -1,9 +1,10 @@
 package verify:api-component;
 
-/// The proofs of `verify:proofs@1` over HTTP: `/proof/<workload>` answers the steps of the
-/// workload's proof.
+/// The proofs of `verify:proofs@1` over HTTP: `run` folds the topic, and `/proof/<workload>`
+/// answers the steps of the workload's proof.
 world api {
-    import locket:keyvalue/store@0.1.0;
+    import locket:log/log@1.0.0;
 
+    export wasi:cli/run@0.3.2;
     export wasi:http/handler@0.3.2;
 }

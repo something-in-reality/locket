@@ -59,7 +59,7 @@ impl<T: Send + 'static> wit::HostWithStore<T> for Served {
         accessor: &Accessor<T, Self>,
         puts: Vec<wit::Put>,
     ) -> wasmtime::Result<Result<Result<wit::Offset, wit::Conflict>, Refusal>> {
-        let log = accessor.with(|mut access| access.get().access.log.clone());
+        let log = accessor.with(|mut access| access.get().log.clone());
         let puts: Result<Vec<Put>, Refusal> = puts.into_iter().map(Put::try_from).collect();
         let puts = match puts {
             Ok(puts) => puts,
@@ -82,7 +82,7 @@ impl<T: Send + 'static> wit::HostWithStore<T> for Served {
         key: Option<String>,
         start: wit::Start,
     ) -> wasmtime::Result<Result<(StreamReader<wit::Item>, FutureReader<End>), Refusal>> {
-        let log = accessor.with(|mut access| access.get().access.log.clone());
+        let log = accessor.with(|mut access| access.get().log.clone());
         let topic = match topic.parse::<TopicName>() {
             Ok(topic) => topic,
             Err(error) => return Ok(Err(Refusal::Reject(error.to_string()))),

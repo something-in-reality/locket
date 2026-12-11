@@ -18,8 +18,8 @@
 //! member: a host the declaration lists, or the operator.
 //!
 //! A host's kernel ([`Kernel::host`]) runs what the declaration places on its host, each
-//! component acting as itself there; it tells each watcher there the events of its topics, and
-//! publishes its status and its components' diagnostics. The operator's ([`Kernel::operator`])
+//! component acting as itself there, and publishes its status and its components' diagnostics.
+//! The operator's ([`Kernel::operator`])
 //! runs the components it is built with, routed among themselves and the natives, each acting as
 //! the operator, and writes its components' standard error to this process's. Each applies the
 //! newest signed declaration, handed to it or published on `locket:declaration`, and keeps it on
@@ -396,13 +396,7 @@ impl Builder {
                 inner.declarations(),
             )),
         ];
-        if let Some(host) = inner.identity.host() {
-            tasks.push(tokio::spawn(native::delivery::deliver(
-                weak.clone(),
-                inner.natives.log.clone(),
-                host.clone(),
-                inner.declarations(),
-            )));
+        if inner.identity.host().is_some() {
             tasks.push(tokio::spawn(native::own::publish_status(
                 weak,
                 inner.changed.clone(),

@@ -43,7 +43,7 @@ pub async fn cost(
 ) -> Result<Exit> {
     let root = key::read(machine)?;
     let opened = within.opened(machine, locket).await?;
-    let release = machine.release.stated()?;
+    let release = machine.release.clone()?.stated()?;
     let tokens = opened.directory.tokens(&root)?;
     let files = &opened.directory.files;
     let command = manifest::command(files, &release, &tokens).map_err(Refusal::Manifest)?;

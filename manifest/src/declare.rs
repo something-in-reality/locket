@@ -776,24 +776,6 @@ fn routed(declaration: &Declaration) -> Result<(), Error> {
                 topic: topic.clone(),
             });
         }
-        for (topic, uses) in &grants.topics {
-            let unexported = |how: &&declaration::Use| {
-                how.handler().is_some_and(|handler| {
-                    !component
-                        .world
-                        .exports
-                        .iter()
-                        .any(|export| export == handler)
-                })
-            };
-            if let Some(&how) = uses.iter().find(unexported) {
-                return Err(Error::Unhandled {
-                    component: name.clone(),
-                    topic: topic.clone(),
-                    how,
-                });
-            }
-        }
     }
     Ok(())
 }

@@ -19,6 +19,7 @@ use futures::{SinkExt as _, StreamExt as _};
 use openraft::ServerState;
 use openraft::async_runtime::watch::WatchReceiver as _;
 use schema::Principal;
+use schema::declaration::Mode;
 use schema::log::{Item, Offset, Start};
 use tokio::sync::watch;
 
@@ -54,7 +55,7 @@ impl Inner {
             let refused = format!("key of {length} bytes exceeds {MAX_KEY}");
             return Err(Failure::Rejected(refused));
         }
-        self.reads(&asked.author, &asked.topic)?;
+        self.granted(&asked.author, &asked.topic, Mode::Read)?;
         if self.leader().await.as_ref() != Some(&self.member) {
             return Err(self.not_leading());
         }
@@ -187,6 +188,6 @@ impl Reading {
         if state.borrow_watched().state != ServerState::Leader {
             return Err(self.inner.not_leading());
         }
-        self.inner.reads(&self.asked.author, &self.asked.topic)
+        self.inner.granted(&self.asked.author, &self.asked.topic, Mode::Read)
     }
 }

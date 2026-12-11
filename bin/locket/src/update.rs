@@ -27,7 +27,7 @@ pub(crate) async fn update(
     inputs: &[String],
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
-    let directory = within.directory();
+    let directory = &within.directory()?;
     let before = locked(directory)?;
     (machine.nix().update(directory, inputs).await).context("nix failed to lock the flake")?;
     let lines = moved(&before, &locked(directory)?);

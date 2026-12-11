@@ -1,19 +1,15 @@
 //! Exports `test:probe/probe`: each function uses one import of the world and answers what the
-//! import answered, its error as the import's own type. Exports `locket:keyvalue/watcher`, which
-//! keeps each change it is told in the instance's memory, for `watched`.
+//! import answered, its error as the import's own type.
 
 use std::net::SocketAddr;
-use std::sync::Mutex;
 
 use bindings::{exports, locket, wasi, wit_future, wit_stream};
-use exports::locket::keyvalue::watcher;
-use exports::test::probe::probe::{Guest, Told, Unswapped};
+use exports::test::probe::probe::Guest;
 use locket::blobstore::blobstore;
 use locket::blobstore::types::ObjectId;
 use locket::component::types::Error;
 use locket::identity::identity;
-use locket::keyvalue::atomics::{self, Cas, CasError};
-use locket::keyvalue::store::{self, Bucket, KeyResponse};
+use locket::log::log;
 use locket::proc::proc::{self, Command};
 use wasi::clocks::system_clock::{self, Instant};
 use wasi::config::store as config;
@@ -36,9 +32,6 @@ mod bindings {
 
 /// The bytes one read asks for.
 const CHUNK: usize = 64 * 1024;
-
-/// What the watcher was told, in order.
-static TOLD: Mutex<Vec<Told>> = Mutex::new(Vec::new());
 
 struct Probe;
 
@@ -88,11 +81,6 @@ async fn drain(mut stream: StreamReader<u8>) -> Vec<u8> {
             return read;
         }
     }
-}
-
-/// Returns the bucket `topic`.
-async fn bucket(topic: String) -> Result<Bucket, store::Error> {
-    store::open(topic).await
 }
 
 /// Returns the end of an object's value whose future was dropped unwritten.
@@ -247,95 +235,22 @@ impl Guest for Probe {
         Ok(status.await)
     }
 
-    async fn get(
-        topic: String,
-        key: String,
-    ) -> Result<Result<Option<Vec<u8>>, store::Error>, Error> {
-        Ok(match bucket(topic).await {
-            Ok(bucket) => bucket.get(key).await,
-            Err(error) => Err(error),
-        })
-    }
-
-    async fn set(
-        topic: String,
-        key: String,
-        value: Vec<u8>,
-    ) -> Result<Result<(), store::Error>, Error> {
-        Ok(match bucket(topic).await {
-            Ok(bucket) => bucket.set(key, value).await,
-            Err(error) => Err(error),
-        })
-    }
-
-    async fn delete(topic: String, key: String) -> Result<Result<(), store::Error>, Error> {
-        Ok(match bucket(topic).await {
-            Ok(bucket) => bucket.delete(key).await,
-            Err(error) => Err(error),
-        })
-    }
-
-    async fn keys(
-        topic: String,
-        cursor: Option<String>,
-    ) -> Result<Result<KeyResponse, store::Error>, Error> {
-        Ok(match bucket(topic).await {
-            Ok(bucket) => bucket.list_keys(cursor).await,
-            Err(error) => Err(error),
-        })
-    }
-
-    async fn increment(
-        topic: String,
-        key: String,
-        delta: i64,
-    ) -> Result<Result<i64, store::Error>, Error> {
-        Ok(match bucket(topic).await {
-            Ok(bucket) => atomics::increment(&bucket, key, delta).await,
-            Err(error) => Err(error),
-        })
-    }
-
-    async fn swap(
-        topic: String,
-        key: String,
-        value: Vec<u8>,
-        between: Option<Vec<u8>>,
-    ) -> Result<Result<(), Unswapped>, Error> {
-        let swapped = async {
-            let bucket = bucket(topic).await.map_err(Unswapped::StoreError)?;
-            let cas = Cas::new(&bucket, key.clone()).await;
-            let cas = cas.map_err(Unswapped::StoreError)?;
-            if let Some(between) = between {
-                bucket
-                    .set(key, between)
-                    .await
-                    .map_err(Unswapped::StoreError)?;
-            }
-            match atomics::swap(cas, value).await {
-                Ok(()) => Ok(()),
-                Err(CasError::StoreError(error)) => Err(Unswapped::StoreError(error)),
-                Err(CasError::CasFailed(cas)) => {
-                    let current = cas.current().await.map_err(Unswapped::StoreError)?;
-                    Err(Unswapped::CasFailed(current))
-                }
-            }
+    async fn append(topic: String, key: String, value: Vec<u8>) -> Result<u64, Error> {
+        let put = log::Put {
+            topic,
+            key,
+            value: Some(value),
+            when: None,
         };
-        Ok(swapped.await)
-    }
-
-    async fn watched() -> Result<Vec<Told>, Error> {
-        let told = TOLD
-            .lock()
-            .map_err(|_| Error::Retry("poisoned".to_owned()))?;
-        Ok(told.clone())
+        let appended = log::append(vec![put]).await?;
+        appended.map_err(|_| Error::Reject("an unconditional append conflicted".to_owned()))
     }
 
     async fn fold(offset: u64) -> Result<Vec<(String, u64, Vec<u8>)>, Error> {
+        use ::locket::Topic;
         use ::locket::schema::certificate::Certificate;
         use ::locket::schema::log::{Start, Table};
         use ::locket::schema::{self, Error as Refusal};
-        use ::locket::topic::Topic;
 
         let refused = |error| match error {
             Refusal::Retry(reason) => Error::Retry(reason),
@@ -400,17 +315,5 @@ impl Guest for Probe {
             container.delete_object(id.object).await
         };
         Ok(deleted.await)
-    }
-}
-
-impl watcher::Guest for Probe {
-    async fn on_set(_: Bucket, key: String, value: Vec<u8>) {
-        TOLD.lock()
-            .expect("one thread")
-            .push(Told::Set((key, value)));
-    }
-
-    async fn on_delete(_: Bucket, key: String) {
-        TOLD.lock().expect("one thread").push(Told::Delete(key));
     }
 }

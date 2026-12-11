@@ -27,7 +27,7 @@ use futures::future::BoxFuture;
 use futures::future::FusedFuture as _;
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt as _, StreamExt as _};
-use schema::declaration::{Component, Declaration, Source};
+use schema::declaration::{Component, Declaration, Source, WASM};
 use schema::object::Hash;
 use schema::{Error, Name, Result, kernel};
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -50,9 +50,6 @@ pub(crate) const FIRST: Duration = Duration::from_secs(1);
 
 /// The longest wait between two instances.
 pub(crate) const LONGEST: Duration = Duration::from_secs(60);
-
-/// The file of a component's WebAssembly in its directory: of the release, or of its store path.
-const WASM: &str = "component.wasm";
 
 /// Returns the wait after the `failures`th failure in a row: from [`FIRST`] up to [`LONGEST`].
 pub(crate) fn backoff(first: Duration, longest: Duration, failures: u32) -> Duration {
@@ -252,18 +249,6 @@ impl Jobs {
             .await
             .unwrap_or_else(|_| web::status(http::StatusCode::SERVICE_UNAVAILABLE))
     }
-
-    /// Runs `call` with the instance, in its loop.
-    pub(crate) async fn instance<R, F>(&self, call: F) -> Result<R>
-    where
-        R: Send + 'static,
-        F: for<'a> FnOnce(&'a Accessor<State>, Instance) -> BoxFuture<'a, wasmtime::Result<R>>
-            + Send
-            + 'static,
-    {
-        self.call(move |accessor, exports| call(accessor, exports.instance))
-            .await
-    }
 }
 
 /// A component placed on this kernel, as the declaration states it, and its task, aborted once
@@ -405,7 +390,6 @@ impl Shown {
 /// An instance's exports: each function of an exported interface, by the interface's and the
 /// function's names, and its `wasi:http/handler`.
 pub(crate) struct Exports {
-    instance: Instance,
     funcs: HashMap<(String, String), Func>,
     http: Option<Arc<Proxy>>,
 }
@@ -600,11 +584,7 @@ fn exports(
             funcs.insert((interface.to_owned(), function.to_owned()), func);
         }
     }
-    Ok(Exports {
-        instance,
-        funcs,
-        http,
-    })
+    Ok(Exports { funcs, http })
 }
 
 /// Calls `wasi:cli/run` once where the instance exports it, and runs each job `jobs` hands over,

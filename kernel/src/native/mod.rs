@@ -14,7 +14,6 @@ use crate::inner::Inner;
 use crate::wire::Head;
 use crate::{Message, Proc};
 
-pub(crate) mod delivery;
 pub(crate) mod own;
 mod ssh;
 

@@ -14,11 +14,11 @@ workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-locket = { workspace = true, features = ["filesystem"] }
+locket.workspace = true
 nix-store.workspace = true
 wit-bindgen.workspace = true
 wasip3.workspace = true
 
 [dev-dependencies]
-# The canonical locket as values, beside the `schema` that `locket` re-exports.
-schema-test = { package = "schema", path = "../../schema", features = ["test-utils"] }
+# The canonical locket as values, `locket::schema::test`.
+locket = { workspace = true, features = ["test-utils"] }

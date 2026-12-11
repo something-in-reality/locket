@@ -22,5 +22,5 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-# The canonical locket as values, beside the `schema` that `locket` re-exports.
-schema-test = { package = "schema", path = "../../schema", features = ["test-utils"] }
+# The canonical locket as values, `locket::schema::test`.
+locket = { workspace = true, features = ["test-utils"] }

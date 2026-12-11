@@ -11,11 +11,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use manifest::{Component, Stated};
 use schema::Name;
-use schema::declaration::World;
+use schema::declaration::{WASM, World};
 use wit_parser::{Resolve, WorldItem, WorldKey};
-
-/// The file of a component's WebAssembly in its directory of the release.
-pub const WASM: &str = "component.wasm";
 
 /// The components the command is installed with, and the flake it is built from.
 #[derive(Debug, Clone, PartialEq, Eq)]

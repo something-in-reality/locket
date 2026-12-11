@@ -683,7 +683,7 @@ fn realise(state: &State, root: &Path, path: &StorePath) {
                 })
         }
         Some(Content::App(wasm)) => std::fs::create_dir_all(&directory)
-            .and_then(|()| symlink(wasm, &directory.join(locket_cli::WASM))),
+            .and_then(|()| symlink(wasm, &directory.join(schema::declaration::WASM))),
         Some(Content::Source(source)) => {
             let parent = directory.parent().expect("a store path has a parent");
             std::fs::create_dir_all(parent).and_then(|()| symlink(source, &directory))

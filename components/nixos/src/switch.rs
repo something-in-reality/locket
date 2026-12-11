@@ -352,7 +352,7 @@ pub(crate) fn units(shown: &str) -> BTreeMap<String, Shown> {
 #[cfg(test)]
 mod tests {
     use locket::schema::nix::Stage::{Confirming, Done, Fetching, Rebooting, Switching};
-    use schema_test::test::path;
+    use locket::schema::test::path;
 
     use super::*;
 

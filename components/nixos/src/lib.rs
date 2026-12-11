@@ -1,12 +1,13 @@
 //! `nixos`: switches a NixOS host to the system the declaration states, with a rollback that
 //! reverts a switch not confirmed, and confirms each counted boot of the host.
 //!
-//! Told each declaration of `locket:declaration@2`, it reads its host's newest switch on
-//! `locket:switch@3` and what is due of it ([`system::target`]), and observes the host: the systems its links name, its boot id and the
-//! assessment of its boot, the rollback's units and the one that confirms a counted boot, and the
-//! layouts of the system it runs and of the one switched to. It takes the step
-//! [`switch::next`] returns through `proc`, and observes again, until there is none. Each switch it
-//! publishes is conditional on the one it read. A step that fails for good is the switch's
+//! Its `wasi:cli/run` subscribes to `locket:declaration@3` ([`nix_store::reconcile`]). For each
+//! declaration that becomes the newest it subscribes to its host's switches on `locket:switch@3`
+//! ([`Switches`]), reads what is due of the newest ([`system::target`]), and observes the host:
+//! the systems its links name, its boot id and the assessment of its boot, the rollback's units
+//! and the one that confirms a counted boot, and the layouts of the system it runs and of the one
+//! switched to. It takes the step [`switch::next`] returns through `proc`, and observes again,
+//! until there is none. Each switch it publishes is conditional on the newest it folded. A step that fails for good is the switch's
 //! failure, published with what the program wrote last. A switch first fetches what the
 //! declaration places on the host, from nix's substituters and then the builder: a fetch that may
 //! pass is taken again after a backoff, the switch still `Fetching`, and a builder's refusal ends
@@ -19,13 +20,14 @@ mod command;
 mod layout;
 mod switch;
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use bindings::exports::locket::keyvalue::watcher;
-use locket::keyvalue::store::Bucket;
+use bindings::exports::wasi::cli::run;
+use locket::schema::declaration::Declaration;
 use locket::schema::nix::{Stage, StorePath, SwitchError};
 use locket::schema::{Name, Report};
-use locket::{Process, open, retry, setting, sleep};
+use locket::{Process, setting, sleep};
 use nix_store::system::{self, Links, PROFILE, Switches};
 use nix_store::{Error, Result};
 
@@ -48,36 +50,31 @@ const BOOT_ID: &str = "boot_id";
 /// The wait before a round observes again a host a unit is changing.
 const POLL: Duration = Duration::from_secs(5);
 
-/// The component: it exports `locket:keyvalue/watcher`.
+/// The component: it exports `wasi:cli/run`.
 struct Nixos;
 
-impl watcher::Guest for Nixos {
-    async fn on_set(_: Bucket, _: String, value: Vec<u8>) {
-        if let Err(error) = retry("switching the host", Error::is_transient, || told(&value)).await
-        {
-            eprintln!("host not switched: {}", Report::new(&error));
-        }
+impl run::Guest for Nixos {
+    async fn run() -> std::result::Result<(), ()> {
+        let Err(error) = nix_store::reconcile("switching the host", round).await;
+        eprintln!("nixos stopped: {}", Report::new(&error));
+        Err(())
     }
-
-    async fn on_delete(_: Bucket, _: String) {}
 }
 
-/// Switches the host toward the system the declaration `value` encodes states, where the
-/// locket's key signed it, until it has no step to take.
-async fn told(value: &[u8]) -> Result<()> {
+/// Switches the host toward the system `declaration` states, until it has no step to take.
+async fn round(declaration: Arc<Declaration>) -> Result<()> {
     let host: Name = setting(locket::schema::setting::HOST)?;
     let period: ConfirmTimeout = setting(CONFIRM_TIMEOUT)?;
-    let declaration = open(&locket::schema::decode(value)?)?;
+    let mut switches = Switches::read(&host).await?;
     let mut fetched = None;
     loop {
-        let switches = Switches::read(&host).await?;
         let links = Links::read().await?;
         let Some(toward) = system::target(&declaration, &host, switches.last(), &links) else {
             return Ok(());
         };
         let stage = system::stage(&toward, switches.last(), &links).cloned();
         let Some(target) = toward.system.clone() else {
-            if system::imaged(&declaration, &host, &toward, stage.as_ref(), switches).await? {
+            if system::imaged(&declaration, &host, &toward, stage.as_ref(), &mut switches).await? {
                 continue;
             }
             return Ok(());
@@ -294,8 +291,7 @@ mod bindings {
         world: "locket:nixos-component/nixos",
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
-            "locket:keyvalue/store@0.1.0": ::locket::keyvalue::store,
-            "locket:keyvalue/atomics@0.1.0": ::locket::keyvalue::atomics,
+            "locket:log/log@1.0.0": ::locket::log::log,
             "locket:proc/proc@1.0.0": ::locket::proc::proc,
             "locket:nix/store@1.0.0": ::nix_store::store::nix::store,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,

@@ -2,23 +2,24 @@
 //!
 //! A component is its world: the interfaces it imports and exports, typed WIT in WASI 0.3's
 //! idiom. Locket's own packages are under `wit/`: `locket:component` (the `error` every request
-//! may answer), `locket:proc`, the providers' `locket:machine`, `locket:dns` and `locket:bucket`,
-//! `locket:deploy`, and the interfaces of state, `locket:keyvalue` and `locket:blobstore`, which
-//! `log` and `object` serve. What a component signs, logs or sends is [`schema`]'s, which this
-//! crate re-exports.
+//! may answer), `locket:proc`, `locket:identity`, the providers' `locket:machine`, `locket:dns`
+//! and `locket:bucket`, `locket:deploy`, and the interfaces of state, `locket:log` and
+//! `locket:blobstore`, which `log` and `object` serve. What a component signs, logs or sends is
+//! [`schema`]'s, which this crate re-exports.
 //!
-//! [`keyvalue`], [`blobstore`], [`proc`], [`component`] and [`config`] are wit-bindgen's bindings
-//! of `locket:keyvalue`, `locket:blobstore`, `locket:proc`, `locket:component` and `wasi:config`.
-//! A component's own bindings name them with wit-bindgen's `with`, so its export
-//! `locket:keyvalue/watcher` takes their types.
+//! [`log`], [`blobstore`], [`proc`], [`identity`], [`component`] and [`config`] are wit-bindgen's
+//! bindings of `locket:log`, `locket:blobstore`, `locket:proc`, `locket:identity`,
+//! `locket:component` and `wasi:config`. A component's own bindings name them with wit-bindgen's
+//! `with`, so its exports take their types.
 //!
-//! [`setting`] reads a setting of `wasi:config`, parsed. [`declaration`] reads the newest
-//! declaration and [`open`] one handed to the component, each believed only where the locket's
-//! key, the setting [`LOCKET_ID`](schema::setting::LOCKET_ID), signed it.
+//! [`setting`] reads a setting of `wasi:config`, parsed. [`declarations`] subscribes to the
+//! declarations the locket's key signs: the newest, then each newer one.
 //!
-//! A [`Topic`] is a topic of one [`Event`] type, read and written as a bucket of
-//! `locket:keyvalue` by its events' keys; a topic whose events have none holds its newest as the
-//! empty key's. Each event is its postcard.
+//! A [`Topic`] is a topic of one [`Event`] type, read and written through `locket:log`: its
+//! events are appended, and read as a [`Subscription`], the topic as it stands and then as it
+//! changes, which a [`Table`](schema::log::Table) folds to the newest event of each key. A
+//! component that acts on a topic subscribes to it from its `wasi:cli/run`. Each event is its
+//! postcard.
 //!
 //! A [`Container`] is a container of `locket:blobstore`: objects by name, each written through a
 //! [`Writer`] and read through a [`Reader`], a stream of chunks and the end it comes to.
@@ -28,16 +29,15 @@
 //! [`retry`] runs a round of a component's work again after each failure that may pass, with
 //! `backon`'s exponential backoff on `wasi:clocks` ([`sleep`]).
 //!
-//! With the feature `sockets`, [`tcp`] is TCP through `wasi:sockets`: a listener, and a
-//! connection as tokio's `AsyncRead` and `AsyncWrite`. With the feature `http`, [`http`] sends
-//! requests through `wasi:http/client`. With the feature `filesystem`, [`filesystem`] reaches the
-//! directories the component is granted.
+//! [`filesystem`] reaches the directories the component is granted. With the feature `sockets`,
+//! [`tcp`] is TCP through `wasi:sockets`: a listener, and a connection as tokio's `AsyncRead`
+//! and `AsyncWrite`. With the feature `http`, [`http`] sends requests through
+//! `wasi:http/client`.
 //!
 //! The bindings compile on every target and reach a host only on WebAssembly, so a component's
 //! logic and glue are checked and unit-tested natively.
 
 use std::fmt;
-use std::marker::PhantomData;
 use std::ops::RangeInclusive;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -52,8 +52,9 @@ use wit_bindgen::{
 pub use schema;
 use schema::declaration::{Declaration, Signed};
 use schema::identity::{Id, Locket};
+use schema::log::{Item, Start};
 use schema::nix::Exited;
-use schema::{Error, Event, Result, decode, encode};
+use schema::{Error, Result};
 
 #[allow(
     missing_docs,
@@ -67,9 +68,6 @@ mod bindings {
 
             world guest {
                 import locket:log/log@1.0.0;
-                import locket:keyvalue/store@0.1.0;
-                import locket:keyvalue/atomics@0.1.0;
-                import locket:keyvalue/batch@0.1.0;
                 import locket:blobstore/blobstore@0.1.0;
                 import locket:proc/proc@1.0.0;
                 import locket:identity/identity@1.0.0;
@@ -82,7 +80,6 @@ mod bindings {
             "wit/log.wit",
             "wit/proc.wit",
             "wit/identity.wit",
-            "wit/keyvalue",
             "wit/blobstore",
             "wit/deps/config",
         ],
@@ -91,21 +88,20 @@ mod bindings {
     });
 }
 
-pub use bindings::locket::{blobstore, component, identity, keyvalue, log, proc};
+pub use bindings::locket::{blobstore, component, identity, log, proc};
 pub use bindings::wasi::config;
 
-#[cfg(feature = "filesystem")]
 pub mod filesystem;
 #[cfg(feature = "http")]
 pub mod http;
 #[cfg(feature = "sockets")]
 pub mod tcp;
-pub mod topic;
+mod topic;
+
+pub use topic::{Subscription, Topic};
 
 use bindings::{wit_future, wit_stream};
 use blobstore::blobstore::get_container;
-use keyvalue::store::{self, Bucket};
-use keyvalue::{atomics, batch};
 
 /// The wait after a first failure of [`retry`]'s round; it doubles with each failure after, up
 /// to [`LONGEST`].
@@ -188,185 +184,50 @@ where
     value.map(parse).transpose()
 }
 
-/// Returns the locket's id: the setting [`LOCKET_ID`](schema::setting::LOCKET_ID).
+/// Subscribes to the declarations the locket's key signs, from the newest `locket:declaration`
+/// holds. The key is the one whose id is the setting
+/// [`LOCKET_ID`](schema::setting::LOCKET_ID).
 ///
 /// # Errors
 ///
-/// As [`setting`].
-fn locket() -> Result<Id<Locket>> {
-    setting(schema::setting::LOCKET_ID)
+/// As [`setting`], and as [`Topic::subscribe`].
+pub async fn declarations() -> Result<Declarations> {
+    Ok(Declarations {
+        locket: setting(schema::setting::LOCKET_ID)?,
+        signed: Topic::new().subscribe(Start::Newest).await?,
+        serial: None,
+    })
 }
 
-/// Returns the newest declaration on `locket:declaration@2`, where the locket's key signed it:
-/// the key whose id is the setting [`LOCKET_ID`](schema::setting::LOCKET_ID). `None` where none
-/// is published, or the locket's key did not sign the newest.
-///
-/// # Errors
-///
-/// As [`setting`], and as [`Topic::newest`].
-pub async fn declaration() -> Result<Option<Declaration>> {
-    let locket = locket()?;
-    let signed = Topic::<Signed>::open().await?.newest().await?;
-    Ok(signed.and_then(|signed| signed.open(&locket).ok()))
+/// A subscription to the declarations the locket's key signs, which [`declarations`] returns.
+#[derive(Debug)]
+pub struct Declarations {
+    locket: Id<Locket>,
+    signed: Subscription<Signed>,
+    /// The serial of the declaration last returned.
+    serial: Option<u64>,
 }
 
-/// Returns the declaration `signed` holds, where the locket's key signed it: the key whose id is
-/// the setting [`LOCKET_ID`](schema::setting::LOCKET_ID).
-///
-/// # Errors
-///
-/// Returns [`Error::Reject`] where the locket's key did not sign it, as [`Signed::open`], and as
-/// [`setting`].
-pub fn open(signed: &Signed) -> Result<Declaration> {
-    Ok(signed.open(&locket()?)?)
-}
-
-/// A topic of the log whose events are `E`'s, opened as a bucket of `locket:keyvalue`.
-///
-/// The component's grant names the topic and how it uses it; the kernel refuses what it does not
-/// grant.
-pub struct Topic<E> {
-    bucket: Bucket,
-    event: PhantomData<fn() -> E>,
-}
-
-impl<E: Event> fmt::Debug for Topic<E> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Topic")
-            .field("topic", &E::TOPIC)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<E: Event> Topic<E> {
-    /// Opens `E`'s topic.
+impl Declarations {
+    /// Returns the next declaration, once the topic holds one: the first is the newest the topic
+    /// holds, and each after has a serial above the one before. An event the locket's key did
+    /// not sign is passed over. Cancel safe, as [`Subscription::next`] is.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] where the component is granted no use of the topic.
-    pub async fn open() -> Result<Topic<E>> {
-        let bucket = store::open(E::TOPIC.to_string()).await?;
-        Ok(Topic {
-            bucket,
-            event: PhantomData,
-        })
-    }
-
-    /// Returns the newest event of each key that holds one, each page of its keys read in one
-    /// `get-many`; an event names its own key.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Reject`] where the component is not granted to read the topic, or an
-    /// event is not postcard of an `E`, and [`Error::Retry`] where the log cannot answer now.
-    pub async fn values(&self) -> Result<Vec<E>> {
-        let (mut values, mut cursor) = (Vec::new(), None);
+    /// As [`Subscription::next`].
+    pub async fn next(&mut self) -> Result<Declaration> {
         loop {
-            let page = self.bucket.list_keys(cursor).await?;
-            let read = batch::get_many(&self.bucket, page.keys).await?;
-            for value in read.into_iter().filter_map(|(_, value)| value) {
-                values.push(decode(&value)?);
-            }
-            cursor = page.cursor;
-            if cursor.is_none() {
-                return Ok(values);
+            let Item::Event(event) = self.signed.next().await? else {
+                continue;
+            };
+            let signed = event.decode::<Signed>().ok().and_then(|event| event.value);
+            let opened = signed.and_then(|signed| signed.open(&self.locket).ok());
+            if let Some(declaration) = opened.filter(|opened| Some(opened.serial) > self.serial) {
+                self.serial = Some(declaration.serial);
+                return Ok(declaration);
             }
         }
-    }
-}
-
-impl<E> Topic<E>
-where
-    E: Event,
-    E::Key: fmt::Display + FromStr,
-{
-    /// Returns the newest event of `key`, or `None` where the key holds none.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Reject`] where the component is not granted to read the topic, or the
-    /// event is not postcard of an `E`, and [`Error::Retry`] where the log cannot answer now.
-    pub async fn get(&self, key: &E::Key) -> Result<Option<E>> {
-        let value = self.bucket.get(key.to_string()).await?;
-        Ok(value.as_deref().map(decode).transpose()?)
-    }
-
-    /// Publishes `event` as its key's newest.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Reject`] where the component is not granted to produce the topic, and
-    /// [`Error::Retry`] where the log cannot take it now.
-    pub async fn set(&self, event: &E) -> Result<()> {
-        Ok(self
-            .bucket
-            .set(event.key().to_string(), encode(event))
-            .await?)
-    }
-
-    /// Removes `key`: publishes its removal, where it holds an event.
-    ///
-    /// # Errors
-    ///
-    /// As [`set`](Topic::set).
-    pub async fn delete(&self, key: &E::Key) -> Result<()> {
-        Ok(self.bucket.delete(key.to_string()).await?)
-    }
-
-    /// Reads the newest event of `key`, which a [`swap`](Topic::swap) is conditional on.
-    ///
-    /// # Errors
-    ///
-    /// As [`get`](Topic::get).
-    pub async fn cas(&self, key: &E::Key) -> Result<Cas<E>> {
-        Cas::read(atomics::Cas::new(&self.bucket, key.to_string()).await?).await
-    }
-
-    /// Publishes `event` as its key's newest, where the key's newest event is still the one
-    /// `cas` read.
-    ///
-    /// Returns `Err` with the key's newest event, read again, where another event has replaced
-    /// it.
-    ///
-    /// # Errors
-    ///
-    /// As [`set`](Topic::set) and [`get`](Topic::get).
-    pub async fn swap(&self, cas: Cas<E>, event: &E) -> Result<Result<(), Cas<E>>> {
-        match atomics::swap(cas.cas, encode(event)).await {
-            Ok(()) => Ok(Ok(())),
-            Err(atomics::CasError::CasFailed(cas)) => Ok(Err(Cas::read(cas).await?)),
-            Err(atomics::CasError::StoreError(error)) => Err(error.into()),
-        }
-    }
-
-    /// Returns a page of the topic's keys that hold an event, from `cursor`, and the cursor of
-    /// the next page; `None` after the last.
-    ///
-    /// # Errors
-    ///
-    /// As [`get`](Topic::get), and [`Error::Reject`] where a key does not parse as `E`'s.
-    pub async fn keys(&self, cursor: Option<String>) -> Result<(Vec<E::Key>, Option<String>)> {
-        let page = self.bucket.list_keys(cursor).await?;
-        let parse = |key: String| {
-            key.parse()
-                .map_err(|_| Error::Reject(format!("invalid key `{key}` of `{}`", E::TOPIC)))
-        };
-        let keys = page.keys.into_iter().map(parse).collect::<Result<_>>()?;
-        Ok((keys, page.cursor))
-    }
-}
-
-impl<E: Event<Key = ()>> Topic<E> {
-    /// Returns the topic's newest event, which its bucket holds as the value of the empty key;
-    /// `None` where it holds none.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Reject`] where the component is not granted to read the topic, or the
-    /// event is not postcard of an `E`, and [`Error::Retry`] where the log cannot answer now.
-    pub async fn newest(&self) -> Result<Option<E>> {
-        let value = self.bucket.get(String::new()).await?;
-        Ok(value.as_deref().map(decode).transpose()?)
     }
 }
 
@@ -468,34 +329,6 @@ impl Process {
     }
 }
 
-/// The newest event of a key as read, which a [`swap`](Topic::swap) of the key holds only while
-/// it is still the newest.
-pub struct Cas<E> {
-    cas: atomics::Cas,
-    current: Option<E>,
-}
-
-impl<E: Event> Cas<E> {
-    /// Returns the handle `cas` with the event it reads.
-    async fn read(cas: atomics::Cas) -> Result<Cas<E>> {
-        let current = cas.current().await?.as_deref().map(decode).transpose()?;
-        Ok(Cas { cas, current })
-    }
-
-    /// Returns the key's newest event as read; `None` where the key held none.
-    pub fn current(&self) -> Option<&E> {
-        self.current.as_ref()
-    }
-}
-
-impl<E: fmt::Debug> fmt::Debug for Cas<E> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Cas")
-            .field("current", &self.current)
-            .finish_non_exhaustive()
-    }
-}
-
 /// The bytes a [`Reader`] asks for at a time.
 const CHUNK: usize = 64 * 1024;
 
@@ -520,45 +353,20 @@ impl fmt::Debug for Container {
     }
 }
 
-/// A failure of a WASI draft `log` and `object` serve.
-enum Drafted {
-    /// `locket:keyvalue`'s error.
-    Keyvalue(store::Error),
-    /// `locket:blobstore`'s text, and whether what it named does not exist: a container not
-    /// granted, or an object the container does not hold.
-    Blobstore {
-        /// The text.
-        error: String,
-        /// Whether what it named does not exist.
-        missing: bool,
-    },
-}
-
-/// Returns a failure of `locket:keyvalue` or `locket:blobstore` as a request's error: a refusal
-/// the draft names (access denied, no such store, a container or object that does not exist) is
-/// [`Error::Reject`]; any other failure, which the draft leaves as text, is [`Error::Retry`].
-fn drafted(failure: Drafted) -> Error {
-    match failure {
-        Drafted::Keyvalue(store::Error::NoSuchStore) => Error::Reject("no such topic".into()),
-        Drafted::Keyvalue(store::Error::AccessDenied) => Error::Reject("topic not granted".into()),
-        Drafted::Keyvalue(store::Error::Other(message)) => Error::Retry(message),
-        Drafted::Blobstore {
-            error,
-            missing: true,
-        } => Error::Reject(error),
-        Drafted::Blobstore {
-            error,
-            missing: false,
-        } => Error::Retry(error),
+/// Returns a failure of `locket:blobstore`, which the draft leaves as text, as a request's
+/// error: [`Error::Reject`] where what it named is `missing`, a container not granted or an
+/// object the container does not hold, and [`Error::Retry`] otherwise.
+fn drafted(error: String, missing: bool) -> Error {
+    if missing {
+        Error::Reject(error)
+    } else {
+        Error::Retry(error)
     }
 }
 
 /// Returns a failure of `locket:blobstore` that names nothing missing.
 fn unnamed(error: String) -> Error {
-    drafted(Drafted::Blobstore {
-        error,
-        missing: false,
-    })
+    drafted(error, false)
 }
 
 impl Container {
@@ -569,12 +377,8 @@ impl Container {
     /// Returns [`Error::Reject`] where the component is granted no use of the container: the
     /// one error `get-container` answers.
     pub async fn open(name: &schema::TopicName) -> Result<Container> {
-        let container = get_container(name.to_string()).await.map_err(|error| {
-            drafted(Drafted::Blobstore {
-                error,
-                missing: true,
-            })
-        })?;
+        let container = get_container(name.to_string()).await;
+        let container = container.map_err(|error| drafted(error, true))?;
         Ok(Container {
             name: name.clone(),
             container: Arc::new(container),
@@ -674,10 +478,7 @@ impl Container {
     /// classifies it once the container is asked whether it holds the object.
     async fn failed(&self, object: &str, error: String) -> Error {
         let held = self.container.has_object(object.to_owned()).await;
-        drafted(Drafted::Blobstore {
-            error,
-            missing: matches!(held, Ok(false)),
-        })
+        drafted(error, matches!(held, Ok(false)))
     }
 
     /// Returns the names of the container's objects.
@@ -808,13 +609,6 @@ impl From<config::store::Error> for Error {
     }
 }
 
-impl From<store::Error> for Error {
-    /// Returns `error` as [`drafted`] classifies it.
-    fn from(error: store::Error) -> Error {
-        drafted(Drafted::Keyvalue(error))
-    }
-}
-
 impl From<component::types::Error> for Error {
     fn from(error: component::types::Error) -> Error {
         match error {
@@ -881,7 +675,7 @@ mod tests {
 
     /// The packages of locket's that write a WASI draft, which the kernel serves a component as it
     /// serves `wasi:filesystem`, with the draft's resources and errors.
-    const DRAFTS: [&str; 2] = ["keyvalue", "blobstore"];
+    const DRAFTS: [&str; 1] = ["blobstore"];
 
     /// Returns each interface of a package of locket's that is no WASI draft: an interface one
     /// component exports to another.
@@ -939,12 +733,12 @@ mod tests {
 
     #[test]
     fn every_handle_is_send_so_a_routers_handler_holds_it_across_an_await() {
-        use super::{Cas, Container, Process, Reader, Topic, Writer};
+        use super::{Container, Process, Reader, Subscription, Topic, Writer};
         use schema::declaration::Signed;
 
         fn send<T: Send>() {}
         send::<Topic<Signed>>();
-        send::<Cas<Signed>>();
+        send::<Subscription<Signed>>();
         send::<Container>();
         send::<Writer>();
         send::<Reader>();
@@ -953,20 +747,10 @@ mod tests {
 
     #[test]
     fn a_drafts_refusal_is_reject_and_any_other_failure_retry() {
-        use super::{Drafted, Error, drafted, store};
+        use super::{Error, drafted};
 
-        let blobstore = |missing| Drafted::Blobstore {
-            error: "failed".to_owned(),
-            missing,
-        };
-        let classed = [
-            drafted(Drafted::Keyvalue(store::Error::NoSuchStore)),
-            drafted(Drafted::Keyvalue(store::Error::AccessDenied)),
-            drafted(blobstore(true)),
-            drafted(Drafted::Keyvalue(store::Error::Other("failed".to_owned()))),
-            drafted(blobstore(false)),
-        ];
+        let classed = [true, false].map(|missing| drafted("failed".to_owned(), missing));
         let transient = classed.map(|error| matches!(error, Error::Retry(_)));
-        assert_eq!(transient, [false, false, false, true, true]);
+        assert_eq!(transient, [false, true]);
     }
 }

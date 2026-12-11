@@ -12,7 +12,7 @@ use locket_test::guests::locket::blobstore::types::ObjectId;
 use locket_test::guests::test::probe::probe::{
     CopyObject, DeleteObject, MoveObject, ReadObject, WriteObject,
 };
-use locket_test::{Consent, Exit, LOCKET, Sim, seeds};
+use locket_test::{Exit, LOCKET, Sim, Verb, seeds};
 use schema::declaration::{Component, Grants, Mode};
 use schema::object::{Hash, Object, Read, Write};
 use schema::test::{CLOUD, GUEST};
@@ -347,7 +347,7 @@ async fn an_object_hosts_bucket_holds_its_content() {
         .undeclared()
         .start()
         .await;
-    let deployed = sim.deploy(Consent::Yes).await;
+    let deployed = sim.run(Verb::Deploy { locket: None, yes: true }).await;
     assert_matches!(deployed.exit, Ok(Exit::Converged), "{}", deployed.text);
     let content = stream::iter([Ok(Bytes::from_static(b"bucketed"))]).boxed();
     let written = Message {

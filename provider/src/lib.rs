@@ -15,7 +15,8 @@
 //! A machine's settings are a TOML inline table in its vendor's grammar: [`table`] reads them as
 //! the vendor's type, and [`written`] writes that type as a table again.
 //!
-//! A provider sends a vendor's API its requests through `locket::http`. [`image`] reads a
+//! A provider sends a vendor's API its requests through [`http`]: a bearer token and JSON, and
+//! the vendor's answer of an error read as a failure that may pass or not. [`image`] reads a
 //! machine's image, decompressed, from the stream of the request that makes it, and [`disk`]
 //! writes a host's credential on the volume its machine mounts. [`account`] holds an account to
 //! its file: the things the file states, each a state in JSON compared as the file states it.
@@ -28,6 +29,7 @@ use serde::de::DeserializeOwned;
 
 pub mod account;
 pub mod disk;
+pub mod http;
 pub mod image;
 
 /// The text an owner starts with, before the locket's id.

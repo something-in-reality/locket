@@ -1,16 +1,16 @@
 package locket:nix-darwin-component;
 
-/// Switches a Mac to the declaration: is told each declaration of `locket:declaration@2`, reads
-/// and publishes the host's switches on `locket:switch@3`, fetches what the Mac holds through
-/// `locket:proc` and the builder's `locket:nix/store`, sets the profile and starts and observes
-/// the activation's launchd job through `locket:proc`, and reads the job's output.
+/// Switches a Mac to the declaration: its `run` subscribes to `locket:declaration@3` and to the
+/// host's switches on `locket:switch@3` through `locket:log`, and publishes each switch there;
+/// fetches what the Mac holds through `locket:proc` and the builder's `locket:nix/store`, sets
+/// the profile and starts and observes the activation's launchd job through `locket:proc`, and
+/// reads the job's output.
 world nix-darwin {
     import wasi:filesystem/preopens@0.3.2;
     import wasi:config/store@0.2.0-rc.1;
-    import locket:keyvalue/store@0.1.0;
-    import locket:keyvalue/atomics@0.1.0;
+    import locket:log/log@1.0.0;
     import locket:proc/proc@1.0.0;
     import locket:nix/store@1.0.0;
 
-    export locket:keyvalue/watcher@0.1.0;
+    export wasi:cli/run@0.3.2;
 }

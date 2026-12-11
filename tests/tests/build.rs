@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use kernel::Message;
-use locket_test::{Consent, LOCKET, Sim, seeds};
+use locket_test::{LOCKET, Sim, Verb, seeds};
 use schema::Name;
 use schema::declaration::Built;
 use schema::nix::BuildStage::{Building, Done};
@@ -108,7 +108,7 @@ async fn a_builder_that_lost_an_output_builds_it_again() {
         let derivation = system.derivation.path;
         sim.built(&derivation, 1).await;
         sim.lose(&GUEST).await;
-        sim.deploy(Consent::Yes).await;
+        sim.run(Verb::Deploy { locket: None, yes: true }).await;
         let twice = sim
             .until(async || {
                 let builds = sim.nix().builds().into_iter();

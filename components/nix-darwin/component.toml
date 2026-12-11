@@ -4,4 +4,4 @@ runs = ["darwin"]
 [grants]
 filesystem = { "/var/log/locket" = "read", "/nix/var/nix/gcroots" = "write" }
 proc = ["nix", "nix-store", "nix-env", "readlink", "launchctl"]
-topics = { "locket:declaration@2" = ["watch"], "locket:switch@3" = ["read", "produce"] }
+topics = { "locket:declaration@3" = "read", "locket:switch@3" = "write" }

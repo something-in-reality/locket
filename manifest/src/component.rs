@@ -30,10 +30,10 @@ use crate::{Error, Role, parse};
 /// http = ["api.example.org"]
 /// proc = ["git"]
 /// keys = ["account-key"]                 # held in memory where a library signs with none other
-/// topics = { "verify:proof" = ["read", "watch"], "verify:request" = ["produce"] }
+/// topics = { "verify:proof" = "read", "verify:request" = "write" }
 /// containers = { "verify:proofs" = "read" }
 ///
-/// [topics."verify:request"]               # a topic this component produces
+/// [topics."verify:request"]               # a topic this component writes
 /// retention = "30 days"                   # a period, or `forever`; or `compact = true`
 /// ```
 ///

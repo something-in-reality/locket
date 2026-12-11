@@ -1,5 +1,5 @@
 memory = "64 MiB"
 
 [grants]
-topics = { "verify:proofs@1" = ["read"] }
+topics = { "verify:proofs@1" = "read" }
 containers = { "verify:transcripts@1" = "read" }

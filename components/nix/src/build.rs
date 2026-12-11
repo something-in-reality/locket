@@ -59,8 +59,8 @@ mod tests {
 
     use locket::schema::Error::{Reject, Retry};
     use locket::schema::nix::{BuildError, Exited};
-    use schema_test::declaration::Platform;
-    use schema_test::test::{CLOUD, GUEST, built, declaration, path};
+    use locket::schema::declaration::Platform;
+    use locket::schema::test::{CLOUD, GUEST, built, declaration, path};
 
     use super::*;
 

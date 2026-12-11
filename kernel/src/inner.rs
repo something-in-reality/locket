@@ -21,7 +21,6 @@ use schema::kernel::{Declare, Diagnostic, State, Status};
 use schema::native::{self, Request as _};
 use schema::{Error, Name, Placement, Principal, Result};
 use tokio::sync::{Notify, mpsc, watch};
-use wasmtime::component::{Accessor, Instance};
 
 use crate::clock::Clock;
 use crate::instance::{self, Change, Jobs, Placed, Shown, Slot};
@@ -656,20 +655,6 @@ impl Inner {
         }
         jobs.export(request.interface, request.function, message)
             .await
-    }
-
-    /// Runs `call` with the instance of `component` on this kernel, in the instance's loop.
-    pub(crate) async fn instance<R, F>(&self, component: &str, call: F) -> Result<R>
-    where
-        R: Send + 'static,
-        F: for<'a> FnOnce(
-                &'a Accessor<crate::state::State>,
-                Instance,
-            ) -> BoxFuture<'a, wasmtime::Result<R>>
-            + Send
-            + 'static,
-    {
-        self.jobs(component)?.instance(call).await
     }
 
     /// Returns whether `target` is a native component: one of the kernel's own, or a component

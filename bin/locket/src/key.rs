@@ -21,7 +21,7 @@ use crate::{Exit, HostRef, Machine};
 ///
 /// Returns an error where the file does not read or holds no key.
 pub(crate) fn read(machine: &Machine) -> Result<Seed<Root>> {
-    let path = &machine.key;
+    let path = &machine.key.clone()?;
     Seed::<Root>::read(path).with_context(|| format!("failed to read the key `{}`", path.display()))
 }
 
@@ -32,7 +32,7 @@ pub(crate) fn read(machine: &Machine) -> Result<Seed<Root>> {
 ///
 /// Returns an error where the path does not read, or the file does not write.
 pub(crate) fn ensure(machine: &Machine) -> Result<()> {
-    let path = &machine.key;
+    let path = &machine.key.clone()?;
     let held = path
         .try_exists()
         .with_context(|| format!("failed to read `{}`", path.display()))?;
@@ -99,7 +99,7 @@ pub(crate) async fn credential(
 /// Returns an error where standard output is no terminal, or the key does not read.
 pub(crate) fn export(machine: &Machine, out: &mut (dyn Write + Send)) -> Result<Exit> {
     let terminal = machine.terminal.is_terminal().then_some(out);
-    let id = words(&machine.key, terminal)?;
+    let id = words(&machine.key.clone()?, terminal)?;
     writeln!(machine.terminal.err(), "id {id}")?;
     Ok(Exit::Converged)
 }
@@ -112,7 +112,7 @@ pub(crate) fn export(machine: &Machine, out: &mut (dyn Write + Send)) -> Result<
 /// Returns an error where a key is at the key's path, standard input is no terminal, the words
 /// are no key, or the file does not write.
 pub(crate) async fn import(machine: &Machine) -> Result<Exit> {
-    let path = &machine.key;
+    let path = &machine.key.clone()?;
     let held = path
         .try_exists()
         .with_context(|| format!("failed to read `{}`", path.display()))?;

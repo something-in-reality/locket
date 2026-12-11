@@ -269,7 +269,7 @@ pub(crate) async fn seal(
     file: &SecretFile,
     from: Option<&Path>,
 ) -> Result<Exit> {
-    let directory = within.directory();
+    let directory = &within.directory()?;
     let root = key::read(machine)?;
     let sealed = match from {
         Some(from) => {

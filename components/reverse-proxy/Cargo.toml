@@ -14,7 +14,7 @@ workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-locket = { workspace = true, features = ["http", "sockets", "filesystem"] }
+locket = { workspace = true, features = ["http", "sockets"] }
 proxy-header.workspace = true
 thiserror.workspace = true
 futures.workspace = true
@@ -25,7 +25,7 @@ http-body-util.workspace = true
 bytes.workspace = true
 hyper = { workspace = true, features = ["server", "http1", "http2"] }
 hyper-util.workspace = true
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = ["io-util", "sync"] }
 rustls.workspace = true
 tokio-rustls.workspace = true
 instant-acme.workspace = true

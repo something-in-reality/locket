@@ -30,7 +30,7 @@ tokio-util = { workspace = true, features = ["codec", "rt"] }
 schema.workspace = true
 # The kernel's endpoint, on which the log of each other kernel is reached.
 net.workspace = true
-# `locket:keyvalue`, linked into an importer.
+# `locket:log`, linked into an importer.
 wasmtime.workspace = true
 # The wall clock a store stamps events by.
 wasmtime-wasi.workspace = true

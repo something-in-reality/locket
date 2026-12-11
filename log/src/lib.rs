@@ -24,8 +24,7 @@
 //! writes one of locket's topics as its event's type.
 //!
 //! [`Component`] is `log` in a kernel: it follows the declaration it is told, opens the store on
-//! a `log` host, and serves `locket:keyvalue` to each importer ([`add_to_linker`]). [`tell`] tells
-//! a watcher an event through its export `locket:keyvalue/watcher`.
+//! a `log` host, and serves `locket:log` to each importer ([`add_to_linker`]).
 
 mod client;
 mod consensus;
@@ -43,7 +42,7 @@ mod wire;
 pub use crate::client::{Log, Subscription};
 pub use crate::error::{Error, Result};
 pub use crate::event::{Offset, Put, Record, When};
-pub use crate::native::{Component, Context, View, add_to_linker, tell};
+pub use crate::native::{Component, View, add_to_linker};
 pub use crate::table::{Item, Table};
 pub use crate::topic::Topic;
 pub use schema::log::{Conflict, Start};

@@ -9,24 +9,7 @@ interface probe {
     use wasi:sockets/types@0.3.2.{error-code as socket-error};
     use wasi:http/types@0.3.2.{error-code as http-error};
     use wasi:config/store@0.2.0-rc.1.{error as config-error};
-    use locket:keyvalue/store@0.1.0.{error as keyvalue-error, key-response};
     use locket:blobstore/types@0.1.0.{object-id};
-
-    /// Why a swap did not swap.
-    variant unswapped {
-        /// `locket:keyvalue`'s error.
-        store-error(keyvalue-error),
-        /// `cas-failed`: the value the handle it carries reads.
-        cas-failed(option<list<u8>>),
-    }
-
-    /// A change the watcher was told.
-    variant told {
-        /// `on-set`: the key, and its value.
-        set(tuple<string, list<u8>>),
-        /// `on-delete`: the key.
-        delete(string),
-    }
 
     /// `wasi:clocks/system-clock`'s `now`.
     now: async func() -> result<instant, error>;
@@ -72,27 +55,8 @@ interface probe {
     /// status, once its standard output and error end.
     run: async func(program: string, arguments: list<string>) -> result<s32, error>;
 
-    /// `locket:keyvalue`'s `get` of `key` in the bucket `topic`.
-    get: async func(topic: string, key: string) -> result<result<option<list<u8>>, keyvalue-error>, error>;
-
-    /// `locket:keyvalue`'s `set` of `key` to `value` in the bucket `topic`.
-    set: async func(topic: string, key: string, value: list<u8>) -> result<result<_, keyvalue-error>, error>;
-
-    /// `locket:keyvalue`'s `delete` of `key` in the bucket `topic`.
-    delete: async func(topic: string, key: string) -> result<result<_, keyvalue-error>, error>;
-
-    /// `locket:keyvalue`'s `list-keys` of the bucket `topic` from `cursor`: one page.
-    keys: async func(topic: string, cursor: option<string>) -> result<result<key-response, keyvalue-error>, error>;
-
-    /// `locket:keyvalue`'s `increment` of `key` in the bucket `topic` by `delta`.
-    increment: async func(topic: string, key: string, delta: s64) -> result<result<s64, keyvalue-error>, error>;
-
-    /// Takes a CAS of `key` in the bucket `topic`, sets `key` to `between` where it is given, then
-    /// swaps `value` in through the CAS.
-    swap: async func(topic: string, key: string, value: list<u8>, between: option<list<u8>>) -> result<result<_, unswapped>, error>;
-
-    /// What the watcher of this instance was told, in order.
-    watched: async func() -> result<list<told>, error>;
+    /// `locket:log`'s `append` of one put, `value` as the newest of `key` on `topic`: its offset.
+    append: async func(topic: string, key: string, value: list<u8>) -> result<u64, error>;
 
     /// The table the crate `locket` folds of a `newest` subscription to `locket:certificate`,
     /// through `locket:log`, once its end is past `offset`: each key that binds a value, the
@@ -118,8 +82,7 @@ interface probe {
     delete-object: async func(id: object-id) -> result<result<_, string>, error>;
 }
 
-/// Imports every interface a grant governs, and the ones every component has; exports `probe`,
-/// and a watcher that keeps what it is told.
+/// Imports every interface a grant governs, and the ones every component has; exports `probe`.
 world guest {
     import wasi:clocks/system-clock@0.3.2;
     import wasi:random/random@0.3.2;
@@ -130,10 +93,8 @@ world guest {
     import wasi:config/store@0.2.0-rc.1;
     import locket:identity/identity@1.0.0;
     import locket:proc/proc@1.0.0;
-    import locket:keyvalue/store@0.1.0;
-    import locket:keyvalue/atomics@0.1.0;
+    import locket:log/log@1.0.0;
     import locket:blobstore/blobstore@0.1.0;
 
-    export locket:keyvalue/watcher@0.1.0;
     export probe;
 }

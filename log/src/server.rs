@@ -34,7 +34,7 @@ use crate::event::{Configuration, Offset, Put, Record};
 use crate::machine::{MAX_KEY, Machine, blocking};
 use crate::network::Network;
 use crate::wire::{AppendReply, Hosts, Identity, Operation, Request, Rpc, framed};
-use schema::declaration::{Declaration, Use};
+use schema::declaration::{Declaration, Mode};
 use schema::native::LOG;
 use schema::{Name, Placement, Principal, Retention, TopicName};
 
@@ -708,13 +708,7 @@ impl Inner {
     /// Appends `puts` as `author`'s, stamped with this leader's time.
     async fn append(&self, author: &Principal, puts: Vec<Put>) -> Result<Range<Offset>, Failure> {
         for put in &puts {
-            if !self.granted(author, &put.topic, &[Use::Produce]) {
-                return Err(Failure::PermissionDenied {
-                    author: author.clone(),
-                    topic: put.topic.clone(),
-                    how: Use::Produce,
-                });
-            }
+            self.granted(author, &put.topic, Mode::Write)?;
             let (key, value) = (put.key.len(), put.value.as_ref().map_or(0, Vec::len));
             if key > MAX_KEY {
                 let reason = format!("key of {key} bytes exceeds {MAX_KEY}");
@@ -752,7 +746,7 @@ impl Inner {
         topic: TopicName,
         read: impl FnOnce(&Machine, &TopicName) -> io::Result<T> + Send + 'static,
     ) -> Result<T, Failure> {
-        self.reads(author, &topic)?;
+        self.granted(author, &topic, Mode::Read)?;
         self.linearize().await?;
         let machine = self.machine.clone();
         Ok(blocking(move || read(&machine, &topic)).await?)
@@ -766,7 +760,7 @@ impl Inner {
         topic: TopicName,
         from: Offset,
     ) -> Result<Option<Record>, Failure> {
-        self.reads(author, &topic)?;
+        self.granted(author, &topic, Mode::Read)?;
         self.linearize().await?;
         let deadline = tokio::time::Instant::now() + WAIT;
         let mut end = self.machine.end();
@@ -830,25 +824,17 @@ impl Inner {
         leader(&metrics.await.ok()?)
     }
 
-    /// Returns whether the declaration grants `author` `topic` in one of the ways `uses` names;
-    /// `false` without a declaration.
-    fn granted(&self, author: &Principal, topic: &TopicName, uses: &[Use]) -> bool {
-        self.hosts.declaration().is_some_and(|declaration| {
-            uses.iter()
-                .any(|&how| declaration.grants(author, topic, how))
-        })
-    }
-
-    /// Returns whether `author` reads `topic`: uses it at all, as an append reads what it is
-    /// conditional on, and each use is held to its grant where the author's import is linked.
-    fn reads(&self, author: &Principal, topic: &TopicName) -> Result<(), Failure> {
-        if self.granted(author, topic, &[Use::Read, Use::Watch, Use::Produce]) {
+    /// Returns [`Failure::PermissionDenied`] unless the declaration grants `author` to reach
+    /// `topic` so; no declaration grants nothing.
+    fn granted(&self, author: &Principal, topic: &TopicName, how: Mode) -> Result<(), Failure> {
+        let declaration = self.hosts.declaration();
+        if declaration.is_some_and(|declaration| declaration.grants(author, topic, how)) {
             return Ok(());
         }
         Err(Failure::PermissionDenied {
             author: author.clone(),
             topic: topic.clone(),
-            how: Use::Read,
+            how,
         })
     }
 }

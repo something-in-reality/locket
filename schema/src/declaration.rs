@@ -22,7 +22,7 @@ use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, IfIsHumanReadable, serde_as};
 
-use crate::interface::{HTTP_HANDLER, KEYVALUE_WATCHER};
+use crate::interface::HTTP_HANDLER;
 use crate::{
     Error, Event, Hostname, Name, Placement, Principal, Result, Retention, TopicName, nix,
 };
@@ -80,7 +80,7 @@ impl Signed {
 }
 
 impl Event for Signed {
-    const TOPIC: TopicName = TopicName::from_static("locket:declaration@2");
+    const TOPIC: TopicName = TopicName::from_static("locket:declaration@3");
     type Key = ();
 
     fn key(&self) {}
@@ -268,6 +268,10 @@ impl Component {
     }
 }
 
+/// The file of a component's WebAssembly in its directory: `<release>/<name>/` of the release, or
+/// its store path.
+pub const WASM: &str = "component.wasm";
+
 /// What a component runs as.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Source {
@@ -280,7 +284,7 @@ pub enum Source {
 }
 
 /// A component's world: the interfaces it imports and exports, each as WIT names it, with its
-/// version: `wasi:http/handler@0.3.2`, `locket:keyvalue/store@0.1.0`.
+/// version: `wasi:http/handler@0.3.2`, `locket:log/log@1.0.0`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct World {
     /// The interfaces it imports.
@@ -380,9 +384,9 @@ pub struct Grants<P = u16> {
     pub keys: Vec<String>,
     /// `locket:identity`: the audiences it asks tokens for.
     pub audiences: Vec<String>,
-    /// `locket:keyvalue`: the topics it uses, and how.
-    #[serde_as(as = "BTreeMap<_, BTreeSet<IfIsHumanReadable<DisplayFromStr>>>")]
-    pub topics: BTreeMap<TopicName, BTreeSet<Use>>,
+    /// `locket:log`: the topics it reads or writes.
+    #[serde_as(as = "BTreeMap<_, IfIsHumanReadable<DisplayFromStr>>")]
+    pub topics: BTreeMap<TopicName, Mode>,
     /// `locket:blobstore`: the containers it reads or writes.
     #[serde_as(as = "BTreeMap<_, IfIsHumanReadable<DisplayFromStr>>")]
     pub containers: BTreeMap<TopicName, Mode>,
@@ -406,22 +410,17 @@ impl<P> Default for Grants<P> {
 }
 
 impl<P> Grants<P> {
-    /// Returns whether the grants let the component use `topic` so. A container is a topic: one
-    /// it reads it may read, and one it writes it may read and produce.
-    pub fn uses(&self, topic: &TopicName, how: Use) -> bool {
-        let stated = self
-            .topics
-            .get(topic)
-            .is_some_and(|uses| uses.contains(&how));
-        let contained = matches!(
-            (self.containers.get(topic), how),
-            (Some(_), Use::Read) | (Some(Mode::Write), Use::Produce)
-        );
-        stated || contained
+    /// Returns whether the grants let the component reach `topic` so: one it reads it may read,
+    /// and one it writes it may read and write. A container is a topic.
+    pub fn uses(&self, topic: &TopicName, how: Mode) -> bool {
+        [self.topics.get(topic), self.containers.get(topic)]
+            .into_iter()
+            .flatten()
+            .any(|granted| matches!((granted, how), (Mode::Write, _) | (Mode::Read, Mode::Read)))
     }
 }
 
-/// How a component reaches a path or a container.
+/// How a component reaches a path, a topic or a container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Mode {
     /// It reads.
@@ -484,61 +483,6 @@ impl<P> Default for Sockets<P> {
             connect: Vec::new(),
             hostnames: false,
         }
-    }
-}
-
-/// How a component uses a topic.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema,
-)]
-pub enum Use {
-    /// It publishes the topic's events.
-    Produce,
-    /// It reads the topic as a bucket of `locket:keyvalue`.
-    Read,
-    /// It is told each key's newest event, through its export `locket:keyvalue/watcher`.
-    Watch,
-}
-
-impl Use {
-    /// Returns the export a component that uses a topic so is told its events through, where it
-    /// is told them.
-    pub const fn handler(self) -> Option<&'static str> {
-        match self {
-            Use::Produce | Use::Read => None,
-            Use::Watch => Some(KEYVALUE_WATCHER),
-        }
-    }
-}
-
-impl fmt::Display for Use {
-    /// Writes the use as a verb: `produce`, `read`, `watch`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Use::Produce => "produce",
-            Use::Read => "read",
-            Use::Watch => "watch",
-        })
-    }
-}
-
-impl FromStr for Use {
-    type Err = Error;
-
-    /// Parses the use as [`Display`](fmt::Display) writes it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Reject`] for any other word.
-    fn from_str(text: &str) -> Result<Use> {
-        [Use::Produce, Use::Read, Use::Watch]
-            .into_iter()
-            .find(|how| how.to_string() == text)
-            .ok_or_else(|| {
-                Error::Reject(format!(
-                    "expected `produce`, `read` or `watch`, found `{text}`"
-                ))
-            })
     }
 }
 
@@ -649,8 +593,8 @@ impl Declaration {
         }
     }
 
-    /// Returns whether the component placed at `placement` is granted to use `topic` so.
-    pub fn uses(&self, placement: &Placement, topic: &TopicName, how: Use) -> bool {
+    /// Returns whether the component placed at `placement` is granted to reach `topic` so.
+    pub fn uses(&self, placement: &Placement, topic: &TopicName, how: Mode) -> bool {
         self.places(placement)
             && self
                 .components
@@ -658,28 +602,14 @@ impl Declaration {
                 .is_some_and(|component| component.grants.uses(topic, how))
     }
 
-    /// Returns whether `principal` is granted to use `topic` so: the operator every topic, a
+    /// Returns whether `principal` is granted to reach `topic` so: the operator every topic, a
     /// component as [`Declaration::uses`] states, nobody else none.
-    pub fn grants(&self, principal: &Principal, topic: &TopicName, how: Use) -> bool {
+    pub fn grants(&self, principal: &Principal, topic: &TopicName, how: Mode) -> bool {
         match principal {
             Principal::Operator => true,
             Principal::Component(placement) => self.uses(placement, topic, how),
             Principal::Anonymous => false,
         }
-    }
-
-    /// Returns the components that watch `topic`.
-    pub fn watchers(&self, topic: &TopicName) -> Vec<&str> {
-        self.using(topic, Use::Watch)
-    }
-
-    /// Returns the components granted to use `topic` so.
-    fn using(&self, topic: &TopicName, how: Use) -> Vec<&str> {
-        self.components
-            .iter()
-            .filter(|(_, component)| component.grants.uses(topic, how))
-            .map(|(name, _)| name.as_str())
-            .collect()
     }
 
     /// Returns every container a component is granted.
@@ -776,7 +706,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::interface::KEYVALUE_STORE;
+    use crate::interface;
     use crate::native::{KERNEL, LOG};
     use crate::test::{CLOUD, GUEST, HOSTNAME, LAPTOP, LOCKET, SITE, built};
 
@@ -847,13 +777,13 @@ mod tests {
     #[test]
     fn a_route_binds_an_import_to_its_one_exporter() {
         let mut declaration = declaration();
-        assert_eq!(declaration.route(KERNEL, KEYVALUE_STORE), Some(LOG));
-        assert_eq!(declaration.route(&SITE, KEYVALUE_STORE), None);
+        assert_eq!(declaration.route(KERNEL, interface::LOG), Some(LOG));
+        assert_eq!(declaration.route(&SITE, interface::LOG), None);
         let log = declaration.components[LOG].clone();
         declaration
             .components
             .insert(Name::from_static("replica"), log);
-        assert_eq!(declaration.route(KERNEL, KEYVALUE_STORE), None);
+        assert_eq!(declaration.route(KERNEL, interface::LOG), None);
     }
 
     #[test]
@@ -895,7 +825,7 @@ mod tests {
             }
         }
         for topic in declaration.topics.keys() {
-            for how in [Use::Produce, Use::Read, Use::Watch] {
+            for how in [Mode::Read, Mode::Write] {
                 assert!(declaration.grants(&Principal::Operator, topic, how));
                 assert!(!declaration.grants(&Principal::Anonymous, topic, how));
             }
@@ -976,17 +906,24 @@ mod tests {
     }
 
     #[test]
-    fn a_container_grant_reads_and_a_write_grant_produces() {
-        let container = TopicName::from_static("site:uploads");
-        let uses = |mode| {
-            let grants: Grants = Grants {
-                containers: BTreeMap::from([(container.clone(), mode)]),
+    fn a_read_grant_reads_and_a_write_grant_reads_and_writes() {
+        let named = TopicName::from_static("site:uploads");
+        let granted = |mode| BTreeMap::from([(named.clone(), mode)]);
+        let uses = |grants: Grants| [Mode::Read, Mode::Write].map(|how| grants.uses(&named, how));
+        for mode in [Mode::Read, Mode::Write] {
+            let topic = Grants {
+                topics: granted(mode),
                 ..Grants::default()
             };
-            [Use::Produce, Use::Read, Use::Watch].map(|how| grants.uses(&container, how))
-        };
-        assert_eq!(uses(Mode::Read), [false, true, false]);
-        assert_eq!(uses(Mode::Write), [true, true, false]);
+            let container = Grants {
+                containers: granted(mode),
+                ..Grants::default()
+            };
+            let expected = [true, mode == Mode::Write];
+            assert_eq!(uses(topic), expected);
+            assert_eq!(uses(container), expected);
+        }
+        assert_eq!(uses(Grants::default()), [false, false]);
     }
 
     #[test]
@@ -1081,7 +1018,6 @@ mod tests {
             Grants 563099c671a03d8d
             Mode 1d104b3630824737
             Sockets f3b0631554cecc95
-            Use 0cb41a13f2146c8d
         "#]]
         .assert_eq(&schemas!(
             Signed,
@@ -1096,7 +1032,6 @@ mod tests {
             Grants,
             Mode,
             Sockets,
-            Use,
         ));
     }
 }

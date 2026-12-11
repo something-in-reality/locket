@@ -61,15 +61,6 @@ pub mod interface {
     pub const HTTP_HANDLER: &str = "wasi:http/handler@0.3.2";
     /// `locket:log/log`: the log's two verbs, `append` and `subscribe`. Its exporter is the log.
     pub const LOG: &str = "locket:log/log@1.0.0";
-    /// `locket:keyvalue/store`: a topic as a bucket. Its exporter is the log.
-    pub const KEYVALUE_STORE: &str = "locket:keyvalue/store@0.1.0";
-    /// `locket:keyvalue/atomics`: a conditional event.
-    pub const KEYVALUE_ATOMICS: &str = "locket:keyvalue/atomics@0.1.0";
-    /// `locket:keyvalue/batch`: several events of a topic in one request.
-    pub const KEYVALUE_BATCH: &str = "locket:keyvalue/batch@0.1.0";
-    /// `locket:keyvalue/watcher`: exported by a component told each change of the topics it
-    /// watches.
-    pub const KEYVALUE_WATCHER: &str = "locket:keyvalue/watcher@0.1.0";
     /// `locket:blobstore/types`: the blobstore interfaces' types.
     pub const BLOBSTORE_TYPES: &str = "locket:blobstore/types@0.1.0";
     /// `locket:blobstore/container`: a container's objects.

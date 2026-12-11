@@ -128,7 +128,7 @@ pub(crate) fn decide(directory: &Path, name: Option<Name>) -> Result<New, Unwrit
 ///
 /// Returns the [`Unwritten`] of a case [`decide`] refuses, and the errors of [`make`].
 pub(crate) async fn locket(machine: &Machine, within: &Within, name: Option<Name>) -> Result<Exit> {
-    let directory = within.directory();
+    let directory = &within.directory()?;
     let new = decide(directory, name)?;
     let done = make(directory, &new, machine).await?;
     writeln!(machine.terminal.err(), "{done}")?;
@@ -402,7 +402,7 @@ pub(crate) fn app(machine: &Machine, name: &Name) -> Result<Exit> {
     let app = machine.working.join(name.as_str());
     let mut files = files(name)?;
     files.extend(
-        packages(&machine.release)?
+        packages(&machine.release.clone()?)?
             .into_iter()
             .map(|(file, text)| (format!("deps/{file}"), text)),
     );

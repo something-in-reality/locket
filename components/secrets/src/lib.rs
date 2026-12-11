@@ -22,6 +22,7 @@ use std::time::Duration;
 use bindings::exports::wasi::cli::run::Guest;
 use locket::config::store;
 use locket::filesystem::failed;
+use locket::identity::identity;
 use locket::schema::{Error, Result};
 use wasip3::filesystem::preopens;
 use wasip3::filesystem::types::{
@@ -142,7 +143,7 @@ impl Guest for Secrets {
                     AGAIN
                 }
             };
-            sleep(wait).await;
+            locket::sleep(wait).await;
         }
     }
 }
@@ -151,16 +152,10 @@ impl Guest for Secrets {
 async fn refresh(tokens: &[(String, String)]) -> Result<()> {
     let directory = directory()?;
     for (path, audience) in tokens {
-        let token = locket_identity::token(audience.clone()).await?;
+        let token = identity::token(audience.clone()).await?;
         write(&directory, path, token.as_bytes()).await?;
     }
     Ok(())
-}
-
-/// Waits `duration` on `wasi:clocks`.
-async fn sleep(duration: Duration) {
-    let nanoseconds = u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
-    wasip3::clocks::monotonic_clock::wait_for(nanoseconds).await;
 }
 
 /// Places the settings in the directory, keeping the files of tokens `kept`.
@@ -287,9 +282,6 @@ async fn write(directory: &Descriptor, name: &str, content: &[u8]) -> Result<()>
         .map_err(failed)
 }
 
-/// `locket:identity`, as the component imports it.
-use bindings::locket::identity::identity as locket_identity;
-
 /// wit-bindgen's bindings of the world in `world.wit`, and the exports of [`Secrets`].
 mod bindings {
     #![allow(unsafe_code)]
@@ -306,7 +298,7 @@ mod bindings {
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
             "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
             "locket:component/types@1.0.0": ::locket::component::types,
-            "locket:identity/identity@1.0.0": generate,
+            "locket:identity/identity@1.0.0": ::locket::identity::identity,
             "wasi:cli/run@0.3.2": generate,
             "locket:secrets/opener@1.0.0": generate,
         },

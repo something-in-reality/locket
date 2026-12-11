@@ -3,7 +3,7 @@
 # a batch, cheapest step first. A step that fails ends the gate, having reported every failure of
 # its own.
 #
-#   nix/gate [--from <step>] [<nextest argument>...]
+#   nix/gate [--from <step> | --only <step>] [<nextest argument>...]
 #
 #   fmt     Formats the Rust and the nix in place with `nix fmt`, and names each file it changed.
 #   tree    Each crate's dependencies on the tree against nix/tree.toml (tests/tests/tree.rs).
@@ -19,7 +19,8 @@
 #           workspace.
 #   test    The workspace's tests, with the arguments given to `cargo nextest run`.
 #
-# `--from <step>` begins at that step, where the earlier ones passed on the tree as it is. Each
+# `--from <step>` begins at that step, where the earlier ones passed on the tree as it is, and
+# `--only <step>` runs that step alone. Each
 # step prints one line, its name, whether it passed, and its seconds, and writes its output to
 # target/gate/<step>.log. Exits 1 where a step failed.
 set -uo pipefail
@@ -30,16 +31,17 @@ mkdir -p "$out"
 
 steps=(fmt tree nix wasm clippy test)
 from=fmt
-if [ "${1-}" = --from ]; then
+if [ "${1-}" = --from ] || [ "${1-}" = --only ]; then
   from=${2-}
-  shift 2 || true
   case " ${steps[*]} " in
     *" $from "*) ;;
     *)
-      echo "usage: nix/gate [--from fmt|tree|nix|wasm|clippy|test] [<nextest argument>...]" >&2
+      echo "usage: nix/gate [--from <step> | --only <step>] [<nextest argument>...], a step being one of: ${steps[*]}" >&2
       exit 2
       ;;
   esac
+  [ "$1" = --only ] && steps=("$from")
+  shift 2
 fi
 
 # Prints a line for each formatted source, its hash and its name.

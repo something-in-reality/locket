@@ -58,6 +58,8 @@ wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 # What the command writes, without colour.
 anstream.workspace = true
+# A line the command's terminal reads, as the command's `Terminal` returns it.
+zeroize.workspace = true
 # A guest's world, read from its WebAssembly as a component is placed.
 wit-parser.workspace = true
 # The image a machine is made from, and where its credential is stamped.

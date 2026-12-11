@@ -50,17 +50,17 @@ pub(crate) const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
 /// The file of a locket's state whose lock a deploy holds.
 const LOCK: &str = "lock";
 
-/// Where a command finds the locket: the directory it runs in, the current one or the one `-C`
-/// names, each absolute.
+/// Where a command finds the locket: the directory `-C` names, or else the working directory,
+/// each resolved by the command that reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Within {
-    /// The current directory. `deploy`, `diff` and `cost` read the locket's files in it or the
-    /// nearest directory above it that holds them; `status`, `logs` and `ssh` read this machine's
+pub(crate) struct Within {
+    /// The directory `-C` names, as typed. `deploy`, `diff` and `cost` read the locket's
+    /// files in it or else the working directory, or the nearest directory above that holds them;
+    /// `status`, `logs` and `ssh` read them where it is named, and else this machine's host
     /// file, as the host's system installs it.
-    Current(PathBuf),
-    /// The directory `-C` names. Every command reads the locket's files in it or the nearest
-    /// directory above it that holds them.
-    Named(PathBuf),
+    named: Option<PathBuf>,
+    /// The working directory, which a relative `named` is under.
+    working: PathBuf,
 }
 
 /// The locket's files, opened, and the locket the command acts on.
@@ -102,35 +102,34 @@ impl Opened {
 
 impl Within {
     /// Returns where a command finds the locket: the directory `named`, as `-C` names it, or else
-    /// `working`, each resolved against `working`.
+    /// `working`.
+    pub(crate) fn new(named: Option<PathBuf>, working: &Path) -> Within {
+        Within {
+            named,
+            working: working.to_owned(),
+        }
+    }
+
+    /// Returns the directory the command runs in, absolute.
     ///
     /// # Errors
     ///
     /// Returns an error where the directory does not resolve.
-    pub fn new(named: Option<PathBuf>, working: &Path) -> Result<Within> {
-        let typed = named.clone().unwrap_or_else(|| PathBuf::from("."));
-        let directory = std::fs::canonicalize(working.join(&typed))
-            .with_context(|| format!("failed to resolve `{}`", typed.display()))?;
-        Ok(match named {
-            Some(_) => Within::Named(directory),
-            None => Within::Current(directory),
-        })
-    }
-
-    /// Returns the directory the command runs in.
-    #[must_use]
-    pub fn directory(&self) -> &Path {
-        match self {
-            Within::Current(path) | Within::Named(path) => path,
-        }
+    pub(crate) fn directory(&self) -> Result<PathBuf> {
+        let typed = self.named.as_deref().unwrap_or(Path::new("."));
+        std::fs::canonicalize(self.working.join(typed))
+            .with_context(|| format!("failed to resolve `{}`", typed.display()))
     }
 
     /// Returns the directory of the locket's files: the nearest of the directory and those above
     /// it that holds them, or the directory itself.
-    #[must_use]
-    pub fn files(&self) -> &Path {
-        let path = self.directory();
-        Directory::nearest(path).unwrap_or(path)
+    ///
+    /// # Errors
+    ///
+    /// As [`Within::directory`].
+    pub(crate) fn files(&self) -> Result<PathBuf> {
+        let path = self.directory()?;
+        Ok(Directory::nearest(&path).unwrap_or(&path).to_owned())
     }
 
     /// Returns the files of the locket `locket`, or the one they state, as nix reads the lockets'
@@ -139,14 +138,14 @@ impl Within {
     /// # Errors
     ///
     /// Returns [`Refusal::Nix`] where nix refuses the files, and the errors of [`Opened::read`].
-    pub async fn opened(&self, machine: &Machine, locket: Option<&Name>) -> Result<Opened> {
-        let directory = self.files();
+    pub(crate) async fn opened(&self, machine: &Machine, locket: Option<&Name>) -> Result<Opened> {
+        let directory = self.files()?;
         let lockets = machine
             .nix()
-            .lockets(directory)
+            .lockets(&directory)
             .await
             .map_err(Refusal::Nix)?;
-        Opened::read(directory, &lockets, locket)
+        Opened::read(&directory, &lockets, locket)
     }
 
     /// Returns what `status`, `logs` and `ssh` reach the locket `locket` by: where `-C` names
@@ -157,8 +156,12 @@ impl Within {
     /// Returns the errors of [`Within::opened`] where `-C` names the files; else
     /// [`Refusal::Unfound`] where the machine is no host of a locket, [`Refusal::Foreign`] where
     /// `locket` is another, and the errors of reading the host file.
-    pub async fn address(&self, machine: &Machine, locket: Option<&Name>) -> Result<Address> {
-        if let Within::Named(_) = self {
+    pub(crate) async fn address(
+        &self,
+        machine: &Machine,
+        locket: Option<&Name>,
+    ) -> Result<Address> {
+        if self.named.is_some() {
             return Ok(Address::from(&self.opened(machine, locket).await?.locket));
         }
         let file = machine.host_file()?.ok_or(Refusal::Unfound)?;
@@ -261,14 +264,19 @@ impl<'a> Operator<'a> {
         self.machine
     }
 
-    /// Returns the directories of the operator's kernel of the locket: its state that of the
-    /// locket's name.
-    fn directories(&self) -> Directories {
-        let directories = &self.machine.directories;
-        Directories {
-            root: directories.root.clone(),
-            state: directories.state.join(self.address.locket.as_str()),
-        }
+    /// Returns the directories of the operator's kernel of the locket: the machine's root, and
+    /// its state that of the locket's name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Unset::State`](crate::machine::Unset::State) where the machine states no
+    /// directory of state.
+    fn directories(&self) -> Result<Directories> {
+        let state = self.machine.state.clone()?;
+        Ok(Directories {
+            root: self.machine.root.clone(),
+            state: state.join(self.address.locket.as_str()),
+        })
     }
 
     /// Starts the operator's kernel, running `components` of the release, each directory their
@@ -277,24 +285,23 @@ impl<'a> Operator<'a> {
     ///
     /// # Errors
     ///
-    /// Returns the errors of making a granted directory, of the endpoint and of the kernel.
+    /// Returns the errors of the machine's release and directories, of making a granted
+    /// directory, of the endpoint and of the kernel.
     pub async fn kernel(&self, components: BTreeMap<Name, Component>) -> Result<Kernel> {
+        let release = self.machine.release.clone()?;
+        let directories = self.directories()?;
         let granted = components.values();
         for path in granted.flat_map(|component| component.grants.filesystem.keys()) {
-            let directory = self
-                .machine
-                .directories
-                .root
-                .join(path.trim_start_matches('/'));
+            let directory = self.machine.root.join(path.trim_start_matches('/'));
             std::fs::create_dir_all(&directory)
                 .with_context(|| format!("failed to make `{}`", directory.display()))?;
         }
         let name = self.address.locket.clone();
         let relay = self.address.relay.clone();
-        let made = (self.machine.kernels)(name, self.seed(), relay, components, self.directories());
+        let made = (self.machine.kernels)(name, self.seed(), relay, components, directories);
         let builder = made.await.context("failed to bind the endpoint")?;
         let builder = builder
-            .release(&self.machine.release.components)
+            .release(&release.components)
             .room(Room::Memory(Default::default()));
         builder.start().await.context("failed to start the kernel")
     }
@@ -307,7 +314,7 @@ impl<'a> Operator<'a> {
     /// Returns [`Refusal::Locked`] where another deploy holds it, and an error where the file
     /// does not open.
     pub fn lock(&self) -> Result<std::fs::File> {
-        let state = self.directories().state;
+        let state = self.directories()?.state;
         std::fs::create_dir_all(&state)
             .with_context(|| format!("failed to create `{}`", state.display()))?;
         let path = state.join(LOCK);

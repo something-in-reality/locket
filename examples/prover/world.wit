@@ -4,7 +4,7 @@ package verify:prover-component;
 /// `verify:proofs@1`.
 world prover {
     import locket:blobstore/blobstore@0.1.0;
-    import locket:keyvalue/store@0.1.0;
+    import locket:log/log@1.0.0;
 
     export verify:prover/prover@1.0.0;
 }
