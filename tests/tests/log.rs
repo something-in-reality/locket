@@ -10,8 +10,8 @@ use locket_test::{Consent, EPOCH, LOCKET, Sim, seeds};
 use log::{Item, Offset, Put, When};
 use schema::declaration::{Grants, Signed, Use};
 use schema::kernel::{Diagnostic, Status};
-use schema::{Event as _, Name, Principal, Retention, TopicName};
 use schema::test::{CLOUD, GUEST};
+use schema::{Event as _, Name, Principal, Retention, TopicName};
 
 /// A locket of three `log` hosts: `guest`, which builds, `cloud` and `store`.
 const LOGS: &str = r#"
@@ -65,13 +65,13 @@ async fn every_acknowledged_append_is_held_once_in_order() {
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "a log host made again waits for a declaration no host hands it, and never rejoins the log"]
 async fn a_log_host_lost_loses_nothing() {
     for seed in seeds() {
         let sim = Sim::builder(LOGS).seed(seed).release(&[]).start().await;
         let ledger = sim.ledger();
         tokio::time::sleep(Duration::from_secs(10)).await;
         sim.lose(&STORE).await;
+        sim.deploy(Consent::Yes).await;
         tokio::time::sleep(Duration::from_secs(30)).await;
         sim.stop(&GUEST).await;
         sim.held(ledger).await;
@@ -113,10 +113,17 @@ async fn a_read_sees_every_acknowledged_append() {
                 component: Name::from_static("kernel"),
                 line: b.to_string(),
             };
-            let appended = sim.kernel(&a).log().topic::<Diagnostic>().publish(&line).await;
+            let appended = sim
+                .kernel(&a)
+                .log()
+                .topic::<Diagnostic>()
+                .publish(&line)
+                .await;
             let offset = appended.expect("acknowledged");
             let newest = sim.kernel(&b).log().topic::<Diagnostic>().newest().await;
-            let newest = newest.expect("the log answers").map(|record| (record.offset, record.value));
+            let newest = newest
+                .expect("the log answers")
+                .map(|record| (record.offset, record.value));
             assert_eq!(newest, Some((offset, Some(line))));
         }
     }
@@ -126,7 +133,12 @@ async fn a_read_sees_every_acknowledged_append() {
 async fn a_conditional_append_holds_only_while_its_key_is_unchanged() {
     let sim = logged().await;
     let log = sim.log_as(&Principal::Operator);
-    let put = Put { topic: NOTES, key: "a".to_owned(), value: Some(vec![1]), when: None };
+    let put = Put {
+        topic: NOTES,
+        key: "a".to_owned(),
+        value: Some(vec![1]),
+        when: None,
+    };
     let read = log.append(vec![put.clone()]).await.expect("appended").start;
     let newer = log.append(vec![put.clone()]).await.expect("appended").start;
     let stale = log.append(vec![put.when(When::At(read))]).await;
@@ -137,8 +149,16 @@ async fn a_conditional_append_holds_only_while_its_key_is_unchanged() {
 async fn a_batch_is_appended_whole_or_not_at_all() {
     let sim = logged().await;
     let log = sim.log_as(&Principal::Operator);
-    let a = Put { topic: NOTES, key: "a".to_owned(), value: Some(vec![1]), when: None };
-    let b = Put { key: "b".to_owned(), ..a.clone() };
+    let a = Put {
+        topic: NOTES,
+        key: "a".to_owned(),
+        value: Some(vec![1]),
+        when: None,
+    };
+    let b = Put {
+        key: "b".to_owned(),
+        ..a.clone()
+    };
     log.append(vec![b.clone()]).await.expect("appended");
     let before = sim.records(&NOTES).await;
     let batch = log.append(vec![a, b.when(When::Absent)]).await;
@@ -150,11 +170,21 @@ async fn a_batch_is_appended_whole_or_not_at_all() {
 async fn a_topic_is_used_only_as_granted() {
     let sim = logged().await;
     let topics = BTreeMap::from([(NOTES, BTreeSet::from([Use::Read]))]);
-    let grants = Grants { topics, ..Grants::default() };
-    let reader = sim.place("reader", "web", &[CLOUD], grants, BTreeMap::new()).await;
+    let grants = Grants {
+        topics,
+        ..Grants::default()
+    };
+    let reader = sim
+        .place("reader", "web", &[CLOUD], grants, BTreeMap::new())
+        .await;
     let author = Principal::Component(reader);
     let log = sim.log_as(&author);
-    let put = Put { topic: NOTES, key: "a".to_owned(), value: Some(vec![1]), when: None };
+    let put = Put {
+        topic: NOTES,
+        key: "a".to_owned(),
+        value: Some(vec![1]),
+        when: None,
+    };
     assert_matches!(log.get(&NOTES, "a").await, Ok(None));
     assert_matches!(
         log.append(vec![put]).await,
@@ -171,16 +201,32 @@ async fn a_topic_is_used_only_as_granted() {
 async fn a_keys_newest_event_is_its_value_and_a_removal_unbinds_it() {
     let sim = logged().await;
     let log = sim.log_as(&Principal::Operator);
-    let one = Put { topic: NOTES, key: "a".to_owned(), value: Some(vec![1]), when: None };
-    let two = Put { value: Some(vec![2]), ..one.clone() };
-    let removal = Put { value: None, ..one.clone() };
+    let one = Put {
+        topic: NOTES,
+        key: "a".to_owned(),
+        value: Some(vec![1]),
+        when: None,
+    };
+    let two = Put {
+        value: Some(vec![2]),
+        ..one.clone()
+    };
+    let removal = Put {
+        value: None,
+        ..one.clone()
+    };
     log.append(vec![one, two]).await.expect("appended");
     let newest = log.get(&NOTES, "a").await.expect("the log answers");
     assert_eq!(newest.and_then(|record| record.value), Some(vec![2]));
     log.append(vec![removal]).await.expect("appended");
     let keys = log.keys(&NOTES, None, 8).await.expect("the log answers");
     assert_eq!(keys, Vec::<String>::new());
-    let values: Vec<_> = sim.records(&NOTES).await.into_iter().map(|record| record.value).collect();
+    let values: Vec<_> = sim
+        .records(&NOTES)
+        .await
+        .into_iter()
+        .map(|record| record.value)
+        .collect();
     assert_eq!(values, [Some(vec![1]), Some(vec![2]), None]);
 }
 
@@ -193,19 +239,41 @@ async fn an_event_with_no_key_is_the_empty_keys() {
         component: Name::from_static("kernel"),
         line: "a line".to_owned(),
     };
-    let offset = log.append(vec![Put::publish(&line)]).await.expect("appended").start;
-    let newest = log.get(&Diagnostic::TOPIC, "").await.expect("the log answers");
+    let offset = log
+        .append(vec![Put::publish(&line)])
+        .await
+        .expect("appended")
+        .start;
+    let newest = log
+        .get(&Diagnostic::TOPIC, "")
+        .await
+        .expect("the log answers");
     let newest = newest.map(|record| (record.offset, record.key, record.value));
-    assert_eq!(newest, Some((offset, String::new(), Some(schema::encode(&line)))));
+    assert_eq!(
+        newest,
+        Some((offset, String::new(), Some(schema::encode(&line))))
+    );
 }
 
 #[tokio::test(start_paused = true)]
 async fn offsets_are_one_sequence_across_topics() {
     let sim = logged().await;
-    let note = Put { topic: NOTES, key: "a".to_owned(), value: Some(vec![1]), when: None };
-    let other = Put { topic: OTHER, ..note.clone() };
+    let note = Put {
+        topic: NOTES,
+        key: "a".to_owned(),
+        value: Some(vec![1]),
+        when: None,
+    };
+    let other = Put {
+        topic: OTHER,
+        ..note.clone()
+    };
     let log = sim.log_as(&Principal::Operator);
-    let first = log.append(vec![note.clone(), other, note]).await.expect("appended").start;
+    let first = log
+        .append(vec![note.clone(), other, note])
+        .await
+        .expect("appended")
+        .start;
     let offsets = async |topic: &TopicName| {
         let records = sim.records(topic).await.into_iter();
         records.map(|record| record.offset).collect::<Vec<_>>()
@@ -218,33 +286,64 @@ async fn offsets_are_one_sequence_across_topics() {
 async fn each_event_is_stamped_with_its_author_and_the_logs_time() {
     let sim = logged().await;
     let topics = BTreeMap::from([(NOTES, BTreeSet::from([Use::Produce]))]);
-    let grants = Grants { topics, ..Grants::default() };
-    let writer = sim.place("writer", "web", &[CLOUD], grants, BTreeMap::new()).await;
+    let grants = Grants {
+        topics,
+        ..Grants::default()
+    };
+    let writer = sim
+        .place("writer", "web", &[CLOUD], grants, BTreeMap::new())
+        .await;
     let author = Principal::Component(writer);
-    let put = Put { topic: NOTES, key: "a".to_owned(), value: Some(vec![1]), when: None };
-    sim.log_as(&author).append(vec![put.clone()]).await.expect("appended");
+    let put = Put {
+        topic: NOTES,
+        key: "a".to_owned(),
+        value: Some(vec![1]),
+        when: None,
+    };
+    sim.log_as(&author)
+        .append(vec![put.clone()])
+        .await
+        .expect("appended");
     tokio::time::sleep(Duration::from_secs(60)).await;
-    sim.log_as(&author).append(vec![put]).await.expect("appended");
+    sim.log_as(&author)
+        .append(vec![put])
+        .await
+        .expect("appended");
     let records = sim.records(&NOTES).await;
     let authors: Vec<_> = records.iter().map(|record| record.author.clone()).collect();
     assert_eq!(authors, [author.clone(), author]);
     let (first, second) = (records[0].time, records[1].time);
     assert!(u128::from(first) >= EPOCH.as_millis(), "{first}");
-    assert!((60_000..61_000).contains(&(second - first)), "{first} then {second}");
+    assert!(
+        (60_000..61_000).contains(&(second - first)),
+        "{first} then {second}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_subscription_yields_held_events_then_live_then_appends() {
     let sim = logged().await;
     let log = sim.log_as(&Principal::Operator);
-    let put = Put { topic: NOTES, key: "a".to_owned(), value: Some(vec![1]), when: None };
-    let held = log.append(vec![put.clone(), put.clone()]).await.expect("appended");
+    let put = Put {
+        topic: NOTES,
+        key: "a".to_owned(),
+        value: Some(vec![1]),
+        when: None,
+    };
+    let held = log
+        .append(vec![put.clone(), put.clone()])
+        .await
+        .expect("appended");
     let offset = |item: Option<log::Result<Item>>| match item.expect("an item").expect("an event") {
         Item::Record(record) => Some(record.offset),
         Item::Live => None,
     };
     let mut items = Box::pin(log.subscribe(&NOTES, Offset::default()));
-    let read = [offset(items.next().await), offset(items.next().await), offset(items.next().await)];
+    let read = [
+        offset(items.next().await),
+        offset(items.next().await),
+        offset(items.next().await),
+    ];
     assert_eq!(read, [Some(held.start), Some(held.start.next()), None]);
     let appended = log.append(vec![put]).await.expect("appended").start;
     assert_eq!(offset(items.next().await), Some(appended));
@@ -254,7 +353,13 @@ async fn a_subscription_yields_held_events_then_live_then_appends() {
 async fn a_table_is_the_fold_of_its_topic() {
     let sim = logged().await;
     let log = sim.log_as(&Principal::Operator);
-    let puts = [("a", Some("one")), ("b", Some("one")), ("a", Some("two")), ("b", None), ("c", Some("three"))];
+    let puts = [
+        ("a", Some("one")),
+        ("b", Some("one")),
+        ("a", Some("two")),
+        ("b", None),
+        ("c", Some("three")),
+    ];
     let puts = puts.map(|(key, value)| Put {
         topic: NOTES,
         key: key.to_owned(),
@@ -264,7 +369,10 @@ async fn a_table_is_the_fold_of_its_topic() {
     log.append(puts.to_vec()).await.expect("appended");
     let table = log.table::<String>(&NOTES).await.expect("the log answers");
     let table = table.borrow();
-    let rows: Vec<_> = table.iter().map(|(key, record)| (key, record.value.as_deref())).collect();
+    let rows: Vec<_> = table
+        .iter()
+        .map(|(key, record)| (key, record.value.as_deref()))
+        .collect();
     assert_eq!(rows, [("a", Some("two")), ("c", Some("three"))]);
 }
 
@@ -277,13 +385,24 @@ async fn a_compacted_topic_keeps_the_newest_of_each_key() {
     .await;
     let log = sim.log_as(&Principal::Operator);
     for (key, value) in [("a", 1), ("b", 1), ("a", 2), ("b", 2)] {
-        let put = Put { topic: NOTES, key: key.to_owned(), value: Some(vec![value]), when: None };
+        let put = Put {
+            topic: NOTES,
+            key: key.to_owned(),
+            value: Some(vec![value]),
+            when: None,
+        };
         log.append(vec![put]).await.expect("appended");
     }
     tokio::time::sleep(Duration::from_secs(10)).await;
     let records = sim.records(&NOTES).await.into_iter();
     let kept: Vec<_> = records.map(|record| (record.key, record.value)).collect();
-    assert_eq!(kept, [("a".to_owned(), Some(vec![2])), ("b".to_owned(), Some(vec![2]))]);
+    assert_eq!(
+        kept,
+        [
+            ("a".to_owned(), Some(vec![2])),
+            ("b".to_owned(), Some(vec![2]))
+        ]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -294,12 +413,27 @@ async fn a_period_topic_drops_events_older_than_its_period() {
     })
     .await;
     let log = sim.log_as(&Principal::Operator);
-    let old = Put { topic: NOTES, key: "old".to_owned(), value: Some(vec![1]), when: None };
+    let old = Put {
+        topic: NOTES,
+        key: "old".to_owned(),
+        value: Some(vec![1]),
+        when: None,
+    };
     log.append(vec![old]).await.expect("appended");
     tokio::time::sleep(Duration::from_secs(180)).await;
-    let new = Put { topic: NOTES, key: "new".to_owned(), value: Some(vec![1]), when: None };
+    let new = Put {
+        topic: NOTES,
+        key: "new".to_owned(),
+        value: Some(vec![1]),
+        when: None,
+    };
     log.append(vec![new]).await.expect("appended");
-    let keys: Vec<_> = sim.records(&NOTES).await.into_iter().map(|record| record.key).collect();
+    let keys: Vec<_> = sim
+        .records(&NOTES)
+        .await
+        .into_iter()
+        .map(|record| record.key)
+        .collect();
     assert_eq!(keys, ["new"]);
 }
 

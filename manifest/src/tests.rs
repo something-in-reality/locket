@@ -92,7 +92,9 @@ impl Fixture {
     /// alone, and a platform with none is refused.
     fn new() -> Fixture {
         let mut printed: serde_json::Value = serde_json::from_str(PRINTED).expect("its JSON");
-        let hosts = printed["hosts"]["fixture"].as_object_mut().expect("its hosts");
+        let hosts = printed["hosts"]["fixture"]
+            .as_object_mut()
+            .expect("its hosts");
         for (host, evaluation) in hosts {
             let system = format!("system-{host}");
             let derivation = schema::test::path(&format!("{system}.drv"));
@@ -152,13 +154,18 @@ impl Fixture {
 
     /// Returns `host` as the fixture's file states it.
     fn host(&mut self, host: &Name) -> &mut Host {
-        self.locket().hosts.get_mut(host).expect("a host of the fixture")
+        self.locket()
+            .hosts
+            .get_mut(host)
+            .expect("a host of the fixture")
     }
 
     /// Returns `host` as nix evaluates it.
     fn evaluation(&mut self, host: &Name) -> &mut Evaluation {
         let hosts = self.evaluated.hosts.get_mut(&FIXTURE);
-        hosts.and_then(|hosts| hosts.get_mut(host)).expect("an evaluated host")
+        hosts
+            .and_then(|hosts| hosts.get_mut(host))
+            .expect("an evaluated host")
     }
 
     /// Returns the manifest of the fixture locket.
@@ -183,7 +190,10 @@ fn release() -> BTreeMap<Name, Stated> {
             let name = directory.file_name().and_then(|name| name.to_str());
             let name = name.expect("a name").parse().expect("a component's name");
             let file = std::fs::read_to_string(directory.join(Component::FILE));
-            let component = file.expect("its file").parse().expect("its `component.toml`");
+            let component = file
+                .expect("its file")
+                .parse()
+                .expect("its `component.toml`");
             let world = world(&directory);
             (name, Stated { world, component })
         })
@@ -1027,7 +1037,11 @@ fn locket_toml_or_a_chain_but_not_both() {
         (name.to_owned(), read)
     };
     let lockets = BTreeMap::from([
-        read("home", "locket.toml", json!({ "locket": { "name": "home" } })),
+        read(
+            "home",
+            "locket.toml",
+            json!({ "locket": { "name": "home" } }),
+        ),
         read("work", "chain/work.toml", json!({})),
     ]);
     assert_eq!(Files::parse(&lockets, [], []), Err(Error::Lockets));
@@ -1084,7 +1098,10 @@ fn an_unknown_key_is_refused_with_its_path() {
 #[test]
 fn a_path_of_no_locket_file_is_refused() {
     let printed = Fixture::new().printed;
-    for path in ["accounts/cloudflare/example.org.json", "accounts/cloudflare.toml"] {
+    for path in [
+        "accounts/cloudflare/example.org.json",
+        "accounts/cloudflare.toml",
+    ] {
         let refused = Files::parse(&printed.lockets, [(path, "")], []);
         assert_eq!(refused, Err(Error::Unknown(path.to_owned())));
     }
@@ -1097,9 +1114,15 @@ fn a_sealed_file_at_no_owner_is_refused() {
         "modules/mail/secrets/resend-key.secret",
         "accounts/cloudflare/key.secret",
     ] {
-        assert_matches!(SecretFile::try_from(Path::new(path)), Err(Error::Grammar(_)));
+        assert_matches!(
+            SecretFile::try_from(Path::new(path)),
+            Err(Error::Grammar(_))
+        );
     }
-    for path in SEALED.into_iter().chain(["accounts/cloudflare/token.secret"]) {
+    for path in SEALED
+        .into_iter()
+        .chain(["accounts/cloudflare/token.secret"])
+    {
         let file = SecretFile::try_from(Path::new(path)).expect("a sealed file");
         assert_eq!(file.to_string(), path);
     }
@@ -1108,14 +1131,22 @@ fn a_sealed_file_at_no_owner_is_refused() {
 #[test]
 fn secret_and_user_names_follow_their_grammar() {
     for name in ["resend-key", "0.key", "a_b"] {
-        assert_eq!(name.parse::<SecretName>().expect("a secret's name").as_str(), name);
+        assert_eq!(
+            name.parse::<SecretName>()
+                .expect("a secret's name")
+                .as_str(),
+            name
+        );
     }
     for refused in ["", ".key", "-key", "Key", "a/b"] {
         assert_matches!(refused.parse::<SecretName>(), Err(Error::Grammar(_)));
     }
     let longest = "a".repeat(32);
     for name in ["alice", "_build", "a-1", longest.as_str()] {
-        assert_eq!(name.parse::<UserName>().expect("a user's name").as_str(), name);
+        assert_eq!(
+            name.parse::<UserName>().expect("a user's name").as_str(),
+            name
+        );
     }
     let long = "a".repeat(33);
     for refused in ["", "Alice", "1alice", "a.b", long.as_str()] {
@@ -1166,7 +1197,10 @@ fn component_toml_states_memory_grants_and_retention() {
             ..Grants::default()
         },
         topics: BTreeMap::from([
-            (TopicName::from_static("site:request"), Retention::Period(2_592_000)),
+            (
+                TopicName::from_static("site:request"),
+                Retention::Period(2_592_000),
+            ),
             (TopicName::from_static("site:state"), Retention::Compact),
         ]),
     };
@@ -1193,7 +1227,10 @@ fn a_grant_naming_a_setting_takes_its_value() {
         },
         ..Grants::default()
     };
-    assert_eq!(component.grants(&HYPERVISOR, &settings("8080")), Ok(granted));
+    assert_eq!(
+        component.grants(&HYPERVISOR, &settings("8080")),
+        Ok(granted)
+    );
     let unset = Error::Unset {
         component: HYPERVISOR,
         setting: "guests".to_owned(),
@@ -1204,7 +1241,10 @@ fn a_grant_naming_a_setting_takes_its_value() {
         setting: "port".to_owned(),
         value: "eighty".to_owned(),
     };
-    assert_eq!(component.grants(&HYPERVISOR, &settings("eighty")), Err(port));
+    assert_eq!(
+        component.grants(&HYPERVISOR, &settings("eighty")),
+        Err(port)
+    );
 }
 
 #[test]
@@ -1235,7 +1275,13 @@ fn an_app_is_built_on_the_first_platform_of_a_builder() {
     let mut fixture = Fixture::new();
     let source = |platform| {
         let reference = SOURCE.to_owned();
-        Ok(BTreeMap::from([(SITE, Source { reference, platform })]))
+        Ok(BTreeMap::from([(
+            SITE,
+            Source {
+                reference,
+                platform,
+            },
+        )]))
     };
     assert_eq!(apps(fixture.locket()), source(Platform::Aarch64Linux));
     fixture.host(&ARM).roles.remove(&Role::Builder);
@@ -1255,7 +1301,11 @@ fn an_app_may_not_take_a_components_name() {
 #[test]
 fn an_apps_component_toml_may_not_state_runs() {
     let mut fixture = Fixture::new();
-    let flake = fixture.evaluated.apps.get_mut(&SITE).expect("the app's flake");
+    let flake = fixture
+        .evaluated
+        .apps
+        .get_mut(&SITE)
+        .expect("the app's flake");
     flake.component = Some("memory = \"1 MiB\"\nruns = [\"nixos\"]\n".to_owned());
     assert_eq!(fixture.declare(), Err(Error::Runs(SITE)));
 }
@@ -1264,7 +1314,9 @@ fn an_apps_component_toml_may_not_state_runs() {
 fn a_hostname_is_served_once() {
     let mut apps = Fixture::new();
     let mirror = apps.locket().apps[&SITE].clone();
-    apps.locket().apps.insert(Name::from_static("mirror"), mirror);
+    apps.locket()
+        .apps
+        .insert(Name::from_static("mirror"), mirror);
     let mut modules = Fixture::new();
     let site = modules.evaluation(&ARM).hostnames["site.example.org"].clone();
     let hostnames = &mut modules.evaluation(&MAC).hostnames;
@@ -1292,7 +1344,10 @@ fn a_hostname_served_at_the_edge_needs_an_edge() {
 #[test]
 fn no_module_serves_port_80() {
     let mut fixture = Fixture::new();
-    let site = fixture.evaluation(&ARM).hostnames.get_mut("site.example.org");
+    let site = fixture
+        .evaluation(&ARM)
+        .hostnames
+        .get_mut("site.example.org");
     site.expect("arm's hostname").ports.insert(80, 3000);
     let redirected = Error::Redirected("site.example.org".to_owned());
     assert_eq!(fixture.declare(), Err(redirected));
@@ -1301,7 +1356,10 @@ fn no_module_serves_port_80() {
 #[test]
 fn a_served_hostname_states_no_address_record() {
     let mut fixture = Fixture::new();
-    let mail = fixture.evaluation(&EXETER).hostnames.get_mut("mail.example.org");
+    let mail = fixture
+        .evaluation(&EXETER)
+        .hostnames
+        .get_mut("mail.example.org");
     let address = evaluated::Stated {
         kind: Kind::A,
         value: "203.0.113.7".to_owned(),
@@ -1315,7 +1373,10 @@ fn a_served_hostname_states_no_address_record() {
 fn a_topic_is_stated_once() {
     let mut fixture = Fixture::new();
     let nixos = fixture.release.get_mut(&NIXOS).expect("nixos");
-    nixos.component.topics.insert(Status::TOPIC, Retention::Compact);
+    nixos
+        .component
+        .topics
+        .insert(Status::TOPIC, Retention::Compact);
     assert_eq!(fixture.declare(), Err(Error::StatedTwice(Status::TOPIC)));
 }
 
@@ -1323,7 +1384,10 @@ fn a_topic_is_stated_once() {
 fn a_component_states_no_setting_locket_gives() {
     let mut fixture = Fixture::new();
     let nixos = fixture.release.get_mut(&NIXOS).expect("nixos");
-    nixos.component.settings.insert("host".to_owned(), "exeter".to_owned());
+    nixos
+        .component
+        .settings
+        .insert("host".to_owned(), "exeter".to_owned());
     let settled = Error::Settled {
         component: NIXOS,
         setting: "host".to_owned(),
@@ -1428,7 +1492,10 @@ fn a_watch_grant_requires_the_watcher_export() {
 fn native_components_run_on_every_host() {
     let declared = Fixture::new().declare().expect("the fixture's declaration");
     for (name, ..) in native::components([]) {
-        assert_eq!(declared.declaration.components[&name].hosts, [ARM, EXETER, MAC]);
+        assert_eq!(
+            declared.declaration.components[&name].hosts,
+            [ARM, EXETER, MAC]
+        );
     }
 }
 
@@ -1472,7 +1539,9 @@ fn a_host_nix_did_not_evaluate_runs_its_image() {
 #[test]
 fn an_unowned_secret_is_held_by_a_part_of_the_host() {
     let mut fixture = Fixture::new();
-    let sync = "modules/base/host/secrets/sync-key.secret".parse().expect("a sealed file");
+    let sync = "modules/base/host/secrets/sync-key.secret"
+        .parse()
+        .expect("a sealed file");
     fixture.files.sealed.remove(&sync);
     let unsealed = Error::Unsealed {
         host: MAC,
@@ -1526,7 +1595,10 @@ fn an_unread_or_unheld_secret_is_noted() {
     let mut fixture = Fixture::new();
     let file = |path: &str| path.parse::<SecretFile>().expect("a sealed file");
     let unread = file("modules/web/site/secrets/unused.secret");
-    fixture.files.sealed.remove(&file("users/alice/secrets/token.secret"));
+    fixture
+        .files
+        .sealed
+        .remove(&file("users/alice/secrets/token.secret"));
     fixture.files.sealed.insert(unread.clone());
     let declared = fixture.declare().expect("the fixture's declaration");
     let unsealed = |host| Note::Unsealed {
@@ -1618,18 +1690,30 @@ fn a_hostname_points_at_each_edges_public_addresses() {
 #[test]
 fn a_record_goes_to_its_longest_suffix_zone() {
     let mut fixture = Fixture::new();
-    let zones = fixture.files.accounts.get_mut(&CLOUDFLARE).expect("cloudflare's zones");
+    let zones = fixture
+        .files
+        .accounts
+        .get_mut(&CLOUDFLARE)
+        .expect("cloudflare's zones");
     zones.insert("mail.example.org".to_owned(), String::new());
     let addresses = BTreeMap::from([(EXETER, vec!["203.0.113.7".to_owned()])]);
     let made = BTreeSet::new();
-    let addressed = fixture.manifest().records(&addresses, &made).expect("the records");
+    let addressed = fixture
+        .manifest()
+        .records(&addresses, &made)
+        .expect("the records");
     let names = |zone: &str| {
         let records = addressed.records[&CLOUDFLARE][zone].iter();
-        records.map(|record| record.name.as_str()).collect::<BTreeSet<_>>()
+        records
+            .map(|record| record.name.as_str())
+            .collect::<BTreeSet<_>>()
     };
     let example = BTreeSet::from(["_dmarc.example.org", HOSTNAME, "site.example.org"]);
     assert_eq!(names(HOSTNAME), example);
-    assert_eq!(names("mail.example.org"), BTreeSet::from(["mail.example.org"]));
+    assert_eq!(
+        names("mail.example.org"),
+        BTreeSet::from(["mail.example.org"])
+    );
     fixture.files.accounts.clear();
     let unzoned = Error::Unzoned(HOSTNAME.to_owned());
     assert_eq!(fixture.manifest().records(&addresses, &made), Err(unzoned));
@@ -1653,7 +1737,9 @@ fn a_name_of_an_edge_being_made_is_pending() {
 #[test]
 fn a_name_with_no_addressed_edge_is_refused() {
     let fixture = Fixture::new();
-    let addressed = fixture.manifest().records(&BTreeMap::new(), &BTreeSet::new());
+    let addressed = fixture
+        .manifest()
+        .records(&BTreeMap::new(), &BTreeSet::new());
     assert_eq!(addressed, Err(Error::Unaddressed(HOSTNAME.to_owned())));
 }
 
@@ -1663,7 +1749,9 @@ fn records_alone_give_a_name_no_address() {
     let addresses = BTreeMap::from([(EXETER, vec!["203.0.113.7".to_owned()])]);
     let addressed = fixture.manifest().records(&addresses, &BTreeSet::new());
     let records = &addressed.expect("the records").records[&CLOUDFLARE][HOSTNAME];
-    let dmarc = records.iter().filter(|record| record.name == "_dmarc.example.org");
+    let dmarc = records
+        .iter()
+        .filter(|record| record.name == "_dmarc.example.org");
     let stated = Record {
         name: "_dmarc.example.org".to_owned(),
         kind: Kind::Txt,
@@ -1678,7 +1766,9 @@ fn the_commands_kernel_runs_each_accounts_provider() {
     let deployer = Name::from_static("deployer");
     let stated = Stated {
         world: World::default(),
-        component: "memory = \"1 MiB\"\nruns = [\"command\"]\n".parse().expect("its file"),
+        component: "memory = \"1 MiB\"\nruns = [\"command\"]\n"
+            .parse()
+            .expect("its file"),
     };
     fixture.release.insert(deployer.clone(), stated);
     let tokens = BTreeMap::from([
@@ -1689,7 +1779,10 @@ fn the_commands_kernel_runs_each_accounts_provider() {
     let given = BTreeMap::from(given);
     let run = command(&fixture.files, &fixture.release, &tokens, &given).expect("the command's");
     let token = |name: &Name| run[name].settings.get("token").cloned();
-    assert_eq!(run.keys().collect::<Vec<_>>(), [&CLOUDFLARE, &deployer, &GOOGLE_CLOUD]);
+    assert_eq!(
+        run.keys().collect::<Vec<_>>(),
+        [&CLOUDFLARE, &deployer, &GOOGLE_CLOUD]
+    );
     let value = |token: &str| Some(Setting::Value(token.to_owned()));
     assert_eq!(token(&CLOUDFLARE), value("cloudflare-token"));
     assert_eq!(token(&GOOGLE_CLOUD), value("google-token"));
@@ -1731,10 +1824,14 @@ fn the_proxy_runs_on_edges_and_hosts_serving_hostnames() {
 #[test]
 fn an_accounts_token_reaches_no_host() {
     let mut fixture = Fixture::new();
-    let token: SecretFile = "accounts/cloudflare/token.secret".parse().expect("a token's file");
+    let token: SecretFile = "accounts/cloudflare/token.secret"
+        .parse()
+        .expect("a token's file");
     fixture.files.sealed.insert(token);
     let (secrets, _) = fixture.manifest().secrets().expect("the secrets");
-    let tokens = secrets.iter().filter(|secret| matches!(secret.file, SecretFile::Token { .. }));
+    let tokens = secrets
+        .iter()
+        .filter(|secret| matches!(secret.file, SecretFile::Token { .. }));
     assert_eq!(tokens.count(), 0);
     let declared = fixture.declare().expect("the fixture's declaration");
     let mut components = declared.declaration.components.values();
@@ -1746,6 +1843,11 @@ fn an_accounts_token_reaches_no_host() {
     let given = GIVEN.map(|(setting, value)| (setting.to_owned(), value.to_owned()));
     let given = BTreeMap::from(given);
     let run = command(&fixture.files, &fixture.release, &tokens, &given).expect("the command's");
-    let tokened = run.iter().filter(|(_, component)| component.settings.contains_key("token"));
-    assert_eq!(tokened.map(|(name, _)| name).collect::<Vec<_>>(), [&CLOUDFLARE]);
+    let tokened = run
+        .iter()
+        .filter(|(_, component)| component.settings.contains_key("token"));
+    assert_eq!(
+        tokened.map(|(name, _)| name).collect::<Vec<_>>(),
+        [&CLOUDFLARE]
+    );
 }

@@ -497,10 +497,19 @@ mod tests {
             to: thing(kind, "zone=b"),
         };
         let planned = |kind: &str| {
-            changes::<Things>(&[thing(kind, "zone=b")], vec![Held::owned(thing(kind, "zone=a"))])
+            changes::<Things>(
+                &[thing(kind, "zone=b")],
+                vec![Held::owned(thing(kind, "zone=a"))],
+            )
         };
-        assert_eq!(planned("machine"), Ok(vec![Change::Replace(update("machine"))]));
-        assert_eq!(planned("record"), Ok(vec![Change::Update(update("record"))]));
+        assert_eq!(
+            planned("machine"),
+            Ok(vec![Change::Replace(update("machine"))])
+        );
+        assert_eq!(
+            planned("record"),
+            Ok(vec![Change::Update(update("record"))])
+        );
     }
 
     #[tokio::test]
@@ -540,7 +549,10 @@ mod tests {
             root.child(&name).id()
         });
         let text = format!("{} cloud", owner(&ours));
-        assert_eq!((is_owner(&text, &ours), is_owner(&text, &theirs)), (true, false));
+        assert_eq!(
+            (is_owner(&text, &ours), is_owner(&text, &theirs)),
+            (true, false)
+        );
     }
 
     #[test]

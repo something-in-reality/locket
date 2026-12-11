@@ -15,9 +15,10 @@ roles = ["builder"]
 modules = ["base"]
 users = []
 
-# The host of the log and the objects, and the edge.
+# The host of the log and the objects, and the edge: a machine the stand-in Google Cloud makes.
 [hosts.cloud]
 platform = "aarch64-linux"
+machine = { google-cloud = { account = "acme", zone = "australia-southeast1-b", machine-type = "c4a-standard-1" } }
 roles = ["log", "object", "edge"]
 modules = ["base"]
 users = []

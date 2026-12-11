@@ -776,7 +776,10 @@ mod tests {
         let wit = Path::new(env!("CARGO_MANIFEST_DIR")).join("wit");
         let mut groups = Vec::new();
         for directory in [wit.clone(), wit.join("deps")] {
-            for entry in std::fs::read_dir(directory).expect("the WIT reads").flatten() {
+            for entry in std::fs::read_dir(directory)
+                .expect("the WIT reads")
+                .flatten()
+            {
                 let path = entry.path();
                 if path.is_dir() && entry.file_name() != "deps" {
                     groups.push(UnresolvedPackageGroup::parse_dir(&path).expect("a package"));
@@ -843,7 +846,10 @@ mod tests {
         let mut resources = Vec::new();
         for interface in interfaces(resolve) {
             for (name, id) in &resolve.interfaces[interface].types {
-                if matches!(resolve.types[defined(resolve, *id)].kind, TypeDefKind::Resource) {
+                if matches!(
+                    resolve.types[defined(resolve, *id)].kind,
+                    TypeDefKind::Resource
+                ) {
                     resources.push((resolve.id_of(interface), name.clone()));
                 }
             }

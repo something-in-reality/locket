@@ -447,9 +447,20 @@ mod tests {
         let b = network.endpoint(SecretKey::from_bytes(&[2; 32]).public());
         let streams: Vec<BoxStream<'static, schema::Result<Bytes>>> =
             vec![Box::pin(futures::stream::pending())];
-        let called = a.call(b.id(), Message { value: Vec::new(), streams });
+        let called = a.call(
+            b.id(),
+            Message {
+                value: Vec::new(),
+                streams,
+            },
+        );
         let partitioned = async {
-            let Some(Incoming::Message { mut message, answer, .. }) = b.accept().await else {
+            let Some(Incoming::Message {
+                mut message,
+                answer,
+                ..
+            }) = b.accept().await
+            else {
                 panic!("a message arrives");
             };
             network.partition(a.id(), b.id());

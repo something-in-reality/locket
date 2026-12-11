@@ -113,7 +113,10 @@ mod tests {
             file.write_all(b"new")?;
             Err(io::Error::other("the fill failed"))
         });
-        assert_eq!(failed.map_err(|error| error.kind()), Err(io::ErrorKind::Other));
+        assert_eq!(
+            failed.map_err(|error| error.kind()),
+            Err(io::ErrorKind::Other)
+        );
         assert_eq!(fs::read(&path).expect("the file"), b"old");
     }
 }

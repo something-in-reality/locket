@@ -58,7 +58,10 @@ async fn providers() -> Sim {
     Sim::builder(LOCKET)
         .release(&["cloudflare", "github", "google-cloud", "hypervisor"])
         .write(&format!("accounts/cloudflare/{ZONE}.toml"), ZONE_FILE)
-        .write(&format!("accounts/google-cloud/{PROJECT}.toml"), PROJECT_FILE)
+        .write(
+            &format!("accounts/google-cloud/{PROJECT}.toml"),
+            PROJECT_FILE,
+        )
         .write(&format!("accounts/github/{OWNER}.toml"), OWNER_FILE)
         .write(&format!("accounts/hypervisor/{MAC}.toml"), "")
         .start()
@@ -115,9 +118,7 @@ async fn a_zone_is_held_to_its_file() {
 #[tokio::test(start_paused = true)]
 async fn a_github_owner_is_held_to_its_file() {
     let sim = providers().await;
-    sim.github()
-        .members
-        .insert("bob".into(), "member".into());
+    sim.github().members.insert("bob".into(), "member".into());
     sim.github().hold("old", false);
     let owner = Account {
         name: OWNER.into(),
@@ -129,7 +130,10 @@ async fn a_github_owner_is_held_to_its_file() {
     apply.await.expect("applied");
     let github = sim.github();
     let invited = BTreeMap::from([("alice".to_owned(), "admin".to_owned())]);
-    assert_eq!((&github.members, &github.invitations), (&BTreeMap::new(), &invited));
+    assert_eq!(
+        (&github.members, &github.invitations),
+        (&BTreeMap::new(), &invited)
+    );
     let repositories = github.repositories.iter();
     let described: BTreeMap<&str, &serde_json::Value> = repositories
         .map(|(name, held)| (name.as_str(), &held["description"]))
@@ -207,9 +211,7 @@ async fn a_guest_is_its_disk_in_the_guests_directory() {
 #[tokio::test(start_paused = true)]
 async fn cost_answers_the_current_and_previous_month() {
     let sim = providers().await;
-    let row = |month: &str, amount: &str| {
-        json!({ "f": [{ "v": month }, { "v": "Compute Engine" }, { "v": "AUD" }, { "v": amount }] })
-    };
+    let row = |month: &str, amount: &str| json!({ "f": [{ "v": month }, { "v": "Compute Engine" }, { "v": "AUD" }, { "v": amount }] });
     sim.google().rows = vec![row("202611", "10"), row("202612", "12.5")];
     let acme = Account {
         name: PROJECT.into(),

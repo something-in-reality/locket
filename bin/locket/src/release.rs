@@ -252,6 +252,7 @@ mod tests {
                     ],
                 },
             }
-        "#]].assert_debug_eq(&worlds);
+        "#]]
+        .assert_debug_eq(&worlds);
     }
 }

@@ -606,7 +606,6 @@ mod tests {
         text.parse().expect("a DNS label")
     }
 
-
     #[test]
     fn debug_names_the_level_alone() {
         let root = fixture::known_root();
@@ -680,7 +679,6 @@ mod tests {
             prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
         }
     }
-
 
     proptest! {
         // Any 32 bytes are 24 words and read back as the bytes.

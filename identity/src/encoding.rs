@@ -98,6 +98,13 @@ mod tests {
         let mut bytes = fixture::seed::<Root>([7; 32]).seal(&[], b"value").encode();
         bytes[0] += 1;
         let read = Sealed::decode(&bytes);
-        assert_matches!(read, Err(Error::Version { format: "sealed bytes", found: 2, expected: 1 }));
+        assert_matches!(
+            read,
+            Err(Error::Version {
+                format: "sealed bytes",
+                found: 2,
+                expected: 1
+            })
+        );
     }
 }

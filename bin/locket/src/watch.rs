@@ -599,23 +599,50 @@ mod tests {
         };
         let build = |stage| {
             let derivation = derivation.clone();
-            BTreeMap::from([(derivation.clone(), Build { derivation, serial: 1, stage })])
+            BTreeMap::from([(
+                derivation.clone(),
+                Build {
+                    derivation,
+                    serial: 1,
+                    stage,
+                },
+            )])
         };
         let status = schema::test::status(&declaration, &GUEST);
-        let applying = Status { serial: None, ..status.clone() };
-        let loading = Status {
-            components: status.components.keys().map(|c| (c.clone(), State::Loading)).collect(),
+        let applying = Status {
+            serial: None,
             ..status.clone()
         };
-        let first = status.components.keys().next().expect("a component").clone();
+        let loading = Status {
+            components: status
+                .components
+                .keys()
+                .map(|c| (c.clone(), State::Loading))
+                .collect(),
+            ..status.clone()
+        };
+        let first = status
+            .components
+            .keys()
+            .next()
+            .expect("a component")
+            .clone();
         let failed = BuildError::Rejected("refused".into());
         let (done, none) = (switch(Stage::Done(Ok(()))), BTreeMap::new());
         let of = |status: Option<&Status>, switch: Option<&Switch>, builds: &BTreeMap<_, _>| {
             Standing::of(&declaration, &GUEST, status, switch, builds)
         };
         let standings = [
-            of(Some(&status), Some(&done), &build(BuildStage::Done(Err(failed.clone())))),
-            of(Some(&status), Some(&switch(Stage::Done(Err(SwitchError::Unconfirmed)))), &none),
+            of(
+                Some(&status),
+                Some(&done),
+                &build(BuildStage::Done(Err(failed.clone()))),
+            ),
+            of(
+                Some(&status),
+                Some(&switch(Stage::Done(Err(SwitchError::Unconfirmed)))),
+                &none,
+            ),
             of(Some(&status), Some(&switch(Stage::Confirming)), &none),
             of(Some(&status), None, &build(BuildStage::Building)),
             of(Some(&status), None, &none),
@@ -625,14 +652,20 @@ mod tests {
             of(Some(&status), Some(&done), &none),
         ];
         let expected = [
-            Standing::Unbuilt { path: system.path.clone(), reason: failed },
+            Standing::Unbuilt {
+                path: system.path.clone(),
+                reason: failed,
+            },
             Standing::Reverted(SwitchError::Unconfirmed),
             Standing::Switching(Stage::Confirming),
             Standing::Building(system.path.clone()),
             Standing::Fetching,
             Standing::Silent,
             Standing::Applying(None),
-            Standing::Waiting { component: first, state: State::Loading },
+            Standing::Waiting {
+                component: first,
+                state: State::Loading,
+            },
             Standing::Runs,
         ];
         assert_eq!(standings, expected);
@@ -655,7 +688,10 @@ mod tests {
             component: SITE,
             line: "listening".into(),
         };
-        let other = Diagnostic { host: CLOUD, ..line.clone() };
+        let other = Diagnostic {
+            host: CLOUD,
+            ..line.clone()
+        };
         let second = SignedDuration::from_secs(1);
         let times = [since - second, since, until, until + second];
         let selected = times.map(|time| query.selects(&line, time, now));

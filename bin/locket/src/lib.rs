@@ -227,6 +227,9 @@ mod tests {
         };
         assert_eq!("test/cloud".parse::<HostRef>().ok(), Some(named));
         assert_eq!("cloud".parse::<HostRef>().ok(), Some(alone));
-        assert_matches!("Test/cloud".parse::<HostRef>(), Err(identity::Error::Value { .. }));
+        assert_matches!(
+            "Test/cloud".parse::<HostRef>(),
+            Err(identity::Error::Value { .. })
+        );
     }
 }

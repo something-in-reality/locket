@@ -833,7 +833,10 @@ mod tests {
             signature: canonical().sign(&encoding).to_bytes().to_vec(),
             declaration: encoding,
         };
-        assert_matches!(signed.open(&canonical().id()), Err(identity::Error::Signature));
+        assert_matches!(
+            signed.open(&canonical().id()),
+            Err(identity::Error::Signature)
+        );
     }
 
     #[test]
@@ -842,7 +845,9 @@ mod tests {
         assert_eq!(declaration.route(KERNEL, KEYVALUE_STORE), Some(LOG));
         assert_eq!(declaration.route(&SITE, KEYVALUE_STORE), None);
         let log = declaration.components[LOG].clone();
-        declaration.components.insert(Name::from_static("replica"), log);
+        declaration
+            .components
+            .insert(Name::from_static("replica"), log);
         assert_eq!(declaration.route(KERNEL, KEYVALUE_STORE), None);
     }
 
@@ -939,12 +944,21 @@ mod tests {
     fn a_builder_builds_each_path_of_its_platform_once() {
         let mut declaration = declaration();
         let site = declaration.components[&SITE].clone();
-        declaration.components.insert(Name::from_static("mirror"), site);
+        declaration
+            .components
+            .insert(Name::from_static("mirror"), site);
         let builds = |host: &str| declaration.builds(host).cloned().collect::<Vec<_>>();
         let linux = |name: &str| built(name, Platform::Aarch64Linux);
-        let systems = [linux("system-cloud-1"), linux("system-guest-1"), linux("site")];
+        let systems = [
+            linux("system-cloud-1"),
+            linux("system-guest-1"),
+            linux("site"),
+        ];
         assert_eq!(builds("guest"), systems);
-        assert_eq!(builds("laptop"), [built("system-laptop-1", Platform::Aarch64Darwin)]);
+        assert_eq!(
+            builds("laptop"),
+            [built("system-laptop-1", Platform::Aarch64Darwin)]
+        );
         assert_eq!(builds("cloud"), Vec::new());
     }
 
@@ -974,7 +988,10 @@ mod tests {
     fn the_public_ports_are_those_the_hostnames_state() {
         let declaration = declaration();
         assert_eq!(declaration.public(), BTreeSet::from([25, 443]));
-        assert_eq!(declaration.hosts[&GUEST].reached(), BTreeSet::from([10025, 10443]));
+        assert_eq!(
+            declaration.hosts[&GUEST].reached(),
+            BTreeSet::from([10025, 10443])
+        );
         assert_eq!(declaration.hosts[&CLOUD].reached(), BTreeSet::new());
     }
 

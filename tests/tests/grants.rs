@@ -40,7 +40,14 @@ async fn a_socket_listens_only_on_granted_ports() {
             sockets,
             ..Grants::default()
         };
-        sim.place(name, "bind", &[host.clone()], grants, BTreeMap::new()).await;
+        sim.place(
+            name,
+            "bind",
+            std::slice::from_ref(&host),
+            grants,
+            BTreeMap::new(),
+        )
+        .await;
         let file = sim.until(async || sim.files(&host, DATA).remove(Path::new("bound")));
         bound.push(String::from_utf8(file.await).expect("the guest writes text"));
     }

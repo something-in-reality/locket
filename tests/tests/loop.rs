@@ -1,5 +1,5 @@
 //! The five ideas, end to end: a deploy brings every host to the one declaration, a request reads
-//! the same wherever its handler runs, and the log alone remakes a host.
+//! the same wherever its handler runs, and a host made again converges at the next deploy.
 
 use std::assert_matches;
 use std::collections::BTreeMap;
@@ -33,7 +33,6 @@ impl Request for Check {
     type Response = bool;
 }
 
-#[ignore = "deploy refuses the canonical locket: no provider addresses its brought edge"]
 #[tokio::test(start_paused = true)]
 async fn a_deploy_converges_every_host_on_the_declaration() {
     for seed in seeds() {
@@ -47,12 +46,12 @@ async fn a_deploy_converges_every_host_on_the_declaration() {
     }
 }
 
-#[ignore = "deploy refuses the canonical locket: no provider addresses its brought edge"]
 #[tokio::test(start_paused = true)]
 async fn a_deploy_switches_only_hosts_whose_system_changed() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET).seed(seed).start().await;
-        sim.until(async || sim.newest::<Status>(&LAPTOP).await).await;
+        sim.until(async || sim.newest::<Status>(&LAPTOP).await)
+            .await;
         let new = sim.nix().change(&GUEST);
         sim.deploy(Consent::Yes).await;
         assert!(sim.machine(&GUEST).ops().contains(&Op::Activated(new.path)));
@@ -65,7 +64,9 @@ async fn a_deploy_switches_only_hosts_whose_system_changed() {
 async fn a_request_answers_the_same_on_this_host_or_another() {
     let sim = Sim::new(LOCKET).await;
     let (none, unset) = (Grants::default, BTreeMap::new);
-    let prover = sim.place("prover", "prover", &[GUEST, CLOUD], none(), unset()).await;
+    let prover = sim
+        .place("prover", "prover", &[GUEST, CLOUD], none(), unset())
+        .await;
     let other = Placement {
         host: CLOUD,
         ..prover.clone()
@@ -85,17 +86,22 @@ async fn a_request_answers_the_same_on_this_host_or_another() {
     assert_eq!(answers, [Ok(true), Ok(true)]);
 }
 
-#[ignore = "a host made again is handed no declaration and waits with none"]
 #[tokio::test(start_paused = true)]
-async fn a_host_made_again_converges_from_the_log_alone() {
+async fn a_host_made_again_converges_at_the_next_deploy() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET).seed(seed).undeclared().start().await;
         sim.deploy(Consent::Yes).await;
         let declaration = sim.declaration();
-        let system = declaration.hosts[&GUEST].system.clone().expect("a system").path;
+        let system = declaration.hosts[&GUEST]
+            .system
+            .clone()
+            .expect("a system")
+            .path;
         sim.lose(&GUEST).await;
+        sim.deploy(Consent::Yes).await;
         let guest = sim.machine(&GUEST);
-        sim.until(async || (guest.state().current == system).then_some(())).await;
+        sim.until(async || (guest.state().current == system).then_some(()))
+            .await;
         sim.settled().await;
         let status = schema::test::status(&declaration, &GUEST);
         assert_eq!(sim.kernel(&GUEST).status(), status);

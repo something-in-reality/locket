@@ -410,8 +410,14 @@ mod tests {
             name: name.into(),
             state: state.into(),
         };
-        let stated = vec![thing("setting", "ipv6", "on"), thing("setting", "ssl", "strict")];
-        let held = vec![thing("setting", "ssl", "full"), thing("record", "ipv6", "on")];
+        let stated = vec![
+            thing("setting", "ipv6", "on"),
+            thing("setting", "ssl", "strict"),
+        ];
+        let held = vec![
+            thing("setting", "ssl", "full"),
+            thing("record", "ipv6", "on"),
+        ];
         let changes = [
             Change::Create(thing("setting", "ipv6", "on")),
             Change::Update(Update {

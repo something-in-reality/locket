@@ -129,7 +129,6 @@ mod tests {
         seed.open(&parts(aad), &Sealed::decode(bytes)?)
     }
 
-
     #[test]
     fn debug_writes_the_length_alone() {
         let sealed = known_host().seal(&[SOURCE], PLAINTEXT);

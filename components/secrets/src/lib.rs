@@ -323,6 +323,9 @@ mod tests {
     fn an_unchanged_setting_writes_no_file() {
         let settings = [("resend-key".to_owned(), "re_1".to_owned())];
         let present = BTreeMap::from([("resend-key".to_owned(), b"re_1".to_vec())]);
-        assert_eq!(plan(settings, present, &BTreeSet::new()), Ok(Plan::default()));
+        assert_eq!(
+            plan(settings, present, &BTreeSet::new()),
+            Ok(Plan::default())
+        );
     }
 }

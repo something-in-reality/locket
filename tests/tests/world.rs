@@ -31,10 +31,15 @@ async fn an_import_the_world_does_not_list_fails_the_link() {
         filesystem: BTreeMap::from([(DATA.to_owned(), Mode::Write)]),
         ..Grants::default()
     };
-    let placed = sim.place("run", "run", &[GUEST], grants, BTreeMap::new()).await;
+    let placed = sim
+        .place("run", "run", &[GUEST], grants, BTreeMap::new())
+        .await;
     let unlisted = Name::from_static("unlisted");
     sim.declare(|declaration| {
-        let mut component = declaration.components.remove(&placed.component).expect("placed");
+        let mut component = declaration
+            .components
+            .remove(&placed.component)
+            .expect("placed");
         component.world.imports.clear();
         declaration.components.insert(unlisted.clone(), component);
     })
@@ -54,7 +59,8 @@ async fn run_is_called_once_the_instance_starts() {
         filesystem: BTreeMap::from([(DATA.to_owned(), Mode::Write)]),
         ..Grants::default()
     };
-    sim.place("run", "run", &[GUEST], grants, BTreeMap::new()).await;
+    sim.place("run", "run", &[GUEST], grants, BTreeMap::new())
+        .await;
     let runs = async || sim.files(&GUEST, DATA).remove(Path::new("runs"));
     sim.until(runs).await;
     tokio::time::sleep(Duration::from_secs(600)).await;
@@ -68,11 +74,16 @@ async fn a_run_component_runs_again_when_its_statement_changes() {
         filesystem: BTreeMap::from([(DATA.to_owned(), Mode::Write)]),
         ..Grants::default()
     };
-    let placed = sim.place("run", "run", &[GUEST], grants, BTreeMap::new()).await;
+    let placed = sim
+        .place("run", "run", &[GUEST], grants, BTreeMap::new())
+        .await;
     let runs = async || sim.files(&GUEST, DATA).remove(Path::new("runs"));
     sim.until(runs).await;
     sim.declare(|declaration| {
-        let component = declaration.components.get_mut(&placed.component).expect("placed");
+        let component = declaration
+            .components
+            .get_mut(&placed.component)
+            .expect("placed");
         let changed = Setting::Value("yes".to_owned());
         component.settings.insert("changed".to_owned(), changed);
     })

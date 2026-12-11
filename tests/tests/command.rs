@@ -42,7 +42,6 @@ hosts = ["cloud"]
 hostnames = ["example.org"]
 "#;
 
-#[ignore = "deploy refuses the canonical locket: no provider addresses its brought edge"]
 #[tokio::test(start_paused = true)]
 async fn nothing_outside_the_locket_changes_before_consent() {
     for seed in seeds() {
@@ -71,7 +70,6 @@ async fn a_refusal_changes_nothing() {
     assert_eq!(sim.github().writes(), []);
 }
 
-#[ignore = "deploy refuses the canonical locket: no provider addresses its brought edge"]
 #[tokio::test(start_paused = true)]
 async fn a_deploy_without_a_terminal_needs_yes() {
     let sim = Sim::builder(LOCKET).undeclared().start().await;
@@ -79,7 +77,6 @@ async fn a_deploy_without_a_terminal_needs_yes() {
     assert_matches!(shown.exit, Err(Refusal::Unasked));
 }
 
-#[ignore = "deploy refuses the canonical locket: no provider addresses its brought edge"]
 #[tokio::test(start_paused = true)]
 async fn the_first_declaration_is_serial_one() {
     for seed in seeds() {
@@ -89,7 +86,6 @@ async fn the_first_declaration_is_serial_one() {
     }
 }
 
-#[ignore = "deploy refuses the canonical locket: no provider addresses its brought edge"]
 #[tokio::test(start_paused = true)]
 async fn an_unchanged_declaration_is_not_signed_again() {
     for seed in seeds() {
@@ -101,7 +97,6 @@ async fn an_unchanged_declaration_is_not_signed_again() {
     }
 }
 
-#[ignore = "deploy refuses the canonical locket: no provider addresses its brought edge"]
 #[tokio::test(start_paused = true)]
 async fn a_first_deploy_hands_hosts_the_declaration_before_the_log() {
     for seed in seeds() {
@@ -114,12 +109,12 @@ async fn a_first_deploy_hands_hosts_the_declaration_before_the_log() {
     }
 }
 
-#[ignore = "deploy refuses the canonical locket: no provider addresses its brought edge"]
 #[tokio::test(start_paused = true)]
 async fn a_failed_build_fails_the_deploy_and_switches_no_host() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET).seed(seed).start().await;
-        sim.until(async || sim.newest::<Status>(&LAPTOP).await).await;
+        sim.until(async || sim.newest::<Status>(&LAPTOP).await)
+            .await;
         let new = sim.nix().change(&GUEST);
         sim.nix().fail(&new.derivation.path);
         assert_matches!(sim.deploy(Consent::Yes).await.exit, Ok(Exit::Failed));
@@ -129,12 +124,12 @@ async fn a_failed_build_fails_the_deploy_and_switches_no_host() {
     }
 }
 
-#[ignore = "deploy refuses the canonical locket: no provider addresses its brought edge"]
 #[tokio::test(start_paused = true)]
 async fn a_deploy_nothing_moves_for_ten_minutes_is_unfinished() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET).seed(seed).start().await;
-        sim.until(async || sim.newest::<Status>(&LAPTOP).await).await;
+        sim.until(async || sim.newest::<Status>(&LAPTOP).await)
+            .await;
         sim.nix().change(&GUEST);
         sim.nix().hold();
         let started = tokio::time::Instant::now();
@@ -143,7 +138,6 @@ async fn a_deploy_nothing_moves_for_ten_minutes_is_unfinished() {
     }
 }
 
-#[ignore = "deploy refuses the canonical locket: no provider addresses its brought edge"]
 #[tokio::test(start_paused = true)]
 async fn one_deploy_runs_at_a_time_on_a_machine() {
     let sim = Sim::builder(LOCKET).undeclared().start().await;
@@ -155,7 +149,6 @@ async fn one_deploy_runs_at_a_time_on_a_machine() {
     );
 }
 
-#[ignore = "deploy refuses the canonical locket: no provider addresses its brought edge"]
 #[tokio::test(start_paused = true)]
 async fn the_command_learns_the_running_declaration_from_the_hosts() {
     for seed in seeds() {
@@ -168,7 +161,7 @@ async fn the_command_learns_the_running_declaration_from_the_hosts() {
     }
 }
 
-#[ignore = "deploy refuses the canonical locket: no provider addresses its brought edge"]
+#[ignore = "the plan holds reverse-proxy's free loopback ports, which change each run"]
 #[tokio::test(start_paused = true)]
 async fn the_plan_shows_every_grant_and_each_providers_changes() {
     let sim = Sim::builder(LOCKET).undeclared().start().await;
@@ -189,17 +182,21 @@ async fn status_shows_each_hosts_serial_and_components() {
         ✓ cloud: 1.0.0, serial 1, 9 of 9 components running
         ✓ guest: 1.0.0, serial 1, 8 of 8 components running
         ✓ laptop: 1.0.0, serial 1, 8 of 8 components running
-    "#]].assert_eq(&shown.text);
+    "#]]
+    .assert_eq(&shown.text);
 }
 
-#[ignore = "deploy refuses the canonical locket: no provider addresses its brought edge"]
 #[tokio::test(start_paused = true)]
 async fn a_mac_running_deploy_is_brought_in() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET).seed(seed).undeclared().start().await;
         assert_matches!(sim.deploy(Consent::Yes).await.exit, Ok(Exit::Converged));
         let declaration = sim.declaration();
-        let system = declaration.hosts[&LAPTOP].system.clone().expect("a system").path;
+        let system = declaration.hosts[&LAPTOP]
+            .system
+            .clone()
+            .expect("a system")
+            .path;
         let ops = [Op::Profile(system.clone()), Op::Activated(system)];
         assert_eq!(sim.machine(&LAPTOP).ops(), ops);
     }

@@ -390,7 +390,10 @@ mod tests {
         let rebooting = Rebooting {
             boot_id: BOOT.to_owned(),
         };
-        assert_eq!(next(&new(), Some(&Fetching), &observed), Step::Publish(rebooting));
+        assert_eq!(
+            next(&new(), Some(&Fetching), &observed),
+            Step::Publish(rebooting)
+        );
     }
 
     #[test]
@@ -400,7 +403,10 @@ mod tests {
             timer: Unit::Active,
             ..observed()
         };
-        assert_eq!(next(&new(), Some(&Fetching), &armed), Step::Publish(Switching));
+        assert_eq!(
+            next(&new(), Some(&Fetching), &armed),
+            Step::Publish(Switching)
+        );
     }
 
     #[test]
@@ -479,7 +485,9 @@ mod tests {
         };
         let stages = [Fetching, Switching, rebooting, Confirming, Done(Ok(()))].map(Some);
         let steps = [None].into_iter().chain(stages);
-        let steps: Vec<Step> = steps.map(|stage| next(&new(), stage.as_ref(), &counted)).collect();
+        let steps: Vec<Step> = steps
+            .map(|stage| next(&new(), stage.as_ref(), &counted))
+            .collect();
         assert_eq!(steps, [const { Step::Confirm }; 6]);
     }
 }

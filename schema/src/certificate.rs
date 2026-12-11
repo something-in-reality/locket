@@ -79,7 +79,6 @@ mod tests {
 
     use super::*;
 
-
     #[test]
     fn schemas() {
         expect![[r#"

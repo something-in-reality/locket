@@ -349,13 +349,19 @@ mod tests {
 
     #[test]
     fn a_principal_round_trips_through_its_text() {
-        let site = Principal::Component(Placement { component: SITE, host: CLOUD });
+        let site = Principal::Component(Placement {
+            component: SITE,
+            host: CLOUD,
+        });
         for principal in [site, Principal::Operator, Principal::Anonymous] {
             let read = principal.to_string().parse::<Principal>();
             assert_eq!(read.expect("a principal's text"), principal);
         }
         for refused in ["component:x", "Operator"] {
-            assert_matches!(refused.parse::<Principal>(), Err(identity::Error::Value { .. }));
+            assert_matches!(
+                refused.parse::<Principal>(),
+                Err(identity::Error::Value { .. })
+            );
         }
     }
 
@@ -366,7 +372,6 @@ mod tests {
         let read = decode::<kernel::Status>(&bytes);
         assert_eq!(read, Err(postcard::Error::DeserializeBadEncoding));
     }
-
 
     #[test]
     fn schemas() {

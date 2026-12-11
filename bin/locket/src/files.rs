@@ -281,7 +281,10 @@ mod tests {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let directory = directory.path();
         let root = schema::test::root(0);
-        let paths = ["users/alice/secrets/a.secret", "users/alice/secrets/b.secret"];
+        let paths = [
+            "users/alice/secrets/a.secret",
+            "users/alice/secrets/b.secret",
+        ];
         let [a, b]: [SecretFile; 2] = paths.map(|path| path.parse().expect("a sealed file's path"));
         let [at_a, at_b] = paths.map(PathBuf::from);
         let opened = |path| {

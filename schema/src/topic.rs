@@ -247,7 +247,12 @@ mod tests {
             "verify:proof-request@10",
             longest.as_str(),
         ] {
-            assert_eq!(name.parse::<TopicName>().expect("a package's name").as_str(), name);
+            assert_eq!(
+                name.parse::<TopicName>()
+                    .expect("a package's name")
+                    .as_str(),
+                name
+            );
         }
         for refused in [
             "",

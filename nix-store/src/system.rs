@@ -287,7 +287,10 @@ mod tests {
     #[test]
     fn a_switch_is_taken_again_where_the_host_runs_neither_system() {
         let declaration = declaration();
-        let system = declaration.hosts[&GUEST].system.clone().map(|built| built.path);
+        let system = declaration.hosts[&GUEST]
+            .system
+            .clone()
+            .map(|built| built.path);
         let ended = Switch {
             host: GUEST,
             serial: 1,

@@ -159,15 +159,24 @@ mod tests {
     fn a_mac_is_brought_in_only_on_its_platform() {
         let table: toml::Table = LOCKET.parse().expect("the locket's TOML");
         let stated = serde_json::to_value(table).expect("JSON");
-        let read = Read { file: "locket.toml".into(), stated };
+        let read = Read {
+            file: "locket.toml".into(),
+            stated,
+        };
         let locket = Locket::parse("test", &read).expect("the locket");
-        let release = Release { components: PathBuf::new(), flake: None };
+        let release = Release {
+            components: PathBuf::new(),
+            flake: None,
+        };
         let mac = Machine {
             name: "laptop".into(),
             system: "aarch64-darwin".into(),
             ..Machine::this(release, PathBuf::new())
         };
-        let linux = Machine { system: "aarch64-linux".into(), ..mac.clone() };
+        let linux = Machine {
+            system: "aarch64-linux".into(),
+            ..mac.clone()
+        };
         let (none, reported) = (BTreeSet::new(), BTreeSet::from([LAPTOP]));
         assert_matches!(brought_in(&locket, &mac, &none), Ok(Some(host)) if *host == LAPTOP);
         assert_matches!(

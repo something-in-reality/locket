@@ -40,7 +40,9 @@ use log::{Item, Offset};
 use manifest::{Evaluated, Evaluation, Keys, SecretFile};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
-use schema::declaration::{Component, Declaration, Grants, Platform, Setting, Signed, Source, World};
+use schema::declaration::{
+    Component, Declaration, Grants, Platform, Setting, Signed, Source, World,
+};
 use schema::kernel::{Diagnostic, State};
 use schema::log::Record;
 use schema::native::{self, Request};
@@ -150,7 +152,8 @@ impl Builder {
         }
     }
 
-    /// Ships `components` of the release alone; the whole release where unset.
+    /// Ships `components` of the release alone, and the provider of each vendor of the locket's
+    /// `accounts/`; the whole release where unset.
     pub fn release(self, components: &[&str]) -> Builder {
         let components = components.iter().map(|&name| name.to_owned()).collect();
         Builder {
@@ -230,7 +233,6 @@ impl Builder {
         seal_tokens(&root, &files);
         let (https, http) = (free(), free());
         let release = directory.path().join("release");
-        released(&release, self.release.as_deref(), https, http);
         let nix = Nix::new(files.clone());
         let site = directory.path().join("sources/site");
         std::fs::create_dir_all(&site).expect("the site's source");
@@ -261,6 +263,15 @@ impl Builder {
             .as_object()
             .cloned()
             .unwrap_or_default();
+        let accounts = std::fs::read_dir(files.join("accounts")).expect("the accounts");
+        let providers = accounts
+            .flatten()
+            .map(|vendor| vendor.file_name().to_string_lossy().into_owned());
+        let components = self.release.map(|components| {
+            let components: BTreeSet<String> = components.into_iter().chain(providers).collect();
+            components.into_iter().collect::<Vec<_>>()
+        });
+        released(&release, components.as_deref(), https, http);
         let mac = stated
             .iter()
             .find(|(_, host)| host["platform"] == "aarch64-darwin");
@@ -1175,7 +1186,10 @@ impl Sim {
     pub async fn switch(&self, host: &Name) -> Switch {
         let built = self.nix().change(host);
         self.declare(|declaration| {
-            let stated = declaration.hosts.get_mut(host).expect("the host is declared");
+            let stated = declaration
+                .hosts
+                .get_mut(host)
+                .expect("the host is declared");
             stated.system = Some(built);
         })
         .await;
@@ -1245,7 +1259,8 @@ impl Sim {
             component,
             host: hosts.first().expect("a host to place it on").clone(),
         };
-        self.state(&placement, |state| *state == State::Running).await;
+        self.state(&placement, |state| *state == State::Running)
+            .await;
         placement
     }
 
@@ -1330,7 +1345,9 @@ impl Sim {
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await;
         let listener = listener.expect("the service's port binds");
         let accepted = tokio::time::timeout(WAIT, listener.accept()).await;
-        let (stream, _) = accepted.expect("a connection arrives").expect("it is accepted");
+        let (stream, _) = accepted
+            .expect("a connection arrives")
+            .expect("it is accepted");
         stream
     }
 

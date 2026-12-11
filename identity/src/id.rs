@@ -182,13 +182,11 @@ mod tests {
     use super::*;
     use crate::fixture;
 
-
     #[test]
     fn debug_names_the_level_and_the_endpoint_id() {
         let id = fixture::seed::<Host>([7; 32]).id();
         assert_eq!(format!("{id:?}"), format!("Id<Host>({id})"));
     }
-
 
     proptest! {
         // An id reads back from its z-base-32 form, of 52 of z-base-32's letters and digits.

@@ -137,7 +137,10 @@ async fn a_restarted_nixos_resumes_its_switch() {
     guest.finish();
     let switch = sim.switched(&GUEST, sim.declaration().serial).await;
     assert_eq!(switch.stage, Done(Ok(())));
-    let activated = guest.ops().into_iter().filter(|op| *op == Op::Activated(path.clone()));
+    let activated = guest
+        .ops()
+        .into_iter()
+        .filter(|op| *op == Op::Activated(path.clone()));
     assert_eq!(activated.count(), 1);
 }
 
@@ -159,7 +162,9 @@ async fn a_host_with_no_system_fetches_its_apps_and_runs_its_image() {
     let switch = sim.switched(&CLOUD, sim.declaration().serial).await;
     assert_eq!((switch.system, switch.stage), (None, Done(Ok(()))));
     let declaration = sim.declaration();
-    let site = declaration.components[&SITE].built().expect("the site is built");
+    let site = declaration.components[&SITE]
+        .built()
+        .expect("the site is built");
     assert!(sim.nix().holds(&CLOUD, &site.path));
     assert_eq!(sim.machine(&CLOUD).state().current, image);
 }

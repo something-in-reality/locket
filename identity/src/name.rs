@@ -215,14 +215,22 @@ mod tests {
         ]
     }
 
-
     #[test]
     fn a_name_is_a_dns_label() {
         let (longest, long) = ("a".repeat(MAX_LEN), "a".repeat(MAX_LEN + 1));
         for label in ["dev-3", "012", "a", "x-1-y", longest.as_str()] {
             assert_eq!(label.parse::<Name>().expect("a DNS label").as_str(), label);
         }
-        for refused in ["", "-dev", "dev-", "Dev", "dev_3", "dev.3", "dév", long.as_str()] {
+        for refused in [
+            "",
+            "-dev",
+            "dev-",
+            "Dev",
+            "dev_3",
+            "dev.3",
+            "dév",
+            long.as_str(),
+        ] {
             assert_matches!(refused.parse::<Name>(), Err(Error::Value { .. }));
         }
     }

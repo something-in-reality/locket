@@ -79,12 +79,20 @@ mod tests {
             output: String::new(),
         });
         let answer = |path: &StorePath, stage: Option<BuildStage>| {
-            unserved(&declaration, GUEST.as_str(), path, stage.map(build).as_ref())
+            unserved(
+                &declaration,
+                GUEST.as_str(),
+                path,
+                stage.map(build).as_ref(),
+            )
         };
         assert_matches!(answer(&made.path, None), Retry(_));
         assert_matches!(answer(&made.path, Some(BuildStage::Building)), Retry(_));
         assert_matches!(answer(&made.path, Some(BuildStage::Done(Ok(())))), Retry(_));
-        assert_matches!(answer(&made.path, Some(BuildStage::Done(Err(failed)))), Reject(_));
+        assert_matches!(
+            answer(&made.path, Some(BuildStage::Done(Err(failed)))),
+            Reject(_)
+        );
         assert_matches!(answer(&path("unmade"), None), Reject(_));
     }
 

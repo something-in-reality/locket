@@ -7,35 +7,10 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use locket_test::{Consent, Sim};
+use locket_test::{Consent, LOCKET, Sim};
 use schema::Name;
 use schema::declaration::Setting;
 use schema::test::{CLOUD, GUEST};
-
-/// The canonical locket without its app, whose hostname a deploy refuses: `cloud`, an edge a
-/// person brings, has no public address the hostname's records could point at.
-const UNSERVED: &str = r#"
-[locket]
-name = "test"
-
-[hosts.laptop]
-platform = "aarch64-darwin"
-roles = ["builder"]
-modules = ["base"]
-users = []
-
-[hosts.guest]
-platform = "aarch64-linux"
-roles = ["builder"]
-modules = ["base"]
-users = []
-
-[hosts.cloud]
-platform = "aarch64-linux"
-roles = ["log", "object", "edge"]
-modules = ["base"]
-users = []
-"#;
 
 /// The component that places the secrets.
 const SECRETS: Name = Name::from_static("secrets");
@@ -55,10 +30,10 @@ const TOKEN: &str = "buckets/backups/token";
 /// The audience of a bucket's token, as a vendor's workload identity pool names itself.
 const AUDIENCE: &str = "https://iam.googleapis.com/projects/1/pool";
 
-/// Starts [`UNSERVED`], whose `cloud` reads the module's secret `resend-key`, sealed as
+/// Starts [`LOCKET`], whose `cloud` reads the module's secret `resend-key`, sealed as
 /// `re_1`, and alice's `token`, sealed as `alice_1`.
 async fn secrets() -> Sim {
-    Sim::builder(UNSERVED)
+    Sim::builder(LOCKET)
         .write(RESEND_KEY, "re_1")
         .write("users/alice/secrets/token.secret", "alice_1")
         .evaluate(&CLOUD, |evaluation| {
@@ -107,11 +82,20 @@ async fn a_changed_secret_is_placed_on_the_next_declaration() {
 #[tokio::test(start_paused = true)]
 async fn a_host_lacks_a_setting_sealed_to_another() {
     let sim = secrets().await;
-    let cloud = schema::test::root(sim.seed()).child(&schema::test::LOCKET).child(&CLOUD);
+    let cloud = schema::test::root(sim.seed())
+        .child(&schema::test::LOCKET)
+        .child(&CLOUD);
     let sealed = Setting::seal(&cloud, SECRETS.as_str(), "sealed", "for cloud");
     sim.declare(|declaration| {
-        let settings = &mut declaration.components.get_mut(&SECRETS).expect("secrets").settings;
-        settings.insert("sealed".into(), Setting::Sealed(BTreeMap::from([(CLOUD, sealed)])));
+        let settings = &mut declaration
+            .components
+            .get_mut(&SECRETS)
+            .expect("secrets")
+            .settings;
+        settings.insert(
+            "sealed".into(),
+            Setting::Sealed(BTreeMap::from([(CLOUD, sealed)])),
+        );
         settings.insert("value".into(), Setting::Value("for both".into()));
     })
     .await;
@@ -133,14 +117,22 @@ async fn a_buckets_token_file_is_kept_fresh() {
     })
     .await;
     let claims = |token: &[u8]| -> serde_json::Value {
-        let claims = token.split(|&byte| byte == b'.').nth(1).expect("a token's claims");
+        let claims = token
+            .split(|&byte| byte == b'.')
+            .nth(1)
+            .expect("a token's claims");
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims).expect("base64url")).expect("JSON")
     };
     let held = || sim.files(&CLOUD, RUN_SECRETS).remove(Path::new(TOKEN));
     let first = sim.until(async || held()).await;
     tokio::time::sleep(REFRESH).await;
-    let second = sim.until(async || held().filter(|token| *token != first)).await;
+    let second = sim
+        .until(async || held().filter(|token| *token != first))
+        .await;
     let (first, second) = (claims(&first), claims(&second));
     assert_eq!(first["aud"], AUDIENCE);
-    assert!(second["iat"].as_u64() > first["iat"].as_u64(), "{first} then {second}");
+    assert!(
+        second["iat"].as_u64() > first["iat"].as_u64(),
+        "{first} then {second}"
+    );
 }

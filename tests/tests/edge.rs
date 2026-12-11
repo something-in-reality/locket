@@ -91,7 +91,11 @@ async fn an_apps_hostname_is_served_over_https() {
     let sim = edge(LOCKET, &[]).await;
     let trusted = Arc::new(Trusted::new(&sim.acme().ca()));
     let port = sim.address(443).port();
-    let served = async || acme::tls(port, HOSTNAME, b"http/1.1", trusted.clone()).await.ok();
+    let served = async || {
+        acme::tls(port, HOSTNAME, b"http/1.1", trusted.clone())
+            .await
+            .ok()
+    };
     let tls = sim.until(served).await;
     let presented = tls.get_ref().1.peer_certificates().and_then(<[_]>::first);
     assert_eq!(presented, Some(&acme::leaf(&sim.acme().issued()[0])));
@@ -115,18 +119,25 @@ async fn a_certificate_is_published_per_edge_and_name() {
         chain: Some(chain),
         challenge: None,
     };
-    assert_eq!(sim.table::<Certificate>().await, BTreeMap::from([(key, certificate)]));
+    assert_eq!(
+        sim.table::<Certificate>().await,
+        BTreeMap::from([(key, certificate)])
+    );
 }
 
 #[tokio::test(start_paused = true)]
 async fn http_redirects_to_https() {
     let sim = edge(LOCKET, &[]).await;
-    let tcp = sim.until(async || TcpStream::connect(sim.address(80)).await.ok()).await;
+    let tcp = sim
+        .until(async || TcpStream::connect(sim.address(80)).await.ok())
+        .await;
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tcp))
         .await
         .expect("HTTP/1.1");
     tokio::spawn(connection);
-    let request = Request::get("/a?b").header(HOST, HOSTNAME).body(Empty::<Bytes>::new());
+    let request = Request::get("/a?b")
+        .header(HOST, HOSTNAME)
+        .body(Empty::<Bytes>::new());
     let response = sender.send_request(request.expect("a request")).await;
     let response = response.expect("an answer");
     assert_eq!(response.status(), StatusCode::PERMANENT_REDIRECT);
@@ -183,7 +194,9 @@ async fn a_modules_hostname_on_another_host_is_carried_by_connect() {
             .release(&["reverse-proxy"])
             .evaluate(&GUEST, move |evaluation| {
                 let records = Vec::new();
-                evaluation.hostnames.insert(MAIL.to_owned(), Hostname { ports, records });
+                evaluation
+                    .hostnames
+                    .insert(MAIL.to_owned(), Hostname { ports, records });
             })
             .start()
             .await;
@@ -209,15 +222,20 @@ async fn the_relays_hostname_reaches_the_relay() {
         host: CLOUD,
         name: RELAY.to_owned(),
     };
-    sim.until(async || sim.newest::<Certificate>(&key).await?.chain).await;
+    sim.until(async || sim.newest::<Certificate>(&key).await?.chain)
+        .await;
     let declaration = sim.declaration();
     let settings = &declaration.components[&REVERSE_PROXY].settings;
     let Setting::Value(relay) = &settings["relay-https"] else {
         panic!("the relay's address is a value");
     };
-    let relay = TcpListener::bind(relay.as_str()).await.expect("the relay binds");
+    let relay = TcpListener::bind(relay.as_str())
+        .await
+        .expect("the relay binds");
     let hello = acme::client_hello(RELAY);
-    let mut client = TcpStream::connect(sim.address(443)).await.expect("the edge listens");
+    let mut client = TcpStream::connect(sim.address(443))
+        .await
+        .expect("the edge listens");
     client.write_all(&hello).await.expect("written");
     let (mut passed, _) = relay.accept().await.expect("a connection");
     let mut read = vec![0; hello.len()];
@@ -232,7 +250,8 @@ async fn the_relay_admits_the_locket_and_each_declared_host() {
         host: CLOUD,
         name: RELAY.to_owned(),
     };
-    sim.until(async || sim.newest::<Certificate>(&key).await?.chain).await;
+    sim.until(async || sim.newest::<Certificate>(&key).await?.chain)
+        .await;
     let declaration = sim.declaration();
     let settings = &declaration.components[&REVERSE_PROXY].settings;
     let Setting::Value(access) = &settings["relay-access"] else {
@@ -240,7 +259,10 @@ async fn the_relay_admits_the_locket_and_each_declared_host() {
     };
     let access: u16 = access.parse().expect("a port");
     let locket = |seed| schema::test::root(seed).child(&schema::test::LOCKET).id();
-    let hosts = declaration.hosts.values().map(|host| EndpointId::from(host.id));
+    let hosts = declaration
+        .hosts
+        .values()
+        .map(|host| EndpointId::from(host.id));
     let ids = hosts.chain([locket(sim.seed()).into(), locket(!sim.seed()).into()]);
     let mut answered = Vec::new();
     for id in ids {
@@ -250,7 +272,13 @@ async fn the_relay_admits_the_locket_and_each_declared_host() {
         tokio::spawn(connection);
         let request = Request::post("/").header(ENDPOINT_ID, id.to_string());
         let request = request.body(Empty::<Bytes>::new()).expect("a request");
-        answered.push(sender.send_request(request).await.expect("an answer").status());
+        answered.push(
+            sender
+                .send_request(request)
+                .await
+                .expect("an answer")
+                .status(),
+        );
     }
     let ok = StatusCode::OK;
     assert_eq!(answered, [ok, ok, ok, ok, StatusCode::FORBIDDEN]);

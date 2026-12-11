@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use kernel::Message;
-use locket_test::{LOCKET, Sim, seeds};
+use locket_test::{Consent, LOCKET, Sim, seeds};
 use schema::Name;
 use schema::declaration::Built;
 use schema::nix::BuildStage::{Building, Done};
@@ -31,7 +31,11 @@ async fn building() -> Sim {
 #[tokio::test(start_paused = true)]
 async fn a_derivation_is_built_once_by_the_first_builder_of_its_platform() {
     for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).release(&RELEASE).start().await;
+        let sim = Sim::builder(LOCKET)
+            .seed(seed)
+            .release(&RELEASE)
+            .start()
+            .await;
         sim.switch(&CLOUD).await;
         sim.switch(&LAPTOP).await;
         let declaration = sim.declaration();
@@ -54,7 +58,9 @@ async fn a_build_is_published_building_then_done() {
     let derivation = site.derivation.path.clone();
     sim.built(&derivation, 1).await;
     let builds = sim.events::<Build>().await.into_iter();
-    let builds: Vec<Build> = builds.filter(|build| build.derivation == derivation).collect();
+    let builds: Vec<Build> = builds
+        .filter(|build| build.derivation == derivation)
+        .collect();
     let build = |stage| Build {
         derivation: derivation.clone(),
         serial: 1,
@@ -86,15 +92,19 @@ async fn a_failed_build_is_published_with_what_nix_wrote() {
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "a host made again never applies the declaration the log holds"]
 async fn a_builder_that_lost_an_output_builds_it_again() {
     for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).release(&RELEASE).start().await;
+        let sim = Sim::builder(LOCKET)
+            .seed(seed)
+            .release(&RELEASE)
+            .start()
+            .await;
         let declaration = sim.declaration();
         let system = declaration.hosts[&CLOUD].system.clone().expect("a system");
         let derivation = system.derivation.path;
         sim.built(&derivation, 1).await;
         sim.lose(&GUEST).await;
+        sim.deploy(Consent::Yes).await;
         let twice = sim
             .until(async || {
                 let builds = sim.nix().builds().into_iter();
@@ -139,7 +149,10 @@ async fn requisites_return_a_closure_each_path_once() {
     let paths = vec![system.path.clone(), site.path.clone(), system.path.clone()];
     let requisites = Requisites { paths };
     let closure = sim.request(&NIX, Some(&GUEST), requisites).await;
-    assert_eq!(closure.expect("held").value, [system.path, site.path.clone()]);
+    assert_eq!(
+        closure.expect("held").value,
+        [system.path, site.path.clone()]
+    );
     let unmade = Requisites {
         paths: vec![path("unmade")],
     };
