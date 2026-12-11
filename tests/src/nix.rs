@@ -5,7 +5,9 @@
 //! states of its modules ([`Nix::evaluate`]). An app's flake is a directory of the tree holding
 //! its world and a built component. Each machine's store holds paths: an evaluation instantiates
 //! derivations in the evaluating machine's store; a build realises a derivation the store holds;
-//! `nix-store --export` and `--import` copy paths between stores; nothing is substituted. A path
+//! `nix-store --export` and `--import` copy paths between stores, an import refusing a path whose
+//! references neither the store nor the export holds ([`Nix::refer`]); `--add-root` links each
+//! root under the machine's roots; nothing is substituted. A path
 //! a store holds is realised under each root of the machine: a system's bootspec and fstab, an
 //! app's `component.wasm`, a source's world, an image's disk.
 
@@ -77,6 +79,8 @@ struct State {
     held: Vec<oneshot::Sender<()>>,
     /// The kernel each system's bootspec names, where not [`KERNEL`].
     kernels: BTreeMap<StorePath, String>,
+    /// The paths each path refers to, where it refers to any.
+    references: BTreeMap<StorePath, Vec<StorePath>>,
 }
 
 /// nix in memory. Clones share it.
@@ -170,6 +174,20 @@ impl Nix {
             .stores
             .get(machine)
             .is_some_and(|store| store.contains(path))
+    }
+
+    /// Returns each path the store of `machine` holds.
+    #[must_use]
+    pub fn store(&self, machine: &Name) -> BTreeSet<StorePath> {
+        let state = self.state();
+        state.stores.get(machine).cloned().unwrap_or_default()
+    }
+
+    /// States that `path` refers to `references`: its closure holds them, an export writes them
+    /// before it, and an import refuses it where neither the store nor the export holds them.
+    pub fn refer(&self, path: &StorePath, references: &[StorePath]) {
+        let mut state = self.state();
+        state.references.insert(path.clone(), references.to_vec());
     }
 
     /// States the app of the flake `reference`: its source in `source`, its build `wasm`.
@@ -425,7 +443,7 @@ impl Nix {
     }
 
     /// Runs `nix-store` with `words` on `machine`, `stdin` its standard input.
-    pub(crate) fn store(&self, machine: &Name, words: &[&str], stdin: &[u8]) -> Output {
+    pub(crate) fn nix_store(&self, machine: &Name, words: &[&str], stdin: &[u8]) -> Output {
         let words = match words {
             ["--log-format", _, words @ ..] => words,
             words => words,
@@ -439,8 +457,16 @@ impl Nix {
         let lines = |paths: &[StorePath]| -> String {
             paths.iter().map(|path| format!("{path}\n")).collect()
         };
+        let invalid =
+            |path: &StorePath| Output::failed(&format!("error: path '{path}' is not valid"), 1);
         match words {
-            ["--query", "--requisites", held @ ..] => Output::ok(lines(&paths(held))),
+            ["--query", "--requisites", asked @ ..] => {
+                let asked = paths(asked);
+                if let Some(path) = asked.iter().find(|path| !self.holds(machine, path)) {
+                    return invalid(path);
+                }
+                Output::ok(lines(&self.closure(&asked)))
+            }
             ["--check-validity", "--print-invalid", asked @ ..] => {
                 let invalid: Vec<StorePath> = paths(asked)
                     .into_iter()
@@ -449,39 +475,118 @@ impl Nix {
                 Output::ok(lines(&invalid))
             }
             ["--realise", "--ignore-unknown", ..] => Output::ok(Vec::new()),
-            ["--realise", "--add-root", _, rooted @ ..] => {
+            ["--realise", "--add-root", link, rooted @ ..] => {
                 let rooted = paths(rooted);
-                match rooted.iter().all(|path| self.holds(machine, path)) {
-                    true => Output::ok(lines(&rooted)),
-                    false => Output::failed("error: path is not valid", 1),
+                if let Some(path) = rooted.iter().find(|path| !self.holds(machine, path)) {
+                    return invalid(path);
                 }
+                self.link(machine, link, &rooted);
+                Output::ok(lines(&rooted))
             }
             ["--export", exported @ ..] => {
                 let exported = paths(exported);
-                match exported.iter().all(|path| self.holds(machine, path)) {
-                    true => Output::ok(serde_json::to_vec(&exported).expect("JSON")),
-                    false => Output::failed("error: path is not valid", 1),
+                if let Some(path) = exported.iter().find(|path| !self.holds(machine, path)) {
+                    return invalid(path);
                 }
+                let named: BTreeSet<&StorePath> = exported.iter().collect();
+                let mut sorted = self.closure(&exported);
+                sorted.retain(|path| named.contains(path));
+                Output::ok(serde_json::to_vec(&sorted).expect("JSON"))
             }
             ["--import"] => match serde_json::from_slice::<Vec<StorePath>>(stdin) {
-                Ok(imported) => {
-                    self.add(machine, imported.clone());
-                    Output::ok(lines(&imported))
-                }
+                Ok(imported) => self.import(machine, &imported),
                 Err(_) => Output::failed("error: input is no export", 1),
             },
             _ => Output::failed("error: unknown operation", 1),
         }
     }
 
-    /// Returns the platform the locket's files state of `host`.
-    fn platform(&self, host: &Name) -> Platform {
+    /// Returns the closure of `paths`, each once, each after the paths it refers to.
+    fn closure(&self, paths: &[StorePath]) -> Vec<StorePath> {
+        let state = self.state();
+        let mut closure = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut pending: Vec<(StorePath, bool)> = paths
+            .iter()
+            .rev()
+            .map(|path| (path.clone(), false))
+            .collect();
+        while let Some((path, visited)) = pending.pop() {
+            if visited {
+                closure.push(path);
+            } else if seen.insert(path.clone()) {
+                pending.push((path.clone(), true));
+                let references = state.references.get(&path).into_iter().flatten().rev();
+                pending.extend(references.map(|reference| (reference.clone(), false)));
+            }
+        }
+        closure
+    }
+
+    /// Links `link` of each root of `machine` to the first of `paths`, and `<link>-<n>` to the
+    /// `n`th after it, as `nix-store --add-root` makes roots of the collector.
+    fn link(&self, machine: &Name, link: &str, paths: &[StorePath]) {
+        let roots = self.state().roots.get(machine).cloned().unwrap_or_default();
+        for root in roots {
+            for (index, path) in paths.iter().enumerate() {
+                let name = match index {
+                    0 => link.to_owned(),
+                    index => format!("{link}-{}", index + 1),
+                };
+                let file = root.join(name.trim_start_matches('/'));
+                let parent = file.parent().expect("a link has a directory");
+                std::fs::create_dir_all(parent).expect("the link's directory is made");
+                drop(std::fs::remove_file(&file));
+                std::os::unix::fs::symlink(&path.0, &file).expect("the root is linked");
+            }
+        }
+    }
+
+    /// Adds each of `imported` to the store of `machine` that it lacks, in order, as
+    /// `nix-store --import` does: refused at the first that refers to a path neither the store
+    /// nor an earlier one of `imported` holds.
+    fn import(&self, machine: &Name, imported: &[StorePath]) -> Output {
+        let mut state = self.state();
+        let mut added = Vec::new();
+        for path in imported {
+            let references = state.references.get(path).cloned().unwrap_or_default();
+            let held = |reference: &StorePath| {
+                state
+                    .stores
+                    .get(machine)
+                    .is_some_and(|store| store.contains(reference))
+            };
+            if let Some(lacking) = references.iter().find(|reference| !held(reference)) {
+                let message =
+                    format!("error: path '{path}' refers to '{lacking}', which is not valid");
+                return Output::failed(&message, 1);
+            }
+            if !held(path) {
+                add(&mut state, machine, [path.clone()]);
+                added.push(path.clone());
+            }
+        }
+        Output::ok(
+            added
+                .iter()
+                .map(|path| format!("{path}\n"))
+                .collect::<String>(),
+        )
+    }
+
+    /// Returns the platform the locket's files state of `host`, where they state it.
+    pub(crate) fn stated(&self, host: &Name) -> Option<Platform> {
         let printed = lockets(&self.state().files.clone());
-        let platform = printed.values().find_map(|read| {
+        printed.values().find_map(|read| {
             read.stated["hosts"][host.as_str()]["platform"]
                 .as_str()
                 .and_then(|platform| platform.parse().ok())
-        });
+        })
+    }
+
+    /// Returns the platform the locket's files state of `host`.
+    fn platform(&self, host: &Name) -> Platform {
+        let platform = self.stated(host);
         platform.unwrap_or_else(|| panic!("the files state no host `{host}`"))
     }
 }

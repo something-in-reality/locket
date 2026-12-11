@@ -19,7 +19,7 @@ use schema::declaration::{Built, Component, Declaration, Grants, Host, Mode, Sou
 use schema::interface::{ACCOUNT, BUCKET, MACHINE};
 use schema::native::{self, Request};
 use schema::provider::{self as providers, Change, Outcome, Stated, Update, bucket, dns, machine};
-use schema::{Name, Retention};
+use schema::{Hostname, Name, Retention};
 
 use crate::{Line, Mark, counted};
 
@@ -711,7 +711,7 @@ fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line
 /// to `declaration`: the hostname, its host, and each public port to the port of the host it
 /// reaches, `hostname mail.example.org on exeter: 25 → 10025, 443 → 10443`.
 fn hostnames(running: &Declaration, declaration: &Declaration) -> Vec<Line> {
-    let served = |held: &Declaration| -> BTreeMap<(String, Name), BTreeMap<u16, u16>> {
+    let served = |held: &Declaration| -> BTreeMap<(Hostname, Name), BTreeMap<u16, u16>> {
         held.hosts
             .iter()
             .flat_map(|(host, stated)| {
@@ -721,7 +721,7 @@ fn hostnames(running: &Declaration, declaration: &Declaration) -> Vec<Line> {
             .collect()
     };
     let (old, new) = (served(running), served(declaration));
-    let line = |mark: Mark, (name, host): &(String, Name), ports: &BTreeMap<u16, u16>| {
+    let line = |mark: Mark, (name, host): &(Hostname, Name), ports: &BTreeMap<u16, u16>| {
         let ports: Vec<String> = ports
             .iter()
             .map(|(port, to)| format!("{port} → {to}"))
@@ -731,7 +731,7 @@ fn hostnames(running: &Declaration, declaration: &Declaration) -> Vec<Line> {
             format!("hostname {name} on {host}: {}", ports.join(", ")),
         )
     };
-    let keys: BTreeSet<&(String, Name)> = old.keys().chain(new.keys()).collect();
+    let keys: BTreeSet<&(Hostname, Name)> = old.keys().chain(new.keys()).collect();
     let mut lines = Vec::new();
     for key in keys {
         match (old.get(key), new.get(key)) {

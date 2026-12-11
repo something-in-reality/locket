@@ -1,7 +1,7 @@
 //! Why the files state no declaration.
 
 use schema::declaration::Use;
-use schema::{Name, TopicName};
+use schema::{Hostname, Name, TopicName};
 
 use crate::{SecretFile, SecretName};
 
@@ -65,18 +65,18 @@ pub enum Error {
     Runs(Name),
     /// A hostname is served twice: by two apps, two hosts' modules, or an app and a module.
     #[error("the hostname `{0}` is served twice")]
-    ServedTwice(String),
+    ServedTwice(Hostname),
     /// A module's hostname is served on a port, or the locket states a relay, and no host is an
     /// edge, which serves it.
     #[error("`{0}` is served at the edge, and no host is an edge")]
-    Edgeless(String),
+    Edgeless(Hostname),
     /// A module serves a name on port 80, which the edge's redirect to HTTPS holds.
     #[error("`{0}` is served on port 80, which the edge's redirect holds")]
-    Redirected(String),
+    Redirected(Hostname),
     /// A module states an address record of a name something serves, whose addresses are the
     /// edges'.
     #[error("`{0}` is served, so its address records are the edges'")]
-    Addressed(String),
+    Addressed(Hostname),
     /// A topic is stated twice: by two components, or by a component and locket itself.
     #[error("the topic `{0}` is stated twice")]
     StatedTwice(TopicName),
@@ -173,10 +173,10 @@ pub enum Error {
     /// A DNS name's records go to no zone: no account of a vendor that publishes names is a
     /// suffix of it.
     #[error("no zone holds `{0}`: state its zone under `accounts/<vendor>/`")]
-    Unzoned(String),
+    Unzoned(Hostname),
     /// A name points at no host with a public address, and at none this deploy makes.
     #[error("`{0}` points at no host with a public address")]
-    Unaddressed(String),
+    Unaddressed(Hostname),
     /// A WebAssembly component imports an interface of a package that no component, or
     /// several, export.
     #[error("`{component}` imports `{interface}`, which no one component exports")]

@@ -40,13 +40,9 @@ zeroize.workspace = true
 aes.workspace = true
 cmac.workspace = true
 
-# The atomic writes of `file`, on Unix.
-[target.'cfg(unix)'.dependencies]
-# The temporary file a file is written in before it is renamed to its path.
-tempfile.workspace = true
-
 [dev-dependencies]
 # `to_allocvec`: the bare encoding of a value a test compares.
 postcard = { workspace = true, features = ["alloc"] }
 proptest.workspace = true
 trybuild.workspace = true
+tempfile.workspace = true

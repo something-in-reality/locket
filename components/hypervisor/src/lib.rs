@@ -5,8 +5,9 @@
 //! a guest's disk is made from is a file of the directory its setting
 //! [`IMAGES`](provider::image::IMAGES) names, which the grant reads.
 //!
-//! A guest is made by writing its disk in its own directory of the guests' directory: the image
-//! decompressed, with the guest's credential on its ESP, and the locket's
+//! A guest is made by writing its credential and its disk in its own directory of the guests'
+//! directory: the credential, which the Mac's hypervisor passes the guest as systemd's credential
+//! `locket` in an SMBIOS type 11 string, and the image decompressed; and the locket's
 //! [owner](provider::owner), of its id, the setting `locket-id`, beside it, with the guest's settings as they were stated: its table in
 //! `locket.toml` less its `account`, the Mac it runs on, `{ memory, disk, nested-virtualization }`,
 //! read in its grammar before the guest is made. The Mac's hypervisor runs a guest once its disk

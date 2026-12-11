@@ -103,10 +103,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "guest-bind"
+name = "guest-probe"
 version = "0.0.0"
 dependencies = [
- "wasip3",
+ "futures",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -121,13 +122,6 @@ name = "guest-run"
 version = "0.0.0"
 dependencies = [
  "wasip3",
-]
-
-[[package]]
-name = "guest-settings"
-version = "0.0.0"
-dependencies = [
- "wit-bindgen",
 ]
 
 [[package]]

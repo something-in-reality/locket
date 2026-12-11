@@ -29,8 +29,22 @@
       exeter = fixture.nixosConfigurations.exeter.config;
       mac = fixture.darwinConfigurations.mac.config;
 
-      # The flake's `locket` less each host's system, which nix's version decides, with each
-      # hostname's records in order of their values, as modules merge them in any order.
+      # A store path of `name` whose hash is the first 32 characters of its name's SHA-256 in
+      # nix's base 32.
+      stored =
+        name:
+        let
+          hash = builtins.convertHash {
+            hash = builtins.hashString "sha256" name;
+            hashAlgo = "sha256";
+            toHashFormat = "nix32";
+          };
+        in
+        "${builtins.storeDir}/${builtins.substring 0 32 hash}-${name}";
+
+      # The flake's `locket` with each host's system, which nix's version decides, as the stand-in
+      # `system-<host>` and its derivation, and each hostname's records in order of their values,
+      # as modules merge them in any order.
       normal =
         evaluated:
         evaluated
@@ -38,9 +52,13 @@
           hosts = lib.mapAttrs (
             _:
             lib.mapAttrs (
-              _: host:
-              removeAttrs host [ "system" ]
+              name: host:
+              host
               // {
+                system = {
+                  path = stored "system-${name}";
+                  derivation = stored "system-${name}.drv";
+                };
                 hostnames = lib.mapAttrs (
                   _: hostname: hostname // { records = lib.sort (a: b: a.value < b.value) hostname.records; }
                 ) host.hostnames;

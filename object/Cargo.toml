@@ -18,8 +18,14 @@ log.workspace = true
 net.workspace = true
 # A host's store: its disk, memory, or a vendor's bucket.
 object_store.workspace = true
-# The exchange of the host's token for a bucket's access token.
-reqwest.workspace = true
+# A bucket's requests, sent through the kernel's sender as `wasmtime-wasi-http` states it.
+http.workspace = true
+http-body.workspace = true
+http-body-util.workspace = true
+wasmtime-wasi-http.workspace = true
+# The exchange of the host's token for a bucket's access token: a form, answered in JSON.
+url.workspace = true
+serde_json.workspace = true
 async-trait.workspace = true
 serde.workspace = true
 postcard.workspace = true

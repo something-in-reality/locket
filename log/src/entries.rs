@@ -14,7 +14,8 @@ use openraft::{LogState, OptionalSend, RaftLogReader};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::consensus::{Entry, LogId, Types, Vote, decode, encode, minted};
+use crate::consensus::{Entry, LogId, Types, Vote, decode, encode};
+use crate::machine::blocking;
 
 /// The key of the vote in the `raft` keyspace.
 const VOTE: &str = "vote";
@@ -44,12 +45,12 @@ impl Entries {
         Ok(Entries { db, meta, entries })
     }
 
-    /// Returns the store's id, made and stored the first time the store is opened.
-    pub(crate) fn store(&self) -> io::Result<u128> {
+    /// Returns the store's id: `fresh`, stored the first time the store is opened.
+    pub(crate) fn store(&self, fresh: u128) -> io::Result<u128> {
         if let Some(store) = self.get(STORE)? {
             return Ok(store);
         }
-        let store = minted();
+        let store = fresh;
         let mut batch = self.db.batch().durability(Some(PersistMode::SyncAll));
         self.put(&mut batch, STORE, &store);
         batch.commit().map_err(io::Error::other)?;
@@ -132,10 +133,7 @@ impl RaftLogStorage<Types> for Entries {
         // The vote is on disk before this returns.
         let mut batch = self.db.batch().durability(Some(PersistMode::SyncAll));
         self.put(&mut batch, VOTE, vote);
-        tokio::task::spawn_blocking(move || batch.commit())
-            .await
-            .map_err(io::Error::other)?
-            .map_err(io::Error::other)
+        blocking(move || batch.commit().map_err(io::Error::other)).await
     }
 
     async fn append<I>(&mut self, entries: I, callback: IOFlushed<Types>) -> io::Result<()>
@@ -151,10 +149,9 @@ impl RaftLogStorage<Types> for Entries {
         batch.commit().map_err(io::Error::other)?;
         // Every keyspace shares one journal: syncing it makes the entries durable, with every
         // earlier write, such as a truncation.
-        let db = self.db.clone();
-        tokio::task::spawn_blocking(move || {
-            callback.io_completed(db.persist(PersistMode::SyncAll).map_err(io::Error::other));
-        });
+        let db = &self.db;
+        let persisted = blocking(|| db.persist(PersistMode::SyncAll).map_err(io::Error::other));
+        callback.io_completed(persisted.await);
         Ok(())
     }
 

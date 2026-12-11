@@ -28,6 +28,8 @@ log.workspace = true
 ssh.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
+# The sealed files `seal` writes, each written whole.
+atomic-write-file.workspace = true
 # A request answered `retry`, sent again with backoff.
 backon = { workspace = true, features = ["tokio-sleep"] }
 # The bytes of a shell session's output.

@@ -339,6 +339,7 @@ async fn relay(
     let mut exit = None;
     loop {
         tokio::select! {
+            biased;
             // A failed input ends the input, as its end does.
             _ = &mut sent, if sending => sending = false,
             control = controls.recv(), if controlling => match control {

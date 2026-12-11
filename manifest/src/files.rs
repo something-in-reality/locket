@@ -6,8 +6,8 @@ use std::fmt;
 use std::str::FromStr;
 
 use identity::RelayUrl;
-use schema::Name;
 use schema::declaration::{Machine, Platform};
+use schema::{Hostname, Name};
 use serde::Deserialize;
 use serde::de::{self, Deserializer};
 use serde_with::{DeserializeFromStr, DisplayFromStr, serde_as};
@@ -192,7 +192,7 @@ pub struct App {
     /// The hosts it runs on, one instance each.
     pub hosts: Vec<Name>,
     /// The hostnames it serves.
-    pub hostnames: Vec<String>,
+    pub hostnames: Vec<Hostname>,
 }
 
 /// A locket's file as it states it.
@@ -214,7 +214,7 @@ struct Table {
     #[serde(default)]
     name: Option<Name>,
     #[serde(default)]
-    relay: Option<String>,
+    relay: Option<Hostname>,
 }
 
 impl Files {

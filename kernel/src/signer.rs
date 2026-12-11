@@ -10,12 +10,14 @@ use net::Message;
 use p256::ecdsa::SigningKey;
 use schema::{Error, Name, native};
 use wasmtime::component::{Accessor, HasData, Linker};
-use wasmtime_wasi::HostWallClock;
+use wasmtime_wasi::{HostMonotonicClock, HostWallClock};
 
 use crate::bindings::component::types::Error as Failed;
 use crate::bindings::identity::identity as served;
+use crate::clock::Clock;
 use crate::inner::{Identity, Inner};
 use crate::state::State;
+use crate::web;
 use crate::wire::Head;
 
 /// What a principal signs with, and states of itself: its P-256 key, the locket's id as its
@@ -26,7 +28,8 @@ pub(crate) struct Signer {
     subject: String,
     /// The audiences its grant names; `None` for any.
     audiences: Option<Vec<String>>,
-    wall: Arc<dyn HostWallClock + Send + Sync>,
+    /// The kernel's clock, whose wall time a token is issued at.
+    clock: Clock,
 }
 
 impl Signer {
@@ -35,29 +38,25 @@ impl Signer {
     pub(crate) fn new(inner: &Inner, name: &Name, audiences: Option<Vec<String>>) -> Signer {
         Signer {
             audiences,
-            ..Signer::of(&inner.identity, name, inner.wall.clone())
+            ..Signer::of(&inner.identity, name, inner.clock.clone())
         }
     }
 
     /// Returns the signer of the component `name` of the kernel `identity` is, which asks tokens
-    /// for any audience, issued by `wall`'s time.
-    pub(crate) fn of(
-        identity: &Identity,
-        name: &Name,
-        wall: Arc<dyn HostWallClock + Send + Sync>,
-    ) -> Signer {
+    /// for any audience, issued by `clock`'s wall time.
+    pub(crate) fn of(identity: &Identity, name: &Name, clock: Clock) -> Signer {
         Signer {
             key: Arc::new(identity.p256_key(name)),
             issuer: identity.locket().to_string(),
             subject: identity.principal(name).to_string(),
             audiences: None,
-            wall,
+            clock,
         }
     }
 
     /// Returns its OIDC ID token for `audience`, issued now.
     pub(crate) fn token(&self, audience: &str) -> String {
-        let issued = self.wall.now().as_secs();
+        let issued = HostWallClock::now(&self.clock).as_secs();
         let claims = Claims::new(
             self.issuer.clone(),
             self.subject.clone(),
@@ -116,15 +115,28 @@ impl<T> served::HostWithStore<T> for Served {
     }
 }
 
-/// The kernel as `object` reaches it: a request to `object` of another host, and `object`'s own
-/// tokens.
+/// The kernel as `object` reaches it: a request to `object` of another host, `object`'s own
+/// tokens, and the kernel's sender to the internet.
 pub(crate) struct Objects {
     /// The kernel, once it is made.
     pub(crate) inner: Arc<OnceLock<Weak<Inner>>>,
     pub(crate) signer: Signer,
+    pub(crate) internet: web::Internet,
 }
 
 impl object::Kernel for Objects {
+    fn now(&self) -> std::time::Duration {
+        std::time::Duration::from_nanos(HostMonotonicClock::now(&self.signer.clock))
+    }
+
+    fn send(
+        &self,
+        request: web::HttpRequest,
+    ) -> BoxFuture<'static, Result<web::HttpResponse, wasmtime_wasi_http::Error>> {
+        let internet = self.internet.clone();
+        Box::pin(async move { web::send(&internet, request).await })
+    }
+
     fn request(
         &self,
         host: &Name,

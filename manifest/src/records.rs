@@ -10,9 +10,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
-use schema::Name;
 use schema::interface::DNS;
 use schema::provider::dns::{Kind, Record};
+use schema::{Hostname, Name};
 
 use crate::{Error, Evaluated, Files, Locket, Role, Stated, declare};
 
@@ -20,7 +20,7 @@ use crate::{Error, Evaluated, Files, Locket, Role, Stated, declare};
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Pending {
     /// The name.
-    pub name: String,
+    pub name: Hostname,
     /// The host.
     pub host: Name,
     /// The vendor whose zone holds the name, which publishes its records once the host is made.
@@ -64,8 +64,8 @@ pub(crate) fn records(
         .flat_map(|evaluation| evaluation.served())
         .map(|(name, _)| name);
     let relay = locket.relay.as_ref().and_then(|relay| relay.host_str());
-    let relay = relay.map(str::to_owned);
-    let names: BTreeSet<&String> = apps.chain(served).chain(&relay).collect();
+    let relay = relay.and_then(|host| host.parse::<Hostname>().ok());
+    let names: BTreeSet<&Hostname> = apps.chain(served).chain(&relay).collect();
     let zones: Vec<(&Name, &String)> = files
         .accounts
         .iter()
@@ -77,12 +77,12 @@ pub(crate) fn records(
         .flat_map(|(vendor, accounts)| accounts.keys().map(move |zone| (vendor, zone)))
         .collect();
     // The vendor and the zone that is the longest suffix of `name`.
-    let zone = |name: &str| -> Result<(Name, String), Error> {
+    let zone = |name: &Hostname| -> Result<(Name, String), Error> {
         let held = zones
             .iter()
             .filter(|(_, zone)| name == zone.as_str() || name.ends_with(&format!(".{zone}")))
             .max_by_key(|(_, zone)| zone.len());
-        let (vendor, zone) = held.ok_or_else(|| Error::Unzoned(name.to_owned()))?;
+        let (vendor, zone) = held.ok_or_else(|| Error::Unzoned(name.clone()))?;
         Ok(((*vendor).clone(), (*zone).clone()))
     };
     let edges: Vec<&Name> = locket.with(Role::Edge).collect();
@@ -104,11 +104,12 @@ pub(crate) fn records(
             }
             let held = addresses.get(host).into_iter().flatten();
             for (kind, address) in held.filter_map(|address| Some((public(address)?, address))) {
-                stated.push(Record {
-                    name: name.clone(),
+                let record = Record {
+                    name: name.to_string(),
                     kind,
                     value: address.clone(),
-                });
+                };
+                stated.push((name, record));
                 pointed = true;
             }
         }
@@ -126,8 +127,8 @@ pub(crate) fn records(
         let vendor = records.entry((*vendor).clone()).or_default();
         vendor.entry((*zone).clone()).or_default();
     }
-    for record in stated {
-        let (vendor, account) = zone(&record.name)?;
+    for (name, record) in stated {
+        let (vendor, account) = zone(name)?;
         let vendor = records.entry(vendor).or_default();
         vendor.entry(account).or_default().push(record);
     }

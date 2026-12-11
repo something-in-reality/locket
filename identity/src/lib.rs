@@ -58,8 +58,6 @@
 mod credential;
 mod encoding;
 mod error;
-#[cfg(unix)]
-pub mod file;
 #[cfg(test)]
 mod fixture;
 mod id;

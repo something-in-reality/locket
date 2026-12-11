@@ -8,11 +8,11 @@
 
 use std::collections::BTreeMap;
 
-use schema::Name;
 use schema::declaration::{Built, Platform, World};
 use schema::nix::{Derivation, StorePath};
 use schema::provider::dns::{Kind, Record};
 use schema::provider::machine::Ports;
+use schema::{Hostname, Name};
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
 
@@ -52,7 +52,7 @@ pub struct Evaluation {
     #[serde_as(as = "DisplayFromStr")]
     pub platform: Platform,
     /// Its `locket.hostnames`, by hostname.
-    pub hostnames: BTreeMap<String, Hostname>,
+    pub hostnames: BTreeMap<Hostname, HostnameOption>,
     /// The sealed files it reads, by name, each with the user who owns it, or `None` for a part's.
     pub secrets: BTreeMap<SecretName, Option<UserName>>,
     /// Its `locket.buckets`, by name.
@@ -84,12 +84,12 @@ pub struct System {
     pub derivation: StorePath,
 }
 
-/// A hostname of `locket.hostnames`: each port the edge serves it on, forwarded to a port of the
-/// host, and the records it carries.
+/// The value of the option `locket.hostnames.<hostname>`: each port the edge serves the hostname
+/// on, forwarded to a port of the host, and the records it carries.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Hostname {
+pub struct HostnameOption {
     /// Each port of the host, by the port the edge serves the hostname on.
     #[serde_as(as = "BTreeMap<DisplayFromStr, _>")]
     pub ports: BTreeMap<u16, u16>,
@@ -123,20 +123,23 @@ impl Evaluation {
         }
     }
 
-    /// Returns each record its modules state, of each of its hostnames.
-    pub fn records(&self) -> impl Iterator<Item = Record> + '_ {
+    /// Returns each record its modules state, of each of its hostnames, with the hostname.
+    pub fn records(&self) -> impl Iterator<Item = (&Hostname, Record)> {
         self.hostnames.iter().flat_map(|(name, hostname)| {
-            hostname.records.iter().map(move |stated| Record {
-                name: name.clone(),
-                kind: stated.kind,
-                value: stated.value.clone(),
+            hostname.records.iter().map(move |stated| {
+                let record = Record {
+                    name: name.to_string(),
+                    kind: stated.kind,
+                    value: stated.value.clone(),
+                };
+                (name, record)
             })
         })
     }
 
     /// Returns each hostname it serves on a port, with each port the edge serves it on and the
     /// port of the host that reaches.
-    pub fn served(&self) -> impl Iterator<Item = (&String, &BTreeMap<u16, u16>)> {
+    pub fn served(&self) -> impl Iterator<Item = (&Hostname, &BTreeMap<u16, u16>)> {
         let served = self.hostnames.iter();
         served
             .filter(|(_, hostname)| !hostname.ports.is_empty())

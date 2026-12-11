@@ -20,13 +20,14 @@
 //! with the address of its region. Its boot disk is made from its image, which the project keeps
 //! as `<locket>-<hash>`, the hash of the image file, once imported: a new one replaces each other
 //! the locket keeps of its architecture, and those it keeps are deleted with its network. Its
-//! credential is on a second disk, a FAT volume labelled `locket`, which the host takes it from
-//! at its first boot. An image is imported through a staging bucket, `<project>-<locket>-<host>`,
-//! deleted once the instance is made. Its ports are admitted from anywhere by its firewall rule,
-//! `<locket>-<host>`. A host's bucket is a Cloud Storage bucket, `<project>-<locket>-<host>-<name>`.
-//! What the provider makes is labelled `locket` with the locket's id in z-base-32, its setting
-//! `locket-id`, or names the locket as its [owner](provider::owner) in its description: what carries
-//! it is what a plan holds, and a stated name the project holds without it is refused.
+//! credential is on a second disk, a FAT volume labelled `locket`, which the host mounts at
+//! systemd's credential store, `/run/credstore`, where its unit imports it. An image is imported
+//! through a staging bucket, `<project>-<locket>-<host>`, deleted once the instance is made. Its
+//! ports are admitted from anywhere by its firewall rule, `<locket>-<host>`. A host's bucket is a
+//! Cloud Storage bucket, `<project>-<locket>-<host>-<name>`. What the provider makes is labelled
+//! `locket` with the locket's id in z-base-32, its setting `locket-id`, or names the locket as its
+//! [owner](provider::owner) in its description: what carries it is what a plan holds, and a stated
+//! name the project holds without it is refused.
 
 use bindings::exports::locket::bucket::provider::Guest as Buckets;
 use bindings::exports::locket::cost::provider::Guest as Costs;

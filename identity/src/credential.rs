@@ -82,8 +82,8 @@ impl Format for Persisted<'_> {
 }
 
 impl<L: Level> Credential<L> {
-    /// The credential's name as a file at the root of the ESP ([`Credential::PATH`]) and as a
-    /// systemd credential (`$CREDENTIALS_DIRECTORY/locket`).
+    /// The credential's name: systemd's credential `locket` (`$CREDENTIALS_DIRECTORY/locket`), and
+    /// its file in a credential store ([`Credential::PATH`]).
     pub const NAME: &'static str = "locket";
 
     /// Reads the credential in the file at `path`.
@@ -173,9 +173,10 @@ impl<L: Level> Credential<L> {
 }
 
 impl Credential<Host> {
-    /// The credential's file on a NixOS host: [`Credential::NAME`] on the ESP, mounted at
-    /// `/boot`.
-    pub const PATH: &'static str = "/boot/locket";
+    /// The credential's file on a NixOS host a person brings: [`Credential::NAME`] in systemd's
+    /// credential store `/etc/credstore`, which the host keeps and its unit imports as systemd's
+    /// credential `locket`.
+    pub const PATH: &'static str = "/etc/credstore/locket";
 
     /// The credential's file on a Mac: [`Credential::NAME`] in the daemon's state directory,
     /// `/Library/Application Support/locket`.

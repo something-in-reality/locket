@@ -50,7 +50,7 @@ impl Certificates {
         for Certificate { name, chain, .. } in own {
             let Some(chain) = chain else { continue };
             match made(&held.named, name, chain, || {
-                certified(chain, crate::key::certificate(key))
+                certified(chain, crate::key::certificate(key, name))
             }) {
                 Ok(served) => {
                     named.insert(name.clone(), served);
@@ -64,7 +64,7 @@ impl Certificates {
             }
         }
         for (name, digest) in answering {
-            let answer = || challenge(name, digest, crate::key::certificate(key));
+            let answer = || challenge(name, digest, crate::key::certificate(key, name));
             match made(&held.challenges, name, digest, answer) {
                 Ok(served) => {
                     challenges.insert(name.clone(), served);

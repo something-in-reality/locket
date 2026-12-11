@@ -23,7 +23,7 @@ use locket::schema::declaration::{Built, Declaration};
 use locket::schema::nix::{Build, BuildStage, Due, StorePath, due};
 use locket::schema::{Name, Report};
 use locket::{Topic, open, retry, setting};
-use nix_store::proc::{self, output};
+use nix_store::log::{nix, output};
 use nix_store::{Result, store};
 
 use crate::build::BUILT;
@@ -109,7 +109,7 @@ async fn make(declaration: &Declaration, builds: &Topic<Build>, built: &Built) -
 
 /// Realises `built`'s derivation and roots its path.
 async fn realise(built: &Built) -> Result<()> {
-    output(proc::nix(build::arguments(&built.derivation))).await?;
+    output(nix(build::arguments(&built.derivation))).await?;
     store::root(&format!("{BUILT}-{}", built.path.hash_part()), &built.path).await
 }
 

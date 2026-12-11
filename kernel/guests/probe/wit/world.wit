@@ -1,0 +1,134 @@
+package test:probe@1.0.0;
+
+/// What a test asks of the probe: each function uses one import of the probe's world, and answers
+/// what the import answered.
+interface probe {
+    use locket:component/types@1.0.0.{error};
+    use wasi:clocks/system-clock@0.3.2.{instant};
+    use wasi:filesystem/types@0.3.2.{error-code as filesystem-error};
+    use wasi:sockets/types@0.3.2.{error-code as socket-error};
+    use wasi:http/types@0.3.2.{error-code as http-error};
+    use wasi:config/store@0.2.0-rc.1.{error as config-error};
+    use locket:keyvalue/store@0.1.0.{error as keyvalue-error, key-response};
+    use locket:blobstore/types@0.1.0.{object-id};
+
+    /// Why a swap did not swap.
+    variant unswapped {
+        /// `locket:keyvalue`'s error.
+        store-error(keyvalue-error),
+        /// `cas-failed`: the value the handle it carries reads.
+        cas-failed(option<list<u8>>),
+    }
+
+    /// A change the watcher was told.
+    variant told {
+        /// `on-set`: the key, and its value.
+        set(tuple<string, list<u8>>),
+        /// `on-delete`: the key.
+        delete(string),
+    }
+
+    /// `wasi:clocks/system-clock`'s `now`.
+    now: async func() -> result<instant, error>;
+
+    /// `wasi:random/random`'s `get-random-bytes` of `length` bytes.
+    random: async func(length: u64) -> result<list<u8>, error>;
+
+    /// `wasi:cli/environment`'s `get-arguments`.
+    arguments: async func() -> result<list<string>, error>;
+
+    /// Allocates `size` bytes of memory and writes each, then frees them.
+    allocate: async func(size: u64) -> result<_, error>;
+
+    /// `wasi:filesystem/preopens`'s `get-directories`: the path of each directory.
+    directories: async func() -> result<list<string>, error>;
+
+    /// Writes `contents` as the file `path`, through the directory whose path is the longest
+    /// that `path` begins with; `no-entry` where none is.
+    write: async func(path: string, contents: list<u8>) -> result<result<_, filesystem-error>, error>;
+
+    /// `wasi:http/client`'s `send` of a `GET` of `url`: the status of the response.
+    fetch: async func(url: string) -> result<result<u16, http-error>, error>;
+
+    /// Binds a new TCP socket to `address`, an IP address and a port.
+    bind: async func(address: string) -> result<result<_, socket-error>, error>;
+
+    /// Connects a new TCP socket to `address`, an IP address and a port.
+    connect: async func(address: string) -> result<result<_, socket-error>, error>;
+
+    /// `wasi:config/store`'s `get-all`.
+    settings: async func() -> result<result<list<tuple<string, string>>, config-error>, error>;
+
+    /// `locket:identity`'s `key`.
+    key: async func() -> result<string, error>;
+
+    /// `locket:identity`'s `token` for `audience`.
+    token: async func(audience: string) -> result<string, error>;
+
+    /// `locket:identity`'s `sign` of `data`.
+    sign: async func(data: list<u8>) -> result<list<u8>, error>;
+
+    /// `locket:proc`'s `run` of `program` with `arguments`, its standard input empty: its exit
+    /// status, once its standard output and error end.
+    run: async func(program: string, arguments: list<string>) -> result<s32, error>;
+
+    /// `locket:keyvalue`'s `get` of `key` in the bucket `topic`.
+    get: async func(topic: string, key: string) -> result<result<option<list<u8>>, keyvalue-error>, error>;
+
+    /// `locket:keyvalue`'s `set` of `key` to `value` in the bucket `topic`.
+    set: async func(topic: string, key: string, value: list<u8>) -> result<result<_, keyvalue-error>, error>;
+
+    /// `locket:keyvalue`'s `delete` of `key` in the bucket `topic`.
+    delete: async func(topic: string, key: string) -> result<result<_, keyvalue-error>, error>;
+
+    /// `locket:keyvalue`'s `list-keys` of the bucket `topic` from `cursor`: one page.
+    keys: async func(topic: string, cursor: option<string>) -> result<result<key-response, keyvalue-error>, error>;
+
+    /// `locket:keyvalue`'s `increment` of `key` in the bucket `topic` by `delta`.
+    increment: async func(topic: string, key: string, delta: s64) -> result<result<s64, keyvalue-error>, error>;
+
+    /// Takes a CAS of `key` in the bucket `topic`, sets `key` to `between` where it is given, then
+    /// swaps `value` in through the CAS.
+    swap: async func(topic: string, key: string, value: list<u8>, between: option<list<u8>>) -> result<result<_, unswapped>, error>;
+
+    /// What the watcher of this instance was told, in order.
+    watched: async func() -> result<list<told>, error>;
+
+    /// `locket:blobstore`'s `write-data` of `content` as the object `id`: its stream ends, and
+    /// its future is `ok` where `finished` and dropped unwritten otherwise.
+    write-object: async func(id: object-id, content: list<u8>, finished: bool) -> result<result<_, string>, error>;
+
+    /// `locket:blobstore`'s `get-data` of the bytes `start` to `end` of the object `id`, read to
+    /// their end; where `replacement` is given, the object is written as it once `get-data`
+    /// returns, before its bytes are read.
+    read-object: async func(id: object-id, start: u64, end: u64, replacement: option<list<u8>>) -> result<result<list<u8>, string>, error>;
+
+    /// `locket:blobstore`'s `copy-object`.
+    copy-object: async func(source: object-id, destination: object-id) -> result<result<_, string>, error>;
+
+    /// `locket:blobstore`'s `move-object`.
+    move-object: async func(source: object-id, destination: object-id) -> result<result<_, string>, error>;
+
+    /// `locket:blobstore`'s `delete-object` of the object `id`.
+    delete-object: async func(id: object-id) -> result<result<_, string>, error>;
+}
+
+/// Imports every interface a grant governs, and the ones every component has; exports `probe`,
+/// and a watcher that keeps what it is told.
+world guest {
+    import wasi:clocks/system-clock@0.3.2;
+    import wasi:random/random@0.3.2;
+    import wasi:cli/environment@0.3.2;
+    import wasi:filesystem/preopens@0.3.2;
+    import wasi:sockets/types@0.3.2;
+    import wasi:http/client@0.3.2;
+    import wasi:config/store@0.2.0-rc.1;
+    import locket:identity/identity@1.0.0;
+    import locket:proc/proc@1.0.0;
+    import locket:keyvalue/store@0.1.0;
+    import locket:keyvalue/atomics@0.1.0;
+    import locket:blobstore/blobstore@0.1.0;
+
+    export locket:keyvalue/watcher@0.1.0;
+    export probe;
+}

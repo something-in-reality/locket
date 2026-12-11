@@ -20,7 +20,8 @@ use tokio_util::task::AbortOnDropHandle;
 use wasmtime_wasi::HostWallClock;
 
 use crate::consensus::{
-    Command, Member, Outcome, Raft, Snapshot, SnapshotMeta, Types, Vote, decode, encode,
+    Command, Member, Outcome, Raft, Runtime, Snapshot, SnapshotMeta, Types, Vote, decode, encode,
+    raft_seed, store_id,
 };
 use crate::entries::Entries;
 use crate::error::{Error, Failure, Result};
@@ -95,8 +96,9 @@ impl Server {
     /// grant in it, and stamping events with `clock`'s time, in milliseconds since the Unix
     /// epoch.
     ///
-    /// A store created in `dir` takes a new id, so a store whose directory is lost returns as
-    /// another member. The server takes part in the log once [`Server::configure`] names its
+    /// A store created in `dir` takes a new id, of `seed`, the host and the clock's time, so a store
+    /// whose directory is lost returns as another member; its Raft node draws its randomness from
+    /// `seed` and the store. The server takes part in the log once [`Server::configure`] names its
     /// members.
     ///
     /// # Errors
@@ -108,17 +110,19 @@ impl Server {
         endpoint: net::Endpoint,
         declaration: watch::Receiver<Option<Arc<Declaration>>>,
         clock: Arc<dyn HostWallClock + Send + Sync>,
+        seed: u64,
     ) -> Result<Server> {
         let hosts = Hosts::new(endpoint, declaration);
-        Server::start(dir, host, hosts, clock, config()).await
+        Server::start(dir, host, hosts, clock, seed, config()).await
     }
 
-    /// Opens the log of `host` in `dir` with Raft's `config`.
+    /// Opens the log of `host` in `dir` with Raft's `config`, as [`Server::open`] does.
     async fn start(
         dir: &Path,
         host: &str,
         hosts: Hosts,
         clock: Arc<dyn HostWallClock + Send + Sync>,
+        seed: u64,
         config: Config,
     ) -> Result<Server> {
         let path = dir.join("store");
@@ -128,7 +132,7 @@ impl Server {
         let entries = Entries::new(db.clone())?;
         let member = Member {
             host: host.to_owned(),
-            store: entries.store().map_err(Error::Store)?,
+            store: (entries.store(store_id(seed, host, clock.now()))).map_err(Error::Store)?,
         };
         let dir = dir.to_owned();
         let machine = blocking(move || Machine::open(db, &dir))
@@ -140,15 +144,16 @@ impl Server {
         let network = Network {
             hosts: hosts.clone(),
         };
-        let raft = Raft::new(
+        let made = Raft::new(
             member.clone(),
             Arc::new(config),
             network,
             entries,
             machine.clone(),
-        )
-        .await
-        .map_err(|error| Error::Store(io::Error::other(error)))?;
+        );
+        let raft = Runtime::scope(raft_seed(seed, member.store), made)
+            .await
+            .map_err(|error| Error::Store(io::Error::other(error)))?;
         let inner = Arc::new(Inner {
             member,
             raft,
@@ -241,6 +246,7 @@ async fn converge(inner: Weak<Inner>) {
     snapshot.tick().await;
     loop {
         let expire = tokio::select! {
+            biased;
             _ = membership.tick() => false,
             _ = expiry.tick() => true,
             _ = snapshot.tick() => {

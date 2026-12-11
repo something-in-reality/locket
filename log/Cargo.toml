@@ -14,13 +14,16 @@ workspace = true
 backon.workspace = true
 fjall.workspace = true
 openraft.workspace = true
+openraft-rt-tokio.workspace = true
+# The ids a store and its Raft node derive from the kernel's seed.
+blake3.workspace = true
 serde.workspace = true
 postcard.workspace = true
 thiserror.workspace = true
 futures.workspace = true
 getrandom.workspace = true
 tracing.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "rt-multi-thread", "sync", "time"] }
 # Tasks aborted when dropped.
 tokio-util = { workspace = true, features = ["rt"] }
 # The topics and what each keeps, the declaration it follows, and the principals it stamps.

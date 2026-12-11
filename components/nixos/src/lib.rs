@@ -25,8 +25,7 @@ use bindings::exports::locket::keyvalue::watcher;
 use locket::keyvalue::store::Bucket;
 use locket::schema::nix::{Stage, StorePath, SwitchError};
 use locket::schema::{Name, Report};
-use locket::{open, retry, setting, sleep};
-use nix_store::proc::output;
+use locket::{Process, open, retry, setting, sleep};
 use nix_store::system::{self, Links, PROFILE, Switches};
 use nix_store::{Error, Result};
 
@@ -134,7 +133,8 @@ async fn told(value: &[u8]) -> Result<()> {
 
 /// Runs `command` to its exit.
 async fn ran(command: locket::proc::proc::Command) -> Result<()> {
-    output(command).await.map(drop)
+    Process::start(command).await?.output().await?;
+    Ok(())
 }
 
 /// Reverts now: starts the trial's service, then stops its timer.
@@ -195,12 +195,15 @@ async fn undone(
 /// fetched what the host holds.
 async fn observe(target: &StorePath, fetched: bool) -> Result<Observed> {
     let Links { current, profile } = Links::read().await?;
-    let shown = output(command::show()).await?;
+    let shown = Process::start(command::show()).await?.output().await?;
     let mut units = switch::units(&String::from_utf8_lossy(&shown));
     let mut unit = |name: &str| units.remove(name).unwrap_or_default();
     let (timer, revert, activation) = (unit(TIMER).unit, unit(REVERT).unit, unit(ACTIVATION));
     let confirmed = unit(CONFIRMED).unit;
-    let assessment = output(command::assessment()).await?;
+    let assessment = Process::start(command::assessment())
+        .await?
+        .output()
+        .await?;
     Ok(Observed {
         current,
         profile,
@@ -222,7 +225,10 @@ async fn failure(shown: Shown) -> Result<Unit> {
             unit: Unit::Failed(result),
             invocation: Some(invocation),
         } => {
-            let lines = output(command::journal(&invocation)).await?;
+            let lines = Process::start(command::journal(&invocation))
+                .await?
+                .output()
+                .await?;
             let lines = String::from_utf8_lossy(&lines).trim().to_owned();
             Ok(Unit::Failed(if lines.is_empty() { result } else { lines }))
         }
@@ -233,7 +239,10 @@ async fn failure(shown: Shown) -> Result<Unit> {
 /// Returns whether the host reaches `target` from the system it runs only by a reboot, as their
 /// layouts state; a file the store lacks states none of a layout.
 async fn reboots(target: &StorePath) -> Result<bool> {
-    let files = output(command::layouts(target)).await?;
+    let files = Process::start(command::layouts(target))
+        .await?
+        .output()
+        .await?;
     let files = String::from_utf8_lossy(&files);
     let mut read = Vec::new();
     for path in files.lines() {

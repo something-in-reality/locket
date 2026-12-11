@@ -22,7 +22,6 @@ use schema::native::{self, Request as _};
 use schema::{Error, Name, Placement, Principal, Result};
 use tokio::sync::{Notify, mpsc, watch};
 use wasmtime::component::{Accessor, Instance};
-use wasmtime_wasi::HostWallClock;
 
 use crate::clock::Clock;
 use crate::instance::{Jobs, Placed, Shown, Slot};
@@ -184,10 +183,10 @@ pub(crate) struct Inner {
     pub(crate) endpoint: net::Endpoint,
     /// The directory of the release's components, where it has one.
     pub(crate) release: Option<PathBuf>,
-    pub(crate) clock: Arc<dyn Clock>,
-    /// The same clock's wall time, which tokens are issued at.
-    pub(crate) wall: Arc<dyn HostWallClock + Send + Sync>,
-    pub(crate) seed: Option<u64>,
+    /// The kernel's one clock, which its instances, `log`, `object` and its tokens read.
+    pub(crate) clock: Clock,
+    /// The kernel's seed, which every random value it and its components draw derives from.
+    pub(crate) seed: [u8; 32],
     pub(crate) directories: Directories,
     pub(crate) natives: Natives,
     /// The log, as the kernel's principal reaches it.
@@ -200,9 +199,9 @@ pub(crate) struct Inner {
     /// Held while a declaration is compared with the one applied, kept and applied.
     declaring: Mutex<()>,
     slots: Mutex<BTreeMap<Name, Placed>>,
-    /// Where a component's `wasi:http/client` sends a request its grant admits; the internet's
-    /// hosts where `None`.
-    pub(crate) internet: Option<web::Internet>,
+    /// What sends each request to the internet: a component's `wasi:http/client` request its
+    /// grant admits, and `object`'s.
+    pub(crate) internet: web::Internet,
     /// Notified at each change of what the kernel runs.
     pub(crate) changed: Arc<Notify>,
     /// Takes each line its components write to standard error, and why their instances end.
@@ -240,7 +239,6 @@ impl Inner {
             release,
             proc,
             clock,
-            wall,
             room,
             seed,
             internet,
@@ -252,14 +250,16 @@ impl Inner {
             host.clone(),
             state.join(native::LOG),
             endpoint.clone(),
-            wall.clone(),
+            Arc::new(clock.clone()),
+            u64::from_le_bytes(seed[..8].try_into().expect("8 bytes")),
         );
         let room = room.unwrap_or_else(|| Room::Disk(state.join(native::OBJECT)));
         let made = Arc::new(OnceLock::new());
         let named = Name::from_static(native::OBJECT);
         let objects = Objects {
             inner: made.clone(),
-            signer: Signer::of(&identity, &named, wall.clone()),
+            signer: Signer::of(&identity, &named, clock.clone()),
+            internet: internet.clone(),
         };
         let object = object::Component::open(
             host.clone(),
@@ -292,7 +292,6 @@ impl Inner {
             endpoint,
             release,
             clock,
-            wall,
             seed,
             directories,
             natives,
@@ -313,7 +312,7 @@ impl Inner {
         {
             tracing::warn!("the declaration kept does not apply: {error}");
         }
-        inner.run();
+        inner.run(inner.ruling());
         Ok((inner, published))
     }
 
@@ -397,17 +396,15 @@ impl Inner {
         }
         let declaration = Arc::new(declaration);
         let bytes = schema::encode(&signed);
-        let written = identity::file::write(self.kept_file(), 0o600, |file| {
-            io::Write::write_all(file, &bytes)
-        });
-        if let Err(error) = written {
+        if let Err(error) = keep(&self.kept_file(), &bytes) {
             tracing::warn!("keeping the declaration failed: {error}");
         }
         *lock(&self.kept) = Some((signed, declaration.clone()));
         self.natives.log.apply(&declaration);
         self.natives.object.apply(&declaration);
+        // The slots are the declaration's before a request is admitted by it.
+        self.run(self.identity.ruling(Some(declaration.clone())));
         self.applied.send_replace(Some(declaration));
-        self.run();
         Ok(())
     }
 
@@ -444,14 +441,14 @@ impl Inner {
         }
     }
 
-    /// Runs what the ruling declaration places here: starts each component of WebAssembly it
-    /// newly places, starts beside the serving instance each whose statement changes, and stops
-    /// each it no longer places.
-    fn run(&self) {
+    /// Runs what `ruling`, the ruling declaration, places here: starts each component of
+    /// WebAssembly it newly places, starts beside the serving instance each whose statement
+    /// changes, and stops each it no longer places.
+    fn run(&self, ruling: Option<Arc<Declaration>>) {
         if self.stopped.load(Ordering::SeqCst) {
             return;
         }
-        let (Some(me), Some(ruling)) = (self.me.upgrade(), self.ruling()) else {
+        let (Some(me), Some(ruling)) = (self.me.upgrade(), ruling) else {
             return;
         };
         let placed: BTreeMap<_, _> = ruling
@@ -671,12 +668,18 @@ impl Inner {
     }
 
     /// Returns the jobs of `target`'s instance on this kernel.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where the kernel holds no declaration, and [`Error::Reject`]
+    /// where the ruling declaration does not place `target` here.
     fn jobs(&self, target: &str) -> Result<Jobs> {
+        self.ruling().ok_or_else(undeclared)?;
         let slots = lock(&self.slots);
         let placed = slots.get(target);
         placed
             .map(Placed::jobs)
-            .ok_or_else(|| Error::Retry(format!("`{target}` does not run here")))
+            .ok_or_else(|| Error::Reject(format!("`{target}` does not run here")))
     }
 
     /// Returns the target of the import `interface` of the component `sender` of this kernel:
@@ -751,6 +754,17 @@ impl Target for Routed {
             inner.send(head, host.as_ref(), message).await
         })
     }
+}
+
+/// Writes `bytes`, the signed declaration's, whole to `path`, readable by its owner alone.
+fn keep(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let mut file = atomic_write_file::AtomicWriteFile::open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(bytes)?;
+    file.commit()
 }
 
 /// Returns the error of a request a kernel cannot route before it holds a declaration.

@@ -10,7 +10,6 @@
 use locket::proc::proc::Command;
 use locket::schema::nix::StorePath;
 use nix_store::log::LINES;
-use nix_store::proc::command;
 use nix_store::system::{CURRENT, PROFILE, READLINK};
 
 use crate::layout::{BOOTSPEC, FSTAB};
@@ -67,7 +66,7 @@ fn switch_to_configuration(system: &str) -> String {
 /// boot: their state, their result and their invocation.
 pub(crate) fn show() -> Command {
     let property = "--property=Id,ActiveState,Result,InvocationID";
-    command(
+    Command::new(
         SYSTEMCTL,
         arguments(["show", property, TIMER, REVERT, ACTIVATION, CONFIRMED]),
     )
@@ -75,12 +74,12 @@ pub(crate) fn show() -> Command {
 
 /// Returns the command that prints the assessment of the boot the host runs.
 pub(crate) fn assessment() -> Command {
-    command(SYSTEMD_BLESS_BOOT, arguments(["status"]))
+    Command::new(SYSTEMD_BLESS_BOOT, arguments(["status"]))
 }
 
 /// Returns the command that confirms the counted boot the host runs.
 pub(crate) fn confirm() -> Command {
-    command(SYSTEMCTL, arguments(["start", CONFIRMED]))
+    Command::new(SYSTEMCTL, arguments(["start", CONFIRMED]))
 }
 
 /// Returns the command that prints the last lines the unit's invocation `invocation` wrote.
@@ -88,7 +87,7 @@ pub(crate) fn journal(invocation: &str) -> Command {
     let matched = format!("_SYSTEMD_INVOCATION_ID={invocation}");
     let lines = format!("--lines={LINES}");
     let options = ["--output=cat", "--no-pager", "--quiet", &lines];
-    command(
+    Command::new(
         JOURNALCTL,
         arguments([matched.as_str()].into_iter().chain(options)),
     )
@@ -102,12 +101,12 @@ pub(crate) fn layouts(target: &StorePath) -> Command {
         .into_iter()
         .flat_map(|system| [BOOTSPEC, FSTAB].map(|file| format!("{system}/{file}")));
     let words = ["-m".to_owned()].into_iter().chain(files);
-    command(READLINK, words)
+    Command::new(READLINK, words)
 }
 
 /// Returns the command that resets `units` from failed.
 pub(crate) fn reset(units: &[&str]) -> Command {
-    command(
+    Command::new(
         SYSTEMCTL,
         arguments(["reset-failed"].into_iter().chain(units.iter().copied())),
     )
@@ -130,7 +129,7 @@ pub(crate) fn trial(period: ConfirmTimeout) -> Command {
         .into_iter()
         .chain(options)
         .chain(Checks::Skip.options().iter().copied());
-    command(
+    Command::new(
         SYSTEMD_RUN,
         arguments(words.chain([revert.as_str(), "test"])),
     )
@@ -144,17 +143,20 @@ pub(crate) fn activate(unit: &str, system: &str, checks: Checks) -> Command {
         .into_iter()
         .chain(checks.options().iter().copied())
         .chain([activate.as_str(), "test"]);
-    command(SYSTEMD_RUN, arguments(words))
+    Command::new(SYSTEMD_RUN, arguments(words))
 }
 
 /// Returns the commands that revert now: start the trial's service, then stop its timer.
 pub(crate) fn revert() -> [Command; 2] {
-    [command(SYSTEMCTL, arguments(["start", REVERT])), stop()]
+    [
+        Command::new(SYSTEMCTL, arguments(["start", REVERT])),
+        stop(),
+    ]
 }
 
 /// Returns the command that stops the trial's timer.
 pub(crate) fn stop() -> Command {
-    command(SYSTEMCTL, arguments(["stop", TIMER]))
+    Command::new(SYSTEMCTL, arguments(["stop", TIMER]))
 }
 
 /// Returns the command that installs the boot entry of `system`, which the profile names, as the
@@ -173,10 +175,10 @@ pub(crate) fn boot(system: &StorePath, checks: Checks) -> Command {
         .chain(options)
         .chain(checks.options().iter().copied())
         .chain([install.as_str(), "boot"]);
-    command(SYSTEMD_RUN, arguments(words))
+    Command::new(SYSTEMD_RUN, arguments(words))
 }
 
 /// Returns the command that reboots the host.
 pub(crate) fn reboot() -> Command {
-    command(SYSTEMCTL, arguments(["reboot"]))
+    Command::new(SYSTEMCTL, arguments(["reboot"]))
 }

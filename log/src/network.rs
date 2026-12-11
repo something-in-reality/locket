@@ -151,6 +151,7 @@ impl RaftNetworkV2<Types> for Connection {
     ) -> Result<SnapshotResponse<Types>, StreamingError<Types>> {
         let sent = self.send_snapshot(vote, snapshot, minted(), option.soft_ttl());
         tokio::select! {
+            biased;
             closed = cancel => Err(StreamingError::Closed(closed)),
             answer = sent => answer.map_err(StreamingError::Unreachable),
         }

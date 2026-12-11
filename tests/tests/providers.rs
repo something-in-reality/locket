@@ -142,6 +142,45 @@ async fn a_github_owner_is_held_to_its_file() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_machine_is_made_with_a_reserved_address_and_its_credential() {
+    let sim = providers().await;
+    let acme = Account {
+        name: PROJECT.into(),
+        file: PROJECT_FILE.into(),
+    };
+    let forge = vec![machine::Machine {
+        host: "forge".into(),
+        platform: machine::Platform::Aarch64Linux,
+        settings: r#"{ zone = "us-central1-a", machine-type = "c4a-standard-1" }"#.into(),
+        image: manifest::image(Platform::Aarch64Linux),
+        credential: b"credential".to_vec(),
+        ports: machine::Ports {
+            tcp: Vec::new(),
+            udp: Vec::new(),
+        },
+    }];
+    let plan = sim.request::<machine::Plan>(&GOOGLE, None, forge.clone().plan(acme.clone()));
+    let planned = plan.await.expect("a plan").value;
+    let apply = sim.request::<machine::Apply>(&GOOGLE, None, forge.apply(acme, planned));
+    apply.await.expect("made");
+    let google = sim.google();
+    let instance = &google.instances["test-forge"];
+    let address = &instance["networkInterfaces"][0]["accessConfigs"][0]["natIP"];
+    let reserved = google
+        .addresses
+        .values()
+        .map(|reserved| &reserved["address"]);
+    assert_eq!(reserved.collect::<Vec<_>>(), [address]);
+    let staged = google
+        .uploaded
+        .iter()
+        .find(|(object, _)| object.ends_with("volume.tar.gz"));
+    let (_, archive) = staged.expect("the credential's volume is staged");
+    let volume = vendors::volume(archive);
+    assert_eq!(vendors::credential(Cursor::new(volume)), b"credential");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_machine_whose_zone_changes_is_replaced_keeping_its_address() {
     let sim = providers().await;
     let acme = Account {
@@ -202,9 +241,9 @@ async fn a_guest_is_its_disk_in_the_guests_directory() {
     let planned = plan.await.expect("a plan").value;
     let apply = sim.request::<machine::Apply>(&HYPERVISOR, None, guests.apply(mac, planned));
     apply.await.expect("applied");
-    let guest = (sim.directory()).join("command/state/operator/guests/vm/disk.raw");
-    let disk = std::fs::read(guest).expect("the guest's disk");
-    let credential = vendors::credential(Cursor::new(vendors::esp(disk)));
+    let guest = (sim.directory()).join("command/state/operator/guests/vm");
+    assert!(guest.join("disk.raw").exists());
+    let credential = std::fs::read(guest.join("credential")).expect("the guest's credential");
     assert_eq!(credential, b"credential");
 }
 

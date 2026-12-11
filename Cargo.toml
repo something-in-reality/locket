@@ -74,6 +74,8 @@ thiserror = "2"
 derive_more = { version = "2", features = ["from"] }
 anyhow = "1"
 fs-err = "3"
+# A file written whole or not at all: a temporary file beside it, synced and renamed over it.
+atomic-write-file = "0.3"
 hex = "0.4"
 base64 = "0.23"
 getrandom = "0.4"
@@ -136,9 +138,8 @@ irpc = "1.0"
 # The terminal, the process and the files of the command and of `ssh`.
 rustix = { version = "1", features = ["fs"] }
 # A host's objects: its disk, memory, or a vendor's bucket.
-object_store = { version = "0.14", default-features = false, features = ["fs", "gcp"] }
-# The exchange of a host's token for a bucket's access token, as `object_store` speaks HTTP.
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "form", "json"] }
+# Its requests are sent through the kernel's sender: no HTTP client of its own.
+object_store = { version = "0.14", default-features = false, features = ["fs", "gcp-base"] }
 # `object_store`'s `CredentialProvider`.
 async-trait = "0.1"
 # The SSH keys in OpenSSH's encoding: a private key file and an `authorized_keys` line.
@@ -190,6 +191,8 @@ glob = "0.3"
 fjall = "3.1.13"
 # The log's replication between store hosts: Raft, on tokio.
 openraft = { version = "0.10.2", default-features = false, features = ["serde", "tokio-rt"] }
+# openraft's tokio runtime, which the log's Raft runs on with seeded randomness.
+openraft-rt-tokio = "0.10.2"
 
 # The command.
 clap = { version = "4", features = ["derive", "env"] }

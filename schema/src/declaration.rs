@@ -23,7 +23,9 @@ use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, IfIsHumanReadable, serde_as};
 
 use crate::interface::{HTTP_HANDLER, KEYVALUE_WATCHER};
-use crate::{Error, Event, Name, Placement, Principal, Result, Retention, TopicName, nix};
+use crate::{
+    Error, Event, Hostname, Name, Placement, Principal, Result, Retention, TopicName, nix,
+};
 
 /// The declaration as published: its encoding, and the locket's key's signature of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
@@ -129,7 +131,7 @@ pub struct Host {
     pub objects: Option<Objects>,
     /// The hostnames its modules serve, as nix states them of its system: each hostname's public
     /// ports, on which the edges serve it, and the port of this host each reaches.
-    pub hostnames: BTreeMap<String, BTreeMap<u16, u16>>,
+    pub hostnames: BTreeMap<Hostname, BTreeMap<u16, u16>>,
 }
 
 impl Host {
@@ -241,7 +243,7 @@ pub struct Component {
     /// The hosts it runs on, one instance each.
     pub hosts: Vec<Name>,
     /// The hostnames it serves through `reverse-proxy`.
-    pub hostnames: Vec<String>,
+    pub hostnames: Vec<Hostname>,
     /// Its settings, which it reads through `wasi:config`.
     pub settings: BTreeMap<String, Setting>,
     /// What its imports reach.
@@ -785,7 +787,7 @@ mod tests {
     }
 
     /// The hostname `guest`'s modules serve, on the public ports 25 and 443.
-    const MAIL: &str = "mail.example.org";
+    const MAIL: Hostname = Hostname::from_static("mail.example.org");
 
     /// The component that handles `wasi:http/handler`, on `cloud` and `guest`.
     const PROXY: Name = Name::from_static("reverse-proxy");
@@ -796,7 +798,7 @@ mod tests {
         let mut declaration = crate::test::declaration();
         let guest = declaration.hosts.get_mut(&GUEST).expect("the guest");
         let ports = BTreeMap::from([(25, 10025), (443, 10443)]);
-        guest.hostnames.insert(MAIL.to_owned(), ports);
+        guest.hostnames.insert(MAIL, ports);
         let handler = vec![HTTP_HANDLER.to_owned()];
         let proxy = Component {
             source: Source::Release,
@@ -919,8 +921,8 @@ mod tests {
             component: PROXY,
             host: GUEST,
         };
-        assert_eq!(declaration.named(HOSTNAME, "guest"), Some(site));
-        assert_eq!(declaration.named(MAIL, "cloud"), Some(proxy));
+        assert_eq!(declaration.named(&HOSTNAME, "guest"), Some(site));
+        assert_eq!(declaration.named(&MAIL, "cloud"), Some(proxy));
         assert_eq!(declaration.named("unserved.example.org", "cloud"), None);
     }
 
@@ -928,15 +930,15 @@ mod tests {
     fn a_modules_hostname_is_admitted_from_an_edge_alone() {
         let declaration = declaration();
         let on = |component: Name, host: Name| Principal::Component(Placement { component, host });
-        assert!(declaration.admits_name(&on(PROXY, CLOUD), MAIL));
+        assert!(declaration.admits_name(&on(PROXY, CLOUD), &MAIL));
         for other in &[
             on(PROXY, GUEST),
             on(SITE, CLOUD),
             Principal::Operator,
             Principal::Anonymous,
         ] {
-            assert!(!declaration.admits_name(other, MAIL), "{other}");
-            assert!(declaration.admits_name(other, HOSTNAME), "{other}");
+            assert!(!declaration.admits_name(other, &MAIL), "{other}");
+            assert!(declaration.admits_name(other, &HOSTNAME), "{other}");
         }
     }
 

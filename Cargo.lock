@@ -298,6 +298,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
+name = "atomic-write-file"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae67d5c03ee972c101a1d8db3ddbf8a9c819ad1ea9d6fd9cd385605547b60edb"
+dependencies = [
+ "nix 0.31.4",
+ "rand",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1876,10 +1886,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
 dependencies = [
  "cfg-if",
- "js-sys",
  "libc",
  "wasi",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -2959,11 +2967,13 @@ dependencies = [
 name = "kernel"
 version = "1.0.0"
 dependencies = [
+ "atomic-write-file",
  "backon",
  "blake3",
  "bytes",
  "clap",
  "futures",
+ "getrandom 0.4.4",
  "http",
  "http-body",
  "http-body-util",
@@ -3074,6 +3084,7 @@ dependencies = [
  "anstream",
  "anstyle",
  "anyhow",
+ "atomic-write-file",
  "backon",
  "bytes",
  "clap",
@@ -3125,7 +3136,6 @@ version = "1.0.0"
 dependencies = [
  "blake3",
  "fatfs",
- "gpt",
  "locket",
  "ruzstd",
  "serde",
@@ -3146,9 +3156,11 @@ dependencies = [
  "bytes",
  "expect-test",
  "fatfs",
+ "flate2",
  "futures",
  "glob",
  "gpt",
+ "heck",
  "http",
  "http-body-util",
  "hyper",
@@ -3169,6 +3181,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ssh",
+ "tar",
  "tempfile",
  "tokio",
  "tokio-rustls",
@@ -3192,12 +3205,14 @@ name = "log"
 version = "1.0.0"
 dependencies = [
  "backon",
+ "blake3",
  "fjall",
  "futures",
  "getrandom 0.4.4",
  "identity",
  "net",
  "openraft",
+ "openraft-rt-tokio",
  "postcard",
  "schema",
  "serde",
@@ -3880,18 +3895,23 @@ dependencies = [
  "blake3",
  "bytes",
  "futures",
+ "http",
+ "http-body",
+ "http-body-util",
  "log 1.0.0",
  "net",
  "object_store",
  "postcard",
- "reqwest",
  "schema",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tracing",
+ "url",
  "wasmtime",
+ "wasmtime-wasi-http",
 ]
 
 [[package]]
@@ -3901,7 +3921,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1796bc93603f78c5760a69f2d58badc9618d22adade0a95385bb2adbae4eb94"
 dependencies = [
  "async-trait",
- "aws-lc-rs",
  "base64 0.23.1",
  "bytes",
  "chrono",
@@ -3919,8 +3938,6 @@ dependencies = [
  "percent-encoding",
  "quick-xml 0.41.0",
  "rand",
- "reqwest",
- "rustls-pki-types",
  "serde",
  "serde_json",
  "serde_urlencoded",
@@ -4558,63 +4575,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "quinn"
-version = "0.11.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4051e23e9185c255a7e33ef59cdbca87a22d359052eecd22fc6b901fb37d9d11"
-dependencies = [
- "bytes",
- "cfg_aliases",
- "pin-project-lite",
- "quinn-proto",
- "quinn-udp",
- "rustc-hash",
- "rustls",
- "socket2",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "web-time",
-]
-
-[[package]]
-name = "quinn-proto"
-version = "0.11.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe"
-dependencies = [
- "aws-lc-rs",
- "bytes",
- "getrandom 0.4.4",
- "lru-slab",
- "rand",
- "rand_pcg",
- "ring",
- "rustc-hash",
- "rustls",
- "rustls-pki-types",
- "slab",
- "thiserror 2.0.21",
- "tinyvec",
- "tracing",
- "web-time",
-]
-
-[[package]]
-name = "quinn-udp"
-version = "0.5.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af66907df18639dcf4db56ca65490cabc4b27a97dbadd96f2926cca73298f016"
-dependencies = [
- "cfg_aliases",
- "libc",
- "once_cell",
- "socket2",
- "tracing",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "quorum-set"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4800,13 +4760,9 @@ dependencies = [
  "log 0.4.35",
  "percent-encoding",
  "pin-project-lite",
- "quinn",
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
- "serde",
- "serde_json",
- "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
@@ -5692,6 +5648,7 @@ checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 name = "ssh"
 version = "1.0.0"
 dependencies = [
+ "atomic-write-file",
  "fs-err",
  "identity",
  "russh",

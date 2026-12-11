@@ -51,6 +51,7 @@ async fn nothing_outside_the_locket_changes_before_consent() {
         assert_matches!(sim.deploy(Consent::Diff).await.exit, Ok(Exit::Converged));
         assert_eq!(sim.cloudflare().writes(), []);
         assert_eq!(sim.github().writes(), []);
+        assert_eq!(sim.google().writes(), []);
         assert_eq!(sim.events::<Signed>().await, signed);
         for host in [LAPTOP, GUEST, CLOUD] {
             assert_eq!(sim.machine(&host).ops(), []);
@@ -150,6 +151,23 @@ async fn one_deploy_runs_at_a_time_on_a_machine() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_deploy_after_another_published_is_superseded() {
+    for seed in seeds() {
+        let sim = Sim::builder(LOCKET).seed(seed).undeclared().start().await;
+        sim.deploy(Consent::Yes).await;
+        sim.nix().change(&GUEST);
+        let (first, second) = tokio::join!(
+            sim.deploy_from("first", Consent::Yes),
+            sim.deploy_from("second", Consent::Yes),
+        );
+        assert_matches!(
+            (first.exit, second.exit),
+            (Ok(_), Err(Refusal::Superseded)) | (Err(Refusal::Superseded), Ok(_))
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_command_learns_the_running_declaration_from_the_hosts() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET).seed(seed).start().await;
@@ -161,13 +179,47 @@ async fn the_command_learns_the_running_declaration_from_the_hosts() {
     }
 }
 
-#[ignore = "the plan holds reverse-proxy's free loopback ports, which change each run"]
 #[tokio::test(start_paused = true)]
 async fn the_plan_shows_every_grant_and_each_providers_changes() {
     let sim = Sim::builder(LOCKET).undeclared().start().await;
     let shown = sim.deploy(Consent::Diff).await;
     assert_matches!(shown.exit, Ok(Exit::Converged));
-    expect![[""]].assert_eq(&shown.text);
+    expect![[r#"
+        + host cloud: aarch64-linux, made by `google-cloud` in `acme` { machine-type = "c4a-standard-1", zone = "australia-southeast1-b" }
+        + host guest: aarch64-linux
+        + host laptop: aarch64-darwin
+        + component kernel: on cloud, guest, laptop
+        + component log: on cloud, guest, laptop
+        + component nix: on guest, laptop
+        + component nix-darwin: on laptop
+        + component nixos: on cloud, guest
+        + component object: on cloud, guest, laptop
+        + component proc: on cloud, guest, laptop
+        + component reverse-proxy: on cloud
+        + component secrets: on cloud, guest, laptop
+        + component site: on cloud
+        + component ssh: on cloud, guest, laptop
+        + topic locket:build@2: keeps 30 days
+        + topic locket:certificate@1: compacted: keeps the newest of each key
+        + topic locket:declaration@2: keeps every event
+        + topic locket:diagnostic@1: keeps 30 days
+        + topic locket:status@3: compacted: keeps the newest of each key
+        + topic locket:switch@3: keeps 30 days
+        + nix reaches filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@2 produce+read, locket:declaration@2 read+watch
+        + nix-darwin reaches filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@2 watch, locket:switch@3 produce+read
+        + nixos reaches filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, journalctl, systemd-bless-boot; topics locket:declaration@2 watch, locket:switch@3 produce+read
+        + reverse-proxy reaches state; listen 25350, 25349; loopback 25352; connect 127.0.0.1:25351; http acme.example.org; key; topics locket:certificate@1 produce+read+watch, locket:declaration@2 read+watch
+        + secrets reaches filesystem /run/secrets write
+        + site reaches nothing
+        + google-cloud acme: machine cloud aarch64-linux { zone = "australia-southeast1-b", machine-type = "c4a-standard-1" }
+        + cloudflare example.org: example.org -> cloud, once it is made
+        + build app site: /nix/store/dpwr4m3frkjnzy0n4bmcyrd66kr74cgc-site.drv on aarch64-linux
+        + build system of cloud: /nix/store/3j66va3v1jai8v16s7jh0hr3y56ryh5m-system-cloud-1.drv on aarch64-linux
+        + build system of guest: /nix/store/3ld4qmacqz88jyindxdp4pz1w3smmhl6-system-guest-1.drv on aarch64-linux
+        + build system of laptop: /nix/store/pc38ikzx72b0vzymvh9f7qv9nxpca5q1-system-laptop-1.drv on aarch64-darwin
+        + bring in laptop: this Mac, its system built and activated here
+    "#]]
+    .assert_eq(&shown.text);
 }
 
 #[tokio::test(start_paused = true)]
@@ -200,4 +252,17 @@ async fn a_mac_running_deploy_is_brought_in() {
         let ops = [Op::Profile(system.clone()), Op::Activated(system)];
         assert_eq!(sim.machine(&LAPTOP).ops(), ops);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cost_notes_an_account_with_no_billing_export() {
+    let sim = Sim::new(LOCKET).await;
+    let shown = sim.cost().await;
+    assert_matches!(shown.exit, Ok(Exit::Converged));
+    expect![[r#"
+        google-cloud acme
+          no billing export
+          help: name it in `accounts/google-cloud/acme.toml`
+    "#]]
+    .assert_eq(&shown.text);
 }

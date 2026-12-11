@@ -228,9 +228,9 @@ impl Hosts {
         self.start(host).await;
     }
 
-    /// Starts `host`, a machine a provider made, where it does not run.
+    /// Starts `host`, a machine a provider made, where the files state it and it does not run.
     pub(crate) async fn join(&self, host: &Name) {
-        if self.kernel(host).is_none() {
+        if self.nix.stated(host).is_some() && self.kernel(host).is_none() {
             self.start(host).await;
         }
     }

@@ -444,6 +444,7 @@ impl Task {
         let mut future = pin!(future);
         loop {
             tokio::select! {
+                biased;
                 output = &mut future => return output,
                 Some(job) = self.jobs.recv() => drop(job),
             }
@@ -460,7 +461,7 @@ impl Task {
         };
         async move {
             let file = file?;
-            let wasm = match tokio::fs::read(&file).await {
+            let wasm = match crate::blocking(|| std::fs::read(&file)) {
                 Ok(wasm) => Bytes::from(wasm),
                 Err(source) => return Err(Ended::Read { file, source }),
             };
@@ -598,6 +599,7 @@ async fn serve(
     );
     loop {
         tokio::select! {
+            biased;
             job = jobs.recv() => match job {
                 Some(job) => calls.push(job(accessor, exports)),
                 None => return Ok(()),

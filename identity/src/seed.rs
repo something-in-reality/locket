@@ -10,8 +10,6 @@ use iroh_base::{SecretKey, Signature};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Mnemonic, Result};
-#[cfg(unix)]
-use crate::file;
 use crate::id::Id;
 use crate::level::{Component, Host, Level, Locket, Parent, Root};
 use crate::name::Name;
@@ -445,10 +443,22 @@ impl Seed<Root> {
     /// [`AlreadyExists`](std::io::ErrorKind::AlreadyExists) if a file exists at `path`.
     #[cfg(unix)]
     pub fn write_new(&self, path: impl AsRef<Path>) -> Result<()> {
+        use fs_err::os::unix::fs::OpenOptionsExt as _;
+
+        let path = path.as_ref();
         let mut text = Zeroizing::new([b'\n'; 65]);
         hex::encode_to_slice(self.as_bytes(), &mut text[..64])
             .expect("32 bytes encode to 64 hex characters");
-        file::create_new(path, 0o600, |file| file.write_all(text.as_slice()))?;
+        if let Some(directory) = path.parent() {
+            fs_err::create_dir_all(directory)?;
+        }
+        let mut file = fs_err::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(text.as_slice())?;
+        file.sync_all()?;
         Ok(())
     }
 

@@ -1,13 +1,14 @@
-# The fixture locket: exeter, the host of the log and the objects and the edge, serving mail,
-# every part of the module `mail`; arm, a builder serving a site; and a Mac. exeter and the Mac
-# have the user alice.
+# The fixture locket: exeter, the host of the log, the objects and the edge and the builder of
+# x86_64-linux, serving mail, every part of the module `mail`; arm, the builder of aarch64-linux,
+# serving a site; and a Mac, the builder of aarch64-darwin. exeter and the Mac have the user
+# alice.
 
 [locket]
 name = "fixture"
 
 [hosts.exeter]
 platform = "x86_64-linux"
-roles    = ["log", "object", "edge"]
+roles    = ["log", "object", "edge", "builder"]
 modules  = ["base/host", "mail"]
 users    = ["alice"]
 
@@ -19,6 +20,6 @@ users    = []
 
 [hosts.mac]
 platform = "aarch64-darwin"
-roles    = []
+roles    = ["builder"]
 modules  = ["base/host"]
 users    = ["alice"]

@@ -42,9 +42,7 @@ pub(crate) async fn compile(hash: Hash, wasm: Bytes) -> wasmtime::Result<Arc<Com
     if let Some(component) = compiled(hash) {
         return Ok(component);
     }
-    let component = tokio::task::spawn_blocking(move || Component::new(engine(), &wasm))
-        .await
-        .map_err(|error| wasmtime::format_err!("compiling ended: {error}"))??;
+    let component = crate::blocking(|| Component::new(engine(), &wasm))?;
     let component = Arc::new(component);
     let mut compiled = COMPILED.lock().unwrap_or_else(PoisonError::into_inner);
     compiled.retain(|_, held| held.strong_count() > 0);

@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 fs-err.workspace = true
+# The files `sshd` reads, each written whole.
+atomic-write-file.workspace = true
 # The SSH keys a host's seed derives.
 identity.workspace = true
 # The SSH client: a session over a stream to a host's sshd.

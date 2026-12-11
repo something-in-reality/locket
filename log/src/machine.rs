@@ -859,17 +859,21 @@ impl<'a> Pass<'a> {
     }
 }
 
-/// Runs `f` on tokio's blocking threads, and returns its result.
+/// Runs `f`, which blocks, on the thread of the task that awaits it, and returns its result: a
+/// multi-threaded runtime first hands the thread's other tasks to another worker
+/// ([`tokio::task::block_in_place`]); a runtime of one thread, as a simulation's, runs it in the
+/// order it polls, so what `f` does is ordered with every other task.
 ///
 /// # Errors
 ///
-/// `f`'s error, or an error of the task's own failure.
-pub(crate) async fn blocking<T: Send + 'static>(
-    f: impl FnOnce() -> io::Result<T> + Send + 'static,
-) -> io::Result<T> {
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(io::Error::other)?
+/// `f`'s error.
+pub(crate) async fn blocking<T>(f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+
+    match Handle::current().runtime_flavor() {
+        RuntimeFlavor::MultiThread => tokio::task::block_in_place(f),
+        _ => f(),
+    }
 }
 
 /// Returns the name of `topic`'s keyspace of `kind` in `generation`.

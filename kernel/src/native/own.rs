@@ -96,6 +96,7 @@ pub(crate) async fn read(
         apply(&inner, newest);
         failures += 1;
         tokio::select! {
+            biased;
             () = tokio::time::sleep(backoff(failures)) => {}
             changed = declarations.changed() => if changed.is_err() {
                 return;
@@ -153,6 +154,7 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, log
                 }
             };
             tokio::select! {
+                biased;
                 () = changed.notified() => {}
                 folded = logged.changed() => if folded.is_err() {
                     break;

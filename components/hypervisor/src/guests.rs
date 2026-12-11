@@ -9,13 +9,12 @@ use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::Resource;
 use locket::schema::provider::machine::Machine;
 use locket::schema::{Error, Result};
-use provider::disk::Stamp;
 use provider::{Held, Kind, image};
 use wasip3::filesystem::types::{
     Descriptor, DescriptorFlags, DescriptorType, DirectoryEntry, ErrorCode, OpenFlags, PathFlags,
 };
 
-use crate::guest::{self, DISK, Found, MADE, Made, PART};
+use crate::guest::{self, CREDENTIAL, DISK, Found, MADE, Made, PART};
 
 /// The Mac, for one request: its directory of guests, the images, and the locket's id.
 #[derive(Debug)]
@@ -80,23 +79,19 @@ impl Mac {
             OpenFlags::CREATE | OpenFlags::TRUNCATE,
             DescriptorFlags::WRITE,
         );
+        let credential = format!("{host}/{CREDENTIAL}");
+        let file = open(&self.guests, &credential, create, flags).await?;
+        write(&file, 0, machine.credential.clone()).await?;
+        drop(file);
         let (part_path, disk_path) = (format!("{host}/{PART}"), format!("{host}/{DISK}"));
         let part = open(&self.guests, &part_path, create, flags).await?;
-        let mut stamp = Stamp::new(&machine.credential);
-        let unstamped = |error: std::io::Error| {
-            Error::Reject(format!(
-                "image `{}` takes no credential: {error}",
-                machine.image
-            ))
-        };
+        let mut at = 0;
         while let Some(bytes) = image.next().await? {
-            for (at, run) in stamp.take(bytes).map_err(unstamped)? {
-                if run.iter().any(|&byte| byte != 0) {
-                    write(&part, at, run).await?;
-                }
+            if bytes.iter().any(|&byte| byte != 0) {
+                write(&part, at, bytes.to_vec()).await?;
             }
+            at += bytes.len() as u64;
         }
-        stamp.finish().map_err(unstamped)?;
         let writing = |code| failed(&format!("write the disk of guest `{host}`"), code);
         part.set_size(image.size()).await.map_err(writing)?;
         part.sync_data().await.map_err(writing)?;

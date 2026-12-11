@@ -42,7 +42,7 @@ mod tests;
 pub use component::{Class, Component, Place, Port, Stated};
 pub use declare::{Declared, Keys, Source, accessed, apps, command, image};
 pub use error::Error;
-pub use evaluated::{Bucket, Evaluated, Evaluation, Flake, Hostname, Printed, Read, System};
+pub use evaluated::{Bucket, Evaluated, Evaluation, Flake, HostnameOption, Printed, Read, System};
 pub use files::{App, Files, Host, Locket, Objects, Part, Role};
 pub use host_file::HostFile;
 pub use records::{Addressed, Pending};

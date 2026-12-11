@@ -1,6 +1,6 @@
 //! [`Network`], endpoints joined in memory.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::ops::Range;
@@ -56,14 +56,14 @@ struct Shared {
 struct Links {
     random: StdRng,
     /// What hands each endpoint on the network what arrives at it, and the endpoint's number.
-    inboxes: HashMap<EndpointId, (u64, mpsc::UnboundedSender<Incoming>)>,
+    inboxes: BTreeMap<EndpointId, (u64, mpsc::UnboundedSender<Incoming>)>,
     /// The number of the next endpoint made.
     next: u64,
     /// The pairs of endpoints that reach each other not, in both orders.
-    partitions: HashSet<(EndpointId, EndpointId)>,
+    partitions: BTreeSet<(EndpointId, EndpointId)>,
     /// The token of each pair of endpoints, lower first, that a partition cancels: what is in
     /// flight between them holds it.
-    cuts: HashMap<(EndpointId, EndpointId), CancellationToken>,
+    cuts: BTreeMap<(EndpointId, EndpointId), CancellationToken>,
     /// The probability that a message or a stream is dropped.
     loss: f64,
     /// The range a delay is drawn from.
@@ -106,10 +106,10 @@ impl Network {
     pub fn new(seed: u64) -> Network {
         let links = Links {
             random: StdRng::seed_from_u64(seed),
-            inboxes: HashMap::new(),
+            inboxes: BTreeMap::new(),
             next: 0,
-            partitions: HashSet::new(),
-            cuts: HashMap::new(),
+            partitions: BTreeSet::new(),
+            cuts: BTreeMap::new(),
             loss: 0.0,
             delay: Duration::ZERO..Duration::ZERO,
         };
@@ -213,6 +213,7 @@ impl Network {
             (arrived, cut, delay)
         };
         tokio::select! {
+            biased;
             () = tokio::time::sleep(delay) => Ok((arrived, cut)),
             () = cut.cancelled() => Err(unreachable(to)),
         }
@@ -229,6 +230,7 @@ impl Network {
     ) -> Result<T> {
         let answer = tokio::spawn(answer);
         let answered = tokio::select! {
+            biased;
             answered = answer => answered.map_err(|_| unreachable(to))?,
             () = cut.cancelled() => return Err(unreachable(to)),
         };
@@ -255,6 +257,7 @@ impl Network {
                         return Some((Err(partitioned()), None));
                     }
                     tokio::select! {
+                        biased;
                         chunk = pipe.next() => chunk.map(|chunk| (chunk, Some((pipe, cut)))),
                         () = cut.cancelled() => Some((Err(partitioned()), None)),
                     }

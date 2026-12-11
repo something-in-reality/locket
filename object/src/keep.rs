@@ -1,12 +1,13 @@
 //! What a host of the role `object` keeps: the content the newest object of every container the
 //! declaration grants names, fetched from another host of the role where it lacks it; and nothing
-//! else once it is older than [`HELD`](crate::HELD). The difference of what is named and what
-//! is held is [`diff`]'s, one change per key.
+//! else once no event has named it for [`HELD`](crate::HELD) of the kernel's clock, counted from
+//! the first collection that found it unnamed. The difference of what is named and what is held
+//! is [`diff`]'s, one change per key.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Weak};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use futures::{StreamExt as _, TryStreamExt as _};
 use object_store::ObjectStoreExt as _;
@@ -33,8 +34,10 @@ pub(crate) async fn keep(
 ) {
     let mut every = tokio::time::interval(COLLECT);
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut unnamed = Unnamed::new();
     loop {
         tokio::select! {
+            biased;
             _ = every.tick() => {}
             changed = declarations.changed() => {
                 if changed.is_err() {
@@ -48,15 +51,18 @@ pub(crate) async fn keep(
         if !shared.keeper() {
             continue;
         }
-        if let Err(error) = kept(&shared).await {
+        if let Err(error) = kept(&shared, &mut unnamed).await {
             tracing::debug!("objects not kept: {}", schema::Report::new(&error));
         }
     }
 }
 
+/// Each key a store holds that no event names, and when a collection first found it so.
+type Unnamed = BTreeMap<String, Duration>;
+
 /// Fetches the content the log names that the store lacks, and deletes what it holds that no
-/// event names once it is older than [`HELD`].
-async fn kept(shared: &Shared) -> Result<(), Error> {
+/// event has named for [`HELD`], as `unnamed` counts it.
+async fn kept(shared: &Shared, unnamed: &mut Unnamed) -> Result<(), Error> {
     let declaration = shared.declaration().ok_or(Error::Undeclared)?;
     let mut named: BTreeMap<String, Object> = BTreeMap::new();
     for topic in declaration.containers() {
@@ -73,12 +79,11 @@ async fn kept(shared: &Shared) -> Result<(), Error> {
         }
     }
     let store = shared.store();
-    let mut held = BTreeMap::new();
+    let mut held = Vec::new();
     for prefix in PREFIXES {
         let mut listed = store.list(Some(&Path::from(prefix)));
         while let Some(meta) = listed.next().await {
-            let meta = meta.map_err(Error::Store)?;
-            held.insert(meta.location.to_string(), meta.last_modified.timestamp());
+            held.push(meta.map_err(Error::Store)?.location.to_string());
         }
     }
     let resource = |key: &String| Resource {
@@ -87,9 +92,17 @@ async fn kept(shared: &Shared) -> Result<(), Error> {
         state: String::new(),
     };
     let stated = named.keys().map(resource).collect();
-    let holding = held.keys().map(resource).collect();
-    let old = now().saturating_sub(HELD.as_secs());
-    for change in diff(stated, holding) {
+    let holding = held.iter().map(resource).collect();
+    let now = shared.kernel.now();
+    let changes = diff(stated, holding);
+    let deleted: BTreeSet<&str> = (changes.iter())
+        .filter_map(|change| match change {
+            Change::Delete(resource) => Some(resource.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    unnamed.retain(|key, _| deleted.contains(key.as_str()));
+    for change in changes {
         match change {
             Change::Create(resource) => {
                 if let Some(object) = named.get(&resource.name) {
@@ -97,8 +110,9 @@ async fn kept(shared: &Shared) -> Result<(), Error> {
                 }
             }
             Change::Delete(resource) => {
-                let written = held.get(&resource.name).copied().unwrap_or_default();
-                if u64::try_from(written).unwrap_or_default() < old {
+                let since = *unnamed.entry(resource.name.clone()).or_insert(now);
+                if now.saturating_sub(since) >= HELD {
+                    unnamed.remove(&resource.name);
                     let key = Path::from(resource.name);
                     store.delete(&key).await.map_err(Error::Store)?;
                 }
@@ -120,10 +134,4 @@ async fn fetched(shared: &Shared, object: &Object) -> Result<(), Error> {
         return Err(Error::Corrupt(object.hash));
     }
     Ok(())
-}
-
-/// Returns the seconds since the Unix epoch.
-fn now() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| since.as_secs())
 }

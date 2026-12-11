@@ -61,8 +61,8 @@ pub(crate) fn ensure() -> Result<()> {
 }
 
 /// Writes the credential of the host `host` of the locket `locket`, which `root` derives, to a
-/// new file at `path`, readable by its owner alone: on the locket's relay, as a provider stamps it
-/// in a machine it makes. A person installs it where the host's module reads it.
+/// new file at `path`, readable by its owner alone: on the locket's relay, as a provider writes it
+/// for a machine it makes. A person installs it at [`Credential::PATH`] of a NixOS host it brings.
 ///
 /// # Errors
 ///
@@ -82,8 +82,18 @@ pub fn credential(
         host: host.clone(),
     };
     let credential = Credential::new(root, names, locket.relay.clone());
-    identity::file::create_new(path, 0o600, |file| file.write_all(&credential.to_bytes()))
-        .with_context(|| format!("failed to write the credential `{}`", path.display()))
+    let write = || -> io::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        let mut file = std::fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(&credential.to_bytes())?;
+        file.sync_all()
+    };
+    write().with_context(|| format!("failed to write the credential `{}`", path.display()))
 }
 
 /// Prints the words of the key to standard output, which is a terminal, as rows of numbered

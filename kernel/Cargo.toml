@@ -29,6 +29,8 @@ serde.workspace = true
 # Each component's P-256 key, which `locket:identity` signs with.
 p256.workspace = true
 postcard.workspace = true
+# The declaration kept, written whole.
+atomic-write-file.workspace = true
 bytes.workspace = true
 futures.workspace = true
 blake3.workspace = true
@@ -43,6 +45,8 @@ tokio-rustls.workspace = true
 webpki-roots.workspace = true
 # A component's randomness, seeded where the kernel's builder states a seed.
 rand.workspace = true
+# The seed of a kernel given none.
+getrandom.workspace = true
 # Each compilation kept in wasmtime's cache on disk.
 wasmtime = { workspace = true, features = ["cache"] }
 wasmtime-wasi.workspace = true

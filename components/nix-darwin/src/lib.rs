@@ -22,10 +22,9 @@ use locket::keyvalue::store::Bucket;
 use locket::proc::proc::Command;
 use locket::schema::nix::{Stage, StorePath};
 use locket::schema::{Name, Report};
-use locket::{open, retry, setting, sleep};
+use locket::{Process, open, retry, setting, sleep};
 use nix_store::Result;
 use nix_store::log::LINES;
-use nix_store::proc::{command, output};
 use nix_store::system::{self, Links, Switches};
 
 use crate::switch::{Job, LABEL, Observed, Step};
@@ -119,23 +118,27 @@ fn service() -> String {
 
 /// Returns the command that starts the activation's job, where it does not run.
 pub(crate) fn kickstart() -> Command {
-    command(LAUNCHCTL, ["kickstart".to_owned(), service()])
+    Command::new(LAUNCHCTL, ["kickstart".to_owned(), service()])
 }
 
 /// Returns the command that describes the activation's job.
 pub(crate) fn print() -> Command {
-    command(LAUNCHCTL, ["print".to_owned(), service()])
+    Command::new(LAUNCHCTL, ["print".to_owned(), service()])
 }
 
 /// Sets the profile to `target`, and starts the activation's job.
 async fn activate(target: &StorePath) -> Result<()> {
-    output(system::set_profile(target)).await?;
-    output(kickstart()).await.map(drop)
+    Process::start(system::set_profile(target))
+        .await?
+        .output()
+        .await?;
+    Process::start(kickstart()).await?.output().await?;
+    Ok(())
 }
 
 /// Observes the activation's job, failed with the last lines of its output where it wrote any.
 async fn job() -> Result<Job> {
-    let printed = output(print()).await?;
+    let printed = Process::start(print()).await?.output().await?;
     let status = match switch::job(&String::from_utf8_lossy(&printed)) {
         Job::Failed(status) => status,
         job => return Ok(job),

@@ -2,6 +2,7 @@
 //! publishes each build on `locket:build`, and serves its store to the hosts that fetch from it.
 
 use std::assert_matches;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -22,6 +23,9 @@ const NIX: Name = Name::from_static("nix");
 
 /// The prefix of the links of nix's roots that root what a builder made: `nix`'s `BUILT`.
 const BUILT: &str = "built";
+
+/// The directory of locket's roots of the collector: `nix-store`'s `ROOTS`.
+const ROOTS: &str = "/nix/var/nix/gcroots/locket";
 
 /// Starts the canonical locket whose release builds and switches, each host given serial 1.
 async fn building() -> Sim {
@@ -127,16 +131,17 @@ async fn a_host_fetches_what_it_lacks_from_its_builder() {
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "the stand-in's `nix-store --add-root` writes no link under the host's root"]
 async fn a_builder_roots_what_it_makes_and_unroots_the_rest() {
     let sim = building().await;
     sim.switch(&CLOUD).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     let declaration = sim.declaration();
-    let link = |built: &Built| PathBuf::from(format!("{BUILT}-{}", built.path.hash_part()));
-    let links: Vec<PathBuf> = declaration.builds(GUEST.as_str()).map(link).collect();
-    let rooted = sim.files(&GUEST, "nix/var/nix/gcroots/locket").into_keys();
-    assert_eq!(rooted.collect::<Vec<_>>(), links);
+    let link = |built: &Built| {
+        let name = PathBuf::from(format!("{BUILT}-{}", built.path.hash_part()));
+        (name, PathBuf::from(&built.path.0))
+    };
+    let links: BTreeMap<PathBuf, PathBuf> = declaration.builds(GUEST.as_str()).map(link).collect();
+    assert_eq!(sim.links(&GUEST, ROOTS), links);
 }
 
 #[tokio::test(start_paused = true)]
@@ -167,7 +172,9 @@ async fn an_export_writes_each_path_after_its_references() {
     let site = declaration.components[&SITE].built().expect("an app");
     let system = declaration.hosts[&GUEST].system.clone().expect("a system");
     sim.built(&site.derivation.path, 1).await;
-    let paths = vec![system.path, site.path.clone()];
+    sim.nix()
+        .refer(&site.path, std::slice::from_ref(&system.path));
+    let paths = vec![site.path.clone(), system.path];
     let export = Export {
         paths: paths.clone(),
     };
@@ -177,7 +184,26 @@ async fn an_export_writes_each_path_after_its_references() {
         streams: exported.expect("held").streams,
     };
     let imported = sim.request::<Import>(&NIX, Some(&LAPTOP), content).await;
-    imported.expect("imported");
+    assert_matches!(imported, Ok(_));
     let held = paths.iter().map(|path| sim.nix().holds(&LAPTOP, path));
     assert_eq!(held.collect::<Vec<_>>(), [true, true]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_import_adds_only_what_the_store_lacks() {
+    let sim = building().await;
+    let declaration = sim.declaration();
+    let site = declaration.components[&SITE].built().expect("an app");
+    let system = declaration.hosts[&GUEST].system.clone().expect("a system");
+    sim.built(&site.derivation.path, 1).await;
+    let store = sim.nix().store(&GUEST);
+    let paths = vec![system.path, site.path.clone()];
+    let exported = sim.request(&NIX, Some(&GUEST), Export { paths }).await;
+    let content = Message {
+        value: Import,
+        streams: exported.expect("held").streams,
+    };
+    let imported = sim.request::<Import>(&NIX, Some(&GUEST), content).await;
+    assert_matches!(imported, Ok(_));
+    assert_eq!(sim.nix().store(&GUEST), store);
 }

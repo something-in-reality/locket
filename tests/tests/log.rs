@@ -6,12 +6,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use futures::StreamExt as _;
+use locket_test::guests::locket::keyvalue::store::{self, KeyResponse};
+use locket_test::guests::test::probe::probe::{
+    Get, Increment, Keys, Set, Swap, Told, Unswapped, Watched,
+};
 use locket_test::{Consent, EPOCH, LOCKET, Sim, seeds};
 use log::{Item, Offset, Put, When};
-use schema::declaration::{Grants, Signed, Use};
-use schema::kernel::{Diagnostic, Status};
+use schema::declaration::{Component, Grants, Signed, Use};
+use schema::kernel::{Diagnostic, State, Status};
 use schema::test::{CLOUD, GUEST};
-use schema::{Event as _, Name, Principal, Retention, TopicName};
+use schema::{Event as _, Name, Placement, Principal, Retention, TopicName};
 
 /// A locket of three `log` hosts: `guest`, which builds, `cloud` and `store`.
 const LOGS: &str = r#"
@@ -46,6 +50,19 @@ const NOTES: TopicName = TopicName::from_static("test:notes@1");
 
 /// A second topic as [`NOTES`].
 const OTHER: TopicName = TopicName::from_static("test:other@1");
+
+/// The time a log's hosts take to converge on a declaration's membership and elect a leader: a
+/// bound well past openraft's election timeout.
+const ELECTED: Duration = Duration::from_secs(30);
+
+/// The value of each key a burst of sets ends at.
+const NEWEST: u8 = 15;
+
+/// The writers that increment one key at once.
+const WRITERS: usize = 16;
+
+/// The keys a bucket lists: more than one page of `locket:keyvalue`'s `list-keys`, `log`'s 256.
+const KEYS: usize = 300;
 
 /// Starts the canonical locket with no component of the release: `log` is native.
 async fn logged() -> Sim {
@@ -175,25 +192,32 @@ async fn a_topic_is_used_only_as_granted() {
         ..Grants::default()
     };
     let reader = sim
-        .place("reader", "web", &[CLOUD], grants, BTreeMap::new())
+        .place(
+            "reader",
+            Component {
+                grants,
+                ..sim.guest("probe", &[CLOUD])
+            },
+        )
         .await;
+    let set = Set {
+        topic: NOTES.to_string(),
+        key: "a".to_owned(),
+        value: vec![1],
+    };
+    let set = sim.call(&reader, set).await;
+    assert_eq!(set, Ok(Err(store::Error::AccessDenied)));
     let author = Principal::Component(reader);
-    let log = sim.log_as(&author);
     let put = Put {
         topic: NOTES,
         key: "a".to_owned(),
         value: Some(vec![1]),
         when: None,
     };
-    assert_matches!(log.get(&NOTES, "a").await, Ok(None));
     assert_matches!(
-        log.append(vec![put]).await,
+        sim.log_as(&author).append(vec![put]).await,
         Err(log::Error::PermissionDenied { author: denied, topic, how: Use::Produce })
             if denied == author && topic == NOTES
-    );
-    assert_matches!(
-        log.get(&OTHER, "a").await,
-        Err(log::Error::PermissionDenied { how: Use::Read, .. })
     );
 }
 
@@ -291,7 +315,13 @@ async fn each_event_is_stamped_with_its_author_and_the_logs_time() {
         ..Grants::default()
     };
     let writer = sim
-        .place("writer", "web", &[CLOUD], grants, BTreeMap::new())
+        .place(
+            "writer",
+            Component {
+                grants,
+                ..sim.guest("web", &[CLOUD])
+            },
+        )
         .await;
     let author = Principal::Component(writer);
     let put = Put {
@@ -460,19 +490,237 @@ async fn only_the_first_declaration_begins_a_log() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_log_hosts_are_the_declarations_log_hosts() {
+    for seed in seeds() {
+        let sim = Sim::builder(LOGS).seed(seed).release(&[]).start().await;
+        let line = Diagnostic {
+            host: CLOUD,
+            component: Name::from_static("kernel"),
+            line: String::new(),
+        };
+        sim.declare(|declaration| declaration.logs = vec![GUEST, CLOUD])
+            .await;
+        tokio::time::sleep(ELECTED).await;
+        sim.stop(&GUEST).await;
+        tokio::time::sleep(ELECTED).await;
+        let cloud = sim.kernel(&CLOUD).log().topic::<Diagnostic>();
+        assert_matches!(cloud.publish(&line).await, Err(log::Error::Unavailable(_)));
+        sim.start(&GUEST).await;
+        sim.declare(|declaration| declaration.logs = vec![GUEST, CLOUD, STORE])
+            .await;
+        tokio::time::sleep(ELECTED).await;
+        sim.stop(&GUEST).await;
+        tokio::time::sleep(ELECTED).await;
+        assert_matches!(cloud.publish(&line).await, Ok(_));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watcher_is_told_each_keys_newest_and_never_a_replaced_one() {
+    let sim = logged().await;
+    let topics = BTreeMap::from([(NOTES, BTreeSet::from([Use::Watch]))]);
+    let grants = Grants {
+        topics,
+        ..Grants::default()
+    };
+    let watcher = sim
+        .place(
+            "watcher",
+            Component {
+                grants,
+                ..sim.guest("probe", &[CLOUD])
+            },
+        )
+        .await;
+    let log = sim.log_as(&Principal::Operator);
+    for value in 0..=NEWEST {
+        for key in ["a", "b"] {
+            let put = Put {
+                topic: NOTES,
+                key: key.to_owned(),
+                value: Some(vec![value]),
+                when: None,
+            };
+            log.append(vec![put]).await.expect("appended");
+        }
+    }
+    let newest = |key: &str| Told::Set((key.to_owned(), vec![NEWEST]));
+    let told = sim.until(async || {
+        let told = sim.call(&watcher, Watched).await.ok()?;
+        (told.contains(&newest("a")) && told.contains(&newest("b"))).then_some(told)
+    });
+    let told = told.await;
+    for key in ["a", "b"] {
+        let values: Vec<u8> = told
+            .iter()
+            .filter_map(|told| match told {
+                Told::Set((told, value)) if told == key => value.first().copied(),
+                _ => None,
+            })
+            .collect();
+        assert!(values.is_sorted_by(|a, b| a < b), "{key}: {values:?}");
+        assert_eq!(values.last(), Some(&NEWEST));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watcher_is_told_a_removal_as_on_delete() {
+    let sim = logged().await;
+    let topics = BTreeMap::from([(NOTES, BTreeSet::from([Use::Watch]))]);
+    let grants = Grants {
+        topics,
+        ..Grants::default()
+    };
+    let watcher = sim
+        .place(
+            "watcher",
+            Component {
+                grants,
+                ..sim.guest("probe", &[CLOUD])
+            },
+        )
+        .await;
+    let log = sim.log_as(&Principal::Operator);
+    for value in [Some(vec![1]), None] {
+        let put = Put {
+            topic: NOTES,
+            key: "a".to_owned(),
+            value,
+            when: None,
+        };
+        log.append(vec![put]).await.expect("appended");
+    }
+    let removed = Told::Delete("a".to_owned());
+    let told = sim.until(async || {
+        let told = sim.call(&watcher, Watched).await.ok()?;
+        told.contains(&removed).then_some(told)
+    });
+    assert_eq!(told.await.last(), Some(&removed));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_swap_holds_only_while_its_cas_is_newest() {
+    let sim = logged().await;
+    let topics = BTreeMap::from([(NOTES, BTreeSet::from([Use::Read, Use::Produce]))]);
+    let grants = Grants {
+        topics,
+        ..Grants::default()
+    };
+    let probe = sim
+        .place(
+            "probe",
+            Component {
+                grants,
+                ..sim.guest("probe", &[CLOUD])
+            },
+        )
+        .await;
+    let swap = |between| Swap {
+        topic: NOTES.to_string(),
+        key: "a".to_owned(),
+        value: vec![2],
+        between,
+    };
+    let stale = sim.call(&probe, swap(Some(vec![1]))).await;
+    assert_eq!(stale, Ok(Err(Unswapped::CasFailed(Some(vec![1])))));
+    assert_eq!(sim.call(&probe, swap(None)).await, Ok(Ok(())));
+    let get = Get {
+        topic: NOTES.to_string(),
+        key: "a".to_owned(),
+    };
+    assert_eq!(sim.call(&probe, get).await, Ok(Ok(Some(vec![2]))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn increment_is_atomic_under_concurrent_writers() {
+    let sim = logged().await;
+    let topics = BTreeMap::from([(NOTES, BTreeSet::from([Use::Read, Use::Produce]))]);
+    let grants = Grants {
+        topics,
+        ..Grants::default()
+    };
+    let probes = [CLOUD, GUEST].map(|host| Placement {
+        component: Name::from_static("counter"),
+        host,
+    });
+    sim.place(
+        "counter",
+        Component {
+            grants,
+            ..sim.guest("probe", &[CLOUD, GUEST])
+        },
+    )
+    .await;
+    sim.state(&probes[1], |state| *state == State::Running)
+        .await;
+    let increments = (0..WRITERS).map(|writer| {
+        let increment = Increment {
+            topic: NOTES.to_string(),
+            key: "a".to_owned(),
+            delta: 1,
+        };
+        sim.call(&probes[writer % probes.len()], increment)
+    });
+    let sums = futures::future::join_all(increments).await.into_iter();
+    let mut sums: Vec<i64> = sums
+        .map(|sum| sum.expect("answered").expect("incremented"))
+        .collect();
+    sums.sort_unstable();
+    let each = 1..=i64::try_from(WRITERS).expect("few");
+    assert_eq!(sums, each.collect::<Vec<_>>());
+}
+
+#[tokio::test(start_paused = true)]
 async fn list_keys_pages_every_key_once() {
     let sim = logged().await;
-    let log = sim.log_as(&Principal::Operator);
-    let puts = ["a", "b", "c", "d", "e"].map(|key| Put {
+    let topics = BTreeMap::from([(NOTES, BTreeSet::from([Use::Read]))]);
+    let grants = Grants {
+        topics,
+        ..Grants::default()
+    };
+    let probe = sim
+        .place(
+            "probe",
+            Component {
+                grants,
+                ..sim.guest("probe", &[CLOUD])
+            },
+        )
+        .await;
+    let keys: Vec<String> = (0..KEYS).map(|key| format!("{key:04}")).collect();
+    let puts = keys.iter().map(|key| Put {
         topic: NOTES,
-        key: key.to_owned(),
+        key: key.clone(),
         value: Some(vec![1]),
         when: None,
     });
-    log.append(puts.to_vec()).await.expect("appended");
-    let mut pages = Vec::new();
-    for after in [None, Some("b"), Some("d")] {
-        pages.push(log.keys(&NOTES, after, 2).await.expect("the log answers"));
+    let log = sim.log_as(&Principal::Operator);
+    log.append(puts.collect()).await.expect("appended");
+    let (mut listed, mut cursor) = (Vec::new(), None);
+    loop {
+        let page = Keys {
+            topic: NOTES.to_string(),
+            cursor,
+        };
+        let page = sim.call(&probe, page).await.expect("answered");
+        let KeyResponse { keys, cursor: next } = page.expect("listed");
+        listed.extend(keys);
+        cursor = next;
+        if cursor.is_none() {
+            break;
+        }
     }
-    assert_eq!(pages, [vec!["a", "b"], vec!["c", "d"], vec!["e"]]);
+    assert_eq!(listed, keys);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_logs_protocol_is_admitted_from_members_alone() {
+    for seed in seeds() {
+        let sim = Sim::builder(LOCKET).seed(seed).release(&[]).start().await;
+        let member = sim.kernel(&GUEST).log().topic::<Status>();
+        assert_matches!(member.get(&GUEST).await, Ok(_));
+        let stranger = sim.stranger().await;
+        let stranger = stranger.log().topic::<Status>();
+        assert_matches!(stranger.get(&GUEST).await, Err(log::Error::Unavailable(_)));
+    }
 }

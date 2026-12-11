@@ -77,6 +77,7 @@ impl Shared {
             self.send(&host, content.boxed()).await
         };
         tokio::select! {
+            biased;
             kept = kept => kept,
             Ok(reason) = incomplete => Err(Error::Incomplete(io::Error::other(reason))),
         }

@@ -13,7 +13,7 @@ use locket::schema::nix::StorePath;
 use wasip3::filesystem::types::{Descriptor, DescriptorFlags, ErrorCode, OpenFlags, PathFlags};
 use wit_bindgen::{JoinHandle, StreamReader};
 
-use crate::proc::{Child, command, output};
+use crate::log::{Child, output};
 use crate::{Error, Result};
 
 #[allow(
@@ -63,7 +63,7 @@ const BATCH: usize = 1024;
 /// `internal-json`, which a [`Child`] reads.
 pub fn nix_store(arguments: impl IntoIterator<Item = String>) -> Command {
     let options = ["--log-format", "internal-json"].map(str::to_owned);
-    command(NIX_STORE, options.into_iter().chain(arguments))
+    Command::new(NIX_STORE, options.into_iter().chain(arguments))
 }
 
 /// Returns the command of `operation` on `paths`.
@@ -142,7 +142,7 @@ pub async fn substitute(paths: &[StorePath]) -> Result<()> {
 ///
 /// Returns the error of starting `nix-store --export`.
 pub async fn export(paths: &[StorePath]) -> Result<(StreamReader<u8>, Child)> {
-    let (child, stdout) = Child::spawn(on(&["--export"], paths), None).await?;
+    let (child, stdout) = Child::start(on(&["--export"], paths)).await?;
     Ok((stdout, child))
 }
 
@@ -154,7 +154,7 @@ pub async fn export(paths: &[StorePath]) -> Result<(StreamReader<u8>, Child)> {
 /// Returns the error of `nix-store --import`: [`Error::Exited`] where `content` ends before its
 /// last object, or one refers to a path the store does not hold.
 pub async fn import(content: StreamReader<u8>) -> Result<()> {
-    let (child, stdout) = Child::spawn(nix_store(["--import".to_owned()]), Some(content)).await?;
+    let (child, stdout) = Child::fed(nix_store(["--import".to_owned()]), content).await?;
     let printed: JoinHandle<Vec<u8>> = wit_bindgen::spawn_local(stdout.collect());
     child.wait().await?;
     drop(printed.await);

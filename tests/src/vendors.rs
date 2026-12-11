@@ -244,6 +244,18 @@ impl Cloudflare {
     }
 }
 
+impl Google {
+    /// Returns each request of Compute Engine's API that is no read.
+    #[must_use]
+    pub fn writes(&self) -> Vec<(Method, String)> {
+        self.requests
+            .iter()
+            .filter(|(method, _)| method != Method::GET)
+            .cloned()
+            .collect()
+    }
+}
+
 /// A Google Cloud project: its instances, their disks, its resource policies, networks, firewall
 /// rules, addresses, images and buckets by name, its objects by bucket and name, the uploads in
 /// progress, and each upload completed; each request of Compute Engine's API it was sent, by its
@@ -981,23 +993,16 @@ pub(crate) fn disk() -> Vec<u8> {
     disk
 }
 
-/// Returns the bytes of the credential in systemd's directory of credentials of the FAT volume
-/// `volume`, where a provider stamps it ([`provider::disk::CREDENTIAL`]).
+/// Returns the bytes of the credential at the root of the FAT volume `volume`, where a provider
+/// writes it ([`provider::disk::CREDENTIAL`]).
 ///
 /// # Panics
 ///
 /// Panics where the volume holds no credential.
 pub fn credential<V: std::io::Read + std::io::Write + std::io::Seek>(volume: V) -> Vec<u8> {
     let fat = fatfs::FileSystem::new(volume, fatfs::FsOptions::new()).expect("a FAT volume");
-    let [loader, credentials] = provider::disk::CREDENTIALS;
-    let directory = fat
+    let mut file = fat
         .root_dir()
-        .open_dir(loader)
-        .expect("the loader's directory");
-    let directory = directory
-        .open_dir(credentials)
-        .expect("the credentials' directory");
-    let mut file = directory
         .open_file(provider::disk::CREDENTIAL)
         .expect("the credential's file");
     let mut held = Vec::new();
@@ -1019,4 +1024,23 @@ pub fn esp(disk: Vec<u8>) -> Vec<u8> {
     let esp = esp.expect("an ESP");
     let start = esp.bytes_start(sector).expect("its start") as usize;
     disk[start..start + esp.bytes_len(sector).expect("its length") as usize].to_vec()
+}
+
+/// Returns the volume of `archive`, the gzipped tar a provider stages a disk in for Compute
+/// Engine to import: the first [`provider::disk::VOLUME`] bytes of its one file, as a credential's
+/// volume is padded to whole GiB there.
+///
+/// # Panics
+///
+/// Panics where `archive` is no gzipped tar of one file.
+#[must_use]
+pub fn volume(archive: &[u8]) -> Vec<u8> {
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+    let mut entries = archive.entries().expect("a tar");
+    let disk = entries.next().expect("the disk").expect("a tar's entry");
+    let mut volume = Vec::new();
+    disk.take(provider::disk::VOLUME)
+        .read_to_end(&mut volume)
+        .expect("the volume's bytes");
+    volume
 }

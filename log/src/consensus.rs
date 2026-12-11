@@ -5,9 +5,11 @@ use std::fmt;
 use std::io;
 use std::ops::Range;
 
+use openraft::rt::deterministic_rng::DeterministicRng;
 use openraft::type_config::alias::{
     EntryOf, LogIdOf, SnapshotMetaOf, SnapshotOf, StoredMembershipOf, VoteOf,
 };
+use openraft_rt_tokio::TokioRuntime;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -17,13 +19,19 @@ use crate::event::{Offset, Put};
 use crate::machine::{Machine, SnapshotFile};
 
 openraft::declare_raft_types!(
-    /// The types the log's Raft runs with: a node is a store, its id a [`Member`].
+    /// The types the log's Raft runs with: a node is a store, its id a [`Member`]; its runtime is
+    /// [`Runtime`].
     pub(crate) Types:
         D = Command,
         R = Outcome,
         NodeId = Member,
         Node = openraft::EmptyNode,
+        AsyncRuntime = Runtime,
 );
+
+/// The runtime of the log's Raft: tokio's, its randomness drawn from the seed its node is made
+/// in (`Runtime::scope`), and from that of the task that spawns each other.
+pub(crate) type Runtime = DeterministicRng<TokioRuntime>;
 
 /// A store host's Raft node.
 pub(crate) type Raft = openraft::Raft<Types, Machine>;
@@ -129,9 +137,40 @@ pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> io::Result<T> {
     postcard::from_bytes(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-/// Returns a new random id from the operating system's random source.
+/// Returns a new random id from the operating system's random source: the name of a snapshot's
+/// file or of its transfer, which nothing orders by.
 pub(crate) fn minted() -> u128 {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).expect("the operating system's random source fills 16 bytes");
     u128::from_be_bytes(bytes)
+}
+
+/// The BLAKE3 `derive_key` context of a store's id.
+const STORE: &str = "locket 2026-12-11 log store id";
+
+/// The BLAKE3 `derive_key` context of the seed of a store's Raft node.
+const RAFT: &str = "locket 2026-12-11 log raft seed";
+
+/// Returns the id of the store made on `host` at `time`, the kernel's wall time, by the kernel of
+/// seed `seed`: a store made again takes another.
+pub(crate) fn store_id(seed: u64, host: &str, time: std::time::Duration) -> u128 {
+    let time = time.as_nanos().to_le_bytes();
+    let derived = derived(STORE, &[&seed.to_le_bytes(), host.as_bytes(), &time]);
+    u128::from_le_bytes(derived[..16].try_into().expect("16 bytes"))
+}
+
+/// Returns the seed of the Raft node of `store`, made by the kernel of seed `seed`.
+pub(crate) fn raft_seed(seed: u64, store: u128) -> u64 {
+    let derived = derived(RAFT, &[&seed.to_le_bytes(), &store.to_le_bytes()]);
+    u64::from_le_bytes(derived[..8].try_into().expect("8 bytes"))
+}
+
+/// Returns BLAKE3's `derive_key` under `context` of `parts`, each after its length.
+fn derived(context: &str, parts: &[&[u8]]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key(context);
+    for part in parts {
+        hasher.update(&(part.len() as u64).to_le_bytes());
+        hasher.update(part);
+    }
+    hasher.finalize().into()
 }

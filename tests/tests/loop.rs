@@ -2,36 +2,13 @@
 //! the same wherever its handler runs, and a host made again converges at the next deploy.
 
 use std::assert_matches;
-use std::collections::BTreeMap;
 
+use locket_test::guests::verify::prover::prover::{Check, Proof};
 use locket_test::{Consent, Exit, LOCKET, Op, Sim, seeds};
-use postcard_schema::Schema;
 use schema::Placement;
-use schema::declaration::Grants;
 use schema::kernel::{State, Status};
-use schema::native::Request;
 use schema::nix::Switch;
 use schema::test::{CLOUD, GUEST, LAPTOP};
-use serde::{Deserialize, Serialize};
-
-/// `verify:prover/prover`'s record `proof`, as `kernel/guests/wit/prover.wit` states it.
-#[derive(Debug, Serialize, Deserialize, Schema)]
-struct Proof {
-    digest: Vec<u8>,
-    took: u64,
-}
-
-/// `verify:prover/prover`'s function `check`.
-#[derive(Debug, Serialize, Deserialize, Schema)]
-struct Check {
-    proof: Proof,
-}
-
-impl Request for Check {
-    const INTERFACE: &'static str = "verify:prover/prover@1.0.0";
-    const FUNCTION: &'static str = "check";
-    type Response = bool;
-}
 
 #[tokio::test(start_paused = true)]
 async fn a_deploy_converges_every_host_on_the_declaration() {
@@ -63,16 +40,15 @@ async fn a_deploy_switches_only_hosts_whose_system_changed() {
 #[tokio::test(start_paused = true)]
 async fn a_request_answers_the_same_on_this_host_or_another() {
     let sim = Sim::new(LOCKET).await;
-    let (none, unset) = (Grants::default, BTreeMap::new);
     let prover = sim
-        .place("prover", "prover", &[GUEST, CLOUD], none(), unset())
+        .place("prover", sim.guest("prover", &[GUEST, CLOUD]))
         .await;
     let other = Placement {
         host: CLOUD,
         ..prover.clone()
     };
     sim.state(&other, |state| *state == State::Running).await;
-    let client = sim.place("client", "site", &[GUEST], none(), unset()).await;
+    let client = sim.place("client", sim.guest("site", &[GUEST])).await;
     let check = || Check {
         proof: Proof {
             digest: b"workload".to_vec(),
@@ -108,7 +84,7 @@ async fn a_host_made_again_converges_at_the_next_deploy() {
     }
 }
 
-#[ignore = "two runs of one seed publish their status and switch events in different orders"]
+#[ignore = "two runs of one seed publish the hosts' status events in different orders: object_store's LocalFileSystem and wasmtime-wasi's p3 file streams still work on tokio's blocking threads"]
 #[tokio::test(start_paused = true)]
 async fn a_run_replays_identically_from_its_seed() {
     for seed in seeds() {

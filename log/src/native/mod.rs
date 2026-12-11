@@ -58,6 +58,8 @@ struct Shared {
     host: Option<Name>,
     dir: PathBuf,
     clock: Arc<dyn HostWallClock + Send + Sync>,
+    /// The kernel's seed, which a store's id and its Raft node's randomness derive from.
+    seed: u64,
     /// The kernel's endpoint, on which the logs of other kernels are reached.
     endpoint: net::Endpoint,
     declaration: watch::Sender<Option<Arc<Declaration>>>,
@@ -74,7 +76,7 @@ impl Component {
     /// Returns `log` of the kernel of `host`, `None` for the operator's, which reaches the other
     /// kernels' on `endpoint`, at the ids the declaration it is told lists; opens the store under
     /// `dir` where the declaration names this host a store host; stamps events with `clock`'s
-    /// time.
+    /// time; and derives a store's id and its Raft node's randomness from `seed`.
     ///
     /// # Panics
     ///
@@ -84,6 +86,7 @@ impl Component {
         dir: PathBuf,
         endpoint: net::Endpoint,
         clock: Arc<dyn HostWallClock + Send + Sync>,
+        seed: u64,
     ) -> Component {
         let declaration = watch::Sender::new(None);
         let local = watch::Sender::new(Weak::new());
@@ -98,6 +101,7 @@ impl Component {
             host,
             dir,
             clock,
+            seed,
             endpoint,
             declaration,
             first: AtomicBool::new(false),
@@ -267,6 +271,7 @@ async fn converging(
         failures += 1;
         let wait = crate::backoff(OPENED, Duration::from_secs(10), failures);
         tokio::select! {
+            biased;
             changed = declaration.changed() => if changed.is_err() {
                 return;
             },
@@ -345,6 +350,7 @@ impl Shared {
             self.endpoint.clone(),
             self.declaration.subscribe(),
             self.clock.clone(),
+            self.seed,
         );
         match opened.await {
             Ok(server) => {

@@ -12,9 +12,9 @@ use http::{Request, StatusCode};
 use http_body_util::Empty;
 use hyper_util::rt::TokioIo;
 use identity::EndpointId;
-use locket_test::acme::{self, Trusted};
+use locket_test::acme::{self, First, Trusted};
 use locket_test::{LOCKET, Sim, seeds};
-use manifest::Hostname;
+use manifest::HostnameOption;
 use proxy_header::{ProxiedAddress, ProxyHeader, Tlv};
 use schema::Name;
 use schema::certificate::{Certificate, Key};
@@ -76,11 +76,13 @@ async fn edge(locket: &str, modules: &[(Name, &'static str, u16, u16)]) -> Sim {
     for (host, name, public, port) in modules.iter().cloned() {
         builder = builder.evaluate(&host, move |evaluation| {
             let ports = BTreeMap::from([(public, port)]);
-            let hostname = Hostname {
+            let hostname = HostnameOption {
                 ports,
                 records: Vec::new(),
             };
-            evaluation.hostnames.insert(name.to_owned(), hostname);
+            evaluation
+                .hostnames
+                .insert(name.parse().expect("a hostname"), hostname);
         });
     }
     builder.start().await
@@ -92,7 +94,7 @@ async fn an_apps_hostname_is_served_over_https() {
     let trusted = Arc::new(Trusted::new(&sim.acme().ca()));
     let port = sim.address(443).port();
     let served = async || {
-        acme::tls(port, HOSTNAME, b"http/1.1", trusted.clone())
+        acme::tls(port, HOSTNAME.as_str(), b"http/1.1", trusted.clone())
             .await
             .ok()
     };
@@ -109,13 +111,13 @@ async fn a_certificate_is_published_per_edge_and_name() {
     let sim = edge(LOCKET, &[]).await;
     let key = Key {
         host: CLOUD,
-        name: HOSTNAME.to_owned(),
+        name: HOSTNAME.to_string(),
     };
     let issued = async || sim.newest::<Certificate>(&key).await?.chain;
     let chain = sim.until(issued).await;
     let certificate = Certificate {
         host: CLOUD,
-        name: HOSTNAME.to_owned(),
+        name: HOSTNAME.to_string(),
         chain: Some(chain),
         challenge: None,
     };
@@ -123,6 +125,44 @@ async fn a_certificate_is_published_per_edge_and_name() {
         sim.table::<Certificate>().await,
         BTreeMap::from([(key, certificate)])
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_certificate_with_a_third_left_is_ordered_again() {
+    let sim = Sim::builder(LOCKET).release(&["reverse-proxy"]);
+    let sim = sim.acme(First::Ending).start().await;
+    let trusted = Arc::new(Trusted::new(&sim.acme().ca()));
+    let port = sim.address(443).port();
+    let renewed = async || {
+        let tls = acme::tls(port, HOSTNAME.as_str(), b"http/1.1", trusted.clone()).await;
+        let tls = tls.ok()?;
+        let presented = tls.get_ref().1.peer_certificates()?.first()?.clone();
+        let issued = sim.acme().issued();
+        (issued.len() == 2 && presented == acme::leaf(&issued[1])).then_some(())
+    };
+    sim.until(renewed).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_order_serves_the_chain_it_replaces() {
+    let sim = Sim::builder(LOCKET).release(&["reverse-proxy"]);
+    let sim = sim.acme(First::Ending).start().await;
+    let key = Key {
+        host: CLOUD,
+        name: HOSTNAME.to_string(),
+    };
+    let ordering = async || {
+        let certificate = sim.newest::<Certificate>(&key).await?;
+        certificate.challenge.and(certificate.chain)
+    };
+    let replaced = sim.until(ordering).await;
+    assert_eq!(sim.acme().issued(), std::slice::from_ref(&replaced));
+    let trusted = Arc::new(Trusted::new(&sim.acme().ca()));
+    let port = sim.address(443).port();
+    let tls = acme::tls(port, HOSTNAME.as_str(), b"http/1.1", trusted).await;
+    let tls = tls.expect("the edge answers TLS");
+    let presented = tls.get_ref().1.peer_certificates().and_then(<[_]>::first);
+    assert_eq!(presented, Some(&acme::leaf(&replaced)));
 }
 
 #[tokio::test(start_paused = true)]
@@ -136,7 +176,7 @@ async fn http_redirects_to_https() {
         .expect("HTTP/1.1");
     tokio::spawn(connection);
     let request = Request::get("/a?b")
-        .header(HOST, HOSTNAME)
+        .header(HOST, HOSTNAME.as_str())
         .body(Empty::<Bytes>::new());
     let response = sender.send_request(request.expect("a request")).await;
     let response = response.expect("an answer");
@@ -194,9 +234,10 @@ async fn a_modules_hostname_on_another_host_is_carried_by_connect() {
             .release(&["reverse-proxy"])
             .evaluate(&GUEST, move |evaluation| {
                 let records = Vec::new();
-                evaluation
-                    .hostnames
-                    .insert(MAIL.to_owned(), Hostname { ports, records });
+                evaluation.hostnames.insert(
+                    MAIL.parse().expect("a hostname"),
+                    HostnameOption { ports, records },
+                );
             })
             .start()
             .await;

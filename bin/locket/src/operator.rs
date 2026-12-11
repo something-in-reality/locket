@@ -135,10 +135,9 @@ impl Machine {
             .strip_prefix("/")
             .expect("the host file's path is absolute");
         let path = self.directories.root.join(relative);
-        let text = identity::file::optional(std::fs::read_to_string(&path))
-            .with_context(|| format!("failed to read `{}`", path.display()))?;
-        let Some(text) = text else {
-            return Ok(None);
+        let text = match std::fs::read_to_string(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            read => read.with_context(|| format!("failed to read `{}`", path.display()))?,
         };
         Ok(Some(text.parse().map_err(Refusal::Manifest)?))
     }

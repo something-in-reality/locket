@@ -8,7 +8,7 @@ use schema::declaration::{self, Declaration, Platform, Setting};
 use schema::interface::OPENER;
 use schema::provider::dns::Kind;
 use schema::provider::{bucket, machine};
-use schema::{Name, Retention, TopicName, native, setting};
+use schema::{Hostname, Name, Retention, TopicName, native, setting};
 
 use crate::secrets::{self, Note};
 use crate::{Class, Component, Error, Evaluated, Evaluation, Files, Locket, Place, Role, Stated};
@@ -145,7 +145,7 @@ pub(crate) fn evaluations<'a>(
 
 /// Returns the hostnames the modules of the host `evaluation` states serve, as the declaration
 /// states them: each with ports, its public ports, and the port of the host each reaches.
-fn network(evaluation: &Evaluation) -> BTreeMap<String, BTreeMap<u16, u16>> {
+fn network(evaluation: &Evaluation) -> BTreeMap<Hostname, BTreeMap<u16, u16>> {
     let served = evaluation.served();
     served
         .map(|(name, ports)| (name.clone(), ports.clone()))
@@ -411,7 +411,7 @@ fn buckets(
     let issuer = locket
         .relay
         .as_ref()
-        .and_then(|relay| relay.host_str().map(str::to_owned))
+        .and_then(|relay| relay.host_str()?.parse::<Hostname>().ok())
         .or_else(|| {
             let served = evaluations
                 .values()
@@ -689,7 +689,7 @@ const HTTP: u16 = 80;
 /// module states of a hostname something serves.
 fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Result<(), Error> {
     let apps = locket.apps.values().flat_map(|app| app.hostnames.iter());
-    let modules: Vec<(&String, &BTreeMap<u16, u16>)> = evaluations
+    let modules: Vec<(&Hostname, &BTreeMap<u16, u16>)> = evaluations
         .values()
         .flat_map(|evaluation| evaluation.served())
         .collect();
@@ -705,17 +705,18 @@ fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Resu
     }
     if locket.with(Role::Edge).next().is_none() {
         let relay = locket.relay.as_ref().and_then(|relay| relay.host_str());
-        let module = modules.first().map(|(name, _)| name.as_str());
+        let relay = relay.and_then(|host| host.parse::<Hostname>().ok());
+        let module = modules.first().map(|(name, _)| (*name).clone());
         if let Some(name) = module.or(relay) {
-            return Err(Error::Edgeless(name.to_owned()));
+            return Err(Error::Edgeless(name));
         }
     }
     let records = evaluations
         .values()
         .flat_map(|evaluation| evaluation.records());
-    for record in records {
-        if matches!(record.kind, Kind::A | Kind::Aaaa) && served.contains(&record.name) {
-            return Err(Error::Addressed(record.name));
+    for (name, record) in records {
+        if matches!(record.kind, Kind::A | Kind::Aaaa) && served.contains(name) {
+            return Err(Error::Addressed(name.clone()));
         }
     }
     Ok(())

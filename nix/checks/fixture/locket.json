@@ -1,57 +1,50 @@
 {
-  "lockets": {
-    "fixture": {
-      "file": "locket.toml",
-      "stated": {
-        "locket": {
-          "name": "fixture"
-        },
-        "hosts": {
-          "exeter": {
-            "platform": "x86_64-linux",
-            "roles": [
-              "log",
-              "object",
-              "edge"
-            ],
-            "modules": [
-              "base/host",
-              "mail"
-            ],
-            "users": [
-              "alice"
-            ]
-          },
-          "arm": {
-            "platform": "aarch64-linux",
-            "roles": [
-              "builder"
-            ],
-            "modules": [
-              "base/host",
-              "web/site"
-            ],
-            "users": []
-          },
-          "mac": {
-            "platform": "aarch64-darwin",
-            "roles": [],
-            "modules": [
-              "base/host"
-            ],
-            "users": [
-              "alice"
-            ]
-          }
-        }
-      }
-    }
-  },
   "hosts": {
     "fixture": {
+      "arm": {
+        "buckets": {},
+        "configuration": "arm",
+        "firewall": {
+          "tcp": [],
+          "udp": [
+            23566
+          ]
+        },
+        "hostnames": {
+          "site.example.org": {
+            "ports": {
+              "8443": 3000
+            },
+            "records": []
+          }
+        },
+        "platform": "aarch64-linux",
+        "secrets": {},
+        "system": {
+          "derivation": "/nix/store/1f3i8wrbnb3wyvdcl3h3vgc5csybwkij-system-arm.drv",
+          "path": "/nix/store/06s0li1kzfza8gsvnxl8dzzlp9q64d3w-system-arm"
+        }
+      },
       "exeter": {
+        "buckets": {
+          "backup": {
+            "account": "acme",
+            "directory": "/run/secrets/buckets/backup",
+            "vendor": "google-cloud"
+          }
+        },
         "configuration": "exeter",
-        "platform": "x86_64-linux",
+        "firewall": {
+          "tcp": [
+            25,
+            80,
+            443,
+            8443
+          ],
+          "udp": [
+            23566
+          ]
+        },
         "hostnames": {
           "_dmarc.example.org": {
             "ports": {},
@@ -79,63 +72,85 @@
             ]
           }
         },
+        "platform": "x86_64-linux",
         "secrets": {
           "backup-key": null,
           "resend-key": null,
           "token": "alice"
         },
-        "firewall": {
-          "tcp": [
-            25,
-            80,
-            443,
-            8443
-          ],
-          "udp": [
-            23566
-          ]
-        },
-        "buckets": {
-          "backup": {
-            "vendor": "google-cloud",
-            "account": "acme",
-            "directory": "/run/secrets/buckets/backup"
-          }
+        "system": {
+          "derivation": "/nix/store/0ds94fqary02nccndh7wf4h7nb50afws-system-exeter.drv",
+          "path": "/nix/store/0nyysf41yn7mk30f0hfd6kqm0r5ag6k4-system-exeter"
         }
       },
-      "arm": {
-        "configuration": "arm",
-        "platform": "aarch64-linux",
-        "hostnames": {
-          "site.example.org": {
-            "ports": {
-              "8443": 3000
-            },
-            "records": []
-          }
-        },
-        "secrets": {},
-        "firewall": {
-          "tcp": [],
-          "udp": [
-            23566
-          ]
-        },
-        "buckets": {}
-      },
       "mac": {
+        "buckets": {},
         "configuration": "mac",
-        "platform": "aarch64-darwin",
-        "hostnames": {},
-        "secrets": {
-          "sync-key": null,
-          "token": "alice"
-        },
         "firewall": {
           "tcp": [],
           "udp": []
         },
-        "buckets": {}
+        "hostnames": {},
+        "platform": "aarch64-darwin",
+        "secrets": {
+          "sync-key": null,
+          "token": "alice"
+        },
+        "system": {
+          "derivation": "/nix/store/1ckb4y43h7b5n6i701ammp7w8n1w17mn-system-mac.drv",
+          "path": "/nix/store/1ic134q3gdvdrcjw5z027fa322mfpbdz-system-mac"
+        }
+      }
+    }
+  },
+  "lockets": {
+    "fixture": {
+      "file": "locket.toml",
+      "stated": {
+        "hosts": {
+          "arm": {
+            "modules": [
+              "base/host",
+              "web/site"
+            ],
+            "platform": "aarch64-linux",
+            "roles": [
+              "builder"
+            ],
+            "users": []
+          },
+          "exeter": {
+            "modules": [
+              "base/host",
+              "mail"
+            ],
+            "platform": "x86_64-linux",
+            "roles": [
+              "log",
+              "object",
+              "edge",
+              "builder"
+            ],
+            "users": [
+              "alice"
+            ]
+          },
+          "mac": {
+            "modules": [
+              "base/host"
+            ],
+            "platform": "aarch64-darwin",
+            "roles": [
+              "builder"
+            ],
+            "users": [
+              "alice"
+            ]
+          }
+        },
+        "locket": {
+          "name": "fixture"
+        }
       }
     }
   }

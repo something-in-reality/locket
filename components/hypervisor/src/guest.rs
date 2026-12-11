@@ -2,9 +2,11 @@
 //! made each as, which of them the locket made, and how a plan shows each.
 //!
 //! A guest's own directory, `<host>/`, holds its disk, [`DISK`], which the Mac's hypervisor boots
-//! once it exists, and [`MADE`], what the provider made it as, which names the locket as its owner. A
-//! disk is written beside its place, as [`PART`], and renamed there once whole, so the hypervisor
-//! never boots part of one.
+//! once it exists; its credential, [`CREDENTIAL`], which the hypervisor passes the guest as systemd's
+//! credential `locket` in an SMBIOS type 11 string; and [`MADE`], what the provider made it as,
+//! which names the locket as its owner. The credential is written before the disk, and a disk is
+//! written beside its place, as [`PART`], and renamed there once whole, so the hypervisor never
+//! boots part of one.
 
 use bytesize::ByteSize;
 use locket::schema::identity::{Id, Locket};
@@ -23,6 +25,9 @@ pub(crate) const PART: &str = "disk.raw.part";
 
 /// The file of what the provider made a guest as, in its directory.
 pub(crate) const MADE: &str = "locket.json";
+
+/// The file of a guest's credential, in its directory.
+pub(crate) const CREDENTIAL: &str = "credential";
 
 /// A guest's settings: the table `locket.toml` states under `hypervisor`, less its `account`,
 /// the Mac it runs on: its memory, the size its disk grows to, and whether it runs virtual

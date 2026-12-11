@@ -20,8 +20,9 @@
 //!
 //! A host of the role `object` keeps what the log names: at each declaration and each
 //! `COLLECT`, the content each newest object of every container the declaration grants names,
-//! fetched from another host of the role where it lacks it, and nothing else once it is older than
-//! `HELD`: content written and not yet named, or no longer named.
+//! fetched from another host of the role where it lacks it, and nothing else once no event has
+//! named it for `HELD` of the kernel's clock: content written and not yet named, or no longer
+//! named.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -75,9 +76,27 @@ pub enum Room {
     Memory,
 }
 
-/// What `object` needs of its kernel: a request to `object` of another host, and a token of its
-/// own.
+/// What `object` needs of its kernel: its clock, a request to `object` of another host, a token
+/// of its own, and a request to the internet, sent as the kernel sends every request to it.
 pub trait Kernel: Send + Sync + 'static {
+    /// Returns the time of the kernel's monotonic clock: tokio's time since the kernel started,
+    /// which `object`'s timers wait on.
+    fn now(&self) -> Duration;
+
+    /// Sends `request` to its host on the internet through the kernel's sender, and returns the
+    /// response.
+    ///
+    /// # Errors
+    ///
+    /// Returns the sender's error where the request is not answered.
+    fn send(
+        &self,
+        request: http::Request<wasmtime_wasi_http::WasiBody>,
+    ) -> BoxFuture<
+        'static,
+        Result<http::Response<wasmtime_wasi_http::WasiBody>, wasmtime_wasi_http::Error>,
+    >;
+
     /// Sends `message`, the call of `function` of `locket:object/object`, to `object` of `host`,
     /// and returns the response.
     ///

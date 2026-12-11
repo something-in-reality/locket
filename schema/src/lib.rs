@@ -19,6 +19,7 @@ pub use postcard_schema::Schema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+pub use hostname::Hostname;
 pub use identity::{self, Name};
 pub use report::Report;
 pub use topic::{Retention, TopicName};
@@ -40,6 +41,7 @@ macro_rules! schemas {
 
 pub mod certificate;
 pub mod declaration;
+mod hostname;
 pub mod kernel;
 pub mod log;
 pub mod native;

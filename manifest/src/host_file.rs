@@ -3,7 +3,7 @@
 use std::str::FromStr;
 
 use identity::RelayUrl;
-use schema::Name;
+use schema::{Hostname, Name};
 use serde::Deserialize;
 
 use crate::Error;
@@ -40,7 +40,7 @@ struct Stated {
     locket: Name,
     host: Name,
     #[serde(default)]
-    relay: Option<String>,
+    relay: Option<Hostname>,
 }
 
 impl FromStr for HostFile {

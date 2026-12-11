@@ -15,7 +15,6 @@ locket = { workspace = true, features = ["filesystem"] }
 wasip3.workspace = true
 blake3.workspace = true
 ruzstd.workspace = true
-gpt.workspace = true
 fatfs.workspace = true
 serde_json.workspace = true
 serde.workspace = true

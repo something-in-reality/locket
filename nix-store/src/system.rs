@@ -15,9 +15,8 @@ use locket::proc::proc::Command;
 use locket::schema::Name;
 use locket::schema::declaration::Declaration;
 use locket::schema::nix::{Due, Stage, StorePath, Switch, due};
-use locket::{Cas, Topic};
+use locket::{Cas, Process, Topic};
 
-use crate::proc::{self, command};
 use crate::store;
 use crate::{Error, Result};
 
@@ -156,7 +155,7 @@ pub async fn imaged(
 
 /// Returns the command that sets the system profile to `system`, which the store holds.
 pub fn set_profile(system: &StorePath) -> Command {
-    command(
+    Command::new(
         NIX_ENV,
         ["--profile", PROFILE, "--set", &system.0].map(str::to_owned),
     )
@@ -165,7 +164,7 @@ pub fn set_profile(system: &StorePath) -> Command {
 /// Returns the command that prints the system the host runs and the one its profile names, each
 /// link resolved whole, one per line.
 pub fn links() -> Command {
-    command(READLINK, ["-f", CURRENT, PROFILE].map(str::to_owned))
+    Command::new(READLINK, ["-f", CURRENT, PROFILE].map(str::to_owned))
 }
 
 /// The systems a host's links name.
@@ -202,7 +201,7 @@ impl Links {
     /// Returns the error of running [`links`], and [`Error::Invalid`] where it prints other than
     /// two store paths.
     pub async fn read() -> Result<Links> {
-        String::from_utf8_lossy(&proc::output(links()).await?).parse()
+        String::from_utf8_lossy(&Process::start(links()).await?.output().await?).parse()
     }
 }
 

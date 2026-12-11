@@ -242,10 +242,16 @@ pub fn seal(root: &Seed<Root>, directory: &Path, file: &SecretFile, value: &[u8]
     let parent = file.parent().unwrap_or(directory);
     std::fs::create_dir_all(parent)
         .with_context(|| format!("failed to create `{}`", parent.display()))?;
-    identity::file::write(&file, 0o600, |out| {
-        std::io::Write::write_all(out, &sealed.encode())
-    })
-    .with_context(|| format!("failed to write `{}`", file.display()))?;
+    let write = || -> std::io::Result<()> {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let mut out = atomic_write_file::AtomicWriteFile::open(&file)?;
+        out.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        out.write_all(&sealed.encode())?;
+        out.commit()
+    };
+    write().with_context(|| format!("failed to write `{}`", file.display()))?;
     Ok(())
 }
 

@@ -13,7 +13,7 @@ use crate::declaration::{Built, Component, Declaration, Grants, Host, Platform, 
 use crate::interface::HTTP_HANDLER;
 use crate::kernel::{State, Status};
 use crate::nix::{Derivation, StorePath};
-use crate::{Name, native};
+use crate::{Hostname, Name, native};
 
 /// The canonical locket's name.
 pub const LOCKET: Name = Name::from_static("test");
@@ -31,7 +31,7 @@ pub const CLOUD: Name = Name::from_static("cloud");
 pub const SITE: Name = Name::from_static("site");
 
 /// The hostname the app serves.
-pub const HOSTNAME: &str = "example.org";
+pub const HOSTNAME: Hostname = Hostname::from_static("example.org");
 
 /// The memory a component whose `component.toml` states none holds: 64 MiB.
 const MEMORY: u64 = 64 << 20;
@@ -103,7 +103,7 @@ pub fn declaration() -> Declaration {
             exports: vec![HTTP_HANDLER.to_owned()],
         },
         hosts: vec![CLOUD],
-        hostnames: vec![HOSTNAME.to_owned()],
+        hostnames: vec![HOSTNAME],
         settings: BTreeMap::new(),
         grants: Grants::default(),
         memory: MEMORY,

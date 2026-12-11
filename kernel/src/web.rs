@@ -244,17 +244,56 @@ impl WasiHttpHooks for Router {
     }
 }
 
-/// Makes the hooks a component's `wasi:http/client` sends a request its grant admits through,
-/// in place of the internet's hosts.
+/// Makes the hooks the kernel sends each request to the internet through: a component's
+/// `wasi:http/client` request its grant admits, and `object`'s.
 pub(crate) type Internet = Arc<dyn Fn() -> Box<dyn WasiHttpHooks> + Send + Sync>;
 
+/// Returns the kernel's own [`Internet`]: [`Sender`], to the internet's hosts.
+pub(crate) fn internet() -> Internet {
+    Arc::new(|| Box::new(Sender))
+}
+
+/// The hooks of a request to the internet's hosts: [`send`](crate::send::send).
+struct Sender;
+
+impl WasiHttpHooks for Sender {
+    fn send_request(
+        &mut self,
+        request: HttpRequest,
+        options: Option<RequestOptions>,
+        _: Box<dyn Future<Output = Result<(), Error>> + Send>,
+    ) -> Sent {
+        Box::new(async move {
+            let (response, io) = crate::send::send(request, options).await?;
+            let io: Box<dyn Future<Output = Result<(), Error>> + Send> = Box::new(io);
+            Ok((response.map(|body| body.boxed_unsync()), io))
+        })
+    }
+}
+
+/// Sends `request` through `internet`, and returns the response; the request's I/O is driven by
+/// a task of its own until it ends.
+///
+/// # Errors
+///
+/// Returns the hooks' error where the request is not answered.
+pub(crate) async fn send(internet: &Internet, request: HttpRequest) -> Result<HttpResponse, Error> {
+    let sent = internet().send_request(request, None, Box::new(async { Ok(()) }));
+    let (response, io) = Box::into_pin(sent).await?;
+    tokio::spawn(async move {
+        if let Err(error) = Box::into_pin(io).await {
+            tracing::debug!("a request's I/O failed: {error}");
+        }
+    });
+    Ok(response)
+}
+
 /// The hooks of a component's `wasi:http/client`: a request goes where its grant names the
-/// request's host, and is denied otherwise; it goes to the internet, or through
-/// [`Client::internet`].
+/// request's host, through the kernel's [`Internet`], and is denied otherwise.
 pub(crate) struct Client {
     pub(crate) hosts: Vec<String>,
-    /// The hooks a request is sent through in place of the internet's hosts.
-    pub(crate) internet: Option<Box<dyn WasiHttpHooks>>,
+    /// The hooks a request is sent through.
+    pub(crate) internet: Box<dyn WasiHttpHooks>,
 }
 
 impl WasiHttpHooks for Client {
@@ -271,14 +310,7 @@ impl WasiHttpHooks for Client {
         if !granted {
             return Box::new(async { Err(Error::HttpRequestDenied) });
         }
-        if let Some(internet) = &mut self.internet {
-            return internet.send_request(request, options, sent);
-        }
-        Box::new(async move {
-            let (response, io) = crate::send::send(request, options).await?;
-            let io: Box<dyn Future<Output = Result<(), Error>> + Send> = Box::new(io);
-            Ok((response.map(|body| body.boxed_unsync()), io))
-        })
+        self.internet.send_request(request, options, sent)
     }
 }
 

@@ -111,7 +111,7 @@ async fn run(
     let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
     match command.program.as_str() {
         "nix" => hosts.nix.nix(machine, &words).await,
-        "nix-store" => hosts.nix.store(machine, &words, &stdin),
+        "nix-store" => hosts.nix.nix_store(machine, &words, &stdin),
         "sudo" => match words.as_slice() {
             ["/bin/sh", ..] => Output::ok(Vec::new()),
             [nix_env, rest @ ..] if nix_env.ends_with("/sw/bin/nix-env") => {

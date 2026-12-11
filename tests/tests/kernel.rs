@@ -10,13 +10,13 @@ use futures::StreamExt as _;
 use futures::stream;
 use identity::EndpointId;
 use kernel::Message;
+use locket_test::guests::verify::prover::prover::{Check, Proof, Prove, Workload};
 use locket_test::{LOCKET, Sim, seeds};
-use schema::declaration::{Grants, Mode, Platform, Signed, Source};
-use schema::kernel::{Declared, Diagnostic, Ended, State, Status};
-use schema::native::{self, Request};
+use schema::declaration::{Component, Grants, Mode, Platform, Signed, Source};
+use schema::kernel::{Declare, Declared, Diagnostic, Ended, State, Status};
+use schema::native;
 use schema::test::{CLOUD, GUEST, LAPTOP};
-use schema::{Event as _, Name, Placement, Principal, Schema};
-use serde::{Deserialize, Serialize};
+use schema::{Event as _, Name, Placement, Principal};
 
 /// The canonical locket's hosts, as `LOCKET` states them.
 const HOSTS: [Name; 3] = [LAPTOP, GUEST, CLOUD];
@@ -34,46 +34,6 @@ const TRAPPED: &str = "a proof has a digest";
 
 /// The bytes a stream's chunk carries at most, as the guests read them.
 const CHUNK: usize = 64 << 10;
-
-/// `verify:prover/prover`'s `workload`, as `kernel/guests/wit/prover.wit` states it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-struct Workload {
-    name: String,
-    steps: u32,
-    tags: Vec<String>,
-    seed: Option<u64>,
-}
-
-/// `verify:prover/prover`'s `proof`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-struct Proof {
-    digest: Vec<u8>,
-    took: u64,
-}
-
-/// `verify:prover/prover`'s `prove`: its input and its transcript are the message's streams.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-struct Prove {
-    workload: Workload,
-}
-
-impl Request for Prove {
-    const INTERFACE: &'static str = "verify:prover/prover@1.0.0";
-    const FUNCTION: &'static str = "prove";
-    type Response = (Proof,);
-}
-
-/// `verify:prover/prover`'s `check`, which traps on a proof of no digest.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-struct Check {
-    proof: Proof,
-}
-
-impl Request for Check {
-    const INTERFACE: &'static str = "verify:prover/prover@1.0.0";
-    const FUNCTION: &'static str = "check";
-    type Response = bool;
-}
 
 /// Returns `check` of a proof of `digest`, which holds where `digest` is not empty.
 fn check(digest: &[u8]) -> Check {
@@ -111,30 +71,14 @@ fn stalled() -> Message<Prove> {
 /// on `guest`.
 async fn started() -> (Sim, Placement) {
     let sim = Sim::builder(LOCKET).release(&[]).start().await;
-    let prover = sim
-        .place(
-            "prover",
-            "prover",
-            &[GUEST],
-            Grants::default(),
-            BTreeMap::new(),
-        )
-        .await;
+    let prover = sim.place("prover", sim.guest("prover", &[GUEST])).await;
     (sim, prover)
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_sender_is_admitted_only_where_placed_on_its_host() {
     let (sim, prover) = started().await;
-    let verifier = sim
-        .place(
-            "verifier",
-            "site",
-            &[CLOUD],
-            Grants::default(),
-            BTreeMap::new(),
-        )
-        .await;
+    let verifier = sim.place("verifier", sim.guest("site", &[CLOUD])).await;
     let elsewhere = Placement {
         host: GUEST,
         ..verifier.clone()
@@ -147,6 +91,48 @@ async fn a_sender_is_admitted_only_where_placed_on_its_host() {
         .request_as(&elsewhere, &prover.component, None, check(b"x"))
         .await;
     assert_matches!(unplaced, Err(schema::Error::Reject(_)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stranger_is_anonymous_and_admitted_nowhere() {
+    for seed in seeds() {
+        let sim = Sim::builder(LOCKET).seed(seed).release(&[]).start().await;
+        let stranger = sim.stranger().await;
+        for host in HOSTS {
+            let sent = stranger
+                .request::<Declared>(&KERNEL, Some(&host), &KERNEL, Declared)
+                .await;
+            assert_matches!(sent, Err(schema::Error::Reject(_)));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_declaration_is_admitted_from_anyone_by_its_signature() {
+    for seed in seeds() {
+        let sim = Sim::builder(LOCKET).seed(seed).release(&[]).start().await;
+        let stranger = sim.stranger().await;
+        let mut declaration = sim.declaration();
+        declaration.serial += 1;
+        for host in HOSTS {
+            let hand = Declare {
+                signed: sim.sign(&declaration),
+            };
+            let handed = stranger
+                .request::<Declare>(&KERNEL, Some(&host), &KERNEL, hand)
+                .await;
+            assert_matches!(handed, Ok(_));
+            assert_eq!(sim.kernel(&host).status().serial, Some(declaration.serial));
+        }
+        declaration.serial += 1;
+        let forge = Declare {
+            signed: sim.forge(&declaration),
+        };
+        let forged = stranger
+            .request::<Declare>(&KERNEL, Some(&GUEST), &KERNEL, forge)
+            .await;
+        assert_matches!(forged, Err(schema::Error::Reject(_)));
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -169,7 +155,13 @@ async fn a_trapped_instance_is_restarted_with_doubling_backoff() {
         ..Grants::default()
     };
     let run = sim
-        .place("run", "run", &[GUEST], grants, BTreeMap::new())
+        .place(
+            "run",
+            Component {
+                grants,
+                ..sim.guest("run", &[GUEST])
+            },
+        )
         .await;
     std::fs::write(sim.root(&GUEST).join("data/exit"), "trap").expect("the exit is written");
     sim.reboot(&GUEST).await;
@@ -215,7 +207,13 @@ async fn a_run_that_returns_an_error_is_restarted() {
         ..Grants::default()
     };
     let run = sim
-        .place("run", "run", &[GUEST], grants, BTreeMap::new())
+        .place(
+            "run",
+            Component {
+                grants,
+                ..sim.guest("run", &[GUEST])
+            },
+        )
         .await;
     std::fs::write(sim.root(&GUEST).join("data/exit"), "err").expect("the exit is written");
     sim.reboot(&GUEST).await;
@@ -257,23 +255,15 @@ async fn a_component_whose_file_is_absent_is_missing() {
             file: file.display().to_string()
         }
     );
-    sim.place(
-        "prover",
-        "prover",
-        &[GUEST, CLOUD],
-        Grants::default(),
-        BTreeMap::new(),
-    )
-    .await;
+    sim.place("prover", sim.guest("prover", &[GUEST, CLOUD]))
+        .await;
     sim.state(&on_cloud, |state| *state == State::Running).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_changed_component_is_replaced_once_its_replacement_runs() {
     let (sim, prover) = started().await;
-    let web = sim
-        .place("web", "web", &[CLOUD], Grants::default(), BTreeMap::new())
-        .await;
+    let web = sim.place("web", sim.guest("web", &[CLOUD])).await;
     let new = sim.declaration().components[&web.component].clone();
     sim.declare(|declaration| {
         let stated = declaration.components.get_mut(&prover.component);
@@ -287,14 +277,7 @@ async fn a_changed_component_is_replaced_once_its_replacement_runs() {
         .request(&prover.component, Some(&GUEST), check(b"x"))
         .await;
     assert_matches!(old, Ok(Message { value: true, .. }));
-    sim.place(
-        "web",
-        "web",
-        &[CLOUD, GUEST],
-        Grants::default(),
-        BTreeMap::new(),
-    )
-    .await;
+    sim.place("web", sim.guest("web", &[CLOUD, GUEST])).await;
     sim.state(&prover, |state| *state == State::Running).await;
     let new = sim
         .request(&prover.component, Some(&GUEST), check(b"x"))
@@ -306,9 +289,7 @@ async fn a_changed_component_is_replaced_once_its_replacement_runs() {
 async fn a_replacement_that_fails_leaves_the_old_serving() {
     let (sim, prover) = started().await;
     let broken = schema::test::built("broken", Platform::Aarch64Linux);
-    let directory = sim.root(&GUEST).join(broken.path.0.trim_start_matches('/'));
-    std::fs::create_dir_all(&directory).expect("the store path is made");
-    std::fs::write(directory.join(locket_cli::WASM), "no component").expect("written");
+    sim.install(&broken, b"no component", &[GUEST]);
     sim.declare(|declaration| {
         let stated = declaration.components.get_mut(&prover.component);
         stated.expect("the prover is placed").source = Source::Store(broken);
@@ -383,15 +364,7 @@ async fn a_host_applies_a_declaration_published_on_the_log() {
 async fn a_host_starts_from_its_kept_declaration_without_the_log() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET).seed(seed).release(&[]).start().await;
-        let prover = sim
-            .place(
-                "prover",
-                "prover",
-                &[GUEST],
-                Grants::default(),
-                BTreeMap::new(),
-            )
-            .await;
+        let prover = sim.place("prover", sim.guest("prover", &[GUEST])).await;
         let kept = sim
             .kernel(&GUEST)
             .declaration()
@@ -408,7 +381,6 @@ async fn a_host_starts_from_its_kept_declaration_without_the_log() {
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "the kernel answers the operator's request to a component it does not run `retry`"]
 async fn a_host_runs_only_the_components_placed_on_it() {
     let (sim, prover) = started().await;
     sim.declare(|declaration| {
@@ -511,15 +483,7 @@ async fn a_stopped_kernel_answers_its_requests_in_flight_retry() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_and_its_streams_cross_iroh_whole() {
     let sim = Sim::builder(LOCKET).release(&[]).iroh().start().await;
-    let prover = sim
-        .place(
-            "prover",
-            "prover",
-            &[GUEST],
-            Grants::default(),
-            BTreeMap::new(),
-        )
-        .await;
+    let prover = sim.place("prover", sim.guest("prover", &[GUEST])).await;
     let input: Vec<u8> = (0..=u8::MAX).cycle().take(1 << 20).collect();
     let chunks = input
         .chunks(CHUNK)

@@ -2,7 +2,7 @@
 # `kernel/guests/build` builds them for wasm32-wasip3 into target/wasm32-wasip3/release here.
 [workspace]
 resolver = "3"
-members = ["bind", "prover", "run", "settings", "site", "web"]
+members = ["probe", "prover", "run", "site", "web"]
 
 [workspace.package]
 edition = "2024"

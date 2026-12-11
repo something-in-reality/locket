@@ -4,10 +4,13 @@
 # systemd-bless-boot from the service's PATH. Each file it creates is root's alone; its state
 # directory holds the kernel's declaration and store and each component's state.
 #
-# Its credential is systemd's credential `locket` (`ImportCredential=`): passed by a hypervisor in
-# SMBIOS type 11, read by systemd-stub from the ESP's `loader/credentials/locket.cred`, or that
-# file on a boot of a Type #1 entry, through /run/credstore. locket-credential.service writes the
-# file from the volume labelled `locket` where the disk carries none.
+# Its credential is systemd's credential `locket`, which the unit imports (`ImportCredential=`)
+# from systemd's credentials and credential stores. The image is generic; a machine's credential
+# reaches systemd by a channel it already reads: a hypervisor's guest's in an SMBIOS type 11
+# string; a cloud machine's on the small FAT volume labelled `locket` its provider attaches,
+# mounted at the store /run/credstore once it appears; a machine a person brings, the file
+# /etc/credstore/locket the person installs, which the host keeps. A unit that starts before its
+# credential arrives exits and is started again.
 #
 # A counted boot (disk.nix) is confirmed by the `nixos` component, which starts
 # locket-confirmed.service once the log has acknowledged the host running the system it booted.
@@ -93,7 +96,10 @@ in
         description = "locket kernel";
         wantedBy = [ "multi-user.target" ];
         wants = [ "network-online.target" ];
-        after = [ "network-online.target" ];
+        after = [
+          "network-online.target"
+          "run-credstore.mount"
+        ];
         # A switch that changes the unit restarts it in place.
         stopIfChanged = false;
         path = [
@@ -158,49 +164,6 @@ in
         '';
       };
 
-      # The credential from the file `loader/credentials/locket.cred` of the volume labelled
-      # `locket`, a second disk of a Compute Engine instance, where the ESP carries none: written
-      # to the ESP, and removed from the volume.
-      locket-credential = {
-        description = "locket's credential from the volume labelled locket";
-        wantedBy = [ "locket.service" ];
-        before = [ "locket.service" ];
-        requires = [ "boot.mount" ];
-        after = [ "boot.mount" ];
-        restartIfChanged = false;
-        path = [
-          config.systemd.package
-          pkgs.util-linux
-          pkgs.coreutils
-          pkgs.diffutils
-        ];
-        serviceConfig = {
-          Type = "oneshot";
-          PrivateTmp = true;
-        };
-        script = ''
-          volume=/dev/disk/by-label/locket
-          credential=/boot/loader/credentials/locket.cred
-          if [ ! -e $credential ]; then
-            udevadm wait --timeout=120 "$volume"
-          elif [ ! -e "$volume" ]; then
-            exit 0
-          fi
-          mkdir /tmp/volume
-          mount -t vfat -o umask=0077 "$volume" /tmp/volume
-          if [ ! -e $credential ]; then
-            mkdir -p /boot/loader/credentials
-            cp /tmp/volume/loader/credentials/locket.cred $credential.new
-            sync $credential.new
-            mv $credential.new $credential
-            sync /boot
-          fi
-          if cmp -s /tmp/volume/loader/credentials/locket.cred $credential; then
-            shred --remove /tmp/volume/loader/credentials/locket.cred
-          fi
-          umount /tmp/volume
-        '';
-      };
     }
     // lib.genAttrs [ "locket-restart@" "locket-try-restart@" ] (
       unit:
@@ -227,9 +190,19 @@ in
       }
     ) readers;
 
+    # A cloud machine's credential store: the volume labelled `locket`, mounted once it appears.
+    systemd.mounts = [
+      {
+        what = "/dev/disk/by-label/locket";
+        where = "/run/credstore";
+        type = "vfat";
+        options = "ro,umask=0077";
+        wantedBy = [ "dev-disk-by\\x2dlabel-locket.device" ];
+      }
+    ];
+
     systemd.tmpfiles.settings.locket = {
       "/run/credstore".d.mode = "0700";
-      "/run/credstore/locket"."L+".argument = "/boot/loader/credentials/locket.cred";
       ${directory}.d = {
         mode = "0711";
         user = "root";

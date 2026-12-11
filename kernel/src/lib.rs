@@ -93,7 +93,7 @@ use schema::kernel::Status;
 use schema::native::Request;
 use schema::{Name, Result};
 use tokio_util::task::AbortOnDropHandle;
-use wasmtime_wasi::{HostMonotonicClock, HostWallClock};
+use wasmtime_wasi::HostWallClock;
 use wasmtime_wasi_http::WasiHttpHooks;
 
 mod bindings;
@@ -120,7 +120,7 @@ pub use net::Message;
 pub use object::Room;
 pub use proc::{Proc, Process, SystemProc};
 
-use clock::{Clock, SystemClock};
+use clock::{Clock, SystemWall};
 use inner::{Identity, Inner};
 
 /// The ALPNs of the protocols a kernel's endpoint accepts beside requests: the log's. An endpoint
@@ -222,6 +222,11 @@ impl Kernel {
         self.inner.status()
     }
 
+    /// Returns the time of the kernel's wall clock, which `log` stamps events by.
+    pub fn now(&self) -> std::time::SystemTime {
+        std::time::UNIX_EPOCH + HostWallClock::now(&self.inner.clock)
+    }
+
     /// Returns the log, as the kernel's principal reaches it: `kernel` of its host, or the
     /// operator.
     pub fn log(&self) -> &log::Log {
@@ -274,17 +279,17 @@ pub struct Builder {
     directories: Directories,
     release: Option<PathBuf>,
     proc: Arc<dyn Proc>,
-    /// The clock the components' WASI clocks read.
-    clock: Arc<dyn Clock>,
-    /// The same clock's wall time, which `log` stamps events by and tokens are issued at.
-    wall: Arc<dyn HostWallClock + Send + Sync>,
+    /// The kernel's one clock.
+    clock: Clock,
     /// Where `object` keeps its store: on disk under the kernel's state where `None`.
     room: Option<Room>,
-    /// The seed of each component's WASI randomness; the operating system's where `None`.
-    seed: Option<u64>,
-    /// Where a component's `wasi:http/client` sends a request its grant admits; the internet's
-    /// hosts where `None`.
-    internet: Option<web::Internet>,
+    /// The seed every random value of the kernel and its components derives from: each component's
+    /// WASI randomness, and `log`'s store ids and Raft node; the operating system's randomness where
+    /// none is given.
+    seed: [u8; 32],
+    /// What sends each request to the internet: a component's `wasi:http/client` request its
+    /// grant admits, and `object`'s.
+    internet: web::Internet,
 }
 
 impl fmt::Debug for Builder {
@@ -293,7 +298,6 @@ impl fmt::Debug for Builder {
             .field("endpoint", &self.endpoint)
             .field("directories", &self.directories)
             .field("release", &self.release)
-            .field("seed", &self.seed)
             .finish_non_exhaustive()
     }
 }
@@ -301,18 +305,16 @@ impl fmt::Debug for Builder {
 impl Builder {
     /// Returns the builder of the kernel `identity` is, with the defaults of a host.
     fn new(identity: Identity, endpoint: net::Endpoint, directories: Directories) -> Builder {
-        let clock = SystemClock::new();
         Builder {
             identity,
             endpoint,
             directories,
             release: None,
             proc: Arc::new(SystemProc),
-            clock: Arc::new(clock),
-            wall: Arc::new(clock),
+            clock: Clock::new(SystemWall),
             room: None,
-            seed: None,
-            internet: None,
+            seed: system_seed(),
+            internet: web::internet(),
         }
     }
 
@@ -333,14 +335,13 @@ impl Builder {
         }
     }
 
-    /// Takes the time from `clock`, which the components' WASI clocks and `log` read.
-    pub fn clock(
-        self,
-        clock: impl HostWallClock + HostMonotonicClock + Clone + Sync + 'static,
-    ) -> Builder {
+    /// Reads the wall time from `wall`, in place of the system's. The kernel has one clock, which
+    /// its instances read as `wasi:clocks`, `log` stamps events by and tokens are issued at: its
+    /// wall time is `wall`'s, and its monotonic time is tokio's, which every timer of the kernel and
+    /// each wait of an instance's `wasi:clocks` waits on.
+    pub fn clock(self, wall: impl HostWallClock + Sync + 'static) -> Builder {
         Builder {
-            wall: Arc::new(clock.clone()),
-            clock: Arc::new(clock),
+            clock: Clock::new(wall),
             ..self
         }
     }
@@ -354,23 +355,22 @@ impl Builder {
         }
     }
 
-    /// Seeds each component's WASI randomness from `seed`, its kernel and its name, in place of
-    /// the operating system's.
+    /// Derives every random value of the kernel and its components from `seed`, in place of the
+    /// operating system's randomness: each component's WASI randomness, from the seed, its kernel
+    /// and its name, and `log`'s store ids and Raft node.
     pub fn seed(self, seed: u64) -> Builder {
         Builder {
-            seed: Some(seed),
+            seed: blake3::derive_key("locket 2026-12-11 kernel seed", &seed.to_le_bytes()),
             ..self
         }
     }
 
-    /// Sends each request a component's `wasi:http/client` makes, once its grant names the
-    /// request's host, through `hooks`, in place of the internet's hosts.
+    /// Sends each request to the internet through `hooks`, in place of the internet's hosts: a
+    /// component's `wasi:http/client` request, once its grant names the request's host, and
+    /// `object`'s.
     pub fn internet(self, hooks: impl WasiHttpHooks + Clone + Sync + 'static) -> Builder {
         let internet: web::Internet = Arc::new(move || Box::new(hooks.clone()));
-        Builder {
-            internet: Some(internet),
-            ..self
-        }
+        Builder { internet, ..self }
     }
 
     /// Starts the kernel: opens `log`, `object`, and on a host `ssh`; accepts on its endpoint;
@@ -415,5 +415,29 @@ impl Builder {
             inner,
             _tasks: tasks.into_iter().map(AbortOnDropHandle::new).collect(),
         })
+    }
+}
+
+/// Returns a seed of the operating system's randomness.
+///
+/// # Panics
+///
+/// Panics where the operating system's random source fails.
+fn system_seed() -> [u8; 32] {
+    let mut seed = [0; 32];
+    getrandom::fill(&mut seed).expect("the operating system's random source fills 32 bytes");
+    seed
+}
+
+/// Runs `f`, which blocks, on the thread of the task that calls it, and returns its result: a
+/// multi-threaded runtime first hands the thread's other tasks to another worker
+/// ([`tokio::task::block_in_place`]); a runtime of one thread, as a simulation's, runs it in the
+/// order it polls, so what `f` does is ordered with every other task.
+pub(crate) fn blocking<T>(f: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+
+    match Handle::current().runtime_flavor() {
+        RuntimeFlavor::MultiThread => tokio::task::block_in_place(f),
+        _ => f(),
     }
 }

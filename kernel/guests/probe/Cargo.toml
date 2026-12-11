@@ -1,0 +1,15 @@
+# Exports `test:probe/probe`: each function uses one import of its world and answers what the
+# import answered; and `locket:keyvalue/watcher`, which keeps what it is told.
+[package]
+name = "guest-probe"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+futures.workspace = true
+# `wasi:filesystem`'s flags.
+wit-bindgen = { workspace = true, features = ["bitflags"] }

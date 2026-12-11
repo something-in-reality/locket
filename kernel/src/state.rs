@@ -103,14 +103,15 @@ impl State {
             component: name.clone(),
         });
         inner.clock.give(&mut wasi);
-        if let Some(seed) = inner.seed {
-            let seed = random(seed, &inner.host, name, generation);
-            wasi.secure_random(StdRng::from_seed(seed));
-            wasi.insecure_random(StdRng::from_seed(blake3::hash(&seed).into()));
-            wasi.insecure_random_seed(u128::from_le_bytes(
-                seed[..16].try_into().expect("16 bytes"),
-            ));
-        }
+        // Each file operation runs on the thread that makes it, as `blocking` runs the kernel's, so
+        // it is ordered with every other task.
+        wasi.allow_blocking_current_thread(true);
+        let seed = random(&inner.seed, &inner.host, name, generation);
+        wasi.secure_random(StdRng::from_seed(seed));
+        wasi.insecure_random(StdRng::from_seed(blake3::hash(&seed).into()));
+        wasi.insecure_random_seed(u128::from_le_bytes(
+            seed[..16].try_into().expect("16 bytes"),
+        ));
         for (path, mode) in &grants.filesystem {
             let host = inner.directories.root.join(path.trim_start_matches('/'));
             let perms = match mode {
@@ -139,7 +140,7 @@ impl State {
             http: WasiHttpCtx::new(),
             client: web::Client {
                 hosts: grants.http.clone(),
-                internet: inner.internet.as_ref().map(|internet| internet()),
+                internet: (inner.internet)(),
             },
             router: web::Router {
                 inner: Arc::downgrade(inner),
@@ -347,21 +348,22 @@ fn connects(connect: Vec<String>, address: SocketAddr) -> Check {
     if connect.iter().any(|granted| granted.parse() == Ok(address)) {
         return Box::pin(std::future::ready(true));
     }
-    let resolved = tokio::task::spawn_blocking(move || {
-        connect.iter().any(|granted| {
-            granted
-                .to_socket_addrs()
-                .is_ok_and(|mut resolved| resolved.any(|one| one == address))
+    Box::pin(async move {
+        crate::blocking(|| {
+            connect.iter().any(|granted| {
+                granted
+                    .to_socket_addrs()
+                    .is_ok_and(|mut resolved| resolved.any(|one| one == address))
+            })
         })
-    });
-    Box::pin(async move { resolved.await.unwrap_or(false) })
+    })
 }
 
 /// Returns the seed of the randomness of the `generation`th instance of `name` on `host`, from
 /// the kernel's `seed`.
-fn random(seed: u64, host: &str, name: &str, generation: u64) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new_derive_key("locket 2026-12-08 component randomness");
-    hasher.update(&seed.to_le_bytes());
+fn random(seed: &[u8; 32], host: &str, name: &str, generation: u64) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key("locket 2026-12-11 component randomness");
+    hasher.update(seed);
     hasher.update(host.as_bytes());
     hasher.update(&[0]);
     hasher.update(name.as_bytes());

@@ -1,13 +1,20 @@
-//! nix's standard error under `--log-format internal-json`, read a line at a time: what a build
-//! reports as it runs, and what a failure reports.
+//! nix's command line, and its standard error under `--log-format internal-json`, read a line at
+//! a time: what a build reports as it runs, and what a failure reports.
 //!
 //! nix writes each event as `@nix ` and a JSON object: an activity starts and stops, a result is
 //! reported of an activity, and a message is written at a verbosity level. Any other line is
 //! another program's.
 
 use std::collections::{HashMap, VecDeque};
+use std::fmt;
 
+use locket::Process;
+use locket::proc::proc::Command;
 use serde::Deserialize;
+use wit_bindgen::{FutureReader, JoinHandle, StreamReader, StreamResult};
+
+use crate::{Error, Result};
+use locket::schema::nix::Exited;
 
 /// The prefix of each line of nix's events.
 const PREFIX: &str = "@nix ";
@@ -167,4 +174,147 @@ impl Log {
         }
         self.cause.push_back(line);
     }
+}
+
+/// The program nix.
+pub const NIX: &str = "nix";
+
+/// The bytes one read of standard error asks for.
+const READ: usize = 64 * 1024;
+
+/// Returns the command that runs [`NIX`] with `arguments`, its feature `nix-command` enabled and
+/// its log written as `internal-json`, which a [`Child`] reads.
+pub fn nix(arguments: impl IntoIterator<Item = String>) -> Command {
+    let options = [
+        "--extra-experimental-features",
+        "nix-command",
+        "--log-format",
+        "internal-json",
+    ];
+    Command::new(NIX, options.map(str::to_owned).into_iter().chain(arguments))
+}
+
+/// A program running: its standard error read a line at a time as nix's [`Log`]. Its standard
+/// output is its caller's, handed back as it starts.
+pub struct Child {
+    program: String,
+    /// Its standard error; `None` once it ends.
+    stderr: Option<StreamReader<u8>>,
+    /// The bytes of standard error read and not yet a line.
+    read: Vec<u8>,
+    log: Log,
+    status: FutureReader<i32>,
+}
+
+impl fmt::Debug for Child {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Child")
+            .field("program", &self.program)
+            .field("log", &self.log)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Child {
+    /// Starts `command`, its standard input closed; returns it and its standard output.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Locket`] where the program does not start: the component's grant does
+    /// not name it, or `proc` refuses it now.
+    pub async fn start(command: Command) -> Result<(Child, StreamReader<u8>)> {
+        Ok(Child::of(Process::start(command).await?))
+    }
+
+    /// Starts `command`, its standard input `stdin`; returns it and its standard output.
+    ///
+    /// # Errors
+    ///
+    /// As [`Child::start`].
+    pub async fn fed(
+        command: Command,
+        stdin: StreamReader<u8>,
+    ) -> Result<(Child, StreamReader<u8>)> {
+        Ok(Child::of(Process::fed(command, stdin).await?))
+    }
+
+    /// Returns `process` read as nix's log, and its standard output.
+    fn of(process: Process) -> (Child, StreamReader<u8>) {
+        let Process {
+            program,
+            stdout,
+            stderr,
+            status,
+        } = process;
+        let child = Child {
+            program,
+            stderr: Some(stderr),
+            read: Vec::new(),
+            log: Log::default(),
+            status,
+        };
+        (child, stdout)
+    }
+
+    /// Returns the next thing its standard error reports of a build; `None` once it ends.
+    pub async fn next(&mut self) -> Option<Building> {
+        loop {
+            let line = self.line().await?;
+            if let Some(building) = self.log.read(&line) {
+                return Some(building);
+            }
+        }
+    }
+
+    /// Waits for it to exit, reading the rest of its standard error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Exited`] with what its standard error reported last where it exits with
+    /// a status other than 0.
+    pub async fn wait(mut self) -> Result<()> {
+        while self.next().await.is_some() {}
+        let status = self.status.await;
+        if status == 0 {
+            return Ok(());
+        }
+        Err(Error::Exited(Exited {
+            program: self.program,
+            status,
+            output: self.log.cause(),
+        }))
+    }
+
+    /// Returns the next line of its standard error, without its line ending; `None` once it
+    /// ends.
+    async fn line(&mut self) -> Option<String> {
+        loop {
+            if let Some(end) = self.read.iter().position(|&byte| byte == b'\n') {
+                let line: Vec<u8> = self.read.drain(..=end).collect();
+                return Some(String::from_utf8_lossy(&line[..end]).into_owned());
+            }
+            let Some(stderr) = &mut self.stderr else {
+                let rest = std::mem::take(&mut self.read);
+                return (!rest.is_empty()).then(|| String::from_utf8_lossy(&rest).into_owned());
+            };
+            let (result, chunk) = stderr.read(Vec::with_capacity(READ)).await;
+            self.read.extend_from_slice(&chunk);
+            if matches!(result, StreamResult::Dropped | StreamResult::Cancelled) {
+                self.stderr = None;
+            }
+        }
+    }
+}
+
+/// Runs the nix command `command` to its exit, its standard input closed, and returns its
+/// standard output.
+///
+/// # Errors
+///
+/// As [`Child::start`] and [`Child::wait`].
+pub async fn output(command: Command) -> Result<Vec<u8>> {
+    let (child, stdout) = Child::start(command).await?;
+    let stdout: JoinHandle<Vec<u8>> = wit_bindgen::spawn_local(stdout.collect());
+    child.wait().await?;
+    Ok(stdout.await.unwrap_or_default())
 }

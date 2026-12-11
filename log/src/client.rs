@@ -210,6 +210,7 @@ impl Log {
         let (log, topic) = (self.clone(), topic.clone());
         tokio::spawn(async move {
             tokio::select! {
+                biased;
                 () = sender.closed() => {}
                 () = keep(&log, &topic, events, &sender) => {}
             }

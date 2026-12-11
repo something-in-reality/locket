@@ -16,7 +16,7 @@
 //!
 //! A provider sends a vendor's API its requests through `locket::http`. [`image`] reads a
 //! machine's image, decompressed, from the directory the setting [`image::IMAGES`] names, and
-//! [`disk`] writes a host's credential where its machine reads it. [`account`] holds an account
+//! [`disk`] writes a host's credential on the volume its machine mounts. [`account`] holds an account
 //! to its file: the things the file states, each a state in JSON compared as the file states it.
 
 use locket::schema::identity::{Id, Locket};

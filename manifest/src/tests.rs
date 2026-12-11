@@ -12,7 +12,7 @@ use schema::kernel::Status;
 use schema::provider::bucket::BucketAccess;
 use schema::provider::dns::{Kind, Record};
 use schema::provider::machine::Ports;
-use schema::{Event as _, Name, Retention, TopicName, native};
+use schema::{Event as _, Hostname, Name, Retention, TopicName, native};
 use serde_json::json;
 use wit_parser::{Resolve, WorldItem, WorldKey};
 
@@ -56,7 +56,7 @@ const SITE: Name = Name::from_static("site");
 const SOURCE: &str = "github:alice/site";
 
 /// The hostname [`SITE`] serves.
-const HOSTNAME: &str = "example.org";
+const HOSTNAME: Hostname = Hostname::from_static("example.org");
 
 /// The components of the release, each a directory of `components/`.
 const SECRETS: Name = Name::from_static("secrets");
@@ -85,33 +85,16 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// Returns the fixture with [`SEALED`] and [`ACCOUNTS`], the app [`SITE`] on exeter, and the
-    /// release of `components/`. Each host's system is `schema::test::path` of
-    /// `system-<host>`: the fixture's JSON omits the systems, which nix's version decides. exeter
-    /// and the Mac are builders beside arm: the fixture states a builder of `aarch64-linux`
-    /// alone, and a platform with none is refused.
+    /// Returns the fixture as nix prints it, with [`SEALED`] and [`ACCOUNTS`], the app [`SITE`] on
+    /// exeter, and the release of `components/`.
     fn new() -> Fixture {
-        let mut printed: serde_json::Value = serde_json::from_str(PRINTED).expect("its JSON");
-        let hosts = printed["hosts"]["fixture"]
-            .as_object_mut()
-            .expect("its hosts");
-        for (host, evaluation) in hosts {
-            let system = format!("system-{host}");
-            let derivation = schema::test::path(&format!("{system}.drv"));
-            let path = schema::test::path(&system);
-            evaluation["system"] = json!({ "path": path.0, "derivation": derivation.0 });
-        }
-        let printed: Printed = serde_json::from_value(printed).expect("what nix prints");
+        let printed: Printed = serde_json::from_str(PRINTED).expect("what nix prints");
         let mut files = Files::parse(&printed.lockets, ACCOUNTS, SEALED).expect("its files");
         let locket = files.lockets.get_mut(&FIXTURE).expect("the fixture");
-        for host in [EXETER, MAC] {
-            let host = locket.hosts.get_mut(&host).expect("a host of the fixture");
-            host.roles.insert(Role::Builder);
-        }
         let app = App {
             source: SOURCE.to_owned(),
             hosts: vec![EXETER],
-            hostnames: vec![HOSTNAME.to_owned()],
+            hostnames: vec![HOSTNAME],
         };
         locket.apps.insert(SITE, app);
         let mut evaluated = Evaluated::hosts(&printed).expect("the fixture's hosts");
@@ -244,11 +227,11 @@ fn the_fixture_declares_its_expected_declaration() {
                             system: Some(
                                 Built {
                                     path: StorePath(
-                                        "/nix/store/znamjkkxm30mkvs9j0m65p1d28af8gc8-system-arm",
+                                        "/nix/store/06s0li1kzfza8gsvnxl8dzzlp9q64d3w-system-arm",
                                     ),
                                     derivation: Derivation {
                                         path: StorePath(
-                                            "/nix/store/ny8cjbxwrs37hhd8f9hs3dcl3lfxj6pv-system-arm.drv",
+                                            "/nix/store/1f3i8wrbnb3wyvdcl3h3vgc5csybwkij-system-arm.drv",
                                         ),
                                         platform: Aarch64Linux,
                                     },
@@ -257,7 +240,9 @@ fn the_fixture_declares_its_expected_declaration() {
                             machine: None,
                             objects: None,
                             hostnames: {
-                                "site.example.org": {
+                                Hostname(
+                                    "site.example.org",
+                                ): {
                                     8443: 3000,
                                 },
                             },
@@ -270,11 +255,11 @@ fn the_fixture_declares_its_expected_declaration() {
                             system: Some(
                                 Built {
                                     path: StorePath(
-                                        "/nix/store/c57mcpwsr7133gk8713ljsyrylqhz4xp-system-exeter",
+                                        "/nix/store/0nyysf41yn7mk30f0hfd6kqm0r5ag6k4-system-exeter",
                                     ),
                                     derivation: Derivation {
                                         path: StorePath(
-                                            "/nix/store/jv91rah8zvyx9vlhv0zhpn3l2jpw8p2m-system-exeter.drv",
+                                            "/nix/store/0ds94fqary02nccndh7wf4h7nb50afws-system-exeter.drv",
                                         ),
                                         platform: X86_64Linux,
                                     },
@@ -283,7 +268,9 @@ fn the_fixture_declares_its_expected_declaration() {
                             machine: None,
                             objects: None,
                             hostnames: {
-                                "mail.example.org": {
+                                Hostname(
+                                    "mail.example.org",
+                                ): {
                                     25: 10025,
                                     443: 10443,
                                 },
@@ -297,11 +284,11 @@ fn the_fixture_declares_its_expected_declaration() {
                             system: Some(
                                 Built {
                                     path: StorePath(
-                                        "/nix/store/6i6h55f19i9zfvq6h4xx8zp9wkh9ihxn-system-mac",
+                                        "/nix/store/1ic134q3gdvdrcjw5z027fa322mfpbdz-system-mac",
                                     ),
                                     derivation: Derivation {
                                         path: StorePath(
-                                            "/nix/store/0ld2yzrxrn6py86ysrz4hraz6zj0720w-system-mac.drv",
+                                            "/nix/store/1ckb4y43h7b5n6i701ammp7w8n1w17mn-system-mac.drv",
                                         ),
                                         platform: Aarch64Darwin,
                                     },
@@ -909,7 +896,9 @@ fn the_fixture_declares_its_expected_declaration() {
                                 ),
                             ],
                             hostnames: [
-                                "example.org",
+                                Hostname(
+                                    "example.org",
+                                ),
                             ],
                             settings: {},
                             grants: Grants {
@@ -1320,16 +1309,17 @@ fn a_hostname_is_served_once() {
     let mut modules = Fixture::new();
     let site = modules.evaluation(&ARM).hostnames["site.example.org"].clone();
     let hostnames = &mut modules.evaluation(&MAC).hostnames;
-    hostnames.insert("site.example.org".to_owned(), site);
+    hostnames.insert(Hostname::from_static("site.example.org"), site);
     let mut both = Fixture::new();
     let app = both.locket().apps.get_mut(&SITE).expect("the app");
-    app.hostnames.push("mail.example.org".to_owned());
+    app.hostnames
+        .push(Hostname::from_static("mail.example.org"));
     for (fixture, name) in [
         (apps, HOSTNAME),
-        (modules, "site.example.org"),
-        (both, "mail.example.org"),
+        (modules, Hostname::from_static("site.example.org")),
+        (both, Hostname::from_static("mail.example.org")),
     ] {
-        assert_eq!(fixture.declare(), Err(Error::ServedTwice(name.to_owned())));
+        assert_eq!(fixture.declare(), Err(Error::ServedTwice(name)));
     }
 }
 
@@ -1337,7 +1327,7 @@ fn a_hostname_is_served_once() {
 fn a_hostname_served_at_the_edge_needs_an_edge() {
     let mut fixture = Fixture::new();
     fixture.host(&EXETER).roles.remove(&Role::Edge);
-    let edgeless = Error::Edgeless("site.example.org".to_owned());
+    let edgeless = Error::Edgeless(Hostname::from_static("site.example.org"));
     assert_eq!(fixture.declare(), Err(edgeless));
 }
 
@@ -1349,7 +1339,7 @@ fn no_module_serves_port_80() {
         .hostnames
         .get_mut("site.example.org");
     site.expect("arm's hostname").ports.insert(80, 3000);
-    let redirected = Error::Redirected("site.example.org".to_owned());
+    let redirected = Error::Redirected(Hostname::from_static("site.example.org"));
     assert_eq!(fixture.declare(), Err(redirected));
 }
 
@@ -1365,7 +1355,7 @@ fn a_served_hostname_states_no_address_record() {
         value: "203.0.113.7".to_owned(),
     };
     mail.expect("exeter's hostname").records.push(address);
-    let addressed = Error::Addressed("mail.example.org".to_owned());
+    let addressed = Error::Addressed(Hostname::from_static("mail.example.org"));
     assert_eq!(fixture.declare(), Err(addressed));
 }
 
@@ -1666,7 +1656,7 @@ fn a_hostname_points_at_each_edges_public_addresses() {
     let held = ["203.0.113.7", "2001:db8::7", "10.0.0.7", "fe80::7"];
     let addresses = BTreeMap::from([(EXETER, held.map(str::to_owned).to_vec())]);
     let addressed = fixture.manifest().records(&addresses, &BTreeSet::new());
-    let records = &addressed.expect("the records").records[&CLOUDFLARE][HOSTNAME];
+    let records = &addressed.expect("the records").records[&CLOUDFLARE][HOSTNAME.as_str()];
     let addressing = |record: &&Record| matches!(record.kind, Kind::A | Kind::Aaaa);
     let pointed: Vec<&Record> = records.iter().filter(addressing).collect();
     let record = |name: &str, kind, value: &str| Record {
@@ -1674,7 +1664,8 @@ fn a_hostname_points_at_each_edges_public_addresses() {
         kind,
         value: value.to_owned(),
     };
-    let names = [HOSTNAME, "mail.example.org", "site.example.org"];
+    let hostname = HOSTNAME;
+    let names = [hostname.as_str(), "mail.example.org", "site.example.org"];
     let stated: Vec<Record> = names
         .into_iter()
         .flat_map(|name| {
@@ -1708,14 +1699,15 @@ fn a_record_goes_to_its_longest_suffix_zone() {
             .map(|record| record.name.as_str())
             .collect::<BTreeSet<_>>()
     };
-    let example = BTreeSet::from(["_dmarc.example.org", HOSTNAME, "site.example.org"]);
-    assert_eq!(names(HOSTNAME), example);
+    let hostname = HOSTNAME;
+    let example = BTreeSet::from(["_dmarc.example.org", hostname.as_str(), "site.example.org"]);
+    assert_eq!(names(hostname.as_str()), example);
     assert_eq!(
         names("mail.example.org"),
         BTreeSet::from(["mail.example.org"])
     );
     fixture.files.accounts.clear();
-    let unzoned = Error::Unzoned(HOSTNAME.to_owned());
+    let unzoned = Error::Unzoned(HOSTNAME);
     assert_eq!(fixture.manifest().records(&addresses, &made), Err(unzoned));
 }
 
@@ -1725,12 +1717,13 @@ fn a_name_of_an_edge_being_made_is_pending() {
     let made = BTreeSet::from([EXETER]);
     let addressed = fixture.manifest().records(&BTreeMap::new(), &made);
     let pending = |name: &str| Pending {
-        name: name.to_owned(),
+        name: name.parse().expect("a hostname"),
         host: EXETER,
         vendor: CLOUDFLARE,
-        account: HOSTNAME.to_owned(),
+        account: HOSTNAME.to_string(),
     };
-    let names = [HOSTNAME, "mail.example.org", "site.example.org"];
+    let hostname = HOSTNAME;
+    let names = [hostname.as_str(), "mail.example.org", "site.example.org"];
     assert_eq!(addressed.expect("the records").pending, names.map(pending));
 }
 
@@ -1740,7 +1733,7 @@ fn a_name_with_no_addressed_edge_is_refused() {
     let addressed = fixture
         .manifest()
         .records(&BTreeMap::new(), &BTreeSet::new());
-    assert_eq!(addressed, Err(Error::Unaddressed(HOSTNAME.to_owned())));
+    assert_eq!(addressed, Err(Error::Unaddressed(HOSTNAME)));
 }
 
 #[test]
@@ -1748,7 +1741,7 @@ fn records_alone_give_a_name_no_address() {
     let fixture = Fixture::new();
     let addresses = BTreeMap::from([(EXETER, vec!["203.0.113.7".to_owned()])]);
     let addressed = fixture.manifest().records(&addresses, &BTreeSet::new());
-    let records = &addressed.expect("the records").records[&CLOUDFLARE][HOSTNAME];
+    let records = &addressed.expect("the records").records[&CLOUDFLARE][HOSTNAME.as_str()];
     let dmarc = records
         .iter()
         .filter(|record| record.name == "_dmarc.example.org");

@@ -59,15 +59,23 @@ wit-parser.workspace = true
 provider.workspace = true
 gpt.workspace = true
 fatfs.workspace = true
+# The archive a provider stages a credential's volume in.
+flate2.workspace = true
+tar.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "test-util", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
+# The values and requests of the guests' interfaces, generated from their WIT.
+serde.workspace = true
+postcard-schema.workspace = true
+
+[build-dependencies]
+# The guests' WIT, which their interfaces' values and requests are generated from.
+wit-parser.workspace = true
+heck.workspace = true
 
 [dev-dependencies]
 # The patterns of nix/tree.toml.
 glob.workspace = true
-serde.workspace = true
-# The schema of a guest's request, as a test states the request types of its interface.
-postcard-schema.workspace = true
 # The PROXY protocol header the edge writes before a module's connection.
 proxy-header.workspace = true
 tokio ={ workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }

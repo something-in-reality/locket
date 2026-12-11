@@ -52,6 +52,7 @@ use wit_bindgen::{
 pub use schema;
 use schema::declaration::{Declaration, Signed};
 use schema::identity::{Id, Locket};
+use schema::nix::Exited;
 use schema::{Error, Event, Result, decode, encode};
 
 #[allow(
@@ -363,10 +364,28 @@ impl<E: Event<Key = ()>> Topic<E> {
     }
 }
 
-/// A program of the host, started through `locket:proc` with no input: its standard output, its
-/// standard error, and the status it exits with, which is 128 and the signal's number where a
-/// signal ended it.
+/// The most lines of standard error an [`Exited`] carries.
+const STDERR_LINES: usize = 20;
+
+impl proc::proc::Command {
+    /// Returns the command that runs `program` with `arguments`, in the kernel's directory and
+    /// environment.
+    pub fn new(program: impl Into<String>, arguments: impl IntoIterator<Item = String>) -> Self {
+        proc::proc::Command {
+            program: program.into(),
+            arguments: arguments.into_iter().collect(),
+            environment: Vec::new(),
+            directory: None,
+        }
+    }
+}
+
+/// A program of the host, started through `locket:proc`: its standard output, its standard
+/// error, and the status it exits with, which is 128 and the signal's number where a signal
+/// ended it.
 pub struct Process {
+    /// The program.
+    pub program: String,
     /// Its standard output.
     pub stdout: StreamReader<u8>,
     /// Its standard error.
@@ -377,7 +396,9 @@ pub struct Process {
 
 impl fmt::Debug for Process {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Process").finish_non_exhaustive()
+        f.debug_struct("Process")
+            .field("program", &self.program)
+            .finish_non_exhaustive()
     }
 }
 
@@ -386,16 +407,57 @@ impl Process {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] where the component's grant does not name the program, and
-    /// [`Error::Retry`] where it does not start now.
+    /// As [`Process::fed`].
     pub async fn start(command: proc::proc::Command) -> Result<Process> {
         let (input, stdin) = wit_stream::new::<u8>();
         drop(input);
+        Process::fed(command, stdin).await
+    }
+
+    /// Starts `command`, its standard input `stdin`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] where the component's grant does not name the program, and
+    /// [`Error::Retry`] where it does not start now.
+    pub async fn fed(command: proc::proc::Command, stdin: StreamReader<u8>) -> Result<Process> {
+        let program = command.program.clone();
         let (stdout, stderr, status) = proc::proc::run(command, stdin).await?;
         Ok(Process {
+            program,
             stdout,
             stderr,
             status,
+        })
+    }
+
+    /// Waits for it to exit, and returns its standard output.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Exited`], with the last lines of its standard error, where it exits with a
+    /// status other than 0.
+    pub async fn output(self) -> std::result::Result<Vec<u8>, Exited> {
+        let Process {
+            program,
+            stdout,
+            stderr,
+            status,
+        } = self;
+        let stderr: JoinHandle<Vec<u8>> = wit_bindgen::spawn_local(stderr.collect());
+        let stdout = stdout.collect().await;
+        let stderr = stderr.await.unwrap_or_default();
+        let status = status.await;
+        if status == 0 {
+            return Ok(stdout);
+        }
+        let stderr = String::from_utf8_lossy(&stderr);
+        let lines: Vec<&str> = stderr.lines().collect();
+        let output = lines[lines.len().saturating_sub(STDERR_LINES)..].join("\n");
+        Err(Exited {
+            program,
+            status,
+            output,
         })
     }
 }
@@ -811,9 +873,22 @@ mod tests {
         id
     }
 
+    /// The packages of locket's that write a WASI draft, which the kernel serves a component as it
+    /// serves `wasi:filesystem`, with the draft's resources and errors.
+    const DRAFTS: [&str; 2] = ["keyvalue", "blobstore"];
+
+    /// Returns each interface of a package of locket's that is no WASI draft: an interface one
+    /// component exports to another.
+    fn between_components(resolve: &Resolve) -> impl Iterator<Item = InterfaceId> {
+        interfaces(resolve).filter(|interface| {
+            let package = resolve.interfaces[*interface].package;
+            let package = package.map(|package| resolve.packages[package].name.name.as_str());
+            !package.is_some_and(|package| DRAFTS.contains(&package))
+        })
+    }
+
     #[test]
-    #[ignore = "the drafts locket:keyvalue and locket:blobstore answer errors of their own"]
-    fn every_component_interface_returns_a_component_error() {
+    fn every_interface_between_components_returns_a_component_error() {
         let resolve = &resolved();
         let types = interfaces(resolve).find(|interface| {
             resolve.id_of(*interface).as_deref() == Some("locket:component/types@1.0.0")
@@ -829,7 +904,7 @@ mod tests {
             matches!(result.err, Some(Type::Id(err)) if defined(resolve, err) == error)
         };
         let mut others = Vec::new();
-        for interface in interfaces(resolve) {
+        for interface in between_components(resolve) {
             for function in resolve.interfaces[interface].functions.values() {
                 if !returns_error(function.result) {
                     others.push((resolve.id_of(interface), function.name.clone()));
@@ -840,11 +915,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "the drafts locket:keyvalue and locket:blobstore pass resources"]
-    fn no_component_interface_passes_a_resource() {
+    fn no_interface_between_components_passes_a_resource() {
         let resolve = &resolved();
         let mut resources = Vec::new();
-        for interface in interfaces(resolve) {
+        for interface in between_components(resolve) {
             for (name, id) in &resolve.interfaces[interface].types {
                 if matches!(
                     resolve.types[defined(resolve, *id)].kind,
@@ -855,5 +929,24 @@ mod tests {
             }
         }
         assert_eq!(resources, []);
+    }
+
+    #[test]
+    fn a_drafts_refusal_is_reject_and_any_other_failure_retry() {
+        use super::{Drafted, Error, drafted, store};
+
+        let blobstore = |missing| Drafted::Blobstore {
+            error: "failed".to_owned(),
+            missing,
+        };
+        let classed = [
+            drafted(Drafted::Keyvalue(store::Error::NoSuchStore)),
+            drafted(Drafted::Keyvalue(store::Error::AccessDenied)),
+            drafted(blobstore(true)),
+            drafted(Drafted::Keyvalue(store::Error::Other("failed".to_owned()))),
+            drafted(blobstore(false)),
+        ];
+        let transient = classed.map(|error| matches!(error, Error::Retry(_)));
+        assert_eq!(transient, [false, false, false, true, true]);
     }
 }

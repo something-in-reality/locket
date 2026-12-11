@@ -264,6 +264,7 @@ impl Tables {
     /// longer follows its topic.
     async fn changed(&mut self) -> bool {
         tokio::select! {
+            biased;
             changed = self.statuses.changed() => changed.is_ok(),
             changed = self.switches.changed() => changed.is_ok(),
             changed = self.builds.changed() => changed.is_ok(),
@@ -323,6 +324,7 @@ pub(crate) async fn follow(
                 return Ok(exit);
             }
             tokio::select! {
+                biased;
                 changed = tables.changed() => if !changed { break },
                 () = tokio::time::sleep_until(quiet) => return Ok(Exit::Unfinished),
             }
@@ -538,12 +540,13 @@ pub async fn logs(
     use schema::Event as _;
     let (kernel, _) = published(operator).await?;
     let log = kernel.log();
-    let (started, mut live) = (Timestamp::now(), false);
+    let now = || Timestamp::try_from(kernel.now()).unwrap_or(Timestamp::UNIX_EPOCH);
+    let (started, mut live) = (now(), false);
     let mut events = std::pin::pin!(log.subscribe(&Diagnostic::TOPIC, Offset::default()));
     while let Some(item) = events.next().await {
         match item.map_err(Refusal::Unreachable)? {
             Item::Record(event) => {
-                let now = if live { Timestamp::now() } else { started };
+                let now = if live { now() } else { started };
                 if let Some(line) = line(query, &event, now) {
                     writeln!(out, "{line}")?;
                 }
