@@ -283,6 +283,8 @@ pub struct Google {
     pub addresses: BTreeMap<String, Value>,
     /// How many addresses it has reserved.
     pub reserved: u8,
+    /// How many times Resource Manager was asked the project's number.
+    pub numbered: usize,
     /// Each image, by name.
     pub images: BTreeMap<String, Value>,
     /// Each bucket, by name.
@@ -394,6 +396,7 @@ impl Google {
             }
             "bigquery.googleapis.com" => self.bigquery(request),
             "cloudresourcemanager.googleapis.com" if path == format!("/v3/projects/{PROJECT}") => {
+                self.numbered += 1;
                 answer(
                     StatusCode::OK,
                     &json!({ "name": format!("projects/{NUMBER}"), "projectId": PROJECT }),

@@ -336,14 +336,19 @@ impl Kind for Bindings {
         }
     }
 
+    /// Lists the bindings of the buckets `stated` names; the project's number is asked only
+    /// where one is named.
     async fn list(project: &Project, stated: &[Binding]) -> Result<Vec<Held<Binding>>> {
-        let number = project.number().await?;
-        let prefix = principal(&number, project.locket(), "");
         let mut buckets: Vec<&str> = stated
             .iter()
             .map(|binding| binding.bucket.as_str())
             .collect();
         buckets.dedup();
+        if buckets.is_empty() {
+            return Ok(Vec::new());
+        }
+        let number = project.number().await?;
+        let prefix = principal(&number, project.locket(), "");
         let mut held = Vec::new();
         for bucket in buckets {
             let Some(policy) = Bindings::policy(project, bucket).await? else {

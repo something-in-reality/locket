@@ -469,6 +469,21 @@ async fn cost_answers_the_current_and_previous_month() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_project_with_no_bucket_is_asked_nothing_of_resource_manager() {
+    let sim = providers().await;
+    let access = bucket::Access {
+        account: Account {
+            name: PROJECT.into(),
+            file: PROJECT_FILE.into(),
+        },
+        buckets: Vec::new(),
+    };
+    let access = sim.request::<bucket::Access>(&GOOGLE, None, access);
+    assert_eq!(access.await.expect("no access").value, Vec::new());
+    assert_eq!(sim.google().numbered, 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_bucket_is_written_by_federated_token_with_no_stored_key() {
     let sim = providers().await;
     let acme = Account {

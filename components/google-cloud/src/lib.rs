@@ -133,6 +133,9 @@ impl Buckets for Component {
         account: Account,
         buckets: Vec<Bucket>,
     ) -> std::result::Result<Vec<BucketAccess>, types::Error> {
+        if buckets.is_empty() {
+            return Ok(Vec::new());
+        }
         let (project, stored) = stored(&account, &buckets)?;
         let number = project.number().await?;
         let locket = locket()?;
