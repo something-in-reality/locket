@@ -26,7 +26,7 @@ use crate::operator::Within;
 use crate::{Exit, Line, Machine, Mark, Operator, counted, key};
 
 /// How long a deploy follows the hosts while none of them moves.
-pub const QUIET: Duration = Duration::from_secs(600);
+pub(crate) const QUIET: Duration = Duration::from_secs(600);
 
 /// How a host stands toward a declaration: what its switch, its builder's builds and its
 /// kernel's status show of it.
@@ -384,7 +384,7 @@ pub(crate) async fn follow(
 
 /// How `status` shows what the hosts run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Shown {
+pub(crate) struct Shown {
     /// Adds each host's system beneath it.
     pub long: bool,
     /// Shows the hosts again as what the log holds changes, until interrupted.
@@ -457,7 +457,7 @@ fn status_lines(
 /// Returns [`Refusal::Undeclared`] where no declaration is published,
 /// [`Refusal::Unreachable`] where the log does not answer, and the errors of the key, of
 /// reaching the locket, of the kernel and of `out`.
-pub async fn status(
+pub(crate) async fn status(
     machine: &Machine,
     within: &Within,
     locket: Option<&Name>,

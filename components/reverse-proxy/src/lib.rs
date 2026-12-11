@@ -14,7 +14,8 @@
 //! `run` subscribes to `locket:declaration@3`, and holds the newest declaration the locket's key
 //! signed for the exported handler. Once the declaration lists the host among the edges, it
 //! subscribes to `locket:certificate@1` too, and reconciles at each change of either topic, at
-//! the end of each of its orders, and at least every fifteen minutes. A certificate is its host's alone: the edge serves
+//! the end of each of its orders, and at least every fifteen minutes, each time over a table
+//! that holds every event it appended itself. A certificate is its host's alone: the edge serves
 //! the certificates the topic holds for its own host, and orders by ACME, from the directory of
 //! its setting [`ACME`], each name it terminates and the relay's that it has no certificate of,
 //! or one with a third of its validity left, publishing the order's TLS-ALPN-01 challenge and
@@ -38,8 +39,7 @@ mod relay;
 mod routes;
 mod tls;
 
-use std::cell::RefCell;
-
+use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -275,6 +275,7 @@ async fn serve() -> Result<Infallible, Error> {
         certificates,
         account: RefCell::new(None),
         state: RefCell::new(State::new(&settings.host)),
+        appended: Cell::new(None),
         planned: watch::Sender::new(Offset::default()),
         ordered,
     });
@@ -284,10 +285,15 @@ async fn serve() -> Result<Infallible, Error> {
             None => std::future::pending().await,
         }
     };
-    let mut stopping: Vec<Pin<Box<dyn Future<Output = Error>>>> = vec![
-        Box::pin(ended),
-        Box::pin(controller.reconcile(declarations, certified, held, orders)),
-    ];
+    let reconciled = async move {
+        let ended = controller.reconcile(declarations, certified, held, orders);
+        match ended.await {
+            Ok(never) => match never {},
+            Err(error) => error,
+        }
+    };
+    let mut stopping: Vec<Pin<Box<dyn Future<Output = Error>>>> =
+        vec![Box::pin(ended), Box::pin(reconciled)];
     if let Some(relay) = settings.relay {
         stopping.push(Box::pin(relay::admit(admitted, relay.access)));
     }
@@ -317,6 +323,8 @@ struct Controller {
     /// The account at the directory, once made.
     account: RefCell<Option<Rc<Acme>>>,
     state: RefCell<State>,
+    /// The offset of the newest event this edge appended to the certificate topic.
+    appended: Cell<Option<Offset>>,
     /// The end of the certificate table the plan last held.
     planned: watch::Sender<Offset>,
     /// What an order sends as it ends, which wakes the controller.
@@ -326,23 +334,31 @@ struct Controller {
 impl Controller {
     /// Reconciles at each declaration of `declarations`, at each change of `certified`, which
     /// `certificates` folds, at the end of each order `orders` tells of, when a name falls due,
-    /// and once [`LEASE`] passes; after a failure, again after [`plan::backoff`]. Returns once a
-    /// subscription ends or the host is no longer an edge.
+    /// and once [`LEASE`] passes; after a failure, again after [`plan::backoff`]. Each round is
+    /// over `certificates` folded past the newest event this edge appended.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that ended a subscription, and [`Error::Unedged`] once the host is no
+    /// longer an edge.
     async fn reconcile(
         self: Rc<Self>,
         mut declarations: Declarations,
         mut certified: Subscription<Certificate>,
         mut certificates: Table<Certificate>,
         mut orders: UnboundedReceiver<()>,
-    ) -> Error {
+    ) -> Result<Infallible, Error> {
         let mut failures: u32 = 0;
         loop {
+            if let Some(appended) = self.appended.get() {
+                certified.reach(&mut certificates, appended).await?;
+            }
             let wake = match self.round(&certificates).await {
                 Ok(wake) => {
                     failures = 0;
                     wake
                 }
-                Err(Error::Unedged) => return Error::Unedged,
+                Err(Error::Unedged) => return Err(Error::Unedged),
                 Err(error) => {
                     eprintln!("edge not reconciled: {}", Report::new(&error));
                     failures = failures.saturating_add(1);
@@ -353,17 +369,10 @@ impl Controller {
             let wake = wake.unwrap_or(u64::MAX).min(now + LEASE);
             let wait = Duration::from_secs(wake.saturating_sub(now));
             futures::select! {
-                declaration = declarations.next().fuse() => match declaration {
-                    Ok(declaration) => {
-                        hold(declaration);
-                    }
-                    Err(error) => return error.into(),
+                declaration = declarations.next().fuse() => {
+                    hold(declaration?);
                 },
-                changed = certified.changed(&mut certificates).fuse() => {
-                    if let Err(error) = changed {
-                        return error.into();
-                    }
-                },
+                changed = certified.changed(&mut certificates).fuse() => changed?,
                 _ = orders.next() => {},
                 () = locket::sleep(wait).fuse() => {},
             }
@@ -421,7 +430,13 @@ impl Controller {
             (plan, state.answering(now))
         };
         self.planned.send_replace(certificates.end());
-        for (name, error) in self.certificates.hold(&own, &answering) {
+        // The relay serves its own certificate: a connection for its name is passed to it
+        // untouched.
+        let terminated: Vec<Certificate> = (own.iter())
+            .filter(|held| !self.relays(&held.name))
+            .cloned()
+            .collect();
+        for (name, error) in self.certificates.hold(&terminated, &answering) {
             eprintln!("certificate of {name} not served: {}", Report::new(&error));
         }
         self.write(&own).await?;
@@ -430,9 +445,21 @@ impl Controller {
         }
         let topic = Topic::<Certificate>::new();
         for name in plan.remove {
-            topic.delete(&self.held(name)).await?;
+            self.append(topic.delete(&self.held(name))).await?;
         }
         Ok(plan.wake)
+    }
+
+    /// Awaits `append`, an append of this edge's to the certificate topic, and records its
+    /// offset where it is the newest this edge appended: the next round is over a table that
+    /// holds the event.
+    async fn append(
+        &self,
+        append: impl Future<Output = locket::schema::Result<Offset>>,
+    ) -> Result<Offset, Error> {
+        let offset = append.await?;
+        self.appended.set(self.appended.get().max(Some(offset)));
+        Ok(offset)
     }
 
     /// Writes the relay's certificate among `own`, this edge's, where it is not the one last
@@ -486,21 +513,20 @@ impl Controller {
             chain,
             challenge,
         };
-        let published = topic
-            .set(&event(chain.clone(), Some(pending.digest())))
-            .await?;
+        let challenged = event(chain.clone(), Some(pending.digest()));
+        let published = self.append(topic.set(&challenged)).await?;
         let issued = self.proceed(name, pending, published).await;
         let ended = match &issued {
             Ok(Some(issued)) => event(Some(issued.clone()), None),
             Ok(None) | Err(_) => event(chain, None),
         };
-        topic.set(&ended).await?;
+        self.append(topic.set(&ended)).await?;
         issued.map(drop)
     }
 
-    /// Waits until the plan holds the certificate table past `published`, the offset of the
-    /// event of its challenge, and finishes `pending` where the plan says this edge's order of
-    /// `name` proceeds: returns the chain issued, or `None` where it withdraws.
+    /// Waits until the plan holds the event of the order's challenge at `published`, and
+    /// finishes `pending` where the plan says this edge's order of `name` proceeds: returns the
+    /// chain issued, or `None` where it withdraws.
     async fn proceed(
         &self,
         name: &str,
@@ -513,14 +539,17 @@ impl Controller {
         if !self.state.borrow().proceeds(name, now()) {
             return Ok(None);
         }
-        let relayed =
-            (self.relay.as_ref()).is_some_and(|relay| relay.name.eq_ignore_ascii_case(name));
-        let chain = if relayed {
+        let chain = if self.relays(name) {
             pending.finish(name, &key::held(key::RELAY)?).await?
         } else {
             pending.finish(name, &Named::new(name)?).await?
         };
         Ok(Some(chain))
+    }
+
+    /// Returns whether `name` is the relay's, whose certificate's key is held as a setting.
+    fn relays(&self, name: &str) -> bool {
+        (self.relay.as_ref()).is_some_and(|relay| relay.name.eq_ignore_ascii_case(name))
     }
 
     /// Returns the account at the ACME directory, made the first time.

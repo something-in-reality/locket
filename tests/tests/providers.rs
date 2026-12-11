@@ -60,11 +60,10 @@ const GUESTS: &str = "Library/Application Support/locket/guests";
 /// The number of the Google stand-in's project, by which IAM names it.
 const NUMBER: &str = "123456789";
 
-/// Starts the canonical locket with the providers of the release and an account of each with a
-/// file, its file written: the zone, the project and the owner.
+/// Starts the canonical locket with an account of each provider with a file, its file written:
+/// the zone, the project and the owner.
 async fn providers() -> Sim {
     Sim::builder(LOCKET)
-        .release(&["cloudflare", "github", "google-cloud", "hypervisor"])
         .write(&format!("accounts/cloudflare/{ZONE}.toml"), ZONE_FILE)
         .write(
             &format!("accounts/google-cloud/{PROJECT}.toml"),

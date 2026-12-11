@@ -234,7 +234,7 @@ fn associated(path: &Path) -> Result<String> {
 /// # Errors
 ///
 /// Returns an error where `value` is no text, or the file does not write.
-pub fn write(root: &Seed<Root>, directory: &Path, file: &SecretFile, value: &[u8]) -> Result<()> {
+pub(crate) fn write(root: &Seed<Root>, directory: &Path, file: &SecretFile, value: &[u8]) -> Result<()> {
     if std::str::from_utf8(value).is_err() {
         bail!("the secret is no text");
     }

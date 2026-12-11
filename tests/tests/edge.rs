@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::header::{HOST, LOCATION};
@@ -68,11 +69,10 @@ const IMAP: &str = "imap.example.org";
 /// The header the relay names the endpoint it asks to admit by.
 const ENDPOINT_ID: &str = "x-iroh-endpoint-id";
 
-/// Starts the locket `locket`, the release `reverse-proxy` alone, each of `modules` stated by the
-/// modules of its host: the host, the hostname, its public port and the port of its host it
+/// Starts the locket `locket`, each of `modules` stated by the modules of its host: the host, the hostname, its public port and the port of its host it
 /// reaches. Each test's ports are its own, as the tests run at once.
 async fn edge(locket: &str, modules: &[(Name, &'static str, u16, u16)]) -> Sim {
-    let mut builder = Sim::builder(locket).release(&["reverse-proxy"]);
+    let mut builder = Sim::builder(locket);
     for (host, name, public, port) in modules.iter().cloned() {
         builder = builder.evaluate(&host, move |evaluation| {
             let ports = BTreeMap::from([(public, port)]);
@@ -128,8 +128,21 @@ async fn a_certificate_is_published_per_edge_and_name() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_certificate_is_ordered_once() {
+    let sim = edge(LOCKET, &[]).await;
+    let key = Key {
+        host: CLOUD,
+        name: HOSTNAME.to_string(),
+    };
+    let issued = async || sim.newest::<Certificate>(&key).await?.chain;
+    let chain = sim.until(issued).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(sim.acme().issued(), [chain]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_certificate_with_a_third_left_is_ordered_again() {
-    let sim = Sim::builder(LOCKET).release(&["reverse-proxy"]);
+    let sim = Sim::builder(LOCKET);
     let sim = sim.acme(First::Ending).start().await;
     let trusted = Arc::new(Trusted::new(&sim.acme().ca()));
     let port = sim.address(443).port();
@@ -145,7 +158,7 @@ async fn a_certificate_with_a_third_left_is_ordered_again() {
 
 #[tokio::test(start_paused = true)]
 async fn an_order_serves_the_chain_it_replaces() {
-    let sim = Sim::builder(LOCKET).release(&["reverse-proxy"]);
+    let sim = Sim::builder(LOCKET);
     let sim = sim.acme(First::Ending).start().await;
     let key = Key {
         host: CLOUD,
@@ -231,7 +244,6 @@ async fn a_modules_hostname_on_another_host_is_carried_by_connect() {
         let ports = BTreeMap::from([(public, port)]);
         let sim = Sim::builder(LOCKET)
             .seed(seed)
-            .release(&["reverse-proxy"])
             .evaluate(&GUEST, move |evaluation| {
                 let records = Vec::new();
                 evaluation.hostnames.insert(

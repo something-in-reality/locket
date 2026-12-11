@@ -2,10 +2,10 @@
 //! on tokio's paused clock, with stand-ins for what is outside the locket.
 //!
 //! A test states its locket as a person does, as `locket.toml`; the canonical one is [`LOCKET`],
-//! whose other files are `tests/locket/`. The simulation declares it through `manifest`, as a
-//! deploy states it, and hands every host the declaration signed ([`Sim::new`]); or its hosts wait
-//! and the command deploys it ([`Builder::undeclared`], [`Sim::run`]). The command runs as a
-//! person runs it, at a terminal a test types at ([`Sim::type_line`]). Everything outside the
+//! whose other files are `tests/locket/`. The simulation starts the hosts a person brings and
+//! deploys the locket as a person does, `locket deploy --yes` ([`Sim::new`]); or its hosts wait for
+//! a deploy the test runs ([`Builder::undeclared`], [`Sim::run`]). The command runs as a person
+//! runs it, at a terminal a test types at ([`Sim::type_line`]). Everything outside the
 //! locket is a stand-in, always present and typed: [`Nix`], each host's [`Machine`], the vendors'
 //! APIs ([`vendors`]) and the ACME directory ([`acme`]). A test changes a stand-in's state and
 //! reads what was done; it installs no program.
@@ -198,7 +198,6 @@ type Edit = Box<dyn FnOnce(&mut Evaluation) + Send>;
 pub struct Builder {
     locket: String,
     seed: Option<u64>,
-    release: Option<Vec<String>>,
     evaluations: Vec<(Name, Edit)>,
     apps: Vec<(String, PathBuf, PathBuf)>,
     written: Vec<(String, String)>,
@@ -211,7 +210,6 @@ impl fmt::Debug for Builder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Builder")
             .field("seed", &self.seed)
-            .field("release", &self.release)
             .field("acme", &self.acme)
             .field("undeclared", &self.undeclared)
             .field("iroh", &self.iroh)
@@ -224,16 +222,6 @@ impl Builder {
     pub fn seed(self, seed: u64) -> Builder {
         Builder {
             seed: Some(seed),
-            ..self
-        }
-    }
-
-    /// Ships `components` of the release alone, and the provider of each vendor of the locket's
-    /// `accounts/`; the whole release where unset.
-    pub fn release(self, components: &[&str]) -> Builder {
-        let components = components.iter().map(|&name| name.to_owned()).collect();
-        Builder {
-            release: Some(components),
             ..self
         }
     }
@@ -277,8 +265,7 @@ impl Builder {
         }
     }
 
-    /// Starts each host a person brings waiting for a declaration, and each host a `machine`
-    /// states once its vendor makes it; the first [`Sim::deploy`] declares.
+    /// Leaves the hosts waiting for a declaration: the first deploy a test runs declares.
     pub fn undeclared(self) -> Builder {
         Builder {
             undeclared: true,
@@ -292,13 +279,14 @@ impl Builder {
         Builder { iroh: true, ..self }
     }
 
-    /// Starts the hosts and, unless undeclared, hands each the declaration of serial 1 the files
-    /// state, and publishes it: each host made running its declared system and holding its apps.
+    /// Starts each host a person brings, each machine running its image's system, and, unless
+    /// undeclared, deploys the locket as `locket deploy --yes` does: each host a `machine` states
+    /// starts once its vendor makes it.
     ///
     /// # Panics
     ///
-    /// Panics where the release is not built (`nix/gate`'s `wasm`), the files state no
-    /// declaration, or a kernel does not start.
+    /// Panics where the release is not built (`nix/gate`'s `wasm`), the files state no locket, a
+    /// kernel does not start, or the deploy does not converge.
     pub async fn start(self) -> Sim {
         let directory = tempfile::tempdir_in(MEMORY).expect("a temporary directory");
         let seed = self.seed.unwrap_or_else(|| {
@@ -368,7 +356,6 @@ impl Builder {
             clock: Paused::new(EPOCH),
             nix: nix.clone(),
             vendors: Arc::clone(&vendors),
-            declared: !self.undeclared,
             relay: stated.relay.clone(),
         });
         nix.root(&machine, root.clone());
@@ -389,15 +376,7 @@ impl Builder {
                 .await;
         }
         let accounts = accounts(&command.files);
-        let providers = accounts.keys().map(|path| {
-            let vendor = path.split('/').nth(1).expect("an account's vendor");
-            vendor.to_owned()
-        });
-        let components = self.release.map(|components| {
-            let components: BTreeSet<String> = components.into_iter().chain(providers).collect();
-            components.into_iter().collect::<Vec<_>>()
-        });
-        released(&release, components.as_deref(), ports);
+        released(&release, ports);
         let operator = command.kernel(&locket, stated.relay, &accounts, &tokens).await;
         let sim = Sim {
             seed,
@@ -411,22 +390,15 @@ impl Builder {
             vendors,
             directory,
         };
-        if self.undeclared {
-            for host in every.iter().filter(|host| !made.contains(*host)) {
-                sim.hosts.start(host).await;
-            }
-        } else {
-            let declaration = sim.stated();
-            for host in &every {
-                let apps = declaration.components.values();
-                let apps = apps.filter(|component| component.runs_on(host.as_str()));
-                let apps =
-                    apps.filter_map(|component| component.built().map(|built| built.path.clone()));
-                sim.hosts.nix.add(host, apps.collect::<Vec<_>>());
-                sim.hosts.start(host).await;
-            }
-            *lock(&sim.declared) = Some(declaration.clone());
-            sim.hand(sim.sign(&declaration)).await;
+        for host in every.iter().filter(|host| !made.contains(*host)) {
+            sim.hosts.start(host).await;
+        }
+        if !self.undeclared {
+            let shown = sim.run(Verb::Deploy { locket: None, yes: true }).await;
+            assert!(
+                matches!(shown.exit, Ok(Exit::Converged)),
+                "the first deploy does not converge: {shown:?}\n{sim:?}"
+            );
         }
         sim
     }
@@ -482,21 +454,19 @@ impl Command {
             name: self.machine.to_string(),
             system: system.to_owned(),
             working: self.root.clone(),
-            key: self.root.join(KEY),
-            user: Some(USER.to_owned()),
+            key: Ok(self.root.join(KEY)),
+            user: Ok(USER.to_owned()),
             proc: Arc::new(Programs {
                 machine: self.machine.clone(),
                 root: self.root.clone(),
                 hosts: Arc::downgrade(&self.hosts),
             }),
-            directories: Directories {
-                root: self.root.clone(),
-                state: self.root.join("state").join(state),
-            },
-            release: locket_cli::Release {
+            root: self.root.clone(),
+            state: Ok(self.root.join("state").join(state)),
+            release: Ok(locket_cli::Release {
                 components: self.hosts.release.clone(),
                 flake: Some("path:/locket".to_owned()),
-            },
+            }),
             kernels: self.kernels(),
             terminal: Arc::new(terminal),
         }
@@ -623,21 +593,17 @@ fn accounts(files: &Path) -> BTreeMap<String, String> {
     accounts
 }
 
-/// Writes the release in `release`: each of `components` of the release `nix/gate` builds into
-/// `target/components`, the whole release where `None`, with `reverse-proxy` listening on
-/// loopback's `ports`, ordering certificates from the ACME directory's stand-in.
+/// Writes the release in `release`: each component of the release `nix/gate` builds into
+/// `target/components`, with `reverse-proxy` listening on loopback's `ports`, ordering
+/// certificates from the ACME directory's stand-in.
 ///
 /// # Panics
 ///
 /// Panics where a component is not built.
-fn released(release: &Path, components: Option<&[String]>, ports: Ports) {
+fn released(release: &Path, ports: Ports) {
     let built = workspace().join("target/components");
-    let names: Vec<String> = match components {
-        Some(components) => components.to_vec(),
-        None => release_components(),
-    };
     std::fs::create_dir_all(release).expect("the release's directory");
-    for name in names {
+    for name in release_components() {
         let (from, to) = (built.join(&name), release.join(&name));
         std::fs::create_dir_all(&to).expect("the component's directory");
         for file in [schema::declaration::WASM, "world.wit", "deps"] {
@@ -660,7 +626,6 @@ fn released(release: &Path, components: Option<&[String]>, ports: Ports) {
 /// # Panics
 ///
 /// Panics where `components/` does not read.
-#[must_use]
 fn release_components() -> Vec<String> {
     let components = workspace().join("components");
     let entries = std::fs::read_dir(&components)
@@ -818,7 +783,7 @@ impl Drop for Sim {
 }
 
 impl Sim {
-    /// Starts the locket `locket` states with the whole release, as [`Builder::start`] does.
+    /// Starts the locket `locket` states, as [`Builder::start`] does.
     pub async fn new(locket: &str) -> Sim {
         Sim::builder(locket).start().await
     }
@@ -828,7 +793,6 @@ impl Sim {
         Builder {
             locket: locket.to_owned(),
             seed: None,
-            release: None,
             evaluations: Vec::new(),
             apps: Vec::new(),
             written: Vec::new(),
@@ -844,49 +808,6 @@ impl Sim {
         self.seed
     }
 
-    /// Returns the declaration the files state at serial 1 with the release, as a deploy states
-    /// it.
-    fn stated(&self) -> Declaration {
-        let nix = &self.hosts.nix;
-        let printed = nix.printed();
-        let opened = locket_cli::Opened::read(&self.command.files, &printed.lockets, None)
-            .expect("the files state a locket");
-        let mut evaluated = Evaluated::hosts(&printed).expect("the hosts evaluate");
-        for (name, source) in manifest::apps(&opened.locket).expect("the apps") {
-            evaluated.apps.insert(name, nix.flake(&source));
-        }
-        let release = locket_cli::Release {
-            components: self.hosts.release.clone(),
-            flake: None,
-        };
-        let release = release.stated().expect("the release");
-        let files = &opened.directory.files;
-        let stated = manifest::Manifest::new(files, &opened.locket, &release, &evaluated);
-        let (secrets, _) = stated.secrets().expect("the secrets");
-        let credentials = (opened.locket.hosts.keys())
-            .map(|host| {
-                let names = Names {
-                    locket: opened.locket.name.clone(),
-                    host: host.clone(),
-                };
-                let credential = Credential::new(&self.root, names, opened.locket.relay.clone());
-                (host.clone(), credential)
-            })
-            .collect();
-        let sealed = opened
-            .directory
-            .sealed(&self.root, &opened.seed(&self.root), &secrets);
-        let keys = Keys {
-            credentials,
-            sealed: sealed.expect("the sealed files"),
-        };
-        let declared = stated.declare(&keys);
-        let mut declaration = declared.expect("the files state a declaration").declaration;
-        declaration.serial = 1;
-        self.copied(&declaration);
-        declaration
-    }
-
     /// Adds each derivation `declaration` states to the store of the builder that builds it, as a
     /// deploy copies them.
     fn copied(&self, declaration: &Declaration) {
@@ -899,7 +820,7 @@ impl Sim {
         }
     }
 
-    /// Returns the newest declaration stated: at the start, by [`Sim::declare`], or by a deploy.
+    /// Returns the newest declaration stated: by a deploy, or by [`Sim::declare`].
     ///
     /// # Panics
     ///

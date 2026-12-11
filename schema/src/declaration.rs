@@ -1007,15 +1007,15 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Signed f080ca28107b4521
-            Declaration ed93823d0cd05e79
+            Declaration e7ce65cf2beadcb1
             Host 984af3fb9c0d5e4e
             Platform 91d79741f9eda383
             Machine b8be30b0b91c6c78
-            Component 3f19a6b86df73b27
+            Component 319a3ad4c2b7a537
             Source 34d66e49ac0b9c37
             World 8f906a1f47187c91
             Setting 7abaeaeaa71feb77
-            Grants 563099c671a03d8d
+            Grants fef7af76e4c5ffb7
             Mode 1d104b3630824737
             Sockets f3b0631554cecc95
         "#]]

@@ -63,15 +63,15 @@ const APPENDS: u64 = 8;
 /// so some expire before the fold resumes.
 const BETWEEN: Duration = Duration::from_secs(30);
 
-/// Starts the canonical locket with no component of the release: `log` is native.
+/// Starts the canonical locket.
 async fn logged() -> Sim {
-    Sim::builder(LOCKET).release(&[]).start().await
+    Sim::builder(LOCKET).start().await
 }
 
 #[tokio::test(start_paused = true)]
 async fn every_acknowledged_append_is_held_once_in_order() {
     for seed in seeds() {
-        let sim = Sim::builder(LOGS).seed(seed).release(&[]).start().await;
+        let sim = Sim::builder(LOGS).seed(seed).start().await;
         let ledger = sim.ledger();
         let faults = sim.faults(&[GUEST, CLOUD, STORE]);
         tokio::time::sleep(Duration::from_secs(60)).await;
@@ -83,7 +83,7 @@ async fn every_acknowledged_append_is_held_once_in_order() {
 #[tokio::test(start_paused = true)]
 async fn a_log_host_lost_loses_nothing() {
     for seed in seeds() {
-        let sim = Sim::builder(LOGS).seed(seed).release(&[]).start().await;
+        let sim = Sim::builder(LOGS).seed(seed).start().await;
         let ledger = sim.ledger();
         tokio::time::sleep(Duration::from_secs(10)).await;
         sim.lose(&STORE).await;
@@ -97,7 +97,7 @@ async fn a_log_host_lost_loses_nothing() {
 #[tokio::test(start_paused = true)]
 async fn every_host_reads_one_order() {
     for seed in seeds() {
-        let sim = Sim::builder(LOGS).seed(seed).release(&[]).start().await;
+        let sim = Sim::builder(LOGS).seed(seed).start().await;
         let ledger = sim.ledger();
         let faults = sim.faults(&[GUEST, CLOUD, STORE]);
         tokio::time::sleep(Duration::from_secs(30)).await;
@@ -122,7 +122,7 @@ async fn every_host_reads_one_order() {
 #[tokio::test(start_paused = true)]
 async fn a_read_sees_every_acknowledged_append() {
     for seed in seeds() {
-        let sim = Sim::builder(LOGS).seed(seed).release(&[]).start().await;
+        let sim = Sim::builder(LOGS).seed(seed).start().await;
         for (a, b) in [(GUEST, CLOUD), (CLOUD, STORE), (STORE, GUEST)] {
             let line = Diagnostic {
                 host: a.clone(),
@@ -425,7 +425,7 @@ async fn a_newest_subscription_never_yields_an_event_its_batch_replaces() {
 async fn a_fold_resumed_after_any_offset_equals_the_fold_from_the_start() {
     for seed in seeds() {
         for keep in [Retention::Forever, Retention::Period(60), Retention::Compact] {
-            let sim = Sim::builder(LOCKET).seed(seed).release(&[]).start().await;
+            let sim = Sim::builder(LOCKET).seed(seed).start().await;
             sim.declare(|declaration| {
                 declaration.topics.insert(NOTES, keep);
             })
@@ -476,7 +476,7 @@ async fn a_fold_resumed_after_any_offset_equals_the_fold_from_the_start() {
 #[tokio::test(start_paused = true)]
 async fn a_subscription_outlasts_the_loss_of_a_log_host_without_a_repeat() {
     for seed in seeds() {
-        let sim = Sim::builder(LOGS).seed(seed).release(&[]).start().await;
+        let sim = Sim::builder(LOGS).seed(seed).start().await;
         let log = sim.log_as(&Principal::Operator);
         let mut items = log.subscription(&Diagnostic::TOPIC, None, Start::All);
         let mut read = Vec::new();
@@ -651,7 +651,7 @@ async fn only_the_first_declaration_begins_a_log() {
 #[tokio::test(start_paused = true)]
 async fn the_log_hosts_are_the_declarations_log_hosts() {
     for seed in seeds() {
-        let sim = Sim::builder(LOGS).seed(seed).release(&[]).start().await;
+        let sim = Sim::builder(LOGS).seed(seed).start().await;
         let line = Diagnostic {
             host: CLOUD,
             component: Name::from_static("kernel"),
@@ -677,7 +677,7 @@ async fn the_log_hosts_are_the_declarations_log_hosts() {
 #[tokio::test(start_paused = true)]
 async fn the_logs_protocol_is_admitted_from_members_alone() {
     for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).release(&[]).start().await;
+        let sim = Sim::builder(LOCKET).seed(seed).start().await;
         let member = sim.kernel(&GUEST).log().topic::<Status>();
         assert_matches!(member.get(&GUEST).await, Ok(_));
         let stranger = sim.stranger().await;

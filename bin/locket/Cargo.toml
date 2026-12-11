@@ -57,7 +57,6 @@ tokio-util.workspace = true
 [dev-dependencies]
 # The canonical locket as values.
 schema = { workspace = true, features = ["test-utils"] }
-expect-test.workspace = true
 tempfile.workspace = true
 # A locket's file as nix reads it, in the tests.
 toml.workspace = true

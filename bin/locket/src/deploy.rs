@@ -50,7 +50,7 @@ use crate::{Address, Exit, Line, Machine, Mark, Operator, Within, darwin, key};
 
 /// How a person consents to a deploy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Consent {
+pub(crate) enum Consent {
     /// Shows what would change, and changes nothing: `diff`.
     Diff,
     /// Asks at the terminal before anything changes.
@@ -119,7 +119,7 @@ pub enum Refusal {
 ///
 /// Returns a [`Refusal`] before anything outside the locket changes, and the errors of the key,
 /// the files, the kernel, the log and `out`.
-pub async fn deploy(
+pub(crate) async fn deploy(
     machine: &Machine,
     within: &Within,
     locket: Option<&Name>,

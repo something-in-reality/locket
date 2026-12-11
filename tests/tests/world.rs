@@ -29,10 +29,9 @@ const PREOPENS: &str = "wasi:filesystem/preopens@0.3.2";
 /// Another interface of `wasi:filesystem` the probe imports.
 const DESCRIPTORS: &str = "wasi:filesystem/types@0.3.2";
 
-/// Starts the canonical locket whose release is the edge's proxy.
+/// Starts the canonical locket.
 async fn started() -> Sim {
     Sim::builder(LOCKET)
-        .release(&["reverse-proxy"])
         .start()
         .await
 }

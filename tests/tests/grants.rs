@@ -54,16 +54,14 @@ const AUDIENCE: &str = "https://sts.example.org";
 /// The hostname of the relay a locket states to issue its tokens.
 const RELAY: &str = "relay.example.org";
 
-/// Starts the canonical locket with no component of the release, and places the guest `probe`
-/// on `guest` with `grants`.
+/// Starts the canonical locket, and places the guest `probe` on `guest` with `grants`.
 async fn started(grants: Grants) -> (Sim, Placement) {
     placed(LOCKET, grants).await
 }
 
-/// Starts the locket `locket` states with no component of the release, and places the guest
-/// `probe` on `guest` with `grants`.
+/// Starts the locket `locket` states, and places the guest `probe` on `guest` with `grants`.
 async fn placed(locket: &str, grants: Grants) -> (Sim, Placement) {
-    let sim = Sim::builder(locket).release(&[]).start().await;
+    let sim = Sim::builder(locket).start().await;
     let probe = Component {
         grants,
         ..sim.guest("probe", &[GUEST])
@@ -294,7 +292,7 @@ async fn two_names_give_two_keys() {
 
 #[tokio::test(start_paused = true)]
 async fn one_name_on_two_hosts_gives_two_keys() {
-    let sim = Sim::builder(LOCKET).release(&[]).start().await;
+    let sim = Sim::builder(LOCKET).start().await;
     let probe = sim.place("probe", sim.guest("probe", &[GUEST, CLOUD])).await;
     let on_cloud = Placement {
         host: CLOUD,

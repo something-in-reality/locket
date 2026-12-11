@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use identity::{Credential, EndpointId, Names, RelayUrl, Root, SecretKey, Seed};
 use kernel::{Directories, Kernel, Room};
+use manifest::Class;
 use net::{Loopback, Network};
 use object_store::memory::InMemory;
 use schema::Name;
@@ -25,6 +26,10 @@ const IMAGE: [&str; 5] = [
     "run/secrets",
     "var/log/locket",
 ];
+
+/// The directories a Mac's image holds besides [`IMAGE`]: the directory locket's nix-darwin
+/// module makes for the Mac's guests, which `hypervisor` is granted.
+const MAC: [&str; 1] = ["Library/Application Support/locket/guests"];
 
 /// The file of a host that holds the id of the boot it runs.
 const BOOT_ID: &str = "proc/sys/kernel/random/boot_id";
@@ -46,9 +51,6 @@ pub(crate) struct Hosts {
     pub(crate) clock: Paused,
     pub(crate) nix: Nix,
     pub(crate) internet: Internet,
-    /// Whether each machine is made running the system its host's evaluation states, as one that
-    /// runs its declaration; else the system of its image.
-    declared: bool,
     machines: Mutex<BTreeMap<Name, Machine>>,
     /// The store each host's `object` keeps its objects in, as its disk does: in memory, so
     /// every read and write of it is ordered with the simulation's tasks.
@@ -77,7 +79,6 @@ pub(crate) struct Made {
     pub(crate) clock: Paused,
     pub(crate) nix: Nix,
     pub(crate) vendors: Arc<crate::internet::Vendors>,
-    pub(crate) declared: bool,
     pub(crate) relay: Option<RelayUrl>,
 }
 
@@ -98,7 +99,6 @@ impl Hosts {
                 vendors: made.vendors,
                 hosts: me.clone(),
             },
-            declared: made.declared,
             relay: made.relay,
             machines: Mutex::default(),
             stores: Mutex::default(),
@@ -120,12 +120,11 @@ impl Hosts {
         directories
     }
 
-    /// Returns the machine of `host`, made as it is first named: it runs the system of its image,
-    /// or the one its evaluation states where the hosts are declared.
+    /// Returns the machine of `host`, made as it is first named, running the system of its image.
     pub(crate) fn machine(&self, host: &Name) -> Machine {
         let mut machines = lock(&self.machines);
         let machine = machines.entry(host.clone()).or_insert_with(|| {
-            let system = self.nix.image(host, self.declared);
+            let system = self.nix.image(host);
             Machine::new(host.clone(), system, self.me.clone())
         });
         machine.clone()
@@ -177,7 +176,10 @@ impl Hosts {
             .endpoint(seed.endpoint_key(), EndpointId::from(seed.id()))
             .await;
         let directories = self.directories(host);
-        for path in IMAGE {
+        let platform = self.nix.stated(host);
+        let mac = platform.is_some_and(|platform| Class::from(platform) == Class::Darwin);
+        let mac = MAC.iter().filter(|_| mac);
+        for path in IMAGE.iter().chain(mac) {
             std::fs::create_dir_all(directories.root.join(path)).expect("the image's directory");
         }
         let machine = self.machine(host);

@@ -35,7 +35,7 @@ type Costs = Vec<(Asked, schema::Result<Option<Vec<Month>>>)>;
 /// # Errors
 ///
 /// Returns the errors of the key, the files, the release, the kernel and `out`.
-pub async fn cost(
+pub(crate) async fn cost(
     machine: &Machine,
     within: &Within,
     locket: Option<&Name>,

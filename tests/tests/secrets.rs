@@ -33,7 +33,12 @@ const AUDIENCE: &str = "https://iam.googleapis.com/projects/1/pool";
 /// Starts [`LOCKET`], whose `cloud` reads the module's secret `resend-key`, sealed as
 /// `re_1`, and alice's `token`, sealed as `alice_1`.
 async fn secrets() -> Sim {
-    Sim::builder(LOCKET)
+    secrets_of(LOCKET).await
+}
+
+/// Starts the locket `locket` states, its `cloud` reading the secrets [`secrets`] states.
+async fn secrets_of(locket: &str) -> Sim {
+    Sim::builder(locket)
         .write(RESEND_KEY, "re_1")
         .write("users/alice/secrets/token.secret", "alice_1")
         .evaluate(&CLOUD, |evaluation| {
@@ -108,7 +113,8 @@ async fn a_host_lacks_a_setting_sealed_to_another() {
 
 #[tokio::test(start_paused = true)]
 async fn a_buckets_token_file_is_kept_fresh() {
-    let sim = secrets().await;
+    let relayed = LOCKET.replacen("[locket]\n", "[locket]\nrelay = \"relay.example.org\"\n", 1);
+    let sim = secrets_of(&relayed).await;
     sim.declare(|declaration| {
         let secrets = declaration.components.get_mut(&SECRETS).expect("secrets");
         let tokens = Setting::Value(format!("{TOKEN} {AUDIENCE}"));
@@ -131,6 +137,7 @@ async fn a_buckets_token_file_is_kept_fresh() {
         .await;
     let (first, second) = (claims(&first), claims(&second));
     assert_eq!(first["aud"], AUDIENCE);
+    assert_eq!(first["iss"], "https://relay.example.org");
     assert!(
         second["iat"].as_u64() > first["iat"].as_u64(),
         "{first} then {second}"

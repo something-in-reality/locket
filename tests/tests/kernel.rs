@@ -71,10 +71,9 @@ fn stalled() -> Message<Prove> {
     held
 }
 
-/// Starts the canonical locket with no component of the release, and places the guest `prover`
-/// on `guest`.
+/// Starts the canonical locket, and places the guest `prover` on `guest`.
 async fn started() -> (Sim, Placement) {
-    let sim = Sim::builder(LOCKET).release(&[]).start().await;
+    let sim = Sim::builder(LOCKET).start().await;
     let prover = sim.place("prover", sim.guest("prover", &[GUEST])).await;
     (sim, prover)
 }
@@ -100,7 +99,7 @@ async fn a_sender_is_admitted_only_where_placed_on_its_host() {
 #[tokio::test(start_paused = true)]
 async fn a_stranger_is_anonymous_and_admitted_nowhere() {
     for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).release(&[]).start().await;
+        let sim = Sim::builder(LOCKET).seed(seed).start().await;
         let stranger = sim.stranger().await;
         for host in HOSTS {
             let sent = stranger
@@ -114,7 +113,7 @@ async fn a_stranger_is_anonymous_and_admitted_nowhere() {
 #[tokio::test(start_paused = true)]
 async fn a_declaration_is_admitted_from_anyone_by_its_signature() {
     for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).release(&[]).start().await;
+        let sim = Sim::builder(LOCKET).seed(seed).start().await;
         let stranger = sim.stranger().await;
         let mut declaration = sim.declaration();
         declaration.serial += 1;
@@ -352,7 +351,7 @@ async fn the_kept_declaration_handed_again_changes_nothing() {
 #[tokio::test(start_paused = true)]
 async fn a_host_applies_a_declaration_published_on_the_log() {
     for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).release(&[]).start().await;
+        let sim = Sim::builder(LOCKET).seed(seed).start().await;
         let mut declaration = sim.declaration();
         declaration.serial += 1;
         sim.publish(sim.sign(&declaration)).await;
@@ -367,7 +366,7 @@ async fn a_host_applies_a_declaration_published_on_the_log() {
 #[tokio::test(start_paused = true)]
 async fn a_host_starts_from_its_kept_declaration_without_the_log() {
     for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).release(&[]).start().await;
+        let sim = Sim::builder(LOCKET).seed(seed).start().await;
         let prover = sim.place("prover", sim.guest("prover", &[GUEST])).await;
         let kept = sim
             .kernel(&GUEST)
@@ -442,7 +441,7 @@ async fn a_line_on_standard_error_is_a_diagnostic() {
 #[tokio::test(start_paused = true)]
 async fn a_request_to_an_unreached_host_is_answered_retry() {
     for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).release(&[]).start().await;
+        let sim = Sim::builder(LOCKET).seed(seed).start().await;
         let kernel = Placement {
             component: KERNEL,
             host: GUEST,
@@ -461,7 +460,7 @@ async fn a_request_to_an_unreached_host_is_answered_retry() {
 
 #[tokio::test(start_paused = true)]
 async fn a_request_before_any_declaration_is_answered_retry() {
-    let sim = Sim::builder(LOCKET).release(&[]).undeclared().start().await;
+    let sim = Sim::builder(LOCKET).undeclared().start().await;
     let kernel = Placement {
         component: KERNEL,
         host: GUEST,
@@ -486,7 +485,7 @@ async fn a_stopped_kernel_answers_its_requests_in_flight_retry() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_and_its_streams_cross_iroh_whole() {
-    let sim = Sim::builder(LOCKET).release(&[]).iroh().start().await;
+    let sim = Sim::builder(LOCKET).iroh().start().await;
     let prover = sim.place("prover", sim.guest("prover", &[GUEST])).await;
     let input: Vec<u8> = (0..=u8::MAX).cycle().take(1 << 20).collect();
     let chunks = input
@@ -515,7 +514,7 @@ async fn a_host_is_reached_at_the_id_the_key_derives() {
 
 #[tokio::test(start_paused = true)]
 async fn a_component_folds_a_topic_as_the_kernel_does() {
-    let sim = Sim::builder(LOCKET).release(&[]).start().await;
+    let sim = Sim::builder(LOCKET).start().await;
     let topics = BTreeMap::from([(Certificate::TOPIC, Mode::Read)]);
     let grants = Grants {
         topics,

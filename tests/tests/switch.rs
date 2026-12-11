@@ -12,10 +12,9 @@ use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
 /// The confirm timeout `nixos`'s `component.toml` states.
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// Starts the canonical locket whose release is what switches a host and what builds its system.
+/// Starts the canonical locket.
 async fn switching() -> Sim {
     Sim::builder(LOCKET)
-        .release(&["nix", "nixos", "nix-darwin"])
         .start()
         .await
 }
@@ -185,7 +184,6 @@ async fn an_unreached_builder_leaves_the_switch_fetching() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET)
             .seed(seed)
-            .release(&["nix", "nixos", "nix-darwin"])
             .start()
             .await;
         sim.partition(&CLOUD, &GUEST);

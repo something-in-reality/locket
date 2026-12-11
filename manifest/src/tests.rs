@@ -380,7 +380,7 @@ fn the_fixture_declares_its_expected_declaration() {
                             source: Native,
                             world: World {
                                 imports: [
-                                    "locket:keyvalue/store@0.1.0",
+                                    "locket:log/log@1.0.0",
                                     "locket:kernel/kernel@2.0.0",
                                 ],
                                 exports: [
@@ -416,20 +416,14 @@ fn the_fixture_declares_its_expected_declaration() {
                                 audiences: [],
                                 topics: {
                                     TopicName(
-                                        "locket:declaration@2",
-                                    ): {
-                                        Read,
-                                    },
+                                        "locket:declaration@3",
+                                    ): Read,
                                     TopicName(
                                         "locket:diagnostic@1",
-                                    ): {
-                                        Produce,
-                                    },
+                                    ): Write,
                                     TopicName(
                                         "locket:status@4",
-                                    ): {
-                                        Produce,
-                                    },
+                                    ): Write,
                                 },
                                 containers: {},
                             },
@@ -440,14 +434,9 @@ fn the_fixture_declares_its_expected_declaration() {
                         ): Component {
                             source: Native,
                             world: World {
-                                imports: [
-                                    "locket:keyvalue/watcher@0.1.0",
-                                ],
+                                imports: [],
                                 exports: [
                                     "locket:log/log@1.0.0",
-                                    "locket:keyvalue/store@0.1.0",
-                                    "locket:keyvalue/atomics@0.1.0",
-                                    "locket:keyvalue/batch@0.1.0",
                                 ],
                             },
                             hosts: [
@@ -491,12 +480,11 @@ fn the_fixture_declares_its_expected_declaration() {
                                     "wasi:filesystem/types@0.3.2",
                                     "wasi:filesystem/preopens@0.3.2",
                                     "wasi:config/store@0.2.0-rc.1",
-                                    "locket:keyvalue/store@0.1.0",
-                                    "locket:keyvalue/atomics@0.1.0",
+                                    "locket:log/log@1.0.0",
                                     "locket:proc/proc@1.0.0",
                                 ],
                                 exports: [
-                                    "locket:keyvalue/watcher@0.1.0",
+                                    "wasi:cli/run@0.3.2",
                                     "locket:nix/store@1.0.0",
                                 ],
                             },
@@ -534,16 +522,10 @@ fn the_fixture_declares_its_expected_declaration() {
                                 topics: {
                                     TopicName(
                                         "locket:build@2",
-                                    ): {
-                                        Produce,
-                                        Read,
-                                    },
+                                    ): Write,
                                     TopicName(
-                                        "locket:declaration@2",
-                                    ): {
-                                        Read,
-                                        Watch,
-                                    },
+                                        "locket:declaration@3",
+                                    ): Read,
                                 },
                                 containers: {},
                             },
@@ -559,13 +541,12 @@ fn the_fixture_declares_its_expected_declaration() {
                                     "wasi:filesystem/types@0.3.2",
                                     "wasi:filesystem/preopens@0.3.2",
                                     "wasi:config/store@0.2.0-rc.1",
-                                    "locket:keyvalue/store@0.1.0",
-                                    "locket:keyvalue/atomics@0.1.0",
+                                    "locket:log/log@1.0.0",
                                     "locket:proc/proc@1.0.0",
                                     "locket:nix/store@1.0.0",
                                 ],
                                 exports: [
-                                    "locket:keyvalue/watcher@0.1.0",
+                                    "wasi:cli/run@0.3.2",
                                 ],
                             },
                             hosts: [
@@ -599,16 +580,11 @@ fn the_fixture_declares_its_expected_declaration() {
                                 audiences: [],
                                 topics: {
                                     TopicName(
-                                        "locket:declaration@2",
-                                    ): {
-                                        Watch,
-                                    },
+                                        "locket:declaration@3",
+                                    ): Read,
                                     TopicName(
                                         "locket:switch@3",
-                                    ): {
-                                        Produce,
-                                        Read,
-                                    },
+                                    ): Write,
                                 },
                                 containers: {},
                             },
@@ -624,13 +600,12 @@ fn the_fixture_declares_its_expected_declaration() {
                                     "wasi:filesystem/types@0.3.2",
                                     "wasi:filesystem/preopens@0.3.2",
                                     "wasi:config/store@0.2.0-rc.1",
-                                    "locket:keyvalue/store@0.1.0",
-                                    "locket:keyvalue/atomics@0.1.0",
+                                    "locket:log/log@1.0.0",
                                     "locket:proc/proc@1.0.0",
                                     "locket:nix/store@1.0.0",
                                 ],
                                 exports: [
-                                    "locket:keyvalue/watcher@0.1.0",
+                                    "wasi:cli/run@0.3.2",
                                 ],
                             },
                             hosts: [
@@ -675,16 +650,11 @@ fn the_fixture_declares_its_expected_declaration() {
                                 audiences: [],
                                 topics: {
                                     TopicName(
-                                        "locket:declaration@2",
-                                    ): {
-                                        Watch,
-                                    },
+                                        "locket:declaration@3",
+                                    ): Read,
                                     TopicName(
                                         "locket:switch@3",
-                                    ): {
-                                        Produce,
-                                        Read,
-                                    },
+                                    ): Write,
                                 },
                                 containers: {},
                             },
@@ -696,7 +666,7 @@ fn the_fixture_declares_its_expected_declaration() {
                             source: Native,
                             world: World {
                                 imports: [
-                                    "locket:keyvalue/store@0.1.0",
+                                    "locket:log/log@1.0.0",
                                     "locket:object/object@1.0.0",
                                 ],
                                 exports: [
@@ -792,13 +762,12 @@ fn the_fixture_declares_its_expected_declaration() {
                                     "wasi:clocks/system-clock@0.3.2",
                                     "wasi:filesystem/types@0.3.2",
                                     "wasi:filesystem/preopens@0.3.2",
-                                    "locket:keyvalue/store@0.1.0",
+                                    "locket:log/log@1.0.0",
                                     "locket:identity/identity@1.0.0",
                                 ],
                                 exports: [
                                     "wasi:cli/run@0.3.2",
                                     "wasi:http/handler@0.3.2",
-                                    "locket:keyvalue/watcher@0.1.0",
                                 ],
                             },
                             hosts: [
@@ -1919,17 +1888,10 @@ fn the_fixture_declares_its_expected_declaration() {
                                 topics: {
                                     TopicName(
                                         "locket:certificate@1",
-                                    ): {
-                                        Produce,
-                                        Read,
-                                        Watch,
-                                    },
+                                    ): Write,
                                     TopicName(
-                                        "locket:declaration@2",
-                                    ): {
-                                        Read,
-                                        Watch,
-                                    },
+                                        "locket:declaration@3",
+                                    ): Read,
                                 },
                                 containers: {},
                             },
@@ -2088,7 +2050,7 @@ fn the_fixture_declares_its_expected_declaration() {
                             "locket:certificate@1",
                         ): Compact,
                         TopicName(
-                            "locket:declaration@2",
+                            "locket:declaration@3",
                         ): Forever,
                         TopicName(
                             "locket:diagnostic@1",

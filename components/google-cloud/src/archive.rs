@@ -1,5 +1,8 @@
 //! The archive Compute Engine imports a disk from: the disk as `disk.raw`, a whole number of
-//! GiB, in a gzipped tar of GNU format, written as the disk's bytes arrive.
+//! GiB, in a gzipped tar of GNU's old sparse format, written as the disk's bytes arrive.
+//!
+//! The tar states `disk.raw` as a sparse file that holds the disk's bytes and ends in a hole to
+//! whole GiB, as `tar --format=oldgnu -S` writes it; the hole's zeros are not written.
 
 use std::io::{self, Write as _};
 
@@ -13,7 +16,7 @@ const DISK: &str = "disk.raw";
 pub(crate) const GIB: u64 = 1 << 30;
 
 /// A tar's block.
-const BLOCK: usize = 512;
+const BLOCK: u64 = 512;
 
 /// The media type of an archive.
 pub(crate) const MEDIA_TYPE: &str = "application/gzip";
@@ -23,7 +26,7 @@ pub(crate) struct Archive {
     encoder: GzEncoder<Vec<u8>>,
     /// The disk's bytes written.
     written: u64,
-    /// The disk's size in the archive: a whole number of GiB.
+    /// The disk's stated size.
     size: u64,
 }
 
@@ -37,15 +40,29 @@ impl std::fmt::Debug for Archive {
 }
 
 impl Archive {
-    /// Begins the archive of a disk of `size` bytes, which it extends with zeros to whole GiB.
+    /// Begins the archive of a disk of `size` bytes, stated as a sparse file of `size` bytes
+    /// followed by a hole to whole GiB.
+    ///
+    /// The header is GNU's, of entry type `S`: its `size` is `size`, its `realsize` is `size`
+    /// extended to whole GiB, and its sparse map is `(0, size)` and `(realsize, 0)`.
     pub(crate) fn new(size: u64) -> io::Result<Archive> {
-        let size = size.div_ceil(GIB).max(1) * GIB;
+        let real = size.div_ceil(GIB).max(1) * GIB;
         let mut header = tar::Header::new_gnu();
         header.set_path(DISK)?;
         header.set_size(size);
         header.set_mode(0o644);
         header.set_mtime(0);
-        header.set_entry_type(tar::EntryType::Regular);
+        header.set_entry_type(tar::EntryType::GNUSparse);
+        let gnu = header
+            .as_gnu_mut()
+            .expect("a header made by `new_gnu` is GNU's");
+        gnu.set_real_size(real);
+        let [data, hole, ..] = &mut gnu.sparse;
+        data.set_offset(0);
+        data.set_length(size);
+        hole.set_offset(real);
+        hole.set_length(0);
+        gnu.set_is_extended(false);
         header.set_cksum();
         let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
         encoder.write_all(header.as_bytes())?;
@@ -60,7 +77,7 @@ impl Archive {
     ///
     /// # Errors
     ///
-    /// Where they pass the disk's size.
+    /// Returns [`io::ErrorKind::InvalidData`] where they pass the disk's stated size.
     pub(crate) fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         if self.written + bytes.len() as u64 > self.size {
             return Err(io::Error::new(
@@ -85,15 +102,79 @@ impl Archive {
         std::mem::replace(pending, rest)
     }
 
-    /// Extends the disk with zeros to its size, ends the tar and the gzip, and returns the
+    /// Pads the disk's bytes to a tar block, ends the tar and the gzip, and returns the
     /// compressed bytes not yet taken.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::UnexpectedEof`] where the disk is shorter than its stated size.
     pub(crate) fn finish(mut self) -> io::Result<Vec<u8>> {
-        let zeros = vec![0; 1 << 20];
-        while self.written < self.size {
-            let length = (self.size - self.written).min(zeros.len() as u64) as usize;
-            self.write(&zeros[..length])?;
+        if self.written < self.size {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the disk is shorter than its stated size",
+            ));
         }
-        self.encoder.write_all(&[0; 2 * BLOCK])?;
+        let padding = self.written.next_multiple_of(BLOCK) - self.written;
+        let end = usize::try_from(padding + 2 * BLOCK).expect("under three blocks fit a usize");
+        self.encoder.write_all(&vec![0; end])?;
         self.encoder.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read as _;
+
+    use super::*;
+
+    /// A disk of 3000 non-zero bytes: neither a whole block nor a whole GiB.
+    const BYTES: [u8; 3000] = [0xa5; 3000];
+
+    /// Returns the archive of `disk`.
+    fn archive(disk: &[u8]) -> Vec<u8> {
+        let mut archive = Archive::new(disk.len() as u64).expect("a header");
+        archive.write(disk).expect("the disk's bytes");
+        archive.finish().expect("a whole disk")
+    }
+
+    #[test]
+    fn an_archive_holds_the_disk_extended_with_zeros_to_whole_gib() {
+        let bytes = archive(&BYTES);
+        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice()));
+        let mut entries = tar.entries().expect("a tar");
+        let mut entry = entries.next().expect("an entry").expect("a tar's entry");
+        assert_eq!(entry.path().expect("a path").as_ref(), std::path::Path::new("disk.raw"));
+        assert_eq!(entry.size(), GIB);
+        let mut head = [0; 3001];
+        entry.read_exact(&mut head).expect("the disk's bytes");
+        assert_eq!(head[..3000], [0xa5; 3000]);
+        assert_eq!(head[3000], 0);
+        let hole = io::copy(&mut entry.by_ref().take(GIB - 3002), &mut io::sink());
+        assert_eq!(hole.expect("the hole"), GIB - 3002);
+        let mut rest = Vec::new();
+        entry.read_to_end(&mut rest).expect("the last byte");
+        assert_eq!(rest, [0]);
+    }
+
+    #[test]
+    fn an_archive_writes_no_padding() {
+        let length = archive(&BYTES).len();
+        assert!(length < 64 * 1024, "{length} bytes");
+    }
+
+    #[test]
+    fn a_disk_larger_than_its_stated_size_is_refused() {
+        let mut archive = Archive::new(2999).expect("a header");
+        let refused = archive.write(&BYTES).map_err(|error| error.kind());
+        assert_eq!(refused, Err(io::ErrorKind::InvalidData));
+    }
+
+    #[test]
+    fn a_disk_shorter_than_its_stated_size_is_refused() {
+        let mut archive = Archive::new(3001).expect("a header");
+        archive.write(&BYTES).expect("bytes within the stated size");
+        let refused = archive.finish().map_err(|error| error.kind());
+        assert_eq!(refused, Err(io::ErrorKind::UnexpectedEof));
     }
 }

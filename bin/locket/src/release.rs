@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result};
 use manifest::{Component, Stated};
 use schema::Name;
 use schema::declaration::{WASM, World};
-use wit_parser::{Resolve, WorldItem, WorldKey};
+use wit_parser::{PackageId, Resolve, WorldItem, WorldKey};
 
 /// The components the command is installed with, and the flake it is built from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,9 +80,18 @@ pub fn world(directory: &Path) -> Result<World> {
     let (package, _) = resolve
         .push_dir(directory)
         .with_context(|| format!("`{}` does not resolve", directory.display()))?;
-    let world = resolve
-        .select_world(&[package], None)
-        .with_context(|| format!("`{}` states no one world", directory.display()))?;
+    resolved(&resolve, package)
+        .with_context(|| format!("`{}` states no one world", directory.display()))
+}
+
+/// Returns the interfaces the one world of `package` of `resolve` imports and exports: each
+/// imported interface that holds a function, and each exported interface.
+///
+/// # Errors
+///
+/// Returns wit-parser's error where the package states no one world.
+fn resolved(resolve: &Resolve, package: PackageId) -> Result<World> {
+    let world = resolve.select_world(&[package], None)?;
     let world = &resolve.worlds[world];
     // An imported interface with no function is types alone: the kernel links it empty, and it is
     // no import of the world. An export is the world's whatever it holds: it states what the
@@ -104,153 +113,67 @@ pub fn world(directory: &Path) -> Result<World> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-    use std::path::Path;
+    use schema::declaration::World;
+    use wit_parser::Resolve;
 
-    use expect_test::expect;
+    use super::resolved;
 
-    use super::world;
+    /// A package's interfaces: one of types alone, and two that each hold a function.
+    const INTERFACES: &str = r#"
+        package test:example@1.0.0;
+
+        interface types {
+            record point { x: u32, y: u32 }
+        }
+
+        interface call {
+            use types.{point};
+            move: func(origin: point) -> point;
+        }
+
+        interface serve {
+            handle: func(request: string) -> string;
+        }
+    "#;
+
+    /// Returns the world `world` of a package of [`INTERFACES`], as [`resolved`] reads it.
+    fn resolve(world: &str) -> World {
+        let mut resolve = Resolve::default();
+        let text = format!("{INTERFACES}\n{world}");
+        let package = resolve.push_str("example.wit", &text).expect("the package resolves");
+        resolved(&resolve, package).expect("one world")
+    }
 
     #[test]
-    fn a_world_wit_resolves_to_its_imports_and_exports() {
-        let components = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../components");
-        let listed = std::fs::read_dir(&components).expect("the components");
-        let worlds: BTreeMap<String, _> = listed
-            .flatten()
-            .filter(|entry| entry.path().join("world.wit").is_file())
-            .map(|entry| {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                (name, world(&entry.path()).expect("the world resolves"))
-            })
-            .collect();
-        expect![[r#"
-            {
-                "cloudflare": World {
-                    imports: [
-                        "wasi:http/types@0.3.2",
-                        "wasi:http/client@0.3.2",
-                        "wasi:config/store@0.2.0-rc.1",
-                    ],
-                    exports: [
-                        "locket:dns/provider@1.0.0",
-                        "locket:account/provider@1.0.0",
-                    ],
-                },
-                "github": World {
-                    imports: [
-                        "wasi:http/types@0.3.2",
-                        "wasi:http/client@0.3.2",
-                        "wasi:config/store@0.2.0-rc.1",
-                    ],
-                    exports: [
-                        "locket:account/provider@1.0.0",
-                    ],
-                },
-                "google-cloud": World {
-                    imports: [
-                        "wasi:http/types@0.3.2",
-                        "wasi:http/client@0.3.2",
-                        "wasi:clocks/system-clock@0.3.2",
-                        "wasi:config/store@0.2.0-rc.1",
-                        "wasi:filesystem/types@0.3.2",
-                        "wasi:filesystem/preopens@0.3.2",
-                    ],
-                    exports: [
-                        "locket:machine/provider@1.0.0",
-                        "locket:bucket/provider@1.0.0",
-                        "locket:cost/provider@1.0.0",
-                    ],
-                },
-                "hypervisor": World {
-                    imports: [
-                        "wasi:config/store@0.2.0-rc.1",
-                        "wasi:clocks/system-clock@0.3.2",
-                        "wasi:filesystem/types@0.3.2",
-                        "wasi:filesystem/preopens@0.3.2",
-                    ],
-                    exports: [
-                        "locket:machine/provider@1.0.0",
-                    ],
-                },
-                "nix": World {
-                    imports: [
-                        "wasi:clocks/system-clock@0.3.2",
-                        "wasi:filesystem/types@0.3.2",
-                        "wasi:filesystem/preopens@0.3.2",
-                        "wasi:config/store@0.2.0-rc.1",
-                        "locket:keyvalue/store@0.1.0",
-                        "locket:keyvalue/atomics@0.1.0",
-                        "locket:proc/proc@1.0.0",
-                    ],
-                    exports: [
-                        "locket:keyvalue/watcher@0.1.0",
-                        "locket:nix/store@1.0.0",
-                    ],
-                },
-                "nix-darwin": World {
-                    imports: [
-                        "wasi:clocks/system-clock@0.3.2",
-                        "wasi:filesystem/types@0.3.2",
-                        "wasi:filesystem/preopens@0.3.2",
-                        "wasi:config/store@0.2.0-rc.1",
-                        "locket:keyvalue/store@0.1.0",
-                        "locket:keyvalue/atomics@0.1.0",
-                        "locket:proc/proc@1.0.0",
-                        "locket:nix/store@1.0.0",
-                    ],
-                    exports: [
-                        "locket:keyvalue/watcher@0.1.0",
-                    ],
-                },
-                "nixos": World {
-                    imports: [
-                        "wasi:clocks/system-clock@0.3.2",
-                        "wasi:filesystem/types@0.3.2",
-                        "wasi:filesystem/preopens@0.3.2",
-                        "wasi:config/store@0.2.0-rc.1",
-                        "locket:keyvalue/store@0.1.0",
-                        "locket:keyvalue/atomics@0.1.0",
-                        "locket:proc/proc@1.0.0",
-                        "locket:nix/store@1.0.0",
-                    ],
-                    exports: [
-                        "locket:keyvalue/watcher@0.1.0",
-                    ],
-                },
-                "reverse-proxy": World {
-                    imports: [
-                        "wasi:sockets/types@0.3.2",
-                        "wasi:http/types@0.3.2",
-                        "wasi:http/handler@0.3.2",
-                        "wasi:http/client@0.3.2",
-                        "wasi:config/store@0.2.0-rc.1",
-                        "wasi:clocks/system-clock@0.3.2",
-                        "wasi:filesystem/types@0.3.2",
-                        "wasi:filesystem/preopens@0.3.2",
-                        "locket:keyvalue/store@0.1.0",
-                        "locket:identity/identity@1.0.0",
-                    ],
-                    exports: [
-                        "wasi:cli/run@0.3.2",
-                        "wasi:http/handler@0.3.2",
-                        "locket:keyvalue/watcher@0.1.0",
-                    ],
-                },
-                "secrets": World {
-                    imports: [
-                        "wasi:config/store@0.2.0-rc.1",
-                        "wasi:clocks/system-clock@0.3.2",
-                        "wasi:filesystem/types@0.3.2",
-                        "wasi:filesystem/preopens@0.3.2",
-                        "locket:identity/identity@1.0.0",
-                    ],
-                    exports: [
-                        "wasi:cli/run@0.3.2",
-                        "locket:secrets/opener@1.0.0",
-                    ],
-                },
-            }
-        "#]]
-        .assert_debug_eq(&worlds);
+    fn a_world_resolves_to_the_interfaces_it_imports_and_exports() {
+        let world = resolve("world example { import call; export serve; }");
+        let expected = World {
+            imports: vec!["test:example/call@1.0.0".to_owned()],
+            exports: vec!["test:example/serve@1.0.0".to_owned()],
+        };
+        assert_eq!(world, expected);
+    }
+
+    #[test]
+    fn an_imported_interface_of_types_alone_is_no_import() {
+        let world = resolve("world example { import types; import call; }");
+        let expected = World {
+            imports: vec!["test:example/call@1.0.0".to_owned()],
+            exports: Vec::new(),
+        };
+        assert_eq!(world, expected);
+    }
+
+    #[test]
+    fn an_exported_interface_is_an_export_whatever_it_holds() {
+        let world = resolve("world example { export types; export serve; }");
+        let expected = World {
+            imports: Vec::new(),
+            exports: vec![
+                "test:example/types@1.0.0".to_owned(),
+                "test:example/serve@1.0.0".to_owned(),
+            ],
+        };
+        assert_eq!(world, expected);
     }
 }

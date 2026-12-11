@@ -36,17 +36,17 @@ mod step;
 mod update;
 mod watch;
 
-pub use crate::cost::cost;
-pub use crate::deploy::{Consent, Refusal, deploy};
-pub use crate::files::write as seal;
+pub use crate::deploy::Refusal;
 pub use crate::machine::{Kernels, Machine, Terminal, Unset};
-pub use crate::operator::{Address, Opened, Operator};
+pub use crate::operator::Opened;
 pub use crate::release::{Release, world};
-pub use crate::watch::{Moment, QUIET, Shown, status};
+pub use crate::watch::Moment;
 
+use crate::cost::cost;
+use crate::deploy::{Consent, deploy};
 use crate::line::{Line, Mark, counted};
-use crate::operator::Within;
-use crate::watch::Query;
+use crate::operator::{Address, Operator, Within};
+use crate::watch::{Query, Shown, status};
 
 /// Run your machines and accounts
 #[derive(Debug, Parser)]

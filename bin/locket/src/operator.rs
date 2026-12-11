@@ -180,7 +180,7 @@ impl Within {
 /// locket's seed; its relay, which the kernel's endpoint homes on beside iroh's; and the hosts it
 /// asks for the declaration each keeps.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Address {
+pub(crate) struct Address {
     /// The locket's name.
     pub locket: Name,
     /// The locket's relay; `None` for iroh's alone.
@@ -214,7 +214,7 @@ impl From<HostFile> for Address {
 /// The declaration the hosts run: the newest the locket signed that a host, the operator's
 /// kernel or the log holds.
 #[derive(Debug, Clone)]
-pub struct Running {
+pub(crate) struct Running {
     /// The declaration, signed.
     pub signed: Signed,
     /// What it declares.
@@ -229,7 +229,7 @@ pub struct Running {
 
 /// The operator of one locket on a machine: the key, how the locket is reached, and the machine.
 #[derive(Debug)]
-pub struct Operator<'a> {
+pub(crate) struct Operator<'a> {
     root: &'a Seed<Root>,
     address: Address,
     machine: &'a Machine,
@@ -238,7 +238,7 @@ pub struct Operator<'a> {
 impl<'a> Operator<'a> {
     /// Returns the operator of the locket `address` reaches, whose key is `root`, on `machine`.
     #[must_use]
-    pub fn new(root: &'a Seed<Root>, address: Address, machine: &'a Machine) -> Operator<'a> {
+    pub(crate) fn new(root: &'a Seed<Root>, address: Address, machine: &'a Machine) -> Operator<'a> {
         Operator {
             root,
             address,
@@ -248,19 +248,13 @@ impl<'a> Operator<'a> {
 
     /// Returns the locket's seed, which the key derives by its name.
     #[must_use]
-    pub fn seed(&self) -> Seed<Locket> {
+    pub(crate) fn seed(&self) -> Seed<Locket> {
         self.root.child(&self.address.locket)
-    }
-
-    /// Returns what the operator reaches the locket by.
-    #[must_use]
-    pub fn address(&self) -> &Address {
-        &self.address
     }
 
     /// Returns the machine.
     #[must_use]
-    pub fn machine(&self) -> &'a Machine {
+    pub(crate) fn machine(&self) -> &'a Machine {
         self.machine
     }
 
@@ -287,7 +281,7 @@ impl<'a> Operator<'a> {
     ///
     /// Returns the errors of the machine's release and directories, of making a granted
     /// directory, of the endpoint and of the kernel.
-    pub async fn kernel(&self, components: BTreeMap<Name, Component>) -> Result<Kernel> {
+    pub(crate) async fn kernel(&self, components: BTreeMap<Name, Component>) -> Result<Kernel> {
         let release = self.machine.release.clone()?;
         let directories = self.directories()?;
         let granted = components.values();
@@ -313,7 +307,7 @@ impl<'a> Operator<'a> {
     ///
     /// Returns [`Refusal::Locked`] where another deploy holds it, and an error where the file
     /// does not open.
-    pub fn lock(&self) -> Result<std::fs::File> {
+    pub(crate) fn lock(&self) -> Result<std::fs::File> {
         let state = self.directories()?.state;
         std::fs::create_dir_all(&state)
             .with_context(|| format!("failed to create `{}`", state.display()))?;
@@ -349,7 +343,7 @@ impl<'a> Operator<'a> {
     ///
     /// Returns [`Refusal::Unreachable`] where the kernel keeps a declaration and the log does not
     /// answer, and the kernel's refusal of a newer declaration.
-    pub async fn running(
+    pub(crate) async fn running(
         &self,
         kernel: &Kernel,
     ) -> Result<(Option<Running>, BTreeMap<Name, Option<u64>>)> {

@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use manifest::{Evaluation, Flake, Printed, Read, Source, System};
+use manifest::{Evaluation, Printed, Read, System};
 use schema::Name;
 use schema::declaration::{Built, Platform};
 use schema::nix::StorePath;
@@ -236,19 +236,9 @@ impl Nix {
         state.roots.remove(machine);
     }
 
-    /// Returns the system the machine of `host` is made running, held in its store: the one its
-    /// evaluation states where `evaluated`, else its image's.
-    pub(crate) fn image(&self, host: &Name, evaluated: bool) -> StorePath {
-        let system = match evaluated {
-            true => {
-                let platform = self.platform(host);
-                let mut state = self.state();
-                let system = evaluation(&mut state, host, platform).system.clone();
-                stated(&mut state, &system);
-                system.path
-            }
-            false => path(&format!("system-{host}-0")),
-        };
+    /// Returns the system of the image the machine of `host` is made from, held in its store.
+    pub(crate) fn image(&self, host: &Name) -> StorePath {
+        let system = path(&format!("system-{host}-0"));
         let mut state = self.state();
         state.contents.insert(system.clone(), Content::System);
         add(&mut state, host, [system.clone()]);
@@ -282,24 +272,6 @@ impl Nix {
             hosts.insert(locket.clone(), evaluated);
         }
         Printed { lockets, hosts }
-    }
-
-    /// Returns the app of `source`, as the command's nix evaluates its flake.
-    ///
-    /// # Panics
-    ///
-    /// Panics where no app of its reference is stated, or its world does not resolve.
-    pub(crate) fn flake(&self, source: &Source) -> Flake {
-        let app = self.state().apps.get(&source.reference).cloned();
-        let app = app.unwrap_or_else(|| panic!("no app `{}`", source.reference));
-        let world = locket_cli::world(&app.source).expect("the app's world");
-        let component = std::fs::read_to_string(app.source.join(manifest::Component::FILE)).ok();
-        Flake {
-            locked: locked(&source.reference),
-            built: self.built(&source.reference, source.platform),
-            world,
-            component,
-        }
     }
 
     /// Returns the build of the app of `reference` on `platform`, which an evaluation states.

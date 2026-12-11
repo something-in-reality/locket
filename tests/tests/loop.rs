@@ -91,7 +91,6 @@ fn a_run_replays_identically_from_its_seed() {
             locket_test::run(seed, async {
                 let sim = Sim::builder(LOCKET)
                     .seed(seed)
-                    .release(&["nix", "nixos", "nix-darwin"])
                     .start()
                     .await;
                 let faults = sim.faults(&[GUEST, CLOUD]);

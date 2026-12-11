@@ -104,10 +104,9 @@ const NEW: &[u8] = b"changed";
 /// How often an `object` host brings its store to what the log names: `object`'s `COLLECT`.
 const COLLECT: Duration = Duration::from_hours(1);
 
-/// Starts the locket `locket` states with no component of the release, `object` being native,
-/// and places the guest `probe` on `host`, granted the container [`FILES`] as `mode`.
+/// Starts the locket `locket` states, and places the guest `probe` on `host`, granted the container [`FILES`] as `mode`.
 async fn probed(locket: &str, host: Name, mode: Mode) -> (Sim, Placement) {
-    let sim = Sim::builder(locket).release(&[]).start().await;
+    let sim = Sim::builder(locket).start().await;
     let grants = Grants {
         containers: BTreeMap::from([(FILES, mode)]),
         ..Grants::default()
@@ -237,7 +236,7 @@ async fn a_read_carries_the_object_as_it_was_when_opened() {
 #[tokio::test(start_paused = true)]
 async fn an_object_host_fetches_named_content_it_lacks() {
     for seed in seeds() {
-        let sim = Sim::builder(OBJECTS).seed(seed).release(&[]).start().await;
+        let sim = Sim::builder(OBJECTS).seed(seed).start().await;
         let grants = Grants {
             containers: BTreeMap::from([(FILES, Mode::Write)]),
             ..Grants::default()

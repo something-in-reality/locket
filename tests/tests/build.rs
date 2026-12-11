@@ -14,10 +14,6 @@ use schema::nix::BuildStage::{Building, Done};
 use schema::nix::{Build, BuildError, Exited, Export, Import, Requisites};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE, path};
 
-/// The release that builds and switches: `nix` on each builder, `nixos` and `nix-darwin` on each
-/// host.
-const RELEASE: [&str; 3] = ["nix", "nixos", "nix-darwin"];
-
 /// The component that builds, as the release names it.
 const NIX: Name = Name::from_static("nix");
 
@@ -27,9 +23,9 @@ const BUILT: &str = "built";
 /// The directory of locket's roots of the collector: `nix-store`'s `ROOTS`.
 const ROOTS: &str = "/nix/var/nix/gcroots/locket";
 
-/// Starts the canonical locket whose release builds and switches, each host given serial 1.
+/// Starts the canonical locket, each host running serial 1.
 async fn building() -> Sim {
-    Sim::builder(LOCKET).release(&RELEASE).start().await
+    Sim::builder(LOCKET).start().await
 }
 
 #[tokio::test(start_paused = true)]
@@ -37,7 +33,6 @@ async fn a_derivation_is_built_once_by_the_first_builder_of_its_platform() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET)
             .seed(seed)
-            .release(&RELEASE)
             .start()
             .await;
         sim.switch(&CLOUD).await;
@@ -100,7 +95,6 @@ async fn a_builder_that_lost_an_output_builds_it_again() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET)
             .seed(seed)
-            .release(&RELEASE)
             .start()
             .await;
         let declaration = sim.declaration();
