@@ -17,12 +17,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
+use http::uri::Authority;
 use identity::{Format as _, Id, Locket, Sealed, Seed, Signature};
 use postcard_schema::Schema;
+use postcard_schema::schema::{DataModelType, NamedType, NamedValue};
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, IfIsHumanReadable, serde_as};
 
 use crate::interface::HTTP_HANDLER;
+use crate::log::Put;
 use crate::{
     Event, Hostname, Name, ParseError, Placement, Principal, Result, Retention, TopicName, nix,
 };
@@ -364,7 +367,7 @@ fn associated<'a>(component: &'a str, setting: &'a str) -> [&'a [u8]; 2] {
 /// `component.toml` states it as its table `grants`, each mode and use as its word, and each port
 /// as the file's own type; the declaration holds each port as its number.
 #[serde_as]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Grants<P = u16> {
     /// `wasi:filesystem`: paths of the host, each read or written.
@@ -374,8 +377,10 @@ pub struct Grants<P = u16> {
     pub state: bool,
     /// `wasi:sockets`.
     pub sockets: Sockets<P>,
-    /// `wasi:http/client`: the hosts it sends requests to.
-    pub http: Vec<String>,
+    /// `wasi:http/client`: the authorities it sends requests to, each over `https`, at its port or
+    /// at 443 where it states none.
+    #[serde_as(as = "Vec<DisplayFromStr>")]
+    pub http: Vec<Authority>,
     /// `locket:proc`: the programs it runs, by name.
     pub proc: Vec<String>,
     /// The names of the P-256 keys it holds itself, each sealed to each of its hosts as the setting
@@ -408,6 +413,51 @@ impl<P> Default for Grants<P> {
             containers: BTreeMap::new(),
         }
     }
+}
+
+impl<P: Schema> Schema for Grants<P> {
+    /// The shape the derive writes, each authority of `http` as its text.
+    const SCHEMA: &'static NamedType = &NamedType {
+        name: "Grants",
+        ty: &DataModelType::Struct(&[
+            &NamedValue {
+                name: "filesystem",
+                ty: <BTreeMap<String, Mode>>::SCHEMA,
+            },
+            &NamedValue {
+                name: "state",
+                ty: bool::SCHEMA,
+            },
+            &NamedValue {
+                name: "sockets",
+                ty: <Sockets<P>>::SCHEMA,
+            },
+            &NamedValue {
+                name: "http",
+                ty: <Vec<String>>::SCHEMA,
+            },
+            &NamedValue {
+                name: "proc",
+                ty: <Vec<String>>::SCHEMA,
+            },
+            &NamedValue {
+                name: "keys",
+                ty: <Vec<String>>::SCHEMA,
+            },
+            &NamedValue {
+                name: "audiences",
+                ty: <Vec<String>>::SCHEMA,
+            },
+            &NamedValue {
+                name: "topics",
+                ty: <BTreeMap<TopicName, Mode>>::SCHEMA,
+            },
+            &NamedValue {
+                name: "containers",
+                ty: <BTreeMap<TopicName, Mode>>::SCHEMA,
+            },
+        ]),
+    };
 }
 
 impl<P> Grants<P> {
@@ -614,14 +664,14 @@ impl Declaration {
         }
     }
 
-    /// Returns whether `principal` may write `key` of `topic`, where it is granted the topic:
-    /// the operator any key; a component a key its host may write by the rule of the topic's
-    /// event ([`Event::writes`]), and any key of a topic that is not one of locket's own.
-    pub fn writes(&self, principal: &Principal, topic: &TopicName, key: &str) -> bool {
-        match principal {
-            Principal::Operator => true,
-            Principal::Component(placement) => crate::writes(self, &placement.host, topic, key),
-        }
+    /// Returns whether `principal` may append `put`, where it is granted its topic. Of one of
+    /// locket's own topics, a put's value is its topic's event and its key the event's own, and
+    /// a removal has no value; the operator writes any key, a component a key its host may
+    /// write by the rule of the topic's event ([`Event::writes`]). Any put of another topic is
+    /// written.
+    pub fn writes(&self, principal: &Principal, put: &Put) -> bool {
+        let host = principal.placement().map(|placement| &placement.host);
+        crate::writes(self, host, put)
     }
 
     /// Returns every container a component is granted.
@@ -736,6 +786,37 @@ mod tests {
 
     /// The hostname `guest`'s modules serve, on the public ports 25 and 443.
     const MAIL: Hostname = Hostname::from_static("mail.example.org");
+
+    #[test]
+    fn the_grants_schema_names_each_field_of_the_grants() {
+        let Grants::<u16> {
+            filesystem: _,
+            state: _,
+            sockets: _,
+            http: _,
+            proc: _,
+            keys: _,
+            audiences: _,
+            topics: _,
+            containers: _,
+        } = Grants::default();
+        let DataModelType::Struct(fields) = <Grants<u16>>::SCHEMA.ty else {
+            panic!("the grants are a struct");
+        };
+        let names: Vec<&str> = fields.iter().map(|field| field.name).collect();
+        let stated = [
+            "filesystem",
+            "state",
+            "sockets",
+            "http",
+            "proc",
+            "keys",
+            "audiences",
+            "topics",
+            "containers",
+        ];
+        assert_eq!(names, stated);
+    }
 
     /// The component that handles `wasi:http/handler`, on `cloud` and `guest`.
     const PROXY: Name = Name::from_static("reverse-proxy");
@@ -932,14 +1013,36 @@ mod tests {
         })
     }
 
+    /// Returns the put of `value` as `key` of `topic`: its removal where there is none.
+    fn put(topic: &TopicName, key: &str, value: Option<Vec<u8>>) -> Put {
+        Put {
+            topic: topic.clone(),
+            key: key.to_owned(),
+            value,
+            when: None,
+        }
+    }
+
     #[test]
     fn a_hosts_status_and_switch_are_written_by_that_host_alone() {
         let declaration = crate::test::declaration();
-        for topic in [Status::TOPIC, Switch::TOPIC] {
-            for host in [CLOUD, GUEST, LAPTOP] {
-                for key in [CLOUD, GUEST, LAPTOP] {
-                    let writes = declaration.writes(&kernel(&host), &topic, key.as_str());
-                    assert_eq!(writes, host == key, "{host} writes `{key}` of `{topic}`");
+        let switch = |host: &Name| Switch {
+            host: host.clone(),
+            serial: declaration.serial,
+            system: None,
+            stage: nix::Stage::Fetching,
+        };
+        for host in [CLOUD, GUEST, LAPTOP] {
+            for key in [CLOUD, GUEST, LAPTOP] {
+                let puts = [
+                    Put::set(&crate::test::status(&declaration, &key)),
+                    Put::delete::<Status>(&key),
+                    Put::set(&switch(&key)),
+                    Put::delete::<Switch>(&key),
+                ];
+                for put in puts {
+                    let writes = declaration.writes(&kernel(&host), &put);
+                    assert_eq!(writes, host == key, "{host}: `{key}` of `{}`", put.topic);
                 }
             }
         }
@@ -956,7 +1059,12 @@ mod tests {
             .path;
         let unstated = built("elsewhere", Platform::Aarch64Linux).derivation.path;
         let writes = |declaration: &Declaration, host: &Name, key: &nix::StorePath| {
-            declaration.writes(&kernel(host), &Build::TOPIC, &key.to_string())
+            let build = Build {
+                derivation: key.clone(),
+                serial: declaration.serial,
+                stage: nix::BuildStage::Building,
+            };
+            declaration.writes(&kernel(host), &Put::set(&build))
         };
         for (host, key, written) in [
             (GUEST, &linux, true),
@@ -984,11 +1092,41 @@ mod tests {
             (Signed::TOPIC, "cloud"),
         ] {
             assert!(
-                !declaration.writes(&kernel(&CLOUD), &topic, key),
+                !declaration.writes(&kernel(&CLOUD), &put(&topic, key, None)),
                 "`{key}` of `{topic}`"
             );
         }
-        assert!(declaration.writes(&kernel(&CLOUD), &Diagnostic::TOPIC, ""));
+        assert!(declaration.writes(&kernel(&CLOUD), &put(&Diagnostic::TOPIC, "", None)));
+    }
+
+    #[test]
+    fn a_put_whose_value_is_not_its_keys_event_is_written_by_nobody() {
+        let declaration = crate::test::declaration();
+        let guest = crate::encode(&crate::test::status(&declaration, &GUEST));
+        let line = crate::encode(&Diagnostic {
+            component: SITE,
+            line: String::from("a line"),
+            lost: 0,
+        });
+        for principal in [kernel(&GUEST), Principal::Operator] {
+            let honest = put(&Status::TOPIC, "guest", Some(guest.clone()));
+            assert!(declaration.writes(&principal, &honest), "{principal}");
+            for refused in [
+                put(&Status::TOPIC, "cloud", Some(guest.clone())),
+                put(&Status::TOPIC, "guest", Some(vec![0xff])),
+                put(&Status::TOPIC, "guest", Some(line.clone())),
+                put(&Diagnostic::TOPIC, "guest", Some(line.clone())),
+            ] {
+                assert!(
+                    !declaration.writes(&principal, &refused),
+                    "{principal}: `{}` of `{}`",
+                    refused.key,
+                    refused.topic
+                );
+            }
+        }
+        let published = put(&Diagnostic::TOPIC, "", Some(line));
+        assert!(declaration.writes(&kernel(&GUEST), &published));
     }
 
     #[test]
@@ -996,9 +1134,10 @@ mod tests {
         let declaration = crate::test::declaration();
         let notes = TopicName::from_static("site:notes@1");
         for (topic, key) in [(Status::TOPIC, "guest"), (Build::TOPIC, "anything")] {
-            assert!(declaration.writes(&Principal::Operator, &topic, key));
+            assert!(declaration.writes(&Principal::Operator, &put(&topic, key, None)));
         }
-        assert!(declaration.writes(&kernel(&GUEST), &notes, "cloud"));
+        let note = put(&notes, "cloud", Some(vec![1]));
+        assert!(declaration.writes(&kernel(&GUEST), &note));
     }
 
     #[test]

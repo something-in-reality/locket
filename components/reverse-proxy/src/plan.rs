@@ -160,7 +160,7 @@ mod tests {
     use locket::schema::certificate::OrderError;
     use locket::schema::log::{Item, Offset};
     use locket::schema::test::{CLOUD, GUEST, HOSTNAME, declaration};
-    use locket::schema::{Event, Placement, Principal};
+    use locket::schema::{Event, Placement, Principal, Retention};
 
     use super::*;
 
@@ -336,6 +336,70 @@ mod tests {
             ending.take,
             [(order(1, OrderStage::Ordering), When::Absent)]
         );
+    }
+
+    /// Returns the period `topic` keeps an event for, in milliseconds.
+    fn kept(topic: &locket::schema::TopicName) -> u64 {
+        let kept = (locket::schema::retention().into_iter())
+            .find_map(|(kept, retention)| (kept == *topic).then_some(retention));
+        let Some(Retention::Period(seconds)) = kept else {
+            panic!("`{topic}` keeps a period: {kept:?}");
+        };
+        seconds * 1000
+    }
+
+    #[test]
+    fn a_name_is_ordered_again_a_third_of_its_topics_periods_before_its_events_expire() {
+        let issued = certificate(&CLOUD, (2026, 1, 1), (2026, 4, 1));
+        let certificates = table(&[(2, edge(&CLOUD), NOW, issued)]);
+        let orders = table(&[(3, edge(&CLOUD), NOW, order(1, OrderStage::Done(Ok(()))))]);
+        let planned = planned(&CLOUD, &certificates, &orders, NOW);
+        let renewal = planned.wake.expect("a renewal");
+        for topic in [Certificate::TOPIC, Order::TOPIC] {
+            let period = kept(&topic);
+            assert!(
+                renewal + period / 3 <= NOW + period,
+                "`{topic}` renewed at {renewal}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_order_removed_from_its_topic_is_none_in_flight() {
+        let challenged = order(2, OrderStage::Challenged { digest: DIGEST });
+        let mut orders = table(&[(4, edge(&CLOUD), NOW, challenged)]);
+        let removal = Record {
+            topic: Order::TOPIC,
+            offset: Offset::from(6),
+            key: HOSTNAME.to_string(),
+            value: None,
+            author: edge(&CLOUD),
+            time: NOW,
+        };
+        orders.apply(Item::Event(removal)).expect("a removal");
+        let planned = planned(&GUEST, &Table::default(), &orders, NOW + MINUTE);
+        assert_eq!(planned.answer, BTreeMap::new());
+        let ordering = order(1, OrderStage::Ordering);
+        assert_eq!(planned.take, [(ordering, When::Absent)]);
+    }
+
+    #[test]
+    fn a_certificate_removed_from_its_topic_is_no_certificate_and_its_name_is_ordered_again() {
+        let held = certificate(&CLOUD, (2025, 12, 1), (2026, 3, 1));
+        let mut certificates = table(&[(2, edge(&CLOUD), NOW, held.clone())]);
+        let removal = Record {
+            topic: Certificate::TOPIC,
+            offset: Offset::from(5),
+            key: held.key().to_string(),
+            value: None,
+            author: edge(&CLOUD),
+            time: NOW,
+        };
+        certificates.apply(Item::Event(removal)).expect("a removal");
+        let planned = planned(&CLOUD, &certificates, &Table::default(), NOW);
+        assert_eq!(planned.serve, BTreeMap::new());
+        let ordering = order(1, OrderStage::Ordering);
+        assert_eq!(planned.take, [(ordering, When::Absent)]);
     }
 
     #[test]

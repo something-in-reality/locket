@@ -12,6 +12,7 @@ use http_body_util::{BodyExt as _, Full};
 use kernel::{HttpRequest, HttpResponse, Io};
 use parking_lot::Mutex;
 use schema::Name;
+use wasmtime_wasi::HostWallClock as _;
 use wasmtime_wasi_http::{Error, RequestOptions};
 
 use crate::acme::{ACME, Directory};
@@ -98,10 +99,11 @@ impl Internet {
             Vendor::Cloudflare => Some(vendors.cloudflare.lock().answer(request)),
             Vendor::Github => Some(vendors.github.lock().answer(request)),
             Vendor::Google => {
+                let now = self.hosts.upgrade()?.clock.now();
                 let (answer, made) = {
                     let mut google = vendors.google.lock();
                     let before: Vec<String> = google.instances.keys().cloned().collect();
-                    let answer = google.answer(request);
+                    let answer = google.answer(request, now);
                     let made: Vec<String> = (google.instances.keys())
                         .filter(|instance| !before.contains(instance))
                         .cloned()

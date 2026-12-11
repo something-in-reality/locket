@@ -49,7 +49,11 @@ let
       )
     );
 
-  readers = lib.filterAttrs (_: service: reads service != [ ]) config.systemd.services;
+  # The services a written secret starts or restarts: each that reads one and is no template,
+  # which has no instance to start.
+  readers = lib.filterAttrs (
+    unit: service: reads service != [ ] && !lib.hasSuffix "@" unit
+  ) config.systemd.services;
 
   verb = service: if lib.elem "multi-user.target" service.wantedBy then "restart" else "try-restart";
 

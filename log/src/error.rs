@@ -33,6 +33,18 @@ pub enum Error {
         /// The key.
         key: String,
     },
+    /// The leader refused the request by a declaration older than the one this host holds, and
+    /// may admit it once it applies this host's.
+    #[error("refused by a declaration older than serial {held}")]
+    Stale {
+        /// The serial of the declaration the leader judged by; `None` where it held none.
+        judged: Option<u64>,
+        /// The serial of the declaration this host holds.
+        held: u64,
+        /// The leader's refusal.
+        #[source]
+        refusal: Box<Error>,
+    },
     /// No log host that leads answered in time. An append that ends so may still be appended.
     #[error("log unavailable")]
     Unavailable(#[source] Box<dyn std::error::Error + Send + Sync>),
@@ -56,9 +68,10 @@ impl Error {
 
 impl Transient for Error {
     /// Returns whether the operation may succeed if retried as it is: no log host that leads
-    /// answered. A refusal and a store's failure stand.
+    /// answered, or the leader judged it by an older declaration than this host's. Any other
+    /// refusal and a store's failure stand.
     fn is_transient(&self) -> bool {
-        matches!(self, Error::Unavailable(_))
+        matches!(self, Error::Unavailable(_) | Error::Stale { .. })
     }
 }
 
@@ -82,7 +95,7 @@ impl From<schema::log::Error> for Error {
 /// An error as a log host answers it; each text is that host's report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Failure {
-    /// As [`Error::PermissionDenied`].
+    /// As [`Error::PermissionDenied`], by the declaration of serial `serial`.
     PermissionDenied {
         /// Who asked.
         author: Principal,
@@ -90,8 +103,10 @@ pub(crate) enum Failure {
         topic: TopicName,
         /// How it asked to reach it.
         how: Mode,
+        /// The serial of the declaration the leader judged by; `None` where it held none.
+        serial: Option<u64>,
     },
-    /// As [`Error::KeyDenied`].
+    /// As [`Error::KeyDenied`], by the declaration of serial `serial`.
     KeyDenied {
         /// Who asked.
         author: Principal,
@@ -99,6 +114,8 @@ pub(crate) enum Failure {
         topic: TopicName,
         /// The key.
         key: String,
+        /// The serial of the declaration the leader judged by; `None` where it held none.
+        serial: Option<u64>,
     },
     /// As [`Error::Rejected`].
     Rejected(String),
@@ -116,6 +133,39 @@ impl Failure {
     pub(crate) fn store(error: &(dyn std::error::Error + 'static)) -> Failure {
         Failure::Store(schema::Report::new(error).to_string())
     }
+
+    /// Returns the failure as a host that holds the declaration of serial `held` reads it: a
+    /// refusal the leader judged by an older declaration, or by none, as [`Error::Stale`]; any
+    /// other as the error it is.
+    pub(crate) fn read(self, held: Option<u64>) -> Error {
+        let (error, judged) = match self {
+            Failure::PermissionDenied {
+                author,
+                topic,
+                how,
+                serial,
+            } => (Error::PermissionDenied { author, topic, how }, serial),
+            Failure::KeyDenied {
+                author,
+                topic,
+                key,
+                serial,
+            } => (Error::KeyDenied { author, topic, key }, serial),
+            Failure::Rejected(reason) => return Error::Rejected(reason),
+            Failure::Unavailable(reason) | Failure::Leaderless(reason) => {
+                return Error::unavailable(reason);
+            }
+            Failure::Store(reason) => return Error::Store(io::Error::other(reason)),
+        };
+        match held {
+            Some(held) if judged < Some(held) => Error::Stale {
+                judged,
+                held,
+                refusal: Box::new(error),
+            },
+            _ => error,
+        }
+    }
 }
 
 impl From<fjall::Error> for Failure {
@@ -130,34 +180,61 @@ impl From<io::Error> for Failure {
     }
 }
 
-impl From<Failure> for Error {
-    fn from(failure: Failure) -> Self {
-        match failure {
-            Failure::PermissionDenied { author, topic, how } => {
-                Error::PermissionDenied { author, topic, how }
-            }
-            Failure::KeyDenied { author, topic, key } => Error::KeyDenied { author, topic, key },
-            Failure::Rejected(reason) => Error::Rejected(reason),
-            Failure::Unavailable(reason) | Failure::Leaderless(reason) => {
-                Error::unavailable(reason)
-            }
-            Failure::Store(reason) => Error::Store(io::Error::other(reason)),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[test]
-    fn only_an_unanswered_log_is_transient() {
-        let topic = TopicName::from_static("test:notes@1");
+    fn a_refusal_by_an_older_declaration_than_the_hosts_is_stale_and_any_other_stands() {
+        let refusal = |serial| Failure::KeyDenied {
+            author: Principal::Operator,
+            topic: TopicName::from_static("test:notes@1"),
+            key: String::from("a"),
+            serial,
+        };
+        let read = [
+            (None, None),
+            (Some(2), None),
+            (None, Some(2)),
+            (Some(1), Some(2)),
+            (Some(2), Some(2)),
+            (Some(3), Some(2)),
+        ]
+        .map(|(judged, held)| match refusal(judged).read(held) {
+            Error::Stale {
+                judged,
+                held,
+                refusal,
+            } if matches!(*refusal, Error::KeyDenied { .. }) => Some((judged, held)),
+            Error::KeyDenied { .. } => None,
+            error => panic!("a refusal: {error}"),
+        });
+        let stale = [None, None, Some((None, 2)), Some((Some(1), 2)), None, None];
+        assert_eq!(read, stale);
+        let granted = Failure::PermissionDenied {
+            author: Principal::Operator,
+            topic: TopicName::from_static("test:notes@1"),
+            how: Mode::Read,
+            serial: Some(1),
+        };
+        assert_matches!(granted.read(Some(2)), Error::Stale { .. });
+    }
+
+    #[test]
+    fn an_unanswered_log_and_a_stale_refusal_alone_are_transient() {
+        let denied = || Error::PermissionDenied {
+            author: Principal::Operator,
+            topic: TopicName::from_static("test:notes@1"),
+            how: Mode::Write,
+        };
         let errors = [
-            Error::PermissionDenied {
-                author: Principal::Operator,
-                topic,
-                how: Mode::Write,
+            denied(),
+            Error::Stale {
+                judged: Some(1),
+                held: 2,
+                refusal: Box::new(denied()),
             },
             Error::unavailable("no log host answered"),
             Error::Rejected(String::from("refused")),
@@ -165,6 +242,6 @@ mod tests {
             Error::Store(io::Error::other("failed")),
         ];
         let transient = errors.map(|error| error.is_transient());
-        assert_eq!(transient, [false, true, false, false, false]);
+        assert_eq!(transient, [false, true, true, false, false, false]);
     }
 }

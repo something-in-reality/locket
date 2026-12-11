@@ -28,6 +28,8 @@ blake3.workspace = true
 jiff.workspace = true
 # `Topic` through its `Display` and `FromStr`, and a grant's words in `component.toml`.
 serde_with.workspace = true
+# The authorities an `http` grant reaches.
+http.workspace = true
 # The values of the providers' and `deploy`'s interfaces, generated from their WIT.
 wit-bindgen.workspace = true
 

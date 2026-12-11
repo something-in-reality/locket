@@ -1,6 +1,9 @@
-//! `locket:certificate@2`: each edge's certificate of each name it serves; and `locket:order@1`:
+//! `locket:certificate@3`: each edge's certificate of each name it serves; and `locket:order@2`:
 //! the ACME order of a name's next certificate, of which one is in flight at a time across the
 //! edges. `reverse-proxy` publishes both.
+//!
+//! Both topics keep an event for a certificate's lifetime: an edge orders and renews each name it
+//! serves within it, and the certificate and order of a name no edge serves any more expire.
 //!
 //! A certificate's private key derives on its host, from `reverse-proxy`'s key there and the
 //! name, so a certificate is its edge's alone, and every edge orders its own. The CA may connect
@@ -61,7 +64,7 @@ impl FromStr for Key {
 }
 
 impl Event for Certificate {
-    const TOPIC: TopicName = TopicName::from_static("locket:certificate@2");
+    const TOPIC: TopicName = TopicName::from_static("locket:certificate@3");
     type Key = Key;
 
     fn key(&self) -> Key {
@@ -130,7 +133,7 @@ pub enum OrderStage {
 pub struct OrderError(pub String);
 
 impl Event for Order {
-    const TOPIC: TopicName = TopicName::from_static("locket:order@1");
+    const TOPIC: TopicName = TopicName::from_static("locket:order@2");
     type Key = Hostname;
 
     fn key(&self) -> Hostname {

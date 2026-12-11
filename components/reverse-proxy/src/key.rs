@@ -14,6 +14,8 @@
 //! - [`RELAY`], the relay's certificate's: `iroh-relay`, a program of the host, reads the key
 //!   it terminates TLS with from a file, which the component writes.
 
+use std::sync::Arc;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use locket::setting;
@@ -132,8 +134,11 @@ impl rustls::sign::SigningKey for Named {
 }
 
 impl rustls::sign::Signer for Named {
+    /// Returns the signature of `message`, or the failure as [`rustls::Error::Other`]: the
+    /// edge's own, which ends the handshake.
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rustls::Error> {
-        Named::sign(self, message).map_err(|error| rustls::Error::General(error.to_string()))
+        let other = |error| rustls::Error::Other(rustls::OtherError(Arc::new(error)));
+        Named::sign(self, message).map_err(other)
     }
 
     fn scheme(&self) -> SignatureScheme {

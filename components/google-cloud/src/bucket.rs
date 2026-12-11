@@ -116,7 +116,10 @@ pub(crate) fn access(
         "audience": audience,
         "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
         "token_url": EXCHANGE,
-        "credential_source": { "file": format!("{}/token", bucket.directory) },
+        "credential_source": {
+            "file": format!("{}/token", bucket.directory),
+            "format": { "type": "text" },
+        },
     });
     BucketAccess {
         host: bucket.host.clone(),

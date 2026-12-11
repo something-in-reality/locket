@@ -109,7 +109,7 @@ pub(crate) async fn admit(admitted: Rc<Admitted>, port: u16) -> Error {
             }
         });
     }
-    Error::Connection(format!("listener on port {port} ended").into())
+    Error::connection(format!("listener on port {port} ended"))
 }
 
 /// Writes the certificate `chain` of the relay's name and its private key `key` into the state

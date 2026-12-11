@@ -1,4 +1,4 @@
-memory = "64 MiB"
+memory = "256 MiB"
 runs = ["edge", "hostnames"]
 
 [settings]
@@ -13,4 +13,4 @@ keys = ["account-key", "relay-key"]
 state = true
 sockets = { listen = [80, 443], loopback = ["relay-access"], connect = ["127.0.0.1:7843"], hostnames = true }
 http = ["acme-v02.api.letsencrypt.org"]
-topics = { "locket:declaration@3" = "read", "locket:certificate@2" = "write", "locket:order@1" = "write" }
+topics = { "locket:declaration@3" = "read", "locket:certificate@3" = "write", "locket:order@2" = "write" }

@@ -148,7 +148,7 @@ none (`locket:log`), a package of locket's is written as WASI's are.
 | `wasi:clocks`, `wasi:random`, `wasi:cli` | The kernel | Nothing: every component has them |
 | `wasi:sockets` | The kernel | Ports it listens on, addresses it reaches, or the declaration's hostnames |
 | `wasi:filesystem` | The kernel | Directories of the host, or one of its own that its host keeps |
-| `wasi:http/client` | The kernel | Hosts it calls; a name that resolves to a local address is refused |
+| `wasi:http/client` | The kernel | Authorities it calls over `https`, on 443 or the port stated; a name that resolves to a local address is refused |
 | `wasi:config/store` | The kernel | Its settings |
 | `locket:identity` | The kernel | Audiences it may ask a token for |
 | `locket:log` | `log` | Topics, each to read or to write |
@@ -203,8 +203,8 @@ runs exactly what the newest signed declaration states.
   values is a QUIC stream of its own. The log has a protocol of its own beside it.
 - An endpoint is a member where the declaration lists its key or its key is the locket's; a
   host that holds no declaration has the locket's key as its one member. A connection is
-  accepted from a member alone. A request is admitted by its route, a declaration by its
-  signature.
+  accepted from a member alone, and a member holds a bounded number at once. A request is
+  admitted by its route, a declaration by its signature.
 - The kernel is itself a component: it reads `locket:declaration`, publishes `locket:status`
   and its components' standard error as `locket:diagnostic`.
 - It knows nothing of nix, of vendors, or of what a topic holds. WIT is the boundary between a
@@ -225,18 +225,22 @@ runs exactly what the newest signed declaration states.
   event a newer has replaced.
 - A put may hold only while its key is absent or its newest event is the one read; otherwise
   the append is answered with the conflict, which names the key's newest offset.
-- An append answers once and classes its failure. A read, a subscription or a key's newest,
-  waits for the log and resumes itself; a caller that needs a deadline states it.
+- An append answers once and classes its failure. A refusal names the serial of the
+  declaration the leader judged by; a host that holds a newer one answers it `retry`. A read, a
+  subscription or a key's newest, waits for the log and resumes itself; a caller that needs a
+  deadline states it.
 - An event's type states which host may write a key, as a function of the declaration: a
   host its own status and switch, a platform's builder a build, an edge a certificate and an
-  order. The leader refuses any other put, as it refuses one with no grant.
+  order. A put's value is its topic's event and its key the event's own; a removal is admitted
+  by its key. The leader refuses any other put, as it refuses one with no grant.
 - A topic states its *retention*: forever, a period, or *compaction* (the newest of each key).
   An event that expires as its key's newest is followed by its removal.
 - The store is fjall; openraft replicates it. The declaration's `log` hosts are the membership,
   and the leader converges on that list whenever it differs. The first of them, by name, begins
   the log once every member answers and none holds one. Every other host is a client.
 - An event's value is postcard of one type of `schema`. A topic's name carries its major
-  version, a changed shape is a new name, and a test pins each type's structural hash.
+  version, a changed shape is a new name, and a test pins each type's structural hash, with
+  those of the log's records and of what two kernels send.
 
 | Topic | Key | Holds | Retention | Producer |
 |---|---|---|---|---|
@@ -244,9 +248,9 @@ runs exactly what the newest signed declaration states.
 | `locket:build` | A derivation | A build's serial, stage and outcome | A period | `nix` |
 | `locket:switch` | A host | A switch's serial, stage and outcome | A period | `nixos`, `nix-darwin` |
 | `locket:status` | A host | What its kernel runs, and its addresses | Compacted | `kernel` |
-| `locket:diagnostic` | none | A line a component wrote to standard error, and how many were lost before it | A period | `kernel` |
-| `locket:certificate` | A host and a hostname | That edge's certificate chain | Compacted | `reverse-proxy` |
-| `locket:order` | A hostname | The order in flight for the name: its attempt and stage | Compacted | `reverse-proxy` |
+| `locket:diagnostic` | none | A line a component wrote to standard error, and how many were lost before it; its host is its author's | A period | `kernel` |
+| `locket:certificate` | A host and a hostname | That edge's certificate chain | A certificate's lifetime | `reverse-proxy` |
+| `locket:order` | A hostname | The order in flight for the name: its attempt and stage | A certificate's lifetime | `reverse-proxy` |
 
 **Objects.** A *container* is a topic; an object is an event naming its content's hash and
 size. An `object` host keeps content by hash, on its disk or in the *bucket* its `objects`
@@ -317,7 +321,7 @@ did.
   log until it holds one. A host answers the hand with its addresses, by which an edge a person
   brings is known.
 - A failed build fails the deploy and changes no host. A deploy ends converged, or unfinished
-  when nothing has moved for ten minutes.
+  when nothing has moved for fifteen minutes, longer than a switch waits for its confirmation.
 - A machine's image is built by nix when a plan makes the machine, and sent with the change
   that makes it. The image is generic. A host's credential is a systemd credential in its
   credential store: on a volume its provider attaches, or a file the person who brings the
@@ -383,7 +387,12 @@ holds cargo to it.
   internet, each vendor and ACME are typed stand-ins that are always present; a test changes
   their state and reads what they did.
 - Time is the kernel's clock over tokio's paused one, and every key, address, fault and delay
-  derives from one seed. A test sleeps to let time pass and never advances the clock.
+  derives from one seed. A test sleeps to let time pass and never advances the clock. It runs
+  at each of several seeds, and a failure names the seed that replays it.
+- What a test changes it changes as a person does: a file, then a deploy. A declaration no
+  files state is signed by the test only where its name says what cannot be stated. A stand-in
+  refuses what the real thing would: a call it does not model, a token or a signature that
+  does not verify.
 - Pure logic is tested as a unit over the canonical locket's values, `schema::test`.
 - A test states one rule of the design, and its name is that rule as a clause. It asserts typed
   values and variants. Text is asserted only where a person reads it or the text is itself the

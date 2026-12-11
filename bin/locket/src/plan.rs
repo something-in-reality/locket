@@ -878,7 +878,8 @@ fn reached(grants: &Grants) -> String {
         parts.push(format!("connect {}", grants.sockets.connect.join(", ")));
     }
     if !grants.http.is_empty() {
-        parts.push(format!("http {}", grants.http.join(", ")));
+        let authorities = grants.http.iter().map(ToString::to_string);
+        parts.push(format!("http {}", listed(authorities.collect())));
     }
     if !grants.proc.is_empty() {
         parts.push(format!("proc {}", grants.proc.join(", ")));

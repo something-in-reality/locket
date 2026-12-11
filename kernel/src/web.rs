@@ -11,7 +11,7 @@
 
 use std::future::Future;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::Weak;
 
@@ -19,7 +19,8 @@ use bytes::Bytes;
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
-use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use http::uri::{Authority, Scheme};
+use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
 use http_body_util::{BodyExt, Full, StreamBody};
 use schema::Name;
 use serde::{Deserialize, Serialize};
@@ -279,31 +280,77 @@ pub trait Internet: Send + Sync + 'static {
 }
 
 /// Returns whether a connection to `host`, an address or a DNS name a grant states, may be made
-/// to `address`, one `host` resolved to: where `address` is not local ([`local`]), or `host` is
-/// `address` itself.
+/// to `address`, one `host` resolved to: where `address` is not [`local`], or `host` is `address`
+/// itself.
 pub(crate) fn reaches(host: &str, address: IpAddr) -> bool {
     let named = host.trim_start_matches('[').trim_end_matches(']');
     let named = named.parse::<IpAddr>().map(|named| named.to_canonical());
     !local(address) || named == Ok(address.to_canonical())
 }
 
-/// Returns whether `address`, as its canonical form, is loopback, link-local, private or
-/// unspecified: an address of the host itself or of its own networks.
+/// Returns whether `address` is local: an address of the host itself, of the networks it is on,
+/// or of no one host.
+///
+/// An IPv4 address is local where it is loopback (`127.0.0.0/8`), private (RFC 1918), link-local
+/// (`169.254.0.0/16`), shared (`100.64.0.0/10`, RFC 6598), of "this network" (`0.0.0.0/8`, the
+/// unspecified address among them), multicast or the broadcast address. An IPv6 address is local
+/// where it is loopback, unspecified, unique local (`fc00::/7`), link-local, multicast, or of
+/// NAT64's local-use prefix (`64:ff9b:1::/48`, RFC 8215); one that embeds an IPv4 address,
+/// IPv4-mapped (`::ffff:0:0/96`), IPv4-compatible (`::/96`) or of NAT64's well-known prefix
+/// (`64:ff9b::/96`, RFC 6052), is local where that address is.
 pub(crate) fn local(address: IpAddr) -> bool {
-    match address.to_canonical() {
-        IpAddr::V4(address) => {
-            address.is_loopback()
-                || address.is_link_local()
-                || address.is_private()
-                || address.is_unspecified()
-        }
-        IpAddr::V6(address) => {
-            address.is_loopback()
-                || address.is_unicast_link_local()
-                || address.is_unique_local()
-                || address.is_unspecified()
-        }
+    match address {
+        IpAddr::V4(address) => local_v4(address),
+        IpAddr::V6(address) => match embedded(address) {
+            Some(embedded) => local_v4(embedded),
+            None => {
+                let [first, second, third, ..] = address.segments();
+                address.is_unique_local()
+                    || address.is_unicast_link_local()
+                    || address.is_multicast()
+                    || (first, second, third) == (0x64, 0xff9b, 1)
+            }
+        },
     }
+}
+
+/// Returns whether the IPv4 address `address` is [`local`].
+fn local_v4(address: Ipv4Addr) -> bool {
+    let [first, second, ..] = address.octets();
+    address.is_loopback()
+        || address.is_private()
+        || address.is_link_local()
+        || (first == 100 && (second & 0xc0) == 64)
+        || first == 0
+        || address.is_multicast()
+        || address.is_broadcast()
+}
+
+/// Returns the IPv4 address `address` embeds, where it is IPv4-mapped, IPv4-compatible (the
+/// loopback and unspecified addresses among them) or of NAT64's well-known prefix.
+fn embedded(address: Ipv6Addr) -> Option<Ipv4Addr> {
+    const NAT64: [u16; 6] = [0x64, 0xff9b, 0, 0, 0, 0];
+    let segments = address.segments();
+    if segments[..6] == NAT64 {
+        let [.., a, b, c, d] = address.octets();
+        return Some(Ipv4Addr::new(a, b, c, d));
+    }
+    address.to_ipv4()
+}
+
+/// Returns whether `granted`, the authorities an `http` grant states, grant a request to `uri`:
+/// its scheme is `https`, and its host and port are one authority's, either's port 443 where it
+/// states none.
+pub(crate) fn grants(granted: &[Authority], uri: &Uri) -> bool {
+    let port = |authority: &Authority| authority.port_u16().unwrap_or(443);
+    let Some(requested) = uri.authority() else {
+        return false;
+    };
+    uri.scheme() == Some(&Scheme::HTTPS)
+        && granted.iter().any(|granted| {
+            granted.host().eq_ignore_ascii_case(requested.host())
+                && port(granted) == port(requested)
+        })
 }
 
 /// Sends `request` with `options` through `internet`: resolves its host once, where it is a
@@ -322,7 +369,7 @@ pub(crate) async fn send(
 ) -> Result<(HttpResponse, Io), Error> {
     let uri = request.uri();
     let host = uri.host().ok_or(Error::HttpRequestUriInvalid)?.to_owned();
-    let tls = uri.scheme() == Some(&http::uri::Scheme::HTTPS);
+    let tls = uri.scheme() == Some(&Scheme::HTTPS);
     let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     let resolved = match bare.parse::<IpAddr>() {
@@ -363,10 +410,11 @@ pub(crate) async fn fetch(
     Ok(response)
 }
 
-/// The hooks of a component's `wasi:http/client`: a request goes where its grant names the
-/// request's host, through the kernel's [`Internet`] ([`send`]), and is denied otherwise.
+/// The hooks of a component's `wasi:http/client`: a request goes where its grant [`grants`] it,
+/// through the kernel's [`Internet`] ([`send`]), and is denied otherwise.
 pub(crate) struct Client {
-    pub(crate) hosts: Vec<String>,
+    /// The authorities the component's `http` grant states.
+    pub(crate) granted: Vec<Authority>,
     /// What a request is sent through.
     pub(crate) internet: Arc<dyn Internet>,
 }
@@ -378,11 +426,7 @@ impl WasiHttpHooks for Client {
         options: Option<RequestOptions>,
         _: Box<dyn Future<Output = Result<(), Error>> + Send>,
     ) -> Sent {
-        let granted = request
-            .uri()
-            .host()
-            .is_some_and(|host| self.hosts.iter().any(|granted| granted == host));
-        if !granted {
+        if !grants(&self.granted, request.uri()) {
             return Box::new(async { Err(Error::HttpRequestDenied) });
         }
         let internet = Arc::clone(&self.internet);
@@ -421,11 +465,60 @@ pub(crate) fn add_handler_to_linker(
 mod tests {
     use std::net::IpAddr;
 
-    use super::reaches;
+    use http::Uri;
+    use http::uri::Authority;
+
+    use super::{grants, local, reaches};
 
     /// Returns `text` as an address.
     fn address(text: &str) -> IpAddr {
         text.parse().expect("an address")
+    }
+
+    #[test]
+    fn an_address_is_local_where_it_is_of_the_host_its_networks_or_no_one_host() {
+        let table = [
+            ("127.0.0.1", true),
+            ("127.255.0.1", true),
+            ("10.0.0.1", true),
+            ("172.16.0.1", true),
+            ("172.31.255.255", true),
+            ("192.168.1.1", true),
+            ("169.254.169.254", true),
+            ("100.64.0.1", true),
+            ("100.127.255.255", true),
+            ("0.0.0.0", true),
+            ("0.1.2.3", true),
+            ("224.0.0.1", true),
+            ("239.255.255.250", true),
+            ("255.255.255.255", true),
+            ("::1", true),
+            ("::", true),
+            ("fc00::1", true),
+            ("fd00::1", true),
+            ("fe80::1", true),
+            ("ff02::1", true),
+            ("::ffff:127.0.0.1", true),
+            ("::ffff:10.0.0.1", true),
+            ("::ffff:100.64.0.1", true),
+            ("::ffff:255.255.255.255", true),
+            ("::127.0.0.1", true),
+            ("64:ff9b::7f00:1", true),
+            ("64:ff9b::a9fe:a9fe", true),
+            ("64:ff9b::6440:1", true),
+            ("64:ff9b:1::8c52:7006", true),
+            ("140.82.112.6", false),
+            ("100.63.255.255", false),
+            ("100.128.0.1", false),
+            ("172.32.0.1", false),
+            ("1.1.1.1", false),
+            ("2606:50c0:8000::154", false),
+            ("::ffff:140.82.112.6", false),
+            ("64:ff9b::8c52:7006", false),
+        ];
+        for (text, expected) in table {
+            assert_eq!(local(address(text)), expected, "{text}");
+        }
     }
 
     #[test]
@@ -435,31 +528,43 @@ mod tests {
     }
 
     #[test]
-    fn a_name_reaches_no_loopback_link_local_private_or_unspecified_address() {
-        let local = [
+    fn a_name_reaches_no_local_address() {
+        for local in [
             "127.0.0.1",
             "::1",
-            "169.254.169.254",
-            "fe80::1",
-            "10.0.0.1",
-            "172.16.0.1",
-            "192.168.1.1",
-            "fd00::1",
-            "0.0.0.0",
-            "::",
-        ];
-        for local in local {
+            "100.64.0.1",
+            "::ffff:10.0.0.1",
+            "64:ff9b::7f00:1",
+        ] {
             assert!(!reaches("api.github.com", address(local)), "{local}");
         }
     }
 
     #[test]
-    fn a_name_reaches_no_local_address_mapped_into_ipv6() {
-        assert!(!reaches("api.github.com", address("::ffff:127.0.0.1")));
-        assert!(!reaches(
-            "api.github.com",
-            address("::ffff:169.254.169.254")
-        ));
+    fn an_http_grant_reaches_its_authority_over_https_alone() {
+        let granted = [
+            Authority::from_static("api.github.com"),
+            Authority::from_static("registry.example.org:8443"),
+            Authority::from_static("[::1]:9000"),
+        ];
+        let table = [
+            ("https://api.github.com/orgs", true),
+            ("https://API.GitHub.com/orgs", true),
+            ("https://api.github.com:443/orgs", true),
+            ("https://registry.example.org:8443/v2/", true),
+            ("https://[::1]:9000/", true),
+            ("http://api.github.com/orgs", false),
+            ("http://api.github.com:443/orgs", false),
+            ("https://api.github.com:8443/orgs", false),
+            ("https://registry.example.org/v2/", false),
+            ("http://registry.example.org:8443/v2/", false),
+            ("https://[::1]/", false),
+            ("https://api.cloudflare.com/client/v4/", false),
+        ];
+        for (uri, expected) in table {
+            let uri: Uri = uri.parse().expect("a URI");
+            assert_eq!(grants(&granted, &uri), expected, "{uri}");
+        }
     }
 
     #[test]

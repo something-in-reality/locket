@@ -4,13 +4,20 @@
 use std::assert_matches;
 use std::time::Duration;
 
-use locket_test::{Exit, LOCKET, Op, Refusal, Sim, Verb, expect, seeds};
+use http::Method;
+use locket_test::{Exit, LOCKET, Op, Refusal, Sim, Verb, each_seed, expect};
 use manifest::Bucket;
-use schema::Name;
 use schema::declaration::Signed;
-use schema::kernel::Status;
+use schema::kernel::{Declare, Status};
+use schema::log::Record;
+use schema::native;
+use schema::nix::Switch;
 use schema::test::{CLOUD, GUEST, LAPTOP};
+use schema::{Event as _, Name, Placement};
 use serde_json::json;
+
+/// The canonical locket's hosts, as `LOCKET` states them.
+const HOSTS: [Name; 3] = [LAPTOP, GUEST, CLOUD];
 
 /// The design's ten minutes: a deploy that sees nothing move for them ends unfinished.
 const TEN_MINUTES: Duration = Duration::from_secs(600);
@@ -114,390 +121,337 @@ hosts = ["cloud"]
 hostnames = ["example.org"]
 "#;
 
-#[tokio::test(start_paused = true)]
-async fn nothing_outside_the_locket_changes_before_consent() {
-    for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).start().await;
-        let outside = async || {
-            let writes = [
-                sim.cloudflare().writes(),
-                sim.github().writes(),
-                sim.google().writes(),
-            ];
-            let ops = [LAPTOP, GUEST, CLOUD].map(|host| sim.machine(&host).ops());
-            (writes, sim.events::<Signed>().await, ops)
-        };
-        let started = outside().await;
+/// Returns `locket deploy`, with `--yes` where `yes` is true.
+fn deploy(yes: bool) -> Verb {
+    Verb::Deploy { locket: None, yes }
+}
+
+/// Returns the kernel of `host`.
+fn kernel(host: Name) -> Placement {
+    Placement {
+        component: Name::from_static(native::KERNEL),
+        host,
+    }
+}
+
+/// What is outside the locket, as a deploy changes it: each vendor's writes, each declaration
+/// the log holds, and the operations of each host's machine.
+type Outside = ([Vec<(Method, String)>; 3], Vec<Record>, [Vec<Op>; 3]);
+
+/// Returns what is outside the locket of `sim`.
+async fn outside(sim: &Sim) -> Outside {
+    let writes = [
+        sim.cloudflare().writes(),
+        sim.github().writes(),
+        sim.google().writes(),
+    ];
+    let ops = HOSTS.map(|host| sim.host(&host).machine().ops());
+    (writes, sim.records(&Signed::TOPIC).await, ops)
+}
+
+#[test]
+fn nothing_outside_the_locket_changes_before_consent() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
+        let started = outside(&sim).await;
         sim.nix().change(&GUEST);
         let diff = sim.run(Verb::Diff { locket: None }).await;
         assert_matches!(diff.exit, Ok(Exit::Converged));
-        assert_eq!(outside().await, started);
-    }
+        assert_eq!(outside(&sim).await, started);
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_refusal_changes_nothing() {
-    let sim = Sim::builder(TWICE).undeclared().start().await;
-    let shown = sim
-        .run(Verb::Deploy {
-            locket: None,
-            yes: true,
-        })
-        .await;
-    assert_matches!(
-        shown.exit,
-        Err(Refusal::Manifest(manifest::Error::ServedTwice(_)))
-    );
-    assert_eq!(sim.cloudflare().writes(), []);
-    assert_eq!(sim.github().writes(), []);
+#[test]
+fn a_refusal_changes_nothing() {
+    each_seed(async || {
+        let sim = Sim::builder(TWICE).undeclared().start().await;
+        let ops = HOSTS.map(|host| sim.host(&host).machine().ops());
+        let shown = sim.run(deploy(true)).await;
+        assert_matches!(
+            shown.exit,
+            Err(Refusal::Manifest(manifest::Error::ServedTwice(_)))
+        );
+        let writes = [
+            sim.cloudflare().writes(),
+            sim.github().writes(),
+            sim.google().writes(),
+        ];
+        assert_eq!(writes, [Vec::new(), Vec::new(), Vec::new()]);
+        assert_eq!(HOSTS.map(|host| sim.host(&host).machine().ops()), ops);
+        let kept = HOSTS.map(|host| sim.host(&host).declaration());
+        assert_eq!(kept, [None, None, None]);
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_deploy_without_a_terminal_needs_yes() {
-    let sim = Sim::builder(LOCKET).undeclared().start().await;
-    let shown = sim
-        .run(Verb::Deploy {
-            locket: None,
-            yes: false,
-        })
-        .await;
-    assert_matches!(shown.exit, Err(Refusal::Unasked));
+#[test]
+fn a_deploy_without_a_terminal_needs_yes() {
+    each_seed(async || {
+        let sim = Sim::builder(LOCKET).undeclared().start().await;
+        let shown = sim.run(deploy(false)).await;
+        assert_matches!(shown.exit, Err(Refusal::Unasked));
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_deploy_the_person_declines_changes_nothing() {
-    for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).start().await;
-        let outside = async || {
-            let writes = [
-                sim.cloudflare().writes(),
-                sim.github().writes(),
-                sim.google().writes(),
-            ];
-            let ops = [LAPTOP, GUEST, CLOUD].map(|host| sim.machine(&host).ops());
-            (writes, sim.events::<Signed>().await, ops)
-        };
-        let started = outside().await;
+#[test]
+fn a_deploy_the_person_declines_changes_nothing() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
+        let started = outside(&sim).await;
         sim.nix().change(&GUEST);
         sim.type_line("n");
-        let shown = sim
-            .run(Verb::Deploy {
-                locket: None,
-                yes: false,
-            })
-            .await;
+        let shown = sim.run(deploy(false)).await;
         assert_matches!(shown.exit, Err(Refusal::Cancelled));
-        assert_eq!(outside().await, started);
-    }
+        assert_eq!(outside(&sim).await, started);
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn the_first_declaration_is_serial_one() {
-    for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).undeclared().start().await;
-        sim.run(Verb::Deploy {
-            locket: None,
-            yes: true,
-        })
-        .await;
+#[test]
+fn the_first_declaration_is_serial_one() {
+    each_seed(async || {
+        let sim = Sim::builder(LOCKET).undeclared().start().await;
+        sim.deploy().await;
         assert_eq!(sim.declaration().serial, 1);
-    }
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn an_unchanged_declaration_is_not_signed_again() {
-    for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).start().await;
-        let signed = sim.events::<Signed>().await;
-        assert_matches!(
-            sim.run(Verb::Deploy {
-                locket: None,
-                yes: true
-            })
-            .await
-            .exit,
-            Ok(Exit::Converged)
-        );
-        assert_eq!(sim.events::<Signed>().await, signed);
-    }
+#[test]
+fn an_unchanged_declaration_is_not_signed_again() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
+        let signed = sim.records(&Signed::TOPIC).await;
+        sim.deploy().await;
+        assert_eq!(sim.records(&Signed::TOPIC).await, signed);
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_first_deploy_hands_hosts_the_declaration_before_the_log() {
-    for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).undeclared().start().await;
-        assert_matches!(
-            sim.run(Verb::Deploy {
-                locket: None,
-                yes: true
-            })
-            .await
-            .exit,
-            Ok(Exit::Converged)
-        );
-        for host in [LAPTOP, GUEST, CLOUD] {
-            let kept = sim.kernel(&host).declaration().map(|kept| kept.serial);
+#[test]
+fn a_first_deploy_hands_each_host_the_declaration() {
+    each_seed(async || {
+        let sim = Sim::builder(LOCKET).undeclared().start().await;
+        sim.deploy().await;
+        for host in HOSTS {
+            let kept = sim.host(&host).declaration().map(|kept| kept.serial);
             assert_eq!(kept, Some(1));
         }
-    }
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_missed_first_hand_is_recovered() {
-    let logs = LOCKET.replace(r#"roles = ["builder"]"#, r#"roles = ["builder", "log"]"#);
-    for seed in seeds() {
-        let sim = Sim::builder(&logs).seed(seed).undeclared().start().await;
-        let deploy = || Verb::Deploy {
-            locket: None,
-            yes: true,
-        };
+#[test]
+fn a_missed_first_hand_is_recovered() {
+    each_seed(async || {
+        let logs = LOCKET.replace(r#"roles = ["builder"]"#, r#"roles = ["builder", "log"]"#);
+        let sim = Sim::builder(&logs).undeclared().start().await;
         for host in [LAPTOP, GUEST] {
-            sim.stop(&host).await;
+            sim.host(&host).stop().await;
         }
-        let first = sim.run(deploy()).await;
+        let first = sim.run(deploy(true)).await;
         assert_matches!(
             first.exit,
             Ok(Exit::Failed | Exit::Unfinished) | Err(Refusal::Unreachable(_))
         );
-        let kept = |host: &Name| sim.kernel(host).declaration().map(|kept| kept.serial);
+        let kept = |host: &Name| sim.host(host).declaration().map(|kept| kept.serial);
         assert_eq!(kept(&CLOUD), Some(1));
         for host in [LAPTOP, GUEST] {
-            sim.start(&host).await;
+            sim.host(&host).start().await;
             assert_eq!(kept(&host), None);
         }
-        assert_matches!(sim.run(deploy()).await.exit, Ok(Exit::Converged));
-        for host in [LAPTOP, GUEST, CLOUD] {
+        sim.deploy().await;
+        for host in HOSTS {
             assert_eq!(kept(&host), Some(1));
         }
-        let logged = sim.events::<Signed>().await;
-        assert_eq!(logged.len(), 1);
-    }
+        assert_eq!(sim.records(&Signed::TOPIC).await.len(), 1);
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_failed_build_fails_the_deploy_and_switches_no_host() {
-    for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).start().await;
-        let ops = [LAPTOP, GUEST, CLOUD].map(|host| sim.machine(&host).ops());
+#[test]
+fn a_failed_build_fails_the_deploy_and_switches_no_host() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
+        let ops = HOSTS.map(|host| sim.host(&host).machine().ops());
         let new = sim.nix().change(&GUEST);
         sim.nix().fail(&new.derivation.path);
-        let deploy = sim
-            .run(Verb::Deploy {
-                locket: None,
-                yes: true,
-            })
-            .await;
-        assert_matches!(deploy.exit, Ok(Exit::Failed));
-        assert_eq!(
-            [LAPTOP, GUEST, CLOUD].map(|host| sim.machine(&host).ops()),
-            ops
-        );
-    }
+        let deployed = sim.run(deploy(true)).await;
+        assert_matches!(deployed.exit, Ok(Exit::Failed));
+        assert_eq!(HOSTS.map(|host| sim.host(&host).machine().ops()), ops);
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_deploy_nothing_moves_for_ten_minutes_is_unfinished() {
-    for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).start().await;
+#[test]
+fn a_deploy_nothing_moves_for_ten_minutes_is_unfinished() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
         sim.nix().change(&GUEST);
         sim.nix().hold();
         let started = tokio::time::Instant::now();
-        assert_matches!(
-            sim.run(Verb::Deploy {
-                locket: None,
-                yes: true
-            })
-            .await
-            .exit,
-            Ok(Exit::Unfinished)
-        );
+        let deployed = sim.run(deploy(true)).await;
+        assert_matches!(deployed.exit, Ok(Exit::Unfinished));
         assert!(started.elapsed() >= TEN_MINUTES);
-    }
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn one_deploy_runs_at_a_time_on_a_machine() {
-    let sim = Sim::builder(LOCKET).undeclared().start().await;
-    let (first, second) = tokio::join!(
-        sim.run(Verb::Deploy {
-            locket: None,
-            yes: true
-        }),
-        sim.run(Verb::Deploy {
-            locket: None,
-            yes: true
-        })
-    );
-    assert_matches!(
-        (first.exit, second.exit),
-        (Ok(Exit::Converged), Err(Refusal::Locked(_)))
-            | (Err(Refusal::Locked(_)), Ok(Exit::Converged))
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_deploy_after_another_published_is_superseded() {
-    for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).undeclared().start().await;
-        sim.run(Verb::Deploy {
-            locket: None,
-            yes: true,
-        })
-        .await;
-        sim.nix().change(&GUEST);
-        let (first, second) = tokio::join!(
-            sim.run_from(
-                "first",
-                Verb::Deploy {
-                    locket: None,
-                    yes: true
-                }
-            ),
-            sim.run_from(
-                "second",
-                Verb::Deploy {
-                    locket: None,
-                    yes: true
-                }
-            ),
-        );
+#[test]
+fn one_deploy_runs_at_a_time_on_a_machine() {
+    each_seed(async || {
+        let sim = Sim::builder(LOCKET).undeclared().start().await;
+        let (first, second) = tokio::join!(sim.run(deploy(true)), sim.run(deploy(true)));
         assert_matches!(
             (first.exit, second.exit),
-            (Ok(_), Err(Refusal::Superseded)) | (Err(Refusal::Superseded), Ok(_))
+            (Ok(Exit::Converged), Err(Refusal::Locked(_)))
+                | (Err(Refusal::Locked(_)), Ok(Exit::Converged))
         );
-    }
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn the_command_learns_the_running_declaration_from_the_hosts() {
-    for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).start().await;
-        sim.declare(|_| ()).await;
-        let running = sim.declaration().serial;
+#[test]
+fn a_deploy_after_another_published_is_superseded() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
+        let serial = sim.declaration().serial;
+        let guest = sim.host(&GUEST);
+        guest.stop().await;
+        sim.nix().change(&CLOUD);
+        let another = async {
+            sim.until(async || (sim.declaration().serial > serial).then_some(()))
+                .await;
+            let another = sim.unstated(|declaration| declaration.serial += 1);
+            let declarations = sim.operator().log().topic::<Signed>();
+            declarations.publish(&another).await.expect("published");
+            sim.partition(&GUEST, &CLOUD);
+            guest.start().await;
+        };
+        let (deployed, ()) = tokio::join!(sim.run(deploy(true)), another);
+        sim.heal(&GUEST, &CLOUD);
+        assert_matches!(deployed.exit, Err(Refusal::Superseded));
+    });
+}
+
+#[test]
+fn the_command_learns_from_the_hosts_a_declaration_handed_to_them_alone() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
+        let running = sim.declaration().serial + 1;
+        let handed = sim.unstated(|declaration| declaration.serial = running);
+        for host in HOSTS {
+            let hand = Declare {
+                signed: handed.clone(),
+            };
+            let taken = sim.operator().call(&kernel(host), hand).await;
+            assert_matches!(taken, Ok(_));
+        }
         sim.nix().change(&GUEST);
-        sim.run(Verb::Deploy {
-            locket: None,
-            yes: true,
-        })
-        .await;
+        sim.deploy().await;
         assert_eq!(sim.declaration().serial, running + 1);
-    }
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn the_plan_shows_every_grant_and_each_providers_changes() {
-    let sim = Sim::builder(LOCKET).undeclared().start().await;
-    let shown = sim.run(Verb::Diff { locket: None }).await;
-    assert_matches!(shown.exit, Ok(Exit::Converged));
-    expect![[r#"
-        + host cloud: aarch64-linux, made by `google-cloud` in `acme` { machine-type = "c4a-standard-1", zone = "australia-southeast1-b" }
-        + host guest: aarch64-linux
-        + host laptop: aarch64-darwin
-        + component hypervisor: on laptop
-        + component kernel: on cloud, guest, laptop
-        + component log: on cloud, guest, laptop
-        + component nix: on guest, laptop
-        + component nix-darwin: on laptop
-        + component nixos: on cloud, guest
-        + component object: on cloud, guest, laptop
-        + component proc: on cloud, guest, laptop
-        + component reverse-proxy: on cloud
-        + component secrets: on cloud, guest, laptop
-        + component site: on cloud
-        + component ssh: on cloud, guest, laptop
-        + topic locket:build@2: keeps 30 days
-        + topic locket:certificate@2: compacted: keeps the newest of each key
-        + topic locket:declaration@3: keeps every event
-        + topic locket:diagnostic@2: keeps 30 days
-        + topic locket:order@1: compacted: keeps the newest of each key
-        + topic locket:status@4: compacted: keeps the newest of each key
-        + topic locket:switch@3: keeps 30 days
-        + hypervisor reaches filesystem /Library/Application Support/locket/guests write
-        + nix reaches filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@2 write, locket:declaration@3 read
-        + nix-darwin reaches filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@3 read, locket:switch@3 write
-        + nixos reaches filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, journalctl, systemd-bless-boot; topics locket:declaration@3 read, locket:switch@3 write
-        + reverse-proxy reaches state; listen 25350, 25349; loopback 25352; connect 127.0.0.1:25351; http acme.example.org; keys account-key, relay-key; topics locket:certificate@2 write, locket:declaration@3 read, locket:order@1 write
-        + secrets reaches filesystem /run/secrets write
-        + site reaches nothing
-        + google-cloud acme: machine cloud aarch64-linux { zone = "australia-southeast1-b", machine-type = "c4a-standard-1" }
-        + cloudflare example.org: example.org -> cloud, once it is made
-        + build app site: /nix/store/dpwr4m3frkjnzy0n4bmcyrd66kr74cgc-site.drv on aarch64-linux
-        + build system of cloud: /nix/store/3j66va3v1jai8v16s7jh0hr3y56ryh5m-system-cloud-1.drv on aarch64-linux
-        + build system of guest: /nix/store/3ld4qmacqz88jyindxdp4pz1w3smmhl6-system-guest-1.drv on aarch64-linux
-        + build system of laptop: /nix/store/pc38ikzx72b0vzymvh9f7qv9nxpca5q1-system-laptop-1.drv on aarch64-darwin
-        + bring in laptop: this Mac, its system built and activated here
-    "#]]
-    .assert_eq(&shown.text);
+#[test]
+fn the_plan_shows_every_grant_and_each_providers_changes() {
+    each_seed(async || {
+        let sim = Sim::builder(LOCKET).undeclared().start().await;
+        let shown = sim.run(Verb::Diff { locket: None }).await;
+        assert_matches!(shown.exit, Ok(Exit::Converged));
+        expect![[r#"
+            + host cloud: aarch64-linux, made by `google-cloud` in `acme` { machine-type = "c4a-standard-1", zone = "australia-southeast1-b" }
+            + host guest: aarch64-linux
+            + host laptop: aarch64-darwin
+            + component hypervisor: on laptop
+            + component kernel: on cloud, guest, laptop
+            + component log: on cloud, guest, laptop
+            + component nix: on guest, laptop
+            + component nix-darwin: on laptop
+            + component nixos: on cloud, guest
+            + component object: on cloud, guest, laptop
+            + component proc: on cloud, guest, laptop
+            + component reverse-proxy: on cloud
+            + component secrets: on cloud, guest, laptop
+            + component site: on cloud
+            + component ssh: on cloud, guest, laptop
+            + topic locket:build@2: keeps 30 days
+            + topic locket:certificate@3: keeps 90 days
+            + topic locket:declaration@3: keeps every event
+            + topic locket:diagnostic@3: keeps 30 days
+            + topic locket:order@2: keeps 90 days
+            + topic locket:status@4: compacted: keeps the newest of each key
+            + topic locket:switch@3: keeps 30 days
+            + hypervisor reaches filesystem /Library/Application Support/locket/guests write
+            + nix reaches filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@2 write, locket:declaration@3 read
+            + nix-darwin reaches filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@3 read, locket:switch@3 write
+            + nixos reaches filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, journalctl, systemd-bless-boot; topics locket:declaration@3 read, locket:switch@3 write
+            + reverse-proxy reaches state; listen 21685, 21684; loopback 21687; connect 127.0.0.1:21686; http acme.example.org; keys account-key, relay-key; topics locket:certificate@3 write, locket:declaration@3 read, locket:order@2 write
+            + secrets reaches filesystem /run/secrets write
+            + site reaches nothing
+            + google-cloud acme: machine cloud aarch64-linux { zone = "australia-southeast1-b", machine-type = "c4a-standard-1" }
+            + cloudflare example.org: example.org -> cloud, once it is made
+            + build app site: /nix/store/dpwr4m3frkjnzy0n4bmcyrd66kr74cgc-site.drv on aarch64-linux
+            + build system of cloud: /nix/store/3j66va3v1jai8v16s7jh0hr3y56ryh5m-system-cloud-1.drv on aarch64-linux
+            + build system of guest: /nix/store/3ld4qmacqz88jyindxdp4pz1w3smmhl6-system-guest-1.drv on aarch64-linux
+            + build system of laptop: /nix/store/pc38ikzx72b0vzymvh9f7qv9nxpca5q1-system-laptop-1.drv on aarch64-darwin
+            + bring in laptop: this Mac, its system built and activated here
+        "#]]
+        .assert_eq(&shown.text);
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn status_shows_each_hosts_serial_and_components() {
-    let sim = Sim::new(LOCKET).await;
-    for host in [LAPTOP, GUEST, CLOUD] {
-        sim.switched(&host, 1).await;
-    }
-    let status = Verb::Status {
-        locket: None,
-        watch: false,
-        long: false,
-    };
-    let shown = sim.run(status).await;
-    assert_matches!(shown.exit, Ok(Exit::Converged));
-    expect![[r#"
-        ✓ cloud: 1.0.0, serial 1, 9 of 9 components running
-        ✓ guest: 1.0.0, serial 1, 8 of 8 components running
-        ✓ laptop: 1.0.0, serial 1, 9 of 9 components running
-    "#]]
-    .assert_eq(&shown.text);
+#[test]
+fn status_shows_each_hosts_serial_and_components() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
+        for host in HOSTS {
+            sim.ended::<Switch>(&host, 1).await;
+        }
+        let status = Verb::Status {
+            locket: None,
+            watch: false,
+            long: false,
+        };
+        let shown = sim.run(status).await;
+        assert_matches!(shown.exit, Ok(Exit::Converged));
+        expect![[r#"
+            ✓ cloud: 1.0.0, serial 1, 9 of 9 components running
+            ✓ guest: 1.0.0, serial 1, 8 of 8 components running
+            ✓ laptop: 1.0.0, serial 1, 9 of 9 components running
+        "#]]
+        .assert_eq(&shown.text);
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_mac_running_deploy_is_brought_in() {
-    for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).undeclared().start().await;
-        assert_matches!(
-            sim.run(Verb::Deploy {
-                locket: None,
-                yes: true
-            })
-            .await
-            .exit,
-            Ok(Exit::Converged)
-        );
+#[test]
+fn a_mac_running_deploy_is_brought_in() {
+    each_seed(async || {
+        let sim = Sim::builder(LOCKET).undeclared().start().await;
+        sim.deploy().await;
         let declaration = sim.declaration();
-        let system = declaration.hosts[&LAPTOP]
-            .system
-            .clone()
-            .expect("a system")
-            .path;
+        let system = declaration.hosts[&LAPTOP].system.clone();
+        let system = system.expect("a system").path;
         let ops = [Op::Profile(system.clone()), Op::Activated(system)];
-        assert_eq!(sim.machine(&LAPTOP).ops(), ops);
-    }
+        assert_eq!(sim.host(&LAPTOP).machine().ops(), ops);
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn cost_notes_an_account_with_no_billing_export() {
-    let sim = Sim::new(LOCKET).await;
-    let shown = sim.run(Verb::Cost { locket: None }).await;
-    assert_matches!(shown.exit, Ok(Exit::Converged));
-    expect![[r#"
-        google-cloud acme
-          no billing export
-          help: name it in `accounts/google-cloud/acme.toml`
-    "#]]
-    .assert_eq(&shown.text);
+#[test]
+fn cost_notes_an_account_with_no_billing_export() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
+        let shown = sim.run(Verb::Cost { locket: None }).await;
+        assert_matches!(shown.exit, Ok(Exit::Converged));
+        expect![[r#"
+            google-cloud acme
+              no billing export
+              help: name it in `accounts/google-cloud/acme.toml`
+        "#]]
+        .assert_eq(&shown.text);
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_change_that_fails_stops_only_what_follows_from_it() {
-    for seed in seeds() {
+#[test]
+fn a_change_that_fails_stops_only_what_follows_from_it() {
+    each_seed(async || {
         let backup = Bucket {
             vendor: Name::from_static("google-cloud"),
             account: "acme".to_owned(),
             directory: "/run/buckets/backup".to_owned(),
         };
         let sim = Sim::builder(RELAYED)
-            .seed(seed)
             .write("accounts/google-cloud/acme.toml", BUCKETS)
             .evaluate(&CLOUD, move |evaluation| {
                 evaluation.buckets.insert("backup".to_owned(), backup);
@@ -508,44 +462,31 @@ async fn a_change_that_fails_stops_only_what_follows_from_it() {
             bucket["location"] = json!("US");
         }
         sim.nix().change(&GUEST);
-        let deploy = sim
-            .run(Verb::Deploy {
-                locket: None,
-                yes: true,
-            })
-            .await;
-        assert_matches!(deploy.exit, Ok(Exit::Failed));
+        let deployed = sim.run(deploy(true)).await;
+        assert_matches!(deployed.exit, Ok(Exit::Failed));
         let declaration = sim.declaration();
         assert_eq!(declaration.serial, 2);
-        for host in [LAPTOP, GUEST, CLOUD] {
+        for name in HOSTS {
+            let host = sim.host(&name);
             let status = Status {
-                addresses: sim.addresses(&host),
-                ..schema::test::status(&declaration, &host)
+                addresses: host.addresses(),
+                ..schema::test::status(&declaration, &name)
             };
-            assert_eq!(sim.kernel(&host).status(), status);
+            assert_eq!(host.status(), status);
         }
-    }
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_brought_edge_is_addressed_by_its_hand() {
-    for seed in seeds() {
-        let sim = Sim::builder(BROUGHT).seed(seed).undeclared().start().await;
-        let deploy = sim
-            .run(Verb::Deploy {
-                locket: None,
-                yes: true,
-            })
-            .await;
-        assert_matches!(deploy.exit, Ok(Exit::Converged));
-        let locket = schema::test::root(seed).child(&schema::test::LOCKET);
-        let address = sim
-            .addresses(&CLOUD)
-            .into_iter()
-            .next()
-            .expect("an address");
+#[test]
+fn a_brought_edge_is_addressed_by_its_hand() {
+    each_seed(async || {
+        let sim = Sim::builder(BROUGHT).undeclared().start().await;
+        sim.deploy().await;
+        let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
+        let address = sim.host(&CLOUD).addresses().into_iter().next();
+        let address = address.expect("an address");
         let record = json!({ "id": "r1", "zone_id": "z1", "type": "A", "name": "example.org",
             "content": address.to_string(), "ttl": 1, "comment": provider::owner(&locket.id()) });
         assert_eq!(sim.cloudflare().records, [record]);
-    }
+    });
 }

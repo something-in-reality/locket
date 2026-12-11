@@ -39,9 +39,10 @@ impl schema::log::Log for Log {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] where the component is not granted to write a put's topic or a
-    /// put is past the log's limits, and [`Error::Retry`] where no `log` host that leads
-    /// answered: the puts may still have been appended.
+    /// Returns [`Error::Reject`] where the component is not granted to write a put's topic, may
+    /// not write a put's key, or a put is past the log's limits; and [`Error::Retry`] where no
+    /// `log` host that leads answered, and the puts may still have been appended, or where the
+    /// leader refused them by an older declaration than the one the component's host holds.
     async fn append(&self, puts: Vec<Put>) -> Result<std::result::Result<Offset, Conflict>> {
         let puts = puts.into_iter().map(|put| wit::Put {
             topic: put.topic.to_string(),
@@ -63,7 +64,8 @@ impl schema::log::Log for Log {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] where the component is not granted to read the topic.
+    /// Returns [`Error::Reject`] where the component is not granted to read the topic by a
+    /// declaration as new as the one its host holds.
     async fn subscribe(&self, topic: &TopicName, key: Option<&str>, start: Start) -> Result<Items> {
         let start = match start {
             Start::All => wit::Start::All,

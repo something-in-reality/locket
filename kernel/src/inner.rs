@@ -334,7 +334,6 @@ impl Inner {
         }
         let mut lost = self.lost.lock();
         let diagnostic = Diagnostic {
-            host: self.host.clone(),
             component: component.clone(),
             line: line.to_owned(),
             lost: lost.remove(component).unwrap_or(0),

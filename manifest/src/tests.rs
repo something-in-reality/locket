@@ -419,7 +419,7 @@ fn the_fixture_declares_its_expected_declaration() {
                                         "locket:declaration@3",
                                     ): Read,
                                     TopicName(
-                                        "locket:diagnostic@2",
+                                        "locket:diagnostic@3",
                                     ): Write,
                                     TopicName(
                                         "locket:status@4",
@@ -1878,7 +1878,7 @@ fn the_fixture_declares_its_expected_declaration() {
                                     hostnames: true,
                                 },
                                 http: [
-                                    "acme-v02.api.letsencrypt.org",
+                                    acme-v02.api.letsencrypt.org,
                                 ],
                                 proc: [],
                                 keys: [
@@ -1888,18 +1888,18 @@ fn the_fixture_declares_its_expected_declaration() {
                                 audiences: [],
                                 topics: {
                                     TopicName(
-                                        "locket:certificate@2",
+                                        "locket:certificate@3",
                                     ): Write,
                                     TopicName(
                                         "locket:declaration@3",
                                     ): Read,
                                     TopicName(
-                                        "locket:order@1",
+                                        "locket:order@2",
                                     ): Write,
                                 },
                                 containers: {},
                             },
-                            memory: 67108864,
+                            memory: 268435456,
                         },
                         Name(
                             "secrets",
@@ -2051,19 +2051,23 @@ fn the_fixture_declares_its_expected_declaration() {
                             2592000,
                         ),
                         TopicName(
-                            "locket:certificate@2",
-                        ): Compact,
+                            "locket:certificate@3",
+                        ): Period(
+                            7776000,
+                        ),
                         TopicName(
                             "locket:declaration@3",
                         ): Forever,
                         TopicName(
-                            "locket:diagnostic@2",
+                            "locket:diagnostic@3",
                         ): Period(
                             2592000,
                         ),
                         TopicName(
-                            "locket:order@1",
-                        ): Compact,
+                            "locket:order@2",
+                        ): Period(
+                            7776000,
+                        ),
                         TopicName(
                             "locket:status@4",
                         ): Compact,
@@ -2283,6 +2287,24 @@ fn component_toml_states_memory_grants_and_retention() {
     let both = "memory = \"64 MiB\"\n[topics.\"site:state\"]\n\
                 retention = \"forever\"\ncompact = true\n";
     assert_matches!(both.parse::<Component>(), Err(Error::Value { .. }));
+}
+
+#[test]
+fn an_http_grant_parses_to_authorities() {
+    let text = "memory = \"1 MiB\"\n[grants]\n\
+                http = [\"api.example.org\", \"registry.example.org:8443\"]\n";
+    let component: Component = text.parse().expect("a `component.toml`");
+    let authority = |text: &str| text.parse().expect("an authority");
+    let granted = Grants {
+        http: vec![
+            authority("api.example.org"),
+            authority("registry.example.org:8443"),
+        ],
+        ..Grants::default()
+    };
+    assert_eq!(component.grants(&HYPERVISOR, &BTreeMap::new()), Ok(granted));
+    let refused = "memory = \"1 MiB\"\n[grants]\nhttp = [\"https://api.example.org/\"]\n";
+    assert_matches!(refused.parse::<Component>(), Err(Error::Value { .. }));
 }
 
 #[test]

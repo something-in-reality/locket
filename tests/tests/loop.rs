@@ -2,129 +2,184 @@
 //! the same wherever its handler runs, and a host made again converges at the next deploy.
 
 use std::assert_matches;
+use std::cell::RefCell;
+use std::time::Duration;
 
 use locket_test::guests::verify::prover::prover::{Check, Proof};
-use locket_test::{Exit, LOCKET, Op, Sim, Verb, seeds};
-use schema::Placement;
-use schema::kernel::{State, Status};
-use schema::nix::Switch;
+use locket_test::{Exit, Fault, LOCKET, Op, Sim, Verb, each_seed};
+use schema::kernel::Status;
+use schema::log::Record;
 use schema::test::{CLOUD, GUEST, LAPTOP};
+use schema::{Placement, TopicName};
 
-#[tokio::test(start_paused = true)]
-async fn a_deploy_converges_every_host_on_the_declaration() {
-    for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).undeclared().start().await;
-        assert_matches!(
-            sim.run(Verb::Deploy {
-                locket: None,
-                yes: true
-            })
-            .await
-            .exit,
-            Ok(Exit::Converged)
-        );
+/// Returns `locket deploy --yes`.
+fn deploy() -> Verb {
+    Verb::Deploy {
+        locket: None,
+        yes: true,
+    }
+}
+
+#[test]
+fn a_deploy_converges_every_host_on_the_declaration() {
+    each_seed(async || {
+        let sim = Sim::builder(LOCKET).undeclared().start().await;
+        assert_matches!(sim.run(deploy()).await.exit, Ok(Exit::Converged));
         let declaration = sim.declaration();
         for host in [LAPTOP, GUEST, CLOUD] {
+            let running = sim.host(&host);
             let status = Status {
-                addresses: sim.addresses(&host),
+                addresses: running.addresses(),
                 ..schema::test::status(&declaration, &host)
             };
-            assert_eq!(sim.kernel(&host).status(), status);
+            assert_eq!(running.status(), status);
         }
-    }
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_deploy_switches_only_hosts_whose_system_changed() {
-    for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).start().await;
-        let started = [LAPTOP, CLOUD].map(|host| sim.machine(&host).ops());
+#[test]
+fn a_deploy_switches_only_hosts_whose_system_changed() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
+        let started = [LAPTOP, CLOUD].map(|host| sim.host(&host).machine().ops());
         let new = sim.nix().change(&GUEST);
-        sim.run(Verb::Deploy {
-            locket: None,
-            yes: true,
-        })
-        .await;
-        assert!(sim.machine(&GUEST).ops().contains(&Op::Activated(new.path)));
+        sim.deploy().await;
+        let ops = sim.host(&GUEST).machine().ops();
+        assert!(ops.contains(&Op::Activated(new.path)));
         assert_eq!(
-            [LAPTOP, CLOUD].map(|host| sim.machine(&host).ops()),
+            [LAPTOP, CLOUD].map(|host| sim.host(&host).machine().ops()),
             started
         );
-    }
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_request_answers_the_same_on_this_host_or_another() {
-    let sim = Sim::new(LOCKET).await;
-    let prover = sim
-        .place("prover", sim.guest("prover", &[GUEST, CLOUD]))
-        .await;
-    let other = Placement {
-        host: CLOUD,
-        ..prover.clone()
-    };
-    sim.state(&other, |state| *state == State::Running).await;
-    let client = sim.place("client", sim.guest("site", &[GUEST])).await;
-    let check = || Check {
-        proof: Proof {
-            digest: b"workload".to_vec(),
-            took: 1,
-        },
-    };
-    let to = &prover.component;
-    let here = sim.request_as(&client, to, None, check()).await;
-    let there = sim.request_as(&client, to, Some(&CLOUD), check()).await;
-    let answers = [here, there].map(|answer| answer.map(|message| message.value));
-    assert_eq!(answers, [Ok(true), Ok(true)]);
+#[test]
+fn a_request_answers_the_same_on_this_host_or_another() {
+    each_seed(async || {
+        let apps = r#"
+[apps.prover]
+source = "github:test/prover"
+hosts = ["guest", "cloud"]
+hostnames = []
+
+[apps.client]
+source = "github:test/client"
+hosts = ["guest"]
+hostnames = []
+"#;
+        let plain = "memory = \"64 MiB\"\n";
+        let sim = Sim::builder(&format!("{LOCKET}{apps}"))
+            .app("github:test/prover", "prover", plain)
+            .app("github:test/client", "site", plain)
+            .start()
+            .await;
+        let placed = |component: &str, host| Placement {
+            component: component.parse().expect("a component's name"),
+            host,
+        };
+        let client = sim.component(&placed("client", GUEST));
+        let check = || Check {
+            proof: Proof {
+                digest: b"workload".to_vec(),
+                took: 1,
+            },
+        };
+        let here = client.call(&placed("prover", GUEST), check()).await;
+        let there = client.call(&placed("prover", CLOUD), check()).await;
+        assert_eq!([here, there], [Ok(true), Ok(true)]);
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_host_made_again_converges_at_the_next_deploy() {
-    for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).undeclared().start().await;
-        sim.run(Verb::Deploy {
-            locket: None,
-            yes: true,
-        })
-        .await;
+#[test]
+fn a_host_made_again_converges_at_the_next_deploy() {
+    each_seed(async || {
+        let sim = Sim::builder(LOCKET).undeclared().start().await;
+        sim.deploy().await;
         let declaration = sim.declaration();
         let system = declaration.hosts[&GUEST]
             .system
             .clone()
             .expect("a system")
             .path;
-        sim.lose(&GUEST).await;
-        sim.run(Verb::Deploy {
-            locket: None,
-            yes: true,
-        })
-        .await;
-        let guest = sim.machine(&GUEST);
-        sim.until(async || (guest.state().current == system).then_some(()))
+        let guest = sim.host(&GUEST);
+        guest.lose().await;
+        sim.deploy().await;
+        let machine = guest.machine();
+        sim.until(async || (machine.state().current == system).then_some(()))
             .await;
         sim.settled().await;
         let status = Status {
-            addresses: sim.addresses(&GUEST),
+            addresses: guest.addresses(),
             ..schema::test::status(&declaration, &GUEST)
         };
-        assert_eq!(sim.kernel(&GUEST).status(), status);
+        assert_eq!(guest.status(), status);
+    });
+}
+
+/// The time a run of [`a_run_replays_identically_from_its_seed`] runs under faults at least.
+const FAULTED: Duration = Duration::from_secs(60);
+
+/// What a run of [`a_run_replays_identically_from_its_seed`] did.
+#[derive(Debug, PartialEq)]
+struct Recorded {
+    seed: u64,
+    faults: Vec<Fault>,
+    /// How its deploy ended.
+    exit: Exit,
+    /// Every record of every topic the declaration states, by topic.
+    topics: Vec<(TopicName, Vec<Record>)>,
+}
+
+/// Runs the canonical locket through a deploy of a changed system under faults drawn from the
+/// seed for at least [`FAULTED`], then heals it; returns what it did.
+async fn recorded() -> Recorded {
+    let sim = Sim::new(LOCKET).await;
+    let faults = sim.faults(&[GUEST, CLOUD]);
+    sim.nix().change(&GUEST);
+    let faulted = tokio::time::sleep(FAULTED);
+    let (deployed, ()) = tokio::join!(sim.run(deploy()), faulted);
+    let faults = faults.end().await;
+    sim.settled().await;
+    let mut topics = Vec::new();
+    for topic in sim.declaration().topics.into_keys() {
+        let records = sim.records(&topic).await;
+        topics.push((topic, records));
+    }
+    Recorded {
+        seed: sim.seed(),
+        faults,
+        exit: deployed.exit.expect("the deploy is not refused"),
+        topics,
     }
 }
 
 #[test]
 fn a_run_replays_identically_from_its_seed() {
-    for seed in seeds() {
-        let runs = [(); 2].map(|()| {
-            locket_test::run(seed, async {
-                let sim = Sim::builder(LOCKET).seed(seed).start().await;
-                let faults = sim.faults(&[GUEST, CLOUD]);
-                sim.switch(&GUEST).await;
-                let faults = faults.end().await;
-                sim.settled().await;
-                let status = sim.events::<Status>().await;
-                (faults, status, sim.events::<Switch>().await)
-            })
+    let runs = [(); 2].map(|()| {
+        let ran = RefCell::new(Vec::new());
+        each_seed(async || {
+            let run = recorded().await;
+            ran.borrow_mut().push(run);
         });
-        assert_eq!(runs[0], runs[1]);
+        ran.into_inner()
+    });
+    let [first, second] = runs;
+    for (first, second) in first.iter().zip(&second) {
+        let seed = first.seed;
+        assert_eq!(first.faults, second.faults, "the faults of seed {seed}");
+        assert_eq!(first.exit, second.exit, "the deploy's end of seed {seed}");
+        for ((topic, first), (_, second)) in first.topics.iter().zip(&second.topics) {
+            let differs = first.iter().zip(second).position(|(one, two)| one != two);
+            let at = differs.unwrap_or(first.len().min(second.len()));
+            assert_eq!(
+                first.get(at),
+                second.get(at),
+                "the record at {at} of `{topic}` of seed {seed}, of {} and {}",
+                first.len(),
+                second.len()
+            );
+        }
+        assert_eq!(first, second, "the run of seed {seed}");
     }
+    assert_eq!(first.len(), second.len());
 }

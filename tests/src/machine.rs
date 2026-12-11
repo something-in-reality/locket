@@ -4,7 +4,8 @@
 //! a switch runs: `readlink` of the system's links, `nix-env` of the profile, systemd's
 //! `systemd-run`, `systemctl`, `journalctl` and `systemd-bless-boot` on NixOS, and `launchctl` of
 //! the activation's job on a Mac. systemd's units are modelled as the switch names them; the
-//! rollback's timer elapses on tokio's clock. Each change is an [`Op`].
+//! rollback's timer elapses on tokio's clock. Each change is an [`Op`]. An invocation of other
+//! operands than a switch gives exits unsuccessfully, as the program refuses what it does not know.
 
 use std::path::Path;
 use std::sync::{Arc, Weak};
@@ -38,6 +39,26 @@ const ACTIVATION: &str = "locket-switch.service";
 
 /// The unit started once a boot is confirmed.
 const CONFIRMED: &str = "locket-confirmed.service";
+
+/// The transient unit that installs a system's boot entry.
+const BOOT: &str = "locket-boot";
+
+/// The units `systemctl` is asked of.
+const UNITS: [&str; 4] = [TIMER, REVERT, ACTIVATION, CONFIRMED];
+
+/// The properties `systemctl show` prints of a unit.
+const SHOWN: &str = "--property=Id,ActiveState,Result,InvocationID";
+
+/// The options of `systemd-run` it takes besides `--unit=` and `--on-active=`.
+const OPTIONS: [&str; 7] = [
+    "--timer-property=RemainAfterElapse=no",
+    "--service-type=exec",
+    "--quiet",
+    "--setenv=NIXOS_NO_CHECK=1",
+    "--wait",
+    "--pipe",
+    "--collect",
+];
 
 /// The service target of nix-darwin's activation job.
 const JOB: &str = "system/org.nixos.locket-activate";
@@ -248,7 +269,7 @@ impl Machine {
     pub(crate) fn run(&self, program: &str, words: &[&str], root: &Path) -> Output {
         let mut held = self.held.lock();
         match (program, words) {
-            ("readlink", ["-f", ..]) => {
+            ("readlink", ["-f", CURRENT, PROFILE]) => {
                 Output::ok(format!("{}\n{}\n", held.state.current, held.state.profile))
             }
             ("readlink", ["-m", files @ ..]) => Output::ok(
@@ -257,15 +278,21 @@ impl Machine {
                     .map(|file| format!("{}\n", file.replace(CURRENT, &held.state.current.0)))
                     .collect::<String>(),
             ),
-            ("nix-env", [.., "--set", system]) => {
+            ("nix-env", ["--profile", PROFILE, "--set", system]) => {
                 let system = StorePath((*system).to_owned());
                 held.state.profile = system.clone();
                 held.ops.push(Op::Profile(system));
                 Output::ok(String::new())
             }
-            ("systemctl", ["show", ..]) => Output::ok(shown(&held)),
-            ("systemctl", ["reset-failed", ..]) => {
-                held.activation = Activation::Inactive;
+            ("systemctl", ["show", SHOWN, TIMER, REVERT, ACTIVATION, CONFIRMED]) => {
+                Output::ok(shown(&held))
+            }
+            ("systemctl", ["reset-failed", units @ ..])
+                if !units.is_empty() && units.iter().all(|unit| UNITS.contains(unit)) =>
+            {
+                if units.contains(&ACTIVATION) {
+                    held.activation = Activation::Inactive;
+                }
                 Output::ok(String::new())
             }
             ("systemctl", ["start", REVERT]) => {
@@ -298,8 +325,12 @@ impl Machine {
                 Output::ok(format!("{assessment}\n"))
             }
             ("systemd-run", _) => self.transient(&mut held, words),
-            ("journalctl", _) if held.failing => Output::ok(format!("{FAILURE}\n")),
-            ("journalctl", _) => Output::ok(String::new()),
+            ("journalctl", [matched, ..]) if matched.starts_with("_SYSTEMD_INVOCATION_ID=") => {
+                match held.failing {
+                    true => Output::ok(format!("{FAILURE}\n")),
+                    false => Output::ok(String::new()),
+                }
+            }
             ("launchctl", ["kickstart", JOB]) => {
                 if held.failing {
                     let file = root.join(OUTPUT);
@@ -331,24 +362,43 @@ impl Machine {
     /// Runs `systemd-run` with `words`: the rollback's timer, an activation, or a boot entry's
     /// installation.
     fn transient(&self, held: &mut Held, words: &[&str]) -> Output {
-        let unit = words.iter().find_map(|word| word.strip_prefix("--unit="));
-        let after = words
+        let refused = || Output::failed("systemd-run: an invocation not modelled", 1);
+        let [options @ .., switch, action] = words else {
+            return refused();
+        };
+        let known = |option: &&str| {
+            OPTIONS.contains(option)
+                || option.starts_with("--unit=")
+                || option.starts_with("--on-active=")
+        };
+        if !options.iter().all(known) {
+            return refused();
+        }
+        let Some(unit) = options.iter().find_map(|word| word.strip_prefix("--unit=")) else {
+            return refused();
+        };
+        let after = options
             .iter()
             .find_map(|word| word.strip_prefix("--on-active="));
-        let system = words
-            .iter()
-            .rev()
-            .find_map(|word| word.strip_suffix("/bin/switch-to-configuration"))
-            .map(|system| match system {
-                PROFILE => held.state.profile.clone(),
-                system => StorePath(system.to_owned()),
-            });
+        let system =
+            switch
+                .strip_suffix("/bin/switch-to-configuration")
+                .map(|system| match system {
+                    PROFILE => held.state.profile.clone(),
+                    system => StorePath(system.to_owned()),
+                });
         let Some(system) = system else {
-            return Output::failed("no system", 1);
+            return refused();
         };
+        if *action != if unit == BOOT { "boot" } else { "test" } {
+            return refused();
+        }
         match (unit, after) {
-            (Some(ROLLBACK), Some(seconds)) => {
-                let period = Duration::from_secs(seconds.parse().unwrap_or_default());
+            (ROLLBACK, Some(seconds)) => {
+                let Ok(seconds) = seconds.parse() else {
+                    return refused();
+                };
+                let period = Duration::from_secs(seconds);
                 let elapsing = Arc::downgrade(&self.held);
                 let timer = tokio::spawn(async move {
                     tokio::time::sleep(period).await;
@@ -361,8 +411,9 @@ impl Machine {
                 held.timer = Some(AbortOnDropHandle::new(timer));
                 held.ops.push(Op::Armed(period));
             }
-            (Some("locket-boot"), _) => held.ops.push(Op::Installed(system)),
-            _ => {
+            (BOOT, None) => held.ops.push(Op::Installed(system)),
+            (_, Some(_)) => return refused(),
+            (_, None) => {
                 held.activation = Activation::Running;
                 held.activating = system;
                 if !held.holding {

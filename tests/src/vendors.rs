@@ -1,13 +1,17 @@
 //! The stand-ins of the vendors the providers reach: [`Cloudflare`], [`Google`] and [`Github`]
-//! answer their APIs from an account in memory; and the image a machine is made from, with what
-//! reads a machine's credential from its disk.
+//! answer their APIs from an account in memory, each to a request that bears the account's token
+//! alone ([`tokens`]); and the image a machine is made from, with what reads a machine's
+//! credential from its disk.
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read as _};
 use std::net::IpAddr;
+use std::path::Path;
+use std::time::Duration;
 
 use bytes::Bytes;
-use http::{Method, StatusCode};
+use http::{Method, StatusCode, header};
+use schema::Name;
 use serde_json::{Value, json};
 
 mod google;
@@ -20,6 +24,48 @@ pub const PROJECT: &str = "acme";
 
 /// The Google Cloud project's number, by which IAM names it.
 pub(crate) const NUMBER: &str = "123456789";
+
+/// The Cloudflare account's API token.
+const CLOUDFLARE_TOKEN: &str = "cloudflare-token";
+
+/// The GitHub account's token.
+const GITHUB_TOKEN: &str = "github-token";
+
+/// The endpoint at which Google exchanges a service account's assertion for an access token.
+const TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
+
+/// Returns the email of the test's service account, which its key asserts.
+pub(crate) fn service_account() -> String {
+    format!("locket@{PROJECT}.iam.gserviceaccount.com")
+}
+
+/// Returns each vendor's token, as its `accounts/<vendor>/token.secret` holds it, for each vendor
+/// whose accounts the locket's directory `files` holds: Cloudflare's and GitHub's API tokens, and
+/// the key of Google's service account, as Google writes it.
+pub(crate) fn tokens(files: &Path) -> BTreeMap<Name, String> {
+    let google = json!({
+        "type": "service_account",
+        "client_email": service_account(),
+        "private_key": SERVICE_ACCOUNT_KEY,
+        "token_uri": TOKEN_URI,
+    });
+    let tokens = [
+        ("cloudflare", CLOUDFLARE_TOKEN.to_owned()),
+        ("google-cloud", google.to_string()),
+        ("github", GITHUB_TOKEN.to_owned()),
+    ];
+    let held = tokens
+        .into_iter()
+        .filter(|(vendor, _)| files.join("accounts").join(vendor).is_dir());
+    held.map(|(vendor, token)| (Name::from_static(vendor), token))
+        .collect()
+}
+
+/// Returns the bearer token `request` carries, where it carries one.
+pub(crate) fn bearer(request: &http::Request<Bytes>) -> Option<&str> {
+    let authorization = request.headers().get(header::AUTHORIZATION)?;
+    authorization.to_str().ok()?.strip_prefix("Bearer ")
+}
 
 /// The address Compute Engine assigns an instance.
 pub const ADDRESS: &str = "203.0.113.7";
@@ -134,6 +180,11 @@ impl Cloudflare {
         self.requests.push((request.method().clone(), path.clone()));
         if request.method() != Method::GET {
             self.bodies.push(body(request));
+        }
+        if bearer(request) != Some(CLOUDFLARE_TOKEN) {
+            let errors = json!([{ "code": 10000, "message": "Authentication error" }]);
+            let refused = json!({ "success": false, "errors": errors, "result": null });
+            return answer(StatusCode::UNAUTHORIZED, &refused);
         }
         if let Some((status, body)) = &self.answer {
             return answer(*status, body);
@@ -262,7 +313,7 @@ impl Google {
 /// A Google Cloud project: its instances, their disks, its resource policies, networks, firewall
 /// rules, addresses, images and buckets by name, each bucket's IAM policy, its objects by bucket
 /// and name, the uploads in progress, and each upload completed; its workload identity pools and
-/// their providers, and each access token its Security Token Service issued; each request of
+/// their providers, and each access token it issued; each request of
 /// Compute Engine's API it was sent, by its path below the project; and the rows its billing
 /// export answers a query with, and each query it was sent.
 #[derive(Debug, Default)]
@@ -303,7 +354,8 @@ pub struct Google {
     pub pools: BTreeMap<String, Value>,
     /// Each provider of a pool, by the pool's id and its own.
     pub providers: BTreeMap<(String, String), Value>,
-    /// Each access token the Security Token Service issued, with the principal it names.
+    /// Each access token OAuth 2.0's token endpoint or the Security Token Service issued, with
+    /// the principal it names.
     pub(crate) tokens: BTreeMap<String, String>,
     /// The rows its billing export answers a query with.
     pub rows: Vec<Value>,
@@ -374,19 +426,46 @@ impl Google {
         address.as_str()?.parse().ok()
     }
 
-    /// Answers `request` as Google's APIs do.
-    pub(crate) fn answer(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
+    /// Answers `request` as Google's APIs do at `now`, since the Unix epoch: OAuth 2.0's token
+    /// endpoint, the Security Token Service, Cloud Storage's XML API and a resumable upload's
+    /// session, whose URI is its credential, by what each verifies; and every other API to a
+    /// request that bears an access token of the service account alone.
+    pub(crate) fn answer(
+        &mut self,
+        request: &http::Request<Bytes>,
+        now: Duration,
+    ) -> http::Response<Bytes> {
         let (host, path) = (
             request.uri().host().unwrap_or_default(),
             request.uri().path(),
         );
         let method = request.method().clone();
         let compute = format!("/compute/v1/projects/{PROJECT}/");
+        let session = method == Method::PUT
+            && path.starts_with("/upload/")
+            && request
+                .uri()
+                .query()
+                .is_some_and(|query| query.contains("upload_id="));
+        let json_api = host == "storage.googleapis.com"
+            && (path.starts_with("/storage/") || path.starts_with("/upload/"))
+            && !session;
+        let federated = [
+            "oauth2.googleapis.com",
+            "sts.googleapis.com",
+            "storage.googleapis.com",
+        ];
+        let authorized = bearer(request)
+            .and_then(|token| self.tokens.get(token))
+            .is_some_and(|principal| *principal == google::service_account_principal());
+        if (json_api || !federated.contains(&host)) && !authorized {
+            return google::unauthenticated();
+        }
         match host {
-            "oauth2.googleapis.com" => answer(
-                StatusCode::OK,
-                &json!({ "access_token": "ya29.test", "expires_in": 3600, "token_type": "Bearer" }),
-            ),
+            "oauth2.googleapis.com" if method == Method::POST && path == "/token" => {
+                self.assertion(request, now)
+            }
+            "oauth2.googleapis.com" => absent(path),
             "compute.googleapis.com" => {
                 let path = path
                     .strip_prefix(compute.as_str())
@@ -777,14 +856,12 @@ impl Google {
                 );
                 let mut response = empty(StatusCode::OK);
                 let location = session.parse().expect("a session is a header's value");
-                response
-                    .headers_mut()
-                    .insert(http::header::LOCATION, location);
+                response.headers_mut().insert(header::LOCATION, location);
                 response
             }
             (Method::PUT, ["upload", "storage", "v1", "b", _, "o"]) => {
                 let id = query.get("upload_id").cloned().unwrap_or_default();
-                let range = request.headers().get(http::header::CONTENT_RANGE);
+                let range = request.headers().get(header::CONTENT_RANGE);
                 let range = range
                     .and_then(|range| range.to_str().ok())
                     .unwrap_or_default()
@@ -798,7 +875,7 @@ impl Google {
                     self.uploads.insert(id, (bucket, object, bytes));
                     let mut response = empty(StatusCode::PERMANENT_REDIRECT);
                     response.headers_mut().insert(
-                        http::header::RANGE,
+                        header::RANGE,
                         held.parse().expect("a range is a header's value"),
                     );
                     return response;
@@ -873,6 +950,14 @@ impl Github {
             url::form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
                 .into_owned()
                 .collect();
+        if bearer(request) != Some(GITHUB_TOKEN) {
+            let refused = json!({
+                "message": "Bad credentials",
+                "documentation_url": "https://docs.github.com/rest",
+                "status": "401",
+            });
+            return answer(StatusCode::UNAUTHORIZED, &refused);
+        }
         let segments: Vec<&str> = path.split('/').collect();
         let ok = |value: &Value| answer(StatusCode::OK, value);
         match (method, segments.as_slice()) {

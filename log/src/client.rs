@@ -124,6 +124,7 @@ impl schema::log::Log for Log {
     ///
     /// [`Error::PermissionDenied`] if the author does not write a put's topic;
     /// [`Error::KeyDenied`] if it may not write a put's key;
+    /// [`Error::Stale`] if the leader refused either by an older declaration than this kernel's;
     /// [`Error::Rejected`] if a key, a value or the batch is past its limit;
     /// [`Error::Unavailable`] if no store that leads answered, where the puts may still be
     /// appended.
@@ -143,7 +144,7 @@ impl schema::log::Log for Log {
     /// after the last item it yielded, with backoff, and repeats none: it waits, and a caller
     /// that needs a deadline states it at its call. It ends after the first failure that is not
     /// transient, which it yields: [`Error::PermissionDenied`] where the author no longer reads
-    /// the topic.
+    /// the topic by a declaration as new as this kernel's.
     ///
     /// # Errors
     ///
@@ -242,7 +243,7 @@ impl Client {
                         }
                         answer => {
                             self.set_first(Some(host));
-                            return answer.map_err(Error::from);
+                            return answer.map_err(|failure| failure.read(self.hosts.serial()));
                         }
                     }
                 }
@@ -276,7 +277,7 @@ impl Client {
                     reason = passed;
                     self.set_first(following(&stores, &host));
                 }
-                Err(refused) => return Err(refused.into()),
+                Err(refused) => return Err(refused.read(self.hosts.serial())),
             }
         }
         Err(Error::unavailable(reason))
@@ -292,20 +293,25 @@ impl Client {
         let unreached = |error: &dyn fmt::Display| {
             Failure::Unavailable(format!("failed to reach `{host}`: {error}"))
         };
+        let hosts = self.hosts.clone();
+        let read = move |failure: Failure| failure.read(hosts.serial());
         if let Some(local) = self.local(host).await {
             let (server, own) = local.map_err(|error| unreached(&error))?;
             let pages = server.subscribe(&own, asked.clone()).await?;
-            return Ok(pages.map(|page| page.map_err(Error::from)).boxed());
+            return Ok(pages.map(move |page| page.map_err(&read)).boxed());
         }
         let request = encode(&Request::Subscribe(asked.clone()));
         let opened = self.hosts.open(host, &request).await;
         let (requests, mut answers) = opened.map_err(|error| unreached(&error))?;
         page(&mut answers).await?;
-        let pages = stream::unfold(Some((requests, answers)), |stream| async move {
-            let (requests, mut answers) = stream?;
-            match page(&mut answers).await {
-                Ok(items) => Some((Ok(items), Some((requests, answers)))),
-                Err(failure) => Some((Err(failure.into()), None)),
+        let pages = stream::unfold(Some((requests, answers)), move |stream| {
+            let read = read.clone();
+            async move {
+                let (requests, mut answers) = stream?;
+                match page(&mut answers).await {
+                    Ok(items) => Some((Ok(items), Some((requests, answers)))),
+                    Err(failure) => Some((Err(read(failure)), None)),
+                }
             }
         });
         Ok(pages.boxed())

@@ -2,7 +2,6 @@
 //! container, read in ranges, and kept while the log names it.
 
 use std::assert_matches;
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -12,8 +11,9 @@ use locket_test::guests::locket::blobstore::types::ObjectId;
 use locket_test::guests::test::probe::probe::{
     CopyObject, DeleteObject, MoveObject, ReadObject, WriteObject,
 };
-use locket_test::{Exit, LOCKET, Sim, Verb, seeds};
-use schema::declaration::{Component, Grants, Mode};
+use locket_test::{Exit, LOCKET, Sim, Verb, each_seed};
+use object_store::ObjectStoreExt as _;
+use schema::declaration::Mode;
 use schema::object::{Hash, Object, Read, Write};
 use schema::test::{CLOUD, GUEST};
 use schema::{Name, Placement, Principal, TopicName};
@@ -104,23 +104,44 @@ const NEW: &[u8] = b"changed";
 /// How often an `object` host brings its store to what the log names: `object`'s `COLLECT`.
 const COLLECT: Duration = Duration::from_hours(1);
 
-/// Starts the locket `locket` states, and places the guest `probe` on `host`, granted the container [`FILES`] as `mode`.
+/// Starts the locket `locket` states with the app `probe` on `host`, granted the container
+/// [`FILES`] as `mode`, which it states; returns the simulation and the probe.
 async fn probed(locket: &str, host: Name, mode: Mode) -> (Sim, Placement) {
-    let sim = Sim::builder(locket).start().await;
-    let grants = Grants {
-        containers: BTreeMap::from([(FILES, mode)]),
-        ..Grants::default()
+    let mode = match mode {
+        Mode::Read => "read",
+        Mode::Write => "write",
     };
-    let probe = sim
-        .place(
-            "probe",
-            Component {
-                grants,
-                ..sim.guest("probe", &[host])
-            },
-        )
+    let app = format!(
+        "{locket}\n[apps.probe]\nsource = \"github:test/probe\"\nhosts = [\"{host}\"]\nhostnames = []\n"
+    );
+    let component = format!(
+        "memory = \"64 MiB\"\n\n[grants]\ncontainers = {{ \"{FILES}\" = \"{mode}\" }}\n\n\
+         [topics.\"{FILES}\"]\nretention = \"forever\"\n"
+    );
+    let sim = Sim::builder(&app)
+        .app("github:test/probe", "probe", &component)
+        .start()
         .await;
+    let probe = Placement {
+        component: Name::from_static("probe"),
+        host,
+    };
     (sim, probe)
+}
+
+/// Returns `object` on `host`.
+fn object(host: Name) -> Placement {
+    Placement {
+        component: OBJECT,
+        host,
+    }
+}
+
+/// Returns whether the store of `host`'s objects holds the content of `hash`, by the store's own
+/// key of it.
+async fn stored(sim: &Sim, host: &Name, hash: &Hash) -> bool {
+    let key = object_store::path::Path::from(schema::object::key(hash));
+    sim.host(host).objects().head(&key).await.is_ok()
 }
 
 /// Returns the id of the object `name` of [`FILES`].
@@ -150,225 +171,244 @@ fn read(name: &str) -> ReadObject {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn an_object_is_an_event_naming_its_hash_and_size() {
-    let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
-    assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
-    let object = Object {
-        hash: Hash::of(OLD),
-        size: u64::try_from(OLD.len()).expect("small"),
-    };
-    let records = sim.records(&FILES).await.into_iter();
-    let records: Vec<_> = records
-        .map(|record| (record.key, record.author, record.value))
-        .collect();
-    let named = (
-        "a".to_owned(),
-        Principal::Component(probe),
-        Some(schema::encode(&object)),
-    );
-    assert_eq!(records, [named]);
+#[test]
+fn an_object_is_an_event_naming_its_hash_and_size() {
+    each_seed(async || {
+        let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
+        let written = sim.operator().call(&probe, write("a", OLD)).await;
+        assert_eq!(written, Ok(Ok(())));
+        let object = Object {
+            hash: Hash::of(OLD),
+            size: u64::try_from(OLD.len()).expect("small"),
+        };
+        let records = sim.records(&FILES).await.into_iter();
+        let records: Vec<_> = records
+            .map(|record| (record.key, record.author, record.value))
+            .collect();
+        let named = (
+            "a".to_owned(),
+            Principal::Component(probe),
+            Some(schema::encode(&object)),
+        );
+        assert_eq!(records, [named]);
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_range_read_returns_the_bytes_inclusive() {
-    let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
-    assert_eq!(
-        sim.call(&probe, write("a", b"0123456789")).await,
-        Ok(Ok(()))
-    );
-    for (start, end, bytes) in [(3, 5, &b"345"[..]), (7, 99, b"789")] {
-        let range = ReadObject {
-            start,
-            end,
+#[test]
+fn a_range_read_returns_the_bytes_inclusive() {
+    each_seed(async || {
+        let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
+        let operator = sim.operator();
+        let written = operator.call(&probe, write("a", b"0123456789")).await;
+        assert_eq!(written, Ok(Ok(())));
+        for (start, end, bytes) in [(3, 5, &b"345"[..]), (7, 99, b"789")] {
+            let range = ReadObject {
+                start,
+                end,
+                ..read("a")
+            };
+            assert_eq!(operator.call(&probe, range).await, Ok(Ok(bytes.to_vec())));
+        }
+    });
+}
+
+#[test]
+fn content_is_verified_against_its_hash_as_it_is_read() {
+    each_seed(async || {
+        let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
+        let operator = sim.operator();
+        assert_eq!(operator.call(&probe, write("a", OLD)).await, Ok(Ok(())));
+        let hash = Hash::of(OLD);
+        assert!(stored(&sim, &CLOUD, &hash).await);
+        let key = object_store::path::Path::from(schema::object::key(&hash));
+        let corrupted = sim
+            .host(&CLOUD)
+            .objects()
+            .put(&key, NEW.to_vec().into())
+            .await;
+        corrupted.expect("the disk is written");
+        assert_matches!(operator.call(&probe, read("a")).await, Ok(Err(_)));
+    });
+}
+
+#[test]
+fn a_host_not_of_the_role_object_keeps_nothing() {
+    each_seed(async || {
+        let (sim, probe) = probed(LOCKET, GUEST, Mode::Write).await;
+        let written = sim.operator().call(&probe, write("a", OLD)).await;
+        assert_eq!(written, Ok(Ok(())));
+        let hash = Hash::of(OLD);
+        let held = (
+            stored(&sim, &CLOUD, &hash).await,
+            stored(&sim, &GUEST, &hash).await,
+        );
+        assert_eq!(held, (true, false));
+    });
+}
+
+#[test]
+fn an_unfinished_write_leaves_the_object_as_it_was() {
+    each_seed(async || {
+        let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
+        let operator = sim.operator();
+        assert_eq!(operator.call(&probe, write("a", OLD)).await, Ok(Ok(())));
+        let unfinished = WriteObject {
+            finished: false,
+            ..write("a", NEW)
+        };
+        assert_matches!(operator.call(&probe, unfinished).await, Ok(Err(_)));
+        assert_eq!(operator.call(&probe, read("a")).await, Ok(Ok(OLD.to_vec())));
+    });
+}
+
+#[test]
+fn a_read_carries_the_object_as_it_was_when_opened() {
+    each_seed(async || {
+        let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
+        let operator = sim.operator();
+        assert_eq!(operator.call(&probe, write("a", OLD)).await, Ok(Ok(())));
+        let replaced = ReadObject {
+            replacement: Some(NEW.to_vec()),
             ..read("a")
         };
-        assert_eq!(sim.call(&probe, range).await, Ok(Ok(bytes.to_vec())));
-    }
+        assert_eq!(operator.call(&probe, replaced).await, Ok(Ok(OLD.to_vec())));
+        assert_eq!(operator.call(&probe, read("a")).await, Ok(Ok(NEW.to_vec())));
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn content_is_verified_against_its_hash_as_it_is_read() {
-    let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
-    assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
-    sim.corrupt(&CLOUD, &Hash::of(OLD), NEW).await;
-    assert_matches!(sim.call(&probe, read("a")).await, Ok(Err(_)));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_host_not_of_the_role_object_keeps_nothing() {
-    let (sim, probe) = probed(LOCKET, GUEST, Mode::Write).await;
-    assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
-    let hash = Hash::of(OLD);
-    assert_eq!(
-        (
-            sim.stored(&CLOUD, &hash).await,
-            sim.stored(&GUEST, &hash).await
-        ),
-        (true, false)
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_unfinished_write_leaves_the_object_as_it_was() {
-    let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
-    assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
-    let unfinished = WriteObject {
-        finished: false,
-        ..write("a", NEW)
-    };
-    assert_matches!(sim.call(&probe, unfinished).await, Ok(Err(_)));
-    assert_eq!(sim.call(&probe, read("a")).await, Ok(Ok(OLD.to_vec())));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_read_carries_the_object_as_it_was_when_opened() {
-    let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
-    assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
-    let replaced = ReadObject {
-        replacement: Some(NEW.to_vec()),
-        ..read("a")
-    };
-    assert_eq!(sim.call(&probe, replaced).await, Ok(Ok(OLD.to_vec())));
-    assert_eq!(sim.call(&probe, read("a")).await, Ok(Ok(NEW.to_vec())));
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_object_host_fetches_named_content_it_lacks() {
-    for seed in seeds() {
-        let sim = Sim::builder(OBJECTS).seed(seed).start().await;
-        let grants = Grants {
-            containers: BTreeMap::from([(FILES, Mode::Write)]),
-            ..Grants::default()
-        };
-        let probe = sim
-            .place(
-                "probe",
-                Component {
-                    grants,
-                    ..sim.guest("probe", &[CLOUD])
-                },
-            )
-            .await;
+#[test]
+fn an_object_host_fetches_named_content_it_lacks() {
+    each_seed(async || {
+        let (sim, probe) = probed(OBJECTS, CLOUD, Mode::Write).await;
         sim.partition(&CLOUD, &GUEST);
-        assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
+        let written = sim.operator().call(&probe, write("a", OLD)).await;
+        assert_eq!(written, Ok(Ok(())));
         sim.heal(&CLOUD, &GUEST);
         tokio::time::sleep(COLLECT + Duration::from_secs(60)).await;
         let hash = Hash::of(OLD);
-        assert_eq!(
-            (
-                sim.stored(&CLOUD, &hash).await,
-                sim.stored(&GUEST, &hash).await
-            ),
-            (true, true)
+        let held = (
+            stored(&sim, &CLOUD, &hash).await,
+            stored(&sim, &GUEST, &hash).await,
         );
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn content_an_older_held_event_names_is_kept() {
-    let (sim, probe) = probed(OBJECTS, CLOUD, Mode::Write).await;
-    sim.partition(&CLOUD, &GUEST);
-    assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
-    assert_eq!(sim.call(&probe, write("a", NEW)).await, Ok(Ok(())));
-    sim.heal(&CLOUD, &GUEST);
-    tokio::time::sleep(COLLECT + Duration::from_secs(60)).await;
-    assert!(sim.stored(&GUEST, &Hash::of(OLD)).await);
-}
-
-#[tokio::test(start_paused = true)]
-async fn copy_move_and_delete_move_no_bytes() {
-    let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
-    assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
-    let copy = CopyObject {
-        source: id("a"),
-        destination: id("b"),
-    };
-    let moved = MoveObject {
-        source: id("b"),
-        destination: id("c"),
-    };
-    assert_eq!(sim.call(&probe, copy).await, Ok(Ok(())));
-    assert_eq!(sim.call(&probe, moved).await, Ok(Ok(())));
-    assert_eq!(
-        sim.call(&probe, DeleteObject { id: id("c") }).await,
-        Ok(Ok(()))
-    );
-    let object = Object {
-        hash: Hash::of(OLD),
-        size: u64::try_from(OLD.len()).expect("small"),
-    };
-    let named = Some(schema::encode(&object));
-    let records = sim.records(&FILES).await.into_iter();
-    let records: Vec<_> = records.map(|record| (record.key, record.value)).collect();
-    let events = [
-        ("a", &named),
-        ("b", &named),
-        ("b", &None),
-        ("c", &named),
-        ("c", &None),
-    ];
-    let events = events.map(|(key, value)| (key.to_owned(), value.clone()));
-    assert_eq!(records, events);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_container_is_reached_only_as_granted() {
-    let (sim, probe) = probed(ALONE, CLOUD, Mode::Read).await;
-    assert_matches!(sim.call(&probe, write("a", OLD)).await, Ok(Err(_)));
-    let ungranted = ReadObject {
-        id: ObjectId {
-            container: OTHER.to_string(),
-            object: "a".to_owned(),
-        },
-        ..read("a")
-    };
-    assert_matches!(sim.call(&probe, ungranted).await, Ok(Err(_)));
-    assert_eq!(sim.records(&FILES).await, Vec::new());
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_host_not_of_the_role_object_refuses_object_requests() {
-    let (sim, _) = probed(LOCKET, CLOUD, Mode::Read).await;
-    let read = Read {
-        hash: Hash::of(b"").to_string(),
-        start: 0,
-        end: 0,
-    };
-    let refused = sim.request::<Read>(&OBJECT, Some(&GUEST), read).await;
-    assert_matches!(refused, Err(schema::Error::Reject(_)));
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_object_hosts_bucket_holds_its_content() {
-    let sim = Sim::builder(BUCKETED)
-        .write("accounts/google-cloud/acme.toml", BUCKETS)
-        .undeclared()
-        .start()
-        .await;
-    let deployed = sim
-        .run(Verb::Deploy {
-            locket: None,
-            yes: true,
-        })
-        .await;
-    assert_matches!(deployed.exit, Ok(Exit::Converged), "{}", deployed.text);
-    let content = stream::iter([Ok(Bytes::from_static(b"bucketed"))]).boxed();
-    let written = Message {
-        value: Write,
-        streams: vec![content],
-    };
-    let (hash, _) = sim
-        .request::<Write>(&OBJECT, Some(&CLOUD), written)
-        .await
-        .expect("kept")
-        .value;
-    let name = format!("blake3/{hash}");
-    let held = sim.until(async || {
-        let google = sim.google();
-        let mut held = google.objects.iter();
-        let found = held.find(|((_, object), _)| *object == name);
-        found.map(|(_, content)| content.clone())
+        assert_eq!(held, (true, true));
     });
-    assert_eq!(held.await, b"bucketed");
+}
+
+#[test]
+fn content_an_older_held_event_names_is_kept() {
+    each_seed(async || {
+        let (sim, probe) = probed(OBJECTS, CLOUD, Mode::Write).await;
+        let operator = sim.operator();
+        sim.partition(&CLOUD, &GUEST);
+        assert_eq!(operator.call(&probe, write("a", OLD)).await, Ok(Ok(())));
+        assert_eq!(operator.call(&probe, write("a", NEW)).await, Ok(Ok(())));
+        sim.heal(&CLOUD, &GUEST);
+        tokio::time::sleep(COLLECT + Duration::from_secs(60)).await;
+        assert!(stored(&sim, &GUEST, &Hash::of(OLD)).await);
+    });
+}
+
+#[test]
+fn copy_move_and_delete_move_no_bytes() {
+    each_seed(async || {
+        let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
+        let operator = sim.operator();
+        assert_eq!(operator.call(&probe, write("a", OLD)).await, Ok(Ok(())));
+        let copy = CopyObject {
+            source: id("a"),
+            destination: id("b"),
+        };
+        let moved = MoveObject {
+            source: id("b"),
+            destination: id("c"),
+        };
+        assert_eq!(operator.call(&probe, copy).await, Ok(Ok(())));
+        assert_eq!(operator.call(&probe, moved).await, Ok(Ok(())));
+        let deleted = operator.call(&probe, DeleteObject { id: id("c") }).await;
+        assert_eq!(deleted, Ok(Ok(())));
+        let object = Object {
+            hash: Hash::of(OLD),
+            size: u64::try_from(OLD.len()).expect("small"),
+        };
+        let named = Some(schema::encode(&object));
+        let records = sim.records(&FILES).await.into_iter();
+        let records: Vec<_> = records.map(|record| (record.key, record.value)).collect();
+        let events = [
+            ("a", &named),
+            ("b", &named),
+            ("b", &None),
+            ("c", &named),
+            ("c", &None),
+        ];
+        let events = events.map(|(key, value)| (key.to_owned(), value.clone()));
+        assert_eq!(records, events);
+    });
+}
+
+#[test]
+fn a_container_is_reached_only_as_granted() {
+    each_seed(async || {
+        let (sim, probe) = probed(ALONE, CLOUD, Mode::Read).await;
+        let operator = sim.operator();
+        assert_matches!(operator.call(&probe, write("a", OLD)).await, Ok(Err(_)));
+        let ungranted = ReadObject {
+            id: ObjectId {
+                container: OTHER.to_string(),
+                object: "a".to_owned(),
+            },
+            ..read("a")
+        };
+        assert_matches!(operator.call(&probe, ungranted).await, Ok(Err(_)));
+        assert_eq!(sim.records(&FILES).await, Vec::new());
+    });
+}
+
+#[test]
+fn a_host_not_of_the_role_object_refuses_object_requests() {
+    each_seed(async || {
+        let (sim, _) = probed(LOCKET, CLOUD, Mode::Read).await;
+        let read = Read {
+            hash: Hash::of(b"").to_string(),
+            start: 0,
+            end: 0,
+        };
+        let refused = sim.operator().request::<Read>(&object(GUEST), read).await;
+        assert_matches!(refused, Err(schema::Error::Reject(_)));
+    });
+}
+
+#[test]
+fn an_object_hosts_bucket_holds_its_content() {
+    each_seed(async || {
+        let sim = Sim::builder(BUCKETED)
+            .write("accounts/google-cloud/acme.toml", BUCKETS)
+            .undeclared()
+            .start()
+            .await;
+        let deployed = sim
+            .run(Verb::Deploy {
+                locket: None,
+                yes: true,
+            })
+            .await;
+        assert_matches!(deployed.exit, Ok(Exit::Converged), "{}", deployed.text);
+        let content = stream::iter([Ok(Bytes::from_static(b"bucketed"))]).boxed();
+        let written = Message {
+            value: Write,
+            streams: vec![content],
+        };
+        let kept = sim
+            .operator()
+            .request::<Write>(&object(CLOUD), written)
+            .await;
+        let (hash, _) = kept.expect("kept").value;
+        let name = format!("blake3/{hash}");
+        let held = sim.until(async || {
+            let google = sim.google();
+            let mut held = google.objects.iter();
+            let found = held.find(|((_, object), _)| *object == name);
+            found.map(|(_, content)| content.clone())
+        });
+        assert_eq!(held.await, b"bucketed");
+    });
 }

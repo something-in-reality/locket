@@ -16,6 +16,7 @@ use std::fmt;
 use std::future::Future;
 
 use futures::Stream;
+use postcard_schema::Schema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -86,7 +87,18 @@ impl Transient for Error {
 /// A position in the log: one sequence across every topic, from zero. A topic's offsets
 /// therefore have gaps.
 #[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    Schema,
 )]
 pub struct Offset(u64);
 
@@ -125,7 +137,7 @@ impl fmt::Display for Offset {
 }
 
 /// One record of the log, its value a `V`: the bytes appended, or a topic's event decoded.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Record<V = Vec<u8>> {
     /// The topic it is on.
     pub topic: TopicName,
@@ -161,7 +173,7 @@ impl Record {
 }
 
 /// One event to append.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Put {
     /// The topic to append to.
     pub topic: TopicName,
@@ -223,7 +235,7 @@ impl Put {
 
 /// What a conditional event requires of its key's newest event, as the log stood before its
 /// batch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum When {
     /// The key holds no event, or its newest removes it.
     Absent,
@@ -232,7 +244,7 @@ pub enum When {
 }
 
 /// Why a batch was not appended: one put's condition did not hold.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Conflict {
     /// The put, by its place in the batch.
     pub index: u32,
@@ -241,7 +253,7 @@ pub struct Conflict {
 }
 
 /// The events a subscription begins with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
 pub enum Start {
     /// Every event the topic holds, then every event appended, in order.
     All,
@@ -251,7 +263,7 @@ pub enum Start {
 }
 
 /// What a subscription yields, an event's value a `V`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Item<V = Vec<u8>> {
     /// An event of the topic.
     Event(Record<V>),
@@ -356,6 +368,8 @@ impl<V: DeserializeOwned> Table<V> {
 
 #[cfg(test)]
 mod tests {
+    use expect_test::expect;
+
     use super::*;
     use crate::kernel::Status;
     use crate::test::{CLOUD, GUEST, declaration, status};
@@ -420,5 +434,21 @@ mod tests {
         assert_eq!(table.get(CLOUD.as_str()), None);
         assert_eq!(table.when(CLOUD.as_str()), When::At(Offset::from(3)));
         assert_eq!(table.end(), Offset::from(4));
+    }
+
+    // A `log` host keeps each put in its Raft log and each record in its store, and sends both
+    // to the other hosts.
+    #[test]
+    fn schemas() {
+        expect![[r#"
+            Record aab08f66d94e4c8e
+            Put d255bd41022ba17e
+            Offset c10094b6072d260a
+            When fa8671fb025175ef
+            Conflict c41715d7ecd23734
+            Start 676f5c1fd20b5e7c
+            Item 4b49244a66d04639
+        "#]]
+        .assert_eq(&schemas!(Record, Put, Offset, When, Conflict, Start, Item));
     }
 }

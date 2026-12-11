@@ -18,14 +18,13 @@ test-utils = ["dep:rand", "dep:tokio-util"]
 parking_lot.workspace = true
 # An endpoint's key and id, and the locket's relay.
 identity.workspace = true
-# The error a stream ends with.
+# The error a stream ends with, and the shapes of a message's head and a stream's end.
 schema.workspace = true
 iroh.workspace = true
 bytes.workspace = true
 futures.workspace = true
-# The framing of a message and its streams.
+# The error of a head that is no postcard.
 postcard.workspace = true
-serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
 # The drops and the delays of the network in memory.

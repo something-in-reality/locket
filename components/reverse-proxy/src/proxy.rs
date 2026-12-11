@@ -18,9 +18,7 @@ pub(crate) fn header(peer: SocketAddr, reached: SocketAddr, name: &str) -> Resul
     let address = ProxiedAddress::stream(peer, reached);
     let header = ProxyHeader::with_tlvs(Some(address), [Tlv::Authority(name.into())]);
     let mut encoded = Vec::new();
-    header
-        .encode_v2(&mut encoded)
-        .map_err(|error| Error::Connection(Box::new(error)))?;
+    header.encode_v2(&mut encoded).map_err(Error::connection)?;
     Ok(encoded)
 }
 

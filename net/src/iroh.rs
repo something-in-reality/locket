@@ -17,12 +17,14 @@
 //! stream on that protocol's ALPN. What arrives is handed to the endpoint's [`Inbox`]: a message
 //! unanswered there resets its stream.
 //!
-//! What a member makes the endpoint hold is bounded by QUIC's own limits: [`STREAMS`] streams of
-//! each direction on a connection, and [`WINDOW`] bytes of its heads, read or unread, on each.
-//! A message's head is held, and its handler runs, until it is answered or the caller stops
+//! A member holds at most [`CONNECTIONS`] connections to the endpoint for each protocol: one it
+//! opens past them closes its oldest of the protocol with [`EVICTED`] ([`Accepted`]). What a
+//! member makes the endpoint hold is then bounded by QUIC's own limits on each of them:
+//! [`STREAMS`] streams of each direction, and [`WINDOW`] bytes of its heads, read or unread. A
+//! message's head is held, and its handler runs, until it is answered or the caller stops
 //! waiting.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -42,14 +44,14 @@ use iroh::endpoint::{
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{EndpointAddr, RelayConfig, RelayMap, RelayMode, TransportAddr, Watcher as _};
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
+use schema::wire::{End, MessageHead};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 use crate::endpoint::{Admission, Builder, Inbox, Incoming, Members};
 use crate::{BiStream, Error, Message, Result};
 
 /// The ALPN of messages between endpoints.
-const ALPN: &[u8] = b"locket/kernel/4";
+const ALPN: &[u8] = schema::wire::ALPN;
 
 /// The longest a connection to a peer waits.
 const CONNECT: Duration = Duration::from_secs(30);
@@ -70,6 +72,16 @@ const NAME: usize = 12;
 
 /// The QUIC error code a connection from a peer that is no member is closed with.
 const REFUSED: VarInt = VarInt::from_u32(1);
+
+/// The most connections of one protocol a member holds open to the endpoint at a time: a
+/// person's commands run at once under the locket's key, and a kernel's connection and the one
+/// that replaces it as it reconnects, are well inside it. What a member makes the endpoint hold
+/// is at most this many times what one connection holds.
+const CONNECTIONS: usize = 8;
+
+/// The QUIC error code a member's oldest connection of a protocol is closed with once the member
+/// opens one past [`CONNECTIONS`].
+const EVICTED: VarInt = VarInt::from_u32(2);
 
 /// An endpoint on iroh.
 pub(crate) struct Iroh {
@@ -125,11 +137,57 @@ struct Peer {
     window: Arc<Semaphore>,
 }
 
-/// A message's head, or its answer's: its value, and the number of its streams.
-#[derive(Debug, Serialize, Deserialize)]
-struct Head {
-    value: Vec<u8>,
-    streams: u32,
+impl Peer {
+    /// Returns the peer of `connection`, accepting the streams that arrive on it.
+    fn new(connection: Connection) -> Peer {
+        Peer {
+            streams: Streams::accept(connection.clone()),
+            connection,
+            window: window(),
+        }
+    }
+
+    /// Sends `message` on the connection, and returns its answer.
+    async fn call(&self, message: Message) -> Result<Message> {
+        let peer = self.connection.remote_id();
+        let connection = &self.connection;
+        let head = frame(&MessageHead {
+            value: message.value,
+            streams: count(&message.streams)?,
+        })?;
+        let opened = connection.open_bi().await;
+        let (mut send, mut recv) = opened.map_err(|source| closed(connection, peer, source))?;
+        let id = send.id();
+        self.streams.open(id);
+        let sent = async {
+            let written = send.write_all(&head).await;
+            written.map_err(|source| closed(connection, peer, source))?;
+            send.finish()
+                .map_err(|source| closed(connection, peer, source))
+        };
+        if let Err(error) = sent.await {
+            self.streams.read(id, 0);
+            return Err(error);
+        }
+        for (index, pipe) in (0..).zip(message.streams) {
+            tokio::spawn(send_stream(connection.clone(), id, index, pipe));
+        }
+        let answer = read_head(&mut recv, &self.window).await;
+        let (answer, _window) = match answer {
+            Ok(answer) => answer,
+            Err(error) => {
+                self.streams.read(id, 0);
+                return Err(match error {
+                    Read::Cut(source) => closed(connection, peer, source),
+                    Read::Frame(error) => error,
+                });
+            }
+        };
+        Ok(Message {
+            value: answer.value,
+            streams: self.streams.read(id, answer.streams),
+        })
+    }
 }
 
 /// The hook that refuses a connection from a peer that is no member, once its handshake names
@@ -220,9 +278,11 @@ impl Iroh {
         admission: Admission,
     ) -> Iroh {
         let (arrived, inbox) = Inbox::new();
+        let accepted = Accepted::default();
         let messages = Messages {
             arrived: arrived.clone(),
             admission: admission.clone(),
+            accepted: accepted.clone(),
         };
         let mut router = Router::builder(endpoint.clone()).accept(ALPN, messages);
         for &alpn in alpns {
@@ -230,6 +290,7 @@ impl Iroh {
                 alpn,
                 arrived: arrived.clone(),
                 admission: admission.clone(),
+                accepted: accepted.clone(),
             };
             router = router.accept(alpn, protocol);
         }
@@ -283,43 +344,7 @@ impl Iroh {
     /// Sends `message` to `peer`, and returns its answer.
     pub(crate) async fn call(&self, peer: EndpointId, message: Message) -> Result<Message> {
         let connected = self.peer(peer).await.map_err(|error| error.error(peer))?;
-        let connection = &connected.connection;
-        let head = frame(&Head {
-            value: message.value,
-            streams: count(&message.streams)?,
-        })?;
-        let opened = connection.open_bi().await;
-        let (mut send, mut recv) = opened.map_err(|source| closed(connection, peer, source))?;
-        let id = send.id();
-        connected.streams.open(id);
-        let sent = async {
-            let written = send.write_all(&head).await;
-            written.map_err(|source| closed(connection, peer, source))?;
-            send.finish()
-                .map_err(|source| closed(connection, peer, source))
-        };
-        if let Err(error) = sent.await {
-            connected.streams.read(id, 0);
-            return Err(error);
-        }
-        for (index, pipe) in (0..).zip(message.streams) {
-            tokio::spawn(send_stream(connection.clone(), id, index, pipe));
-        }
-        let answer = read_head(&mut recv, &connected.window).await;
-        let (answer, _window) = match answer {
-            Ok(answer) => answer,
-            Err(error) => {
-                connected.streams.read(id, 0);
-                return Err(match error {
-                    Read::Cut(source) => closed(connection, peer, source),
-                    Read::Frame(error) => error,
-                });
-            }
-        };
-        Ok(Message {
-            value: answer.value,
-            streams: connected.streams.read(id, answer.streams),
-        })
+        connected.call(message).await
     }
 
     /// Opens a stream of the protocol `alpn` to `peer`: on the connection open, or a new one.
@@ -357,12 +382,7 @@ impl Iroh {
         let endpoint = self.endpoint.clone();
         let connecting = async move {
             let connection = connect(&endpoint, id, ALPN).await?;
-            let streams = Streams::accept(connection.clone());
-            Ok(Arc::new(Peer {
-                connection,
-                streams,
-                window: window(),
-            }))
+            Ok(Arc::new(Peer::new(connection)))
         }
         .boxed()
         .shared();
@@ -419,11 +439,67 @@ fn window() -> Arc<Semaphore> {
     Arc::new(Semaphore::new(WINDOW as usize))
 }
 
+/// A member and a protocol of the endpoint.
+type Peered = (EndpointId, &'static [u8]);
+
+/// The connections each member holds open to the endpoint for each protocol, oldest first: at
+/// most [`CONNECTIONS`]. Clones share them.
+#[derive(Debug, Clone, Default)]
+struct Accepted(Arc<Mutex<HashMap<Peered, VecDeque<Connection>>>>);
+
+impl Accepted {
+    /// Holds `connection`, of the protocol `alpn`, among its peer's connections of the protocol,
+    /// and closes the oldest with [`EVICTED`] where it holds more than [`CONNECTIONS`]. It is held
+    /// until the [`Held`] returned is dropped.
+    fn hold(&self, alpn: &'static [u8], connection: &Connection) -> Held {
+        let key = (connection.remote_id(), alpn);
+        let evicted = {
+            let mut accepted = self.0.lock();
+            let held = accepted.entry(key).or_default();
+            held.push_back(connection.clone());
+            if held.len() > CONNECTIONS {
+                held.pop_front()
+            } else {
+                None
+            }
+        };
+        if let Some(evicted) = evicted {
+            evicted.close(EVICTED, b"evicted");
+        }
+        Held {
+            accepted: self.clone(),
+            key,
+            id: connection.stable_id(),
+        }
+    }
+}
+
+/// A connection [`Accepted`] holds, let go of once dropped.
+struct Held {
+    accepted: Accepted,
+    key: Peered,
+    /// The connection's [`Connection::stable_id`].
+    id: usize,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let mut accepted = self.accepted.0.lock();
+        if let Some(held) = accepted.get_mut(&self.key) {
+            held.retain(|connection| connection.stable_id() != self.id);
+            if held.is_empty() {
+                accepted.remove(&self.key);
+            }
+        }
+    }
+}
+
 /// The handler of [`ALPN`]: each message of a member's connection handed to the endpoint's
 /// inbox.
 struct Messages {
     arrived: mpsc::Sender<Incoming>,
     admission: Admission,
+    accepted: Accepted,
 }
 
 impl fmt::Debug for Messages {
@@ -435,6 +511,7 @@ impl fmt::Debug for Messages {
 impl ProtocolHandler for Messages {
     async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
         let peer = connection.remote_id();
+        let _held = self.accepted.hold(ALPN, &connection);
         let streams = Streams::accept(connection.clone());
         let window = window();
         while let Ok((send, recv)) = connection.accept_bi().await {
@@ -463,6 +540,7 @@ struct Protocol {
     alpn: &'static [u8],
     arrived: mpsc::Sender<Incoming>,
     admission: Admission,
+    accepted: Accepted,
 }
 
 impl fmt::Debug for Protocol {
@@ -476,6 +554,7 @@ impl fmt::Debug for Protocol {
 impl ProtocolHandler for Protocol {
     async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
         let peer = connection.remote_id();
+        let _held = self.accepted.hold(self.alpn, &connection);
         while let Ok((send, recv)) = connection.accept_bi().await {
             if !self.admission.contains(peer) {
                 refuse(&connection);
@@ -535,7 +614,7 @@ async fn answer(
         return;
     };
     let framed = count(&answered.streams).and_then(|streams| {
-        frame(&Head {
+        frame(&MessageHead {
             value: answered.value,
             streams,
         })
@@ -565,8 +644,8 @@ enum Read {
 /// # Errors
 ///
 /// [`Error::Limit`] where it is past [`WINDOW`].
-fn frame(head: &Head) -> Result<Vec<u8>> {
-    let encoded = encode(head);
+fn frame(head: &MessageHead) -> Result<Vec<u8>> {
+    let encoded = schema::encode(head);
     let length = u32::try_from(encoded.len())
         .ok()
         .filter(|length| *length <= WINDOW)
@@ -581,7 +660,7 @@ fn frame(head: &Head) -> Result<Vec<u8>> {
 async fn read_head(
     recv: &mut RecvStream,
     window: &Arc<Semaphore>,
-) -> std::result::Result<(Head, OwnedSemaphorePermit), Read> {
+) -> std::result::Result<(MessageHead, OwnedSemaphorePermit), Read> {
     let mut length = [0; 4];
     recv.read_exact(&mut length)
         .await
@@ -601,7 +680,7 @@ async fn read_head(
     recv.read_exact(&mut bytes)
         .await
         .map_err(|error| Read::Cut(io::Error::other(error)))?;
-    let head = postcard::from_bytes(&bytes).map_err(|error| Read::Frame(Error::Decode(error)))?;
+    let head = schema::decode(&bytes).map_err(|error| Read::Frame(Error::Decode(error)))?;
     Ok((head, held))
 }
 
@@ -610,11 +689,6 @@ fn count(streams: &[BoxStream<'static, schema::Result<Bytes>>]) -> Result<u32> {
     u32::try_from(streams.len()).map_err(|_| Error::Limit {
         limit: u32::MAX as usize,
     })
-}
-
-/// Returns the postcard of `value`.
-fn encode<T: Serialize>(value: &T) -> Vec<u8> {
-    postcard::to_stdvec(value).expect("postcard encodes bytes, integers and results of them")
 }
 
 /// Opens a stream on `connection` named by the message's stream `id` and `index`, and writes
@@ -635,7 +709,7 @@ async fn send_stream(
     if send.write_all(&name).await.is_err() {
         return;
     }
-    let ended: schema::Result<()> = loop {
+    let ended: End = loop {
         match pipe.next().await {
             Some(Ok(chunk)) if chunk.is_empty() => {}
             Some(Ok(chunk)) => {
@@ -660,7 +734,7 @@ async fn send_stream(
     };
     let written = async {
         send.write_all(&0u32.to_le_bytes()).await?;
-        send.write_all(&encode(&ended)).await
+        send.write_all(&schema::encode(&ended)).await
     };
     if written.await.is_ok() {
         drop(send.finish());
@@ -683,7 +757,7 @@ fn frames(recv: RecvStream) -> BoxStream<'static, schema::Result<Bytes>> {
         }
         if length == 0 {
             let ended = match recv.read_to_end(limit).await {
-                Ok(ended) => postcard::from_bytes::<schema::Result<()>>(&ended)
+                Ok(ended) => schema::decode::<End>(&ended)
                     .unwrap_or_else(|error| Err(Error::Decode(error).into())),
                 Err(error) => Err(Error::cut(error).into()),
             };
@@ -932,6 +1006,75 @@ mod tests {
         b.admit(move |peer| peer == member);
         let called = a.call(b.id(), Message::from(vec![1])).await;
         assert_matches!(called, Ok(Message { value, .. }) if value == [1]);
+    }
+
+    /// Returns `a`'s connection of messages to `b`, a member of `a`'s, which `b` echoes, once it
+    /// answered a message.
+    async fn connected(a: &Iroh, b: EndpointId) -> Arc<Peer> {
+        let called = a.call(b, Message::from(vec![1])).await;
+        assert_matches!(called, Ok(_));
+        let Ok(peer) = a.peer(b).await else {
+            panic!("the connection is open");
+        };
+        peer
+    }
+
+    /// Returns a new connection of messages from `a` to `b`, once it answered a message.
+    async fn another(a: &Iroh, b: EndpointId) -> Peer {
+        let connection = connect(&a.endpoint, b, ALPN).await;
+        let Ok(connection) = connection else {
+            panic!("a second connection opens");
+        };
+        let peer = Peer::new(connection);
+        let called = peer.call(Message::from(vec![2])).await;
+        assert_matches!(called, Ok(Message { value, .. }) if value == [2]);
+        peer
+    }
+
+    /// Returns two endpoints on `loopback`, the second admitting the first and echoing it.
+    async fn pair(loopback: &Loopback) -> (Iroh, Arc<Iroh>) {
+        let a = bound(loopback, 1, |_| false).await;
+        let member = a.id();
+        let b = Arc::new(bound(loopback, 2, move |peer| peer == member).await);
+        echo(b.clone());
+        (a, b)
+    }
+
+    #[tokio::test]
+    async fn two_connections_of_one_member_both_stay_open_and_both_answer() {
+        let loopback = Loopback::default();
+        let (a, b) = pair(&loopback).await;
+        let first = connected(&a, b.id()).await;
+        let second = another(&a, b.id()).await;
+        let called = first.call(Message::from(vec![3])).await;
+        assert_matches!(called, Ok(Message { value, .. }) if value == [3]);
+        let called = second.call(Message::from(vec![4])).await;
+        assert_matches!(called, Ok(Message { value, .. }) if value == [4]);
+        assert!(first.connection.close_reason().is_none());
+        assert!(second.connection.close_reason().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_members_connection_past_the_bound_closes_its_oldest() {
+        let loopback = Loopback::default();
+        let (a, b) = pair(&loopback).await;
+        let first = connected(&a, b.id()).await;
+        let mut others = Vec::new();
+        for _ in 0..CONNECTIONS {
+            others.push(another(&a, b.id()).await);
+        }
+        let closed = tokio::time::timeout(Duration::from_secs(10), first.connection.closed()).await;
+        assert_matches!(
+            closed,
+            Ok(ConnectionError::ApplicationClosed(close)) if close.error_code == EVICTED
+        );
+        assert!(
+            others
+                .iter()
+                .all(|other| other.connection.close_reason().is_none())
+        );
+        let called = a.call(b.id(), Message::from(vec![5])).await;
+        assert_matches!(called, Ok(Message { value, .. }) if value == [5]);
     }
 
     #[tokio::test]

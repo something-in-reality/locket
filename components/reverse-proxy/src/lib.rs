@@ -12,7 +12,7 @@
 //! `wasi:http/handler` answers the edge's `CONNECT` of a hostname of its own host ([`connect`]).
 //!
 //! `run` subscribes to `locket:declaration@3`, and once the declaration lists the host among the
-//! edges, follows `locket:certificate@2` and `locket:order@1`. At each change of a topic, and
+//! edges, follows `locket:certificate@3` and `locket:order@2`. At each change of a topic, and
 //! when the plan's next decision falls due, it decides by [`plan::plan`] over the tables as they
 //! stand, each past every event it appended, and acts: it serves its own certificate of each name
 //! it terminates and the relay's, answers the challenge of every edge's order of a name it
@@ -113,8 +113,14 @@ pub(crate) enum Error {
         #[source]
         source: wasip3::sockets::types::ErrorCode,
     },
-    /// A connection failed: I/O, a ClientHello, HTTP, a PROXY header, a carried connection, a
-    /// deadline, or a listener that ended.
+    /// A client ended its own connection: it ended or reset it, sent what is no ClientHello, TLS
+    /// or HTTP, presented a name the edge does not serve, or let a deadline pass; or a connection
+    /// carried to a module's port ended, at either end, once both were connected.
+    #[error("connection ended by its client")]
+    Client(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// A connection failed by the edge or its upstream: a module's port or another host
+    /// unreachable or refusing, the handler's response, a key that does not sign in a handshake,
+    /// a PROXY header, or a listener that ended.
     #[error("connection failed")]
     Connection(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The server's TLS cannot be configured, or a certificate chain is not PEM.
@@ -148,17 +154,15 @@ impl Error {
             _ => false,
         }
     }
-}
 
-impl From<std::io::Error> for Error {
-    fn from(error: std::io::Error) -> Self {
-        Self::Connection(Box::new(error))
+    /// Returns [`Error::Client`] of `source`.
+    pub(crate) fn client(source: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Error {
+        Error::Client(source.into())
     }
-}
 
-impl From<hyper::Error> for Error {
-    fn from(error: hyper::Error) -> Self {
-        Self::Connection(Box::new(error))
+    /// Returns [`Error::Connection`] of `source`.
+    pub(crate) fn connection(source: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Error {
+        Error::Connection(source.into())
     }
 }
 

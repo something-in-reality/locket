@@ -84,9 +84,10 @@ interface log {
     /// Appends `puts`, every one or none, at consecutive offsets, and returns the first; or the
     /// conflict of the first put whose condition does not hold.
     ///
-    /// `reject` where the component may not write a put's topic, or a topic, key, value or the
-    /// batch is invalid or past its limit; `retry` where no log host that leads answered, and the
-    /// batch may still have been appended.
+    /// `reject` where the component may not write a put's topic or key, or a topic, key, value or
+    /// the batch is invalid or past its limit; `retry` where no log host that leads answered, and
+    /// the batch may still have been appended, or where the log refused it by a declaration older
+    /// than the one the component's host holds.
     append: async func(puts: list<put>) -> result<result<offset, conflict>, error>;
 
     /// Subscribes to `topic`, or to its key `key` alone, from `start`; returns once a log host
@@ -94,8 +95,9 @@ interface log {
     ///
     /// The stream ends only when dropped, or when the future resolves `reject` because a newer
     /// declaration no longer lets the component read the topic. Across the loss of a log host the
-    /// kernel resumes it after the last item yielded, with no item repeated. `reject` where the
-    /// component may not read the topic, or the topic or key is invalid.
+    /// kernel resumes it after the last item yielded, with no item repeated, as it does where the
+    /// log refused it by a declaration older than the one the component's host holds. `reject`
+    /// where the component may not read the topic, or the topic or key is invalid.
     subscribe: async func(topic: string, key: option<string>, start: start)
         -> result<tuple<stream<item>, future<result<_, error>>>, error>;
 }

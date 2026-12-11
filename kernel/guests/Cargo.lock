@@ -1516,6 +1516,7 @@ dependencies = [
  "blake3",
  "futures",
  "heck",
+ "http",
  "identity",
  "jiff 1.1.0",
  "postcard",

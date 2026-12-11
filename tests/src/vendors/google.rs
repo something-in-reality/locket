@@ -1,21 +1,62 @@
-//! [`Google`]'s workload identity federation and Cloud Storage's XML API: a pool's provider admits
-//! each token its keys sign for its audience, the Security Token Service exchanges such a token for
-//! an access token of its subject's principal, and the XML API reads and writes the objects of a
-//! bucket whose policy grants that principal `roles/storage.objectAdmin`.
+//! [`Google`]'s credentials and Cloud Storage's XML API: OAuth 2.0's token endpoint exchanges a
+//! JWT the service account's key signs (RFC 7523) for an access token of the service account; a
+//! pool's provider admits each token its keys sign for its audience, the Security Token Service
+//! exchanges such a token for an access token of its subject's principal, and the XML API reads
+//! and writes the objects of a bucket whose policy grants that principal
+//! `roles/storage.objectAdmin`.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use aws_lc_rs::digest::{SHA256, digest};
-use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
+use aws_lc_rs::signature::{
+    ECDSA_P256_SHA256_FIXED, KeyPair as _, RSA_PKCS1_2048_8192_SHA256, RsaKeyPair,
+    UnparsedPublicKey,
+};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use http::{HeaderValue, Method, StatusCode, header};
 use percent_encoding::percent_decode_str;
+use rustls::pki_types::PrivatePkcs8KeyDer;
+use rustls::pki_types::pem::PemObject as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Google, NUMBER, PROJECT, absent, answer, body, empty};
+use super::{
+    Google, NUMBER, PROJECT, SERVICE_ACCOUNT_KEY, TOKEN_URI, absent, answer, body, empty,
+    service_account,
+};
+
+/// The grant of a JWT assertion (RFC 7523 section 2.1).
+const JWT_BEARER: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
+
+/// The longest an assertion may be valid for, from its issue to its expiry.
+const LIFETIME: u64 = 3600;
+
+/// Returns the principal an access token of the service account names.
+pub(super) fn service_account_principal() -> String {
+    format!("serviceAccount:{}", service_account())
+}
+
+/// Returns Google's answer to a request without an access token it issued for the principal the
+/// API admits.
+pub(super) fn unauthenticated() -> http::Response<Bytes> {
+    let message = "Request had invalid authentication credentials. Expected OAuth 2 access \
+                   token, login cookie or other valid authentication credential.";
+    answer(
+        StatusCode::UNAUTHORIZED,
+        &json!({ "error": { "code": 401, "message": message, "status": "UNAUTHENTICATED" } }),
+    )
+}
+
+/// Returns OAuth 2.0's refusal of a grant, `error`, for `description`.
+fn ungranted(error: &str, description: &str) -> http::Response<Bytes> {
+    answer(
+        StatusCode::BAD_REQUEST,
+        &json!({ "error": error, "error_description": description }),
+    )
+}
 
 /// The role a bucket's policy grants a principal that reads and writes its objects.
 const OBJECT_ADMIN: &str = "roles/storage.objectAdmin";
@@ -171,6 +212,59 @@ struct Completed {
 }
 
 impl Google {
+    /// Answers a request of OAuth 2.0's token endpoint at `now`: a JWT bearer grant whose
+    /// assertion the service account's key signs RS256, issued by the service account for the
+    /// endpoint with a scope, and valid at `now` for at most an hour, is exchanged for an access
+    /// token of the service account.
+    pub(super) fn assertion(
+        &mut self,
+        request: &http::Request<Bytes>,
+        now: Duration,
+    ) -> http::Response<Bytes> {
+        let form: BTreeMap<String, String> = url::form_urlencoded::parse(request.body())
+            .into_owned()
+            .collect();
+        if form.get("grant_type").map(String::as_str) != Some(JWT_BEARER) {
+            return ungranted("unsupported_grant_type", "Invalid grant_type");
+        }
+        let assertion = form.get("assertion").map_or("", String::as_str);
+        let Some(claims) = signed(assertion) else {
+            return ungranted("invalid_grant", "Invalid JWT Signature.");
+        };
+        if claims["iss"] != service_account().as_str() {
+            return ungranted("invalid_grant", "Invalid email or User ID");
+        }
+        if claims["aud"] != TOKEN_URI {
+            return ungranted("invalid_grant", "Invalid JWT: Failed audience check.");
+        }
+        if claims["scope"].as_str().is_none_or(str::is_empty) {
+            return ungranted(
+                "invalid_scope",
+                "Invalid OAuth scope or ID token audience provided.",
+            );
+        }
+        let now = now.as_secs();
+        let timely = match (claims["iat"].as_u64(), claims["exp"].as_u64()) {
+            (Some(issued), Some(expires)) => {
+                issued <= now && now < expires && expires - issued <= LIFETIME
+            }
+            _ => false,
+        };
+        if !timely {
+            let description = "Invalid JWT: Token must be a short-lived token (60 minutes) and in \
+                               a reasonable timeframe. Check your iat and exp values in the JWT \
+                               claim.";
+            return ungranted("invalid_grant", description);
+        }
+        let access = format!("ya29.{}", self.tokens.len());
+        self.tokens
+            .insert(access.clone(), service_account_principal());
+        answer(
+            StatusCode::OK,
+            &json!({ "access_token": access, "expires_in": LIFETIME, "token_type": "Bearer" }),
+        )
+    }
+
     /// Answers a request of Workload Identity Federation's API of the project: a pool and its
     /// providers made, read, changed and deleted, each change an operation done at once.
     pub(super) fn iam(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
@@ -494,6 +588,30 @@ impl Google {
         }
         response
     }
+}
+
+/// Returns the claims of `assertion` where it is a JWT whose header states RS256 and whose
+/// signature the public key of [`SERVICE_ACCOUNT_KEY`] verifies.
+fn signed(assertion: &str) -> Option<Value> {
+    let mut parts = assertion.split('.');
+    let (header, claims, signature) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let decoded = |part: &str| URL_SAFE_NO_PAD.decode(part).ok();
+    let read = |part: &str| serde_json::from_slice::<Value>(&decoded(part)?).ok();
+    if read(header)?["alg"] != "RS256" {
+        return None;
+    }
+    let der = PrivatePkcs8KeyDer::from_pem_slice(SERVICE_ACCOUNT_KEY.as_bytes())
+        .expect("the service account's key is PKCS #8 PEM");
+    let pair = RsaKeyPair::from_pkcs8(der.secret_pkcs8_der()).expect("an RSA key");
+    let public = UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, pair.public_key().as_ref());
+    let signed = format!("{header}.{claims}");
+    public
+        .verify(signed.as_bytes(), &decoded(signature)?)
+        .ok()?;
+    read(claims)
 }
 
 /// Returns the subject of `token` where `provider` admits it for `audience`: a JWT whose key

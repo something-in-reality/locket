@@ -437,20 +437,22 @@ impl Task {
         }
     }
 
-    /// Shows the component restarting for `ended`, or waiting where its file is not on the host
-    /// yet, and takes it after `what` as its diagnostic.
+    /// Shows the component waiting where its file is not on the host yet; otherwise shows it
+    /// restarting for `ended`, and takes that after `what` as its diagnostic.
     fn ended(&self, what: &str, ended: &Ended) {
-        let reason = schema::Report::new(ended).to_string();
-        if let Some(inner) = self.inner.upgrade() {
-            inner.diagnostic(&self.name, &format!("{what}: {reason}"));
-        }
         let state = match ended {
             Ended::Read { file, source } if source.kind() == io::ErrorKind::NotFound => {
                 kernel::State::Missing {
                     file: file.display().to_string(),
                 }
             }
-            _ => kernel::State::Restarting(shown(ended)),
+            _ => {
+                let reason = schema::Report::new(ended).to_string();
+                if let Some(inner) = self.inner.upgrade() {
+                    inner.diagnostic(&self.name, &format!("{what}: {reason}"));
+                }
+                kernel::State::Restarting(shown(ended))
+            }
         };
         self.shown.set(state);
     }

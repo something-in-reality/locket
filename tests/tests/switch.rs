@@ -4,196 +4,253 @@
 use std::assert_matches;
 use std::time::Duration;
 
-use locket_test::{LOCKET, Op, Sim, seeds};
+use locket_test::{Exit, LOCKET, Op, Refusal, Sim, Verb, each_seed};
+use schema::declaration::Signed;
 use schema::nix::Stage::{Confirming, Done, Fetching, Rebooting, Switching};
-use schema::nix::{Stage, SwitchError};
+use schema::nix::{Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
+use schema::{Event as _, Name};
 
 /// The confirm timeout `nixos`'s `component.toml` states.
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// Starts the canonical locket.
-async fn switching() -> Sim {
-    Sim::new(LOCKET).await
-}
+/// A Linux other than the one the stand-in's systems boot, so a switch to a system of it boots.
+const NEW_LINUX: &str = "c-linux-7.3.7";
 
-#[tokio::test(start_paused = true)]
-async fn a_switch_is_published_at_each_stage() {
-    let sim = switching().await;
-    let started = sim.machine(&GUEST).ops();
-    let switch = sim.switch(&GUEST).await;
-    let new = switch.system.clone().expect("a system");
-    let stages = sim.stages(&GUEST, switch.serial).await;
-    assert_eq!(stages, [Fetching, Switching, Confirming, Done(Ok(()))]);
-    let ops = [
-        Op::Armed(CONFIRM_TIMEOUT),
-        Op::Activated(new.clone()),
-        Op::Disarmed,
-        Op::Profile(new.clone()),
-        Op::Installed(new),
-    ];
-    assert_eq!(sim.machine(&GUEST).ops(), [started, ops.to_vec()].concat());
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_unconfirmed_switch_reverts_by_itself() {
-    let sim = switching().await;
-    let guest = sim.machine(&GUEST);
-    let old = guest.state().current;
-    guest.hold();
-    let new = sim.nix().change(&GUEST);
-    sim.declare(|declaration| declaration.hosts.get_mut(&GUEST).expect("guest").system = Some(new))
-        .await;
-    sim.until(async || guest.state().activating).await;
-    sim.partition(&GUEST, &CLOUD);
-    guest.finish();
-    let reverted = Op::Reverted(old.clone());
-    sim.until(async || guest.ops().contains(&reverted).then_some(()))
-        .await;
-    sim.heal(&GUEST, &CLOUD);
-    let switch = sim.switched(&GUEST, sim.declaration().serial).await;
-    assert_eq!(switch.stage, Done(Err(SwitchError::Unconfirmed)));
-    assert_eq!(guest.state().current, old);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_failed_activation_is_published_with_its_result() {
-    let sim = switching().await;
-    let guest = sim.machine(&GUEST);
-    let old = guest.state().current;
-    guest.fail();
-    let switch = sim.switch(&GUEST).await;
-    assert_matches!(switch.stage, Done(Err(SwitchError::Activation { .. })));
-    assert_eq!(guest.state().current, old);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_system_changing_linux_reboots_and_confirms() {
-    let sim = switching().await;
-    let guest = sim.machine(&GUEST);
-    let (from, started) = (guest.state().boot_id, guest.ops());
-    let new = sim.nix().change(&GUEST);
-    sim.nix().kernel(&new.path, "c-linux-7.3.7");
-    let path = new.path.clone();
-    sim.declare(|declaration| declaration.hosts.get_mut(&GUEST).expect("guest").system = Some(new))
-        .await;
-    let switch = sim.switched(&GUEST, sim.declaration().serial).await;
-    assert_eq!(switch.stage, Done(Ok(())));
-    let stages = sim.stages(&GUEST, switch.serial).await;
-    let rebooting = Rebooting { boot_id: from };
-    assert_eq!(stages, [Fetching, rebooting, Confirming, Done(Ok(()))]);
-    let ops = [
-        Op::Profile(path.clone()),
-        Op::Installed(path),
-        Op::Rebooted,
-        Op::Confirmed,
-    ];
-    assert_eq!(guest.ops(), [started, ops.to_vec()].concat());
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_boot_that_fails_falls_back_and_is_published() {
-    let sim = switching().await;
-    let guest = sim.machine(&GUEST);
-    let old = guest.state().current;
-    guest.fail_boots();
-    let new = sim.nix().change(&GUEST);
-    sim.nix().kernel(&new.path, "c-linux-7.3.7");
-    sim.declare(|declaration| declaration.hosts.get_mut(&GUEST).expect("guest").system = Some(new))
-        .await;
-    let switch = sim.switched(&GUEST, sim.declaration().serial).await;
-    assert_eq!(
-        switch.stage,
-        Done(Err(SwitchError::Runs {
-            current: old.clone()
-        }))
-    );
-    let state = guest.state();
-    assert_eq!((state.current, state.profile), (old.clone(), old));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_host_already_running_its_system_switches_without_activating() {
-    let sim = switching().await;
-    let started = sim.machine(&GUEST).ops();
-    sim.declare(|_| ()).await;
-    let switch = sim.switched(&GUEST, sim.declaration().serial).await;
-    assert_eq!(switch.stage, Done(Ok(())));
-    assert_eq!(sim.machine(&GUEST).ops(), started);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_restarted_nixos_resumes_its_switch() {
-    let sim = switching().await;
-    let guest = sim.machine(&GUEST);
-    guest.hold();
-    let new = sim.nix().change(&GUEST);
-    let path = new.path.clone();
-    sim.declare(|declaration| declaration.hosts.get_mut(&GUEST).expect("guest").system = Some(new))
-        .await;
-    sim.until(async || guest.state().activating).await;
-    sim.reboot(&GUEST).await;
-    guest.finish();
-    let switch = sim.switched(&GUEST, sim.declaration().serial).await;
-    assert_eq!(switch.stage, Done(Ok(())));
-    let activated = guest
-        .ops()
-        .into_iter()
-        .filter(|op| *op == Op::Activated(path.clone()));
-    assert_eq!(activated.count(), 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_mac_switches_with_no_rollback_timer() {
-    let sim = switching().await;
-    let switch = sim.switch(&LAPTOP).await;
-    assert_eq!(switch.stage, Done(Ok(())));
-    let ops = sim.machine(&LAPTOP).ops();
-    assert!(!ops.iter().any(|op| matches!(op, Op::Armed(_))), "{ops:?}");
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_host_with_no_system_fetches_its_apps_and_runs_its_image() {
-    let sim = switching().await;
-    let image = sim.machine(&CLOUD).state().current;
-    sim.declare(|declaration| declaration.hosts.get_mut(&CLOUD).expect("cloud").system = None)
-        .await;
-    let switch = sim.switched(&CLOUD, sim.declaration().serial).await;
-    assert_eq!((switch.system, switch.stage), (None, Done(Ok(()))));
-    let declaration = sim.declaration();
-    let site = declaration.components[&SITE]
-        .built()
-        .expect("the site is built");
-    assert!(sim.nix().holds(&CLOUD, &site.path));
-    assert_eq!(sim.machine(&CLOUD).state().current, image);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_builders_refusal_ends_the_switch() {
-    let sim = switching().await;
-    let new = sim.nix().change(&GUEST);
-    sim.nix().fail(&new.derivation.path);
-    sim.declare(|declaration| declaration.hosts.get_mut(&GUEST).expect("guest").system = Some(new))
-        .await;
-    let switch = sim.switched(&GUEST, sim.declaration().serial).await;
-    assert_matches!(switch.stage, Done(Err(SwitchError::Rejected(_))));
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_unreached_builder_leaves_the_switch_fetching() {
-    for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).start().await;
-        sim.partition(&CLOUD, &GUEST);
-        let new = sim.nix().change(&CLOUD);
-        sim.declare(|declaration| {
-            declaration.hosts.get_mut(&CLOUD).expect("cloud").system = Some(new);
-        })
-        .await;
-        let serial = sim.declaration().serial;
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        let stages: Vec<Stage> = sim.stages(&CLOUD, serial).await;
-        assert_eq!(stages, [Fetching]);
-        sim.heal(&CLOUD, &GUEST);
-        assert_eq!(sim.switched(&CLOUD, serial).await.stage, Done(Ok(())));
+/// Returns `locket deploy --yes`.
+fn deploy() -> Verb {
+    Verb::Deploy {
+        locket: None,
+        yes: true,
     }
+}
+
+/// Changes a module of `host` and deploys; returns how the deploy ended and `host`'s switch of
+/// the declaration it signed, once ended.
+async fn switch(sim: &Sim, host: &Name) -> (Result<Exit, Refusal>, Switch) {
+    sim.nix().change(host);
+    let deployed = sim.run(deploy()).await;
+    let switch = sim.ended::<Switch>(host, sim.declaration().serial).await;
+    (deployed.exit, switch)
+}
+
+/// Returns each stage `host`'s switch of `serial` was published at, in order.
+async fn stages(sim: &Sim, host: &Name, serial: u64) -> Vec<Stage> {
+    let records = sim.records(&Switch::TOPIC).await.into_iter();
+    let switches = records.filter_map(|record| record.decode::<Switch>().ok()?.value);
+    let switches = switches.filter(|switch| switch.host == *host && switch.serial == serial);
+    switches.map(|switch| switch.stage).collect()
+}
+
+#[test]
+fn a_switch_is_published_at_each_stage() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
+        let guest = sim.host(&GUEST).machine();
+        let started = guest.ops();
+        let (deployed, switch) = switch(&sim, &GUEST).await;
+        assert_matches!(deployed, Ok(Exit::Converged));
+        let new = switch.system.clone().expect("a system");
+        let stages = stages(&sim, &GUEST, switch.serial).await;
+        assert_eq!(stages, [Fetching, Switching, Confirming, Done(Ok(()))]);
+        let ops = [
+            Op::Armed(CONFIRM_TIMEOUT),
+            Op::Activated(new.clone()),
+            Op::Disarmed,
+            Op::Profile(new.clone()),
+            Op::Installed(new),
+        ];
+        assert_eq!(guest.ops(), [started, ops.to_vec()].concat());
+    });
+}
+
+#[test]
+fn an_unconfirmed_switch_reverts_by_itself() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
+        let guest = sim.host(&GUEST).machine();
+        let old = guest.state().current;
+        guest.hold();
+        sim.nix().change(&GUEST);
+        let reverts = async {
+            sim.until(async || guest.state().activating).await;
+            sim.partition(&GUEST, &CLOUD);
+            guest.finish();
+            let reverted = Op::Reverted(old.clone());
+            sim.until(async || guest.ops().contains(&reverted).then_some(()))
+                .await;
+            sim.heal(&GUEST, &CLOUD);
+        };
+        let (deployed, ()) = tokio::join!(sim.run(deploy()), reverts);
+        assert_matches!(deployed.exit, Ok(Exit::Failed));
+        let switch = sim.ended::<Switch>(&GUEST, sim.declaration().serial).await;
+        assert_eq!(switch.stage, Done(Err(SwitchError::Unconfirmed)));
+        assert_eq!(guest.state().current, old);
+    });
+}
+
+#[test]
+fn a_failed_activation_is_published_with_its_result() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
+        let guest = sim.host(&GUEST).machine();
+        let old = guest.state().current;
+        guest.fail();
+        let (deployed, switch) = switch(&sim, &GUEST).await;
+        assert_matches!(deployed, Ok(Exit::Failed));
+        assert_matches!(switch.stage, Done(Err(SwitchError::Activation { .. })));
+        assert_eq!(guest.state().current, old);
+    });
+}
+
+#[test]
+fn a_system_changing_linux_reboots_and_confirms() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
+        let guest = sim.host(&GUEST).machine();
+        let (from, started) = (guest.state().boot_id, guest.ops());
+        let new = sim.nix().change(&GUEST);
+        sim.nix().kernel(&new.path, NEW_LINUX);
+        sim.deploy().await;
+        let switch = sim.ended::<Switch>(&GUEST, sim.declaration().serial).await;
+        assert_eq!(switch.stage, Done(Ok(())));
+        let stages = stages(&sim, &GUEST, switch.serial).await;
+        let rebooting = Rebooting { boot_id: from };
+        assert_eq!(stages, [Fetching, rebooting, Confirming, Done(Ok(()))]);
+        let ops = [
+            Op::Profile(new.path.clone()),
+            Op::Installed(new.path),
+            Op::Rebooted,
+            Op::Confirmed,
+        ];
+        assert_eq!(guest.ops(), [started, ops.to_vec()].concat());
+    });
+}
+
+#[test]
+fn a_boot_that_fails_falls_back_and_is_published() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
+        let guest = sim.host(&GUEST).machine();
+        let old = guest.state().current;
+        guest.fail_boots();
+        let new = sim.nix().change(&GUEST);
+        sim.nix().kernel(&new.path, NEW_LINUX);
+        let deployed = sim.run(deploy()).await;
+        assert_matches!(deployed.exit, Ok(Exit::Failed));
+        let switch = sim.ended::<Switch>(&GUEST, sim.declaration().serial).await;
+        let fell_back = SwitchError::Runs {
+            current: old.clone(),
+        };
+        assert_eq!(switch.stage, Done(Err(fell_back)));
+        let state = guest.state();
+        assert_eq!((state.current, state.profile), (old.clone(), old));
+    });
+}
+
+#[test]
+fn a_host_already_running_its_system_switches_without_activating() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
+        let guest = sim.host(&GUEST).machine();
+        let started = guest.ops();
+        sim.nix().change(&CLOUD);
+        sim.deploy().await;
+        let switch = sim.ended::<Switch>(&GUEST, sim.declaration().serial).await;
+        assert_eq!(switch.stage, Done(Ok(())));
+        assert_eq!(guest.ops(), started);
+    });
+}
+
+#[test]
+fn a_restarted_nixos_resumes_its_switch() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
+        let host = sim.host(&GUEST);
+        let guest = host.machine();
+        guest.hold();
+        let new = sim.nix().change(&GUEST);
+        let restarted = async {
+            sim.until(async || guest.state().activating).await;
+            host.reboot().await;
+            guest.finish();
+        };
+        let (deployed, ()) = tokio::join!(sim.run(deploy()), restarted);
+        assert_matches!(deployed.exit, Ok(Exit::Converged));
+        let switch = sim.ended::<Switch>(&GUEST, sim.declaration().serial).await;
+        assert_eq!(switch.stage, Done(Ok(())));
+        let activated = guest.ops().into_iter();
+        let activated = activated.filter(|op| *op == Op::Activated(new.path.clone()));
+        assert_eq!(activated.count(), 1);
+    });
+}
+
+#[test]
+fn a_mac_switches_with_no_rollback_timer() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
+        let (deployed, switch) = switch(&sim, &LAPTOP).await;
+        assert_matches!(deployed, Ok(Exit::Converged));
+        assert_eq!(switch.stage, Done(Ok(())));
+        let ops = sim.host(&LAPTOP).machine().ops();
+        assert!(!ops.iter().any(|op| matches!(op, Op::Armed(_))), "{ops:?}");
+    });
+}
+
+#[test]
+fn a_host_with_no_system_fetches_its_apps_and_runs_its_image() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
+        let cloud = sim.host(&CLOUD);
+        let image = cloud.machine().state().current;
+        let serial = sim.declaration().serial + 1;
+        let systemless = sim.unstated(|declaration| {
+            declaration.serial = serial;
+            let host = declaration.hosts.get_mut(&CLOUD).expect("cloud");
+            host.system = None;
+        });
+        let declarations = sim.operator().log().topic::<Signed>();
+        declarations.publish(&systemless).await.expect("published");
+        let switch = sim.ended::<Switch>(&CLOUD, serial).await;
+        assert_eq!((switch.system, switch.stage), (None, Done(Ok(()))));
+        let declaration = sim.declaration();
+        let site = declaration.components[&SITE].built();
+        let site = site.expect("the site is built");
+        assert!(sim.nix().holds(&CLOUD, &site.path));
+        assert_eq!(cloud.machine().state().current, image);
+    });
+}
+
+#[test]
+fn a_builders_refusal_ends_the_switch() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
+        let new = sim.nix().change(&GUEST);
+        sim.nix().fail(&new.derivation.path);
+        let deployed = sim.run(deploy()).await;
+        assert_matches!(deployed.exit, Ok(Exit::Failed));
+        let switch = sim.ended::<Switch>(&GUEST, sim.declaration().serial).await;
+        assert_matches!(switch.stage, Done(Err(SwitchError::Rejected(_))));
+    });
+}
+
+#[test]
+fn an_unreached_builder_leaves_the_switch_fetching() {
+    each_seed(async || {
+        let sim = Sim::new(LOCKET).await;
+        sim.partition(&CLOUD, &GUEST);
+        sim.nix().change(&CLOUD);
+        let serial = sim.declaration().serial + 1;
+        let fetching = async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let fetching = stages(&sim, &CLOUD, serial).await;
+            sim.heal(&CLOUD, &GUEST);
+            fetching
+        };
+        let (deployed, fetching) = tokio::join!(sim.run(deploy()), fetching);
+        assert_eq!(fetching, [Fetching]);
+        assert_matches!(deployed.exit, Ok(Exit::Converged));
+        let switch = sim.ended::<Switch>(&CLOUD, serial).await;
+        assert_eq!(switch.stage, Done(Ok(())));
+    });
 }

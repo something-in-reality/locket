@@ -1,10 +1,10 @@
 //! A request between kernels on `net`, and what the kernel's endpoint accepts.
 //!
-//! A request is one message: its value the postcard of its [`Head`] and its values, and its
-//! streams the request's. Its answer is the postcard of the values, or of the target's error, and
-//! the response's streams. Beside requests, the endpoint accepts the streams of the log's protocol:
-//! a stream of the log's is from `log` of the host the declaration lists with the peer's key, or
-//! from the operator.
+//! A request is one message: its value the postcard of a [`Request`], its [`Head`] and its
+//! values, and its streams the request's. Its answer is the postcard of an [`Answer`], the values
+//! or the target's error, and the response's streams. Both are `schema`'s ([`schema::wire`]).
+//! Beside requests, the endpoint accepts the streams of the log's protocol: a stream of the log's
+//! is from `log` of the host the declaration lists with the peer's key, or from the operator.
 //!
 //! The endpoint accepts a connection from a member alone ([`Members`]): an endpoint whose key the
 //! declaration the kernel applies lists, or the locket's key, which alone is a member of a kernel
@@ -16,33 +16,13 @@ use std::sync::Weak;
 
 use identity::EndpointId;
 use net::Incoming;
+pub(crate) use schema::wire::Head;
+use schema::wire::{Answer, Request};
 use schema::{Error, Name, Result, native};
-use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
 use crate::Message;
 use crate::inner::Inner;
-
-/// The head of a request: who sends it, and what of the target it reaches.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Head {
-    /// The component that sends it, of the sending kernel.
-    pub(crate) sender: Name,
-    /// The component it is for.
-    pub(crate) target: Name,
-    /// The interface of the target's it calls, as a world names it.
-    pub(crate) interface: String,
-    /// The function of the interface it calls.
-    pub(crate) function: String,
-}
-
-/// A request as its message's bytes hold it.
-#[derive(Debug, Serialize, Deserialize)]
-struct Call {
-    head: Head,
-    /// The postcard of the values.
-    values: Vec<u8>,
-}
 
 /// Sends `head` with `message`, its values and streams, to the kernel `peer` on `endpoint`, and
 /// returns the response.
@@ -57,16 +37,16 @@ pub(crate) async fn call(
     head: Head,
     message: Message,
 ) -> Result<Message> {
-    let call = Call {
+    let request = Request {
         head,
         values: message.value,
     };
     let sent = Message {
-        value: schema::encode(&call),
+        value: schema::encode(&request),
         streams: message.streams,
     };
     let answer = endpoint.call(peer, sent).await?;
-    let values: Result<Vec<u8>> = schema::decode(&answer.value)?;
+    let values: Answer = schema::decode(&answer.value)?;
     Ok(Message {
         value: values?,
         streams: answer.streams,
@@ -125,8 +105,8 @@ pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
 
 /// Returns the answer of `inner` to the request `message` holds, from `peer`.
 async fn answered(inner: &Inner, peer: EndpointId, message: Message) -> Message {
-    let answered = match schema::decode::<Call>(&message.value) {
-        Ok(Call { head, values }) => {
+    let answered = match schema::decode::<Request>(&message.value) {
+        Ok(Request { head, values }) => {
             let message = Message {
                 value: values,
                 streams: message.streams,
@@ -137,9 +117,9 @@ async fn answered(inner: &Inner, peer: EndpointId, message: Message) -> Message 
     };
     match answered {
         Ok(message) => Message {
-            value: schema::encode(&Ok::<_, Error>(message.value)),
+            value: schema::encode(&Answer::Ok(message.value)),
             streams: message.streams,
         },
-        Err(error) => Message::from(schema::encode(&Err::<Vec<u8>, _>(error))),
+        Err(error) => Message::from(schema::encode(&Answer::Err(error))),
     }
 }

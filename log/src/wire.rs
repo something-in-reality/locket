@@ -213,6 +213,13 @@ impl Hosts {
         self.declaration.borrow().clone()
     }
 
+    /// Returns the serial of the newest declaration, where there is one: the one this kernel
+    /// holds, which a refusal is read against.
+    pub(crate) fn serial(&self) -> Option<u64> {
+        let declaration = self.declaration.borrow();
+        declaration.as_ref().map(|declaration| declaration.serial)
+    }
+
     /// Returns the `log` hosts, in the newest declaration's order; none without one.
     pub(crate) fn stores(&self) -> Vec<String> {
         let declaration = self.declaration.borrow();

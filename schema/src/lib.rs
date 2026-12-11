@@ -3,7 +3,8 @@
 //! The [`Declaration`](declaration::Declaration) and the routes it derives; the [`TopicName`]s of the
 //! log and what each [`Retention`]s; the [`Principal`] of a request; the [`Event`]s of locket's topics
 //! ([`certificate`], [`kernel`], [`log`], [`nix`], [`object`]); the requests native components send
-//! each other ([`native`], [`ssh`]); and the values of the providers' interfaces ([`provider`]).
+//! each other ([`native`], [`ssh`]), and what two kernels send to carry them ([`wire`]); and the
+//! values of the providers' interfaces ([`provider`]).
 //! Each is postcard on the wire and at rest, and a test beside each pins its [`schema_hash`].
 //!
 //! The [`Name`]s of lockets, hosts and components, and the ids and seeds the declaration is
@@ -53,6 +54,7 @@ pub mod ssh;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test;
 mod topic;
+pub mod wire;
 
 /// The interfaces locket names, each as a world names it, with its version.
 pub mod interface {
@@ -310,26 +312,40 @@ pub trait Event: Serialize + DeserializeOwned + Schema {
 /// The period a topic that keeps a period keeps its events for, in seconds: thirty days.
 const PERIOD: u64 = 30 * 24 * 60 * 60;
 
+/// The lifetime of a certificate an ACME CA issues, in seconds: ninety days.
+/// `locket:certificate` and `locket:order` keep an event for it.
+const LIFETIME: u64 = 90 * 24 * 60 * 60;
+
+/// Returns whether a put of the key and the value, or the key's removal where there is no value,
+/// may be written by a component on the host, or by the operator where there is none, as the
+/// declaration states. A value must be postcard of the topic's event, and the key the event's
+/// own. A component's key must parse as the event's key, and [`Event::writes`] admit it; the
+/// operator writes any key.
+type Writes = fn(&Declaration, Option<&Name>, &str, Option<&[u8]>) -> bool;
+
 /// One of locket's own topics: what it keeps, and who may write each key.
 struct Own {
     topic: TopicName,
     retention: Retention,
-    /// Returns whether a component on the host may write the key, as the declaration states:
-    /// [`Event::writes`] of the key parsed, and never a key that does not parse.
-    writes: fn(&Declaration, &Name, &str) -> bool,
+    writes: Writes,
 }
 
 impl Own {
     /// Returns `E`'s topic, which keeps `retention`, its keys `E::Key`s.
     fn keyed<E: Event>(retention: Retention) -> Own
     where
-        E::Key: FromStr,
+        E::Key: FromStr + fmt::Display,
     {
         Own {
             topic: E::TOPIC,
             retention,
-            writes: |declaration, host, key| {
-                (key.parse()).is_ok_and(|key| E::writes(declaration, host, &key))
+            writes: |declaration, host, key, value| {
+                let valued =
+                    |value| decode::<E>(value).is_ok_and(|event| event.key().to_string() == key);
+                value.is_none_or(valued)
+                    && host.is_none_or(|host| {
+                        (key.parse()).is_ok_and(|key| E::writes(declaration, host, &key))
+                    })
             },
         }
     }
@@ -339,7 +355,11 @@ impl Own {
         Own {
             topic: E::TOPIC,
             retention,
-            writes: |declaration, host, key| key.is_empty() && E::writes(declaration, host, &()),
+            writes: |declaration, host, key, value| {
+                let valued = |value| key.is_empty() && decode::<E>(value).is_ok();
+                value.is_none_or(valued)
+                    && host.is_none_or(|host| key.is_empty() && E::writes(declaration, host, &()))
+            },
         }
     }
 }
@@ -352,8 +372,8 @@ fn own() -> [Own; 7] {
         Own::keyed::<nix::Switch>(Retention::Period(PERIOD)),
         Own::keyed::<kernel::Status>(Retention::Compact),
         Own::keyless::<kernel::Diagnostic>(Retention::Period(PERIOD)),
-        Own::keyed::<certificate::Certificate>(Retention::Compact),
-        Own::keyed::<certificate::Order>(Retention::Compact),
+        Own::keyed::<certificate::Certificate>(Retention::Period(LIFETIME)),
+        Own::keyed::<certificate::Order>(Retention::Period(LIFETIME)),
     ]
 }
 
@@ -362,13 +382,13 @@ pub fn retention() -> [(TopicName, Retention); 7] {
     own().map(|own| (own.topic, own.retention))
 }
 
-/// Returns whether a component on `host` may write `key` of `topic`, as `declaration` states:
-/// by its event's [`Event::writes`] where the topic is one of locket's own, and any key of
-/// another.
-fn writes(declaration: &Declaration, host: &Name, topic: &TopicName, key: &str) -> bool {
+/// Returns whether `put` may be written by a component on `host`, or by the operator where it
+/// is `None`, as `declaration` states: as its topic's [`Own::writes`] admits it where the topic
+/// is one of locket's own, and any put of another.
+fn writes(declaration: &Declaration, host: Option<&Name>, put: &log::Put) -> bool {
     let mut own = own().into_iter();
-    own.find(|own| own.topic == *topic)
-        .is_none_or(|own| (own.writes)(declaration, host, key))
+    own.find(|own| own.topic == put.topic)
+        .is_none_or(|own| (own.writes)(declaration, host, &put.key, put.value.as_deref()))
 }
 
 /// Returns `value`'s postcard.

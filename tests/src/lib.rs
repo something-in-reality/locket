@@ -1,20 +1,25 @@
 //! A locket in one process: [`Sim`], its hosts' kernels on a network in memory, driven by one seed
 //! on tokio's paused clock, with stand-ins for what is outside the locket.
 //!
-//! A test states its locket as a person does, as `locket.toml`; the canonical one is [`LOCKET`],
-//! whose other files are `tests/locket/`. The simulation starts the hosts a person brings and
-//! deploys the locket as a person does, `locket deploy --yes` ([`Sim::new`]); or its hosts wait for
-//! a deploy the test runs ([`Builder::undeclared`], [`Sim::run`]). The command runs as a person
-//! runs it, at a terminal a test types at ([`Sim::type_line`]). Everything outside the
-//! locket is a stand-in, always present and typed: [`Nix`], each host's [`Machine`], the vendors'
-//! APIs ([`vendors`]) and the ACME directory ([`acme`]). A test changes a stand-in's state and
-//! reads what was done; it installs no program.
+//! A test states its locket as a person does, as files: `locket.toml`, the canonical one
+//! [`LOCKET`], whose other files are `tests/locket/`; and each app's flake, a guest of the kernel
+//! built ([`Builder::app`]). The simulation starts the hosts a person brings and deploys the
+//! locket as a person does, `locket deploy --yes` ([`Sim::new`]); or its hosts wait for a deploy
+//! the test runs ([`Builder::undeclared`], [`Sim::deploy`]). A change is a file written
+//! ([`Sim::write`]) and a deploy. The command runs as a person runs it, at a terminal a test types
+//! at ([`Sim::type_line`]). Everything outside the locket is a stand-in, always present and
+//! typed: [`Nix`], each host's [`Machine`], the vendors' APIs ([`vendors`]) and the ACME directory
+//! ([`acme`]). A test changes a stand-in's state and reads what was done; it installs no program.
 //!
-//! Every key, the network's drops and delays, the faults, the vendors and each component's
-//! randomness derive from the seed; the clock is tokio's, paused. A test runs on
-//! `#[tokio::test(start_paused = true)]`; a wait is [`Sim::until`], whose deadline is [`WAIT`] of
-//! simulated time. A simulation dropped while its test panics prints its seed, which
-//! `LOCKET_SEED` replays.
+//! A test sends as a principal ([`Sim::operator`], [`Sim::component`], [`Sim::stranger`]), acts
+//! on a host as its machine ([`Sim::host`]), and reads the log ([`Sim::records`],
+//! [`Sim::table`], [`Sim::ended`]).
+//!
+//! Every key, the faults, the vendors and each component's randomness derive from the seed; the
+//! clock is tokio's, paused. A test runs in [`each_seed`], once for each seed of
+//! `LOCKET_SEEDS`, on a runtime whose own randomness the seed draws; a wait is [`Sim::until`],
+//! whose deadline is [`WAIT`] of simulated time. A wait on a real socket runs in a blocking task,
+//! so the paused clock does not advance while its bytes are in flight.
 
 pub mod acme;
 mod clock;
@@ -27,9 +32,12 @@ mod programs;
 mod terminal;
 pub mod vendors;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+use std::fs::File;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,20 +50,24 @@ use identity::{Credential, EndpointId, Names, RelayUrl, Root, Seed};
 use kernel::{Directories, Kernel, Message, Room};
 use log::Start;
 use manifest::{Evaluation, SecretFile};
-use object_store::ObjectStoreExt as _;
 use parking_lot::{Mutex, MutexGuard};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
-use schema::declaration::{Built, Component, Declaration, Grants, Platform, Signed, Source, World};
+use rustls::pki_types::{CertificateDer, ServerName};
+use schema::certificate::Order;
+use schema::declaration::{Declaration, Platform, Signed};
 use schema::kernel::{Diagnostic, State, Status};
 use schema::log::{Record, Subscription};
 use schema::native::{self, Request};
-use schema::nix::{Build, Stage, StorePath, Switch};
-use schema::object::Hash;
-use schema::{Event, Name, Placement, Principal, TopicName, Transient as _};
+use schema::nix::{Attempt, Build, Switch};
+use schema::{Event, Name, Placement, Principal, TopicName};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
 use tokio_util::task::AbortOnDropHandle;
 
 pub use expect_test::expect;
+pub use hosts::Host;
 pub use internet::{Dns, STANDING};
 pub use locket_cli::{Exit, Refusal, Verb};
 pub use machine::{Machine, Op};
@@ -67,7 +79,7 @@ use crate::hosts::{Hosts, Made};
 use crate::internet::Vendors;
 use crate::programs::Programs;
 use crate::terminal::Terminal;
-use crate::vendors::{Cloudflare, Github, Google, PROJECT, SERVICE_ACCOUNT_KEY};
+use crate::vendors::{Cloudflare, Github, Google};
 
 /// The canonical locket's `locket.toml`: `laptop`, a Mac that builds; `guest`, a Linux machine
 /// that builds; and `cloud`, of the roles `log`, `object` and `edge`; with the app `site` on `cloud`
@@ -110,31 +122,72 @@ const SEAL: &str = "seal";
 /// The host of the locket's key a stranger's machine is, which no declaration lists.
 const STRANGER: &str = "stranger";
 
-/// Returns the seeds a scenario runs for: `LOCKET_SEEDS`, comma-separated, or 1, 2 and 3.
+/// Returns the seeds a test runs for: `LOCKET_SEEDS`, comma-separated, or 1, 2 and 3; the first
+/// alone where `UPDATE_EXPECT` is set, so a snapshot is rewritten once.
 ///
 /// # Panics
 ///
 /// Panics where a seed is no number.
-#[must_use]
-pub fn seeds() -> Vec<u64> {
-    std::env::var("LOCKET_SEEDS").map_or_else(
+fn seeds() -> Vec<u64> {
+    let seeds: Vec<u64> = std::env::var("LOCKET_SEEDS").map_or_else(
         |_| vec![1, 2, 3],
         |seeds| {
             let seeds = seeds.split(',').map(|seed| seed.trim().parse());
             seeds.collect::<Result<_, _>>().expect("a seed is a number")
         },
-    )
+    );
+    let updating = std::env::var_os("UPDATE_EXPECT").is_some();
+    let count = if updating { 1 } else { seeds.len() };
+    seeds.into_iter().take(count).collect()
 }
 
-/// Runs `run` to its end on a runtime of its own, as `#[tokio::test(start_paused = true)]` runs a
-/// test's, whose randomness is drawn from `seed`: the order it wakes the receivers of a channel
-/// in, and the branch `select!` polls first. A simulation of `seed` run on it is a function of
-/// `seed`.
+thread_local! {
+    /// The seed of the run [`each_seed`] runs on this thread, which [`Builder::start`] derives
+    /// from.
+    static SEED: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// Runs `test` once for each seed of `LOCKET_SEEDS` (comma-separated; 1, 2 and 3 where unset),
+/// each on a runtime of its own: one thread, its clock paused, and its randomness drawn from the
+/// seed, as are the order it wakes a channel's receivers in and the branch `select!` polls first.
+/// Each simulation the run starts derives every key and all randomness from the seed, so a run is
+/// a function of it. A run that panics names its seed, which `LOCKET_SEEDS=<seed>` replays alone,
+/// and fails the test.
+///
+/// Where `UPDATE_EXPECT` is set, `test` runs for the first seed alone, so an `expect!` snapshot is
+/// rewritten once, by one run.
+///
+/// ```no_run
+/// #[test]
+/// fn a_rule_as_a_clause() {
+///     locket_test::each_seed(async || {
+///         let sim = locket_test::Sim::new(locket_test::LOCKET).await;
+///         sim.settled().await;
+///     });
+/// }
+/// ```
+///
+/// # Panics
+///
+/// Panics where a run of `test` panics, or where `LOCKET_SEEDS` holds a seed that is no number.
+pub fn each_seed(test: impl AsyncFn()) {
+    for seed in seeds() {
+        SEED.set(Some(seed));
+        let ran = std::panic::catch_unwind(AssertUnwindSafe(|| run(seed, test())));
+        SEED.set(None);
+        if let Err(panic) = ran {
+            eprintln!("seed {seed} failed; LOCKET_SEEDS={seed} replays it");
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
+/// Runs `run` to its end on [`each_seed`]'s runtime of `seed`.
 ///
 /// # Panics
 ///
 /// Panics where the runtime is not built.
-pub fn run<T>(seed: u64, run: impl Future<Output = T>) -> T {
+fn run<T>(seed: u64, run: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -144,47 +197,83 @@ pub fn run<T>(seed: u64, run: impl Future<Output = T>) -> T {
         .block_on(run)
 }
 
-/// The TCP ports a simulation's edge listens on: `reverse-proxy`'s HTTPS and HTTP, and the
-/// relay's HTTPS and access.
+/// The TCP ports of loopback a simulation's edge listens on: `reverse-proxy`'s HTTPS and HTTP,
+/// and the relay's HTTPS and access; and the test's own ([`ports`]).
 #[derive(Debug, Clone, Copy)]
 struct Ports {
     https: u16,
     http: u16,
     relay: u16,
     access: u16,
+    own: [u16; 4],
 }
 
 impl Ports {
-    /// Returns the ports of a simulation of `seed` run by the test `test`: a function of the two,
-    /// so what a test shows of them reads the same each run, and tests running at once do not
-    /// share them. Each is the first port from the one drawn that no socket holds.
+    /// The first port a test's ports are drawn from.
+    const FIRST: u16 = 10_000;
+
+    /// The blocks of four consecutive ports from [`Ports::FIRST`] to 32767, below the ports an
+    /// operating system gives a connection it makes.
+    const BLOCKS: u16 = 5_692;
+
+    /// Returns the ports of a simulation run by the test this thread runs, and the test's own:
+    /// two blocks, each the first no test holds from the one the test's name draws. They are the
+    /// same at each seed, and at each run unless a test of the same draw runs beside it.
     ///
     /// # Panics
     ///
-    /// Panics where loopback has no free port.
-    fn of(seed: u64, test: &str) -> Ports {
-        let drawn = digest(
-            &SHA256,
-            &[&seed.to_le_bytes()[..], test.as_bytes()].concat(),
-        );
-        let drawn: [u8; 8] = drawn.as_ref()[..8]
-            .try_into()
-            .expect("a digest of 32 bytes");
-        let mut next = 20_000 + u16::try_from(u64::from_le_bytes(drawn) % 40_000).expect("small");
-        let mut free = || {
-            let port = (next..u16::MAX)
-                .find(|port| TcpListener::bind((Ipv4Addr::UNSPECIFIED, *port)).is_ok())
-                .expect("a free port");
-            next = port + 1;
-            port
-        };
-        Ports {
-            https: free(),
-            http: free(),
-            relay: free(),
-            access: free(),
+    /// Panics where every block is held, or the directory of the locks cannot be written.
+    fn running() -> Ports {
+        /// The ports each test of this process holds, with the locks that hold them.
+        static HELD: Mutex<BTreeMap<String, (Ports, [File; 2])>> = Mutex::new(BTreeMap::new());
+        let test = std::thread::current().name().unwrap_or_default().to_owned();
+        let mut held = HELD.lock();
+        if let Some((ports, _)) = held.get(&test) {
+            return *ports;
         }
+        let drawn = digest(&SHA256, test.as_bytes());
+        let block = |at: usize| {
+            let drawn: [u8; 8] = drawn.as_ref()[at..at + 8]
+                .try_into()
+                .expect("a digest of 32 bytes");
+            let block = u64::from_le_bytes(drawn) % u64::from(Ports::BLOCKS);
+            Ports::hold(u16::try_from(block).expect("a block below `BLOCKS`"))
+        };
+        let ((first, edge), (own, test_own)) = (block(0), block(8));
+        let ports = Ports {
+            https: first,
+            http: first + 1,
+            relay: first + 2,
+            access: first + 3,
+            own: [own, own + 1, own + 2, own + 3],
+        };
+        held.insert(test, (ports, [edge, test_own]));
+        ports
     }
+
+    /// Returns the first port of the first block from `drawn` that no test of any process holds
+    /// and whose ports nothing listens on, with the lock that holds it until it is dropped.
+    fn hold(drawn: u16) -> (u16, File) {
+        let locks = std::env::temp_dir().join("locket-test-ports");
+        std::fs::create_dir_all(&locks).expect("the directory of the locks is made");
+        let mut blocks = (0..Ports::BLOCKS).map(|step| (drawn + step) % Ports::BLOCKS);
+        let free = blocks.find_map(|block| {
+            let first = Ports::FIRST + block * 4;
+            let lock = File::create(locks.join(first.to_string())).expect("a lock is opened");
+            lock.try_lock().ok()?;
+            let unheld = |port| TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).is_ok();
+            (first..first + 4).all(unheld).then_some((first, lock))
+        });
+        free.expect("a block of ports is free")
+    }
+}
+
+/// Returns four TCP ports of loopback for the test this thread runs to state, beside those its
+/// simulation's edge listens on: a module's public port and its service's, a port a grant names.
+/// The test holds them while its process runs, and they are the same at each seed.
+#[must_use]
+pub fn ports() -> [u16; 4] {
+    Ports::running().own
 }
 
 /// Returns the directory of the workspace.
@@ -195,13 +284,22 @@ fn workspace() -> PathBuf {
 /// An edit of what nix evaluates of a host.
 type Edit = Box<dyn FnOnce(&mut Evaluation) + Send>;
 
+/// An app's flake as a test states it: its reference, the guest it builds, and the text of its
+/// `component.toml`.
+#[derive(Debug, Clone)]
+struct App {
+    source: String,
+    guest: String,
+    component: String,
+}
+
 /// Builds a [`Sim`].
 #[must_use]
 pub struct Builder {
     locket: String,
-    seed: Option<u64>,
     evaluations: Vec<(Name, Edit)>,
     written: Vec<(String, String)>,
+    apps: Vec<App>,
     acme: First,
     undeclared: bool,
     iroh: bool,
@@ -210,7 +308,7 @@ pub struct Builder {
 impl fmt::Debug for Builder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Builder")
-            .field("seed", &self.seed)
+            .field("apps", &self.apps)
             .field("acme", &self.acme)
             .field("undeclared", &self.undeclared)
             .field("iroh", &self.iroh)
@@ -219,14 +317,6 @@ impl fmt::Debug for Builder {
 }
 
 impl Builder {
-    /// Derives every key and all randomness from `seed`; `LOCKET_SEED`, or 0, where unset.
-    pub fn seed(self, seed: u64) -> Builder {
-        Builder {
-            seed: Some(seed),
-            ..self
-        }
-    }
-
     /// Edits what nix evaluates of `host`: its hostnames, secrets, buckets, firewall, system.
     pub fn evaluate(
         mut self,
@@ -241,6 +331,24 @@ impl Builder {
     /// [`Sim::write`] does: an account's file, read as the operator's kernel starts.
     pub fn write(mut self, path: &str, contents: &str) -> Builder {
         self.written.push((path.to_owned(), contents.to_owned()));
+        self
+    }
+
+    /// States the app flake `source`, which `locket.toml` names as an app's `source`: its build
+    /// is the kernel's guest `guest`, its `world.wit` the guest's, and its `component.toml` the
+    /// text `component`.
+    ///
+    /// A guest is one of `kernel/guests`: `probe`, which tries each import a grant governs;
+    /// `prover` and `site`, which link and stream; `run`, a `wasi:cli/run` of `/data`; `web`, a
+    /// `wasi:http/handler`; or `broken`, bytes that are no component, of `prover`'s world. The
+    /// build's store path is named by the reference's last segment, so two flakes of one guest
+    /// are two builds.
+    pub fn app(mut self, source: &str, guest: &str, component: &str) -> Builder {
+        self.apps.push(App {
+            source: source.to_owned(),
+            guest: guest.to_owned(),
+            component: component.to_owned(),
+        });
         self
     }
 
@@ -268,18 +376,16 @@ impl Builder {
     }
 
     /// Starts each host a person brings, each machine running its image's system, and, unless
-    /// undeclared, deploys the locket as `locket deploy --yes` does: each host a `machine` states
+    /// undeclared, deploys the locket as [`Sim::deploy`] does: each host a `machine` states
     /// starts once its vendor makes it.
     ///
     /// # Panics
     ///
-    /// Panics where the release is not built (`nix/gate`'s `wasm`), the files state no locket, a
-    /// kernel does not start, or the deploy does not converge.
+    /// Panics where the release or a guest is not built (`nix/gate`'s `wasm`), the files state
+    /// no locket, a kernel does not start, or the deploy does not converge.
     pub async fn start(self) -> Sim {
         let directory = tempfile::tempdir_in(MEMORY).expect("a temporary directory");
-        let seed = self.seed.unwrap_or_else(|| {
-            std::env::var("LOCKET_SEED").map_or(0, |seed| seed.parse().expect("a seed"))
-        });
+        let seed = SEED.get().unwrap_or_default();
         let root = directory.path().join("command");
         let files = root.join("locket");
         std::fs::create_dir_all(&root).expect("the command's root");
@@ -291,8 +397,7 @@ impl Builder {
             &files,
         );
         std::fs::write(files.join("locket.toml"), &self.locket).expect("locket.toml");
-        let test = std::thread::current();
-        let ports = Ports::of(seed, test.name().unwrap_or_default());
+        let ports = Ports::running();
         let release = directory.path().join("release");
         let nix = Nix::new(files.clone());
         let site = directory.path().join("sources/site");
@@ -303,8 +408,10 @@ impl Builder {
         )
         .expect("the site's world");
         nix::symlink(&workspace().join("locket/wit/deps"), &site.join("deps")).expect("deps");
-        let web = workspace().join("kernel/guests/target/wasm32-wasip3/release/guest_web.wasm");
-        nix.app(SITE, site, web);
+        nix.app(SITE, site, guest_wasm("web"));
+        for app in &self.apps {
+            flake(directory.path(), &nix, app);
+        }
         for (host, edit) in self.evaluations {
             nix.evaluate(&host, edit);
         }
@@ -328,7 +435,7 @@ impl Builder {
             cloudflare: Mutex::new(Cloudflare::default()),
             google: Mutex::new(Google::default()),
             github: Mutex::new(Github::default()),
-            acme: Arc::new(Directory::new(self.acme, vec![ports.https])),
+            acme: Arc::new(Directory::new(self.acme, vec![ports.https], seed)),
         });
         let loopback = self.iroh.then(net::Loopback::default);
         let hosts = Hosts::new(Made {
@@ -355,7 +462,7 @@ impl Builder {
         for (path, contents) in &self.written {
             command.write(path, contents).await;
         }
-        let tokens = tokens(&command.files);
+        let tokens = vendors::tokens(&command.files);
         for (vendor, token) in &tokens {
             command
                 .write(&format!("accounts/{vendor}/token.secret"), token)
@@ -373,7 +480,6 @@ impl Builder {
             hosts,
             command,
             operator,
-            declared: Mutex::new(None),
             ports,
             vendors,
             directory,
@@ -382,19 +488,75 @@ impl Builder {
             sim.hosts.start(host).await;
         }
         if !self.undeclared {
-            let shown = sim
-                .run(Verb::Deploy {
-                    locket: None,
-                    yes: true,
-                })
-                .await;
-            assert!(
-                matches!(shown.exit, Ok(Exit::Converged)),
-                "the first deploy does not converge: {shown:?}\n{sim:?}"
-            );
+            sim.deploy().await;
         }
         sim
     }
+}
+
+/// The world of the guest `run`, which its crate states none of: it opens the directories its
+/// grants name, and exports `wasi:cli/run`.
+const RUN: &str = "package test:run;
+
+world run {
+    import wasi:filesystem/preopens@0.3.2;
+    export wasi:cli/run@0.3.2;
+}
+";
+
+/// Returns the world of the guest `guest`, as its `world.wit` states it, and the directory of
+/// the packages it uses.
+///
+/// # Panics
+///
+/// Panics where the guest's `world.wit` does not read.
+fn world(guest: &str) -> (String, PathBuf) {
+    let read = |path: &Path| {
+        std::fs::read_to_string(path)
+            .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()))
+    };
+    let deps = workspace().join("locket/wit/deps");
+    match guest {
+        "run" => (RUN.to_owned(), deps),
+        "web" => {
+            let site = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("site/world.wit");
+            (read(&site), deps)
+        }
+        "broken" => world("prover"),
+        guest => {
+            let wit = workspace().join("kernel/guests").join(guest).join("wit");
+            (read(&wit.join("world.wit")), wit.join("deps"))
+        }
+    }
+}
+
+/// States the flake of `app` to `nix`: its source a directory under `directory` holding the
+/// guest's world and the app's `component.toml`; its build the guest's WebAssembly, or for
+/// `broken`, a file of bytes that are no component.
+///
+/// # Panics
+///
+/// Panics where a file is not written.
+fn flake(directory: &Path, nix: &Nix, app: &App) {
+    let name = app.source.replace([':', '/'], "-");
+    let source = directory.join("sources").join(&name);
+    std::fs::create_dir_all(&source).expect("the app's source");
+    let (world, deps) = world(&app.guest);
+    std::fs::write(source.join("world.wit"), world).expect("the app's world");
+    nix::symlink(&deps, &source.join("deps")).expect("the app's packages");
+    std::fs::write(source.join(manifest::Component::FILE), &app.component)
+        .expect("the app's component.toml");
+    let wasm = match app.guest.as_str() {
+        "broken" => {
+            let builds = directory.join("builds");
+            std::fs::create_dir_all(&builds).expect("the builds' directory");
+            let wasm = builds.join(format!("{name}.wasm"));
+            std::fs::write(&wasm, b"no component").expect("the build is written");
+            wasm
+        }
+        guest => guest_wasm(guest),
+    };
+    nix.app(&app.source, source, wasm);
 }
 
 /// The command as a person runs it, on the machine `machine` of the simulation, whose root `root`
@@ -515,8 +677,8 @@ impl Command {
 
     /// Returns the operator's kernel of the locket `locket`, as the command starts its own: no
     /// host, under the locket's key, on its relay `relay`, running the components the command's
-    /// kernel runs for the accounts `accounts` with the vendors' tokens `tokens`, in the state
-    /// directory `operator`, its blob store in memory.
+    /// kernel runs for the accounts `accounts` with the vendors' tokens `tokens`, its state in
+    /// `operator` of the machine's root, beside no run's, its blob store in memory.
     ///
     /// # Panics
     ///
@@ -541,34 +703,13 @@ impl Command {
         let seed = schema::test::root(self.hosts.seed).child(locket);
         let directories = Directories {
             root: self.root.clone(),
-            state: self.root.join("state/operator").join(locket.as_str()),
+            state: self.root.join(OPERATOR).join(locket.as_str()),
         };
         let made = (self.kernels())(locket.clone(), seed, relay, components, directories);
         let builder = made.await.expect("the endpoint binds");
         let builder = builder.room(Room::Memory(Default::default()));
         builder.start().await.expect("the operator's kernel starts")
     }
-}
-
-/// Returns each vendor's token the canonical accounts name, by the vendor, for each vendor whose
-/// accounts the locket's directory `files` holds.
-fn tokens(files: &Path) -> BTreeMap<Name, String> {
-    let google = serde_json::json!({
-        "type": "service_account",
-        "client_email": format!("locket@{PROJECT}.iam.gserviceaccount.com"),
-        "private_key": SERVICE_ACCOUNT_KEY,
-        "token_uri": "https://oauth2.googleapis.com/token",
-    });
-    let tokens = [
-        ("cloudflare", "cloudflare-token".to_owned()),
-        ("google-cloud", google.to_string()),
-        ("github", "github-token".to_owned()),
-    ];
-    let held = tokens
-        .into_iter()
-        .filter(|(vendor, _)| files.join("accounts").join(vendor).is_dir());
-    held.map(|(vendor, token)| (Name::from_static(vendor), token))
-        .collect()
 }
 
 /// Returns the text of each account's file of the locket's directory `files`, by its path in it:
@@ -703,36 +844,6 @@ fn guest_wasm(guest: &str) -> PathBuf {
         .join(format!("guest_{}.wasm", guest.replace('-', "_")))
 }
 
-/// Returns the world of the component in the file `wasm`: each interface it imports and exports
-/// that holds a function, but `wasi:cli`, `wasi:clocks` and `wasi:random`, which the kernel
-/// serves to every component.
-///
-/// # Panics
-///
-/// Panics where the file does not read or is no component.
-fn world_of(wasm: &Path) -> World {
-    use wit_parser::decoding::{DecodedWasm, decode};
-    use wit_parser::{WorldItem, WorldKey};
-    let bytes = std::fs::read(wasm)
-        .unwrap_or_else(|error| panic!("`{}` is not built: {error}", wasm.display()));
-    let DecodedWasm::Component(resolve, world) = decode(&bytes).expect("a component") else {
-        panic!("`{}` is no component", wasm.display());
-    };
-    let served = ["wasi:cli/", "wasi:clocks/", "wasi:random/"];
-    let world = &resolve.worlds[world];
-    let named = |(key, item): (&WorldKey, &WorldItem)| match item {
-        WorldItem::Interface { id, .. } if !resolve.interfaces[*id].functions.is_empty() => {
-            let name = resolve.name_world_key(key);
-            (!served.iter().any(|package| name.starts_with(package))).then_some(name)
-        }
-        _ => None,
-    };
-    World {
-        imports: world.imports.iter().filter_map(named).collect(),
-        exports: world.exports.iter().filter_map(named).collect(),
-    }
-}
-
 /// How a command ended and what it wrote, without colour.
 #[derive(Debug)]
 pub struct Shown {
@@ -752,8 +863,6 @@ pub struct Sim {
     command: Command,
     /// The operator's kernel, which sends the simulation's requests and reads its log.
     operator: Kernel,
-    /// The newest declaration the simulation stated.
-    declared: Mutex<Option<Declaration>>,
     /// The loopback ports of the edge.
     ports: Ports,
     vendors: Arc<Vendors>,
@@ -772,14 +881,104 @@ impl fmt::Debug for Sim {
     }
 }
 
-impl Drop for Sim {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            eprintln!(
-                "the simulation of seed {} failed; LOCKET_SEED={} replays it",
-                self.seed, self.seed
-            );
-        }
+/// A principal of a simulation as it reaches the locket: the operator ([`Sim::operator`]), a
+/// component on its host ([`Sim::component`]), or a stranger ([`Sim::stranger`]). It sends from
+/// its own kernel, which names it to the kernel it reaches.
+#[derive(Debug, Clone)]
+pub struct Client {
+    kernel: Kernel,
+    /// The component it sends as on its kernel.
+    sender: Name,
+    principal: Principal,
+}
+
+/// The component a request is sent to: one placed on a host, or one the sending client's own
+/// kernel runs, as the operator's kernel runs each provider no host is stated to run.
+#[derive(Debug, Clone, Copy)]
+pub enum Target<'a> {
+    /// The component of the placement, on its host.
+    Placed(&'a Placement),
+    /// The component of the name, on the client's own kernel.
+    Here(&'a Name),
+}
+
+impl<'a> From<&'a Placement> for Target<'a> {
+    fn from(placement: &'a Placement) -> Target<'a> {
+        Target::Placed(placement)
+    }
+}
+
+impl<'a> From<&'a Name> for Target<'a> {
+    fn from(component: &'a Name) -> Target<'a> {
+        Target::Here(component)
+    }
+}
+
+impl Client {
+    /// Sends `request`, which carries no stream, to the component `to`, and returns the value it
+    /// answers.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::request`].
+    pub async fn call<'a, R: Request>(
+        &self,
+        to: impl Into<Target<'a>>,
+        request: R,
+    ) -> schema::Result<R::Response> {
+        let answer = self.request::<R>(to, request).await;
+        answer.map(|message| message.value)
+    }
+
+    /// Sends `request` to the component `to`: on its host where placed, else on the client's own
+    /// kernel; and returns its response.
+    ///
+    /// # Errors
+    ///
+    /// Returns the function's `error`, and the kernel's as [`Kernel::request`] does:
+    /// [`schema::Error::Retry`] where the host is not reached, [`schema::Error::Reject`] where no
+    /// route admits the request.
+    pub async fn request<'a, R: Request>(
+        &self,
+        to: impl Into<Target<'a>>,
+        request: impl Into<Message<R>>,
+    ) -> schema::Result<Message<R::Response>> {
+        let (host, component) = match to.into() {
+            Target::Placed(placement) => (Some(&placement.host), &placement.component),
+            Target::Here(component) => (None, component),
+        };
+        let sent = self.kernel.request(&self.sender, host, component, request);
+        sent.await
+    }
+
+    /// Returns the log as the principal reaches it from its kernel.
+    #[must_use]
+    pub fn log(&self) -> log::Log {
+        self.kernel.log().by(self.principal.clone())
+    }
+}
+
+/// An event of the log that records an attempt at work a declaration states, which ends.
+pub trait Attempted: Event {
+    /// Returns it as an attempt of its serial.
+    fn attempt(&self) -> Attempt;
+}
+
+impl Attempted for Switch {
+    fn attempt(&self) -> Attempt {
+        Switch::attempt(self)
+    }
+}
+
+impl Attempted for Build {
+    fn attempt(&self) -> Attempt {
+        Build::attempt(self)
+    }
+}
+
+impl Attempted for Order {
+    fn attempt(&self) -> Attempt {
+        Order::attempt(self)
     }
 }
 
@@ -793,9 +992,9 @@ impl Sim {
     pub fn builder(locket: &str) -> Builder {
         Builder {
             locket: locket.to_owned(),
-            seed: None,
             evaluations: Vec::new(),
             written: Vec::new(),
+            apps: Vec::new(),
             acme: First::Lasting,
             undeclared: false,
             iroh: false,
@@ -808,81 +1007,56 @@ impl Sim {
         self.seed
     }
 
-    /// Adds each derivation `declaration` states to the store of the builder that builds it, as a
-    /// deploy copies them.
-    fn copied(&self, declaration: &Declaration) {
-        for builder in &declaration.builders {
-            let derivations = declaration.builds(builder.as_str());
-            let derivations: Vec<_> = derivations
-                .map(|built| built.derivation.path.clone())
-                .collect();
-            self.hosts.nix.add(builder, derivations);
-        }
-    }
-
-    /// Returns the newest declaration stated: by a deploy, or by [`Sim::declare`].
+    /// Returns the declaration running, as the command learns it: the newest of those the
+    /// command's runs keep in their state and those the operator's kernel and each running host
+    /// keep.
     ///
     /// # Panics
     ///
-    /// Panics where none is.
+    /// Panics where none is kept: the locket was never deployed.
     #[must_use]
     pub fn declaration(&self) -> Declaration {
-        let held = self.hosts.running().into_values();
-        let held = held.filter_map(|kernel| kernel.declaration());
-        let held = held.max_by_key(|declaration| declaration.serial);
-        let declared = self.declared.lock().clone();
-        match (held, declared) {
-            (Some(held), Some(declared)) if declared.serial >= held.serial => declared,
-            (Some(held), _) => (*held).clone(),
-            (None, Some(declared)) => declared,
-            (None, None) => panic!("no declaration is stated"),
-        }
+        self.running().expect("a declaration is kept")
     }
 
-    /// States the declaration `edit` makes of the newest at the next serial: copies each builder
-    /// the derivations it builds, as a deploy does; signs it, publishes it on `locket:declaration`,
-    /// and hands it to each running host.
-    pub async fn declare(&self, edit: impl FnOnce(&mut Declaration)) {
+    /// Returns the declaration running, as [`Sim::declaration`] does; `None` where none is kept.
+    fn running(&self) -> Option<Declaration> {
+        let id = self.root.child(&self.locket).id();
+        let runs = std::fs::read_dir(self.command.root.join(STATE)).into_iter();
+        let kept = runs.flatten().flatten().filter_map(|run| {
+            let file = run.path().join(self.locket.as_str()).join(native::KERNEL);
+            let bytes = std::fs::read(file.join("declaration")).ok()?;
+            schema::decode::<Signed>(&bytes).ok()?.open(&id).ok()
+        });
+        let kernels = self
+            .hosts
+            .running()
+            .into_values()
+            .chain([self.operator.clone()]);
+        let held = kernels.filter_map(|kernel| kernel.declaration().map(|held| (*held).clone()));
+        kept.chain(held)
+            .max_by_key(|declaration| declaration.serial)
+    }
+
+    /// Returns the running declaration edited by `edit`, signed by the locket's key, and hands
+    /// it nowhere: a declaration no files state, as a newer serial that changes nothing, an older
+    /// serial, or a component no flake builds. This is its only use: a test that can state its
+    /// declaration as files does, and deploys. A test hands it by the operator's
+    /// [`Declare`](schema::kernel::Declare), or publishes it by the operator's log.
+    ///
+    /// # Panics
+    ///
+    /// Panics where no declaration is kept.
+    #[must_use]
+    pub fn unstated(&self, edit: impl FnOnce(&mut Declaration)) -> Signed {
         let mut declaration = self.declaration();
         edit(&mut declaration);
-        declaration.serial += 1;
-        self.copied(&declaration);
-        *self.declared.lock() = Some(declaration.clone());
-        self.hand(self.sign(&declaration)).await;
-    }
-
-    /// Publishes `signed` on `locket:declaration` and hands it to each running host, which applies
-    /// it where the locket's key signed it.
-    pub async fn hand(&self, signed: Signed) {
-        if let Ok(declaration) = schema::decode::<Declaration>(&signed.declaration) {
-            for host in self.hosts.running().keys() {
-                let root = self.root(host);
-                let placed = declaration.components.values();
-                let placed = placed.filter(|component| component.runs_on(host.as_str()));
-                for path in placed.flat_map(|component| component.grants.filesystem.keys()) {
-                    let path = root.join(path.trim_start_matches('/'));
-                    std::fs::create_dir_all(path).expect("a granted directory");
-                }
-            }
-        }
-        for kernel in self.hosts.running().values().chain([&self.operator]) {
-            drop(kernel.declare(signed.clone()));
-        }
-        let topic = self.operator.log().topic::<Signed>();
-        self.read(async || topic.publish(&signed).await).await;
+        self.sign(&declaration)
     }
 
     /// Returns `declaration` signed by the locket's key.
-    #[must_use]
-    pub fn sign(&self, declaration: &Declaration) -> Signed {
+    fn sign(&self, declaration: &Declaration) -> Signed {
         Signed::sign(declaration, &self.root.child(&self.locket))
-    }
-
-    /// Returns `declaration` signed by a key the locket does not hold.
-    #[must_use]
-    pub fn forge(&self, declaration: &Declaration) -> Signed {
-        let other = schema::test::root(!self.seed);
-        Signed::sign(declaration, &other.child(&self.locket))
     }
 
     /// Writes `contents` as the file `path` of the locket's directory; a `.secret` is sealed
@@ -904,35 +1078,26 @@ impl Sim {
     /// Runs the command `verb` among the locket's files, as `locket -C <files> <verb>`, with
     /// no standard input; returns how it ended and what it showed.
     pub async fn run(&self, verb: Verb) -> Shown {
-        self.run_from(STATE, verb).await
+        self.command.run(STATE, verb, Vec::new()).await
     }
 
-    /// Runs the command `verb` as [`Sim::run`] does, its kernels' state in `state` of the
-    /// command's machine: as a run from another checkout of the files, which knows nothing the
-    /// command's own state holds.
-    pub async fn run_from(&self, state: &str, verb: Verb) -> Shown {
-        self.command.run(state, verb, Vec::new()).await
-    }
-
-    /// Stops the host's kernel, as its machine powered off; its directories stay.
-    pub async fn stop(&self, host: &Name) {
-        self.hosts.stop(host).await;
-    }
-
-    /// Starts the host's kernel from its directories, as at boot.
-    pub async fn start(&self, host: &Name) {
-        self.hosts.start(host).await;
-    }
-
-    /// Stops and starts the host's kernel.
-    pub async fn reboot(&self, host: &Name) {
-        self.hosts.reboot(host).await;
-    }
-
-    /// Stops the host, empties its directories and its store, and starts it again waiting for a
-    /// declaration, as a machine made again.
-    pub async fn lose(&self, host: &Name) {
-        self.hosts.lose(host).await;
+    /// Deploys the locket's files as `locket deploy --yes` does, and returns what it showed.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the deploy does not converge; a test of a deploy that ends otherwise runs
+    /// [`Verb::Deploy`] by [`Sim::run`].
+    pub async fn deploy(&self) -> Shown {
+        let deploy = Verb::Deploy {
+            locket: None,
+            yes: true,
+        };
+        let shown = self.run(deploy).await;
+        assert!(
+            matches!(shown.exit, Ok(Exit::Converged)),
+            "the deploy does not converge: {shown:?}\n{self:?}"
+        );
+        shown
     }
 
     /// Returns the endpoint id of `host`, as the network names it.
@@ -972,67 +1137,39 @@ impl Sim {
         }
     }
 
-    /// Returns the kernel of the host.
+    /// Returns the host `host`, as its machine.
+    #[must_use]
+    pub fn host(&self, host: &Name) -> Host {
+        Host::new(Arc::clone(&self.hosts), host.clone())
+    }
+
+    /// Returns the operator, as the command reaches the locket: the operator's kernel, which
+    /// takes the running declaration ([`Sim::declaration`]) first.
+    #[must_use]
+    pub fn operator(&self) -> Client {
+        self.introduce();
+        Client {
+            kernel: self.operator.clone(),
+            sender: Name::from_static(native::KERNEL),
+            principal: Principal::Operator,
+        }
+    }
+
+    /// Returns the component of `placement`, as it reaches the locket from its host's kernel.
     ///
     /// # Panics
     ///
-    /// Panics where the host's kernel does not run.
+    /// Panics where its host's kernel does not run.
     #[must_use]
-    pub fn kernel(&self, host: &Name) -> Kernel {
-        let kernel = self.hosts.kernel(host);
-        kernel.unwrap_or_else(|| panic!("`{host}`'s kernel does not run"))
-    }
-
-    /// Returns the IP addresses the host's machine holds, which its kernel's endpoint holds.
-    #[must_use]
-    pub fn addresses(&self, host: &Name) -> BTreeSet<IpAddr> {
-        self.hosts.addresses(host)
-    }
-
-    /// Returns the directory a path of the host is under: `/run/secrets` is
-    /// `root(host).join("run/secrets")`.
-    #[must_use]
-    pub fn root(&self, host: &Name) -> PathBuf {
-        self.hosts.directories(host).root
-    }
-
-    /// Returns the directories the host's kernel keeps its files in, made.
-    #[must_use]
-    pub fn directories(&self, host: &Name) -> Directories {
-        self.hosts.directories(host)
-    }
-
-    /// Sends `request` as the operator to `to` on the kernel of `on`, the operator's own where
-    /// `None`, the operator's kernel introduced first ([`Sim::introduce`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns the function's `error`, and the kernel's as [`Kernel::request`] does.
-    pub async fn request<R: Request>(
-        &self,
-        to: &Name,
-        on: Option<&Name>,
-        request: impl Into<Message<R>>,
-    ) -> schema::Result<Message<R::Response>> {
-        self.introduce();
-        let kernel = Name::from_static(native::KERNEL);
-        self.operator.request(&kernel, on, to, request).await
-    }
-
-    /// Sends `request`, which carries no stream, as the operator to `placement`'s component on
-    /// its host, and returns the value it answers.
-    ///
-    /// # Errors
-    ///
-    /// As [`Sim::request`].
-    pub async fn call<R: Request>(
-        &self,
-        placement: &Placement,
-        request: R,
-    ) -> schema::Result<R::Response> {
-        let to = (&placement.component, Some(&placement.host));
-        let answer = self.request::<R>(to.0, to.1, request).await;
-        answer.map(|message| message.value)
+    pub fn component(&self, placement: &Placement) -> Client {
+        Client {
+            kernel: self
+                .hosts
+                .kernel(&placement.host)
+                .unwrap_or_else(|| panic!("`{}`'s kernel does not run", placement.host)),
+            sender: placement.component.clone(),
+            principal: Principal::Component(placement.clone()),
+        }
     }
 
     /// Returns the time of the simulation's wall clock, which every kernel reads: [`EPOCH`] when
@@ -1042,30 +1179,9 @@ impl Sim {
         wasmtime_wasi::HostWallClock::now(&self.hosts.clock)
     }
 
-    /// Sends `request` as `sender`, from the kernel of its host, to `to` on the kernel of `on`,
-    /// its own where `None`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Sim::request`].
-    ///
-    /// # Panics
-    ///
-    /// Panics where the sender's host does not run.
-    pub async fn request_as<R: Request>(
-        &self,
-        sender: &Placement,
-        to: &Name,
-        on: Option<&Name>,
-        request: impl Into<Message<R>>,
-    ) -> schema::Result<Message<R::Response>> {
-        let kernel = self.kernel(&sender.host);
-        kernel.request(&sender.component, on, to, request).await
-    }
-
-    /// Sends `request` to the edge's HTTPS port, for its authority's name, trusting the ACME
-    /// directory's CA, once the edge presents a certificate of the name the CA issued; returns
-    /// the response.
+    /// Sends `request` to the edge's HTTPS port, for its authority's name, once the edge presents
+    /// a certificate of the name the ACME directory's CA issued ([`Tcp::tls`]); returns the
+    /// response.
     ///
     /// # Panics
     ///
@@ -1077,65 +1193,43 @@ impl Sim {
             .host()
             .expect("a request names its host")
             .to_owned();
-        let trusted = Arc::new(Trusted::new(&self.vendors.acme.ca()));
-        let tls = self.until(async || {
-            let verifier = Arc::clone(&trusted);
-            acme::tls(self.ports.https, &name, b"http/1.1", verifier)
-                .await
-                .ok()
-        });
-        let tls = tls.await;
-        let request = request.map(Full::new);
-        let (status, headers, body) = acme::exchange(tls, request).await.expect("an answer");
-        let mut response = http::Response::new(body);
-        *response.status_mut() = status;
-        *response.headers_mut() = headers;
-        response
+        let tls = self.until(async || self.tcp(443).await.tls(&name).await.ok());
+        tls.await.request(request).await
     }
 
-    /// Returns the loopback address of the edge's public port `port`: 443 and 80 at the
-    /// simulation's own, any other at itself.
-    #[must_use]
-    pub fn address(&self, port: u16) -> SocketAddr {
+    /// Connects to the edge's public port `port` on loopback once it listens, and returns the
+    /// connection: 443 and 80 at the simulation's own ports, any other at itself. The paused
+    /// clock stops while each attempt waits.
+    ///
+    /// # Panics
+    ///
+    /// Panics where nothing listens on the port within [`WAIT`].
+    pub async fn tcp(&self, port: u16) -> Tcp {
         let port = match port {
             443 => self.ports.https,
             80 => self.ports.http,
             port => port,
         };
-        SocketAddr::from((Ipv4Addr::LOCALHOST, port))
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let connect = async || acme::stopped(TcpStream::connect(address)).await.ok();
+        let stream = self.until(connect).await;
+        Tcp::new(stream, self.trusted())
     }
 
-    /// Hands the operator's kernel the newest declaration a host holds, where it keeps an older
-    /// one, as the command hands its own the one the hosts keep.
+    /// Returns the verifier of a certificate the ACME directory's CA issued.
+    fn trusted(&self) -> Arc<Trusted> {
+        Arc::new(Trusted::new(&self.vendors.acme.ca()))
+    }
+
+    /// Hands the operator's kernel the running declaration ([`Sim::declaration`]), where it keeps
+    /// an older one, as the command's kernel takes the one it learns.
     fn introduce(&self) {
-        let held = self.hosts.running().into_values();
-        let held = held.filter_map(|kernel| kernel.declaration());
-        if let Some(newest) = held.max_by_key(|declaration| declaration.serial) {
+        if let Some(newest) = self.running() {
             let kept = self.operator.declaration().map(|kept| kept.serial);
             if kept.is_none_or(|kept| kept < newest.serial) {
                 drop(self.operator.declare(self.sign(&newest)));
             }
         }
-    }
-
-    /// Returns what `read` returns once it is `Ok`, read again while it fails transiently or
-    /// does not answer within a second, the operator's kernel introduced first
-    /// ([`Sim::introduce`]).
-    ///
-    /// # Panics
-    ///
-    /// Panics where it fails otherwise, or [`WAIT`] passes first.
-    async fn read<T>(&self, mut read: impl AsyncFnMut() -> log::Result<T>) -> T {
-        self.until(async || {
-            self.introduce();
-            match tokio::time::timeout(Duration::from_secs(1), read()).await {
-                Ok(Ok(value)) => Some(value),
-                Ok(Err(error)) if error.is_transient() => None,
-                Ok(Err(error)) => panic!("the log refuses the operator: {error}"),
-                Err(_) => None,
-            }
-        })
-        .await
     }
 
     /// Returns each event a subscription of the operator's to `topic` from `start` yields
@@ -1158,13 +1252,6 @@ impl Sim {
         read.expect("the log admits the operator")
     }
 
-    /// Returns every event of `E`'s topic, in order, as the operator reads it.
-    pub async fn events<E: Event>(&self) -> Vec<E> {
-        let events = self.stood(&E::TOPIC, Start::All).await.into_iter();
-        let events = events.filter_map(|event| event.decode::<E>().expect("an `E`").value);
-        events.collect()
-    }
-
     /// Returns the newest event of each key of `E`'s topic.
     pub async fn table<E>(&self) -> BTreeMap<E::Key, E>
     where
@@ -1177,17 +1264,6 @@ impl Sim {
             Some((key, event.decode::<E>().expect("an `E`").value?))
         });
         rows.collect()
-    }
-
-    /// Returns the newest event of `key`, where it holds a value.
-    pub async fn newest<E>(&self, key: &E::Key) -> Option<E>
-    where
-        E: Event,
-        E::Key: fmt::Display,
-    {
-        let topic = self.operator.log().topic::<E>();
-        let record = self.read(async || topic.get(key).await).await;
-        record.and_then(|record| record.value)
     }
 
     /// Returns what `holds` returns once it is `Some`, asking again each 100 ms of simulated time.
@@ -1238,7 +1314,6 @@ impl Sim {
         let appending = tokio::spawn(async move {
             for count in 0..u64::MAX {
                 let line = Diagnostic {
-                    host: Name::from_static(LEDGER),
                     component: Name::from_static(LEDGER),
                     line: count.to_string(),
                     lost: 0,
@@ -1264,9 +1339,9 @@ impl Sim {
     pub async fn held(&self, ledger: Ledger) {
         let acknowledged = ledger.acknowledged.lock().clone();
         drop(ledger);
-        let lines = self.events::<Diagnostic>().await;
+        let records = self.records(&Diagnostic::TOPIC).await.into_iter();
+        let lines = records.filter_map(|record| record.decode::<Diagnostic>().ok()?.value);
         let counts: Vec<u64> = lines
-            .iter()
             .filter(|line| line.component.as_str() == LEDGER)
             .filter_map(|line| line.line.parse().ok())
             .filter(|count| acknowledged.contains(count))
@@ -1277,143 +1352,21 @@ impl Sim {
         );
     }
 
-    /// Declares a new system for `host`, as a changed module states it, and returns its switch
-    /// once that serial's switch has ended.
+    /// Returns the newest event of `key`, an attempt of `serial`, once that attempt has ended:
+    /// a host's switch, a derivation's build, a hostname's order.
     ///
     /// # Panics
     ///
-    /// Panics where the declaration states no host `host`.
-    pub async fn switch(&self, host: &Name) -> Switch {
-        let built = self.nix().change(host);
-        self.declare(|declaration| {
-            let stated = declaration
-                .hosts
-                .get_mut(host)
-                .expect("the host is declared");
-            stated.system = Some(built);
-        })
-        .await;
-        self.switched(host, self.declaration().serial).await
-    }
-
-    /// Returns `host`'s switch of `serial` once it has ended.
-    pub async fn switched(&self, host: &Name, serial: u64) -> Switch {
+    /// Panics with the simulation's state where [`WAIT`] passes first.
+    pub async fn ended<E>(&self, key: &E::Key, serial: u64) -> E
+    where
+        E: Attempted,
+        E::Key: std::str::FromStr + Ord,
+    {
         self.until(async || {
-            let switch = self.newest::<Switch>(host).await?;
-            let ended = switch.serial == serial && switch.attempt().ended;
-            ended.then_some(switch)
-        })
-        .await
-    }
-
-    /// Returns each stage `host`'s switch of `serial` was published at, in order.
-    pub async fn stages(&self, host: &Name, serial: u64) -> Vec<Stage> {
-        let switches = self.events::<Switch>().await.into_iter();
-        let switches = switches.filter(|switch| switch.host == *host && switch.serial == serial);
-        switches.map(|switch| switch.stage).collect()
-    }
-
-    /// Returns the build of `derivation` for `serial` once it has ended.
-    pub async fn built(&self, derivation: &StorePath, serial: u64) -> Build {
-        self.until(async || {
-            let build = self.newest::<Build>(derivation).await?;
-            let ended = build.serial == serial && build.attempt().ended;
-            ended.then_some(build)
-        })
-        .await
-    }
-
-    /// Returns the kernel's guest `guest` (`kernel/guests/<guest>`) as a component on `hosts`:
-    /// its source the build of the guest's file, its world what the file imports and exports, no
-    /// hostname, setting or grant, and 64 MiB of memory. A test states the rest of it with
-    /// `Component { grants, ..sim.guest(..) }`.
-    ///
-    /// # Panics
-    ///
-    /// Panics where the guest is not built (`kernel/guests/build`).
-    #[must_use]
-    pub fn guest(&self, guest: &str, hosts: &[Name]) -> Component {
-        let wasm = guest_wasm(guest);
-        let built = schema::test::built(guest, Platform::Aarch64Linux);
-        self.nix().install(&built.path, wasm.clone(), &[]);
-        Component {
-            source: Source::Store(built),
-            world: world_of(&wasm),
-            hosts: hosts.to_vec(),
-            hostnames: Vec::new(),
-            settings: BTreeMap::new(),
-            grants: Grants::default(),
-            memory: 64 << 20,
-        }
-    }
-
-    /// Adds the build `built`, whose WebAssembly's file holds `wasm`, to the store of each of
-    /// `hosts`, as a host fetches an app it runs.
-    pub fn install(&self, built: &Built, wasm: &[u8], hosts: &[Name]) {
-        let file = self.directory().join("builds").join(built.path.hash_part());
-        std::fs::create_dir_all(file.parent().expect("a file has a directory")).expect("made");
-        std::fs::write(&file, wasm).expect("the build is written");
-        self.nix().install(&built.path, file, hosts);
-    }
-
-    /// Declares `component` as `name`, each of its hosts holding its build, the native
-    /// components' grants derived again as a deploy derives them ([`native::components`]: `object`
-    /// reads each container a component is granted); returns its placement on its first host once
-    /// that host applies the declaration and the component's instance there has run or ended: it
-    /// is [`State::Running`], [`State::Restarting`], or [`State::Replacing`] by an instance that
-    /// ended.
-    ///
-    /// # Panics
-    ///
-    /// Panics where `name` is no name, or `component` states no host.
-    pub async fn place(&self, name: &str, component: Component) -> Placement {
-        let name: Name = name.parse().expect("a component's name");
-        let placement = Placement {
-            component: name.clone(),
-            host: component
-                .hosts
-                .first()
-                .expect("a host to place it on")
-                .clone(),
-        };
-        if let Some(built) = component.built() {
-            for host in &component.hosts {
-                self.nix().add(host, [built.path.clone()]);
-            }
-        }
-        self.declare(|declaration| {
-            declaration.components.insert(name, component);
-            let components = declaration.components.values();
-            let containers: BTreeSet<TopicName> = components
-                .flat_map(|component| component.grants.containers.keys().cloned())
-                .collect();
-            for (native, _, grants) in native::components(&containers) {
-                if let Some(stated) = declaration.components.get_mut(&native) {
-                    stated.grants = grants;
-                }
-            }
-        })
-        .await;
-        let serial = Some(self.declaration().serial);
-        self.until(async || {
-            let status = self.hosts.kernel(&placement.host)?.status();
-            let state = status.components.get(&placement.component)?;
-            let ended = matches!(
-                state,
-                State::Running | State::Restarting(_) | State::Replacing(Some(_))
-            );
-            (status.serial == serial && ended).then_some(())
-        })
-        .await;
-        placement
-    }
-
-    /// Returns the state of `placement` in its host's status once `holds` is true of it.
-    pub async fn state(&self, placement: &Placement, holds: impl Fn(&State) -> bool) -> State {
-        self.until(async || {
-            let status = self.hosts.kernel(&placement.host)?.status();
-            let state = status.components.get(&placement.component)?;
-            holds(state).then(|| state.clone())
+            let event = self.table::<E>().await.remove(key)?;
+            let attempt = event.attempt();
+            (attempt.serial == serial && attempt.ended).then_some(event)
         })
         .await
     }
@@ -1424,38 +1377,14 @@ impl Sim {
         self.stood(topic, Start::All).await
     }
 
-    /// Publishes `signed` on `locket:declaration` and hands it to no host.
-    pub async fn publish(&self, signed: Signed) {
-        let topic = self.operator.log().topic::<Signed>();
-        self.read(async || topic.publish(&signed).await).await;
-    }
-
-    /// Returns the log as `principal` reaches it from the kernel of its host: the operator's for
-    /// the operator, introduced first ([`Sim::introduce`]).
-    ///
-    /// # Panics
-    ///
-    /// Panics where the host of a component's principal does not run.
-    #[must_use]
-    pub fn log_as(&self, principal: &Principal) -> log::Log {
-        match principal.placement() {
-            Some(placement) => self.kernel(&placement.host).log().by(principal.clone()),
-            None => {
-                self.introduce();
-                self.operator.log().by(principal.clone())
-            }
-        }
-    }
-
     /// Starts the kernel of a machine of the locket's key whose host the declaration does not
-    /// list, handed the newest declaration, and returns it: a stranger, which is no member. It
-    /// sends a request as any sender ([`Kernel::request`]) and opens the log's protocol
-    /// ([`Kernel::log`]); each host it reaches refuses its connection.
+    /// list, handed the running declaration, and returns its kernel as a principal: a stranger,
+    /// which is no member. Each host it reaches refuses its connection.
     ///
     /// # Panics
     ///
-    /// Panics where no declaration is stated, or the kernel does not start.
-    pub async fn stranger(&self) -> Kernel {
+    /// Panics where no declaration is kept, or the kernel does not start.
+    pub async fn stranger(&self) -> Client {
         let host = Name::from_static(STRANGER);
         let names = Names {
             locket: self.locket.clone(),
@@ -1485,105 +1414,38 @@ impl Sim {
         kernel
             .declare(self.sign(&self.declaration()))
             .expect("the stranger holds the declaration");
-        kernel
-    }
-
-    /// Returns whether the object store of `host` holds the content of `hash`, by the store's own
-    /// key of it.
-    pub async fn stored(&self, host: &Name, hash: &Hash) -> bool {
-        let store = self.hosts.store(host);
-        store.head(&content(hash)).await.is_ok()
-    }
-
-    /// Replaces the content of `hash` in the object store of `host` with `bytes`, as a disk that
-    /// fails.
-    ///
-    /// # Panics
-    ///
-    /// Panics where the store does not hold the content.
-    pub async fn corrupt(&self, host: &Name, hash: &Hash, bytes: &[u8]) {
-        assert!(
-            self.stored(host, hash).await,
-            "`{host}` holds no content of `{hash}`"
-        );
-        let store = self.hosts.store(host);
-        let put = store.put(&content(hash), bytes.to_vec().into()).await;
-        put.expect("the content is written");
-    }
-
-    /// Returns each symbolic link under `path` of `host`'s root, by its path below `path`, with
-    /// its target.
-    #[must_use]
-    pub fn links(&self, host: &Name, path: &str) -> BTreeMap<PathBuf, PathBuf> {
-        let top = self.root(host).join(path.trim_start_matches('/'));
-        let mut links = BTreeMap::new();
-        let mut directories = vec![top.clone()];
-        while let Some(directory) = directories.pop() {
-            let Ok(entries) = std::fs::read_dir(&directory) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if let Ok(target) = std::fs::read_link(&path) {
-                    let below = path.strip_prefix(&top).expect("under the path").to_owned();
-                    links.insert(below, target);
-                } else if path.is_dir() {
-                    directories.push(path);
-                }
-            }
+        let sender = Name::from_static(native::KERNEL);
+        Client {
+            kernel,
+            principal: Principal::Component(Placement {
+                component: sender.clone(),
+                host,
+            }),
+            sender,
         }
-        links
-    }
-
-    /// Returns each file under `path` of `host`'s root, by its path below `path`, with its bytes.
-    #[must_use]
-    pub fn files(&self, host: &Name, path: &str) -> BTreeMap<PathBuf, Vec<u8>> {
-        let top = self.root(host).join(path.trim_start_matches('/'));
-        let mut files = BTreeMap::new();
-        let mut directories = vec![top.clone()];
-        while let Some(directory) = directories.pop() {
-            let Ok(entries) = std::fs::read_dir(&directory) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    directories.push(path);
-                } else if let Ok(bytes) = std::fs::read(&path) {
-                    let below = path.strip_prefix(&top).expect("under the path").to_owned();
-                    files.insert(below, bytes);
-                }
-            }
-        }
-        files
     }
 
     /// Accepts the next connection on `port` of loopback, as a module's service on its host
-    /// does, and returns it as it arrived: the PROXY header first, where the edge wrote one.
+    /// does, and returns it as it arrived: the PROXY header first, where the edge wrote one. The
+    /// paused clock stops while it waits.
     ///
     /// # Panics
     ///
     /// Panics where the port does not bind, or no connection arrives within [`WAIT`].
-    pub async fn backend(&self, port: u16) -> tokio::net::TcpStream {
+    pub async fn backend(&self, port: u16) -> Tcp {
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await;
         let listener = listener.expect("the service's port binds");
-        let accepted = tokio::time::timeout(WAIT, listener.accept()).await;
+        let accepted = acme::stopped(tokio::time::timeout(WAIT, listener.accept())).await;
         let (stream, _) = accepted
             .expect("a connection arrives")
             .expect("it is accepted");
-        stream
+        Tcp::new(stream, self.trusted())
     }
 
     /// Returns nix, as every host and the command run it.
     #[must_use]
     pub fn nix(&self) -> &Nix {
         &self.hosts.nix
-    }
-
-    /// Returns the host's machine.
-    #[must_use]
-    pub fn machine(&self, host: &Name) -> Machine {
-        self.hosts.machine(host)
     }
 
     /// Returns the Cloudflare account its stand-in holds.
@@ -1619,11 +1481,6 @@ impl Sim {
     }
 }
 
-/// Returns the key of the content of `hash` in a host's object store.
-fn content(hash: &Hash) -> object_store::path::Path {
-    object_store::path::Path::from(schema::object::key(hash))
-}
-
 /// Returns how a command that ended `exit`, writing `out`, ended, and what it wrote without
 /// colour.
 ///
@@ -1637,6 +1494,134 @@ fn shown(exit: anyhow::Result<Exit>, out: &[u8]) -> Shown {
         Err(error) => panic!("the command failed: {error:#}\n{text}"),
     });
     Shown { exit, text }
+}
+
+/// A connection of loopback's TCP, as a client holds one to the edge ([`Sim::tcp`]) or a module's
+/// service holds one from it ([`Sim::backend`]); over TLS once [`Tcp::tls`] opens it. The paused
+/// clock stops while each of its waits runs, so time does not pass while its bytes are in flight.
+pub struct Tcp {
+    stream: Box<dyn Stream>,
+    local: SocketAddr,
+    peer: SocketAddr,
+    /// The first certificate the peer presented, where TLS was opened.
+    presented: Option<CertificateDer<'static>>,
+    trusted: Arc<Trusted>,
+}
+
+/// The bytes a [`Tcp`] carries: TCP's own, or TLS over it.
+trait Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
+
+impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Stream for T {}
+
+impl fmt::Debug for Tcp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Tcp")
+            .field("local", &self.local)
+            .field("peer", &self.peer)
+            .field("tls", &self.presented.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Tcp {
+    /// Returns the connection `stream`, whose TLS trusts what `trusted` verifies.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the socket holds no address.
+    fn new(stream: TcpStream, trusted: Arc<Trusted>) -> Tcp {
+        let local = stream.local_addr().expect("a connection's address");
+        let peer = stream.peer_addr().expect("a connection's peer");
+        Tcp {
+            stream: Box::new(stream),
+            local,
+            peer,
+            presented: None,
+            trusted,
+        }
+    }
+
+    /// Returns the address of this end of the connection.
+    #[must_use]
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local
+    }
+
+    /// Returns the address of the other end of the connection.
+    #[must_use]
+    pub fn peer_addr(&self) -> SocketAddr {
+        self.peer
+    }
+
+    /// Opens TLS over the connection as a client for `name`, offering HTTP/1.1 and trusting the
+    /// ACME directory's CA, and returns the connection over it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the handshake's error: the peer presents no certificate the CA issued for `name`.
+    ///
+    /// # Panics
+    ///
+    /// Panics where `name` is no DNS name.
+    pub async fn tls(self, name: &str) -> std::io::Result<Tcp> {
+        let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> =
+            Arc::clone(&self.trusted) as _;
+        let connector = TlsConnector::from(Arc::new(acme::client(verifier, b"http/1.1")));
+        let server = ServerName::try_from(name.to_owned()).expect("a DNS name");
+        let tls = acme::stopped(connector.connect(server, self.stream)).await?;
+        let presented = tls.get_ref().1.peer_certificates().and_then(<[_]>::first);
+        Ok(Tcp {
+            presented: presented.map(|certificate| certificate.clone().into_owned()),
+            stream: Box::new(tls),
+            ..self
+        })
+    }
+
+    /// Returns the first certificate the peer presented, where TLS is open.
+    #[must_use]
+    pub fn presented(&self) -> Option<&CertificateDer<'static>> {
+        self.presented.as_ref()
+    }
+
+    /// Writes `bytes` to the connection.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the connection fails.
+    pub async fn write(&mut self, bytes: &[u8]) {
+        let written = acme::stopped(async {
+            self.stream.write_all(bytes).await?;
+            self.stream.flush().await
+        });
+        written.await.expect("the bytes are written");
+    }
+
+    /// Reads the next `length` bytes of the connection.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the connection fails or ends first.
+    pub async fn read(&mut self, length: usize) -> Vec<u8> {
+        let mut read = vec![0; length];
+        let filled = acme::stopped(self.stream.read_exact(&mut read)).await;
+        filled.expect("the bytes are read");
+        read
+    }
+
+    /// Sends `request` over the connection as HTTP/1.1, and returns the response.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the peer does not answer.
+    pub async fn request(self, request: http::Request<Bytes>) -> http::Response<Bytes> {
+        let request = request.map(Full::new);
+        let answer = acme::exchange(self.stream, request).await;
+        let (status, headers, body) = answer.expect("an answer");
+        let mut response = http::Response::new(body);
+        *response.status_mut() = status;
+        *response.headers_mut() = headers;
+        response
+    }
 }
 
 /// Appends as the operator while a scenario runs, recording each append acknowledged.

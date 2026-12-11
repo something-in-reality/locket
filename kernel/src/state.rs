@@ -141,7 +141,7 @@ impl State {
             table: ResourceTable::new(),
             http: WasiHttpCtx::new(),
             client: web::Client {
-                hosts: grants.http.clone(),
+                granted: grants.http.clone(),
                 internet: Arc::clone(&inner.internet),
             },
             router: web::Router {

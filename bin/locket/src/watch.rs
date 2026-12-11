@@ -24,8 +24,9 @@ use crate::deploy::Refusal;
 use crate::operator::{Within, reached};
 use crate::{Exit, Line, Machine, Mark, Operator, counted, key};
 
-/// How long a deploy follows the hosts while none of them moves.
-pub(crate) const QUIET: Duration = Duration::from_secs(600);
+/// How long a deploy follows the hosts while none of them moves: longer than a switch waits for
+/// its confirmation, ten minutes, so that a switch that reverts is seen to fail.
+pub(crate) const QUIET: Duration = Duration::from_secs(900);
 
 /// How a host stands toward a declaration: what its switch, its builder's builds and its
 /// kernel's status show of it.
@@ -555,10 +556,16 @@ pub(crate) struct Query {
 }
 
 impl Query {
-    /// Returns whether the line `diagnostic`, which the log took at `time`, is one the query
-    /// selects, `now` being now.
-    fn selects(&self, diagnostic: &Diagnostic, time: Timestamp, now: Timestamp) -> bool {
-        diagnostic.host == self.host
+    /// Returns whether the line `diagnostic`, which the kernel of `host` published and the log
+    /// took at `time`, is one the query selects, `now` being now.
+    fn selects(
+        &self,
+        host: &Name,
+        diagnostic: &Diagnostic,
+        time: Timestamp,
+        now: Timestamp,
+    ) -> bool {
+        *host == self.host
             && (self.component.as_ref()).is_none_or(|component| *component == diagnostic.component)
             && self.since.is_none_or(|since| time >= since.at(now))
             && self.until.is_none_or(|until| time <= until.at(now))
@@ -567,8 +574,9 @@ impl Query {
 
 /// Returns the line of `event` of `locket:diagnostic` where `query` selects it, `now` being now:
 /// its time to the second, its component and the line, after the count of the component's lines
-/// lost before it where there are any.
+/// lost before it where there are any. Its host is its author's.
 fn line(query: &Query, event: &log::Record, now: Timestamp) -> Option<String> {
+    let host = &event.author.placement()?.host;
     let diagnostic = schema::decode::<Diagnostic>(event.value.as_deref()?).ok()?;
     let millisecond = i64::try_from(event.time).ok()?;
     let time = Timestamp::from_millisecond(millisecond).ok()?;
@@ -578,7 +586,7 @@ fn line(query: &Query, event: &log::Record, now: Timestamp) -> Option<String> {
         lost,
         ..
     } = &diagnostic;
-    let selected = query.selects(&diagnostic, time, now);
+    let selected = query.selects(host, &diagnostic, time, now);
     selected.then(|| match lost {
         0 => format!("{time:.0} {component}: {line}"),
         lost => format!("{time:.0} {component}: ({lost} lines lost) {line}"),
@@ -786,19 +794,14 @@ mod tests {
             follow: false,
         };
         let line = Diagnostic {
-            host: GUEST,
             component: SITE,
             line: "listening".into(),
             lost: 0,
         };
-        let other = Diagnostic {
-            host: CLOUD,
-            ..line.clone()
-        };
         let second = SignedDuration::from_secs(1);
         let times = [since - second, since, until, until + second];
-        let selected = times.map(|time| query.selects(&line, time, now));
+        let selected = times.map(|time| query.selects(&GUEST, &line, time, now));
         assert_eq!(selected, [false, true, true, false]);
-        assert!(!query.selects(&other, since, now));
+        assert!(!query.selects(&CLOUD, &line, since, now));
     }
 }

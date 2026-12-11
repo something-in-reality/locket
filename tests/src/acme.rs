@@ -2,41 +2,70 @@
 //! edge.
 //!
 //! No established crate serves ACME in process: the stand-in is RFC 8555's resources for the
-//! requests instant-acme sends, validates TLS-ALPN-01 against the edges' HTTPS ports as a CA does,
-//! retrying for [`VALIDATING`], and issues from a CA of its own, which a client trusts at the test
-//! locket's time ([`Trusted`]).
+//! requests instant-acme sends. It answers a POST only where its JWS is signed ES256 by the key it
+//! names, a new account's `jwk` or an account's `kid`, for the URL it is sent to, with a nonce the
+//! stand-in issued that no request used; a request of an order only from the account that placed
+//! it; and a finalization only where the CSR asks for the order's name alone. It validates
+//! TLS-ALPN-01 against the edges' HTTPS ports as a CA does, retrying for [`VALIDATING`], and issues
+//! from a CA whose Ed25519 key derives from the simulation's seed, so a chain is a function of
+//! the seed and the request, which a client trusts at the test locket's time ([`Trusted`]).
+//!
+//! Each wait on a real socket runs with tokio's paused clock stopped ([`stopped`]).
 
+use std::collections::BTreeSet;
+use std::future::Future;
 use std::io;
 use std::net::Ipv4Addr;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use crate::EPOCH;
 use aws_lc_rs::digest::{SHA256, digest};
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, Ed25519KeyPair, UnparsedPublicKey};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use http::header::LOCATION;
-use http::{HeaderMap, StatusCode};
+use http::{HeaderMap, Method, StatusCode};
 use http_body_util::{BodyExt as _, Full};
 use hyper_util::rt::TokioIo;
 use parking_lot::Mutex;
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, CertifiedIssuer, DnType,
-    IsCa, KeyPair, KeyUsagePurpose,
+    IsCa, KeyPair, KeyUsagePurpose, SanType,
 };
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject as _;
-use rustls::pki_types::{CertificateDer, CertificateSigningRequestDer, ServerName, UnixTime};
+use rustls::pki_types::{
+    CertificateDer, CertificateSigningRequestDer, PrivatePkcs8KeyDer, ServerName, UnixTime,
+};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
+use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
 /// A response: its status, its headers and its body.
 pub type Answer = (StatusCode, HeaderMap, Bytes);
+
+/// The longest real time a wait on a real socket keeps the paused clock stopped.
+const WIRE: Duration = Duration::from_secs(30);
+
+/// Runs `future`, which waits on a real socket, with tokio's paused clock stopped: a blocking task
+/// runs until `future` ends, or for [`WIRE`] of real time, and tokio advances no paused clock
+/// while a blocking task runs. Time passes in a simulation only while its tasks wait on it.
+pub(crate) async fn stopped<F: Future>(future: F) -> F::Output {
+    let (ended, ending) = mpsc::channel::<()>();
+    let holding = tokio::task::spawn_blocking(move || {
+        let _ended = ending.recv_timeout(WIRE);
+    });
+    let output = future.await;
+    drop(ended);
+    drop(holding.await);
+    output
+}
 
 /// The host of the ACME directory's stand-in.
 pub const ACME: &str = "acme.example.org";
@@ -70,8 +99,8 @@ pub(crate) fn client(verifier: Arc<dyn ServerCertVerifier>, alpn: &[u8]) -> Clie
 }
 
 /// Opens TLS to `port` of loopback for `name`, offering `alpn` and trusting what `verifier`
-/// verifies.
-pub async fn tls(
+/// verifies, with the paused clock stopped.
+pub(crate) async fn tls(
     port: u16,
     name: &str,
     alpn: &[u8],
@@ -79,9 +108,11 @@ pub async fn tls(
 ) -> io::Result<TlsStream<TcpStream>> {
     let connector = TlsConnector::from(Arc::new(client(verifier, alpn)));
     let name = ServerName::try_from(name.to_owned()).expect("a DNS name");
-    connector
-        .connect(name, TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?)
-        .await
+    stopped(async {
+        let socket = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
+        connector.connect(name, socket).await
+    })
+    .await
 }
 
 /// Returns the first certificate `tls`'s server presented.
@@ -93,21 +124,24 @@ pub(crate) fn presented(tls: &TlsStream<TcpStream>) -> CertificateDer<'static> {
         .into_owned()
 }
 
-/// Sends `request` over `io`, HTTP/1.1, and returns the response.
+/// Sends `request` over `io`, HTTP/1.1, and returns the response, with the paused clock stopped.
 pub(crate) async fn exchange<T>(io: T, request: http::Request<Full<Bytes>>) -> io::Result<Answer>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let handshake = hyper::client::conn::http1::handshake(TokioIo::new(io)).await;
-    let (mut sender, connection) = handshake.map_err(io::Error::other)?;
-    tokio::spawn(connection);
-    let response = sender
-        .send_request(request)
-        .await
-        .map_err(io::Error::other)?;
-    let (parts, body) = response.into_parts();
-    let body = body.collect().await.map_err(io::Error::other)?.to_bytes();
-    Ok((parts.status, parts.headers, body))
+    stopped(async {
+        let handshake = hyper::client::conn::http1::handshake(TokioIo::new(io)).await;
+        let (mut sender, connection) = handshake.map_err(io::Error::other)?;
+        tokio::spawn(connection);
+        let response = sender
+            .send_request(request)
+            .await
+            .map_err(io::Error::other)?;
+        let (parts, body) = response.into_parts();
+        let body = body.collect().await.map_err(io::Error::other)?.to_bytes();
+        Ok((parts.status, parts.headers, body))
+    })
+    .await
 }
 
 /// Returns the ClientHello a client sends for `name`.
@@ -226,9 +260,9 @@ pub enum First {
 /// An order at the stand-in.
 #[derive(Debug)]
 pub(crate) struct Order {
+    /// The account that placed it, by its index.
+    account: usize,
     name: String,
-    /// The thumbprint of the account's key (RFC 7638).
-    thumbprint: String,
     token: String,
     status: &'static str,
     authorization: &'static str,
@@ -238,15 +272,50 @@ pub(crate) struct Order {
     held: Option<Vec<u8>>,
 }
 
-/// What the stand-in holds: its accounts' thumbprints, its orders, the chains it issued, the
-/// last nonce, and whether finalizations are held.
+/// What the stand-in holds: its accounts' keys, as JWKs, its orders, the chains it issued, how
+/// many nonces it issued and those no request used, and whether finalizations are held.
 #[derive(Debug, Default)]
 pub(crate) struct Held {
-    nonce: u64,
-    accounts: Vec<String>,
+    nonces: u64,
+    unused: BTreeSet<String>,
+    accounts: Vec<Value>,
     orders: Vec<Order>,
     issued: Vec<String>,
     holding: bool,
+}
+
+impl Held {
+    /// Returns a nonce never issued before, which one request may use.
+    fn nonce(&mut self) -> String {
+        self.nonces += 1;
+        let nonce = format!("nonce-{}", self.nonces);
+        self.unused.insert(nonce.clone());
+        nonce
+    }
+}
+
+/// An answer of the stand-in: its status, its location where it made a resource, and its body.
+type Answered = (StatusCode, Option<String>, String);
+
+/// Returns the problem document (RFC 8555 section 6.7) of the error `kind`, of `status`.
+fn problem(status: StatusCode, kind: &str, detail: &str) -> Answered {
+    let problem = json!({
+        "type": format!("urn:ietf:params:acme:error:{kind}"),
+        "detail": detail,
+        "status": status.as_u16(),
+    });
+    (status, None, problem.to_string())
+}
+
+/// Returns the problem of a request that is malformed, for `detail`.
+fn malformed(detail: &str) -> Answered {
+    problem(StatusCode::BAD_REQUEST, "malformed", detail)
+}
+
+/// What signed a request: the key of an account it makes, or an account, by its index.
+enum Signer {
+    Key(Value),
+    Account(usize),
 }
 
 /// The ACME directory's stand-in at [`ACME`].
@@ -267,16 +336,118 @@ pub(crate) fn url(path: &str) -> String {
     format!("https://{ACME}/{path}")
 }
 
-/// Returns the JSON `field` of a JWS holds, base64url-encoded; `null` where it is empty.
-pub(crate) fn decoded(field: &serde_json::Value) -> serde_json::Value {
-    let bytes = URL_SAFE_NO_PAD
-        .decode(field.as_str().unwrap_or_default())
-        .expect("base64url");
-    serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+/// Returns the JSON `field` of a JWS holds, base64url-encoded; `null` where it is empty, and
+/// `None` where it is no base64url of JSON.
+fn decoded(field: &str) -> Option<Value> {
+    if field.is_empty() {
+        return Some(Value::Null);
+    }
+    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(field).ok()?).ok()
+}
+
+/// Returns the uncompressed point of the P-256 key `jwk`, where it is one.
+fn point(jwk: &Value) -> Option<Vec<u8>> {
+    if jwk["kty"] != "EC" || jwk["crv"] != "P-256" {
+        return None;
+    }
+    let coordinate = |name: &str| URL_SAFE_NO_PAD.decode(jwk[name].as_str()?).ok();
+    Some([&[4][..], &coordinate("x")?, &coordinate("y")?].concat())
+}
+
+/// Returns the signer and the payload of the JWS `body` sent to `to`: where it is signed ES256 by
+/// the key it names, for `to`, with a nonce `held` issued that no request used, which it uses.
+fn verified(held: &mut Held, body: &[u8], to: &str) -> Result<(Signer, Value), Answered> {
+    let jws: Value = serde_json::from_slice(body).map_err(|_| malformed("the body is no JWS"))?;
+    let part = |name: &str| {
+        jws[name]
+            .as_str()
+            .ok_or_else(|| malformed("the JWS lacks a part"))
+    };
+    let (encoded, payload, signature) = (part("protected")?, part("payload")?, part("signature")?);
+    let protected = decoded(encoded).ok_or_else(|| malformed("the protected header is no JSON"))?;
+    let nonce = protected["nonce"].as_str().unwrap_or_default();
+    if !held.unused.remove(nonce) {
+        let detail = "the nonce is not one the server issued, or a request used it";
+        return Err(problem(StatusCode::BAD_REQUEST, "badNonce", detail));
+    }
+    if protected["alg"] != "ES256" {
+        let detail = "the JWS is not signed ES256";
+        return Err(problem(
+            StatusCode::BAD_REQUEST,
+            "badSignatureAlgorithm",
+            detail,
+        ));
+    }
+    if protected["url"] != to {
+        let detail = "the JWS is signed for another URL";
+        return Err(problem(StatusCode::UNAUTHORIZED, "unauthorized", detail));
+    }
+    let account = url("account/");
+    let (signer, key) = match (&protected["jwk"], protected["kid"].as_str()) {
+        (jwk @ Value::Object(_), None) => (Signer::Key(jwk.clone()), jwk.clone()),
+        (Value::Null, Some(kid)) => {
+            let index = (kid.strip_prefix(&account))
+                .and_then(|index| index.parse::<usize>().ok())
+                .filter(|index| *index < held.accounts.len());
+            let Some(index) = index else {
+                let detail = "the JWS names no account the server holds";
+                return Err(problem(
+                    StatusCode::BAD_REQUEST,
+                    "accountDoesNotExist",
+                    detail,
+                ));
+            };
+            (Signer::Account(index), held.accounts[index].clone())
+        }
+        _ => return Err(malformed("the JWS names neither one key nor one account")),
+    };
+    let point = point(&key).ok_or_else(|| malformed("the key is no P-256 JWK"))?;
+    let signature = URL_SAFE_NO_PAD
+        .decode(signature)
+        .map_err(|_| malformed("the signature is no base64url"))?;
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point)
+        .verify(format!("{encoded}.{payload}").as_bytes(), &signature)
+        .map_err(|_| malformed("JWS verification error"))?;
+    let payload = decoded(payload).ok_or_else(|| malformed("the payload is no JSON"))?;
+    Ok((signer, payload))
+}
+
+/// Returns the DNS name of the identifiers `payload` orders, where it orders one alone.
+fn ordered(payload: &Value) -> Option<String> {
+    let [identifier] = payload["identifiers"].as_array()?.as_slice() else {
+        return None;
+    };
+    (identifier["type"] == "dns").then(|| identifier["value"].as_str().map(str::to_owned))?
+}
+
+/// Returns the DNS names the certificate request `csr` asks for, where its signature verifies.
+fn requested(csr: &[u8]) -> Option<BTreeSet<String>> {
+    let csr = CertificateSigningRequestDer::from(csr);
+    let request = CertificateSigningRequestParams::from_der(&csr).ok()?;
+    let names = request
+        .params
+        .subject_alt_names
+        .iter()
+        .map(|name| match name {
+            SanType::DnsName(name) => Some(name.as_str().to_owned()),
+            _ => None,
+        });
+    names.collect()
+}
+
+/// Returns the CA's key: an Ed25519 key, whose signature of a certificate is a function of the
+/// key and the certificate, its seed the secret of the P-256 key the root of `seed` derives by
+/// the name `acme`.
+fn ca_key(seed: u64) -> KeyPair {
+    let secret = schema::test::root(seed).named_p256_key("acme").to_bytes();
+    let pair = Ed25519KeyPair::from_seed_unchecked(&secret[..]).expect("an Ed25519 seed");
+    let pkcs8 = pair.to_pkcs8().expect("an Ed25519 key is PKCS #8");
+    let pkcs8 = PrivatePkcs8KeyDer::from(pkcs8.as_ref());
+    KeyPair::from_pkcs8_der_and_sign_algo(&pkcs8, &rcgen::PKCS_ED25519).expect("the CA's key")
 }
 
 /// Returns the thumbprint of the P-256 key `jwk` (RFC 7638).
-pub(crate) fn thumbprint(jwk: &serde_json::Value) -> String {
+fn thumbprint(jwk: &Value) -> String {
     let member = |name: &str| jwk[name].as_str().unwrap_or_default().to_owned();
     let canonical = format!(
         r#"{{"crv":"{}","kty":"{}","x":"{}","y":"{}"}}"#,
@@ -289,8 +460,9 @@ pub(crate) fn thumbprint(jwk: &serde_json::Value) -> String {
 }
 
 impl Directory {
-    /// Returns the stand-in, its CA new, which validates challenges against `ports`.
-    pub fn new(first: First, ports: Vec<u16>) -> Directory {
+    /// Returns the stand-in, its CA's key derived from `seed`, which validates challenges against
+    /// `ports`.
+    pub fn new(first: First, ports: Vec<u16>, seed: u64) -> Directory {
         let mut params = CertificateParams::new(Vec::<String>::new()).expect("no names");
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         params
@@ -302,8 +474,7 @@ impl Directory {
         ];
         params.not_before = rcgen::date_time_ymd(2025, 1, 1);
         params.not_after = rcgen::date_time_ymd(2027, 1, 1);
-        let key = KeyPair::generate().expect("a key");
-        let ca = CertifiedIssuer::self_signed(params, key).expect("a CA");
+        let ca = CertifiedIssuer::self_signed(params, ca_key(seed)).expect("a CA");
         Directory {
             ca,
             first,
@@ -327,121 +498,144 @@ impl Directory {
         self.held.lock().issued.clone()
     }
 
-    /// Answers `request` as RFC 8555's resources do.
+    /// Answers `request` as RFC 8555's resources do, each answer with a new nonce.
     pub(crate) fn answer(self: Arc<Self>, request: &http::Request<Bytes>) -> http::Response<Bytes> {
         let path = request.uri().path().trim_start_matches('/').to_owned();
         let segments: Vec<&str> = path.split('/').collect();
-        let jws: serde_json::Value = serde_json::from_slice(request.body()).unwrap_or_default();
-        let (protected, payload) = (decoded(&jws["protected"]), decoded(&jws["payload"]));
-        let index = segments
-            .get(1)
-            .and_then(|index| index.parse::<usize>().ok());
         let mut held = self.held.lock();
-        held.nonce += 1;
-        let nonce = held.nonce;
-        let json = |value: serde_json::Value| (StatusCode::OK, None, value.to_string());
-        let (status, location, body) = match (request.method().as_str(), &segments[..], index) {
-            ("GET", ["directory"], _) => json(serde_json::json!({
-                "newNonce": url("nonce"),
-                "newAccount": url("account"),
-                "newOrder": url("order"),
-            })),
-            ("HEAD" | "GET", ["nonce"], _) => (StatusCode::OK, None, String::new()),
-            ("POST", ["account"], _) => {
-                let thumbprint = thumbprint(&protected["jwk"]);
-                let position = held.accounts.iter().position(|held| *held == thumbprint);
-                let account = position.unwrap_or_else(|| {
-                    held.accounts.push(thumbprint);
-                    held.accounts.len() - 1
+        let (status, location, body) = match (request.method(), segments.as_slice()) {
+            (&Method::GET, ["directory"]) => {
+                let directory = json!({
+                    "newNonce": url("nonce"),
+                    "newAccount": url("account"),
+                    "newOrder": url("order"),
                 });
-                let body = serde_json::json!({ "status": "valid" }).to_string();
-                (
-                    StatusCode::CREATED,
-                    Some(url(&format!("account/{account}"))),
-                    body,
-                )
+                (StatusCode::OK, None, directory.to_string())
             }
-            ("POST", ["order"], _) => {
-                let kid = protected["kid"].as_str().unwrap_or_default();
-                let account = kid
-                    .rsplit('/')
-                    .next()
-                    .and_then(|account| account.parse().ok());
-                let thumbprint = account.and_then(|account: usize| held.accounts.get(account));
-                let order = Order {
-                    name: payload["identifiers"][0]["value"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .into(),
-                    thumbprint: thumbprint.cloned().unwrap_or_default(),
-                    token: format!("token-{}", held.orders.len()),
-                    status: "pending",
-                    authorization: "pending",
-                    challenge: "pending",
-                    chain: None,
-                    held: None,
-                };
-                held.orders.push(order);
-                let index = held.orders.len() - 1;
-                let body = order_json(&held.orders[index], index).to_string();
-                (
-                    StatusCode::CREATED,
-                    Some(url(&format!("order/{index}"))),
-                    body,
-                )
-            }
-            ("POST", ["order", _], Some(index)) if index < held.orders.len() => {
-                json(order_json(&held.orders[index], index))
-            }
-            ("POST", ["authz", _], Some(index)) if index < held.orders.len() => {
-                let order = &held.orders[index];
-                json(serde_json::json!({
-                    "identifier": { "type": "dns", "value": order.name },
-                    "status": order.authorization,
-                    "challenges": [challenge_json(order, index)],
-                }))
-            }
-            ("POST", ["challenge", _], Some(index)) if index < held.orders.len() => {
-                if held.orders[index].challenge == "pending" {
-                    held.orders[index].challenge = "processing";
-                    tokio::spawn(Arc::clone(&self).validate(index));
-                }
-                json(challenge_json(&held.orders[index], index))
-            }
-            ("POST", ["finalize", _], Some(index)) if index < held.orders.len() => {
-                if held.orders[index].status != "ready" {
-                    let problem = serde_json::json!({
-                        "type": "urn:ietf:params:acme:error:orderNotReady",
-                        "detail": "the order is not ready",
-                    });
-                    (StatusCode::FORBIDDEN, None, problem.to_string())
-                } else {
-                    let csr = payload["csr"].as_str().unwrap_or_default();
-                    let csr = URL_SAFE_NO_PAD.decode(csr).expect("a CSR in base64url");
-                    if held.holding {
-                        held.orders[index].status = "processing";
-                        held.orders[index].held = Some(csr);
-                    } else {
-                        self.finalize(&mut held, index, csr);
-                    }
-                    json(order_json(&held.orders[index], index))
-                }
-            }
-            ("POST", ["certificate", _], Some(index)) => {
-                let chain = held.orders.get(index).and_then(|order| order.chain.clone());
-                (StatusCode::OK, None, chain.unwrap_or_default())
-            }
+            (&Method::HEAD | &Method::GET, ["nonce"]) => (StatusCode::OK, None, String::new()),
+            (&Method::POST, _) => match verified(&mut held, request.body(), &url(&path)) {
+                Ok((signer, payload)) => self.post(&mut held, &segments, signer, &payload),
+                Err(refused) => refused,
+            },
             _ => (StatusCode::NOT_FOUND, None, String::new()),
         };
+        let nonce = held.nonce();
         drop(held);
         let mut response = http::Response::builder()
             .status(status)
-            .header("replay-nonce", format!("nonce-{nonce}"))
+            .header("replay-nonce", nonce)
             .header(http::header::CONTENT_TYPE, "application/json");
         if let Some(location) = location {
             response = response.header(LOCATION, location);
         }
         response.body(Bytes::from(body)).expect("a response")
+    }
+
+    /// Answers a POST of `signer`, verified, to the resource `segments` with `payload`: a new
+    /// account by its key; and by an account, a new order of one DNS name, and its order,
+    /// authorization, challenge, finalization and certificate.
+    fn post(
+        self: &Arc<Self>,
+        held: &mut Held,
+        segments: &[&str],
+        signer: Signer,
+        payload: &Value,
+    ) -> Answered {
+        let json = |value: Value| (StatusCode::OK, None, value.to_string());
+        let account = match (segments, signer) {
+            (["account"], Signer::Key(jwk)) => {
+                let position = held.accounts.iter().position(|held| *held == jwk);
+                let account = position.unwrap_or_else(|| {
+                    held.accounts.push(jwk);
+                    held.accounts.len() - 1
+                });
+                let location = url(&format!("account/{account}"));
+                let body = json!({ "status": "valid" }).to_string();
+                return (StatusCode::CREATED, Some(location), body);
+            }
+            (_, Signer::Key(_)) => return malformed("a request of an account names it by `kid`"),
+            (["account"], Signer::Account(_)) => {
+                return malformed("a new account names its key by `jwk`");
+            }
+            (_, Signer::Account(account)) => account,
+        };
+        if let ["order"] = segments {
+            let Some(name) = ordered(payload) else {
+                let detail = "an order of one DNS name alone is served";
+                return problem(StatusCode::BAD_REQUEST, "rejectedIdentifier", detail);
+            };
+            let index = held.orders.len();
+            held.orders.push(Order {
+                account,
+                name,
+                token: format!("token-{index}"),
+                status: "pending",
+                authorization: "pending",
+                challenge: "pending",
+                chain: None,
+                held: None,
+            });
+            let body = order_json(&held.orders[index], index).to_string();
+            return (
+                StatusCode::CREATED,
+                Some(url(&format!("order/{index}"))),
+                body,
+            );
+        }
+        let [resource, index] = segments else {
+            return (StatusCode::NOT_FOUND, None, String::new());
+        };
+        let index = index.parse::<usize>().ok();
+        let Some(index) = index.filter(|index| *index < held.orders.len()) else {
+            return (StatusCode::NOT_FOUND, None, String::new());
+        };
+        if held.orders[index].account != account {
+            let detail = "the order is another account's";
+            return problem(StatusCode::FORBIDDEN, "unauthorized", detail);
+        }
+        match *resource {
+            "order" => json(order_json(&held.orders[index], index)),
+            "authz" => {
+                let order = &held.orders[index];
+                json(json!({
+                    "identifier": { "type": "dns", "value": order.name },
+                    "status": order.authorization,
+                    "challenges": [challenge_json(order, index)],
+                }))
+            }
+            "challenge" => {
+                if held.orders[index].challenge == "pending" {
+                    held.orders[index].challenge = "processing";
+                    tokio::spawn(Arc::clone(self).validate(index));
+                }
+                json(challenge_json(&held.orders[index], index))
+            }
+            "finalize" if held.orders[index].status != "ready" => {
+                let detail = "the order is not ready";
+                problem(StatusCode::FORBIDDEN, "orderNotReady", detail)
+            }
+            "finalize" => {
+                let csr = payload["csr"].as_str().unwrap_or_default();
+                let csr = URL_SAFE_NO_PAD.decode(csr).unwrap_or_default();
+                let name = BTreeSet::from([held.orders[index].name.clone()]);
+                if requested(&csr) != Some(name) {
+                    let detail = "the CSR does not ask for the order's name alone";
+                    return problem(StatusCode::BAD_REQUEST, "badCSR", detail);
+                }
+                if held.holding {
+                    held.orders[index].status = "processing";
+                    held.orders[index].held = Some(csr);
+                } else {
+                    self.finalize(held, index, csr);
+                }
+                json(order_json(&held.orders[index], index))
+            }
+            "certificate" => {
+                let chain = held.orders[index].chain.clone();
+                (StatusCode::OK, None, chain.unwrap_or_default())
+            }
+            _ => (StatusCode::NOT_FOUND, None, String::new()),
+        }
     }
 
     /// Holds each order's finalization from now until [`Directory::release`]: the order is
@@ -473,11 +667,12 @@ impl Directory {
         held.orders[index].status = "valid";
     }
 
-    /// Returns the chain of the certificate the request `csr` asks for, signed by the CA and
-    /// near its end where `ending`, and the CA's certificate.
-    pub(crate) fn issue(&self, csr: Vec<u8>, ending: bool) -> String {
+    /// Returns the chain of the certificate the request `csr`, verified, asks for, signed by the
+    /// CA and near its end where `ending`, and the CA's certificate.
+    fn issue(&self, csr: Vec<u8>, ending: bool) -> String {
         let csr = CertificateSigningRequestDer::from(csr);
-        let mut request = CertificateSigningRequestParams::from_der(&csr).expect("a request");
+        let mut request =
+            CertificateSigningRequestParams::from_der(&csr).expect("a request verified");
         let (from, to) = if ending {
             (
                 rcgen::date_time_ymd(2025, 11, 1),
@@ -502,10 +697,8 @@ impl Directory {
         let (name, authorization) = {
             let held = self.held.lock();
             let order = &held.orders[index];
-            (
-                order.name.clone(),
-                format!("{}.{}", order.token, order.thumbprint),
-            )
+            let thumbprint = thumbprint(&held.accounts[order.account]);
+            (order.name.clone(), format!("{}.{thumbprint}", order.token))
         };
         let expected = digest(&SHA256, authorization.as_bytes());
         let ports = self.validating.lock().clone();
@@ -535,8 +728,8 @@ impl Directory {
 }
 
 /// Returns the JSON of `order`, at `index`.
-pub(crate) fn order_json(order: &Order, index: usize) -> serde_json::Value {
-    let mut json = serde_json::json!({
+fn order_json(order: &Order, index: usize) -> Value {
+    let mut json = json!({
         "status": order.status,
         "identifiers": [{ "type": "dns", "value": order.name }],
         "authorizations": [url(&format!("authz/{index}"))],
@@ -549,8 +742,8 @@ pub(crate) fn order_json(order: &Order, index: usize) -> serde_json::Value {
 }
 
 /// Returns the JSON of `order`'s challenge, at `index`.
-pub(crate) fn challenge_json(order: &Order, index: usize) -> serde_json::Value {
-    serde_json::json!({
+fn challenge_json(order: &Order, index: usize) -> Value {
+    json!({
         "type": "tls-alpn-01",
         "url": url(&format!("challenge/{index}")),
         "token": order.token,
@@ -559,8 +752,8 @@ pub(crate) fn challenge_json(order: &Order, index: usize) -> serde_json::Value {
 }
 
 /// Returns the digest the certificate presented for `name` at `port`, offered `acme-tls/1`,
-/// carries in its `acmeIdentifier`.
-pub(crate) async fn answered(port: u16, name: &str) -> io::Result<Vec<u8>> {
+/// carries in its `acmeIdentifier`, with the paused clock stopped.
+async fn answered(port: u16, name: &str) -> io::Result<Vec<u8>> {
     let tls = tls(port, name, b"acme-tls/1", Arc::new(Any(provider()))).await?;
     let presented = presented(&tls);
     let (_, certificate) = x509_parser::parse_x509_certificate(&presented)

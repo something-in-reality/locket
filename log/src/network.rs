@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use tokio::sync::watch;
 
 use crate::consensus::{Member, Snapshot, Types, Vote, decode, encode, minted};
-use crate::error::{Error, Failure};
+use crate::error::Failure;
 use crate::machine::{SnapshotFile, blocking};
 use crate::wire::{AppendReply, Hosts, Request, Rpc};
 
@@ -100,7 +100,7 @@ impl Connection {
             .map_err(|error| unreachable(&error))?;
         decode::<Result<T, Failure>>(&answer)
             .map_err(|error| unreachable(&error))?
-            .map_err(|failure| unreachable(&Error::from(failure)))
+            .map_err(|failure| unreachable(&failure.read(None)))
     }
 
     /// Sends the file of `snapshot` as chunks of `transfer`, each within `ttl`, then the snapshot,

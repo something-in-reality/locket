@@ -220,16 +220,6 @@ impl Nix {
         add(&mut state, machine, paths);
     }
 
-    /// States `path` as a build whose WebAssembly is the file `wasm`, and adds it to the store
-    /// of each of `machines`.
-    pub(crate) fn install(&self, path: &StorePath, wasm: PathBuf, machines: &[Name]) {
-        let mut state = self.0.lock();
-        state.contents.insert(path.clone(), Content::App(wasm));
-        for machine in machines {
-            add(&mut state, machine, [path.clone()]);
-        }
-    }
-
     /// Empties the store of `machine` and forgets its roots, as a machine made again.
     pub(crate) fn forget(&self, machine: &Name) {
         let mut state = self.0.lock();
@@ -294,95 +284,132 @@ impl Nix {
         built
     }
 
-    /// Runs `nix` with `words` on `machine`.
+    /// Runs `nix` with `words` on `machine`: `eval --json` of the locket's flake, `flake metadata`
+    /// and `flake prefetch` of an app's, `eval --raw` of an app's package, and `build --no-link`
+    /// of a derivation's outputs or of an image, each after nix's own options. Any other
+    /// invocation exits unsuccessfully.
     pub(crate) async fn nix(&self, machine: &Name, words: &[&str]) -> Output {
-        let has = |word: &str| words.contains(&word);
-        let last = words.last().copied().unwrap_or_default();
-        if has("eval") && has("--json") {
-            let Some((_, attribute)) = last.split_once('#') else {
-                return Output::failed("error: no flake", 1);
-            };
-            let printed = self.printed();
-            let derivations = printed
-                .hosts
-                .values()
-                .flat_map(BTreeMap::values)
-                .map(|evaluation| evaluation.system.derivation.clone());
-            self.add(machine, derivations.collect::<Vec<_>>());
-            let json = match attribute {
-                "locket.lockets" => serde_json::to_string(&printed.lockets),
-                _ => serde_json::to_string(&printed),
-            };
-            return Output::ok(json.expect("what nix prints is JSON"));
+        let mut words = words;
+        while let [
+            "--extra-experimental-features" | "--log-format",
+            _,
+            rest @ ..,
+        ] = words
+        {
+            words = rest;
         }
-        if has("flake") && has("metadata") {
-            let known = self.0.lock().apps.contains_key(last);
-            return match known {
-                true => Output::ok(json!({ "url": locked(last) }).to_string()),
-                false => Output::failed("error: no flake", 1),
-            };
-        }
-        if has("eval") && has("--raw") {
-            let Some((locked, attribute)) = last.split_once('#') else {
-                return Output::failed("error: no flake", 1);
-            };
-            let Some(reference) = locked.strip_suffix(LOCKED) else {
-                return Output::failed("error: no flake", 1);
-            };
-            let platform = attribute.split('.').nth(1).and_then(|p| p.parse().ok());
-            let Some(platform) = platform else {
-                return Output::failed("error: no platform", 1);
-            };
-            let built = self.built(reference, platform);
-            if attribute.ends_with(".drvPath") {
-                self.add(machine, [built.derivation.path.clone()]);
-                return Output::ok(built.derivation.path.to_string());
+        match words {
+            ["eval", "--json", installable] => self.eval(machine, installable),
+            ["flake", "metadata", "--json", reference] => {
+                let known = self.0.lock().apps.contains_key(*reference);
+                match known {
+                    true => Output::ok(json!({ "url": locked(reference) }).to_string()),
+                    false => unknown(reference),
+                }
             }
-            return Output::ok(built.path.to_string());
-        }
-        if has("flake") && has("prefetch") {
-            let Some(reference) = last.strip_suffix(LOCKED) else {
-                return Output::failed("error: no flake", 1);
-            };
-            let app = self.0.lock().apps.get(reference).cloned();
-            let Some(app) = app else {
-                return Output::failed("error: no flake", 1);
-            };
-            let name = reference.rsplit(['/', ':']).next().unwrap_or(reference);
-            let source = path(&format!("source-{name}"));
-            self.0
-                .lock()
-                .contents
-                .insert(source.clone(), Content::Source(app.source));
-            self.add(machine, [source.clone()]);
-            return Output::ok(json!({ "storePath": source.to_string() }).to_string());
-        }
-        if has("build") {
-            let printing = has("--print-out-paths");
-            if let Some((_, image)) = last.split_once("#packages.") {
-                let platform = image.trim_end_matches(".image").parse().ok();
-                let Some(platform) = platform else {
-                    return Output::failed("error: no image", 1);
+            ["eval", "--raw", installable] => {
+                let Some((locked, attribute)) = installable.split_once('#') else {
+                    return unknown(installable);
                 };
-                let image = path(&format!("image-{platform}"));
+                let Some(reference) = locked.strip_suffix(LOCKED) else {
+                    return unknown(locked);
+                };
+                let attribute = attribute.split('.').collect::<Vec<_>>();
+                let ["packages", platform, "default", output] = attribute.as_slice() else {
+                    return unprovided(locked, &attribute.join("."));
+                };
+                let Ok(platform) = platform.parse() else {
+                    return unprovided(locked, &attribute.join("."));
+                };
+                let built = self.built(reference, platform);
+                match *output {
+                    "drvPath" => {
+                        self.add(machine, [built.derivation.path.clone()]);
+                        Output::ok(built.derivation.path.to_string())
+                    }
+                    "outPath" => Output::ok(built.path.to_string()),
+                    _ => unprovided(locked, &attribute.join(".")),
+                }
+            }
+            ["flake", "prefetch", "--json", locked] => {
+                let Some(reference) = locked.strip_suffix(LOCKED) else {
+                    return unknown(locked);
+                };
+                let app = self.0.lock().apps.get(reference).cloned();
+                let Some(app) = app else {
+                    return unknown(reference);
+                };
+                let name = reference.rsplit(['/', ':']).next().unwrap_or(reference);
+                let source = path(&format!("source-{name}"));
                 self.0
                     .lock()
                     .contents
-                    .insert(image.clone(), Content::Image(platform));
-                self.add(machine, [image.clone()]);
-                return Output::ok(printed(printing, &image));
+                    .insert(source.clone(), Content::Source(app.source));
+                self.add(machine, [source.clone()]);
+                Output::ok(json!({ "storePath": source.to_string() }).to_string())
             }
-            let derivation = last
-                .strip_suffix("^*")
-                .or_else(|| last.strip_suffix("^out"));
-            let Some(derivation) = derivation else {
-                return Output::failed("error: no derivation", 1);
-            };
-            return self
-                .build(machine, &StorePath(derivation.to_owned()), printing)
-                .await;
+            ["build", "--no-link", "--print-out-paths", installable] => {
+                self.realise(machine, installable, true).await
+            }
+            ["build", "--no-link", installable] => self.realise(machine, installable, false).await,
+            _ => Output::failed("error: an invocation of nix not modelled", 1),
         }
-        Output::ok(Vec::new())
+    }
+
+    /// Evaluates `installable` as `nix eval --json` does: the attribute `locket` of the locket's
+    /// flake, or its `lockets`.
+    fn eval(&self, machine: &Name, installable: &str) -> Output {
+        let Some((flake, attribute)) = installable.split_once('#') else {
+            return unknown(installable);
+        };
+        if self.0.lock().files.as_path() != Path::new(flake) {
+            return unknown(flake);
+        }
+        let printed = self.printed();
+        let json = match attribute {
+            "locket" => serde_json::to_string(&printed),
+            "locket.lockets" => serde_json::to_string(&printed.lockets),
+            _ => return unprovided(flake, attribute),
+        };
+        let derivations = printed
+            .hosts
+            .values()
+            .flat_map(BTreeMap::values)
+            .map(|evaluation| evaluation.system.derivation.clone());
+        self.add(machine, derivations.collect::<Vec<_>>());
+        Output::ok(json.expect("what nix prints is JSON"))
+    }
+
+    /// Realises `installable` as `nix build --no-link` does, printing its output where
+    /// `printing`: the image of a platform the locket's flake states, or the outputs of a
+    /// derivation, `<derivation>^*` or `^out`.
+    async fn realise(&self, machine: &Name, installable: &str, printing: bool) -> Output {
+        if let Some((flake, attribute)) = installable.split_once('#') {
+            if self.0.lock().files.as_path() != Path::new(flake) {
+                return unknown(flake);
+            }
+            let platform = (attribute.strip_prefix("packages."))
+                .and_then(|image| image.strip_suffix(".image"))
+                .and_then(|platform| platform.parse().ok());
+            let Some(platform) = platform else {
+                return unprovided(flake, attribute);
+            };
+            let image = path(&format!("image-{platform}"));
+            self.0
+                .lock()
+                .contents
+                .insert(image.clone(), Content::Image(platform));
+            self.add(machine, [image.clone()]);
+            return Output::ok(printed(printing, &image));
+        }
+        let derivation = (installable.strip_suffix("^*"))
+            .or_else(|| installable.strip_suffix("^out"))
+            .filter(|derivation| derivation.ends_with(".drv"));
+        let Some(derivation) = derivation else {
+            return Output::failed(&format!("error: '{installable}' is no installable"), 1);
+        };
+        self.build(machine, &StorePath(derivation.to_owned()), printing)
+            .await
     }
 
     /// Builds `derivation` in the store of `machine`, once a hold is released.
@@ -449,7 +476,13 @@ impl Nix {
                     .collect();
                 Output::ok(lines(&invalid))
             }
-            ["--realise", "--ignore-unknown", ..] => Output::ok(Vec::new()),
+            ["--realise", "--ignore-unknown", asked @ ..] => {
+                let valid: Vec<StorePath> = paths(asked)
+                    .into_iter()
+                    .filter(|path| self.holds(machine, path))
+                    .collect();
+                Output::ok(lines(&valid))
+            }
             ["--realise", "--add-root", link, rooted @ ..] => {
                 let rooted = paths(rooted);
                 if let Some(path) = rooted.iter().find(|path| !self.holds(machine, path)) {
@@ -574,6 +607,17 @@ impl Nix {
 
 /// What a reference's locked form ends with.
 const LOCKED: &str = "/0c7ydlc";
+
+/// Returns nix's refusal of a flake it cannot find, `reference`.
+fn unknown(reference: &str) -> Output {
+    Output::failed(&format!("error: cannot find flake '{reference}'"), 1)
+}
+
+/// Returns nix's refusal of an attribute the flake `flake` does not provide.
+fn unprovided(flake: &str, attribute: &str) -> Output {
+    let message = format!("error: flake '{flake}' does not provide attribute '{attribute}'");
+    Output::failed(&message, 1)
+}
 
 /// Returns `reference`, locked.
 fn locked(reference: &str) -> String {

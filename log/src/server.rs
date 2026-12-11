@@ -199,7 +199,7 @@ impl Server {
     pub(crate) async fn configure(&self, configuration: Configuration) -> Result<()> {
         self.inner.configuration.send_replace(configuration.clone());
         let converged = self.inner.converge(&configuration).await;
-        converged.map(drop).map_err(Error::from)
+        converged.map(drop).map_err(|failure| failure.read(None))
     }
 
     /// Stops the server's part in the log: Raft shuts down, and the store closes once the
@@ -266,7 +266,7 @@ async fn converge(inner: Weak<Inner>) {
             return;
         };
         let stated = configuration.borrow_and_update().clone();
-        let converged = held.converge(&stated).await.map_err(Error::from);
+        let converged = (held.converge(&stated).await).map_err(|failure| failure.read(None));
         if let Err(error) = &converged {
             tracing::warn!(member = %held.member, error = %error, "failed to converge log");
         }
@@ -691,7 +691,6 @@ impl Inner {
     ) -> Result<Result<Offset, Conflict>, Failure> {
         for put in &puts {
             self.granted(author, &put.topic, Mode::Write)?;
-            self.writes(author, put)?;
             let (key, value) = (put.key.len(), put.value.as_ref().map_or(0, Vec::len));
             if key > MAX_KEY {
                 let reason = format!("key of {key} bytes exceeds {MAX_KEY}");
@@ -701,6 +700,7 @@ impl Inner {
                 let reason = format!("value of {value} bytes exceeds {MAX_VALUE}");
                 return Err(Failure::Rejected(reason));
             }
+            self.writes(author, put)?;
         }
         let command = Command::Append {
             author: author.clone(),
@@ -762,31 +762,38 @@ impl Inner {
         leader(&metrics.await.ok()?)
     }
 
-    /// Returns [`Failure::PermissionDenied`] unless the declaration grants `author` to reach
-    /// `topic` so; no declaration grants nothing.
+    /// Returns [`Failure::PermissionDenied`], with the serial of the declaration it judged by,
+    /// unless the declaration grants `author` to reach `topic` so; no declaration grants nothing.
     fn granted(&self, author: &Principal, topic: &TopicName, how: Mode) -> Result<(), Failure> {
         let declaration = self.hosts.declaration();
-        if declaration.is_some_and(|declaration| declaration.grants(author, topic, how)) {
+        if let Some(declaration) = &declaration
+            && declaration.grants(author, topic, how)
+        {
             return Ok(());
         }
         Err(Failure::PermissionDenied {
             author: author.clone(),
             topic: topic.clone(),
             how,
+            serial: declaration.map(|declaration| declaration.serial),
         })
     }
 
-    /// Returns [`Failure::KeyDenied`] unless the declaration lets `author` write `put`'s key;
-    /// no declaration lets nobody.
+    /// Returns [`Failure::KeyDenied`], with the serial of the declaration it judged by, unless
+    /// the declaration lets `author` write `put`: its key, and its value as the key's event; no
+    /// declaration lets nobody.
     fn writes(&self, author: &Principal, put: &Put) -> Result<(), Failure> {
         let declaration = self.hosts.declaration();
-        if declaration.is_some_and(|declaration| declaration.writes(author, &put.topic, &put.key)) {
+        if let Some(declaration) = &declaration
+            && declaration.writes(author, put)
+        {
             return Ok(());
         }
         Err(Failure::KeyDenied {
             author: author.clone(),
             topic: put.topic.clone(),
             key: put.key.clone(),
+            serial: declaration.map(|declaration| declaration.serial),
         })
     }
 }

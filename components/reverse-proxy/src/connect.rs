@@ -36,8 +36,9 @@ const READ: usize = 64 * 1024;
 ///
 /// # Errors
 ///
-/// Returns [`Error::Connection`] where the request is not answered, is answered with another
-/// status than `200`, or the connection fails.
+/// Returns [`Error::Connection`] where the request is not answered or is answered with another
+/// status than `200`, and [`Error::Client`] where either end fails once it is answered: what a
+/// client sends can end the module's end as it ends its own.
 pub(crate) async fn carry(
     tcp: Tcp,
     name: &str,
@@ -51,25 +52,25 @@ pub(crate) async fn carry(
         .uri(format!("https://{name}:{port}/"))
         .header(FORWARDED, proxy::forwarded(peer, reached))
         .body(StreamBody::new(frames(read)))
-        .map_err(|error| Error::Connection(Box::new(error)))?;
+        .map_err(Error::connection)?;
     let request = http_into_wasi_request(request).map_err(carried)?;
     let response = handler::handle(request).await.map_err(carried)?;
     let response = http_from_wasi_response(response).map_err(carried)?;
     if response.status() != StatusCode::OK {
-        return Err(Error::Connection(
-            format!("carrying refused with status {}", response.status()).into(),
-        ));
+        let status = response.status();
+        return Err(Error::connection(format!(
+            "carrying refused with status {status}"
+        )));
     }
     let mut body = response.into_body();
     while let Some(frame) = body.frame().await {
-        let frame = frame.map_err(carried)?;
+        let frame = frame.map_err(|code| Error::client(format!("carrying ended: {code:?}")))?;
         if let Ok(data) = frame.into_data() {
-            write.write_all(&data).await?;
-            write.flush().await?;
+            write.write_all(&data).await.map_err(Error::client)?;
+            write.flush().await.map_err(Error::client)?;
         }
     }
-    write.shutdown().await?;
-    Ok(())
+    write.shutdown().await.map_err(Error::client)
 }
 
 /// Answers `request`, a `CONNECT` the edge sent for a hostname of this host, `host`, as
@@ -166,7 +167,7 @@ where
     })
 }
 
-/// Returns the connection error of `code`, a failure of the request carrying a connection.
+/// Returns the [`Error::Connection`] of `code`, a failure of the request carrying a connection.
 fn carried(code: impl std::fmt::Debug) -> Error {
-    Error::Connection(format!("carrying failed: {code:?}").into())
+    Error::connection(format!("carrying failed: {code:?}"))
 }

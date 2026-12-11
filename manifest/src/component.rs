@@ -27,7 +27,7 @@ use crate::{Error, Role, parse};
 /// filesystem = { "/var/lib/site" = "read", "uploads" = "write" }
 /// state = true
 /// sockets = { listen = [8080], loopback = ["port"], connect = ["127.0.0.1:5432"] }
-/// http = ["api.example.org"]
+/// http = ["api.example.org"]             # over https, at 443 or the port it states: `host:port`
 /// proc = ["git"]
 /// keys = ["account-key"]                 # held in memory where a library signs with none other
 /// topics = { "verify:proof" = "read", "verify:request" = "write" }

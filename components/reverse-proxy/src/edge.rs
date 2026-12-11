@@ -13,6 +13,9 @@
 //! and HTTP/2 is closed where it does not answer a ping sent after [`IDLE`] without a frame.
 //! A request terminated is handed on only for a name the edge terminates, and never as
 //! `CONNECT`: a connection is carried to a module's port by [`carry`] alone.
+//!
+//! A connection that fails by the edge or its upstream writes one line to standard error
+//! ([`Error::Connection`]); one that ends by what its client did writes none ([`Error::Client`]).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -50,9 +53,9 @@ use crate::timer::{Clock, within};
 use crate::tls::ACME_TLS;
 use crate::{connect, forward, proxy};
 
-/// The most connections the edge holds at once: its memory, 64 MiB, over what one may hold, a
+/// The most connections the edge holds at once: its memory, 256 MiB, over what one may hold, a
 /// TLS session and HTTP's buffer of [`BUFFER`].
-const CONNECTIONS: usize = 256;
+const CONNECTIONS: usize = 1024;
 
 /// The most an HTTP/1.1 connection buffers of a request: its head, and what is read ahead.
 const BUFFER: usize = 64 * 1024;
@@ -165,16 +168,17 @@ impl Edge {
             };
             let edge = Rc::clone(&self);
             wit_bindgen::spawn_local(async move {
-                if let Err(error) = edge.serve(tcp, port).await {
-                    eprintln!(
-                        "connection on port {port} ended: {}",
+                match edge.serve(tcp, port).await {
+                    Ok(()) | Err(Error::Client(_)) => {}
+                    Err(error) => eprintln!(
+                        "connection on port {port} failed: {}",
                         locket::schema::Report::new(&error)
-                    );
+                    ),
                 }
                 drop(held);
             });
         }
-        Error::Connection(format!("listener on port {port} ended").into())
+        Error::connection(format!("listener on port {port} ended"))
     }
 
     /// Serves `tcp`, a connection to `port`, where the routes send it.
@@ -188,7 +192,9 @@ impl Edge {
             Some(Dispatch::One(target)) => return carry(tcp, target).await,
             Some(Dispatch::Named(named)) => named,
         };
-        let hello = within(HANDSHAKE, hello(&mut tcp)).await.map_err(boxed)??;
+        let hello = within(HANDSHAKE, hello(&mut tcp))
+            .await
+            .map_err(Error::client)??;
         let target = hello.name.as_ref().and_then(|name| named.get(name));
         match target {
             Some(Target::Terminated) => self.terminate(tcp, routes).await,
@@ -206,12 +212,13 @@ impl Edge {
         let accept = TlsAcceptor::from(Arc::clone(&self.config))
             .accept(tcp)
             .into_fallible();
-        let mut tls = match within(HANDSHAKE, accept).await.map_err(boxed)? {
+        let mut tls = match within(HANDSHAKE, accept).await.map_err(Error::client)? {
             Ok(tls) => tls,
-            Err((refused, mut tcp)) => {
-                // Sends the handshake's alert, which `tcp` holds as a write in flight.
-                tcp.shutdown().await?;
-                return Err(refused.into());
+            Err((error, mut tcp)) => {
+                // Sends the handshake's alert, which `tcp` holds as a write in flight; the refusal
+                // ends the connection however the alert goes.
+                drop(tcp.shutdown().await);
+                return Err(refused(error));
             }
         };
         let alpn = tls.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
@@ -220,14 +227,21 @@ impl Edge {
             async move { Ok::<_, Infallible>(forward(request, &routes).await) }
         });
         match alpn.as_deref() {
-            // The handshake is the challenge's answer.
-            Some(ACME_TLS) => Ok(tls.shutdown().await?),
+            // The handshake is the challenge's answer, however the connection closes after it.
+            Some(ACME_TLS) => {
+                drop(tls.shutdown().await);
+                Ok(())
+            }
             Some(b"h2") => {
                 let mut builder = http2::Builder::new(Spawn);
                 builder.timer(Clock).keep_alive_interval(IDLE);
-                Ok(builder.serve_connection(TokioIo::new(tls), service).await?)
+                let connection = builder.serve_connection(TokioIo::new(tls), service);
+                connection.await.map_err(served)
             }
-            _ => Ok(http1().serve_connection(TokioIo::new(tls), service).await?),
+            _ => {
+                let connection = http1().serve_connection(TokioIo::new(tls), service);
+                connection.await.map_err(served)
+            }
         }
     }
 }
@@ -237,8 +251,10 @@ impl Edge {
 async fn carry(tcp: Tcp, target: &Target) -> Result<(), Error> {
     let (peer, reached) = (tcp.peer(), tcp.local());
     let addresses = || -> Result<(SocketAddr, SocketAddr), Error> {
-        let failed = |error: wasip3::sockets::types::ErrorCode| io::Error::other(error.to_string());
-        Ok((peer.map_err(failed)?, reached.map_err(failed)?))
+        Ok((
+            peer.map_err(Error::client)?,
+            reached.map_err(Error::client)?,
+        ))
     };
     match target {
         Target::Terminated => Ok(()),
@@ -297,26 +313,26 @@ struct Hello {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Connection`] where the connection fails or ends first, or what it sends is no
+/// Returns [`Error::Client`] where the connection fails or ends first, or what it sends is no
 /// ClientHello rustls takes.
 async fn hello(tcp: &mut Tcp) -> Result<Hello, Error> {
     let (mut acceptor, mut read, mut chunk) = (Acceptor::default(), Vec::new(), [0; 4096]);
     let accepted = loop {
-        let length = tcp.read(&mut chunk).await?;
+        let length = tcp.read(&mut chunk).await.map_err(Error::client)?;
         if length == 0 {
-            return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+            return Err(Error::client(io::Error::from(io::ErrorKind::UnexpectedEof)));
         }
         read.extend_from_slice(&chunk[..length]);
         let mut rest = &chunk[..length];
         while !rest.is_empty() {
-            if acceptor.read_tls(&mut rest)? == 0 {
-                return Err(Error::Connection("ClientHello too large".into()));
+            if acceptor.read_tls(&mut rest).map_err(Error::client)? == 0 {
+                return Err(Error::client("ClientHello too large"));
             }
         }
         match acceptor.accept() {
             Ok(Some(accepted)) => break accepted,
             Ok(None) => {}
-            Err((refused, _)) => return Err(Error::Connection(Box::new(refused))),
+            Err((refused, _)) => return Err(Error::client(refused)),
         }
     };
     tcp.unread(&read);
@@ -330,13 +346,22 @@ async fn hello(tcp: &mut Tcp) -> Result<Hello, Error> {
 }
 
 /// Splices `client` to `address`, both ways, after sending `header` to it.
+///
+/// # Errors
+///
+/// Returns [`Error::Connection`] where `address` is unreachable or does not take `header`, and
+/// [`Error::Client`] where either end fails once both are connected: what a client sends can end
+/// the module's end as it ends its own.
 async fn splice(mut client: Tcp, address: SocketAddr, header: &[u8]) -> Result<(), Error> {
-    let mut upstream = Tcp::connect(address)
-        .await
-        .map_err(|source| Error::Connection(format!("{address} unreachable: {source}").into()))?;
-    upstream.write_all(header).await?;
-    upstream.flush().await?;
-    tokio::io::copy_bidirectional(&mut client, &mut upstream).await?;
+    let unreachable = |source| Error::connection(format!("{address} unreachable: {source}"));
+    let mut upstream = Tcp::connect(address).await.map_err(unreachable)?;
+    let sent = async {
+        upstream.write_all(header).await?;
+        upstream.flush().await
+    };
+    sent.await.map_err(Error::connection)?;
+    let spliced = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+    spliced.map_err(Error::client)?;
     Ok(())
 }
 
@@ -355,7 +380,8 @@ async fn http(tcp: Tcp) -> Result<(), Error> {
         };
         std::future::ready(Ok::<_, Infallible>(response))
     });
-    Ok(http1().serve_connection(TokioIo::new(tcp), service).await?)
+    let connection = http1().serve_connection(TokioIo::new(tcp), service);
+    connection.await.map_err(served)
 }
 
 /// Returns HTTP/1.1's server: each request's head within [`IDLE`], buffering at most
@@ -384,9 +410,27 @@ fn bind(port: u16) -> Result<[Listener; 2], Error> {
     ])
 }
 
-/// Returns `error` as a connection's.
-fn boxed(error: impl std::error::Error + Send + Sync + 'static) -> Error {
-    Error::Connection(Box::new(error))
+/// Returns the error of a TLS handshake tokio-rustls refused with `error`: [`Error::Connection`]
+/// where rustls failed with [`rustls::Error::Other`], as the edge's signer
+/// ([`Named`](crate::key::Named)) and its crypto provider fail, and [`Error::Client`] otherwise.
+fn refused(error: io::Error) -> Error {
+    let cause = error.get_ref().and_then(|cause| cause.downcast_ref());
+    if matches!(cause, Some(rustls::Error::Other(_))) {
+        Error::connection(error)
+    } else {
+        Error::client(error)
+    }
+}
+
+/// Returns the error of a connection hyper served: [`Error::Connection`] where hyper classes it
+/// its user's ([`hyper::Error::is_user`]), the handler's response body failing or ending short,
+/// and [`Error::Client`] otherwise.
+fn served(error: hyper::Error) -> Error {
+    if error.is_user() {
+        Error::connection(error)
+    } else {
+        Error::client(error)
+    }
 }
 
 /// Returns an empty response of `status`.
@@ -408,5 +452,34 @@ where
 {
     fn execute(&self, future: F) {
         wit_bindgen::spawn_local(future);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use super::*;
+
+    /// Returns tokio-rustls's error of a handshake rustls ended with `error`.
+    fn handshake(error: rustls::Error) -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, error)
+    }
+
+    #[test]
+    fn a_handshake_the_edges_signer_fails_is_the_edges() {
+        let unsigned = Error::Unedged;
+        let other = rustls::Error::Other(rustls::OtherError(Arc::new(unsigned)));
+        assert_matches!(refused(handshake(other)), Error::Connection(_));
+    }
+
+    #[test]
+    fn a_handshake_a_client_ends_or_asks_no_name_served_of_is_the_clients() {
+        let unserved = rustls::Error::General("no server certificate chain resolved".to_owned());
+        let misbehaved = rustls::Error::PeerMisbehaved(rustls::PeerMisbehaved::MissingKeyShare);
+        let reset = io::Error::from(io::ErrorKind::ConnectionReset);
+        for error in [handshake(unserved), handshake(misbehaved), reset] {
+            assert_matches!(refused(error), Error::Client(_));
+        }
     }
 }

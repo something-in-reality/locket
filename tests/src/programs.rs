@@ -1,14 +1,16 @@
 //! [`Programs`]: a machine's programs as its stand-ins answer them.
 //!
 //! `nix` and `nix-store` are [`Nix`](crate::Nix)'s, on the machine's store; the programs of a
-//! switch are its [`Machine`](crate::machine::Machine)'s; `sshd` echoes its standard input; and,
-//! on the machine the command runs on, `sudo` writes nothing, sets the Mac's profile and activates
-//! its system. Any other program is not found.
+//! switch are its [`Machine`](crate::machine::Machine)'s; `sshd -i` of a configuration echoes its
+//! standard input; and, on the machine the command runs on, `sudo` writes the host's credential,
+//! sets the Mac's profile and activates its system. Any other program is not found, and an
+//! invocation a stand-in does not model exits unsuccessfully, as the real program refuses it.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Weak;
 
+use identity::{Credential, Host};
 use kernel::{Command, Proc, Process};
 use schema::Name;
 use schema::nix::StorePath;
@@ -81,7 +83,7 @@ impl Proc for Programs {
             let mut read = Vec::new();
             input.read_to_end(&mut read).await?;
             let ran = if command.program == sshd {
-                Output::ok(read)
+                sshd_i(&command.arguments, read)
             } else {
                 run(&hosts, &machine, &root, &command, read).await
             };
@@ -113,7 +115,9 @@ async fn run(
         "nix" => hosts.nix.nix(machine, &words).await,
         "nix-store" => hosts.nix.nix_store(machine, &words, &stdin),
         "sudo" => match words.as_slice() {
-            ["/bin/sh", ..] => Output::ok(Vec::new()),
+            ["/bin/sh", "-c", _, file] if *file == Credential::<Host>::DARWIN_PATH => {
+                write(&root.join(file.trim_start_matches('/')), &stdin)
+            }
             [nix_env, rest @ ..] if nix_env.ends_with("/sw/bin/nix-env") => {
                 hosts.machine(machine).run("nix-env", rest, root)
             }
@@ -122,7 +126,7 @@ async fn run(
                 hosts.machine(machine).activated(system);
                 Output::ok(Vec::new())
             }
-            _ => Output::failed("sudo: no such command", 1),
+            _ => Output::failed("sudo: an invocation not modelled", 1),
         },
         program => {
             let machined = hosts.machine(machine);
@@ -132,5 +136,26 @@ async fn run(
             }
             output
         }
+    }
+}
+
+/// Runs `sshd` with `arguments`: one connection on its standard streams of a configuration,
+/// `-i -e -f <config>`, echoed.
+fn sshd_i(arguments: &[String], stdin: Vec<u8>) -> Output {
+    match arguments {
+        [i, e, f, _] if i == "-i" && e == "-e" && f == "-f" => Output::ok(stdin),
+        _ => Output::failed("sshd: an invocation not modelled", 255),
+    }
+}
+
+/// Writes `content` to `file`, its directory made, as root's shell does.
+fn write(file: &Path, content: &[u8]) -> Output {
+    let written = file
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(file, content));
+    match written {
+        Ok(()) => Output::ok(Vec::new()),
+        Err(error) => Output::failed(&format!("sh: {}: {error}", file.display()), 1),
     }
 }

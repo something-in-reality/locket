@@ -45,4 +45,4 @@ pub use crate::native::{Component, View, add_to_linker};
 pub use schema::log::{Conflict, Start};
 
 /// The ALPN of the protocol between the logs of two kernels.
-pub const ALPN: &[u8] = b"locket/log/2";
+pub const ALPN: &[u8] = b"locket/log/3";

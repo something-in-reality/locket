@@ -106,12 +106,11 @@ pub enum Ended {
     Trap(String),
 }
 
-/// A line a component wrote to standard error.
+/// A line a component wrote to standard error. The kernel of the component's host publishes
+/// it, so the line's host is its event's author's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Diagnostic {
-    /// The host the component runs on.
-    pub host: Name,
-    /// The component.
+    /// The component, on its event's author's host.
     pub component: Name,
     /// The line, with no line ending.
     pub line: String,
@@ -121,7 +120,7 @@ pub struct Diagnostic {
 }
 
 impl Event for Diagnostic {
-    const TOPIC: TopicName = TopicName::from_static("locket:diagnostic@2");
+    const TOPIC: TopicName = TopicName::from_static("locket:diagnostic@3");
     type Key = ();
 
     fn key(&self) {}
@@ -140,7 +139,7 @@ mod tests {
             Declared ae7e02864c3264af
             Status 61438d91ac416c8f
             State 56b8b13f1cf2003e
-            Diagnostic cdf4c049c6d4f3b1
+            Diagnostic 484dfb3775eb8f8d
         "#]]
         .assert_eq(&schemas!(Declare, Declared, Status, State, Diagnostic));
     }

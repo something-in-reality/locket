@@ -1,9 +1,9 @@
 //! [`Hosts`]: a simulation's hosts as machines, each running a kernel that stops, starts, is lost
-//! and is made.
+//! and is made; and [`Host`], one of them as a test acts on it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use identity::{Credential, EndpointId, Names, RelayUrl, Root, SecretKey, Seed};
@@ -13,6 +13,8 @@ use net::{Loopback, Network};
 use object_store::memory::InMemory;
 use parking_lot::Mutex;
 use schema::Name;
+use schema::declaration::Declaration;
+use schema::kernel::Status;
 
 use crate::clock::Paused;
 use crate::internet::Internet;
@@ -280,5 +282,166 @@ impl Hosts {
         if self.nix.stated(host).is_some() && self.kernel(host).is_none() {
             self.start(host).await;
         }
+    }
+}
+
+/// A host of a simulation, as its machine: its kernel stops, starts, reboots and is lost; its
+/// disk and its store of objects are read and written; and what its kernel runs is read.
+#[derive(Debug, Clone)]
+pub struct Host {
+    hosts: Arc<Hosts>,
+    name: Name,
+}
+
+impl Host {
+    /// Returns the host `name` of `hosts`.
+    pub(crate) fn new(hosts: Arc<Hosts>, name: Name) -> Host {
+        Host { hosts, name }
+    }
+
+    /// Stops the host's kernel, as its machine powered off; its directories stay.
+    pub async fn stop(&self) {
+        self.hosts.stop(&self.name).await;
+    }
+
+    /// Starts the host's kernel from its directories, as at boot.
+    ///
+    /// # Panics
+    ///
+    /// Panics where it runs, or its kernel does not start.
+    pub async fn start(&self) {
+        self.hosts.start(&self.name).await;
+    }
+
+    /// Stops and starts the host's kernel.
+    ///
+    /// # Panics
+    ///
+    /// As [`Host::start`].
+    pub async fn reboot(&self) {
+        self.hosts.reboot(&self.name).await;
+    }
+
+    /// Stops the host, empties its directories and its stores, and starts it again waiting for
+    /// a declaration, as a machine made again.
+    ///
+    /// # Panics
+    ///
+    /// Panics where a directory is not removed, or its kernel does not start.
+    pub async fn lose(&self) {
+        self.hosts.lose(&self.name).await;
+    }
+
+    /// Returns the host's machine.
+    #[must_use]
+    pub fn machine(&self) -> Machine {
+        self.hosts.machine(&self.name)
+    }
+
+    /// Returns the directories the host's kernel keeps its files in, made: its root, which a path
+    /// of the host is under (`/run/secrets` is `root.join("run/secrets")`), and its state.
+    #[must_use]
+    pub fn directories(&self) -> Directories {
+        self.hosts.directories(&self.name)
+    }
+
+    /// Returns each file under `path` of the host's root, by its path below `path`, with its
+    /// bytes.
+    #[must_use]
+    pub fn files(&self, path: &str) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        self.walk(path, |below, path| {
+            if path.is_dir() {
+                return true;
+            }
+            if let Ok(bytes) = std::fs::read(path) {
+                files.insert(below, bytes);
+            }
+            false
+        });
+        files
+    }
+
+    /// Returns each symbolic link under `path` of the host's root, by its path below `path`, with
+    /// its target.
+    #[must_use]
+    pub fn links(&self, path: &str) -> BTreeMap<PathBuf, PathBuf> {
+        let mut links = BTreeMap::new();
+        self.walk(path, |below, path| match std::fs::read_link(path) {
+            Ok(target) => {
+                links.insert(below, target);
+                false
+            }
+            Err(_) => path.is_dir(),
+        });
+        links
+    }
+
+    /// Calls `each` with each entry under `path` of the host's root, by its path below `path`,
+    /// and walks below each for which it returns `true`.
+    fn walk(&self, path: &str, mut each: impl FnMut(PathBuf, &Path) -> bool) {
+        let top = self.directories().root.join(path.trim_start_matches('/'));
+        let mut directories = vec![top.clone()];
+        while let Some(directory) = directories.pop() {
+            let Ok(entries) = std::fs::read_dir(&directory) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let below = path.strip_prefix(&top).expect("under the path").to_owned();
+                if each(below, &path) {
+                    directories.push(path);
+                }
+            }
+        }
+    }
+
+    /// Returns the store the host's `object` keeps its objects in, as its disk holds it.
+    #[must_use]
+    pub fn objects(&self) -> InMemory {
+        self.hosts.store(&self.name)
+    }
+
+    /// Returns what the host's kernel runs.
+    ///
+    /// # Panics
+    ///
+    /// Panics where its kernel does not run.
+    #[must_use]
+    pub fn status(&self) -> Status {
+        self.kernel().status()
+    }
+
+    /// Returns the declaration the host's kernel keeps, or `None` before it holds one.
+    ///
+    /// # Panics
+    ///
+    /// Panics where its kernel does not run.
+    #[must_use]
+    pub fn declaration(&self) -> Option<Declaration> {
+        let kept = self.kernel().declaration();
+        kept.map(|declaration| (*declaration).clone())
+    }
+
+    /// Returns the IP addresses the host's machine holds, which its kernel's endpoint holds.
+    #[must_use]
+    pub fn addresses(&self) -> BTreeSet<IpAddr> {
+        self.hosts.addresses(&self.name)
+    }
+
+    /// Returns the endpoint id the host's kernel is reached at.
+    ///
+    /// # Panics
+    ///
+    /// Panics where its kernel does not run.
+    #[must_use]
+    pub fn id(&self) -> EndpointId {
+        self.kernel().id()
+    }
+
+    /// Returns the host's kernel.
+    fn kernel(&self) -> Kernel {
+        let kernel = self.hosts.kernel(&self.name);
+        kernel.unwrap_or_else(|| panic!("`{}`'s kernel does not run", self.name))
     }
 }
