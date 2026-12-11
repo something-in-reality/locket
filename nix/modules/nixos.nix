@@ -6,9 +6,9 @@
 #
 # Its credential is systemd's credential `locket`, which the unit imports (`ImportCredential=`)
 # from systemd's credentials and credential stores. The image is generic; a machine's credential
-# reaches systemd by a channel it already reads: a hypervisor's guest's in an SMBIOS type 11
-# string; a cloud machine's on the small FAT volume labelled `locket` its provider attaches,
-# mounted at the store /run/credstore once it appears; a machine a person brings, the file
+# reaches systemd by a credential store it already reads: a machine a provider makes, a cloud's
+# or a Mac's guest, on the small FAT volume labelled `locket` its provider attaches, mounted at
+# the store /run/credstore once it appears; a machine a person brings, the file
 # /etc/credstore/locket the person installs, which the host keeps. A unit that starts before its
 # credential arrives exits and is started again.
 #
