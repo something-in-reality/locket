@@ -20,11 +20,13 @@ use crate::state::State;
 use crate::web;
 use crate::wire::Head;
 
-/// What a principal signs with, and states of itself: its P-256 key, the locket's id as its
-/// tokens' issuer, its principal as their subject, and the audiences it may ask tokens for.
+/// What a principal signs with, and states of itself: its P-256 key, its tokens' issuer, its
+/// principal as their subject, and the audiences it may ask tokens for.
 pub(crate) struct Signer {
     key: Arc<SigningKey>,
-    issuer: String,
+    /// The locket's relay as [`identity::issuer`] states it; `None` where the host's credential
+    /// names no relay, and on the operator's kernel, which issues no token.
+    issuer: Option<String>,
     subject: String,
     /// The audiences its grant names; `None` for any.
     audiences: Option<Vec<String>>,
@@ -45,9 +47,13 @@ impl Signer {
     /// Returns the signer of the component `name` of the kernel `identity` is, which asks tokens
     /// for any audience, issued by `clock`'s wall time.
     pub(crate) fn of(identity: &Identity, name: &Name, clock: Clock) -> Signer {
+        let issuer = match identity {
+            Identity::Host(credential) => credential.relay().map(::identity::issuer),
+            Identity::Operator { .. } => None,
+        };
         Signer {
             key: Arc::new(identity.p256_key(name)),
-            issuer: identity.locket().to_string(),
+            issuer,
             subject: identity.principal(name).to_string(),
             audiences: None,
             clock,
@@ -55,15 +61,16 @@ impl Signer {
     }
 
     /// Returns its OIDC ID token for `audience`, issued now.
-    pub(crate) fn token(&self, audience: &str) -> String {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] where it has no issuer: the locket states no relay.
+    pub(crate) fn token(&self, audience: &str) -> schema::Result<String> {
+        let unissued = || Error::Reject("the locket states no relay to issue tokens".into());
+        let issuer = self.issuer.clone().ok_or_else(unissued)?;
         let issued = HostWallClock::now(&self.clock).as_secs();
-        let claims = Claims::new(
-            self.issuer.clone(),
-            self.subject.clone(),
-            audience.to_owned(),
-            issued,
-        );
-        identity::token(&self.key, &claims)
+        let claims = Claims::new(issuer, self.subject.clone(), audience.to_owned(), issued);
+        Ok(identity::token(&self.key, &claims))
     }
 }
 
@@ -105,7 +112,7 @@ impl<T> served::HostWithStore<T> for Served {
                 let refused = format!("audience `{audience}` is not granted");
                 return Ok(Err(Failed::from(Error::Reject(refused))));
             }
-            Ok(Ok(signer.token(&audience)))
+            Ok(signer.token(&audience).map_err(Failed::from))
         })
     }
 
@@ -158,7 +165,7 @@ impl object::Kernel for Objects {
         })
     }
 
-    fn token(&self, audience: &str) -> String {
+    fn token(&self, audience: &str) -> schema::Result<String> {
         self.signer.token(audience)
     }
 }

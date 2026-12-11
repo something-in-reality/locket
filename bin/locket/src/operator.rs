@@ -9,7 +9,7 @@
 //! commands run at once; a deploy alone takes the lock of the locket's state ([`Operator::lock`]),
 //! one deploy at a time.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;

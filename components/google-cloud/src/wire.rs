@@ -325,6 +325,8 @@ pub(crate) struct Address {
     pub(crate) description: Option<String>,
     /// The IP address reserved, once it is.
     pub(crate) address: Option<String>,
+    /// The link of its region; none for a global address.
+    pub(crate) region: Option<String>,
 }
 
 /// A BigQuery query's answer, or a page of its results.

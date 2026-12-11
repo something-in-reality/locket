@@ -40,6 +40,9 @@ const ACCOUNTS: [(&str, &str); 2] = [
 /// The fixture locket's name, `[locket] name` of its `locket.toml`.
 const FIXTURE: Name = Name::from_static("fixture");
 
+/// The hostname of the relay the starter states for the fixture, which issues its tokens.
+const RELAY: &str = "relay.example.org";
+
 /// The fixture's host of the log, the objects and the edge.
 const EXETER: Name = Name::from_static("exeter");
 
@@ -85,12 +88,14 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// Returns the fixture as nix prints it, with [`SEALED`] and [`ACCOUNTS`], the app [`SITE`] on
-    /// exeter, and the release of `components/`.
+    /// Returns the fixture as nix prints it, with [`SEALED`] and [`ACCOUNTS`], the relay
+    /// [`RELAY`], the app [`SITE`] on exeter, and the release of `components/`.
     fn new() -> Fixture {
         let printed: Printed = serde_json::from_str(PRINTED).expect("what nix prints");
         let mut files = Files::parse(&printed.lockets, ACCOUNTS, SEALED).expect("its files");
         let locket = files.lockets.get_mut(&FIXTURE).expect("the fixture");
+        let relay = files::relay(RELAY, "locket.toml", "locket.relay").expect("a relay");
+        locket.relay = Some(relay);
         let app = App {
             source: SOURCE.to_owned(),
             hosts: vec![EXETER],
@@ -999,7 +1004,7 @@ fn the_fixture_declares_its_expected_declaration() {
                                 name: "backup",
                                 writer: "component:secrets@exeter",
                                 key: "{\"alg\":\"ES256\",\"crv\":\"P-256\",\"kid\":\"N0SjErjCSBtenNK-oCLDTIA-_-yhelK6i3I_FeAbjHo\",\"kty\":\"EC\",\"use\":\"sig\",\"x\":\"Lj3fC7KQCTbcP9ys7hCX_dWTZu84sv6FgopQFTf4NcQ\",\"y\":\"Nm1t78kfxJ931aHpdRCAUk_LGRmLHmOyAJ9vwjCcRbs\"}",
-                                issuer: "https://example.org",
+                                issuer: "https://relay.example.org",
                                 directory: "/run/secrets/buckets/backup",
                             },
                         ],
@@ -1616,12 +1621,9 @@ fn a_bucket_is_stated_once_per_host() {
 }
 
 #[test]
-fn a_bucket_writer_needs_an_issuer() {
+fn a_bucket_writer_needs_the_lockets_relay_to_issue_its_tokens() {
     let mut fixture = Fixture::new();
-    fixture.locket().apps.clear();
-    for host in [ARM, EXETER] {
-        fixture.evaluation(&host).hostnames.clear();
-    }
+    fixture.locket().relay = None;
     assert_eq!(fixture.declare(), Err(Error::Unissued(EXETER)));
 }
 
@@ -1665,7 +1667,7 @@ fn a_hostname_points_at_each_edges_public_addresses() {
         value: value.to_owned(),
     };
     let hostname = HOSTNAME;
-    let names = [hostname.as_str(), "mail.example.org", "site.example.org"];
+    let names = [hostname.as_str(), "mail.example.org", RELAY, "site.example.org"];
     let stated: Vec<Record> = names
         .into_iter()
         .flat_map(|name| {
@@ -1700,7 +1702,12 @@ fn a_record_goes_to_its_longest_suffix_zone() {
             .collect::<BTreeSet<_>>()
     };
     let hostname = HOSTNAME;
-    let example = BTreeSet::from(["_dmarc.example.org", hostname.as_str(), "site.example.org"]);
+    let example = BTreeSet::from([
+        "_dmarc.example.org",
+        hostname.as_str(),
+        RELAY,
+        "site.example.org",
+    ]);
     assert_eq!(names(hostname.as_str()), example);
     assert_eq!(
         names("mail.example.org"),
@@ -1723,7 +1730,7 @@ fn a_name_of_an_edge_being_made_is_pending() {
         account: HOSTNAME.to_string(),
     };
     let hostname = HOSTNAME;
-    let names = [hostname.as_str(), "mail.example.org", "site.example.org"];
+    let names = [hostname.as_str(), "mail.example.org", RELAY, "site.example.org"];
     assert_eq!(addressed.expect("the records").pending, names.map(pending));
 }
 

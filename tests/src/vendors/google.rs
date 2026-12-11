@@ -59,6 +59,16 @@ fn conflict(what: &str) -> http::Response<Bytes> {
     )
 }
 
+/// Returns IAM's refusal of a pool's provider whose OIDC issuer is no HTTPS URL, as Google
+/// states `oidc.issuerUri`; `None` where `provider` states one.
+fn unissued(provider: &Value) -> Option<http::Response<Bytes>> {
+    let issuer = provider["oidc"]["issuerUri"].as_str().unwrap_or_default();
+    let https = url::Url::parse(issuer).is_ok_and(|url| url.scheme() == "https");
+    let message = format!("the issuer `{issuer}` must be an HTTPS endpoint");
+    let error = json!({ "error": { "code": 400, "message": message, "status": "INVALID_ARGUMENT" } });
+    (!https).then(|| answer(StatusCode::BAD_REQUEST, &error))
+}
+
 /// Returns the Security Token Service's refusal of an exchange, for `description`.
 fn refused(description: &str) -> http::Response<Bytes> {
     answer(
@@ -202,6 +212,9 @@ impl Google {
                     return conflict(&key.1);
                 }
                 let mut held = body(request);
+                if let Some(refused) = unissued(&held) {
+                    return refused;
+                }
                 held["name"] = json!(format!("{}/{pool}/providers/{}", pools(), key.1));
                 held["state"] = json!("ACTIVE");
                 self.providers.insert(key, held.clone());
@@ -210,9 +223,10 @@ impl Google {
             (Method::PATCH, [pool, "providers", provider]) => {
                 let key = ((*pool).to_owned(), (*provider).to_owned());
                 let changed = body(request);
-                let Some(held) = self.providers.get_mut(&key) else {
+                let Some(stored) = self.providers.get_mut(&key) else {
                     return absent(&path);
                 };
+                let held = &mut stored.clone();
                 for field in asked("updateMask").split(',') {
                     let pointer = format!("/{}", field.replace('.', "/"));
                     if let Some(value) = changed.pointer(&pointer) {
@@ -227,7 +241,11 @@ impl Google {
                         }
                     }
                 }
-                done(held)
+                if let Some(refused) = unissued(held) {
+                    return refused;
+                }
+                *stored = held.clone();
+                done(stored)
             }
             (Method::DELETE, [pool]) => {
                 let Some(held) = self.pools.remove(*pool) else {

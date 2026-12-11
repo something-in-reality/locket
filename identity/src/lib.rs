@@ -75,7 +75,7 @@ pub use level::{Component, Host, Level, Locket, Parent, Root};
 pub use name::Name;
 pub use sealed::Sealed;
 pub use seed::Seed;
-pub use token::{Claims, jwk, sign, token};
+pub use token::{Claims, issuer, jwk, sign, token};
 
 /// The release version: the flake's `LOCKET_VERSION` at build time, or the workspace's outside it.
 pub const VERSION: &str = match option_env!("LOCKET_VERSION") {

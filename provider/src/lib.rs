@@ -5,8 +5,9 @@
 //! locket owned it, and makes, changes and deletes one. [`plan`] reads the account and returns
 //! the changes that make it hold what is stated, changing nothing: the [`diff`] of the things
 //! stated and those the locket owned, each as a [`Resource`] a plan shows, refused where the
-//! account holds, unowned, a thing of a stated name. [`apply`] plans again and makes each change
-//! consented to that the plan still holds, in order, one outcome each.
+//! account holds, unowned, a thing of a stated name. [`apply`] plans again and makes the one
+//! change consented to where the plan still holds it, with the [`Kind::Content`] its request
+//! carries, which a change that makes a thing makes it from.
 //!
 //! A provider names the locket as the owner of what it makes, by a label or a description that
 //! holds [`owner`], `locket <id>` with the locket's id in z-base-32: [`is_owner`] tells the
@@ -15,9 +16,9 @@
 //! the vendor's type, and [`written`] writes that type as a table again.
 //!
 //! A provider sends a vendor's API its requests through `locket::http`. [`image`] reads a
-//! machine's image, decompressed, from the directory the setting [`image::IMAGES`] names, and
-//! [`disk`] writes a host's credential on the volume its machine mounts. [`account`] holds an account
-//! to its file: the things the file states, each a state in JSON compared as the file states it.
+//! machine's image, decompressed, from the stream of the request that makes it, and [`disk`]
+//! writes a host's credential on the volume its machine mounts. [`account`] holds an account to
+//! its file: the things the file states, each a state in JSON compared as the file states it.
 
 use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::{Change, Outcome, Resource, Update, diff};
@@ -48,6 +49,11 @@ pub trait Kind {
     /// A thing of the kind, as stated and as held.
     type Resource: Clone;
 
+    /// What a thing is made from beside its state, which the request that makes it carries and
+    /// [`Kind::create`] and [`Kind::replace`] take: a machine's image; `()` for a kind made from
+    /// its state alone.
+    type Content;
+
     /// Returns `thing` as a plan shows it: its kind, its name, and its state.
     fn resource(thing: &Self::Resource) -> Resource;
 
@@ -73,13 +79,17 @@ pub trait Kind {
         stated: &[Self::Resource],
     ) -> Result<Vec<Held<Self::Resource>>>;
 
-    /// Makes `thing`, and returns it as the account then holds it.
+    /// Makes `thing` from `content`, and returns it as the account then holds it.
     ///
     /// # Errors
     ///
     /// [`Error::Reject`] where the account refuses it, and [`Error::Retry`] where it cannot
     /// answer now.
-    async fn create(account: &Self::Account, thing: &Self::Resource) -> Result<Self::Resource>;
+    async fn create(
+        account: &Self::Account,
+        thing: &Self::Resource,
+        content: Self::Content,
+    ) -> Result<Self::Resource>;
 
     /// Changes `from`, as the account holds it, to `to`, and returns it as the account then holds
     /// it.
@@ -93,8 +103,8 @@ pub trait Kind {
         to: &Self::Resource,
     ) -> Result<Self::Resource>;
 
-    /// Deletes `from` and makes `to`, and returns it as the account then holds it: by default,
-    /// [`Kind::delete`] then [`Kind::create`].
+    /// Deletes `from` and makes `to` from `content`, and returns it as the account then holds it:
+    /// by default, [`Kind::delete`] then [`Kind::create`].
     ///
     /// # Errors
     ///
@@ -103,9 +113,10 @@ pub trait Kind {
         account: &Self::Account,
         from: &Self::Resource,
         to: &Self::Resource,
+        content: Self::Content,
     ) -> Result<Self::Resource> {
         Self::delete(account, from).await?;
-        Self::create(account, to).await
+        Self::create(account, to, content).await
     }
 
     /// Deletes `thing`.
@@ -252,59 +263,48 @@ pub fn changes<K: Kind>(
     Ok(paired::<K>(stated, listed)?.changes)
 }
 
-/// Plans `stated` in `account` again and makes each change of `consented` the plan holds, in
-/// order; returns the outcome of each.
+/// Plans `stated` in `account` again and makes `consented` where the plan holds it, a creation or
+/// a replacement from `content`; returns its outcome.
 ///
 /// A change the plan no longer holds is [`Outcome::Left`], and made nothing. A change the account
-/// refuses is [`Outcome::Failed`] with the account's reason, and the changes after it are still
-/// made; where the plan itself is refused, each change fails with its reason.
+/// refuses, or whose plan is refused, is [`Outcome::Failed`] with the reason. `content` is
+/// dropped unread where the change makes nothing.
 ///
 /// # Errors
 ///
-/// [`Error::Retry`] where the account cannot answer now: the changes before it are made, and a
-/// new plan holds the rest.
+/// [`Error::Retry`] where the account cannot answer now: a new plan holds the change.
 pub async fn apply<K: Kind>(
     account: &K::Account,
     stated: &[K::Resource],
-    consented: &[Change],
-) -> Result<Vec<Outcome>> {
+    consented: &Change,
+    content: K::Content,
+) -> Result<Outcome> {
     let planned = match planned::<K>(account, stated).await {
         Ok(planned) => planned,
-        Err(Error::Reject(reason)) => {
-            return Ok(consented
-                .iter()
-                .map(|_| Outcome::Failed(reason.clone()))
-                .collect());
-        }
+        Err(Error::Reject(reason)) => return Ok(Outcome::Failed(reason)),
         Err(retry @ Error::Retry(_)) => return Err(retry),
     };
-    let mut planning = planned.changes.clone();
-    let mut outcomes = Vec::with_capacity(consented.len());
-    for change in consented {
-        let Some(at) = planning.iter().position(|planned| planned == change) else {
-            outcomes.push(Outcome::Left(format!(
-                "a plan made now no longer holds {} `{}` as consented",
-                change.resource().kind,
-                change.resource().name
-            )));
-            continue;
-        };
-        planning.remove(at);
-        let made = make::<K>(account, &planned, change).await;
-        outcomes.push(match made {
-            Ok(outcome) => outcome,
-            Err(Error::Reject(reason)) => Outcome::Failed(reason),
-            Err(retry @ Error::Retry(_)) => return Err(retry),
-        });
+    if !planned.changes.contains(consented) {
+        let resource = consented.resource();
+        return Ok(Outcome::Left(format!(
+            "a plan made now no longer holds {} `{}` as consented",
+            resource.kind, resource.name
+        )));
     }
-    Ok(outcomes)
+    match make::<K>(account, &planned, consented, content).await {
+        Ok(outcome) => Ok(outcome),
+        Err(Error::Reject(reason)) => Ok(Outcome::Failed(reason)),
+        Err(retry @ Error::Retry(_)) => Err(retry),
+    }
 }
 
-/// Makes `change`, a change of `planned`, in `account`, and returns its outcome.
+/// Makes `change`, a change of `planned`, in `account`, a creation or a replacement from
+/// `content`, and returns its outcome.
 async fn make<K: Kind>(
     account: &K::Account,
     planned: &Planned<K::Resource>,
     change: &Change,
+    content: K::Content,
 ) -> Result<Outcome> {
     let made = |made: K::Resource, stated: &K::Resource| {
         Outcome::Made(K::resource(&K::as_stated(&made, stated)))
@@ -312,7 +312,7 @@ async fn make<K: Kind>(
     match change {
         Change::Create(resource) => {
             let to = thing(&planned.stated, resource)?;
-            Ok(made(K::create(account, to).await?, to))
+            Ok(made(K::create(account, to, content).await?, to))
         }
         Change::Update(Update { from, to }) => {
             let (from, to) = (thing(&planned.held, from)?, thing(&planned.stated, to)?);
@@ -320,7 +320,7 @@ async fn make<K: Kind>(
         }
         Change::Replace(Update { from, to }) => {
             let (from, to) = (thing(&planned.held, from)?, thing(&planned.stated, to)?);
-            Ok(made(K::replace(account, from, to).await?, to))
+            Ok(made(K::replace(account, from, to, content).await?, to))
         }
         Change::Delete(resource) => {
             K::delete(account, thing(&planned.held, resource)?).await?;
@@ -414,16 +414,22 @@ mod tests {
 
     use super::{Held, Kind, apply, changes, is_owner, owner, plan, table, written};
 
-    /// An account in memory: each thing it holds, with whether the locket owns it.
-    struct Memory(RefCell<Vec<Held<Resource>>>);
+    /// An account in memory: each thing it holds, with whether the locket owns it, and the
+    /// content each thing it made was made from.
+    #[derive(Default)]
+    struct Memory {
+        held: RefCell<Vec<Held<Resource>>>,
+        made_from: RefCell<Vec<&'static str>>,
+    }
 
-    /// Things held as their resources: a `machine` is made again by any change, and the account
-    /// refuses to make a thing whose state is `refused`.
+    /// Things held as their resources, each made from a text: a `machine` is made again by any
+    /// change, and the account refuses to make a thing whose state is `refused`.
     struct Things;
 
     impl Kind for Things {
         type Account = Memory;
         type Resource = Resource;
+        type Content = &'static str;
 
         fn resource(thing: &Resource) -> Resource {
             thing.clone()
@@ -434,14 +440,15 @@ mod tests {
         }
 
         async fn list(account: &Memory, _: &[Resource]) -> Result<Vec<Held<Resource>>> {
-            Ok(account.0.borrow().clone())
+            Ok(account.held.borrow().clone())
         }
 
-        async fn create(account: &Memory, thing: &Resource) -> Result<Resource> {
+        async fn create(account: &Memory, thing: &Resource, content: &'static str) -> Result<Resource> {
             if thing.state == "refused" {
                 return Err(Error::Reject("refused".into()));
             }
-            account.0.borrow_mut().push(Held::owned(thing.clone()));
+            account.held.borrow_mut().push(Held::owned(thing.clone()));
+            account.made_from.borrow_mut().push(content);
             Ok(thing.clone())
         }
 
@@ -519,26 +526,38 @@ mod tests {
             name: "ssl".into(),
             state: "strict".into(),
         }];
-        let account = Memory(RefCell::default());
+        let account = Memory::default();
         let planned = plan::<Things>(&account, &stated).await.expect("a plan");
-        account.0.borrow_mut().push(Held::owned(stated[0].clone()));
-        let outcomes = apply::<Things>(&account, &stated, &planned).await;
-        assert_matches!(outcomes.as_deref(), Ok([Outcome::Left(_)]));
+        account.held.borrow_mut().push(Held::owned(stated[0].clone()));
+        let outcome = apply::<Things>(&account, &stated, &planned[0], "image").await;
+        assert_matches!(outcome, Ok(Outcome::Left(_)));
     }
 
     #[tokio::test]
-    async fn apply_goes_on_past_a_refused_change() {
-        let record = |name: &str, state: &str| Resource {
+    async fn a_change_the_account_refuses_fails_with_its_reason() {
+        let stated = [Resource {
             kind: "record".into(),
-            name: name.into(),
-            state: state.into(),
-        };
-        let stated = [record("a", "refused"), record("b", "on")];
-        let account = Memory(RefCell::default());
+            name: "a".into(),
+            state: "refused".into(),
+        }];
+        let account = Memory::default();
         let planned = plan::<Things>(&account, &stated).await.expect("a plan");
-        let outcomes = apply::<Things>(&account, &stated, &planned).await;
-        let made = Outcome::Made(stated[1].clone());
-        assert_matches!(outcomes.as_deref(), Ok([Outcome::Failed(_), outcome]) if *outcome == made);
+        let outcome = apply::<Things>(&account, &stated, &planned[0], "image").await;
+        assert_eq!(outcome, Ok(Outcome::Failed("refused".into())));
+    }
+
+    #[tokio::test]
+    async fn a_creation_is_made_from_the_content_its_request_carries() {
+        let stated = [Resource {
+            kind: "machine".into(),
+            name: "forge".into(),
+            state: "zone=a".into(),
+        }];
+        let account = Memory::default();
+        let planned = plan::<Things>(&account, &stated).await.expect("a plan");
+        let outcome = apply::<Things>(&account, &stated, &planned[0], "image").await;
+        assert_eq!(outcome, Ok(Outcome::Made(stated[0].clone())));
+        assert_eq!(*account.made_from.borrow(), ["image"]);
     }
 
     #[test]

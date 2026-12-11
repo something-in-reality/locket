@@ -1,8 +1,3 @@
 # The workspace's root, which `expect-test` resolves `file!()` against.
 [env]
 CARGO_WORKSPACE_DIR = { value = "", relative = true }
-
-# tokio's unstable interfaces on every native target: a test's runtime draws its randomness from
-# a seed (`runtime::Builder::rng_seed`).
-[target.'cfg(not(target_family = "wasm"))']
-rustflags = ["--cfg", "tokio_unstable"]

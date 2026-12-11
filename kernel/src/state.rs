@@ -103,9 +103,9 @@ impl State {
             component: name.clone(),
         });
         inner.clock.give(&mut wasi);
-        // Each file operation runs on the thread that makes it, as `blocking` runs the kernel's, so
-        // it is ordered with every other task.
-        wasi.allow_blocking_current_thread(true);
+        // On a runtime of one thread each file operation runs in place, ordered with every other
+        // task; on any other, on tokio's blocking threads, wasmtime-wasi's default.
+        wasi.allow_blocking_current_thread(crate::ordered());
         let seed = random(&inner.seed, &inner.host, name, generation);
         wasi.secure_random(StdRng::from_seed(seed));
         wasi.insecure_random(StdRng::from_seed(blake3::hash(&seed).into()));

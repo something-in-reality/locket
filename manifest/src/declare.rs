@@ -390,15 +390,15 @@ pub(crate) fn declare(
 /// Returns each bucket the hosts of `locket` write, by its vendor and its account: each of a
 /// host's `locket.buckets`, which the component on it that places sealed files writes, and the
 /// bucket a host of the role `object` keeps its objects in, which `object` writes. Each names its
-/// writer, the JWK of the writer's P-256 key, and the issuer of its tokens: the locket's relay, or
-/// else the first hostname its hosts serve.
+/// writer, the JWK of the writer's P-256 key, and the issuer of its tokens, the locket's relay as
+/// [`identity::issuer`] states it.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Unprovided`] for a bucket whose vendor no component provides,
 /// [`Error::Unopened`] for a host with buckets and no one component that places sealed files,
 /// [`Error::BucketTwice`] for a bucket a host states twice, and [`Error::Unissued`] where a host
-/// writes a bucket and the locket names no hostname to issue its tokens at.
+/// writes a bucket and the locket states no relay.
 fn buckets(
     files: &Files,
     locket: &Locket,
@@ -408,22 +408,7 @@ fn buckets(
     components: &BTreeMap<Name, declaration::Component>,
     keys: &Keys,
 ) -> Result<BTreeMap<Name, BTreeMap<String, Vec<bucket::Bucket>>>, Error> {
-    let issuer = locket
-        .relay
-        .as_ref()
-        .and_then(|relay| relay.host_str()?.parse::<Hostname>().ok())
-        .or_else(|| {
-            let served = evaluations
-                .values()
-                .flat_map(|evaluation| evaluation.served());
-            let hostnames = served.map(|(hostname, _)| hostname.clone());
-            let apps = locket
-                .apps
-                .values()
-                .flat_map(|app| app.hostnames.iter().cloned());
-            hostnames.chain(apps).min()
-        })
-        .map(|hostname| format!("https://{hostname}"));
+    let issuer = locket.relay.as_ref().map(identity::issuer);
     let mut buckets: BTreeMap<Name, BTreeMap<String, Vec<bucket::Bucket>>> = BTreeMap::new();
     for (name, host) in &locket.hosts {
         let stated = evaluations.get(name).map(|evaluation| &evaluation.buckets);

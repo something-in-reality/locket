@@ -80,6 +80,23 @@ pub(crate) fn resource(bucket: &Stored) -> Resource {
     }
 }
 
+/// Returns the body of the change of the bucket `from`, as the project holds it, to `to`: its
+/// default storage class.
+///
+/// # Errors
+///
+/// [`Error::Reject`] where `to` states another location, which a bucket keeps from when it is
+/// made.
+pub(crate) fn change(from: &Stored, to: &Stored) -> Result<Value> {
+    if from.location != to.location {
+        return Err(Error::Reject(format!(
+            "bucket `{}` keeps the location it was made in",
+            to.name
+        )));
+    }
+    Ok(json!({ "storageClass": to.class }))
+}
+
 /// Google's Security Token Service, which exchanges a host's token for an access token.
 const EXCHANGE: &str = "https://sts.googleapis.com/v1/token";
 
@@ -127,4 +144,29 @@ pub(crate) fn insert(bucket: &Stored, locket: &Locket) -> Value {
             "publicAccessPrevention": "enforced",
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use super::*;
+
+    /// Returns the bucket `backup` of the host `forge` in `location`, of the storage class
+    /// `class`.
+    fn backup(location: &str, class: &str) -> Stored {
+        Stored {
+            name: "acme-test-forge-backup".to_owned(),
+            location: location.to_owned(),
+            class: class.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_bucket_changes_its_storage_class_and_keeps_its_location() {
+        let changed = change(&backup("EU", "STANDARD"), &backup("EU", "NEARLINE"));
+        assert_eq!(changed, Ok(json!({ "storageClass": "NEARLINE" })));
+        let moved = change(&backup("EU", "STANDARD"), &backup("US", "STANDARD"));
+        assert_matches!(moved, Err(Error::Reject(_)));
+    }
 }

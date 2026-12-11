@@ -7,17 +7,15 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::Stream;
-use log::{Log, Put, Record, When};
+use log::{Log, Put, Record, Start, When};
 use schema::TopicName;
 use schema::declaration::Mode;
+use schema::log::Table;
 use schema::object::Object;
 use tokio::io::AsyncRead;
 use tokio::sync::oneshot;
 
 use crate::{Error, Shared};
-
-/// The keys one request to the log asks for at most.
-const PAGE: usize = 1024;
 
 /// What one component reaches through `locket:blobstore`: the containers its grant states, read
 /// and written as that component's principal.
@@ -151,19 +149,13 @@ impl Objects {
         Ok(Some((event, object)))
     }
 
-    /// Returns the keys of `topic` that hold a value.
+    /// Returns the keys of `topic` that name an object, in order: the fold of the topic as it
+    /// stands.
     async fn keys(&self, topic: &TopicName) -> Result<Vec<String>, Error> {
-        let mut keys: Vec<String> = Vec::new();
-        loop {
-            let after = keys.last().map(String::as_str);
-            let page = self.log.keys(topic, after, PAGE).await;
-            let page = page.map_err(Error::Log)?;
-            let done = page.len() < PAGE;
-            keys.extend(page);
-            if done {
-                return Ok(keys);
-            }
-        }
+        let mut newest = self.log.subscription(topic, None, Start::Newest);
+        let mut stood = Table::<Object>::default();
+        newest.changed(&mut stood).await.map_err(Error::Log)?;
+        Ok(stood.iter().map(|(name, _)| name.to_owned()).collect())
     }
 
     /// Appends `puts` as the component's, every one or none.

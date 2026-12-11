@@ -1,4 +1,8 @@
 //! The Google Cloud project, as one request reaches it: its machines and its buckets.
+//!
+//! A machine is held to what is stated in three parts: [`Project::listed`] reads what the project
+//! holds, [`machine::steps`] decides the steps that make it hold the machine, and
+//! [`Project::take`] sends each step.
 
 use http::Method;
 use locket::schema::provider::Resource;
@@ -13,8 +17,7 @@ use wasip3::filesystem::types::Descriptor;
 use crate::archive::Archive;
 use crate::bucket::Stored;
 use crate::client::{Client, STORAGE, Upload};
-use crate::machine::{HOST, LOCKET, Locket};
-use crate::settings::{Settings, Zone};
+use crate::machine::{HOST, LOCKET, Locket, Step};
 use crate::wire::Key;
 use crate::{bucket, machine, wire};
 
@@ -26,9 +29,6 @@ const BOOT: &str = "disk.tar.gz";
 
 /// The object of a staging bucket that holds the archive of a credential's volume.
 const VOLUME: &str = "volume.tar.gz";
-
-/// The status of an image that disks may be made from.
-const READY: &str = "READY";
 
 /// The project, for one request: its client, the locket, and the directory of images.
 #[derive(Debug)]
@@ -111,11 +111,6 @@ impl Project {
         locket::filesystem::directory(&self.images)
     }
 
-    /// Returns the staging bucket of `host`.
-    fn staging(&self, host: &str) -> String {
-        format!("{}-{}-{host}", self.client.project(), self.locket.name)
-    }
-
     /// Begins the upload of the archive of a disk of `size` bytes as `object` of the bucket
     /// `bucket`.
     async fn stage(&self, bucket: &str, object: &str, size: u64) -> Result<Staged> {
@@ -161,448 +156,18 @@ impl Project {
         self.client.delete(&url).await
     }
 
-    /// Returns the name of the image `machine` boots, imported through the bucket `staging`
-    /// where the locket keeps it not ready or not at all, and once imported each other image the
-    /// locket keeps of its architecture deleted ([`machine::superseded`]).
-    async fn boot(&self, machine: &Machine, staging: &str) -> Result<String> {
-        let images = self.images()?;
-        let name = machine::image(
-            &self.locket.name,
-            &image::hash(&images, &machine.image).await?,
-        );
-        let architecture = machine::architecture(machine.platform)?;
-        let held = self.client.images().await?;
-        let kept = held
-            .iter()
-            .find(|image| image.name == name && machine::kept(image, &self.locket));
-        match kept {
-            Some(image) if image.status.as_deref() == Some(READY) => return Ok(name),
-            Some(_) => self.delete_image(&name).await?,
-            None => {}
-        }
-        let mut disk: Image<File> = image::open(&images, &machine.image).await?;
-        let mut staged = self.stage(staging, BOOT, disk.size()).await?;
-        while let Some(bytes) = disk.next().await? {
-            staged.write(bytes).await?;
-        }
-        staged.finish().await?;
-        self.import(
-            &name,
-            staging,
-            BOOT,
-            json!({ LOCKET: self.locket.label() }),
-            Some(architecture),
-        )
-        .await?;
-        for image in machine::superseded(&held, &self.locket, &name, architecture) {
-            self.delete_image(image).await?;
-        }
-        Ok(name)
-    }
-
-    /// Returns the URL of the external address of `host` in `zone`'s region.
-    fn address(&self, zone: &Zone, host: &str) -> String {
-        self.client.compute(&format!(
-            "regions/{}/addresses/{}",
-            zone.region(),
-            machine::instance(&self.locket.name, host)
-        ))
-    }
-
-    /// Returns the external address of `host` in `zone`'s region, where the locket reserved it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Reject`] where the project holds an address of its name the locket did not
-    /// reserve.
-    async fn held_address(&self, zone: &Zone, host: &str) -> Result<Option<wire::Address>> {
-        let address: Option<wire::Address> = self.client.find(&self.address(zone, host)).await?;
-        match address {
-            Some(address) if !machine::reserved(&address, &self.locket) => Err(Error::Reject(
-                format!("address `{}` was not reserved by this locket", address.name),
-            )),
-            address => Ok(address),
-        }
-    }
-
-    /// Returns the IP address of `host`'s external address in `zone`'s region, reserved where
-    /// the project holds none.
-    async fn reserve(&self, zone: &Zone, host: &str) -> Result<String> {
-        if self.held_address(zone, host).await?.is_none() {
-            let addresses = self
-                .client
-                .compute(&format!("regions/{}/addresses", zone.region()));
-            let body = machine::reservation(&self.locket, host);
-            self.client
-                .operate(Method::POST, &addresses, Some(&body))
-                .await?;
-        }
-        let address = self
-            .held_address(zone, host)
-            .await?
-            .and_then(|held| held.address);
-        address.ok_or_else(|| {
-            Error::Retry(format!(
-                "address `{}` holds no IP address yet",
-                machine::instance(&self.locket.name, host)
-            ))
-        })
-    }
-
-    /// Makes the instance of `machine`, whose settings are `settings`, through the bucket
-    /// `staging`.
-    async fn insert(&self, machine: &Machine, settings: &Settings, staging: &str) -> Result<()> {
-        let zone = &settings.zone;
-        let address = self.reserve(zone, &machine.host).await?;
-        let bucket = json!({
-            "name": staging,
-            "location": zone.region(),
-            "labels": { LOCKET: self.locket.label(), HOST: machine.host },
-            "iamConfiguration": {
-                "uniformBucketLevelAccess": { "enabled": true },
-                "publicAccessPrevention": "enforced",
-            },
-            "softDeletePolicy": { "retentionDurationSeconds": "0" },
-        });
-        let buckets = format!("{STORAGE}b?project={}", self.client.project());
-        let _: IgnoredAny = self
-            .client
-            .call(Method::POST, &buckets, Some(&bucket))
-            .await?;
-        let boot = self.boot(machine, staging).await?;
-        let volume = machine::volume(&self.locket.name, &machine.host);
-        let disk = provider::disk::volume(&machine.credential).map_err(archiving)?;
-        let mut staged = self.stage(staging, VOLUME, disk.len() as u64).await?;
-        staged.write(&disk).await?;
-        staged.finish().await?;
-        let labels = json!({ LOCKET: self.locket.label(), HOST: machine.host });
-        self.import(&volume, staging, VOLUME, labels, None).await?;
-        let project = self.client.project();
-        let instance = machine::insert(
-            machine,
-            settings,
-            &self.locket,
-            project,
-            &boot,
-            &volume,
-            &address,
-        );
-        let instances = self.client.compute(&format!("zones/{zone}/instances"));
-        self.client
-            .operate(Method::POST, &instances, Some(&instance))
-            .await?;
-        self.open(machine).await
-    }
-
-    /// Returns the URL of the firewall rule of `host`.
-    fn firewall(&self, host: &str) -> String {
-        self.client.compute(&format!(
-            "global/firewalls/{}",
-            machine::instance(&self.locket.name, host)
-        ))
-    }
-
-    /// Returns the firewall rule of `host`, where the locket made it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Reject`] where the project holds a rule of its name the locket did not make.
-    async fn rule(&self, host: &str) -> Result<Option<wire::Firewall>> {
-        let rule: Option<wire::Firewall> = self.client.find(&self.firewall(host)).await?;
-        match rule {
-            Some(rule) if !machine::owned(&rule, &self.locket) => Err(Error::Reject(format!(
-                "firewall rule `{}` was not made by this locket",
-                rule.name
-            ))),
-            rule => Ok(rule),
-        }
-    }
-
-    /// Makes the firewall rule of `machine` admit its ports: makes, changes or deletes it.
-    async fn open(&self, machine: &Machine) -> Result<()> {
-        let url = self.firewall(&machine.host);
-        match (
-            self.rule(&machine.host).await?,
-            machine::firewall(machine, &self.locket),
-        ) {
-            (None, None) => Ok(()),
-            (None, Some(rule)) => {
-                self.client
-                    .operate(
-                        Method::POST,
-                        &self.client.compute("global/firewalls"),
-                        Some(&rule),
-                    )
-                    .await
-            }
-            (Some(_), Some(rule)) => self.client.operate(Method::PATCH, &url, Some(&rule)).await,
-            (Some(_), None) => self.client.delete(&url).await,
-        }
-    }
-
-    /// Returns `host`'s snapshot schedule at `url`, where the locket made it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Reject`] where the project holds a resource policy of its name the locket did not
-    /// make.
-    async fn policy(&self, url: &str) -> Result<Option<wire::ResourcePolicy>> {
-        let policy: Option<wire::ResourcePolicy> = self.client.find(url).await?;
-        match policy {
-            Some(policy) if !machine::scheduled(&policy, &self.locket) => {
-                Err(Error::Reject(format!(
-                    "snapshot schedule `{}` was not made by this locket",
-                    policy.name
-                )))
-            }
-            policy => Ok(policy),
-        }
-    }
-
-    /// Holds the snapshot schedule of `host`, whose instance is made, to `settings`: makes it or
-    /// changes it in place and attaches it to the boot disk where `settings` state one, and
-    /// detaches and deletes it where they state none.
-    async fn schedule(&self, host: &str, settings: &Settings) -> Result<()> {
-        let zone = &settings.zone;
-        let path = machine::policy(&self.locket.name, host, zone);
-        let url = self.client.compute(&path);
-        let held = self.policy(&url).await?;
-        let name = machine::instance(&self.locket.name, host);
-        let disk = self.client.compute(&format!("zones/{zone}/disks/{name}"));
-        let found: wire::Disk = self.client.call(Method::GET, &disk, None).await?;
-        let attached = held
-            .as_ref()
-            .is_some_and(|policy| machine::attached(&found, policy));
-        let policies = json!({ "resourcePolicies": [path] });
-        match (settings.snapshots, held) {
-            (None, None) => return Ok(()),
-            (None, Some(_)) => {
-                if attached {
-                    let detach = format!("{disk}/removeResourcePolicies");
-                    self.client
-                        .operate(Method::POST, &detach, Some(&policies))
-                        .await?;
-                }
-                return self.client.delete(&url).await;
-            }
-            (Some(schedule), None) => {
-                let made = machine::schedule(&self.locket, host, schedule);
-                let regional = format!("regions/{}/resourcePolicies", zone.region());
-                self.client
-                    .operate(Method::POST, &self.client.compute(&regional), Some(&made))
-                    .await?;
-            }
-            (Some(schedule), Some(held)) => {
-                if machine::held_schedule(&held) != Some(schedule) {
-                    let changed = machine::reschedule(schedule);
-                    self.client
-                        .operate(Method::PATCH, &url, Some(&changed))
-                        .await?;
-                }
-            }
-        }
-        if !attached {
-            let attach = format!("{disk}/addResourcePolicies");
-            self.client
-                .operate(Method::POST, &attach, Some(&policies))
-                .await?;
-        }
-        Ok(())
-    }
-
-    /// Deletes the snapshot schedule of `host` in `zone`'s region, where the locket made it.
-    async fn unschedule(&self, zone: &Zone, host: &str) -> Result<()> {
-        let url = self
-            .client
-            .compute(&machine::policy(&self.locket.name, host, zone));
-        if self.policy(&url).await?.is_some() {
-            self.client.delete(&url).await?;
-        }
-        Ok(())
-    }
-
-    /// Deletes what making `host`'s instance staged: its credential's image, and its staging
-    /// bucket with what it holds.
-    async fn unstage(&self, host: &str) -> Result<()> {
-        self.delete_image(&machine::volume(&self.locket.name, host))
-            .await?;
-        let staging = self.staging(host);
-        for object in [BOOT, VOLUME] {
-            self.client
-                .remove(&format!("{STORAGE}b/{staging}/o/{object}"))
-                .await?;
-        }
-        self.client.remove(&format!("{STORAGE}b/{staging}")).await
-    }
-
-    /// Returns the locket's network, where the locket made it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Reject`] where the project holds a network of its name the locket did not make.
-    async fn network(&self) -> Result<Option<wire::Network>> {
-        let url = self.client.compute(&machine::network(&self.locket.name));
-        let network: Option<wire::Network> = self.client.find(&url).await?;
-        match network {
-            Some(network) if !machine::networked(&network, &self.locket) => Err(Error::Reject(
-                format!("network `{}` was not made by this locket", network.name),
-            )),
-            network => Ok(network),
-        }
-    }
-
-    /// Makes the locket's network, where the project holds none.
-    async fn make_network(&self) -> Result<()> {
-        if self.network().await?.is_none() {
-            let body = machine::auto_network(&self.locket);
-            let networks = self.client.compute("global/networks");
-            self.client
-                .operate(Method::POST, &networks, Some(&body))
-                .await?;
-        }
-        Ok(())
-    }
-
-    /// Deletes the locket's network, where the locket made it, and the boot images the locket
-    /// keeps ([`machine::kept`]), where the project holds no instance of the locket's.
-    async fn remove_network(&self) -> Result<()> {
-        let instances = self.client.instances().await?;
-        let held = instances
-            .iter()
-            .any(|instance| machine::ours(instance, &self.locket));
-        if held {
-            return Ok(());
-        }
-        if self.network().await?.is_some() {
-            let url = self.client.compute(&machine::network(&self.locket.name));
-            self.client.delete(&url).await?;
-        }
-        let images = self.client.images().await?;
-        let kept = images
-            .iter()
-            .filter(|image| machine::kept(image, &self.locket));
-        for image in kept {
-            self.delete_image(&image.name).await?;
-        }
-        Ok(())
-    }
-
-    /// Makes `machine`: the locket's network where the project holds none, its instance, then its
-    /// snapshot schedule. Returns it as the project holds it.
-    async fn make(&self, machine: Machine) -> Result<Machine> {
-        let settings = machine::stated(&machine)?;
-        self.make_network().await?;
-        self.unstage(&machine.host).await?;
-        let staging = self.staging(&machine.host);
-        let made = self.insert(&machine, &settings, &staging).await;
-        let unstaged = self.unstage(&machine.host).await;
-        made?;
-        unstaged?;
-        self.schedule(&machine.host, &settings).await?;
-        self.machine(&machine.host).await
-    }
-
-    /// Changes the machine `from` to `to`: its machine type, with the instance stopped, the
-    /// size of its boot disk, which only grows, its snapshot schedule, and its ports.
-    async fn change(&self, from: Machine, to: Machine) -> Result<Machine> {
-        let held = machine::settings(&from)?;
-        let settings = machine::stated(&to)?;
-        let (zone, host) = (&settings.zone, &to.host);
-        let name = machine::instance(&self.locket.name, host);
-        let grown = match (held.disk, settings.disk) {
-            (Some(held), Some(stated)) if stated < held => {
-                return Err(Error::Reject(format!(
-                    "the disk of machine `{host}` is {held}, and a disk does not shrink"
-                )));
-            }
-            (held, Some(_)) if held != settings.disk => settings.disk_gib(),
-            _ => None,
-        };
-        let instance = self
-            .client
-            .compute(&format!("zones/{zone}/instances/{name}"));
-        if held.machine_type != settings.machine_type {
-            let machine_type = &settings.machine_type;
-            let set = json!({ "machineType": format!("zones/{zone}/machineTypes/{machine_type}") });
-            self.client
-                .operate(Method::POST, &format!("{instance}/stop"), None)
-                .await?;
-            self.client
-                .operate(
-                    Method::POST,
-                    &format!("{instance}/setMachineType"),
-                    Some(&set),
-                )
-                .await?;
-            self.client
-                .operate(Method::POST, &format!("{instance}/start"), None)
-                .await?;
-        }
-        if let Some(size) = grown {
-            let resize = self
-                .client
-                .compute(&format!("zones/{zone}/disks/{name}/resize"));
-            let size = json!({ "sizeGb": size.to_string() });
-            self.client
-                .operate(Method::POST, &resize, Some(&size))
-                .await?;
-        }
-        if held.snapshots != settings.snapshots {
-            self.schedule(host, &settings).await?;
-        }
-        self.open(&to).await?;
-        self.machine(host).await
-    }
-
-    /// Deletes the instance of `machine`, then its snapshot schedule, where the locket made
-    /// them.
-    async fn remove(&self, machine: &Machine) -> Result<()> {
-        let zone = machine::settings(machine)?.zone;
-        let name = machine::instance(&self.locket.name, &machine.host);
-        let url = self
-            .client
-            .compute(&format!("zones/{zone}/instances/{name}"));
-        if let Some(instance) = self.client.find::<wire::Instance>(&url).await? {
-            if !machine::ours(&instance, &self.locket) {
-                return Err(Error::Reject(format!(
-                    "instance `{name}` was not made by this locket"
-                )));
-            }
-            self.client.delete(&url).await?;
-        }
-        self.unschedule(&zone, &machine.host).await
-    }
-
-    /// Releases the external address of `host` in `zone`'s region, where the locket reserved it.
-    async fn release(&self, zone: &Zone, host: &str) -> Result<()> {
-        if self.held_address(zone, host).await?.is_some() {
-            self.client.delete(&self.address(zone, host)).await?;
-        }
-        Ok(())
-    }
-
-    /// Replaces the machine `from` with `to`: deletes its instance and its snapshot schedule,
-    /// releases its address where `to` is in another region, then makes `to`, which takes the
-    /// address its region holds.
-    async fn replace(&self, from: Machine, to: Machine) -> Result<Machine> {
-        let held = machine::settings(&from)?.zone;
-        let moved = held.region() != machine::stated(&to)?.zone.region();
-        self.remove(&from).await?;
-        if moved {
-            self.release(&held, &from.host).await?;
-        }
-        self.make(to).await
-    }
-
     /// Returns what the project holds that makes the locket's machines.
     async fn listed(&self) -> Result<machine::Listed> {
         Ok(machine::Listed {
+            project: self.client.project().to_owned(),
             instances: self.client.instances().await?,
             firewalls: self.client.firewalls().await?,
             addresses: self.client.addresses().await?,
             disks: self.client.disks().await?,
             policies: self.client.policies().await?,
             networks: self.client.networks().await?,
+            images: self.client.images().await?,
+            buckets: self.client.buckets().await?,
         })
     }
 
@@ -627,30 +192,185 @@ impl Project {
         Ok(machine::addressed(&self.listed().await?, &self.locket))
     }
 
-    /// Deletes `machine`: its instance and its snapshot schedule, its firewall rule and its
-    /// address, then the locket's network and its images where it was the locket's last.
-    async fn delete(&self, machine: &Machine) -> Result<()> {
-        let zone = machine::settings(machine)?.zone;
-        self.remove(machine).await?;
-        if self.rule(&machine.host).await?.is_some() {
-            self.client.delete(&self.firewall(&machine.host)).await?;
+    /// Makes the machine of `host` what `stated` states, or deletes it where `stated` is `None`:
+    /// lists the project, names the boot image where an instance is made ([`machine::makes`]),
+    /// and takes each of [`machine::steps`] in order.
+    async fn converge(&self, host: &str, stated: Option<&Machine>) -> Result<()> {
+        let listed = self.listed().await?;
+        let made = stated.filter(|stated| machine::makes(stated, &listed, &self.locket));
+        let boot = match made {
+            Some(made) => {
+                let hash = image::hash(&self.images()?, &made.image).await?;
+                Some(machine::image(&self.locket.name, &hash))
+            }
+            None => None,
+        };
+        let steps = machine::steps(host, stated, &listed, boot.as_deref(), &self.locket)?;
+        for step in &steps {
+            self.take(step, stated).await?;
         }
-        self.release(&zone, &machine.host).await?;
-        self.remove_network().await
+        Ok(())
     }
 
-    /// Returns the bucket `name`, where the locket made it.
+    /// Makes `machine` what it states, and returns it as the project then holds it.
+    async fn hold(&self, machine: &Machine) -> Result<Machine> {
+        self.converge(&machine.host, Some(machine)).await?;
+        self.machine(&machine.host).await
+    }
+
+    /// Sends `step`, a step toward what `machine` states, or toward its deletion where it is
+    /// `None`.
     ///
-    /// # Errors
+    /// # Panics
     ///
-    /// [`Error::Reject`] where the project holds a bucket of its name the locket did not make.
-    async fn bucket(&self, name: &str) -> Result<Option<wire::Bucket>> {
-        let url = format!("{STORAGE}b/{name}");
-        match self.client.find::<wire::Bucket>(&url).await? {
-            Some(found) if !bucket::held(&found, &self.locket).owned => Err(Error::Reject(
-                format!("bucket `{name}` was not made by this locket"),
-            )),
-            found => Ok(found),
+    /// Panics where `step` uploads or makes an instance and `machine` is `None`, which
+    /// [`machine::steps`] never yields.
+    pub(crate) async fn take(&self, step: &Step, machine: Option<&Machine>) -> Result<()> {
+        let stated = || machine.expect("steps upload and make an instance of a stated machine");
+        let client = &self.client;
+        let compute = |path: &str| client.compute(path);
+        match step {
+            Step::MakeNetwork(body) => {
+                let networks = compute("global/networks");
+                client.operate(Method::POST, &networks, Some(body)).await
+            }
+            Step::Reserve { region, body } => {
+                let addresses = compute(&format!("regions/{region}/addresses"));
+                client.operate(Method::POST, &addresses, Some(body)).await
+            }
+            Step::Release { region, name } => {
+                let address = compute(&format!("regions/{region}/addresses/{name}"));
+                client.delete(&address).await
+            }
+            Step::MakeBucket(body) => {
+                let buckets = format!("{STORAGE}b?project={}", client.project());
+                let _: IgnoredAny = client.call(Method::POST, &buckets, Some(body)).await?;
+                Ok(())
+            }
+            Step::ImportBoot {
+                name,
+                bucket,
+                architecture,
+                superseded,
+            } => {
+                let mut disk: Image<File> = image::open(&self.images()?, &stated().image).await?;
+                let mut staged = self.stage(bucket, BOOT, disk.size()).await?;
+                while let Some(bytes) = disk.next().await? {
+                    staged.write(bytes).await?;
+                }
+                staged.finish().await?;
+                let labels = json!({ LOCKET: self.locket.label() });
+                self.import(name, bucket, BOOT, labels, Some(architecture))
+                    .await?;
+                for image in superseded {
+                    self.delete_image(image).await?;
+                }
+                Ok(())
+            }
+            Step::ImportVolume { name, bucket } => {
+                let machine = stated();
+                let disk = provider::disk::volume(&machine.credential).map_err(archiving)?;
+                let mut staged = self.stage(bucket, VOLUME, disk.len() as u64).await?;
+                staged.write(&disk).await?;
+                staged.finish().await?;
+                let labels = json!({ LOCKET: self.locket.label(), HOST: machine.host });
+                self.import(name, bucket, VOLUME, labels, None).await
+            }
+            Step::Insert {
+                name,
+                settings,
+                boot,
+                volume,
+            } => {
+                let zone = &settings.zone;
+                let url = compute(&format!("regions/{}/addresses/{name}", zone.region()));
+                let address: Option<wire::Address> = client.find(&url).await?;
+                let address = address.and_then(|held| held.address).ok_or_else(|| {
+                    Error::Retry(format!("address `{name}` holds no IP address yet"))
+                })?;
+                let instance = machine::insert(
+                    stated(),
+                    settings,
+                    &self.locket,
+                    client.project(),
+                    boot,
+                    volume,
+                    &address,
+                );
+                let instances = compute(&format!("zones/{zone}/instances"));
+                client
+                    .operate(Method::POST, &instances, Some(&instance))
+                    .await
+            }
+            Step::Stop { zone, name } => {
+                let stop = compute(&format!("zones/{zone}/instances/{name}/stop"));
+                client.operate(Method::POST, &stop, None).await
+            }
+            Step::SetMachineType {
+                zone,
+                name,
+                machine_type,
+            } => {
+                let set = compute(&format!("zones/{zone}/instances/{name}/setMachineType"));
+                let machine_type = format!("zones/{zone}/machineTypes/{machine_type}");
+                let body = json!({ "machineType": machine_type });
+                client.operate(Method::POST, &set, Some(&body)).await
+            }
+            Step::Start { zone, name } => {
+                let start = compute(&format!("zones/{zone}/instances/{name}/start"));
+                client.operate(Method::POST, &start, None).await
+            }
+            Step::DeleteInstance { zone, name } => {
+                let instance = compute(&format!("zones/{zone}/instances/{name}"));
+                client.delete(&instance).await
+            }
+            Step::Resize { zone, name, gib } => {
+                let resize = compute(&format!("zones/{zone}/disks/{name}/resize"));
+                let size = json!({ "sizeGb": gib.to_string() });
+                client.operate(Method::POST, &resize, Some(&size)).await
+            }
+            Step::MakeRule(body) => {
+                let firewalls = compute("global/firewalls");
+                client.operate(Method::POST, &firewalls, Some(body)).await
+            }
+            Step::ChangeRule { name, body } => {
+                let rule = compute(&format!("global/firewalls/{name}"));
+                client.operate(Method::PATCH, &rule, Some(body)).await
+            }
+            Step::DeleteRule(name) => {
+                let rule = compute(&format!("global/firewalls/{name}"));
+                client.delete(&rule).await
+            }
+            Step::MakeSchedule { region, body } => {
+                let policies = compute(&format!("regions/{region}/resourcePolicies"));
+                client.operate(Method::POST, &policies, Some(body)).await
+            }
+            Step::ChangeSchedule { policy, body } => {
+                let policy = compute(policy);
+                client.operate(Method::PATCH, &policy, Some(body)).await
+            }
+            Step::Attach { zone, disk, policy } => {
+                let attach = compute(&format!("zones/{zone}/disks/{disk}/addResourcePolicies"));
+                let policies = json!({ "resourcePolicies": [policy] });
+                client.operate(Method::POST, &attach, Some(&policies)).await
+            }
+            Step::Detach { zone, disk, policy } => {
+                let detach = compute(&format!(
+                    "zones/{zone}/disks/{disk}/removeResourcePolicies"
+                ));
+                let policies = json!({ "resourcePolicies": [policy] });
+                client.operate(Method::POST, &detach, Some(&policies)).await
+            }
+            Step::DeleteSchedule(policy) => client.delete(&compute(policy)).await,
+            Step::Unstage { bucket } => {
+                for object in [BOOT, VOLUME] {
+                    let object = format!("{STORAGE}b/{bucket}/o/{object}");
+                    client.remove(&object).await?;
+                }
+                client.remove(&format!("{STORAGE}b/{bucket}")).await
+            }
+            Step::DeleteImage(name) => self.delete_image(name).await,
+            Step::DeleteNetwork(name) => client.delete(&compute(&machine::network(name))).await,
         }
     }
 }
@@ -684,19 +404,19 @@ impl Kind for Instances {
     }
 
     async fn create(project: &Project, machine: &Machine) -> Result<Machine> {
-        project.make(machine.clone()).await
+        project.hold(machine).await
     }
 
-    async fn update(project: &Project, from: &Machine, to: &Machine) -> Result<Machine> {
-        project.change(from.clone(), to.clone()).await
+    async fn update(project: &Project, _: &Machine, to: &Machine) -> Result<Machine> {
+        project.hold(to).await
     }
 
-    async fn replace(project: &Project, from: &Machine, to: &Machine) -> Result<Machine> {
-        project.replace(from.clone(), to.clone()).await
+    async fn replace(project: &Project, _: &Machine, to: &Machine) -> Result<Machine> {
+        project.hold(to).await
     }
 
     async fn delete(project: &Project, machine: &Machine) -> Result<()> {
-        project.delete(machine).await
+        project.converge(&machine.host, None).await
     }
 }
 
@@ -728,30 +448,17 @@ impl Kind for Buckets {
     }
 
     async fn update(project: &Project, from: &Stored, to: &Stored) -> Result<Stored> {
-        if from.location != to.location {
-            return Err(Error::Reject(format!(
-                "bucket `{}` keeps the location it was made in",
-                to.name
-            )));
-        }
-        project
-            .bucket(&to.name)
-            .await?
-            .ok_or_else(|| Error::Reject(format!("no bucket `{}`", to.name)))?;
+        let change = bucket::change(from, to)?;
         let url = format!("{STORAGE}b/{}", to.name);
-        let class = json!({ "storageClass": to.class });
         let made: wire::Bucket = project
             .client
-            .call(Method::PATCH, &url, Some(&class))
+            .call(Method::PATCH, &url, Some(&change))
             .await?;
         Ok(bucket::held(&made, &project.locket).thing)
     }
 
     async fn delete(project: &Project, stored: &Stored) -> Result<()> {
-        if project.bucket(&stored.name).await?.is_some() {
-            let url = format!("{STORAGE}b/{}", stored.name);
-            project.client.remove(&url).await?;
-        }
-        Ok(())
+        let url = format!("{STORAGE}b/{}", stored.name);
+        project.client.remove(&url).await
     }
 }

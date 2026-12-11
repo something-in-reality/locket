@@ -6,9 +6,9 @@
 //! ([`Operator`]), which is no host and is in no declaration, whose endpoint's key is the
 //! locket's, which every host admits.
 //!
-//! [`deploy()`] states the declaration once, shows the `Plan`, and on consent applies
-//! it, signs the declaration and hands it to the hosts, copies each builder the derivations it
-//! lacks, publishes it, and follows every host to it (`watch`). [`status`] and [`logs`] read the
+//! [`deploy()`] states the declaration once, shows the `Plan`, and on consent takes the steps
+//! `step` decides of it: applies it, signs the declaration and hands it to the hosts, copies each
+//! builder the derivations it lacks, publishes it, and follows every host to it (`watch`). [`status`] and [`logs`] read the
 //! log, each first handing the newest declaration to a host that missed it. [`ssh()`] opens a
 //! shell on a host, [`cost()`] asks each account's provider what it cost, and [`seal()`] seals a
 //! secret at its path in the locket's directory.
@@ -30,6 +30,7 @@ mod operator;
 mod plan;
 mod release;
 mod ssh;
+mod step;
 mod update;
 mod watch;
 

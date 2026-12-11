@@ -11,9 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-locket = { workspace = true, features = ["filesystem"] }
+locket.workspace = true
 wasip3.workspace = true
-blake3.workspace = true
 ruzstd.workspace = true
 fatfs.workspace = true
 serde_json.workspace = true

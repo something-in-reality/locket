@@ -48,7 +48,7 @@ interface types {
 }
 
 /// The buckets of object storage a provider makes in its account for hosts' services: plan, then
-/// apply.
+/// apply each change.
 ///
 /// A provider changes only what it made for this locket.
 interface provider {
@@ -60,9 +60,9 @@ interface provider {
     /// none where it holds what is stated.
     plan: async func(account: account, buckets: list<bucket>) -> result<list<change>, error>;
 
-    /// Plans `buckets` again and makes each change of `consented` the plan holds as consented,
-    /// in order; answers `left` for one it no longer holds.
-    apply: async func(account: account, buckets: list<bucket>, consented: list<change>) -> result<list<outcome>, error>;
+    /// Plans `buckets` again and makes `consented` where the plan holds it as consented; answers
+    /// `left` where it does not.
+    apply: async func(account: account, buckets: list<bucket>, consented: change) -> result<outcome, error>;
 
     /// Returns what the hosts' services need to write each of `buckets`.
     access: async func(account: account, buckets: list<bucket>) -> result<list<bucket-access>, error>;

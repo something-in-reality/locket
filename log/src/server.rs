@@ -511,7 +511,7 @@ impl Inner {
                 return;
             }
         };
-        if let Err(error) = answers.send(answer.into()).await {
+        if let Err(error) = answers.send(answer.as_slice()).await {
             tracing::debug!(%from, error = %error, "log answer unsent");
         }
     }

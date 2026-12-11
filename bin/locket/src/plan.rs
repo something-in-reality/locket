@@ -544,8 +544,8 @@ fn outcome(asked: &Asked, outcome: &Outcome) -> Line {
 
 /// Returns each host whose machine one of `machines` creates or replaces, with its account.
 fn makes(machines: &[Planned<Vec<machine::Machine>>]) -> BTreeMap<Name, &Asked> {
-    let planned = (machines.iter())
-        .filter_map(|planned| Some((&planned.asked, planned.plan.as_ref().ok()?)));
+    let planned =
+        (machines.iter()).filter_map(|planned| Some((&planned.asked, planned.plan.as_ref().ok()?)));
     let made = planned.flat_map(|(asked, changes)| {
         changes.iter().filter_map(move |change| match change {
             Change::Create(made) | Change::Replace(Update { to: made, .. }) => {

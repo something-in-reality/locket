@@ -122,6 +122,8 @@ in
           # through it.
           StateDirectory = "locket";
           StateDirectoryMode = "0711";
+          # wasmtime's cache of each component compiled: `$CACHE_DIRECTORY`, which the kernel reads.
+          CacheDirectory = "locket";
           UMask = "0077";
           LimitNOFILE = 524288;
           # A host that never receives its declaration is read on its console.

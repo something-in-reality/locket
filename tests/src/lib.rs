@@ -38,14 +38,14 @@ use futures::{FutureExt as _, StreamExt as _};
 use http_body_util::Full;
 use identity::{Credential, EndpointId, Names, Root, Seed};
 use kernel::{Directories, Kernel, Message};
-use log::{Item, Offset};
+use log::Start;
 use manifest::{Evaluated, Evaluation, Keys, SecretFile};
 use object_store::ObjectStoreExt as _;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use schema::declaration::{Built, Component, Declaration, Grants, Platform, Signed, Source, World};
 use schema::kernel::{Diagnostic, State, Status};
-use schema::log::Record;
+use schema::log::{Item, Record};
 use schema::native::{self, Request};
 use schema::nix::{Build, Stage, StorePath, Switch};
 use schema::object::Hash;
@@ -1164,35 +1164,46 @@ impl Sim {
         .await
     }
 
-    /// Returns every event of `E`'s topic, in order, as the operator reads it.
-    pub async fn events<E: Event + Send + 'static>(&self) -> Vec<E> {
-        let topic = self.operator.log().topic::<E>();
-        self.read(async || {
-            let mut items = Box::pin(topic.subscribe(Offset::default()));
-            let mut events = Vec::new();
-            while let Some(item) = items.next().await {
-                match item? {
-                    Item::Record(record) => events.extend(record.value),
-                    Item::Live => break,
+    /// Returns each event a subscription of the operator's to `topic` from `start` yields
+    /// before its first bookmark: the topic as it stands.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the log refuses the operator, or [`WAIT`] passes first.
+    async fn stood(&self, topic: &TopicName, start: Start) -> Vec<Record> {
+        self.introduce();
+        let mut subscription = self.operator.log().subscription(topic, None, start);
+        let mut events = Vec::new();
+        let read = async {
+            while let Some(item) = subscription.next().await {
+                match item.expect("the log admits the operator") {
+                    Item::Event(event) => events.push(event),
+                    Item::Bookmark(_) => break,
                 }
             }
-            Ok(events)
-        })
-        .await
+        };
+        let read = tokio::time::timeout(WAIT, read).await;
+        assert!(read.is_ok(), "the log held no bookmark within {WAIT:?}\n{self:?}");
+        events
+    }
+
+    /// Returns every event of `E`'s topic, in order, as the operator reads it.
+    pub async fn events<E: Event>(&self) -> Vec<E> {
+        let events = self.stood(&E::TOPIC, Start::All).await.into_iter();
+        let events = events.filter_map(|event| event.decode::<E>().expect("an `E`").value);
+        events.collect()
     }
 
     /// Returns the newest event of each key of `E`'s topic.
     pub async fn table<E>(&self) -> BTreeMap<E::Key, E>
     where
-        E: Event + Clone + Send + Sync + 'static,
+        E: Event,
         E::Key: std::str::FromStr + Ord,
     {
-        let topic = self.operator.log().topic::<E>();
-        let table = self.read(async || topic.table().await).await;
-        let table = table.borrow();
-        let rows = table.iter().filter_map(|(key, record)| {
-            let key = key.parse().ok()?;
-            Some((key, record.value.clone()?))
+        let newest = self.stood(&E::TOPIC, Start::Newest).await.into_iter();
+        let rows = newest.filter_map(|event| {
+            let key = event.key.parse().ok()?;
+            Some((key, event.decode::<E>().expect("an `E`").value?))
         });
         rows.collect()
     }
@@ -1438,19 +1449,7 @@ impl Sim {
     /// Returns each record of `topic`, in order, with its offset, key, author and time, as the
     /// operator reads them.
     pub async fn records(&self, topic: &TopicName) -> Vec<Record> {
-        let log = self.operator.log().clone();
-        self.read(async || {
-            let mut items = Box::pin(log.subscribe(topic, Offset::default()));
-            let mut records = Vec::new();
-            while let Some(item) = items.next().await {
-                match item? {
-                    Item::Record(record) => records.push(record),
-                    Item::Live => break,
-                }
-            }
-            Ok(records)
-        })
-        .await
+        self.stood(topic, Start::All).await
     }
 
     /// Publishes `signed` on `locket:declaration` and hands it to no host.

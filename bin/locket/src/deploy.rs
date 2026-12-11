@@ -1,6 +1,6 @@
 //! The deploy: the locket's files stated as one declaration, shown, and on consent made so.
 //!
-//! [`deploy()`] is its stages in order, each a function:
+//! [`deploy()`] observes, decides, then acts:
 //!
 //! 1. [`Declaring::read`]: nix evaluates the files once
 //!    ([`Nix::evaluate`](crate::nix::Nix::evaluate)), and each app's flake; the declaration is
@@ -8,21 +8,17 @@
 //!    a store path and the derivation that makes it: nothing need be built for it to be stated.
 //!    A refusal here changes nothing, as the operator's kernel has not started.
 //! 2. [`Observed::read`]: the operator's kernel learns the declaration running from the hosts and
-//!    the log, handing it to each host that missed it ([`Operator::running`]), and each host's
-//!    status: whether this Mac is brought in, and the addresses of a host no provider lists. The
-//!    declaration is stated at the serial after the one running.
-//! 3. [`Plan::ask`]: each provider is asked its plan. The [`Plan`] is shown; `diff` stops here.
-//! 4. [`consented`], then [`make`]: this Mac is brought in where the files name it, the image of
-//!    each machine made is realised, and each provider applies its plan.
-//! 5. [`sign`]: the declaration is signed and kept by the operator's kernel, unless it states what
-//!    the one running states and no attempt of that serial was rejected, in which case the one
-//!    running is kept as it is.
-//! 6. [`hand`]: each host that does not keep it is handed it, so a host with no log yet takes
-//!    it; [`copy`]: each builder is copied the derivations it builds that its store lacks, from
-//!    this machine's store, before any builder is told to build them; [`publish`]: the
-//!    declaration is published on the log where its newest is another, which tells every host.
-//! 7. [`follow`](watch::follow): each host is followed until it runs the declaration, an attempt
-//!    of its serial failed, or nothing has moved for [`QUIET`].
+//!    the log, handing it to each host that missed it ([`Operator::running`]); each host's
+//!    status: whether this Mac is brought in, and the addresses of a host no provider lists; and
+//!    whether an attempt of the running declaration's serial was rejected. The declaration is
+//!    stated at the serial after the one running.
+//! 3. [`Plan::ask`]: each provider is asked its plan. The [`Plan`] is shown.
+//! 4. [`step::steps`]: what the deploy does is decided from the plan, what was observed and the
+//!    person's consent, each [`Step`] with the steps it needs made before it; `diff` takes none.
+//!    [`step::next`] gives each step in turn, and [`Deploy::take`] takes it, writing what a
+//!    person reads, until no step is left whose needs were made.
+//! 5. [`step::exit`]: how the deploy ends, from what each step made and how following the hosts
+//!    ended.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal as _, Write};
@@ -33,7 +29,7 @@ use backon::Retryable as _;
 use identity::{Credential, Names, Root, Seed};
 use kernel::{Kernel, Message};
 use log::{Put, When};
-use manifest::{Class, Evaluated, Keys, Manifest};
+use manifest::{Evaluated, Keys, Manifest};
 use schema::declaration::{Component, Declaration, Platform, Signed};
 use schema::kernel::Status;
 use schema::nix::{Import, Missing, STORE, StorePath};
@@ -41,8 +37,9 @@ use schema::{Event as _, Name, native, setting};
 use tokio::time::Instant;
 
 use crate::nix::Nix;
-use crate::operator::{ASK, BACKOFF, HANDED, Opened, ask, hand, reached};
+use crate::operator::{self, ASK, BACKOFF, HANDED, Opened, ask, reached};
 use crate::plan::{self, Plan, Providers, Stating};
+use crate::step::{self, Step};
 use crate::watch::{self, QUIET};
 use crate::{Address, Exit, Line, Machine, Mark, Operator, Running, Within, darwin};
 
@@ -135,14 +132,12 @@ pub async fn deploy(
     let mut declared = declaring.declared.clone();
     declared.declaration.serial = observed.serial();
     let manifest = declaring.manifest();
-    let records = |listed: &BTreeMap<Name, Vec<String>>, making: &BTreeSet<Name>| {
-        manifest.records(&observed.addresses(listed), making)
-    };
     let stating = Stating {
         running: observed.declaration(),
         declared: &declared,
         keys: &declaring.keys,
-        records: &records,
+        manifest: &manifest,
+        held: observed.addresses(),
         bring_in: observed.bring_in(&declaring.opened.locket, operator.machine())?,
     };
     let providers = Providers {
@@ -153,9 +148,8 @@ pub async fn deploy(
     let plan = Plan::ask(providers, &stating)
         .await
         .map_err(Refusal::Manifest)?;
-    let rejected = rejected(&kernel, observed.running.as_ref(), &plan).await?;
     write!(out, "{plan}")?;
-    if rejected {
+    if observed.rejected && !plan.declares() {
         let text = format!(
             "an attempt of serial {} was rejected: the declaration is signed again at serial {}",
             declared.declaration.serial - 1,
@@ -163,34 +157,28 @@ pub async fn deploy(
         );
         writeln!(out, "{}", Line::new(Mark::Note, text))?;
     }
-    if consent == Consent::Diff || plan.failed() {
-        return Ok(if plan.failed() {
-            Exit::Failed
-        } else {
-            Exit::Converged
-        });
-    }
-    consented(&plan, rejected, consent).await?;
-    if !make(&operator, &plan, &stating, providers, out).await? {
-        return Ok(Exit::Failed);
-    }
-    let current = sign(&kernel, &operator, observed.running, &plan, rejected)?;
-    let behind = watch::behind(&current.declaration, &observed.serials);
-    let within = |host: &Name| {
-        if plan.making().contains(host) {
-            QUIET
-        } else {
-            HANDED
-        }
+    let steps = step::steps(&plan, &observed, consent);
+    let unmade = steps.iter().filter_map(|(step, _)| match step {
+        Step::Hand(host) => Some(host.clone()),
+        _ => None,
+    });
+    let mut deploy = Deploy {
+        kernel: &kernel,
+        operator: &operator,
+        plan: &plan,
+        stating: &stating,
+        providers,
+        running: observed.running.clone(),
+        answered: BTreeMap::new(),
+        unmade: unmade.collect(),
+        followed: None,
     };
-    hand(&kernel, &behind, &current.signed, within).await;
-    if !copy(&kernel, operator.machine().nix(), &current.declaration, out).await? {
-        return Ok(Exit::Failed);
+    let mut made = BTreeMap::new();
+    while let Some(step) = step::next(&steps, &made) {
+        let done = deploy.take(step, out).await?;
+        made.insert(step.clone(), done);
     }
-    if !current.published {
-        publish(&kernel, &current).await?;
-    }
-    watch::follow(&kernel, &current.declaration, out).await
+    Ok(step::exit(&steps, &made, &plan, deploy.followed))
 }
 
 /// What the files state, read before the operator's kernel starts: the locket's files as nix
@@ -261,18 +249,25 @@ impl Declaring {
 }
 
 /// What the deploy observes of the locket before it plans: the declaration running, the serial
-/// of the one each host that answered keeps, and each host's newest status.
+/// of the one each host that answered keeps, each host's newest status, and whether an attempt
+/// of the running declaration's serial was rejected.
 #[derive(Debug)]
-struct Observed {
-    running: Option<Running>,
-    serials: BTreeMap<Name, Option<u64>>,
-    statuses: BTreeMap<Name, Status>,
+pub(crate) struct Observed {
+    /// The declaration running; `None` before the locket's first deploy.
+    pub(crate) running: Option<Running>,
+    /// The serial of the declaration each host that answered keeps, or none.
+    pub(crate) serials: BTreeMap<Name, Option<u64>>,
+    /// Each host's newest status the log holds.
+    pub(crate) statuses: BTreeMap<Name, Status>,
+    /// Whether an attempt of the running declaration's serial was rejected, as the log holds it:
+    /// a build of a store path a host holds, or a host's switch.
+    pub(crate) rejected: bool,
 }
 
 impl Observed {
     /// Returns what the operator `operator`'s kernel `kernel` observes: the hosts and the log,
-    /// and each status the log holds where a declaration runs. Before the locket's first, there
-    /// is no log to read.
+    /// and each status and rejected attempt the log holds where a declaration runs. Before the
+    /// locket's first, there is no log to read.
     ///
     /// # Errors
     ///
@@ -280,16 +275,23 @@ impl Observed {
     /// does not answer.
     async fn read(operator: &Operator<'_>, kernel: &Kernel) -> Result<Observed> {
         let (running, serials) = operator.running(kernel).await?;
-        let statuses = match running {
-            Some(_) => reached(|| watch::statuses(kernel.log()))
-                .await
-                .map_err(Refusal::Unreachable)?,
-            None => BTreeMap::new(),
+        let (statuses, rejected) = match &running {
+            Some(running) => {
+                let statuses = reached(|| watch::statuses(kernel.log()))
+                    .await
+                    .map_err(Refusal::Unreachable)?;
+                (
+                    statuses,
+                    watch::rejected(kernel, &running.declaration).await?,
+                )
+            }
+            None => (BTreeMap::new(), false),
         };
         Ok(Observed {
             running,
             serials,
             statuses,
+            rejected,
         })
     }
 
@@ -304,14 +306,13 @@ impl Observed {
             .map_or(1, |declaration| declaration.serial + 1)
     }
 
-    /// Returns the addresses of each host: as its machine's provider lists them in `listed`, or
-    /// else as its kernel's status holds them, as of a machine a person brings.
-    fn addresses(&self, listed: &BTreeMap<Name, Vec<String>>) -> BTreeMap<Name, Vec<String>> {
+    /// Returns the addresses of each host as its kernel's status holds them.
+    fn addresses(&self) -> BTreeMap<Name, Vec<String>> {
         let held = self.statuses.iter().map(|(host, status)| {
             let addresses = status.addresses.iter().map(ToString::to_string);
             (host.clone(), addresses.collect())
         });
-        held.chain(listed.clone()).collect()
+        held.collect()
     }
 
     /// Returns the host of `locket` that `machine` is brought in as: a Mac a person brings, of
@@ -323,6 +324,199 @@ impl Observed {
     fn bring_in(&self, locket: &manifest::Locket, machine: &Machine) -> Result<Option<Name>> {
         let reported: BTreeSet<Name> = self.statuses.keys().cloned().collect();
         Ok(darwin::brought_in(locket, machine, &reported)?.cloned())
+    }
+}
+
+/// What the steps of a deploy act on, and what they observe as they are taken.
+struct Deploy<'a> {
+    /// The operator's kernel.
+    kernel: &'a Kernel,
+    /// The operator.
+    operator: &'a Operator<'a>,
+    /// The plan shown.
+    plan: &'a Plan,
+    /// What the plan was stated from.
+    stating: &'a Stating<'a>,
+    /// The providers the operator's kernel asks.
+    providers: Providers<'a>,
+    /// The declaration the hosts are brought to: the one running, until the plan's is signed.
+    running: Option<Running>,
+    /// Each host that took the declaration handed to it, with the addresses it answered.
+    answered: BTreeMap<Name, Vec<String>>,
+    /// Each host the declaration is to be handed to whose hand has not been taken.
+    unmade: BTreeSet<Name>,
+    /// How following the hosts ended.
+    followed: Option<Exit>,
+}
+
+impl Deploy<'_> {
+    /// Takes `step`, writing what a person reads of it to `out`; returns whether it was made.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refusal::Cancelled`] and [`Refusal::Unasked`] where the person does not consent,
+    /// [`Refusal::Superseded`] where another deploy published first, and the errors of the
+    /// kernel, the log and `out`.
+    async fn take(&mut self, step: &Step, out: &mut (dyn Write + Send)) -> Result<bool> {
+        let providers = self.providers;
+        match step {
+            Step::Ask(question) => {
+                if !confirm(question.clone()).await? {
+                    return Err(Refusal::Cancelled.into());
+                }
+                Ok(true)
+            }
+            Step::BringIn(host) => self.bring_in(host, out).await,
+            Step::Image(platform) => image(self.operator.machine(), *platform, out).await,
+            Step::Machines(asked) => {
+                providers
+                    .apply(plan::of(&self.plan.machines, asked), out)
+                    .await
+            }
+            Step::Buckets(asked) => {
+                providers
+                    .apply(plan::of(&self.plan.buckets, asked), out)
+                    .await
+            }
+            Step::Records => self.records(out).await,
+            Step::Accounts(asked) => {
+                providers
+                    .apply(plan::of(&self.plan.accounts, asked), out)
+                    .await
+            }
+            Step::Sign => self.sign().map(|()| true),
+            Step::Hand(host) => {
+                self.hand(host).await;
+                Ok(true)
+            }
+            Step::Copy(builder) => self.copy(builder, out).await,
+            Step::Publish => publish(self.kernel, self.current()).await.map(|()| true),
+            Step::Follow => {
+                let declaration = &self.current().declaration;
+                let followed = watch::follow(self.kernel, declaration, &self.unmade, out).await?;
+                self.followed = Some(followed);
+                Ok(true)
+            }
+        }
+    }
+
+    /// Returns the declaration the hosts are brought to.
+    fn current(&self) -> &Running {
+        self.running
+            .as_ref()
+            .expect("a declaration runs, or is signed before a step that brings the hosts to it")
+    }
+
+    /// Brings this Mac in as `host`, on the system and under the credential the files state of
+    /// it. Writes the outcome to `out`; returns whether it was brought in.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `out`, and an error where the files state no system of `host`.
+    async fn bring_in(&self, host: &Name, out: &mut (dyn Write + Send)) -> Result<bool> {
+        writeln!(out, "{}", darwin::bringing(host))?;
+        let system = (self.stating.declared.declaration.hosts.get(host))
+            .and_then(|stated| stated.system.as_ref())
+            .context("the Mac brought in states a system")?;
+        let credential = self.stating.keys.credentials[host].to_bytes().to_vec();
+        let machine = self.operator.machine();
+        let brought = darwin::bring_in(machine, &system.derivation, &credential).await;
+        writeln!(out, "{}", darwin::brought(host, &brought))?;
+        Ok(brought.is_ok())
+    }
+
+    /// Has each zone's provider make the changes of its plan of the records of the hostnames.
+    /// Where a hostname is pending, the records are stated again from every address observed now,
+    /// a provider's listing over a host's answer to its hand over its status, and each zone is
+    /// planned again, its plan written to `out`. Writes each outcome to `out`; returns whether
+    /// each was made.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `out`.
+    async fn records(&self, out: &mut (dyn Write + Send)) -> Result<bool> {
+        let providers = self.providers;
+        if self.plan.pending.is_empty() {
+            return providers.apply(&self.plan.records, out).await;
+        }
+        let machines = self.plan.machines.iter().map(|planned| &planned.asked);
+        let (listed, _) = providers.listed(machines).await;
+        let addresses = plan::addresses(&self.stating.held, &self.answered, &listed);
+        let addressed = match self.stating.manifest.records(&addresses, &BTreeSet::new()) {
+            Ok(addressed) => addressed,
+            Err(error) => {
+                let line = Line::new(Mark::Failed, format!("records: {error}"));
+                writeln!(out, "{line}")?;
+                return Ok(false);
+            }
+        };
+        let records = providers.plan(providers.zones(&addressed)).await;
+        for line in records.iter().flat_map(plan::planned) {
+            writeln!(out, "{line}")?;
+        }
+        if records.iter().any(|planned| planned.plan.is_err()) {
+            return Ok(false);
+        }
+        providers.apply(&records, out).await
+    }
+
+    /// Signs the plan's declaration under the locket's key, after the one running, and has the
+    /// operator's kernel keep it, unpublished: the declaration the hosts are brought to.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the kernel that refuses it.
+    fn sign(&mut self) -> Result<()> {
+        let after = self.running.as_ref().and_then(|running| running.after);
+        let declaration = &self.plan.declaration;
+        let signed = Signed::sign(declaration, &self.operator.seed());
+        self.kernel
+            .declare(signed.clone())
+            .map_err(|error| anyhow!(error).context("the kernel refused the declaration"))?;
+        self.running = Some(Running {
+            signed,
+            declaration: declaration.clone(),
+            after,
+            published: false,
+        });
+        Ok(())
+    }
+
+    /// Hands `host` the declaration the hosts are brought to, within [`QUIET`] where a plan makes
+    /// its machine, else [`HANDED`], and keeps the addresses it answers with.
+    async fn hand(&mut self, host: &Name) {
+        let within = if self.plan.makes().contains_key(host) {
+            QUIET
+        } else {
+            HANDED
+        };
+        let hosts = std::slice::from_ref(host);
+        let signed = &self.current().signed;
+        let answered = operator::hand(self.kernel, hosts, signed, |_| within).await;
+        self.answered.extend(answered);
+        self.unmade.remove(host);
+    }
+
+    /// Copies `builder` the derivations it builds of the declaration the hosts are brought to
+    /// that its store lacks, from this machine's store. Writes a line where it is not copied;
+    /// returns whether it was.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `out`.
+    async fn copy(&self, builder: &Name, out: &mut (dyn Write + Send)) -> Result<bool> {
+        let declaration = &self.current().declaration;
+        let derivations: BTreeSet<StorePath> = declaration
+            .builds(builder)
+            .map(|built| built.derivation.path.clone())
+            .collect();
+        let nix = self.operator.machine().nix();
+        if let Err(error) = copy_to(self.kernel, nix, declaration, builder, &derivations).await {
+            let text = format!("{builder}: not copied its derivations: {error:#}");
+            writeln!(out, "{}", Line::new(Mark::Failed, text))?;
+            return Ok(false);
+        }
+        Ok(true)
     }
 }
 
@@ -340,98 +534,6 @@ fn credentials(
     };
     let hosts = locket.hosts.keys();
     hosts.map(|host| (host.clone(), credential(host))).collect()
-}
-
-/// Returns whether `plan` states what `running` states and an attempt of its serial was
-/// rejected, as the log of `kernel` holds it: the declaration is then signed again at the next
-/// serial.
-///
-/// # Errors
-///
-/// Returns [`Refusal::Unreachable`] where the log does not answer.
-async fn rejected(kernel: &Kernel, running: Option<&Running>, plan: &Plan) -> Result<bool> {
-    let held = running.map(|running| &running.declaration);
-    match held.filter(|held| plan::same(held, plan.declaration())) {
-        Some(held) => watch::rejected(kernel, held).await,
-        None => Ok(false),
-    }
-}
-
-/// Returns once the person consents to `plan`, as `consent` allows: at the terminal where it
-/// changes something or signs again what was `rejected`.
-///
-/// # Errors
-///
-/// Returns [`Refusal::Cancelled`] where the person does not consent, and the errors of
-/// [`confirm`].
-async fn consented(plan: &Plan, rejected: bool, consent: Consent) -> Result<()> {
-    let asked = (plan.changes() || rejected) && consent == Consent::Ask;
-    if asked && !confirm(plan.question()).await? {
-        return Err(Refusal::Cancelled.into());
-    }
-    Ok(())
-}
-
-/// Makes what `plan` changes beside the hosts: brings this Mac in where it names it, on the
-/// system and under the credential `stating` states of it; realises the image of each machine it
-/// makes; and has each provider apply its plan. Writes each outcome to `out`; returns whether
-/// each was made.
-///
-/// # Errors
-///
-/// Returns the errors of `out`, and of the records planned again.
-async fn make(
-    operator: &Operator<'_>,
-    plan: &Plan,
-    stating: &Stating<'_>,
-    providers: Providers<'_>,
-    out: &mut (dyn Write + Send),
-) -> Result<bool> {
-    if let Some(host) = plan.bring_in() {
-        writeln!(out, "{}", darwin::bringing(host))?;
-        let system = (stating.declared.declaration.hosts.get(host))
-            .and_then(|stated| stated.system.as_ref())
-            .context("the Mac brought in states a system")?;
-        let credential = stating.keys.credentials[host].to_bytes().to_vec();
-        let brought = darwin::bring_in(operator.machine(), &system.derivation, &credential).await;
-        writeln!(out, "{}", darwin::brought(host, &brought))?;
-        if brought.is_err() {
-            return Ok(false);
-        }
-    }
-    Ok(images(operator.machine(), plan, out).await? && plan.apply(providers, stating, out).await?)
-}
-
-/// Returns the declaration the deploy brings the hosts to: `plan`'s, signed under the locket's
-/// key at its serial and kept by `kernel`, unpublished; or `running` as it is, where `plan`
-/// states what it states and no attempt of its serial was `rejected`.
-///
-/// # Errors
-///
-/// Returns the error of the kernel that refuses it.
-fn sign(
-    kernel: &Kernel,
-    operator: &Operator<'_>,
-    running: Option<Running>,
-    plan: &Plan,
-    rejected: bool,
-) -> Result<Running> {
-    let after = match running {
-        Some(running) if !plan.declares() && !rejected => return Ok(running),
-        Some(running) => running.after,
-        None => None,
-    };
-    let declaration = plan.declaration();
-    let signed = Signed::sign(declaration, &operator.seed());
-    kernel
-        .declare(signed.clone())
-        .map_err(|error| anyhow!(error).context("the kernel refused the declaration"))?;
-    Ok(Running {
-        signed,
-        declaration: declaration.clone(),
-        after,
-        published: false,
-    })
 }
 
 /// Publishes the declaration of `current` on the log, conditional on the log's newest being the
@@ -454,37 +556,6 @@ async fn publish(kernel: &Kernel, current: &Running) -> Result<()> {
         Err(log::Error::Conflict { .. }) => Err(Refusal::Superseded.into()),
         Err(error) => Err(anyhow!(error).context("failed to publish the declaration")),
     }
-}
-
-/// Copies each builder of `declaration` the derivations it builds that its store lacks: the
-/// closure of each in this machine's store, less what the builder holds, exported by `nix` here
-/// and imported there. Writes a line of each builder not copied; returns whether each holds them.
-///
-/// # Errors
-///
-/// Returns the error of `out`.
-async fn copy(
-    kernel: &Kernel,
-    nix: Nix<'_>,
-    declaration: &Declaration,
-    out: &mut (dyn Write + Send),
-) -> Result<bool> {
-    let mut copied = true;
-    for builder in &declaration.builders {
-        let derivations: BTreeSet<StorePath> = declaration
-            .builds(builder)
-            .map(|built| built.derivation.path.clone())
-            .collect();
-        if derivations.is_empty() {
-            continue;
-        }
-        if let Err(error) = copy_to(kernel, nix, declaration, builder, &derivations).await {
-            copied = false;
-            let text = format!("{builder}: not copied its derivations: {error:#}");
-            writeln!(out, "{}", Line::new(Mark::Failed, text))?;
-        }
-    }
-    Ok(copied)
 }
 
 /// Copies `builder` of `declaration` the closure of `derivations` its store lacks; asks again
@@ -567,47 +638,41 @@ pub fn given(machine: &Machine) -> Result<BTreeMap<String, String>, Refusal> {
     ]))
 }
 
-/// Realises the image of the release of each platform `plan` makes a machine of, through nix, and
-/// copies it into the directory of images, as its provider reads it; writes a line of each it
-/// fails to. Returns whether each was copied.
+/// Realises the image of the release of `platform` through nix, and copies it into the directory
+/// of images, as its provider reads it; writes a line where it fails to. Returns whether it was
+/// copied.
 ///
 /// # Errors
 ///
 /// Returns the error of `out`.
-async fn images(machine: &Machine, plan: &Plan, out: &mut (dyn Write + Send)) -> Result<bool> {
-    let platforms: BTreeSet<Platform> = plan
-        .making()
-        .iter()
-        .filter_map(|host| plan.declaration().hosts.get(host))
-        .map(|host| host.platform)
-        .filter(|&platform| Class::from(platform) == Class::Nixos)
-        .collect();
-    let mut copied = true;
-    for platform in platforms {
-        let image = manifest::image(platform);
-        let realised = async {
-            let flake = machine
-                .release
-                .flake
-                .as_deref()
-                .context("no release flake: `LOCKET_FLAKE` is not set")?;
-            let output = PathBuf::from(machine.nix().image(flake, platform).await?.to_string());
-            let directory = images_of(machine);
-            std::fs::create_dir_all(&directory)
-                .with_context(|| format!("failed to make `{}`", directory.display()))?;
-            let from =
-                under(&machine.directories.root, &output).join(format!("base-{platform}.raw.zst"));
-            std::fs::copy(&from, directory.join(&image))
-                .with_context(|| format!("failed to copy `{}`", from.display()))?;
-            anyhow::Ok(())
-        };
-        if let Err(error) = realised.await {
-            copied = false;
-            let text = format!("image of {platform}: {error:#}");
-            writeln!(out, "{}", Line::new(Mark::Failed, text))?;
-        }
+async fn image(
+    machine: &Machine,
+    platform: Platform,
+    out: &mut (dyn Write + Send),
+) -> Result<bool> {
+    let image = manifest::image(platform);
+    let realised = async {
+        let flake = machine
+            .release
+            .flake
+            .as_deref()
+            .context("no release flake: `LOCKET_FLAKE` is not set")?;
+        let output = PathBuf::from(machine.nix().image(flake, platform).await?.to_string());
+        let directory = images_of(machine);
+        std::fs::create_dir_all(&directory)
+            .with_context(|| format!("failed to make `{}`", directory.display()))?;
+        let from =
+            under(&machine.directories.root, &output).join(format!("base-{platform}.raw.zst"));
+        std::fs::copy(&from, directory.join(&image))
+            .with_context(|| format!("failed to copy `{}`", from.display()))?;
+        anyhow::Ok(())
+    };
+    if let Err(error) = realised.await {
+        let text = format!("image of {platform}: {error:#}");
+        writeln!(out, "{}", Line::new(Mark::Failed, text))?;
+        return Ok(false);
     }
-    Ok(copied)
+    Ok(true)
 }
 
 /// Returns the absolute path `path` under `root`.
@@ -659,12 +724,13 @@ mod tests {
 
     use schema::Name;
     use schema::kernel::Status;
-    use schema::test::{CLOUD, GUEST};
+    use schema::test::{CLOUD, GUEST, LAPTOP};
 
     use super::Observed;
+    use crate::plan;
 
     #[test]
-    fn a_hosts_addresses_are_its_providers_listing_else_its_kernels_status() {
+    fn a_hosts_addresses_are_its_providers_listing_over_its_hands_answer_over_its_status() {
         let declaration = schema::test::declaration();
         let status = |host: &Name, address: &str| -> (Name, Status) {
             let address: IpAddr = address.parse().expect("an address");
@@ -680,13 +746,21 @@ mod tests {
             statuses: BTreeMap::from([
                 status(&CLOUD, "203.0.113.7"),
                 status(&GUEST, "2001:db8::2"),
+                status(&LAPTOP, "198.51.100.3"),
             ]),
+            rejected: false,
         };
+        let answered = BTreeMap::from([
+            (CLOUD, vec!["203.0.113.8".to_owned()]),
+            (GUEST, vec!["2001:db8::3".to_owned()]),
+        ]);
         let listed = BTreeMap::from([(CLOUD, vec!["203.0.113.9".to_owned()])]);
         let expected = BTreeMap::from([
             (CLOUD, vec!["203.0.113.9".to_owned()]),
-            (GUEST, vec!["2001:db8::2".to_owned()]),
+            (GUEST, vec!["2001:db8::3".to_owned()]),
+            (LAPTOP, vec!["198.51.100.3".to_owned()]),
         ]);
-        assert_eq!(observed.addresses(&listed), expected);
+        let addresses = plan::addresses(&observed.addresses(), &answered, &listed);
+        assert_eq!(addresses, expected);
     }
 }

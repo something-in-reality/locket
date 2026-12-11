@@ -19,10 +19,10 @@
 //! A component reaches only the containers its grant states: `Read`, or `Write`, which also reads.
 //!
 //! A host of the role `object` keeps what the log names: at each declaration and each
-//! `COLLECT`, the content each newest object of every container the declaration grants names,
+//! `COLLECT`, the content any event the log holds of a container the declaration grants names,
 //! fetched from another host of the role where it lacks it, and nothing else once no event has
-//! named it for `HELD` of the kernel's clock: content written and not yet named, or no longer
-//! named.
+//! named it for `HELD` of the kernel's clock, seven days: content written and not yet named, or
+//! named only by events the log no longer holds.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -64,8 +64,8 @@ mod streams;
 /// How often a host of the role `object` brings its store to what the log names.
 pub(crate) const COLLECT: Duration = Duration::from_hours(1);
 
-/// How long content no event names is kept: a day.
-pub(crate) const HELD: Duration = Duration::from_hours(24);
+/// How long content no event names is kept: seven days.
+pub(crate) const HELD: Duration = Duration::from_hours(7 * 24);
 
 /// Where a host keeps its objects where the declaration states no bucket for it.
 #[derive(Debug, Clone)]
@@ -110,8 +110,8 @@ pub trait Kernel: Send + Sync + 'static {
         message: Message,
     ) -> BoxFuture<'static, schema::Result<Message>>;
 
-    /// Returns an OIDC ID token of this kernel's `object` for `audience`.
-    fn token(&self, audience: &str) -> String;
+    /// Returns an OIDC ID token of this kernel's `object` for `audience`, or why none is issued.
+    fn token(&self, audience: &str) -> schema::Result<String>;
 }
 
 /// The native component `object` of one kernel. Clones share the component.

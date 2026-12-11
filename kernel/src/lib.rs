@@ -39,12 +39,14 @@
 //! # Instances
 //!
 //! A component runs as one long-lived instance, which serves its requests concurrently, its
-//! memory bounded by the declaration. An export of `wasi:cli/run` is called once the instance
-//! starts. A trap ends the instance: its requests in flight are answered
-//! [`Error::Retry`](schema::Error::Retry), and a new instance starts after a wait that doubles
-//! with each consecutive trap, up to a minute. A component whose statement changes is replaced
-//! once its replacement runs: the new instance loads beside the old, which serves every request
-//! until then, and a load that fails is tried again with the backoff of a trap.
+//! memory bounded by the declaration; a guest that computes without awaiting yields its worker to
+//! the runtime at each of wasmtime's epochs, so no instance holds a worker. An export of
+//! `wasi:cli/run` is called once the instance starts. A trap ends the instance: its requests in
+//! flight are answered [`Error::Retry`](schema::Error::Retry), and a new instance starts after a
+//! wait that doubles with each consecutive trap, up to a minute. A component whose statement
+//! changes is replaced once its replacement runs: the new instance loads beside the old, which
+//! serves every request until then, and a load that fails is tried again with the backoff of a
+//! trap.
 //!
 //! # Examples
 //!
@@ -429,15 +431,28 @@ fn system_seed() -> [u8; 32] {
     seed
 }
 
-/// Runs `f`, which blocks, on the thread of the task that calls it, and returns its result: a
-/// multi-threaded runtime first hands the thread's other tasks to another worker
-/// ([`tokio::task::block_in_place`]); a runtime of one thread, as a simulation's, runs it in the
-/// order it polls, so what `f` does is ordered with every other task.
-pub(crate) fn blocking<T>(f: impl FnOnce() -> T) -> T {
+/// Returns whether the kernel runs on a runtime of one thread, as a simulation's, where every
+/// task runs in the order the runtime polls it. There, work that blocks runs in place
+/// ([`blocking`]), as does each file operation of a guest, and a guest runs on at each epoch
+/// ([`engine::store`]). On a runtime of more threads, work that blocks leaves the worker and a
+/// guest yields its worker at each epoch.
+///
+/// # Panics
+///
+/// Panics outside a tokio runtime.
+pub(crate) fn ordered() -> bool {
     use tokio::runtime::{Handle, RuntimeFlavor};
 
-    match Handle::current().runtime_flavor() {
-        RuntimeFlavor::MultiThread => tokio::task::block_in_place(f),
-        _ => f(),
+    Handle::current().runtime_flavor() == RuntimeFlavor::CurrentThread
+}
+
+/// Runs `f`, which blocks, on the thread of the task that calls it, and returns its result: a
+/// runtime of one thread runs it in the order it polls ([`ordered`]); any other first hands the
+/// thread's other tasks to another worker ([`tokio::task::block_in_place`]).
+pub(crate) fn blocking<T>(f: impl FnOnce() -> T) -> T {
+    if ordered() {
+        f()
+    } else {
+        tokio::task::block_in_place(f)
     }
 }

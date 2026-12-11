@@ -26,8 +26,9 @@ interface types {
 
     /// A host's machine, as the locket states it.
     ///
-    /// A provider makes it from the image, with the credential where the image's kernel reads it:
-    /// the machine boots as the host.
+    /// A provider makes its disk from the image the request that makes it carries, and attaches
+    /// the credential on a volume of its own, which the image's system reads: the machine boots
+    /// as the host.
     record machine {
         /// The host's name.
         host: string,
@@ -40,10 +41,6 @@ interface types {
         /// `{ zone = "us-central1-a", machine-type = "c4a-standard-1" }`. The provider alone
         /// reads it, in its own grammar.
         settings: string,
-
-        /// The file name of the image its disk is made from, in the provider's `images`
-        /// directory: NixOS, the kernel and the components of its release.
-        image: string,
 
         /// The host's credential: it leaves the process of the host that makes the machine only
         /// inside the machine.
@@ -65,7 +62,8 @@ interface types {
     }
 }
 
-/// The machines hosts run on, which a provider makes in its account: plan, then apply.
+/// The machines hosts run on, which a provider makes in its account: plan, then apply each
+/// change.
 ///
 /// A provider changes only what it made for this locket.
 interface provider {
@@ -78,9 +76,13 @@ interface provider {
     /// it holds what is stated.
     plan: async func(account: account, machines: list<machine>) -> result<list<change>, error>;
 
-    /// Plans `machines` again and makes each change of `consented` the plan holds as consented,
-    /// in order; answers `left` for one it no longer holds.
-    apply: async func(account: account, machines: list<machine>, consented: list<change>) -> result<list<outcome>, error>;
+    /// Plans `machines` again and makes `consented` where the plan holds it as consented;
+    /// answers `left` where it does not.
+    ///
+    /// `image` is the release's image of the platform of the machine a `create` or `replace`
+    /// makes: a raw disk compressed as one zstd frame (RFC 8878) that states the disk's size.
+    /// It is read only where the change makes a disk, and is empty for any other change.
+    apply: async func(account: account, machines: list<machine>, consented: change, image: stream<u8>) -> result<outcome, error>;
 
     /// Returns each machine the provider made for this locket in `account`, with the addresses
     /// the account assigned it.

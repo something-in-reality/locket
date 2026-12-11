@@ -6,9 +6,9 @@
 #   file as nix reads it and each host as it evaluates, as fixture/locket.json states them, with
 #   each host's system its toplevel's store path and derivation; a host's system installs its
 #   host file; on Linux, the base image evaluates.
-# - `modules`: a NixOS host keeps the kernel's state directory and hjem's manifest, and its
-#   pre-switch check reads what the host keeps; a unit that loads a sealed file starts once it is
-#   written, and is restarted each time it changes where multi-user.target wants it and only
+# - `modules`: a NixOS host keeps the kernel's state and cache directories and hjem's manifest,
+#   and its pre-switch check reads what the host keeps; a unit that loads a sealed file starts once
+#   it is written, and is restarted each time it changes where multi-user.target wants it and only
 #   while it runs otherwise; a Mac's daemon that watches a sealed file is restarted each time it
 #   is written; hjem places no sealed file.
 #
@@ -177,9 +177,10 @@
       kickstart = mac.environment.launchDaemons."org.nixos.locket-secrets-sync.plist".text;
 
       modules = {
-        "a NixOS host keeps the kernel's state directory and, with users, hjem's manifest" = {
+        "a NixOS host keeps the kernel's state and cache directories and, with users, hjem's manifest" = {
           held = lib.all (path: lib.elem path kept) [
             "/var/lib/locket"
+            "/var/cache/locket"
             "/var/lib/hjem"
           ];
           got = kept;

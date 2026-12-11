@@ -140,11 +140,8 @@ pub enum Error {
         /// The bucket.
         bucket: String,
     },
-    /// A host writes a bucket, and the locket names no hostname its writers' tokens are issued
-    /// at: it states no relay and serves no hostname.
-    #[error(
-        "`{0}` writes a bucket, and the locket states no relay or hostname to issue its tokens at"
-    )]
+    /// A host writes a bucket, and the locket states no relay, which issues its writers' tokens.
+    #[error("`{0}` writes a bucket, and the locket states no relay to issue its tokens")]
     Unissued(Name),
     /// A host's machine is made by a vendor no component provides: none runs where the files
     /// state an account of it.
@@ -174,7 +171,7 @@ pub enum Error {
     /// suffix of it.
     #[error("no zone holds `{0}`: state its zone under `accounts/<vendor>/`")]
     Unzoned(Hostname),
-    /// A name points at no host with a public address, and at none this deploy makes.
+    /// A name points at no host with a public address, and at none whose addresses are awaited.
     #[error("`{0}` points at no host with a public address")]
     Unaddressed(Hostname),
     /// A WebAssembly component imports an interface of a package that no component, or

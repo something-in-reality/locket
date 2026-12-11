@@ -1,6 +1,7 @@
 package locket:account@1.0.0;
 
-/// A vendor's account, held to its file `accounts/<vendor>/<account>.toml`: plan, then apply.
+/// A vendor's account, held to its file `accounts/<vendor>/<account>.toml`: plan, then apply each
+/// change.
 ///
 /// The vendor's provider alone knows the file's grammar. It changes nothing its file does not
 /// state.
@@ -12,7 +13,7 @@ interface provider {
     /// Returns none where it holds what is stated.
     plan: async func(account: account) -> result<list<change>, error>;
 
-    /// Plans `account` again and makes each change of `consented` the plan holds as consented,
-    /// in order; answers `left` for one it no longer holds.
-    apply: async func(account: account, consented: list<change>) -> result<list<outcome>, error>;
+    /// Plans `account` again and makes `consented` where the plan holds it as consented; answers
+    /// `left` where it does not.
+    apply: async func(account: account, consented: change) -> result<outcome, error>;
 }

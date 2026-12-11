@@ -16,7 +16,7 @@ use locket_test::{Consent, Exit, LOCKET, Sim, seeds};
 use schema::declaration::{Component, Grants, Mode};
 use schema::object::{Hash, Object, Read, Write};
 use schema::test::{CLOUD, GUEST};
-use schema::{Name, Placement, Principal, TopicName};
+use schema::{Name, Placement, Principal, Retention, TopicName};
 
 /// A locket of two hosts of the role `object`: `cloud`, which holds the log, and `guest`, which
 /// builds.
@@ -50,10 +50,11 @@ users = []
 "#;
 
 /// The canonical locket whose `cloud` keeps its objects in the bucket `objects` of the stand-in
-/// Google Cloud's account `acme`.
+/// Google Cloud's account `acme`, and whose relay issues `object`'s tokens.
 const BUCKETED: &str = r#"
 [locket]
 name = "test"
+relay = "relay.example.org"
 
 [hosts.laptop]
 platform = "aarch64-darwin"
@@ -103,8 +104,8 @@ const NEW: &[u8] = b"changed";
 /// How often an `object` host brings its store to what the log names: `object`'s `COLLECT`.
 const COLLECT: Duration = Duration::from_hours(1);
 
-/// How long content no event names is kept: `object`'s `HELD`, a day.
-const HELD: Duration = Duration::from_hours(24);
+/// How long content no event names is kept: `object`'s `HELD`, seven days.
+const HELD: Duration = Duration::from_hours(7 * 24);
 
 /// Starts the locket `locket` states with no component of the release, `object` being native,
 /// and places the guest `probe` on `host`, granted the container [`FILES`] as `mode`.
@@ -269,8 +270,12 @@ async fn an_object_host_fetches_named_content_it_lacks() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn unnamed_content_is_deleted_after_a_day() {
+async fn content_no_held_event_names_is_deleted_after_seven_days() {
     let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
+    sim.declare(|declaration| {
+        declaration.topics.insert(FILES, Retention::Compact);
+    })
+    .await;
     assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
     assert_eq!(
         sim.call(&probe, DeleteObject { id: id("a") }).await,
@@ -281,9 +286,18 @@ async fn unnamed_content_is_deleted_after_a_day() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn named_content_is_kept_past_a_day() {
+async fn named_content_is_kept_past_seven_days() {
     let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
     assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
+    tokio::time::sleep(HELD + COLLECT).await;
+    assert!(sim.stored(&CLOUD, &Hash::of(OLD)).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn content_an_older_held_event_names_is_kept() {
+    let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
+    assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
+    assert_eq!(sim.call(&probe, write("a", NEW)).await, Ok(Ok(())));
     tokio::time::sleep(HELD + COLLECT).await;
     assert!(sim.stored(&CLOUD, &Hash::of(OLD)).await);
 }
@@ -351,7 +365,6 @@ async fn a_host_not_of_the_role_object_refuses_object_requests() {
     assert_matches!(refused, Err(schema::Error::Reject(_)));
 }
 
-#[ignore = "the kernel issues `object`'s tokens as the locket's id, where the pool's provider states the issuer `https://<hostname>` the manifest derives: the token exchange refuses them"]
 #[tokio::test(start_paused = true)]
 async fn an_object_hosts_bucket_holds_its_content() {
     let sim = Sim::builder(BUCKETED)

@@ -2,10 +2,11 @@
 //!
 //! Each hostname the locket serves, an app's or one a module serves by its ports, points at each
 //! edge: an `A` record to each of the host's public IPv4 addresses and an `AAAA` record to each
-//! public IPv6 one, as its machine's provider lists them. A host this deploy makes has none yet:
-//! its hostnames are [`Pending`], and their records are derived again once it is made. Each
-//! record a module states is published beside them. A record goes to the zone whose name is its
-//! name's longest suffix: an account of a vendor whose provider publishes records.
+//! public IPv6 one, as observed of it. A host whose addresses are awaited, as one this deploy
+//! makes, has none yet: its hostnames are [`Pending`], and their records are derived again once
+//! its addresses are observed. Each record a module states is published beside them. A record
+//! goes to the zone whose name is its name's longest suffix: an account of a vendor whose
+//! provider publishes records.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -16,38 +17,40 @@ use schema::{Hostname, Name};
 
 use crate::{Error, Evaluated, Files, Locket, Role, Stated, declare};
 
-/// A name that points at a host this deploy makes, whose address is known once it is made.
+/// A name that points at a host whose addresses are awaited.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Pending {
     /// The name.
     pub name: Hostname,
     /// The host.
     pub host: Name,
-    /// The vendor whose zone holds the name, which publishes its records once the host is made.
+    /// The vendor whose zone holds the name, which publishes its records once the host's
+    /// addresses are observed.
     pub vendor: Name,
     /// The zone: the account of the vendor's that holds the name.
     pub account: String,
 }
 
 /// The records of the locket's hostnames, by the vendor and the zone that holds each, and the
-/// hostnames that wait for a host to be made.
+/// hostnames that wait for a host's addresses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Addressed {
     /// Each record, by the vendor that publishes it and then its zone, in order: each zone of a
     /// vendor that publishes names, with none where it holds no record.
     pub records: BTreeMap<Name, BTreeMap<String, Vec<Record>>>,
-    /// Each name that points at a host `made` holds.
+    /// Each name that points at a host `awaited` holds.
     pub pending: Vec<Pending>,
 }
 
 /// Returns the records of the hostnames of the locket `locket` of `files`, as `evaluated` states
 /// its hosts', each hostname an app or a module serves and the relay's pointing at each edge from
-/// the addresses `addresses` holds of it; an edge `made` holds is pending. `release` holds what
-/// each component of locket's release states, whose worlds name the vendors that publish records.
+/// the addresses `addresses` holds of it; an edge `awaited` holds, whose addresses are not yet
+/// observed, is pending. `release` holds what each component of locket's release states, whose
+/// worlds name the vendors that publish records.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Unaddressed`] for a name no edge has a public address of or is made, and
+/// Returns [`Error::Unaddressed`] for a name no edge has a public address of or is awaited, and
 /// [`Error::Unzoned`] for a record, or a pending name, no zone holds.
 pub(crate) fn records(
     files: &Files,
@@ -55,7 +58,7 @@ pub(crate) fn records(
     release: &BTreeMap<Name, Stated>,
     evaluated: &Evaluated,
     addresses: &BTreeMap<Name, Vec<String>>,
-    made: &BTreeSet<Name>,
+    awaited: &BTreeSet<Name>,
 ) -> Result<Addressed, Error> {
     let evaluations = declare::evaluations(locket, evaluated);
     let apps = locket.apps.values().flat_map(|app| app.hostnames.iter());
@@ -91,7 +94,7 @@ pub(crate) fn records(
     for name in names {
         let mut pointed = false;
         for &host in &edges {
-            if made.contains(host) {
+            if awaited.contains(host) {
                 let (vendor, account) = zone(name)?;
                 pending.push(Pending {
                     name: name.clone(),

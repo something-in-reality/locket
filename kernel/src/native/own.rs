@@ -3,16 +3,16 @@
 //! and, on a host, the kernel's status, with the addresses its endpoint holds, and its
 //! components' diagnostics published.
 
-use std::pin::pin;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use futures::StreamExt as _;
-use log::{Item, Log, Offset, Record, Table, Topic};
+use log::{Log, Offset, Record, Start};
 use schema::declaration::{Declaration, Signed};
 use schema::kernel::{Declare, Declared, Diagnostic, Status};
+use schema::log::{Item, Table};
 use schema::native::Request as _;
-use schema::{Error, Event as _, Result};
+use schema::{Error, Result};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
@@ -53,8 +53,9 @@ pub(crate) fn handle(inner: &Inner, request: &Head, message: Message) -> Result<
         Declare::FUNCTION => {
             let Declare { signed } = message::decode::<Declare>(message)?.value;
             inner.declare(signed)?;
-            let addresses = inner.endpoint.addresses().iter().map(ToString::to_string);
-            message::encode(Message::from(addresses.collect::<Vec<String>>()))
+            let addresses = inner.endpoint.addresses().into_iter();
+            let addresses: Vec<String> = addresses.map(|address| address.to_string()).collect();
+            message::encode(Message::from(addresses))
         }
         Declared::FUNCTION => message::encode(Message::from(inner.kept())),
         function => Err(Error::Reject(format!("`kernel` has no `{function}`"))),
@@ -62,41 +63,37 @@ pub(crate) fn handle(inner: &Inner, request: &Head, message: Message) -> Result<
 }
 
 /// Applies each newer declaration published on `locket:declaration` to `inner`, as `log`, the
-/// kernel's, reads it: the newest, then each as it is published. Subscribes again after a
-/// failure, after the last declaration read, with backoff, or once the kernel applies another
-/// declaration, as `declarations` tells. Returns once the kernel is dropped.
+/// kernel's, reads it: the newest, then each as it is published. Subscribes again where the log
+/// refuses the reading, with backoff, or once the kernel applies another declaration, as
+/// `declarations` tells. Returns once the kernel is dropped.
 pub(crate) async fn read(
     inner: Weak<Inner>,
     log: Log,
     mut declarations: watch::Receiver<Option<Arc<Declaration>>>,
 ) {
-    let mut from = Offset::default();
+    let published = log.topic::<Signed>();
     let mut failures = 0;
     loop {
-        let mut published = pin!(log.subscribe(&Signed::TOPIC, from));
-        let (mut newest, mut live) = (None, false);
-        while let Some(item) = published.next().await {
+        let mut newest = published.subscription(Start::Newest);
+        loop {
+            let item = tokio::select! {
+                biased;
+                changed = declarations.changed() => match changed {
+                    Ok(()) => continue,
+                    Err(_) => return,
+                },
+                item = newest.next() => item,
+            };
             match item {
-                Ok(Item::Record(event)) => {
-                    from = event.offset.next();
+                Some(Ok(Item::Event(event))) => {
                     failures = 0;
-                    if live {
-                        apply(&inner, Some(event));
-                    } else {
-                        newest = Some(event);
-                    }
+                    apply(&inner, event);
                 }
-                Ok(Item::Live) => {
-                    live = true;
-                    apply(&inner, newest.take());
-                }
-                Err(error) => {
-                    tracing::debug!("reading the declaration failed: {error}");
-                    break;
-                }
+                Some(Ok(Item::Bookmark(_))) => {}
+                Some(Err(error)) => tracing::debug!("reading the declaration failed: {error}"),
+                None => break,
             }
         }
-        apply(&inner, newest);
         failures += 1;
         tokio::select! {
             biased;
@@ -109,8 +106,8 @@ pub(crate) async fn read(
 }
 
 /// Hands `inner` the declaration `event` holds, where it holds one.
-fn apply(inner: &Weak<Inner>, event: Option<Record>) {
-    let signed = event.and_then(|event| event.value);
+fn apply(inner: &Weak<Inner>, event: Record) {
+    let signed = event.value;
     if let Some(Ok(signed)) = signed.as_deref().map(schema::decode::<Signed>)
         && let Some(inner) = inner.upgrade()
         && let Err(error) = inner.declare(signed)
@@ -122,8 +119,9 @@ fn apply(inner: &Weak<Inner>, event: Option<Record>) {
 /// Publishes the status of `inner` on `locket:status` as `log`'s author wherever the log's
 /// newest status of its host is not what it runs: at its start, at each change of what it runs,
 /// which `changed` is notified of, at each change of the addresses its endpoint holds, and at
-/// each event of its host's the log holds after; again with backoff while publishing fails; and
-/// every [`STATUS`]. Returns once the kernel stops or is dropped.
+/// each event of its host's the log holds after, which it reads as a subscription to its host's
+/// key; again with backoff while publishing fails; and every [`STATUS`]. Returns once the kernel
+/// stops or is dropped.
 pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, log: Log) {
     let Some(mut readdressed) = inner
         .upgrade()
@@ -131,47 +129,53 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, log
     else {
         return;
     };
+    let Some(host) = running(&inner).map(|status| status.host) else {
+        return;
+    };
     let statuses = log.topic::<Status>();
+    let mut logged = statuses.key_subscription(&host, Start::Newest);
+    let mut table = Table::default();
     let mut published: Option<(Offset, Status)> = None;
     let mut every = tokio::time::interval_at(tokio::time::Instant::now() + STATUS, STATUS);
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let (mut due, mut failures) = (true, 0);
-    while let Some(mut logged) = follow(&statuses, &inner).await {
-        loop {
-            let Some(status) = running(&inner) else {
-                return;
-            };
-            let held = holds(&logged.borrow_and_update(), published.as_ref(), &status);
-            let mut retry = None;
-            if due || !held {
-                match statuses.set(&status).await {
-                    Ok(offset) => {
-                        published = Some((offset, status));
-                        (due, failures) = (false, 0);
-                    }
-                    Err(error) => {
-                        tracing::debug!("publishing the status failed: {error}");
-                        failures += 1;
-                        retry = Some(backoff(failures));
-                    }
+    loop {
+        let Some(status) = running(&inner) else {
+            return;
+        };
+        let mut retry = None;
+        if due || !holds(&table, published.as_ref(), &status) {
+            match statuses.set(&status).await {
+                Ok(offset) => {
+                    published = Some((offset, status));
+                    (due, failures) = (false, 0);
+                }
+                Err(error) => {
+                    tracing::debug!("publishing the status failed: {error}");
+                    failures += 1;
+                    retry = Some(backoff(failures));
                 }
             }
-            let retried = async {
-                match retry {
-                    Some(wait) => tokio::time::sleep(wait).await,
-                    None => std::future::pending().await,
-                }
-            };
-            tokio::select! {
-                biased;
-                () = changed.notified() => {}
-                Some(_) = readdressed.next() => {}
-                folded = logged.changed() => if folded.is_err() {
-                    break;
-                },
-                _ = every.tick() => due = true,
-                () = retried => {}
+        }
+        let retried = async {
+            match retry {
+                Some(wait) => tokio::time::sleep(wait).await,
+                None => std::future::pending().await,
             }
+        };
+        tokio::select! {
+            biased;
+            () = changed.notified() => {}
+            Some(_) = readdressed.next() => {}
+            folded = logged.changed(&mut table) => if let Err(error) = folded {
+                tracing::debug!("reading the status failed: {error}");
+                failures += 1;
+                tokio::time::sleep(backoff(failures)).await;
+                logged = statuses.key_subscription(&host, Start::Newest);
+                table = Table::default();
+            },
+            _ = every.tick() => due = true,
+            () = retried => {}
         }
     }
 }
@@ -180,26 +184,6 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, log
 fn running(inner: &Weak<Inner>) -> Option<Status> {
     let inner = inner.upgrade().filter(|inner| !inner.is_stopped())?;
     Some(inner.status())
-}
-
-/// Returns the table of `locket:status` as `statuses` reads it, once the log answers, reading
-/// it again with backoff while it does not; `None` once the kernel `inner` stops or is dropped.
-async fn follow(
-    statuses: &Topic<Status>,
-    inner: &Weak<Inner>,
-) -> Option<watch::Receiver<Table<Status>>> {
-    let mut failures = 0;
-    while running(inner).is_some() {
-        match statuses.table().await {
-            Ok(table) => return Some(table),
-            Err(error) => {
-                tracing::debug!("reading the statuses failed: {error}");
-                failures += 1;
-                tokio::time::sleep(backoff(failures)).await;
-            }
-        }
-    }
-    None
 }
 
 /// Returns whether the newest status of `status`'s host the log holds is `status`: the newer of

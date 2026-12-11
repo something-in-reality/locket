@@ -1,8 +1,9 @@
-//! What a host of the role `object` keeps: the content the newest object of every container the
+//! What a host of the role `object` keeps: the content any event the log holds of a container the
 //! declaration grants names, fetched from another host of the role where it lacks it; and nothing
 //! else once no event has named it for [`HELD`](crate::HELD) of the kernel's clock, counted from
-//! the first collection that found it unnamed. The difference of what is named and what is held
-//! is [`diff`]'s, one change per key.
+//! the first collection that found it unnamed. What the log holds of a container is its
+//! retention's; content an older event names is kept while the log holds that event. The
+//! difference of what is named and what is held is [`diff`]'s, one change per key.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -12,6 +13,8 @@ use std::time::Duration;
 use futures::{StreamExt as _, TryStreamExt as _};
 use object_store::ObjectStoreExt as _;
 use object_store::path::Path;
+use schema::TopicName;
+use schema::log::{Item, Record, Start};
 use schema::object::Object;
 use schema::provider::{Change, Resource, diff};
 use tokio::sync::watch;
@@ -66,16 +69,8 @@ async fn kept(shared: &Shared, unnamed: &mut Unnamed) -> Result<(), Error> {
     let declaration = shared.declaration().ok_or(Error::Undeclared)?;
     let mut named: BTreeMap<String, Object> = BTreeMap::new();
     for topic in declaration.containers() {
-        let table = shared
-            .log
-            .table::<Object>(topic)
-            .await
-            .map_err(Error::Log)?;
-        let table = table.borrow();
-        for (_, event) in table.iter() {
-            if let Some(object) = &event.value {
-                named.insert(object.key(), *object);
-            }
+        for object in objects(shared, topic).await? {
+            named.insert(object.key(), object);
         }
     }
     let store = shared.store();
@@ -121,6 +116,32 @@ async fn kept(shared: &Shared, unnamed: &mut Unnamed) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// Returns the object each event the log holds of `container` names: every event, not each key's
+/// newest alone, read up to the first bookmark.
+async fn objects(shared: &Shared, container: &TopicName) -> Result<Vec<Object>, Error> {
+    let mut items = shared.log.subscription(container, None, Start::All);
+    let mut objects = Vec::new();
+    loop {
+        match items.next().await {
+            Some(Ok(Item::Event(event))) => {
+                if let Ok(Record {
+                    value: Some(object),
+                    ..
+                }) = event.decode::<Object>()
+                {
+                    objects.push(object);
+                }
+            }
+            Some(Ok(Item::Bookmark(_))) => return Ok(objects),
+            Some(Err(error)) => return Err(Error::Log(error)),
+            None => {
+                let ended = String::from("the subscription has ended");
+                return Err(Error::Log(log::Error::Rejected(ended)));
+            }
+        }
+    }
 }
 
 /// Brings `object`'s content into this host's store from another host of the role `object`.

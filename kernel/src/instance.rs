@@ -489,7 +489,7 @@ impl Task {
             generation,
         )?;
         drop(inner);
-        let mut store = Store::new(engine::engine(), state);
+        let mut store = engine::store(state);
         store.limiter(|state| &mut state.memory);
         let instance = loaded
             .pre

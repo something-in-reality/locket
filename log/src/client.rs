@@ -1,43 +1,42 @@
-//! [`Log`], the log as one principal of any kernel reaches it, and its one read of a topic,
-//! [`Log::subscribe`], which [`Log::table`] folds.
+//! [`Log`], the log as one principal of any kernel reaches it: its write, an append, and its one
+//! read, a [`Subscription`].
 
 use std::collections::VecDeque;
 use std::fmt;
 use std::io;
 use std::ops::Range;
-use std::pin::pin;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures::StreamExt as _;
-use futures::stream::{self, Stream};
+use futures::stream::{self, BoxStream, Stream};
+use schema::log::{Item, Start, Table};
 use schema::native::LOG;
 use schema::{Name, Placement, Principal, TopicName};
 use serde::de::DeserializeOwned;
 use tokio::sync::watch;
 
-use crate::consensus::encode;
+use crate::consensus::{decode, encode};
 use crate::error::{Error, Failure, Result};
 use crate::event::{Offset, Put, Record};
 use crate::server::{DEADLINE, Inner};
-use crate::table::{Item, Table};
-use crate::wire::{Hosts, Operation, Request};
+use crate::wire::{Hosts, Operation, Page, Reader, Request, Subscribe};
 
-/// The most events one read of a subscription takes.
-const PAGE: usize = 256;
-
-/// The wait before a table subscribes again after its first transient failure; it doubles with
-/// each failure after, up to [`LONGEST`].
+/// The wait before a subscription is opened again after its first transient failure; it doubles
+/// with each failure after, up to [`LONGEST`].
 const FIRST: Duration = Duration::from_millis(100);
 
-/// The longest wait before a table subscribes again.
+/// The longest wait before a subscription is opened again.
 const LONGEST: Duration = Duration::from_secs(10);
 
 /// The log as one principal reaches it: every append is its author's, every read admitted by its
 /// author's grants. Cheap to clone.
 ///
-/// Each request goes to one `log` host, which leads it or forwards it to the leader: first the
-/// one that last answered, then each in the declaration's order. A read is linearizable.
+/// Each request goes to one `log` host: first the one that last answered, then each in the
+/// declaration's order. An append is led by it or forwarded to the leader; a subscription is
+/// served by the leader alone. A read is linearizable as it begins.
 #[derive(Clone)]
 pub struct Log {
     inner: Arc<Client>,
@@ -92,130 +91,65 @@ impl Log {
     ///
     /// # Errors
     ///
-    /// [`Error::Conflict`] if a put's condition does not hold; [`Error::PermissionDenied`] if the author
-    /// does not append to a put's topic, or a key is empty or too long; [`Error::Unavailable`]
-    /// if no store that leads answered, where the puts may still be appended.
+    /// [`Error::Conflict`] if a put's condition does not hold; [`Error::PermissionDenied`] if the
+    /// author does not append to a put's topic; [`Error::Rejected`] if a key, a value or the
+    /// batch is past its limit; [`Error::Unavailable`] if no store that leads answered, where
+    /// the puts may still be appended.
     pub async fn append(&self, puts: Vec<Put>) -> Result<Range<Offset>> {
         self.call(Operation::Append(puts), false).await
     }
 
-    /// Returns the newest event of `key` on `topic`, or `None` where the key holds none. The
-    /// empty key's newest event is the topic's newest event with no key.
+    /// Subscribes to `topic`, or to its key `key` alone, from `start`: the events it holds, a
+    /// bookmark, then each batch appended and its bookmark, for as long as it is held.
     ///
-    /// # Errors
-    ///
-    /// [`Error::PermissionDenied`] if the author does not read `topic`; [`Error::Unavailable`] if no
-    /// store that leads answered.
-    pub async fn get(&self, topic: &TopicName, key: &str) -> Result<Option<Record>> {
-        let operation = Operation::Get {
-            topic: topic.clone(),
-            key: key.to_owned(),
-        };
-        self.call(operation, true).await
-    }
-
-    /// Returns up to `limit` of the keys of `topic` whose newest event holds a value, in order,
-    /// after `after` where given; the empty key first, where an event with no key holds one.
-    ///
-    /// # Errors
-    ///
-    /// As [`Log::get`].
-    pub async fn keys(
-        &self,
-        topic: &TopicName,
-        after: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<String>> {
-        let operation = Operation::Keys {
-            topic: topic.clone(),
-            after: after.map(str::to_owned),
-            limit,
-        };
-        self.call(operation, true).await
-    }
-
-    /// Returns up to `limit` of the topic's events from `from`, in order.
-    ///
-    /// # Errors
-    ///
-    /// As [`Log::get`].
-    async fn range(&self, topic: &TopicName, from: Offset, limit: usize) -> Result<Vec<Record>> {
-        let operation = Operation::Range {
-            topic: topic.clone(),
-            from,
-            limit,
-        };
-        self.call(operation, true).await
-    }
-
-    /// Waits for the topic's first event at or after `from`.
-    async fn next(&self, topic: &TopicName, from: Offset) -> Result<Record> {
-        loop {
-            let operation = Operation::Next {
-                topic: topic.clone(),
-                from,
-            };
-            if let Some(event) = self.call(operation, true).await? {
-                return Ok(event);
-            }
-        }
-    }
-
-    /// Returns each event of `topic` from `from`, in order: those the topic holds, then
-    /// [`Item::Live`], then each as it is appended. It ends after the first error, which it
-    /// yields; a reader that outlasts a transient one subscribes again after the last event it
-    /// took.
-    pub fn subscribe(
-        &self,
-        topic: &TopicName,
-        from: Offset,
-    ) -> impl Stream<Item = Result<Item>> + Send + 'static + use<> {
-        let state = Subscription {
+    /// The subscription is opened as it is first read. Across the loss of a `log` host, or
+    /// while none answers, it is opened again after the last item it yielded, with backoff, and
+    /// repeats none. It ends after the first failure that is not transient, which it yields:
+    /// [`Error::PermissionDenied`] where the author does not read the topic, or no longer does.
+    #[must_use]
+    pub fn subscription(&self, topic: &TopicName, key: Option<&str>, start: Start) -> Subscription {
+        let source = Source {
+            hosts: self.inner.hosts.watching(),
+            asked: self.asked(topic, key, start),
             log: self.clone(),
-            topic: topic.clone(),
-            from,
+            pages: None,
             read: VecDeque::new(),
-            held: false,
-            live: false,
+            bookmark: None,
+            failures: 0,
         };
-        stream::unfold(Some(state), |state| async move {
-            let mut state = state?;
-            match state.item().await {
-                Ok(item) => Some((Ok(item), Some(state))),
+        let items = stream::unfold(Some(source), |source| async move {
+            let mut source = source?;
+            match source.item().await {
+                Ok(item) => Some((Ok(item), Some(source))),
                 Err(error) => Some((Err(error), None)),
             }
-        })
+        });
+        Subscription {
+            items: items.boxed(),
+        }
     }
 
-    /// Returns the table of `topic`: each key's newest event whose value is a `V`, once the
-    /// events the topic holds are folded, then kept current while a receiver is held. After a
-    /// transient failure it subscribes again with backoff; after another it holds what it folded.
+    /// Returns the newest event of `key` on `topic`, or `None` where the key holds none: a
+    /// subscription to the key read to its first bookmark, on the first `log` host that admits
+    /// it.
     ///
     /// # Errors
     ///
-    /// As [`Log::get`], where the events the topic holds are not read.
-    pub async fn table<V>(&self, topic: &TopicName) -> Result<watch::Receiver<Table<V>>>
-    where
-        V: DeserializeOwned + Send + Sync + 'static,
-    {
-        let mut table = Table::default();
-        let mut events = Box::pin(self.subscribe(topic, Offset::default()));
-        while let Some(item) = events.next().await {
-            match item? {
-                Item::Record(event) => table.insert(event),
-                Item::Live => break,
+    /// [`Error::PermissionDenied`] if the author does not read `topic`; [`Error::Unavailable`] if
+    /// no store that leads answered.
+    pub async fn get(&self, topic: &TopicName, key: &str) -> Result<Option<Record>> {
+        let asked = self.asked(topic, Some(key), Start::Newest);
+        let mut pages = self.inner.subscribe(&asked).await?;
+        let mut newest = None;
+        while let Some(page) = pages.next().await {
+            for item in page? {
+                match item {
+                    Item::Event(event) => newest = Some(event),
+                    Item::Bookmark(_) => return Ok(newest),
+                }
             }
         }
-        let (sender, receiver) = watch::channel(table);
-        let (log, topic) = (self.clone(), topic.clone());
-        tokio::spawn(async move {
-            tokio::select! {
-                biased;
-                () = sender.closed() => {}
-                () = keep(&log, &topic, events, &sender) => {}
-            }
-        });
-        Ok(receiver)
+        Err(Error::unavailable("the subscription ended unread"))
     }
 
     /// Returns `E`'s topic, as this log reaches it.
@@ -224,8 +158,24 @@ impl Log {
         crate::Topic::new(self.clone())
     }
 
+    /// Returns the subscription to `topic` from `start`, of `key` alone where given, as the
+    /// author asks a `log` host for it.
+    fn asked(&self, topic: &TopicName, key: Option<&str>, start: Start) -> Subscribe {
+        Subscribe {
+            author: self.author.clone(),
+            topic: topic.clone(),
+            key: key.map(str::to_owned),
+            start,
+            from: Offset::default(),
+        }
+    }
+
     /// Asks a `log` host `operation` on behalf of the author.
-    async fn call<T: DeserializeOwned>(&self, operation: Operation, repeatable: bool) -> Result<T> {
+    pub(crate) async fn call<T: DeserializeOwned>(
+        &self,
+        operation: Operation,
+        repeatable: bool,
+    ) -> Result<T> {
         let request = Request::Log {
             author: self.author.clone(),
             operation,
@@ -243,6 +193,10 @@ impl fmt::Debug for Log {
     }
 }
 
+/// The pages of a subscription a `log` host admitted, each read as it is asked for; the last is
+/// the error that ends them.
+type Pages = BoxStream<'static, Result<Vec<Item>>>;
+
 impl Client {
     /// Returns the client of the kernel of `host`, `None` for the operator's, whose `log` hosts
     /// are those `hosts` lists, and whose own server is the one `local` holds.
@@ -259,6 +213,14 @@ impl Client {
         })
     }
 
+    /// Returns the `log` hosts in the order they are asked: the one to ask first, then each
+    /// other of `stores` in its order.
+    fn order(&self, stores: &[String]) -> Vec<String> {
+        let first = self.first().filter(|first| stores.contains(first));
+        let rest = stores.iter().filter(|&store| Some(store) != first.as_ref());
+        first.iter().chain(rest).cloned().collect()
+    }
+
     /// Asks a `log` host `request`, and returns its answer, a `T`.
     ///
     /// A `log` host that cannot be reached is passed over where `repeatable`; otherwise its
@@ -266,29 +228,25 @@ impl Client {
     /// knows no leader did nothing, and is passed over.
     async fn call<T: DeserializeOwned>(&self, request: Vec<u8>, repeatable: bool) -> Result<T> {
         let stores = self.hosts.stores();
-        let first = self.first().filter(|first| stores.contains(first));
-        let order = first
-            .iter()
-            .chain(stores.iter().filter(|&store| Some(store) != first.as_ref()));
         let mut reason = String::from("no store host is configured");
-        for host in order {
-            match self.send(host, &request).await {
+        for host in self.order(&stores) {
+            match self.send(&host, &request).await {
                 Ok(answer) => {
                     let answer = postcard::from_bytes::<Result<T, Failure>>(&answer);
                     match answer.map_err(Error::Decode)? {
                         Err(Failure::Leaderless(leaderless)) => {
                             reason = leaderless;
-                            self.set_first(following(&stores, host));
+                            self.set_first(following(&stores, &host));
                         }
                         answer => {
-                            self.set_first(Some(host.clone()));
+                            self.set_first(Some(host));
                             return answer.map_err(Error::from);
                         }
                     }
                 }
                 Err(error) => {
                     reason = format!("failed to reach `{host}`: {error}");
-                    self.set_first(following(&stores, host));
+                    self.set_first(following(&stores, &host));
                     if !repeatable {
                         break;
                     }
@@ -298,28 +256,98 @@ impl Client {
         Err(Error::unavailable(reason))
     }
 
+    /// Opens the subscription `asked` on the first `log` host that admits it, and returns its
+    /// pages. A `log` host that cannot be reached, does not lead or cannot answer now is passed
+    /// over.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of a `log` host that leads; [`Error::Unavailable`] where none admits it.
+    async fn subscribe(&self, asked: &Subscribe) -> Result<Pages> {
+        let stores = self.hosts.stores();
+        let mut reason = String::from("no store host is configured");
+        for host in self.order(&stores) {
+            match self.admit(&host, asked).await {
+                Ok(pages) => {
+                    self.set_first(Some(host));
+                    return Ok(pages);
+                }
+                Err(Failure::Leaderless(passed) | Failure::Unavailable(passed)) => {
+                    reason = passed;
+                    self.set_first(following(&stores, &host));
+                }
+                Err(refused) => return Err(refused.into()),
+            }
+        }
+        Err(Error::unavailable(reason))
+    }
+
+    /// Opens the subscription `asked` on `host`: on its server directly where it is this host,
+    /// any other on a stream of the endpoint, held open until the pages are dropped.
+    ///
+    /// # Errors
+    ///
+    /// The host's refusal, and [`Failure::Unavailable`] where it is not reached.
+    async fn admit(&self, host: &str, asked: &Subscribe) -> Result<Pages, Failure> {
+        let unreached = |error: &dyn fmt::Display| {
+            Failure::Unavailable(format!("failed to reach `{host}`: {error}"))
+        };
+        if let Some(local) = self.local(host).await {
+            let (server, own) = local.map_err(|error| unreached(&error))?;
+            let pages = server.subscribe(&own, asked.clone()).await?;
+            return Ok(pages.map(|page| page.map_err(Error::from)).boxed());
+        }
+        let request = encode(&Request::Subscribe(asked.clone()));
+        let opened = self.hosts.open(host, &request).await;
+        let (requests, mut answers) = opened.map_err(|error| unreached(&error))?;
+        page(&mut answers).await?;
+        let pages = stream::unfold(Some((requests, answers)), |stream| async move {
+            let (requests, mut answers) = stream?;
+            match page(&mut answers).await {
+                Ok(items) => Some((Ok(items), Some((requests, answers)))),
+                Err(failure) => Some((Err(failure.into()), None)),
+            }
+        });
+        Ok(pages.boxed())
+    }
+
     /// Sends `request` to the log on `host`: the server on this host directly, as this host's
-    /// `log`, once it is open, any other on the endpoint.
+    /// `log`, any other on the endpoint.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::local`], and the endpoint's error where another host is not reached.
+    async fn send(&self, host: &str, request: &[u8]) -> io::Result<Vec<u8>> {
+        match self.local(host).await {
+            Some(local) => {
+                let (server, own) = local?;
+                Ok(server.handle(&own, request).await)
+            }
+            None => self.hosts.send(host, request).await,
+        }
+    }
+
+    /// Returns this host's server once it is open, and this host's `log`, whom it is asked as;
+    /// `None` where `host` is another host.
     ///
     /// # Errors
     ///
     /// [`io::ErrorKind::NotConnected`] where this host's server is not open within
-    /// [`DEADLINE`]; the endpoint's error where another host is not reached.
-    async fn send(&self, host: &str, request: &[u8]) -> io::Result<Vec<u8>> {
-        let Some(own) = self.host.as_deref().filter(|&own| own == host) else {
-            return self.hosts.send(host, request).await;
-        };
+    /// [`DEADLINE`].
+    async fn local(&self, host: &str) -> Option<io::Result<(Arc<Inner>, Principal)>> {
+        let own = self.host.as_deref().filter(|&own| own == host)?;
         let mut local = self.local.clone();
         let opened = local.wait_for(|server| server.strong_count() > 0);
         drop(tokio::time::timeout(DEADLINE, opened).await);
         let server = local.borrow().upgrade().ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotConnected, "this host's store is not open")
-        })?;
-        let from = Principal::Component(Placement {
-            component: Name::from_static(LOG),
-            host: own.parse().map_err(io::Error::other)?,
         });
-        Ok(server.handle(&from, request).await)
+        let own = own.parse::<Name>().map_err(io::Error::other);
+        Some(server.and_then(|server| {
+            let component = Name::from_static(LOG);
+            let host = own?;
+            Ok((server, Principal::Component(Placement { component, host })))
+        }))
     }
 
     /// Returns the `log` host to ask first.
@@ -342,82 +370,149 @@ fn following(stores: &[String], host: &str) -> Option<String> {
     stores.get((index + 1) % stores.len()).cloned()
 }
 
-/// A subscription's place in its topic: the events read and not yet yielded, and whether the
-/// events the topic held are read and yielded.
-struct Subscription {
-    log: Log,
-    topic: TopicName,
-    /// The offset the next read begins at.
-    from: Offset,
-    read: VecDeque<Record>,
-    /// Whether the last page read held every event the topic held.
-    held: bool,
-    /// Whether [`Item::Live`] is yielded.
-    live: bool,
+/// Reads the next page of `answers`, the frames a `log` host answers a subscription with.
+///
+/// # Errors
+///
+/// The failure the host ends the subscription with, and [`Failure::Unavailable`] where the
+/// stream ends or fails.
+async fn page(answers: &mut Reader) -> Page {
+    let cut = |error: &dyn fmt::Display| Failure::Unavailable(format!("stream cut: {error}"));
+    let frame = answers.next().await.ok_or_else(|| cut(&"it ended"))?;
+    let frame = frame.map_err(|error| cut(&error))?;
+    decode::<Page>(&frame).map_err(|error| cut(&error))?
+}
+
+/// A subscription to a topic: a stream of each [`Item`] of it, which [`Subscription::changed`]
+/// folds into a [`Table`].
+pub struct Subscription {
+    items: BoxStream<'static, Result<Item>>,
+}
+
+impl fmt::Debug for Subscription {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Subscription").finish_non_exhaustive()
+    }
+}
+
+impl Stream for Subscription {
+    type Item = Result<Item>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.items.poll_next_unpin(cx)
+    }
 }
 
 impl Subscription {
-    /// Returns the next item: an event read, [`Item::Live`] once those the topic held are
-    /// yielded, or the next event appended.
+    /// Folds each item into `table` up to the next bookmark: `table` then holds the topic as it
+    /// stood. An event whose value is no `V` is folded as [`Table::apply`] folds it, and
+    /// reported as a warning. Dropped before it returns, it leaves `table` with the items read.
+    ///
+    /// # Errors
+    ///
+    /// The error that ends the subscription; [`Error::Rejected`] once it has ended.
+    pub async fn changed<V: DeserializeOwned>(&mut self, table: &mut Table<V>) -> Result<()> {
+        loop {
+            let Some(item) = self.next().await else {
+                return Err(Error::Rejected(String::from("the subscription has ended")));
+            };
+            match table.apply(item?) {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(end = %table.end(), %error, "an event is not its topic's type");
+                }
+            }
+        }
+    }
+
+    /// Folds each item into `table` until its end is past `offset`: `table` then holds the
+    /// event appended at `offset`, or a newer one of its key, where the subscription yields its
+    /// key.
+    ///
+    /// # Errors
+    ///
+    /// As [`Subscription::changed`].
+    pub async fn reach<V: DeserializeOwned>(
+        &mut self,
+        table: &mut Table<V>,
+        offset: Offset,
+    ) -> Result<()> {
+        while table.end() <= offset {
+            self.changed(table).await?;
+        }
+        Ok(())
+    }
+}
+
+/// Where a subscription's items come from: the pages of the `log` host that admitted it, opened
+/// again after the last item yielded once they end.
+struct Source {
+    log: Log,
+    /// What a `log` host is asked: the subscription, from the offset after the last item
+    /// yielded.
+    asked: Subscribe,
+    /// The pages of the `log` host that admitted it, while they last.
+    pages: Option<Pages>,
+    /// The items read and not yet yielded.
+    read: VecDeque<Item>,
+    /// The last bookmark yielded.
+    bookmark: Option<Offset>,
+    /// The transient failures in a row.
+    failures: u32,
+    /// The `log` hosts, whose change ends a wait.
+    hosts: Hosts,
+}
+
+impl Source {
+    /// Returns the next item, opening the subscription where no pages are held, again after
+    /// each transient failure.
+    ///
+    /// # Errors
+    ///
+    /// The first failure that is not transient.
     async fn item(&mut self) -> Result<Item> {
         loop {
-            if let Some(event) = self.read.pop_front() {
-                self.from = event.offset.next();
-                return Ok(Item::Record(event));
+            match self.read.pop_front() {
+                Some(Item::Bookmark(offset)) if self.bookmark >= Some(offset) => continue,
+                Some(item) => {
+                    self.asked.from = match &item {
+                        Item::Event(event) => event.offset.next(),
+                        Item::Bookmark(offset) => {
+                            self.bookmark = Some(*offset);
+                            *offset
+                        }
+                    };
+                    return Ok(item);
+                }
+                None => {}
             }
-            if self.live {
-                let event = self.log.next(&self.topic, self.from).await?;
-                self.from = event.offset.next();
-                return Ok(Item::Record(event));
+            let read = match &mut self.pages {
+                Some(pages) => pages.next().await,
+                None => match self.log.inner.subscribe(&self.asked).await {
+                    Ok(pages) => {
+                        self.pages = Some(pages);
+                        continue;
+                    }
+                    Err(error) => Some(Err(error)),
+                },
+            };
+            match read {
+                Some(Ok(page)) => {
+                    self.failures = 0;
+                    self.read.extend(page);
+                }
+                Some(Err(error)) if !error.is_transient() => return Err(error),
+                Some(Err(_)) | None => {
+                    self.pages = None;
+                    self.failures += 1;
+                    let wait = crate::backoff(FIRST, LONGEST, self.failures);
+                    tokio::select! {
+                        () = tokio::time::sleep(wait) => {}
+                        () = self.hosts.changed() => {}
+                    }
+                }
             }
-            if self.held {
-                self.live = true;
-                return Ok(Item::Live);
-            }
-            let page = self.log.range(&self.topic, self.from, PAGE).await?;
-            self.held = page.len() < PAGE;
-            self.read.extend(page);
         }
     }
-}
-
-/// Folds into `table` each event of `topic` that `events`, a subscription of it, yields, and
-/// subscribes again after the last event folded once a transient failure ends it, with backoff.
-/// Returns after any other failure.
-async fn keep<V: DeserializeOwned>(
-    log: &Log,
-    topic: &TopicName,
-    events: impl Stream<Item = Result<Item>>,
-    table: &watch::Sender<Table<V>>,
-) {
-    let mut failures = 0;
-    let mut ended = fold(events, table, &mut failures).await;
-    while ended.is_transient() {
-        failures += 1;
-        tokio::time::sleep(crate::backoff(FIRST, LONGEST, failures)).await;
-        let from = table.borrow().end();
-        ended = fold(log.subscribe(topic, from), table, &mut failures).await;
-    }
-    tracing::warn!(%topic, error = %ended, "table no longer follows its topic");
-}
-
-/// Folds into `table` each event `events` yields, and returns the error that ends it; clears
-/// `failures` at each event.
-async fn fold<V: DeserializeOwned>(
-    events: impl Stream<Item = Result<Item>>,
-    table: &watch::Sender<Table<V>>,
-    failures: &mut u32,
-) -> Error {
-    let mut events = pin!(events);
-    while let Some(item) = events.next().await {
-        match item {
-            Ok(Item::Record(event)) => {
-                *failures = 0;
-                table.send_modify(|table| table.insert(event));
-            }
-            Ok(Item::Live) => {}
-            Err(error) => return error,
-        }
-    }
-    Error::unavailable("the subscription ended")
 }

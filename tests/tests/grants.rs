@@ -50,10 +50,19 @@ const PROGRAM: &str = "readlink";
 /// The audience the probe is granted tokens for, as a test states it.
 const AUDIENCE: &str = "https://sts.example.org";
 
+/// The hostname of the relay a locket states to issue its tokens.
+const RELAY: &str = "relay.example.org";
+
 /// Starts the canonical locket with no component of the release, and places the guest `probe`
 /// on `guest` with `grants`.
 async fn started(grants: Grants) -> (Sim, Placement) {
-    let sim = Sim::builder(LOCKET).release(&[]).start().await;
+    placed(LOCKET, grants).await
+}
+
+/// Starts the locket `locket` states with no component of the release, and places the guest
+/// `probe` on `guest` with `grants`.
+async fn placed(locket: &str, grants: Grants) -> (Sim, Placement) {
+    let sim = Sim::builder(locket).release(&[]).start().await;
     let probe = Component {
         grants,
         ..sim.guest("probe", &[GUEST])
@@ -169,12 +178,13 @@ async fn a_program_runs_only_where_the_grant_names_it() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_token_is_issued_only_for_a_granted_audience() {
-    let (sim, probe) = started(Grants {
+async fn a_token_is_issued_by_the_lockets_relay_only_for_a_granted_audience() {
+    let relayed = LOCKET.replacen("[locket]\n", &format!("[locket]\nrelay = \"{RELAY}\"\n"), 1);
+    let grants = Grants {
         audiences: vec![AUDIENCE.to_owned()],
         ..Grants::default()
-    })
-    .await;
+    };
+    let (sim, probe) = placed(&relayed, grants).await;
     let token = |audience: &str| Token {
         audience: audience.to_owned(),
     };
@@ -184,7 +194,7 @@ async fn a_token_is_issued_only_for_a_granted_audience() {
     let claims: serde_json::Value = serde_json::from_slice(&claims).expect("JSON");
     let root = schema::test::root(sim.seed());
     let claims = Claims::new(
-        root.child(&schema::test::LOCKET).id().to_string(),
+        format!("https://{RELAY}"),
         Principal::Component(probe.clone()).to_string(),
         AUDIENCE.to_owned(),
         claims["iat"].as_u64().expect("the time it was issued"),
@@ -198,6 +208,20 @@ async fn a_token_is_issued_only_for_a_granted_audience() {
         .component(&probe.component);
     assert_eq!(issued, identity::token(&seed.p256_key(), &claims));
     let refused = sim.call(&probe, token("https://other.example.org")).await;
+    assert_matches!(refused, Err(schema::Error::Reject(_)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_locket_that_states_no_relay_issues_no_token() {
+    let grants = Grants {
+        audiences: vec![AUDIENCE.to_owned()],
+        ..Grants::default()
+    };
+    let (sim, probe) = started(grants).await;
+    let token = Token {
+        audience: AUDIENCE.to_owned(),
+    };
+    let refused = sim.call(&probe, token).await;
     assert_matches!(refused, Err(schema::Error::Reject(_)));
 }
 

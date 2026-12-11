@@ -7,6 +7,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use iroh_base::RelayUrl;
 use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 use serde::Serialize;
@@ -14,10 +15,25 @@ use serde::Serialize;
 /// How long a token is valid, in seconds: an hour.
 pub(crate) const LIFETIME: u64 = 60 * 60;
 
+/// Returns the issuer of the tokens of a locket whose relay is `relay`: the relay's origin, an
+/// HTTPS URL with no path, as OIDC's `iss` and an identity provider's issuer state it.
+///
+/// # Examples
+///
+/// ```
+/// let relay = "https://relay.example.org/".parse()?;
+/// assert_eq!(identity::issuer(&relay), "https://relay.example.org");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[must_use]
+pub fn issuer(relay: &RelayUrl) -> String {
+    relay.origin().ascii_serialization()
+}
+
 /// The claims of an OIDC ID token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Claims {
-    /// Who issued it: the locket's id.
+    /// Who issued it: the locket's relay, as [`issuer`] states it.
     #[serde(rename = "iss")]
     pub issuer: String,
     /// Whom it names: the principal, as `component:<component>@<host>` or `operator`.

@@ -11,9 +11,10 @@ use locket_test::guests::test::probe::probe::{
     Get, Increment, Keys, Set, Swap, Told, Unswapped, Watched,
 };
 use locket_test::{Consent, EPOCH, LOCKET, Sim, seeds};
-use log::{Item, Offset, Put, When};
+use log::{Put, Start, When};
 use schema::declaration::{Component, Grants, Signed, Use};
 use schema::kernel::{Diagnostic, State, Status};
+use schema::log::{Item, Table};
 use schema::test::{CLOUD, GUEST};
 use schema::{Event as _, Name, Placement, Principal, Retention, TopicName};
 
@@ -64,6 +65,16 @@ const WRITERS: usize = 16;
 /// The keys a bucket lists: more than one page of `locket:keyvalue`'s `list-keys`, `log`'s 256.
 const KEYS: usize = 300;
 
+/// The most bytes of an event's value, as `locket:log` states it: 1 MiB.
+const VALUE: usize = 1 << 20;
+
+/// The appends a fold is resumed among, one each [`BETWEEN`].
+const APPENDS: u64 = 8;
+
+/// The time between two appends of a fold resumed: half the period of the topic that keeps one,
+/// so some expire before the fold resumes.
+const BETWEEN: Duration = Duration::from_secs(30);
+
 /// Starts the canonical locket with no component of the release: `log` is native.
 async fn logged() -> Sim {
     Sim::builder(LOCKET).release(&[]).start().await
@@ -108,9 +119,9 @@ async fn every_host_reads_one_order() {
         let mut orders = Vec::new();
         for host in [GUEST, CLOUD, STORE] {
             let log = sim.kernel(&host).log().clone();
-            let mut items = Box::pin(log.subscribe(&Diagnostic::TOPIC, Offset::default()));
+            let mut items = log.subscription(&Diagnostic::TOPIC, None, Start::All);
             let mut order = Vec::new();
-            while let Some(Item::Record(record)) = items.next().await.transpose().expect("read") {
+            while let Some(Item::Event(record)) = items.next().await.transpose().expect("read") {
                 order.push((record.offset, record.key));
             }
             orders.push(order);
@@ -147,7 +158,7 @@ async fn a_read_sees_every_acknowledged_append() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_conditional_append_holds_only_while_its_key_is_unchanged() {
+async fn a_conflict_names_the_keys_newest_offset() {
     let sim = logged().await;
     let log = sim.log_as(&Principal::Operator);
     let put = Put {
@@ -243,8 +254,8 @@ async fn a_keys_newest_event_is_its_value_and_a_removal_unbinds_it() {
     let newest = log.get(&NOTES, "a").await.expect("the log answers");
     assert_eq!(newest.and_then(|record| record.value), Some(vec![2]));
     log.append(vec![removal]).await.expect("appended");
-    let keys = log.keys(&NOTES, None, 8).await.expect("the log answers");
-    assert_eq!(keys, Vec::<String>::new());
+    let newest = log.get(&NOTES, "a").await.expect("the log answers");
+    assert_eq!(newest.map(|record| record.value), Some(None));
     let values: Vec<_> = sim
         .records(&NOTES)
         .await
@@ -351,7 +362,7 @@ async fn each_event_is_stamped_with_its_author_and_the_logs_time() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_subscription_yields_held_events_then_live_then_appends() {
+async fn a_subscription_yields_the_topic_as_it_stood_then_a_bookmark_then_each_batch() {
     let sim = logged().await;
     let log = sim.log_as(&Principal::Operator);
     let put = Put {
@@ -364,46 +375,186 @@ async fn a_subscription_yields_held_events_then_live_then_appends() {
         .append(vec![put.clone(), put.clone()])
         .await
         .expect("appended");
-    let offset = |item: Option<log::Result<Item>>| match item.expect("an item").expect("an event") {
-        Item::Record(record) => Some(record.offset),
-        Item::Live => None,
+    let mut items = log.subscription(&NOTES, None, Start::All);
+    let mut offset = async || match items.next().await.expect("an item").expect("admitted") {
+        Item::Event(record) => Ok(record.offset),
+        Item::Bookmark(offset) => Err(offset >= held.end),
     };
-    let mut items = Box::pin(log.subscribe(&NOTES, Offset::default()));
-    let read = [
-        offset(items.next().await),
-        offset(items.next().await),
-        offset(items.next().await),
-    ];
-    assert_eq!(read, [Some(held.start), Some(held.start.next()), None]);
+    let stood = [offset().await, offset().await, offset().await];
+    assert_eq!(stood, [Ok(held.start), Ok(held.start.next()), Err(true)]);
     let appended = log.append(vec![put]).await.expect("appended").start;
-    assert_eq!(offset(items.next().await), Some(appended));
+    assert_eq!([offset().await, offset().await], [Ok(appended), Err(true)]);
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_table_is_the_fold_of_its_topic() {
+async fn a_newest_subscription_never_yields_an_event_its_batch_replaces() {
     let sim = logged().await;
     let log = sim.log_as(&Principal::Operator);
-    let puts = [
-        ("a", Some("one")),
-        ("b", Some("one")),
-        ("a", Some("two")),
-        ("b", None),
-        ("c", Some("three")),
-    ];
-    let puts = puts.map(|(key, value)| Put {
+    let put = |key: &str, value| Put {
         topic: NOTES,
         key: key.to_owned(),
-        value: value.map(schema::encode),
+        value: Some(vec![value]),
         when: None,
-    });
-    log.append(puts.to_vec()).await.expect("appended");
-    let table = log.table::<String>(&NOTES).await.expect("the log answers");
-    let table = table.borrow();
-    let rows: Vec<_> = table
-        .iter()
-        .map(|(key, record)| (key, record.value.as_deref()))
-        .collect();
-    assert_eq!(rows, [("a", Some("two")), ("c", Some("three"))]);
+    };
+    let held = vec![put("a", 1), put("b", 1), put("a", 2)];
+    log.append(held).await.expect("appended");
+    let mut items = log.subscription(&NOTES, None, Start::Newest);
+    let mut value = async || match items.next().await.expect("an item").expect("admitted") {
+        Item::Event(record) => Some((record.key, record.value)),
+        Item::Bookmark(_) => None,
+    };
+    let event = |key: &str, value| Some((key.to_owned(), Some(vec![value])));
+    let stood = [value().await, value().await, value().await];
+    assert_eq!(stood, [event("b", 1), event("a", 2), None]);
+    let batch = vec![put("a", 3), put("c", 1), put("a", 4)];
+    log.append(batch).await.expect("appended");
+    let batch = [value().await, value().await, value().await];
+    assert_eq!(batch, [event("c", 1), event("a", 4), None]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fold_resumed_after_any_offset_equals_the_fold_from_the_start() {
+    for seed in seeds() {
+        for keep in [Retention::Forever, Retention::Period(60), Retention::Compact] {
+            let sim = Sim::builder(LOCKET).seed(seed).release(&[]).start().await;
+            sim.declare(|declaration| {
+                declaration.topics.insert(NOTES, keep);
+            })
+            .await;
+            let grants = Grants {
+                topics: BTreeMap::from([(NOTES, BTreeSet::from([Use::Read]))]),
+                ..Grants::default()
+            };
+            let reader = Component {
+                grants,
+                ..sim.guest("probe", &[GUEST])
+            };
+            let reader = Principal::Component(sim.place("reader", reader).await);
+            let log = sim.log_as(&Principal::Operator);
+            let mut resumed = sim.log_as(&reader).subscription(&NOTES, None, Start::Newest);
+            let (mut folded, mut newest) = (Table::<u8>::default(), None);
+            for append in 0..=APPENDS {
+                if append == seed % APPENDS {
+                    if let Some(newest) = newest {
+                        resumed.reach(&mut folded, newest).await.expect("admitted");
+                    }
+                    sim.partition(&GUEST, &CLOUD);
+                }
+                let put = Put {
+                    topic: NOTES,
+                    key: ["a", "b", "c"][usize::try_from(append % 3).expect("small")].to_owned(),
+                    value: (append % 4 != 3).then(|| vec![u8::try_from(append).expect("small")]),
+                    when: None,
+                };
+                newest = Some(log.append(vec![put]).await.expect("appended").start);
+                tokio::time::sleep(BETWEEN).await;
+            }
+            sim.heal(&GUEST, &CLOUD);
+            let newest = newest.expect("appended");
+            resumed.reach(&mut folded, newest).await.expect("admitted");
+            let mut whole = Table::<u8>::default();
+            let mut fresh = log.subscription(&NOTES, None, Start::Newest);
+            fresh.reach(&mut whole, newest).await.expect("admitted");
+            let rows = |table: &Table<u8>| -> Vec<_> {
+                let rows = table.iter();
+                rows.map(|(key, record)| (key.to_owned(), record.clone())).collect()
+            };
+            assert_eq!(rows(&folded), rows(&whole), "{keep:?} under seed {seed}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscription_outlasts_the_loss_of_a_log_host_without_a_repeat() {
+    for seed in seeds() {
+        let sim = Sim::builder(LOGS).seed(seed).release(&[]).start().await;
+        let log = sim.log_as(&Principal::Operator);
+        let mut items = log.subscription(&Diagnostic::TOPIC, None, Start::All);
+        let mut read = Vec::new();
+        for (lost, writer) in [(GUEST, CLOUD), (CLOUD, STORE), (STORE, GUEST)] {
+            sim.stop(&lost).await;
+            tokio::time::sleep(ELECTED).await;
+            let line = Diagnostic {
+                host: writer.clone(),
+                component: Name::from_static("kernel"),
+                line: lost.to_string(),
+            };
+            let lines = sim.kernel(&writer).log().topic::<Diagnostic>();
+            let appended = lines.publish(&line).await.expect("acknowledged");
+            while read.last() != Some(&appended) {
+                let item = items.next().await.expect("an item").expect("admitted");
+                if let Item::Event(record) = item {
+                    read.push(record.offset);
+                }
+            }
+            sim.start(&lost).await;
+            tokio::time::sleep(ELECTED).await;
+        }
+        let held = sim.records(&Diagnostic::TOPIC).await.into_iter();
+        assert_eq!(read, held.map(|record| record.offset).collect::<Vec<_>>());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscription_ends_rejected_once_its_grant_is_withdrawn() {
+    let sim = logged().await;
+    let grants = Grants {
+        topics: BTreeMap::from([(NOTES, BTreeSet::from([Use::Read]))]),
+        ..Grants::default()
+    };
+    let reader = Component {
+        grants,
+        ..sim.guest("probe", &[CLOUD])
+    };
+    let reader = Principal::Component(sim.place("reader", reader).await);
+    let mut items = sim.log_as(&reader).subscription(&NOTES, None, Start::All);
+    assert_matches!(items.next().await, Some(Ok(Item::Bookmark(_))));
+    sim.declare(|declaration| {
+        let reader = declaration.components.get_mut("reader");
+        reader.expect("placed").grants.topics.clear();
+    })
+    .await;
+    assert_matches!(
+        items.next().await,
+        Some(Err(log::Error::PermissionDenied { author, topic, how: Use::Read }))
+            if author == reader && topic == NOTES
+    );
+    assert_matches!(items.next().await, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_append_is_folded_once_the_table_reaches_its_offset() {
+    let sim = logged().await;
+    let log = sim.log_as(&Principal::Operator);
+    let mut notes = log.subscription(&NOTES, None, Start::Newest);
+    let mut table = Table::<u8>::default();
+    let put = Put {
+        topic: NOTES,
+        key: "a".to_owned(),
+        value: Some(vec![7]),
+        when: None,
+    };
+    let appended = log.append(vec![put]).await.expect("appended").start;
+    notes.reach(&mut table, appended).await.expect("admitted");
+    let folded = table.get("a").map(|record| (record.offset, record.value));
+    assert_eq!(folded, Some((appended, Some(7))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_value_past_its_limit_is_rejected() {
+    let sim = logged().await;
+    let log = sim.log_as(&Principal::Operator);
+    let put = |bytes| Put {
+        topic: NOTES,
+        key: "a".to_owned(),
+        value: Some(vec![0; bytes]),
+        when: None,
+    };
+    assert_matches!(log.append(vec![put(VALUE)]).await, Ok(_));
+    assert_matches!(
+        log.append(vec![put(VALUE + 1)]).await,
+        Err(log::Error::Rejected(_))
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -458,13 +609,12 @@ async fn a_period_topic_drops_events_older_than_its_period() {
         when: None,
     };
     log.append(vec![new]).await.expect("appended");
-    let keys: Vec<_> = sim
-        .records(&NOTES)
-        .await
-        .into_iter()
-        .map(|record| record.key)
-        .collect();
-    assert_eq!(keys, ["new"]);
+    let records = sim.records(&NOTES).await.into_iter();
+    let kept: Vec<_> = records.map(|record| (record.key, record.value)).collect();
+    assert_eq!(
+        kept,
+        [("old".to_owned(), None), ("new".to_owned(), Some(vec![1]))]
+    );
 }
 
 #[tokio::test(start_paused = true)]

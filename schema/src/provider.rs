@@ -4,8 +4,10 @@
 //! Every provider's interface names the [`Account`] a request reaches, and plans and applies in
 //! the shared [`Change`] and [`Outcome`] of `locket:provider/types`, each over a [`Resource`], a
 //! thing an account holds as a plan shows it. A plan reads an account and returns the changes
-//! that make it hold what is stated; an apply plans again and makes each change consented to
-//! that the plan still holds. `locket:machine/provider` ([`machine`]), `locket:dns/provider`
+//! that make it hold what is stated; an apply plans again and makes the one change consented to
+//! where the plan still holds it. `locket:machine/provider`'s apply carries, as the request's one
+//! stream, the image a change that makes a machine makes its disk from, and an empty stream for
+//! any other change. `locket:machine/provider` ([`machine`]), `locket:dns/provider`
 //! ([`dns`]), `locket:bucket/provider` ([`bucket`]) and `locket:account/provider` ([`account`])
 //! each plan and apply what they state, its [`Stated`]; `locket:machine/provider` also
 //! lists the machines it made ([`machine::Machines`]), `locket:bucket/provider` what a bucket's
@@ -78,15 +80,15 @@ pub use bindings::locket::provider::types::{Account, Change, Outcome, Resource, 
 pub trait Stated: Clone {
     /// The interface's `plan`: the changes that make the account hold what is stated.
     type Plan: Request<Response = Vec<Change>> + Clone;
-    /// The interface's `apply`: plans again and makes each change consented to that the plan
-    /// holds.
-    type Apply: Request<Response = Vec<Outcome>> + Clone;
+    /// The interface's `apply`: plans again and makes the change consented to where the plan
+    /// holds it.
+    type Apply: Request<Response = Outcome> + Clone;
 
     /// Returns the plan of `self` in `account`.
     fn plan(self, account: Account) -> Self::Plan;
 
-    /// Returns the apply of `self` in `account`, making the changes of `consented`.
-    fn apply(self, account: Account, consented: Vec<Change>) -> Self::Apply;
+    /// Returns the apply of `self` in `account`, making `consented`.
+    fn apply(self, account: Account, consented: Change) -> Self::Apply;
 }
 
 impl Stated for Vec<machine::Machine> {
@@ -100,7 +102,7 @@ impl Stated for Vec<machine::Machine> {
         }
     }
 
-    fn apply(self, account: Account, consented: Vec<Change>) -> machine::Apply {
+    fn apply(self, account: Account, consented: Change) -> machine::Apply {
         machine::Apply {
             account,
             machines: self,
@@ -120,7 +122,7 @@ impl Stated for Vec<dns::Record> {
         }
     }
 
-    fn apply(self, account: Account, consented: Vec<Change>) -> dns::Apply {
+    fn apply(self, account: Account, consented: Change) -> dns::Apply {
         dns::Apply {
             account,
             records: self,
@@ -140,7 +142,7 @@ impl Stated for Vec<bucket::Bucket> {
         }
     }
 
-    fn apply(self, account: Account, consented: Vec<Change>) -> bucket::Apply {
+    fn apply(self, account: Account, consented: Change) -> bucket::Apply {
         bucket::Apply {
             account,
             buckets: self,
@@ -157,7 +159,7 @@ impl Stated for () {
         account::Plan { account }
     }
 
-    fn apply(self, account: Account, consented: Vec<Change>) -> account::Apply {
+    fn apply(self, account: Account, consented: Change) -> account::Apply {
         account::Apply { account, consented }
     }
 }

@@ -359,7 +359,9 @@ pub(crate) async fn follow(
         };
         loop {
             let standings = tables.standings(declaration).into_iter();
-            let standings = standings.map(|(host, (standing, _))| (host, standing)).collect();
+            let standings: BTreeMap<Name, Standing> = standings
+                .map(|(host, (standing, _))| (host, standing))
+                .collect();
             let (lines, exit) = following.fold(&standings, unmade, moved.elapsed());
             if !lines.is_empty() {
                 moved = Instant::now();
@@ -621,7 +623,8 @@ mod tests {
     #[test]
     fn a_failed_host_makes_the_verdict_failed() {
         let failed = Standing::Reverted(SwitchError::Unconfirmed);
-        let marks = |standings: &[Standing]| standings.iter().map(Standing::mark).collect::<Vec<_>>();
+        let marks =
+            |standings: &[Standing]| standings.iter().map(Standing::mark).collect::<Vec<_>>();
         let verdicts = [
             verdict(marks(&[Standing::Runs, failed.clone()])),
             verdict(marks(&[Standing::Runs, Standing::Runs])),

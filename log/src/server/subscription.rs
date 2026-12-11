@@ -94,7 +94,7 @@ impl Inner {
         };
         let mut page = Some(admitted);
         while let Some(read) = page {
-            if answers.send(encode(&read).into()).await.is_err() {
+            if answers.send(encode(&read).as_slice()).await.is_err() {
                 return;
             }
             page = tokio::select! {
@@ -170,9 +170,10 @@ impl Reading {
         let indexed = self.first && asked.start == Start::Newest;
         let batch = blocking(|| {
             let cut = self.inner.machine.cut(&asked.topic)?;
-            let cursor = match indexed {
-                true => cut.newest(asked.key.as_deref(), from)?,
-                false => Cursor::From(from),
+            let cursor = if indexed {
+                cut.newest(asked.key.as_deref(), from)?
+            } else {
+                Cursor::From(from)
             };
             Ok((cut, cursor))
         });

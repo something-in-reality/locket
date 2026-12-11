@@ -79,7 +79,11 @@ pub(crate) fn steps(
         (Class::from(platform) == Class::Nixos).then_some(platform)
     };
     let images: BTreeSet<Platform> = makes.keys().filter_map(nixos).collect();
-    steps.extend(images.into_iter().map(|platform| (Step::Image(platform), BTreeSet::new())));
+    steps.extend(
+        images
+            .into_iter()
+            .map(|platform| (Step::Image(platform), BTreeSet::new())),
+    );
     for asked in changing(&plan.machines) {
         let made = makes.iter().filter(|(_, by)| **by == asked);
         let images = made.filter_map(|(host, _)| nixos(host)).map(Step::Image);
@@ -89,10 +93,13 @@ pub(crate) fn steps(
         steps.push((Step::Buckets(asked.clone()), BTreeSet::new()));
     }
     if changing(&plan.records).next().is_some() || !plan.pending.is_empty() {
-        let awaited = plan.pending.iter().map(|pending| match makes.get(&pending.host) {
-            Some(asked) => machines(asked),
-            None => Step::Hand(pending.host.clone()),
-        });
+        let awaited = plan
+            .pending
+            .iter()
+            .map(|pending| match makes.get(&pending.host) {
+                Some(asked) => machines(asked),
+                None => Step::Hand(pending.host.clone()),
+            });
         steps.push((Step::Records, awaited.collect()));
     }
     for asked in changing(&plan.accounts) {
@@ -114,7 +121,10 @@ pub(crate) fn steps(
         steps.push((copy.clone(), BTreeSet::from([Step::Hand(builder.clone())])));
         copies.insert(copy);
     }
-    let published = observed.running.as_ref().is_some_and(|running| running.published);
+    let published = observed
+        .running
+        .as_ref()
+        .is_some_and(|running| running.published);
     if signs || !published {
         let needs = copies.iter().cloned().chain([Step::Sign]);
         steps.push((Step::Publish, needs.collect()));
@@ -136,7 +146,7 @@ fn changing<S>(plans: &[Planned<S>]) -> impl Iterator<Item = &Asked> {
 
 /// Returns the hosts of `declaration` that have not answered, in `kept`, that they keep its
 /// serial: those it is handed to.
-pub(crate) fn behind(declaration: &Declaration, kept: &BTreeMap<Name, Option<u64>>) -> Vec<Name> {
+fn behind(declaration: &Declaration, kept: &BTreeMap<Name, Option<u64>>) -> Vec<Name> {
     let current = |host: &Name| kept.get(host).copied().flatten() == Some(declaration.serial);
     let hosts = declaration.hosts.keys();
     hosts.filter(|host| !current(host)).cloned().collect()
@@ -150,7 +160,9 @@ pub(crate) fn next<'s>(
     made: &BTreeMap<Step, bool>,
 ) -> Option<&'s Step> {
     let ready = |needs: &BTreeSet<Step>| needs.iter().all(|need| made.get(need) == Some(&true));
-    let taken = steps.iter().find(|(step, needs)| !made.contains_key(step) && ready(needs));
+    let taken = steps
+        .iter()
+        .find(|(step, needs)| !made.contains_key(step) && ready(needs));
     taken.map(|(step, _)| step)
 }
 
@@ -181,9 +193,7 @@ mod tests {
     use schema::provider::{Account, Change, Resource, machine};
     use schema::test::{CLOUD, GUEST, HOSTNAME, LAPTOP, LOCKET};
 
-    use super::Step::{
-        Ask, Buckets, Copy, Follow, Hand, Image, Machines, Publish, Records, Sign,
-    };
+    use super::Step::{Ask, Buckets, Copy, Follow, Hand, Image, Machines, Publish, Records, Sign};
     use super::{Step, exit, next, steps};
     use crate::deploy::{Consent, Observed};
     use crate::plan::{Asked, Plan, Planned};
@@ -312,11 +322,17 @@ mod tests {
     #[test]
     fn a_deploy_asks_only_where_it_changes_something() {
         let observed = observed();
-        let running = observed.running.as_ref().map(|running| &running.declaration);
+        let running = observed
+            .running
+            .as_ref()
+            .map(|running| &running.declaration);
         let (same, changed) = (plan(running, 2), plan(None, 2));
         let asks = |plan: &Plan, consent: Consent| {
             let steps = steps(plan, &observed, consent);
-            steps.into_iter().map(|(step, _)| step).find(|step| matches!(step, Ask(_)))
+            steps
+                .into_iter()
+                .map(|(step, _)| step)
+                .find(|step| matches!(step, Ask(_)))
         };
         let question = Ask("make these changes?".to_owned());
         let asked = [
@@ -349,7 +365,10 @@ mod tests {
     fn an_unchanged_declaration_is_not_signed_again() {
         let mut observed = observed();
         observed.serials.insert(LAPTOP, None);
-        let running = observed.running.as_ref().map(|running| &running.declaration);
+        let running = observed
+            .running
+            .as_ref()
+            .map(|running| &running.declaration);
         let steps = steps(&plan(running, 2), &observed, Consent::Ask);
         let expected = vec![
             (Hand(LAPTOP), set([])),
@@ -366,7 +385,10 @@ mod tests {
         if let Some(running) = &mut observed.running {
             running.published = false;
         }
-        let running = observed.running.as_ref().map(|running| &running.declaration);
+        let running = observed
+            .running
+            .as_ref()
+            .map(|running| &running.declaration);
         let steps = needs(&steps(&plan(running, 2), &observed, Consent::Yes));
         let publish = steps.get(&Publish);
         assert_eq!(publish, Some(&set([Copy(GUEST), Copy(LAPTOP)])));
@@ -379,7 +401,10 @@ mod tests {
             rejected: true,
             ..observed()
         };
-        let running = observed.running.as_ref().map(|running| &running.declaration);
+        let running = observed
+            .running
+            .as_ref()
+            .map(|running| &running.declaration);
         let steps = steps(&plan(running, 2), &observed, Consent::Ask);
         let expected = vec![
             (Ask("make these changes?".to_owned()), set([])),
@@ -406,7 +431,10 @@ mod tests {
         let image = Image(Platform::Aarch64Linux);
         assert_eq!(steps.get(&image), Some(&set([])));
         assert_eq!(steps.get(&Machines(account.clone())), Some(&set([image])));
-        assert_eq!(steps.get(&Hand(CLOUD)), Some(&set([Sign, Machines(account)])));
+        assert_eq!(
+            steps.get(&Hand(CLOUD)),
+            Some(&set([Sign, Machines(account)]))
+        );
     }
 
     #[test]
@@ -440,7 +468,10 @@ mod tests {
             (Follow, true),
         ]);
         assert_eq!(made, expected);
-        assert_eq!(exit(&steps, &made, &plan, Some(Exit::Converged)), Exit::Failed);
+        assert_eq!(
+            exit(&steps, &made, &plan, Some(Exit::Converged)),
+            Exit::Failed
+        );
     }
 
     #[test]

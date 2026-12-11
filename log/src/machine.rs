@@ -1198,3 +1198,117 @@ fn offset_of(bytes: &[u8]) -> io::Result<Offset> {
 fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
+
+#[cfg(test)]
+mod tests {
+    use schema::{Name, Placement};
+
+    use super::*;
+    use crate::consensus::Member;
+
+    /// The topic the tests append to.
+    const NOTES: TopicName = TopicName::from_static("test:notes@1");
+
+    /// Returns the machine of a new store, and the directory that holds it.
+    fn machine() -> (Machine, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("a directory");
+        let db = Database::builder(dir.path().join("store")).open();
+        let machine = Machine::open(db.expect("a store"), dir.path());
+        (machine.expect("a machine"), dir)
+    }
+
+    /// Applies `commands` to `machine` as its first entries.
+    fn apply(machine: &Machine, commands: impl IntoIterator<Item = Command>) {
+        let member = || Member {
+            host: String::from("cloud"),
+            store: 0,
+        };
+        let entries = commands.into_iter().zip(1..).map(|(command, index)| {
+            let id = openraft::testing::log_id::<Types>(1, member(), index);
+            (Entry::new(id, EntryPayload::Normal(command)), None)
+        });
+        machine.apply_all(entries.collect()).expect("applied");
+    }
+
+    /// Returns the append of an event of each of `keys`, each key its own value, stamped `time`.
+    fn append(time: u64, keys: &[&str]) -> Command {
+        let put = |key: &&str| Put {
+            topic: NOTES,
+            key: (*key).to_owned(),
+            value: Some(key.as_bytes().to_vec()),
+            when: None,
+        };
+        Command::Append {
+            author: Principal::Operator,
+            time,
+            puts: keys.iter().map(put).collect(),
+        }
+    }
+
+    /// Returns each event `machine` holds of the topic, from `from`.
+    fn held(machine: &Machine, from: u64) -> Vec<Record> {
+        let cut = machine.cut(&NOTES).expect("a cut");
+        let page = cut.page(Cursor::From(Offset::from(from)), None, false);
+        let (events, next) = page.expect("a page");
+        assert!(next.is_none());
+        events
+    }
+
+    /// Returns the event of the topic at `offset`: `key`'s, its value the key or none, as
+    /// `author`'s at `time`.
+    fn event(offset: u64, key: &str, valued: bool, author: &Principal, time: u64) -> Record {
+        Record {
+            topic: NOTES,
+            offset: Offset::from(offset),
+            key: key.to_owned(),
+            value: valued.then(|| key.as_bytes().to_vec()),
+            author: author.clone(),
+            time,
+        }
+    }
+
+    #[test]
+    fn compaction_keeps_the_newest_event_of_every_key_the_empty_key_included() {
+        let (machine, _dir) = machine();
+        let compact = Command::Retention {
+            topic: NOTES,
+            keep: Retention::Compact,
+        };
+        apply(&machine, [append(1, &["a", "", "a"]), compact, append(2, &[""])]);
+        let operator = Principal::Operator;
+        let newest = [event(2, "a", true, &operator, 1), event(3, "", true, &operator, 2)];
+        assert_eq!(held(&machine, 0), newest);
+    }
+
+    #[test]
+    fn expiring_a_keys_newest_event_appends_its_removal() {
+        let (machine, _dir) = machine();
+        let log = Principal::Component(Placement {
+            component: Name::from_static("log"),
+            host: Name::from_static("cloud"),
+        });
+        let expire = |before, time| Command::Expire {
+            topic: NOTES,
+            before,
+            author: log.clone(),
+            time,
+        };
+        apply(&machine, [append(1, &["a"]), append(5, &["b"]), expire(3, 9)]);
+        let kept = event(1, "b", true, &Principal::Operator, 5);
+        assert_eq!(held(&machine, 0), [kept, event(2, "a", false, &log, 9)]);
+    }
+
+    #[test]
+    fn a_removal_expires_with_nothing_appended() {
+        let (machine, _dir) = machine();
+        let expire = |before, time| Command::Expire {
+            topic: NOTES,
+            before,
+            author: Principal::Operator,
+            time,
+        };
+        apply(&machine, [append(1, &["a"]), expire(3, 9), expire(12, 20)]);
+        assert_eq!(held(&machine, 0), []);
+        assert_eq!(machine.cut(&NOTES).expect("a cut").end, Offset::from(2));
+    }
+}

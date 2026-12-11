@@ -1,17 +1,31 @@
-//! What reading a topic yields: an [`Item`] of a subscription, a [`Table`] folded from one, and
-//! [`Topic`], one of locket's topics read and written as its event's type.
+//! The reads [`Subscription`](crate::Subscription) replaces, for the callers not yet moved to
+//! it: a topic's keys, its events from an offset as an [`Item`], and a [`Table`] kept current.
 
-use std::collections::BTreeMap;
-use std::fmt;
-use std::marker::PhantomData;
+use std::collections::{BTreeMap, VecDeque};
+use std::pin::pin;
+use std::time::Duration;
 
-use futures::{Stream, StreamExt as _};
+use futures::stream::{self, Stream};
+use futures::StreamExt as _;
+use schema::TopicName;
 use serde::de::DeserializeOwned;
 use tokio::sync::watch;
 
 use crate::client::Log;
 use crate::error::{Error, Result};
-use crate::event::{Offset, Put, Record};
+use crate::event::{Offset, Record};
+use crate::topic::Topic;
+use crate::wire::Operation;
+
+/// The most events one read of a subscription takes.
+const PAGE: usize = 256;
+
+/// The wait before a table subscribes again after its first transient failure; it doubles with
+/// each failure after, up to [`LONGEST`].
+const FIRST: Duration = Duration::from_millis(100);
+
+/// The longest wait before a table subscribes again.
+const LONGEST: Duration = Duration::from_secs(10);
 
 /// What a subscription of a topic yields: an event, or that every event the topic held when it
 /// was subscribed has been yielded.
@@ -60,7 +74,7 @@ impl<V> Table<V> {
 impl<V: DeserializeOwned> Table<V> {
     /// Folds `event` in: its value binds its key, or its removal, or a value that is no `V`,
     /// unbinds it.
-    pub(crate) fn insert(&mut self, event: Record) {
+    fn insert(&mut self, event: Record) {
         self.end = self.end.max(event.offset.next());
         let key = event.key.clone();
         match event.decode::<V>() {
@@ -74,89 +88,109 @@ impl<V: DeserializeOwned> Table<V> {
     }
 }
 
-/// `E`'s topic, as one principal reaches it: its events read and written as `E`s.
-pub struct Topic<E> {
-    log: Log,
-    event: PhantomData<fn() -> E>,
-}
-
-impl<E> fmt::Debug for Topic<E> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Topic")
-            .field("log", &self.log)
-            .finish_non_exhaustive()
+impl Log {
+    /// Returns up to `limit` of the keys of `topic` whose newest event holds a value, in order,
+    /// after `after` where given; the empty key first, where an event with no key holds one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Log::get`].
+    pub async fn keys(
+        &self,
+        topic: &TopicName,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        let operation = Operation::Keys {
+            topic: topic.clone(),
+            after: after.map(str::to_owned),
+            limit,
+        };
+        self.call(operation, true).await
     }
-}
 
-impl<E> Clone for Topic<E> {
-    fn clone(&self) -> Self {
-        Topic {
-            log: self.log.clone(),
-            event: PhantomData,
+    /// Returns up to `limit` of the topic's events from `from`, in order.
+    async fn range(&self, topic: &TopicName, from: Offset, limit: usize) -> Result<Vec<Record>> {
+        let operation = Operation::Range {
+            topic: topic.clone(),
+            from,
+            limit,
+        };
+        self.call(operation, true).await
+    }
+
+    /// Waits for the topic's first event at or after `from`.
+    async fn next(&self, topic: &TopicName, from: Offset) -> Result<Record> {
+        loop {
+            let operation = Operation::Next {
+                topic: topic.clone(),
+                from,
+            };
+            if let Some(event) = self.call(operation, true).await? {
+                return Ok(event);
+            }
         }
+    }
+
+    /// Returns each event of `topic` from `from`, in order: those the topic holds, then
+    /// [`Item::Live`], then each as it is appended. It ends after the first error, which it
+    /// yields; a reader that outlasts a transient one subscribes again after the last event it
+    /// took.
+    pub fn subscribe(
+        &self,
+        topic: &TopicName,
+        from: Offset,
+    ) -> impl Stream<Item = Result<Item>> + Send + 'static + use<> {
+        let state = Ranged {
+            log: self.clone(),
+            topic: topic.clone(),
+            from,
+            read: VecDeque::new(),
+            held: false,
+            live: false,
+        };
+        stream::unfold(Some(state), |state| async move {
+            let mut state = state?;
+            match state.item().await {
+                Ok(item) => Some((Ok(item), Some(state))),
+                Err(error) => Some((Err(error), None)),
+            }
+        })
+    }
+
+    /// Returns the table of `topic`: each key's newest event whose value is a `V`, once the
+    /// events the topic holds are folded, then kept current while a receiver is held. After a
+    /// transient failure it subscribes again with backoff; after another it holds what it folded.
+    ///
+    /// # Errors
+    ///
+    /// As [`Log::get`], where the events the topic holds are not read.
+    pub async fn table<V>(&self, topic: &TopicName) -> Result<watch::Receiver<Table<V>>>
+    where
+        V: DeserializeOwned + Send + Sync + 'static,
+    {
+        let mut table = Table::default();
+        let mut events = Box::pin(self.subscribe(topic, Offset::default()));
+        while let Some(item) = events.next().await {
+            match item? {
+                Item::Record(event) => table.insert(event),
+                Item::Live => break,
+            }
+        }
+        let (sender, receiver) = watch::channel(table);
+        let (log, topic) = (self.clone(), topic.clone());
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                () = sender.closed() => {}
+                () = keep(&log, &topic, events, &sender) => {}
+            }
+        });
+        Ok(receiver)
     }
 }
 
 impl<E: schema::Event> Topic<E> {
-    /// Returns `E`'s topic, as `log` reaches it.
-    pub(crate) fn new(log: Log) -> Topic<E> {
-        Topic {
-            log,
-            event: PhantomData,
-        }
-    }
-
-    /// Returns the newest event of the empty key, where it holds a value: the newest event of a
-    /// topic whose events have no key.
-    ///
-    /// # Errors
-    ///
-    /// As [`Log::get`], and [`Error::Decode`] where the value is no `E`.
-    pub async fn newest(&self) -> Result<Option<Record<E>>>
-    where
-        E: schema::Event<Key = ()>,
-    {
-        self.read("").await
-    }
-
-    /// Returns the newest event of `key`, where it holds a value.
-    ///
-    /// # Errors
-    ///
-    /// As [`Log::get`], and [`Error::Decode`] where the value is no `E`.
-    pub async fn get(&self, key: &E::Key) -> Result<Option<Record<E>>>
-    where
-        E::Key: fmt::Display,
-    {
-        self.read(&key.to_string()).await
-    }
-
-    /// Publishes `event` as its key's newest, and returns its offset.
-    ///
-    /// # Errors
-    ///
-    /// As [`Log::append`].
-    pub async fn set(&self, event: &E) -> Result<Offset>
-    where
-        E::Key: fmt::Display,
-    {
-        let appended = self.log.append(vec![Put::set(event)]).await?;
-        Ok(appended.start)
-    }
-
-    /// Publishes `event` on a topic whose events have no key, and returns its offset.
-    ///
-    /// # Errors
-    ///
-    /// As [`Log::append`].
-    pub async fn publish(&self, event: &E) -> Result<Offset>
-    where
-        E: schema::Event<Key = ()>,
-    {
-        let appended = self.log.append(vec![Put::publish(event)]).await?;
-        Ok(appended.start)
-    }
-
     /// Returns each event of the topic from `from` as an `E`, as [`Log::subscribe`] does; an
     /// event whose value is no `E` ends it with [`Error::Decode`].
     pub fn subscribe(
@@ -183,13 +217,84 @@ impl<E: schema::Event> Topic<E> {
     {
         self.log.table(&E::TOPIC).await
     }
+}
 
-    /// Returns the newest event of `key`, where it holds a value.
-    async fn read(&self, key: &str) -> Result<Option<Record<E>>> {
-        let Some(event) = self.log.get(&E::TOPIC, key).await? else {
-            return Ok(None);
-        };
-        let event = event.decode::<E>().map_err(Error::Decode)?;
-        Ok(event.value.is_some().then_some(event))
+/// A subscription's place in its topic: the events read and not yet yielded, and whether the
+/// events the topic held are read and yielded.
+struct Ranged {
+    log: Log,
+    topic: TopicName,
+    /// The offset the next read begins at.
+    from: Offset,
+    read: VecDeque<Record>,
+    /// Whether the last page read held every event the topic held.
+    held: bool,
+    /// Whether [`Item::Live`] is yielded.
+    live: bool,
+}
+
+impl Ranged {
+    /// Returns the next item: an event read, [`Item::Live`] once those the topic held are
+    /// yielded, or the next event appended.
+    async fn item(&mut self) -> Result<Item> {
+        loop {
+            if let Some(event) = self.read.pop_front() {
+                self.from = event.offset.next();
+                return Ok(Item::Record(event));
+            }
+            if self.live {
+                let event = self.log.next(&self.topic, self.from).await?;
+                self.from = event.offset.next();
+                return Ok(Item::Record(event));
+            }
+            if self.held {
+                self.live = true;
+                return Ok(Item::Live);
+            }
+            let page = self.log.range(&self.topic, self.from, PAGE).await?;
+            self.held = page.len() < PAGE;
+            self.read.extend(page);
+        }
     }
+}
+
+/// Folds into `table` each event of `topic` that `events`, a subscription of it, yields, and
+/// subscribes again after the last event folded once a transient failure ends it, with backoff.
+/// Returns after any other failure.
+async fn keep<V: DeserializeOwned>(
+    log: &Log,
+    topic: &TopicName,
+    events: impl Stream<Item = Result<Item>>,
+    table: &watch::Sender<Table<V>>,
+) {
+    let mut failures = 0;
+    let mut ended = fold(events, table, &mut failures).await;
+    while ended.is_transient() {
+        failures += 1;
+        tokio::time::sleep(crate::backoff(FIRST, LONGEST, failures)).await;
+        let from = table.borrow().end();
+        ended = fold(log.subscribe(topic, from), table, &mut failures).await;
+    }
+    tracing::warn!(%topic, error = %ended, "table no longer follows its topic");
+}
+
+/// Folds into `table` each event `events` yields, and returns the error that ends it; clears
+/// `failures` at each event.
+async fn fold<V: DeserializeOwned>(
+    events: impl Stream<Item = Result<Item>>,
+    table: &watch::Sender<Table<V>>,
+    failures: &mut u32,
+) -> Error {
+    let mut events = pin!(events);
+    while let Some(item) = events.next().await {
+        match item {
+            Ok(Item::Record(event)) => {
+                *failures = 0;
+                table.send_modify(|table| table.insert(event));
+            }
+            Ok(Item::Live) => {}
+            Err(error) => return error,
+        }
+    }
+    Error::unavailable("the subscription ended")
 }

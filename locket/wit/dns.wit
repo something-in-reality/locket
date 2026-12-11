@@ -47,7 +47,7 @@ interface types {
 }
 
 /// The DNS records of the locket's hostnames in a zone, which a provider publishes in its account:
-/// plan, then apply.
+/// plan, then apply each change.
 ///
 /// A provider changes only what it made for this locket.
 interface provider {
@@ -60,7 +60,7 @@ interface provider {
     /// where it holds what is stated.
     plan: async func(account: account, records: list<%record>) -> result<list<change>, error>;
 
-    /// Plans `records` again and makes each change of `consented` the plan holds as consented,
-    /// in order; answers `left` for one it no longer holds.
-    apply: async func(account: account, records: list<%record>, consented: list<change>) -> result<list<outcome>, error>;
+    /// Plans `records` again and makes `consented` where the plan holds it as consented; answers
+    /// `left` where it does not.
+    apply: async func(account: account, records: list<%record>, consented: change) -> result<outcome, error>;
 }

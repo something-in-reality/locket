@@ -41,7 +41,13 @@
           (command "locket-gate" "gate.sh")
           (command "cg" "cg.sh")
         ];
-        env = workspace.wasmEnv // workspace.nativeEnv;
+        # tokio's unstable interfaces on this machine's target, in the shell alone: a test's runtime
+        # draws its randomness from a seed (`runtime::Builder::rng_seed`). The package builds
+        # tokio without them.
+        env = workspace.wasmEnv // workspace.nativeEnv // {
+          "CARGO_TARGET_${pkgs.stdenv.hostPlatform.rust.cargoEnvVarTarget}_RUSTFLAGS" =
+            "--cfg tokio_unstable";
+        };
         shellHook = ''
           export LOCKET_COMPONENTS="$PWD/target/components" LOCKET_FLAKE="path:$PWD"
         '';

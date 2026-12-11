@@ -182,13 +182,16 @@ enum Refused {
     /// The exchange's answer is not an access token.
     #[error("the token exchange's answer does not decode")]
     Decode(#[source] serde_json::Error),
+    /// The kernel issues the host no token.
+    #[error("the host's token is not issued")]
+    Unissued(#[source] schema::Error),
 }
 
 impl Exchange {
     /// Exchanges a token of the host's for an access token, and returns it with when it is
     /// exchanged again.
     async fn exchange(&self) -> Result<(Arc<GcpCredential>, Duration), Refused> {
-        let token = self.kernel.token(&self.audience);
+        let token = self.kernel.token(&self.audience).map_err(Refused::Unissued)?;
         let form = url::form_urlencoded::Serializer::new(String::new())
             .extend_pairs([
                 (

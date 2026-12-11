@@ -12,13 +12,16 @@
 //! declaration it follows. A [`Log`] is the log as one principal of any kernel reaches it.
 //!
 //! The logs of two kernels speak the protocol [`ALPN`] on the kernels' endpoints: one request
-//! per stream, to the host the declaration lists. A Raft RPC, a client's operation and an
-//! operation forwarded to the leader all go so. The kernel that accepts a stream names who
-//! opened it ([`Component::serve`]).
+//! per stream, to the host the declaration lists. A Raft RPC, a client's operation, an operation
+//! forwarded to the leader and a subscription all go so. The kernel that accepts a stream names
+//! who opened it ([`Component::serve`]).
 //!
-//! A topic is read one way, [`Log::subscribe`]: the events it holds, then [`Item::Live`], then
-//! each as it is appended. [`Log::table`] folds it to each key's newest event, kept current, and
-//! [`Topic`] reads and writes one of locket's topics as its event's type.
+//! The log has two verbs. [`Log::append`] appends a batch, each put conditional on its key's
+//! newest event where it states [`When`]. [`Log::subscription`] reads one topic, or one key of
+//! it, from a [`Start`]: the events it holds, a bookmark, then each batch appended and its
+//! bookmark, as [`schema::log::Item`]s. A [`schema::log::Table`] is the fold of a subscription,
+//! a point read is a key's subscription taken to its first bookmark, and [`Topic`] reads and
+//! writes one of locket's topics as its event's type.
 //!
 //! [`Component`] is `log` in a kernel: it follows the declaration it is told, opens the store on
 //! a `log` host, and serves `locket:keyvalue` to each importer ([`add_to_linker`]). [`tell`] tells
@@ -34,13 +37,16 @@ mod native;
 mod network;
 mod server;
 mod table;
+mod topic;
 mod wire;
 
-pub use crate::client::Log;
+pub use crate::client::{Log, Subscription};
 pub use crate::error::{Error, Result};
 pub use crate::event::{Offset, Put, Record, When};
 pub use crate::native::{Component, Context, View, add_to_linker, tell};
-pub use crate::table::{Item, Table, Topic};
+pub use crate::table::{Item, Table};
+pub use crate::topic::Topic;
+pub use schema::log::{Conflict, Start};
 
 /// Returns the wait after the `failures`th failure in a row: `first`, doubled with each failure
 /// after the first, up to `longest`.
@@ -63,4 +69,4 @@ pub(crate) fn backoff(
 }
 
 /// The ALPN of the protocol between the logs of two kernels.
-pub const ALPN: &[u8] = b"locket/log/1";
+pub const ALPN: &[u8] = b"locket/log/2";

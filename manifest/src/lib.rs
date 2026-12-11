@@ -98,16 +98,17 @@ impl<'a> Manifest<'a> {
     }
 
     /// Returns the DNS records of the hostnames, each pointing at each edge from the addresses
-    /// `addresses` holds of it; an edge `made` holds is pending.
+    /// `addresses` holds of it; an edge `awaited` holds, whose addresses are not yet observed, is
+    /// pending.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unaddressed`] for a name no edge has a public address of or is made,
+    /// Returns [`Error::Unaddressed`] for a name no edge has a public address of or is awaited,
     /// and [`Error::Unzoned`] for a record no zone holds.
     pub fn records(
         &self,
         addresses: &BTreeMap<Name, Vec<String>>,
-        made: &BTreeSet<Name>,
+        awaited: &BTreeSet<Name>,
     ) -> Result<Addressed, Error> {
         records::records(
             self.files,
@@ -115,7 +116,7 @@ impl<'a> Manifest<'a> {
             self.release,
             self.evaluated,
             addresses,
-            made,
+            awaited,
         )
     }
 }

@@ -257,6 +257,14 @@ impl Hosts {
             .collect()
     }
 
+    /// Returns the same hosts, whose [`Hosts::changed`] waits for a declaration after the one
+    /// held now.
+    pub(crate) fn watching(&self) -> Hosts {
+        let mut hosts = self.clone();
+        hosts.declaration.mark_unchanged();
+        hosts
+    }
+
     /// Returns once the declaration held changes; never once none can.
     pub(crate) async fn changed(&mut self) {
         if self.declaration.changed().await.is_err() {
@@ -297,7 +305,7 @@ impl Hosts {
         })?;
         let opened = self.endpoint.open(id.into(), crate::ALPN).await;
         let (mut requests, answers) = framed(opened.map_err(io::Error::other)?);
-        requests.send(request.to_vec().into()).await?;
+        requests.send(request).await?;
         Ok((requests, answers))
     }
 }
