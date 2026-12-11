@@ -18,9 +18,7 @@ use instant_acme::{
 };
 use locket::http as client;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
-use wasip3::clocks::monotonic_clock;
 
-use crate::plan::LEASE;
 use crate::{Error, order as failed};
 
 /// How long to wait between two polls of an order.
@@ -151,15 +149,13 @@ impl Pending {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Order`] where a request of the order fails, the
-    /// directory finds the order invalid, or it takes longer than
-    /// [`LEASE`].
+    /// Returns [`Error::Order`] where a request of the order fails, or the directory finds the
+    /// order invalid. It polls the order until it is issued: its caller bounds how long.
     pub(crate) async fn finish(
         mut self,
         name: &str,
         key: &impl rcgen::SigningKey,
     ) -> Result<String, Error> {
-        let deadline = monotonic_clock::now() + LEASE * 1_000_000_000;
         let mut authorizations = self.order.authorizations();
         while let Some(authorization) = authorizations.next().await {
             let mut authorization = authorization.map_err(failed("authorization unreadable"))?;
@@ -184,7 +180,7 @@ impl Pending {
             {
                 OrderStatus::Ready => break,
                 OrderStatus::Invalid => return Err(stopped("order", "order invalid")),
-                _ => pause(deadline).await?,
+                _ => locket::sleep(POLL).await,
             }
         }
         let mut params = rcgen::CertificateParams::new(vec![name.to_owned()])
@@ -203,23 +199,10 @@ impl Pending {
                 .map_err(failed("certificate unreadable"))?
             {
                 Some(chain) => return Ok(chain),
-                None => pause(deadline).await?,
+                None => locket::sleep(POLL).await,
             }
         }
     }
-}
-
-/// Waits [`POLL`].
-///
-/// # Errors
-///
-/// Returns [`Error::Order`] where `deadline`, a mark of the monotonic clock, has passed.
-async fn pause(deadline: u64) -> Result<(), Error> {
-    if monotonic_clock::now() >= deadline {
-        return Err(stopped("order", "order timed out"));
-    }
-    locket::sleep(POLL).await;
-    Ok(())
 }
 
 /// Returns the [`Error::Order`] of `step` that ended for `reason`.

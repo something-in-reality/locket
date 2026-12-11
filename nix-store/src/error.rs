@@ -27,24 +27,14 @@ pub enum Error {
     Fetch(#[source] Box<Error>),
 }
 
-impl Error {
+impl schema::Transient for Error {
     /// Returns whether what failed may succeed if done again: a request of locket that may be
     /// sent again, and a fetch ([`Error::Fetch`]).
-    pub fn is_transient(&self) -> bool {
+    fn is_transient(&self) -> bool {
         match self {
             Error::Locket(error) => error.is_transient(),
             Error::Fetch(_) => true,
             Error::Exited(_) | Error::Invalid { .. } => false,
-        }
-    }
-}
-
-impl From<Error> for schema::Error {
-    /// Returns `error` as a request answers it.
-    fn from(error: Error) -> schema::Error {
-        match error {
-            Error::Locket(error) => error,
-            error => schema::Error::of(&error, error.is_transient()),
         }
     }
 }

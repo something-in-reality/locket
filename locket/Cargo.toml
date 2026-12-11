@@ -26,6 +26,10 @@ thiserror.workspace = true
 wit-bindgen.workspace = true
 wasip3.workspace = true
 backon.workspace = true
+# A subscription's items, a `Stream`.
+futures.workspace = true
+# The error of an event that is not its topic's type.
+postcard.workspace = true
 tokio = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }

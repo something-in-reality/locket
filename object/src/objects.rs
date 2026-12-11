@@ -4,18 +4,35 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures::Stream;
 use log::{Log, Put, Record, Start, When};
 use schema::TopicName;
 use schema::declaration::Mode;
-use schema::log::Table;
+use schema::log::{Followed, Log as _, Subscription};
 use schema::object::Object;
 use tokio::io::AsyncRead;
 use tokio::sync::oneshot;
 
 use crate::{Error, Shared};
+
+/// How long a request's read of the log waits for it before the request answers `retry`.
+const READ: Duration = Duration::from_secs(10);
+
+/// Returns what `read`, a read of the log for a request, returns within [`READ`].
+///
+/// # Errors
+///
+/// Returns the error of `read`, or [`log::Error::Unavailable`] whose source is
+/// [`Elapsed`](tokio::time::error::Elapsed) once [`READ`] has passed.
+async fn within<T>(read: impl Future<Output = log::Result<T>>) -> Result<T, Error> {
+    match tokio::time::timeout(READ, read).await {
+        Ok(read) => read.map_err(Error::Log),
+        Err(elapsed) => Err(Error::Log(log::Error::Unavailable(Box::new(elapsed)))),
+    }
+}
 
 /// What one component reaches through `locket:blobstore`: the containers its grant states, read
 /// and written as that component's principal.
@@ -139,7 +156,9 @@ impl Objects {
         topic: &TopicName,
         name: &str,
     ) -> Result<Option<(Record, Object)>, Error> {
-        let Some(event) = self.log.newest(topic, name).await.map_err(Error::Log)? else {
+        let newest = Subscription::<Object, Log>::new(&self.log, topic, Some(name), Start::Newest);
+        let stood = within(async { newest.await?.stood().await }).await?;
+        let Some(event) = stood.into_iter().next_back() else {
             return Ok(None);
         };
         let Some(value) = &event.value else {
@@ -152,10 +171,13 @@ impl Objects {
     /// Returns the keys of `topic` that name an object, in order: the fold of the topic as it
     /// stands.
     async fn keys(&self, topic: &TopicName) -> Result<Vec<String>, Error> {
-        let mut newest = self.log.subscribe(topic, None, Start::Newest);
-        let mut stood = Table::<Object>::default();
-        newest.changed(&mut stood).await.map_err(Error::Log)?;
-        Ok(stood.iter().map(|(name, _)| name.to_owned()).collect())
+        let newest = Subscription::<Object, Log>::new(&self.log, topic, None, Start::Newest);
+        let stood = within(async { Followed::new(newest.await?).await }).await?;
+        Ok(stood
+            .table()
+            .iter()
+            .map(|(name, _)| name.to_owned())
+            .collect())
     }
 
     /// Appends `puts`, which state no condition, as the component's, every one or none.

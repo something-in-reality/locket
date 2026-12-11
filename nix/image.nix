@@ -1,7 +1,8 @@
-# The base image of each Linux platform, `packages.<system>.image`: NixOS with locket and no
-# credential, generic to every locket, as the raw GPT disk systemd-repart writes in the build
-# sandbox, compressed with zstd into `base-<system>.raw.zst`. It boots and runs `locketd`, which
-# takes systemd's credential `locket` (nixos.nix) and waits for its declaration.
+# The base image of the Linux platform `system`, which lib.outputs states as a locket's
+# `packages.<system>.image`: NixOS of the locket's nixpkgs with locket and no credential, generic
+# to every host of its platform, as the raw GPT disk systemd-repart writes in the build sandbox,
+# compressed with zstd into `base-<system>.raw.zst`. It boots and runs `locketd`, which takes
+# systemd's credential `locket` (nixos.nix) and waits for its declaration.
 #
 # The ESP holds systemd-boot at the fallback path, one entry booting the system, and its Linux
 # and initrd. No machine's credential is in it: systemd reads one by its own channels (nixos.nix).
@@ -10,148 +11,130 @@
 # writes systemd-boot-builder.py's own entries, and its garbage collection removes the image's
 # entry, Linux and initrd: each file of /EFI/nixos and each entry matching `nixos-.+\.conf` that
 # no generation's entry names.
-{ self, inputs, ... }:
-{
-  perSystem =
+{ self }:
+system:
+let
+  image =
     {
+      config,
       lib,
       pkgs,
-      system,
+      modulesPath,
       ...
     }:
     let
-      image =
-        {
-          config,
-          lib,
-          pkgs,
-          modulesPath,
-          ...
-        }:
-        let
-          toplevel = config.system.build.toplevel;
-          efiArch = pkgs.stdenv.hostPlatform.efiArch;
+      toplevel = config.system.build.toplevel;
+      efiArch = pkgs.stdenv.hostPlatform.efiArch;
 
-          kernel = "${config.boot.kernelPackages.kernel}/${config.system.boot.loader.kernelFile}";
-          initrd = "${config.system.build.initialRamdisk}/${config.system.boot.loader.initrdFile}";
+      kernel = "${config.boot.kernelPackages.kernel}/${config.system.boot.loader.kernelFile}";
+      initrd = "${config.system.build.initialRamdisk}/${config.system.boot.loader.initrdFile}";
 
-          # The entry that boots the system, with the prefix systemd-boot-builder.py names its own
-          # with.
-          entry = pkgs.writeText "nixos-generation-1.conf" ''
-            title ${config.system.nixos.distroName}
-            sort-key ${config.boot.loader.systemd-boot.sortKey}
-            version Generation 1
-            linux /EFI/nixos/kernel.efi
-            initrd /EFI/nixos/initrd.efi
-            options init=${toplevel}/init ${toString config.boot.kernelParams}
+      # The entry that boots the system, with the prefix systemd-boot-builder.py names its own
+      # with.
+      entry = pkgs.writeText "nixos-generation-1.conf" ''
+        title ${config.system.nixos.distroName}
+        sort-key ${config.boot.loader.systemd-boot.sortKey}
+        version Generation 1
+        linux /EFI/nixos/kernel.efi
+        initrd /EFI/nixos/initrd.efi
+        options init=${toplevel}/init ${toString config.boot.kernelParams}
+      '';
+
+      # /nix/var/nix of `persist`: the database of the system's closure, with each registration
+      # time fixed so equal systems build equal images, and the system profile's first
+      # generation. As nixpkgs' dockerTools builds a layer's database.
+      state =
+        pkgs.runCommand "nix-state"
+          {
+            nativeBuildInputs = [
+              pkgs.buildPackages.nix
+              pkgs.buildPackages.sqlite
+            ];
+          }
+          ''
+            export NIX_REMOTE=local?root=$PWD USER=nobody
+            nix-store --load-db < ${pkgs.closureInfo { rootPaths = [ toplevel ]; }}/registration
+            sqlite3 nix/var/nix/db/db.sqlite "UPDATE ValidPaths SET registrationTime = $SOURCE_DATE_EPOCH"
+            mkdir -p $out/profiles
+            mv nix/var/nix/db $out/db
+            ln -s ${toplevel} $out/profiles/system-1-link
+            ln -s system-1-link $out/profiles/system
           '';
+    in
+    {
+      imports = [ "${modulesPath}/image/repart.nix" ];
 
-          # /nix/var/nix of `persist`: the database of the system's closure, with each registration
-          # time fixed so equal systems build equal images, and the system profile's first
-          # generation. As nixpkgs' dockerTools builds a layer's database.
-          state =
-            pkgs.runCommand "nix-state"
-              {
-                nativeBuildInputs = [
-                  pkgs.buildPackages.nix
-                  pkgs.buildPackages.sqlite
-                ];
-              }
-              ''
-                export NIX_REMOTE=local?root=$PWD USER=nobody
-                nix-store --load-db < ${pkgs.closureInfo { rootPaths = [ toplevel ]; }}/registration
-                sqlite3 nix/var/nix/db/db.sqlite "UPDATE ValidPaths SET registrationTime = $SOURCE_DATE_EPOCH"
-                mkdir -p $out/profiles
-                mv nix/var/nix/db $out/db
-                ln -s ${toplevel} $out/profiles/system-1-link
-                ln -s system-1-link $out/profiles/system
-              '';
-        in
-        {
-          imports = [ "${modulesPath}/image/repart.nix" ];
+      nixpkgs.hostPlatform = system;
+      system.stateVersion = lib.trivial.release;
 
-          nixpkgs.hostPlatform = system;
-          system.stateVersion = lib.trivial.release;
+      # systemd-repart's CopyFiles= follows a source that is a symlink, so a store path that is
+      # a symlink would land as a copy of its target and fail its registered NAR hash. Each
+      # such path's CopyFiles= becomes a MakeSymlinks= of the same link.
+      system.build.image = lib.mkForce (
+        config.image.repart.image.overrideAttrs (previous: {
+          postPatch = (previous.postPatch or "") + ''
+            chmod -R u+w $amendedRepartDefinitionsDir
+            for definition in $amendedRepartDefinitionsDir/*.conf; do
+              while IFS= read -r line; do
+                source=''${line#CopyFiles=}
+                source=''${source%%:*}
+                if [[ $line == CopyFiles=/nix/store/* && -L $source ]]; then
+                  echo "MakeSymlinks=$source:$(readlink "$source")"
+                else
+                  echo "$line"
+                fi
+              done < "$definition" > "$definition.new"
+              mv "$definition.new" "$definition"
+            done
+          '';
+        })
+      );
 
-          # systemd-repart's CopyFiles= follows a source that is a symlink, so a store path that is
-          # a symlink would land as a copy of its target and fail its registered NAR hash. Each
-          # such path's CopyFiles= becomes a MakeSymlinks= of the same link.
-          system.build.image = lib.mkForce (
-            config.image.repart.image.overrideAttrs (previous: {
-              postPatch = (previous.postPatch or "") + ''
-                chmod -R u+w $amendedRepartDefinitionsDir
-                for definition in $amendedRepartDefinitionsDir/*.conf; do
-                  while IFS= read -r line; do
-                    source=''${line#CopyFiles=}
-                    source=''${source%%:*}
-                    if [[ $line == CopyFiles=/nix/store/* && -L $source ]]; then
-                      echo "MakeSymlinks=$source:$(readlink "$source")"
-                    else
-                      echo "$line"
-                    fi
-                  done < "$definition" > "$definition.new"
-                  mv "$definition.new" "$definition"
-                done
-              '';
-            })
-          );
-
-          image.repart = {
-            enable = true;
-            name = "base-${system}";
-            compression = {
-              enable = true;
-              algorithm = "zstd";
-              level = 19;
+      image.repart = {
+        enable = true;
+        name = "base-${system}";
+        compression = {
+          enable = true;
+          algorithm = "zstd";
+          level = 19;
+        };
+        # The targets' logical sector size.
+        sectorSize = 512;
+        partitions = {
+          "10-esp" = {
+            contents = {
+              "/EFI/BOOT/BOOT${lib.toUpper efiArch}.EFI".source =
+                "${config.systemd.package}/lib/systemd/boot/efi/systemd-boot${efiArch}.efi";
+              "/loader/entries/nixos-generation-1.conf".source = entry;
+              "/EFI/nixos/kernel.efi".source = kernel;
+              "/EFI/nixos/initrd.efi".source = initrd;
             };
-            # The targets' logical sector size.
-            sectorSize = 512;
-            partitions = {
-              "10-esp" = {
-                contents = {
-                  "/EFI/BOOT/BOOT${lib.toUpper efiArch}.EFI".source =
-                    "${config.systemd.package}/lib/systemd/boot/efi/systemd-boot${efiArch}.efi";
-                  "/loader/entries/nixos-generation-1.conf".source = entry;
-                  "/EFI/nixos/kernel.efi".source = kernel;
-                  "/EFI/nixos/initrd.efi".source = initrd;
-                };
-                repartConfig = {
-                  Type = "esp";
-                  Format = "vfat";
-                  Label = "esp";
-                  SizeMinBytes = "1G";
-                  SizeMaxBytes = "1G";
-                };
-              };
-              "20-persist" = {
-                storePaths = [ toplevel ];
-                contents = {
-                  "/nix/var/nix".source = state;
-                  # The machine id's file, empty until systemd writes the id on first boot.
-                  "/etc/machine-id".source = pkgs.emptyFile;
-                };
-                repartConfig = config.systemd.repart.partitions."20-persist" // {
-                  Minimize = "guess";
-                };
-              };
+            repartConfig = {
+              Type = "esp";
+              Format = "vfat";
+              Label = "esp";
+              SizeMinBytes = "1G";
+              SizeMaxBytes = "1G";
+            };
+          };
+          "20-persist" = {
+            storePaths = [ toplevel ];
+            contents = {
+              "/nix/var/nix".source = state;
+              # The machine id's file, empty until systemd writes the id on first boot.
+              "/etc/machine-id".source = pkgs.emptyFile;
+            };
+            repartConfig = config.systemd.repart.partitions."20-persist" // {
+              Minimize = "guess";
             };
           };
         };
-
-      base = inputs.nixpkgs.lib.nixosSystem {
-        modules = [
-          self.nixosModules.default
-          image
-        ];
-      };
-    in
-    {
-      packages = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
-        image = base.config.system.build.image.overrideAttrs (previous: {
-          passthru = (previous.passthru or { }) // {
-            inherit base;
-          };
-        });
       };
     };
-}
+in
+(self.inputs.nixpkgs.lib.nixosSystem {
+  modules = [
+    self.nixosModules.default
+    image
+  ];
+}).config.system.build.image

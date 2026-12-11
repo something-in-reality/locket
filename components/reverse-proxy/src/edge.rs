@@ -5,19 +5,29 @@
 //! module's port of this host behind a PROXY header; or carried to another host by `CONNECT`.
 //! A ClientHello that offers `acme-tls/1` for a name this edge holds a certificate of is
 //! answered here. The HTTP port redirects each request to HTTPS.
+//!
+//! A port another socket holds is listened on again after a wait, by `locket::retry`. The edge
+//! holds at most [`CONNECTIONS`] connections, and accepts the next once one ends. A connection
+//! read as far as its ClientHello or terminated has [`HANDSHAKE`] to complete its handshake;
+//! once terminated, HTTP/1.1 has [`IDLE`] to send each request's head, the first and each after,
+//! and HTTP/2 is closed where it does not answer a ping sent after [`IDLE`] without a frame.
+//! A request terminated is handed on only for a name the edge terminates, and never as
+//! `CONNECT`: a connection is carried to a module's port by [`carry`] alone.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures::channel::mpsc::UnboundedSender;
 use futures::future::{AbortHandle, Abortable};
-use http::{Response, StatusCode, header};
+use http::{Method, Response, StatusCode, header};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt as _, Empty};
 use hyper::body::Incoming;
@@ -28,6 +38,7 @@ use locket::tcp::{Listener, Tcp};
 use rustls::ServerConfig;
 use rustls::server::Acceptor;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::sync::Semaphore;
 use tokio_rustls::TlsAcceptor;
 use wasip3::http::types::ErrorCode;
 use wasip3::http_compat::{IncomingResponseBody, http_from_wasi_response, http_into_wasi_request};
@@ -35,8 +46,23 @@ use wasip3::http_compat::{IncomingResponseBody, http_from_wasi_response, http_in
 use crate::Error;
 use crate::bindings::wasi::http::handler;
 use crate::routes::{Dispatch, Routes, Target};
+use crate::timer::{Clock, within};
 use crate::tls::ACME_TLS;
 use crate::{connect, forward, proxy};
+
+/// The most connections the edge holds at once: its memory, 64 MiB, over what one may hold, a
+/// TLS session and HTTP's buffer of [`BUFFER`].
+const CONNECTIONS: usize = 256;
+
+/// The most an HTTP/1.1 connection buffers of a request: its head, and what is read ahead.
+const BUFFER: usize = 64 * 1024;
+
+/// How long a connection has to complete its TLS handshake, its ClientHello read first.
+const HANDSHAKE: Duration = Duration::from_secs(10);
+
+/// How long an HTTP/1.1 connection has to send each request's head, and how long HTTP/2 may be
+/// without a frame before it is pinged.
+const IDLE: Duration = Duration::from_secs(30);
 
 /// The body of a response `reverse-proxy` sends.
 type Body = UnsyncBoxBody<Bytes, String>;
@@ -56,8 +82,10 @@ pub(crate) struct Edge {
     config: Arc<ServerConfig>,
     ports: Ports,
     routes: RefCell<Rc<Routes>>,
-    /// The listeners of each port, one of each family, by the port.
-    listening: RefCell<BTreeMap<u16, Vec<AbortHandle>>>,
+    /// The listening of each port, on both families, by the port.
+    listening: RefCell<BTreeMap<u16, AbortHandle>>,
+    /// A permit of each connection held, of [`CONNECTIONS`].
+    held: Arc<Semaphore>,
     /// Takes why a listener ended.
     ended: UnboundedSender<Error>,
 }
@@ -75,25 +103,22 @@ impl Edge {
             ports,
             routes: RefCell::new(Rc::new(Routes::default())),
             listening: RefCell::new(BTreeMap::new()),
+            held: Arc::new(Semaphore::new(CONNECTIONS)),
             ended,
         }
     }
 
     /// Serves `routes`: listens on the HTTP port and each port they hold, on every address of
     /// both families, and stops listening on each port they no longer hold.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Listen`] for the first port that cannot be listened on.
-    pub(crate) fn route(self: &Rc<Self>, routes: Routes) -> Result<(), Error> {
+    pub(crate) fn route(self: &Rc<Self>, routes: Routes) {
         let mut wanted = routes.ports();
         wanted.insert(self.ports.http);
         *self.routes.borrow_mut() = Rc::new(routes);
         let mut listening = self.listening.borrow_mut();
-        listening.retain(|port, handles| {
+        listening.retain(|port, handle| {
             let kept = wanted.contains(port);
             if !kept {
-                handles.iter().for_each(AbortHandle::abort);
+                handle.abort();
             }
             kept
         });
@@ -101,35 +126,43 @@ impl Edge {
             if listening.contains_key(&port) {
                 continue;
             }
-            let mut handles = Vec::new();
-            for ip in [Ipv4Addr::UNSPECIFIED.into(), Ipv6Addr::UNSPECIFIED.into()] {
-                let listener = Listener::bind(SocketAddr::new(ip, port));
-                let listener = match listener {
-                    Ok(listener) => listener,
-                    Err(source) => {
-                        handles.iter().for_each(AbortHandle::abort);
-                        return Err(Error::Listen { port, source });
-                    }
-                };
-                let (handle, registration) = AbortHandle::new_pair();
-                let accepting = Rc::clone(self).accept(listener, port);
-                let edge = Rc::clone(self);
-                wit_bindgen::spawn_local(async move {
-                    if let Ok(ended) = Abortable::new(accepting, registration).await {
-                        drop(edge.ended.unbounded_send(ended));
-                    }
-                });
-                handles.push(handle);
-            }
-            listening.insert(port, handles);
+            let (handle, registration) = AbortHandle::new_pair();
+            let edge = Rc::clone(self);
+            wit_bindgen::spawn_local(async move {
+                let listened = Abortable::new(Rc::clone(&edge).listen(port), registration);
+                if let Ok(ended) = listened.await {
+                    drop(edge.ended.unbounded_send(ended));
+                }
+            });
+            listening.insert(port, handle);
         }
-        Ok(())
     }
 
-    /// Serves each connection `listener` accepts on `port`, each as a task of its own, until the
-    /// listener ends.
+    /// Listens on `port` on every address of both families, again after a wait while another
+    /// socket holds it, and serves each connection accepted until a listener ends; returns why.
+    async fn listen(self: Rc<Self>, port: u16) -> Error {
+        let what = format!("listening on port {port}");
+        let bound = locket::retry(&what, Error::is_transient, || {
+            std::future::ready(bind(port))
+        });
+        let [v4, v6] = match bound.await {
+            Ok(listeners) => listeners,
+            Err(error) => return error,
+        };
+        let v4 = pin!(Rc::clone(&self).accept(v4, port));
+        let v6 = pin!(self.accept(v6, port));
+        futures::future::select(v4, v6).await.factor_first().0
+    }
+
+    /// Serves each connection `listener` accepts on `port`, each as a task of its own, once the
+    /// edge holds fewer than [`CONNECTIONS`], until the listener ends.
     async fn accept(self: Rc<Self>, mut listener: Listener, port: u16) -> Error {
-        while let Some(tcp) = listener.accept().await {
+        loop {
+            let held = Arc::clone(&self.held).acquire_owned().await;
+            let held = held.expect("the edge's semaphore is never closed");
+            let Some(tcp) = listener.accept().await else {
+                break;
+            };
             let edge = Rc::clone(&self);
             wit_bindgen::spawn_local(async move {
                 if let Err(error) = edge.serve(tcp, port).await {
@@ -138,6 +171,7 @@ impl Edge {
                         locket::schema::Report::new(&error)
                     );
                 }
+                drop(held);
             });
         }
         Error::Connection(format!("listener on port {port} ended").into())
@@ -154,25 +188,25 @@ impl Edge {
             Some(Dispatch::One(target)) => return carry(tcp, target).await,
             Some(Dispatch::Named(named)) => named,
         };
-        let hello = hello(&mut tcp).await?;
+        let hello = within(HANDSHAKE, hello(&mut tcp)).await.map_err(boxed)??;
         let target = hello.name.as_ref().and_then(|name| named.get(name));
         match target {
-            Some(Target::Terminated) => self.terminate(tcp).await,
-            Some(Target::Relay(_)) if hello.challenge => self.terminate(tcp).await,
+            Some(Target::Terminated) => self.terminate(tcp, routes).await,
+            Some(Target::Relay(_)) if hello.challenge => self.terminate(tcp, routes).await,
             Some(target) => carry(tcp, target).await,
             // A name the port does not serve is refused: in the handshake on the HTTPS port.
-            None if port == self.ports.https => self.terminate(tcp).await,
+            None if port == self.ports.https => self.terminate(tcp, routes).await,
             None => Ok(()),
         }
     }
 
-    /// Terminates the TLS of `tcp` and serves its requests, or answers the TLS-ALPN-01
-    /// challenge its handshake asks for.
-    async fn terminate(self: Rc<Self>, tcp: Tcp) -> Result<(), Error> {
+    /// Terminates the TLS of `tcp` and serves its requests for the names `routes` terminates, or
+    /// answers the TLS-ALPN-01 challenge its handshake asks for.
+    async fn terminate(self: Rc<Self>, tcp: Tcp, routes: Rc<Routes>) -> Result<(), Error> {
         let accept = TlsAcceptor::from(Arc::clone(&self.config))
             .accept(tcp)
             .into_fallible();
-        let mut tls = match accept.await {
+        let mut tls = match within(HANDSHAKE, accept).await.map_err(boxed)? {
             Ok(tls) => tls,
             Err((refused, mut tcp)) => {
                 // Sends the handshake's alert, which `tcp` holds as a write in flight.
@@ -181,19 +215,19 @@ impl Edge {
             }
         };
         let alpn = tls.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
-        let service = service_fn(move |request: http::Request<Incoming>| async move {
-            Ok::<_, Infallible>(forward(request).await)
+        let service = service_fn(move |request: http::Request<Incoming>| {
+            let routes = Rc::clone(&routes);
+            async move { Ok::<_, Infallible>(forward(request, &routes).await) }
         });
         match alpn.as_deref() {
             // The handshake is the challenge's answer.
             Some(ACME_TLS) => Ok(tls.shutdown().await?),
             Some(b"h2") => {
-                let builder = http2::Builder::new(Spawn);
+                let mut builder = http2::Builder::new(Spawn);
+                builder.timer(Clock).keep_alive_interval(IDLE);
                 Ok(builder.serve_connection(TokioIo::new(tls), service).await?)
             }
-            _ => Ok(http1::Builder::new()
-                .serve_connection(TokioIo::new(tls), service)
-                .await?),
+            _ => Ok(http1().serve_connection(TokioIo::new(tls), service).await?),
         }
     }
 }
@@ -223,11 +257,17 @@ async fn carry(tcp: Tcp, target: &Target) -> Result<(), Error> {
 }
 
 /// Hands `request` to the imported `wasi:http/handler`, its body streamed both ways, and
-/// returns its response.
-async fn forward(request: http::Request<Incoming>) -> Response<Body> {
+/// returns its response: `405` for `CONNECT`, and `421` for a name `routes` does not terminate.
+async fn forward(request: http::Request<Incoming>, routes: &Routes) -> Response<Body> {
+    if request.method() == Method::CONNECT {
+        return answer(StatusCode::METHOD_NOT_ALLOWED);
+    }
     let Some(request) = forward::forwarded(request) else {
         return answer(StatusCode::BAD_REQUEST);
     };
+    if !(request.uri().host()).is_some_and(|name| routes.terminates(name)) {
+        return answer(StatusCode::MISDIRECTED_REQUEST);
+    }
     let url = request.uri().clone();
     let response = match handle(request).await {
         Ok(response) => response,
@@ -315,9 +355,38 @@ async fn http(tcp: Tcp) -> Result<(), Error> {
         };
         std::future::ready(Ok::<_, Infallible>(response))
     });
-    Ok(http1::Builder::new()
-        .serve_connection(TokioIo::new(tcp), service)
-        .await?)
+    Ok(http1().serve_connection(TokioIo::new(tcp), service).await?)
+}
+
+/// Returns HTTP/1.1's server: each request's head within [`IDLE`], buffering at most
+/// [`BUFFER`].
+fn http1() -> http1::Builder {
+    let mut builder = http1::Builder::new();
+    builder
+        .timer(Clock)
+        .header_read_timeout(IDLE)
+        .max_buf_size(BUFFER);
+    builder
+}
+
+/// Listens on `port` on the unspecified address of each family.
+///
+/// # Errors
+///
+/// Returns [`Error::Listen`] where either cannot be listened on.
+fn bind(port: u16) -> Result<[Listener; 2], Error> {
+    let listen = |ip: std::net::IpAddr| {
+        Listener::bind(SocketAddr::new(ip, port)).map_err(|source| Error::Listen { port, source })
+    };
+    Ok([
+        listen(Ipv4Addr::UNSPECIFIED.into())?,
+        listen(Ipv6Addr::UNSPECIFIED.into())?,
+    ])
+}
+
+/// Returns `error` as a connection's.
+fn boxed(error: impl std::error::Error + Send + Sync + 'static) -> Error {
+    Error::Connection(Box::new(error))
 }
 
 /// Returns an empty response of `status`.

@@ -39,6 +39,7 @@ use std::time::Duration;
 
 use locket::schema::nix::{Stage, StorePath, SwitchError};
 use nix_store::Error;
+use nix_store::system::Step;
 
 /// The transient unit of the rollback: its timer, and the service the timer starts, which reverts.
 pub(crate) const ROLLBACK: &str = "locket-rollback";
@@ -159,55 +160,54 @@ pub(crate) struct Observed {
     pub(crate) confirmed: Unit,
 }
 
-/// What a round does next.
+/// A step of a NixOS host's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Step {
-    /// Nothing, until the next declaration.
-    Wait,
-    /// Nothing yet: a unit is changing the host, which the round observes again after a pause.
-    Poll,
-    /// Publishes the switch at this stage.
-    Publish(Stage),
-    /// Fetches what the host holds: its system and each app placed on it.
-    Fetch,
+pub(crate) enum Act {
     /// Resets these units, which an earlier switch left failed.
     Reset(Vec<&'static str>),
     /// Starts the rollback's timer.
     Try,
     /// Activates the system in [`ACTIVATION`].
-    Activate,
+    Activate(StorePath),
     /// Reverts now: starts the rollback's service and stops its timer.
     Revert,
     /// Stops the rollback's timer, so the switch no longer reverts.
     Stop,
     /// Confirms the counted boot the host runs: starts [`CONFIRMED`].
     Confirm,
-    /// Sets the profile to the system and installs its boot entry, then publishes the switch's
+    /// Sets the profile to `system` and installs its boot entry, then publishes the switch's
     /// success; where either fails, sets the profile back to `previous` and activates it.
     Commit {
+        /// The system switched to.
+        system: StorePath,
         /// The system the profile names.
         previous: StorePath,
     },
-    /// Sets the profile to the system, installs its counted boot entry and reboots; where any
+    /// Sets the profile to `system`, installs its counted boot entry and reboots; where any
     /// fails, sets the profile back to `previous`.
     Boot {
+        /// The system switched to.
+        system: StorePath,
         /// The system the profile names.
         previous: StorePath,
     },
-    /// Sets the profile back to the system the host runs, whose boot fell back, and installs its
-    /// boot entry.
-    Restore,
+    /// Sets the profile back to `current`, the system the host runs, whose boot fell back, and
+    /// installs its boot entry.
+    Restore {
+        /// The system the host runs.
+        current: StorePath,
+    },
 }
 
 /// Returns what the host does next toward `target`, given the stage of its switch to it, `None`
 /// where none has begun, and what is observed of the host.
-pub(crate) fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step {
+pub(crate) fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step<Act> {
     let running = observed.current == *target;
     let booted_into = running && matches!(stage, Some(Stage::Rebooting { .. }));
     let unconfirmed =
         observed.boot == Assessment::Indeterminate && observed.confirmed != Unit::Active;
     if unconfirmed && !booted_into {
-        return Step::Confirm;
+        return Step::Act(Act::Confirm);
     }
     let changing = [&observed.activation, &observed.revert].contains(&&Unit::Active);
     match stage {
@@ -215,14 +215,14 @@ pub(crate) fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observe
         _ if changing => Step::Poll,
         None => Step::Publish(Stage::Fetching),
         Some(Stage::Fetching) => fetching(observed, running),
-        Some(Stage::Switching) => switching(observed, running),
-        Some(Stage::Rebooting { boot_id }) => rebooting(observed, running, boot_id),
+        Some(Stage::Switching) => switching(target, observed, running),
+        Some(Stage::Rebooting { boot_id }) => rebooting(target, observed, running, boot_id),
         Some(Stage::Confirming) => confirming(target, observed, running),
     }
 }
 
 /// Returns the step of a switch whose system is being fetched.
-fn fetching(observed: &Observed, running: bool) -> Step {
+fn fetching(observed: &Observed, running: bool) -> Step<Act> {
     let units = [
         (ACTIVATION, &observed.activation),
         (REVERT, &observed.revert),
@@ -237,7 +237,7 @@ fn fetching(observed: &Observed, running: bool) -> Step {
     } else if running {
         done(Ok(()))
     } else if !failed.is_empty() {
-        Step::Reset(failed)
+        Step::Act(Act::Reset(failed))
     } else if observed.reboots {
         Step::Publish(Stage::Rebooting {
             boot_id: observed.boot_id.clone(),
@@ -245,20 +245,24 @@ fn fetching(observed: &Observed, running: bool) -> Step {
     } else if observed.timer == Unit::Active {
         Step::Publish(Stage::Switching)
     } else {
-        Step::Try
+        Step::Act(Act::Try)
     }
 }
 
-/// Returns the step of a switch whose system the host reboots into from the boot `boot_id`.
-fn rebooting(observed: &Observed, running: bool, boot_id: &str) -> Step {
+/// Returns the step of a switch whose system `target` the host reboots into from the boot
+/// `boot_id`.
+fn rebooting(target: &StorePath, observed: &Observed, running: bool, boot_id: &str) -> Step<Act> {
     if observed.boot_id == boot_id {
-        Step::Boot {
+        Step::Act(Act::Boot {
+            system: target.clone(),
             previous: observed.profile.clone(),
-        }
+        })
     } else if running {
         Step::Publish(Stage::Confirming)
     } else if observed.profile != observed.current {
-        Step::Restore
+        Step::Act(Act::Restore {
+            current: observed.current.clone(),
+        })
     } else {
         done(Err(SwitchError::Runs {
             current: observed.current.clone(),
@@ -266,12 +270,12 @@ fn rebooting(observed: &Observed, running: bool, boot_id: &str) -> Step {
     }
 }
 
-/// Returns the step of a switch whose system is being activated under the rollback.
-fn switching(observed: &Observed, running: bool) -> Step {
+/// Returns the step of a switch whose system `target` is being activated under the rollback.
+fn switching(target: &StorePath, observed: &Observed, running: bool) -> Step<Act> {
     let trial = observed.timer == Unit::Active;
     if let Unit::Failed(why) = &observed.activation {
         return if trial {
-            Step::Revert
+            Step::Act(Act::Revert)
         } else {
             failed(
                 SwitchError::Activation {
@@ -288,37 +292,38 @@ fn switching(observed: &Observed, running: bool) -> Step {
     }
     match (trial, running) {
         (true, true) => Step::Publish(Stage::Confirming),
-        (true, false) => Step::Activate,
+        (true, false) => Step::Act(Act::Activate(target.clone())),
         (false, _) => done(Err(SwitchError::Unconfirmed)),
     }
 }
 
 /// Returns the step of a switch to `target` the log has acknowledged the host running.
-fn confirming(target: &StorePath, observed: &Observed, running: bool) -> Step {
+fn confirming(target: &StorePath, observed: &Observed, running: bool) -> Step<Act> {
     if let Unit::Failed(why) = &observed.revert {
         return done(Err(SwitchError::Revert {
             result: why.clone(),
         }));
     }
     match (observed.timer == Unit::Active, running) {
-        (true, true) => Step::Stop,
-        (true, false) => Step::Revert,
-        (false, true) if observed.profile != *target => Step::Commit {
+        (true, true) => Step::Act(Act::Stop),
+        (true, false) => Step::Act(Act::Revert),
+        (false, true) if observed.profile != *target => Step::Act(Act::Commit {
+            system: target.clone(),
             previous: observed.profile.clone(),
-        },
+        }),
         (false, true) => done(Ok(())),
         (false, false) => done(Err(SwitchError::Unconfirmed)),
     }
 }
 
 /// Returns the step that publishes the switch's outcome.
-fn done(outcome: Result<(), SwitchError>) -> Step {
+fn done(outcome: Result<(), SwitchError>) -> Step<Act> {
     Step::Publish(Stage::Done(outcome))
 }
 
 /// Returns the step that publishes the switch's failure `error`, or the revert's where it failed
 /// too.
-fn failed(error: SwitchError, revert: &Unit) -> Step {
+fn failed(error: SwitchError, revert: &Unit) -> Step<Act> {
     match revert {
         Unit::Failed(why) => done(Err(SwitchError::Revert {
             result: why.clone(),
@@ -398,7 +403,10 @@ mod tests {
 
     #[test]
     fn any_other_system_is_tried_in_place_under_a_timer() {
-        assert_eq!(next(&new(), Some(&Fetching), &observed()), Step::Try);
+        assert_eq!(
+            next(&new(), Some(&Fetching), &observed()),
+            Step::Act(Act::Try)
+        );
         let armed = Observed {
             timer: Unit::Active,
             ..observed()
@@ -416,7 +424,10 @@ mod tests {
             activation: Unit::Failed("exit-code".to_owned()),
             ..observed()
         };
-        assert_eq!(next(&new(), Some(&Switching), &failed), Step::Revert);
+        assert_eq!(
+            next(&new(), Some(&Switching), &failed),
+            Step::Act(Act::Revert)
+        );
         let reverted = Observed {
             timer: Unit::Inactive,
             ..failed
@@ -433,9 +444,10 @@ mod tests {
         let rebooting = Rebooting {
             boot_id: BOOT.to_owned(),
         };
-        let boot = Step::Boot {
+        let boot = Step::Act(Act::Boot {
+            system: new(),
             previous: path("system-old"),
-        };
+        });
         assert_eq!(next(&new(), Some(&rebooting), &observed()), boot);
     }
 
@@ -448,7 +460,10 @@ mod tests {
             profile: new(),
             ..observed()
         };
-        assert_eq!(next(&new(), Some(&rebooting), &fallen), Step::Restore);
+        let restore = Step::Act(Act::Restore {
+            current: path("system-old"),
+        });
+        assert_eq!(next(&new(), Some(&rebooting), &fallen), restore);
         let runs = SwitchError::Runs {
             current: path("system-old"),
         };
@@ -463,14 +478,18 @@ mod tests {
             timer: Unit::Active,
             ..observed()
         };
-        assert_eq!(next(&new(), Some(&Confirming), &trial), Step::Stop);
+        assert_eq!(
+            next(&new(), Some(&Confirming), &trial),
+            Step::Act(Act::Stop)
+        );
         let disarmed = Observed {
             timer: Unit::Inactive,
             ..trial
         };
-        let commit = Step::Commit {
+        let commit = Step::Act(Act::Commit {
+            system: new(),
             previous: path("system-old"),
-        };
+        });
         assert_eq!(next(&new(), Some(&Confirming), &disarmed), commit);
     }
 
@@ -485,9 +504,9 @@ mod tests {
         };
         let stages = [Fetching, Switching, rebooting, Confirming, Done(Ok(()))].map(Some);
         let steps = [None].into_iter().chain(stages);
-        let steps: Vec<Step> = steps
+        let steps: Vec<Step<Act>> = steps
             .map(|stage| next(&new(), stage.as_ref(), &counted))
             .collect();
-        assert_eq!(steps, [const { Step::Confirm }; 6]);
+        assert_eq!(steps, [const { Step::Act(Act::Confirm) }; 6]);
     }
 }

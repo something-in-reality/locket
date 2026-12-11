@@ -25,8 +25,6 @@ interface log {
         component(placement),
         /// Whoever holds the locket's key.
         operator,
-        /// Nobody known.
-        anonymous,
     }
 
     /// One event of a topic.

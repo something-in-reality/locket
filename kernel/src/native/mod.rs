@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use schema::kernel::State;
 use schema::{Error, Principal, Result, native};
 
 use crate::inner::Inner;
@@ -25,6 +26,17 @@ pub(crate) struct Natives {
     pub(crate) proc: Arc<dyn Proc>,
     /// `ssh`, on a host's kernel.
     pub(crate) ssh: Option<::ssh::Server>,
+}
+
+impl Natives {
+    /// Returns the state of the native component `name`: `log`'s, its store's; any other's,
+    /// [`State::Running`], as it is linked into the kernel.
+    pub(crate) fn state(&self, name: &str) -> State {
+        match name {
+            native::LOG => self.log.state().borrow().clone(),
+            _ => State::Running,
+        }
+    }
 }
 
 /// Answers `message`, the values of `request` to a native component of `inner`, which

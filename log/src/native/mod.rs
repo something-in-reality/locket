@@ -9,7 +9,8 @@
 //! the host the declaration lists; the kernel that accepts it names who opened it
 //! ([`Component::serve`]). A `log` host admits an append or a read by the author's grant in the
 //! declaration: an importer reaches the log as its own principal ([`Component::log`]), and
-//! every event an import appends is its importer's.
+//! every event an import appends is its importer's. The state of this host's store is the state
+//! the host's status shows `log` in ([`Component::state`]).
 
 mod link;
 
@@ -21,8 +22,9 @@ use std::time::Duration;
 use backon::{BackoffBuilder as _, ExponentialBuilder};
 use parking_lot::Mutex;
 use schema::declaration::Declaration;
+use schema::kernel::{Ended, State};
 use schema::native::LOG;
-use schema::{Name, Placement, Principal};
+use schema::{Name, Placement, Principal, Transient as _};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime::component::{HasData, Linker};
@@ -56,6 +58,8 @@ struct Shared {
     declaration: watch::Sender<Option<Arc<Declaration>>>,
     /// This host's server, while it is open.
     local: watch::Sender<Weak<Inner>>,
+    /// The state of this host's store.
+    state: watch::Sender<State>,
     /// The log as `log` reaches it, following the `log` hosts and `local`.
     log: Log,
     server: Mutex<Option<Arc<Server>>>,
@@ -94,6 +98,7 @@ impl Component {
             endpoint,
             declaration,
             local,
+            state: watch::Sender::new(State::Running),
             log,
             server: Mutex::default(),
         });
@@ -114,14 +119,13 @@ impl Component {
         self.shared.log.by(author)
     }
 
-    /// Returns whether this host's store is a voter of the log: a member a majority counts.
-    /// `false` on a host that keeps no store.
-    pub fn votes(&self) -> bool {
-        self.shared
-            .server
-            .lock()
-            .as_ref()
-            .is_some_and(|server| server.votes())
+    /// Returns the receiver of the state of this host's store, which the host's status shows
+    /// `log` in: [`State::Running`] where the host keeps no store or its store is open,
+    /// [`State::Loading`] while it first opens, and [`State::Restarting`] with why it did not open
+    /// while it is opened again with backoff.
+    #[must_use]
+    pub fn state(&self) -> watch::Receiver<State> {
+        self.shared.state.subscribe()
     }
 
     /// Closes this host's store, as the host stops: Raft shuts down and the store is closed;
@@ -262,6 +266,7 @@ impl Shared {
             Some(host) => self.open(host).await,
             None => {
                 self.server.lock().take();
+                self.show(State::Running);
                 None
             }
         };
@@ -301,12 +306,28 @@ impl Shared {
         local.borrow().upgrade()
     }
 
+    /// Shows the store in `state`, where it is not in it already.
+    fn show(&self, state: State) {
+        self.state.send_if_modified(|held| {
+            let changed = *held != state;
+            *held = state;
+            changed
+        });
+    }
+
     /// Returns the store of `host`, this one, opened where it is not.
     async fn open(&self, host: &Name) -> Option<Arc<Server>> {
         let held = self.server.lock().clone();
         if held.is_some() {
             return held;
         }
+        self.state.send_if_modified(|state| {
+            let first = *state == State::Running;
+            if first {
+                *state = State::Loading;
+            }
+            first
+        });
         let opened = Server::open(
             &self.dir,
             host.as_str(),
@@ -319,10 +340,12 @@ impl Shared {
             Ok(server) => {
                 let server = Arc::new(server);
                 *self.server.lock() = Some(server.clone());
+                self.show(State::Running);
                 Some(server)
             }
             Err(error) => {
                 tracing::warn!(%host, error = %error, "failed to open log store");
+                self.show(State::Restarting(Ended::State(error.to_string())));
                 None
             }
         }

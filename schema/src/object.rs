@@ -12,7 +12,7 @@ use std::str::FromStr;
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result};
+use crate::ParseError;
 
 /// The interface of an `object` host's store, as a world names it.
 pub const INTERFACE: &str = "locket:object/object@1.0.0";
@@ -42,12 +42,12 @@ impl fmt::Debug for Hash {
 }
 
 impl FromStr for Hash {
-    type Err = Error;
+    type Err = ParseError;
 
     /// Parses 64 hexadecimal digits.
-    fn from_str(s: &str) -> Result<Hash> {
+    fn from_str(s: &str) -> Result<Hash, ParseError> {
         let hash = blake3::Hash::from_hex(s);
-        let hash = hash.map_err(|_| Error::Reject(format!("invalid hash `{s}`")))?;
+        let hash = hash.map_err(|error| ParseError::new("hash", s).with_source(error))?;
         Ok(Hash(*hash.as_bytes()))
     }
 }
@@ -90,8 +90,8 @@ mod tests {
         let hash = Hash::of(b"content");
         let text = hash.to_string();
         assert_eq!(text.len(), 64);
-        assert_eq!(text.parse(), Ok(hash));
-        assert_matches!(text[..63].parse::<Hash>(), Err(Error::Reject(_)));
+        assert_matches!(text.parse::<Hash>(), Ok(parsed) if parsed == hash);
+        assert_matches!(text[..63].parse::<Hash>(), Err(ParseError { .. }));
     }
 
     #[test]

@@ -3,7 +3,8 @@ package locket:nix-component;
 /// Makes what the declaration states of its builder's platforms: its `run` subscribes to
 /// `locket:declaration@3` through `locket:log`, realises each store path the builder makes and
 /// its store lacks through `locket:proc`, roots it, and publishes each build on `locket:build@2`;
-/// serves its store through `locket:nix/store` to the hosts that fetch from it.
+/// serves its store through `locket:nix/store` to the hosts that fetch from it, and takes what the
+/// operator copies to it through `locket:nix/copy`.
 world nix {
     import wasi:filesystem/preopens@0.3.2;
     import wasi:config/store@0.2.0-rc.1;
@@ -11,5 +12,6 @@ world nix {
     import locket:proc/proc@1.0.0;
 
     export wasi:cli/run@0.3.2;
-    export locket:nix/store@1.0.0;
+    export locket:nix/store@2.0.0;
+    export locket:nix/copy@2.0.0;
 }

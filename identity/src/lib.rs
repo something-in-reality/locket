@@ -77,8 +77,5 @@ pub use sealed::Sealed;
 pub use seed::Seed;
 pub use token::{Claims, issuer, jwk, sign, token};
 
-/// The release version: the flake's `LOCKET_VERSION` at build time, or the workspace's outside it.
-pub const VERSION: &str = match option_env!("LOCKET_VERSION") {
-    Some(version) => version,
-    None => env!("CARGO_PKG_VERSION"),
-};
+/// The release version: the workspace's.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -1,26 +1,32 @@
-//! An outgoing request of a component's `wasi:http/client`, sent to the internet over HTTP/1.1,
-//! and over TLS with rustls's default provider, aws-lc-rs, verifying the host by the Mozilla roots
-//! `webpki-roots` carries.
+//! [`SystemInternet`]: a name resolved by the system's resolver, and a request sent to the
+//! address the kernel checked over HTTP/1.1, and over TLS with rustls's default provider,
+//! aws-lc-rs, verifying the request's host by the Mozilla roots `webpki-roots` carries.
 //!
 //! `connect_timeout` covers the TCP connect, the TLS handshake and the HTTP handshake;
 //! `first_byte_timeout` the wait for the response's head; `between_bytes_timeout` each wait for
 //! the next of the response's frames. Each is ten minutes where the request states none.
 
 use std::future::{Future, poll_fn};
+use std::io;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::{Pin, pin};
 use std::sync::{Arc, LazyLock};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures::future::BoxFuture;
 use http::uri::Scheme;
 use http::{Request, Response, Uri};
 use http_body::{Body, Frame, SizeHint};
+use http_body_util::BodyExt as _;
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use wasmtime_wasi_http::{Error, RequestOptions};
+
+use crate::web::{HttpRequest, HttpResponse, Internet, Io};
 
 /// The longest a request waits at each step where its options state no timeout.
 const TIMEOUT: Duration = Duration::from_secs(600);
@@ -41,13 +47,42 @@ static TLS: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
 trait Stream: AsyncRead + AsyncWrite + Send + Sync + Unpin + 'static {}
 impl<T> Stream for T where T: AsyncRead + AsyncWrite + Send + Sync + Unpin + 'static {}
 
-/// Sends `request` with `options`; returns the response, and the future of the connection's I/O,
-/// which ends with the error the connection failed with, if any.
+/// The kernel's own [`Internet`]: the system's resolver, and a connection over TCP.
+pub(crate) struct SystemInternet;
+
+impl Internet for SystemInternet {
+    fn resolve(&self, name: &str) -> BoxFuture<'static, io::Result<Vec<IpAddr>>> {
+        let name = name.to_owned();
+        Box::pin(async move {
+            let resolved = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            Ok(resolved
+                .map(|address| address.ip().to_canonical())
+                .collect())
+        })
+    }
+
+    fn send(
+        &self,
+        address: SocketAddr,
+        request: HttpRequest,
+        options: Option<RequestOptions>,
+    ) -> BoxFuture<'static, Result<(HttpResponse, Io), Error>> {
+        Box::pin(async move {
+            let (response, io) = send(address, request, options).await?;
+            let io: Io = Box::pin(io);
+            Ok((response.map(|body| body.boxed_unsync()), io))
+        })
+    }
+}
+
+/// Sends `request` with `options` over a connection to `address`; returns the response, and the
+/// future of the connection's I/O, which ends with the error the connection failed with, if any.
 ///
 /// # Errors
 ///
 /// The [`Error`] of the step that failed: the URI, the connection, TLS, HTTP or a timeout.
-pub(crate) async fn send(
+async fn send(
+    address: SocketAddr,
     mut request: Request<impl Body<Data = Bytes, Error = Error> + Send + 'static>,
     options: Option<RequestOptions>,
 ) -> Result<
@@ -58,13 +93,8 @@ pub(crate) async fn send(
     Error,
 > {
     let uri = request.uri();
-    let authority = uri.authority().ok_or(Error::HttpRequestUriInvalid)?;
+    let host = uri.host().ok_or(Error::HttpRequestUriInvalid)?.to_owned();
     let tls = uri.scheme() == Some(&Scheme::HTTPS);
-    let host = authority.host().to_owned();
-    let authority = match authority.port() {
-        Some(_) => authority.to_string(),
-        None => format!("{authority}:{}", if tls { 443 } else { 80 }),
-    };
     let timeout = |of: fn(&RequestOptions) -> Option<Duration>| {
         options.as_ref().and_then(of).unwrap_or(TIMEOUT)
     };
@@ -72,9 +102,7 @@ pub(crate) async fn send(
     let first_byte_timeout = timeout(|options| options.first_byte_timeout);
     let between_bytes_timeout = timeout(|options| options.between_bytes_timeout);
     let connect = async {
-        let stream = TcpStream::connect(&authority)
-            .await
-            .map_err(Error::Connect)?;
+        let stream = TcpStream::connect(address).await.map_err(Error::Connect)?;
         let stream: Box<dyn Stream> = if tls {
             let name = server_name(&host)?;
             let connector = tokio_rustls::TlsConnector::from(Arc::clone(&TLS));
@@ -150,7 +178,7 @@ pub(crate) async fn send(
 /// [`Error::HttpRequestUriInvalid`] where it is neither.
 fn server_name(host: &str) -> Result<ServerName<'static>, Error> {
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(address) = host.parse::<std::net::IpAddr>() {
+    if let Ok(address) = host.parse::<IpAddr>() {
         return Ok(ServerName::from(address));
     }
     ServerName::try_from(host.to_owned()).map_err(|_| Error::HttpRequestUriInvalid)

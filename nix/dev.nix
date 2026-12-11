@@ -2,8 +2,8 @@
 # under scripts/, each run from the working tree it is called in: `locket-check`, the tree's one
 # type check; `locket-gate`, the whole build and every test; and `cg`, cargo in the dev shell, one
 # run at a time. A `locket` built by cargo there reads its components from target/components,
-# which the gate lays out, and realises a base image from the working tree's flake. `nix fmt` formats the Rust with
-# the toolchain's rustfmt in the workspace's edition, and the nix with nixfmt.
+# which the gate lays out. `nix fmt` formats the Rust with the toolchain's rustfmt in the
+# workspace's edition, and the nix with nixfmt.
 { inputs, ... }:
 {
   imports = [ inputs.treefmt-nix.flakeModule ];
@@ -16,15 +16,15 @@
         name: script:
         pkgs.writeShellApplication {
           inherit name;
-          runtimeInputs = with pkgs; [
-            coreutils
-            direnv
-            fd
-            findutils
-            gawk
-            git
-            gnused
-            util-linux
+          runtimeInputs = [
+            pkgs.coreutils
+            pkgs.direnv
+            pkgs.fd
+            pkgs.findutils
+            pkgs.gawk
+            pkgs.git
+            pkgs.gnused
+            pkgs.util-linux
           ];
           text = ''
             exec bash "$(git rev-parse --show-toplevel)/nix/scripts/${script}" "$@"
@@ -52,7 +52,7 @@
               "--cfg tokio_unstable";
           };
         shellHook = ''
-          export LOCKET_COMPONENTS="$PWD/target/components" LOCKET_FLAKE="path:$PWD"
+          export LOCKET_COMPONENTS="$PWD/target/components"
         '';
       };
 

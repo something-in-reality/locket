@@ -3,7 +3,7 @@
 use std::io;
 
 use schema::declaration::Mode;
-use schema::{Principal, TopicName};
+use schema::{Principal, TopicName, Transient};
 use serde::{Deserialize, Serialize};
 
 /// The result of a `log` operation.
@@ -22,6 +22,17 @@ pub enum Error {
         /// How it asked to reach it.
         how: Mode,
     },
+    /// The author is granted to write the topic, and may not write the key: the topic's event
+    /// binds the key to another host.
+    #[error("{author} may not write `{key}` of `{topic}`")]
+    KeyDenied {
+        /// Who asked.
+        author: Principal,
+        /// The topic.
+        topic: TopicName,
+        /// The key.
+        key: String,
+    },
     /// No log host that leads answered in time. An append that ends so may still be appended.
     #[error("log unavailable")]
     Unavailable(#[source] Box<dyn std::error::Error + Send + Sync>),
@@ -37,16 +48,17 @@ pub enum Error {
 }
 
 impl Error {
-    /// Returns whether the operation may succeed if retried as it is: no log host that leads
-    /// answered. A refusal and a store's failure stand.
-    #[must_use]
-    pub fn is_transient(&self) -> bool {
-        matches!(self, Error::Unavailable(_))
-    }
-
     /// Returns the error of a log that did not answer for `reason`.
     pub(crate) fn unavailable(reason: impl Into<String>) -> Error {
         Error::Unavailable(reason.into().into())
+    }
+}
+
+impl Transient for Error {
+    /// Returns whether the operation may succeed if retried as it is: no log host that leads
+    /// answered. A refusal and a store's failure stand.
+    fn is_transient(&self) -> bool {
+        matches!(self, Error::Unavailable(_))
     }
 }
 
@@ -56,10 +68,14 @@ impl From<fjall::Error> for Error {
     }
 }
 
-impl From<Error> for schema::Error {
-    /// Returns `error` as a request answers it.
-    fn from(error: Error) -> Self {
-        schema::Error::of(&error, error.is_transient())
+impl From<schema::log::Error> for Error {
+    /// Returns what the typed topic refused: a value that is not its type as
+    /// [`Error::Decode`], and anything else as [`Error::Rejected`].
+    fn from(error: schema::log::Error) -> Self {
+        match error {
+            schema::log::Error::Decode(error) => Error::Decode(error),
+            error => Error::Rejected(error.to_string()),
+        }
     }
 }
 
@@ -74,6 +90,15 @@ pub(crate) enum Failure {
         topic: TopicName,
         /// How it asked to reach it.
         how: Mode,
+    },
+    /// As [`Error::KeyDenied`].
+    KeyDenied {
+        /// Who asked.
+        author: Principal,
+        /// The topic.
+        topic: TopicName,
+        /// The key.
+        key: String,
     },
     /// As [`Error::Rejected`].
     Rejected(String),
@@ -111,6 +136,7 @@ impl From<Failure> for Error {
             Failure::PermissionDenied { author, topic, how } => {
                 Error::PermissionDenied { author, topic, how }
             }
+            Failure::KeyDenied { author, topic, key } => Error::KeyDenied { author, topic, key },
             Failure::Rejected(reason) => Error::Rejected(reason),
             Failure::Unavailable(reason) | Failure::Leaderless(reason) => {
                 Error::unavailable(reason)
@@ -129,7 +155,7 @@ mod tests {
         let topic = TopicName::from_static("test:notes@1");
         let errors = [
             Error::PermissionDenied {
-                author: Principal::Anonymous,
+                author: Principal::Operator,
                 topic,
                 how: Mode::Write,
             },

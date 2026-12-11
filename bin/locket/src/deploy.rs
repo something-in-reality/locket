@@ -31,12 +31,13 @@ use bytes::Bytes;
 use futures::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
 use identity::{Credential, Names, Root, Seed};
 use kernel::{Kernel, Message};
-use log::{Put, When};
+use log::Put;
 use manifest::{Evaluated, Keys, Manifest};
 use schema::declaration::{Component, Declaration, Platform, Signed};
 use schema::kernel::Status;
-use schema::nix::{Import, Missing, STORE, StorePath};
-use schema::{Event as _, Name, native};
+use schema::log::Log as _;
+use schema::nix::{COPY, Import, Missing, StorePath};
+use schema::{Event as _, Name, Transient as _, native};
 use tokio::time::Instant;
 use tokio_util::io::ReaderStream;
 
@@ -68,7 +69,7 @@ pub enum Refusal {
     /// Nix does not evaluate the files, or an app's flake.
     #[error("nix refused the files")]
     Nix(#[source] crate::nix::Error),
-    /// The operator's kernel keeps a declaration, and the log does not answer.
+    /// The log does not answer where nothing else tells what runs, or a declaration is published.
     #[error("the log does not answer")]
     Unreachable(#[source] log::Error),
     /// No host keeps a declaration, and the operator's kernel keeps none.
@@ -172,6 +173,7 @@ pub(crate) async fn deploy(
         stating: &stating,
         providers,
         running: observed.running.clone(),
+        directory: &declaring.opened.directory.path,
         images: BTreeMap::new(),
         answered: BTreeMap::new(),
         unmade: unmade.collect(),
@@ -273,8 +275,8 @@ pub(crate) struct Observed {
 
 impl Observed {
     /// Returns what the operator `operator`'s kernel `kernel` observes: the hosts and the log,
-    /// and each status and rejected attempt the log holds where a declaration runs. Before the
-    /// locket's first, there is no log to read.
+    /// and each status and rejected attempt the log holds where a declaration runs and the log
+    /// answered. Before the locket's first, there is no log to read.
     ///
     /// # Errors
     ///
@@ -282,7 +284,8 @@ impl Observed {
     /// does not answer.
     async fn read(operator: &Operator<'_>, kernel: &Kernel) -> Result<Observed> {
         let (running, serials) = operator.running(kernel).await?;
-        let (statuses, rejected) = match &running {
+        let logged = running.as_ref().filter(|running| running.logged.is_some());
+        let (statuses, rejected) = match logged {
             Some(running) => {
                 let statuses = reached(watch::statuses(kernel.log()))
                     .await
@@ -349,7 +352,9 @@ struct Deploy<'a> {
     providers: Providers<'a>,
     /// The declaration the hosts are brought to: the one running, until the plan's is signed.
     running: Option<Running>,
-    /// The file of the release's image of each platform realised.
+    /// The locket's directory, whose flake states each platform's image.
+    directory: &'a Path,
+    /// The file of the image of each platform realised.
     images: BTreeMap<Platform, PathBuf>,
     /// Each host that took the declaration handed to it, with the addresses it answered.
     answered: BTreeMap<Name, Vec<String>>,
@@ -383,7 +388,8 @@ impl Deploy<'_> {
             }
             Step::BringIn(host) => self.bring_in(host, out).await,
             Step::Image(platform) => {
-                let Some(image) = image(self.operator.machine(), *platform, out).await? else {
+                let machine = self.operator.machine();
+                let Some(image) = image(machine, self.directory, *platform, out).await? else {
                     return Ok(false);
                 };
                 self.images.insert(*platform, image);
@@ -417,7 +423,9 @@ impl Deploy<'_> {
                 Ok(true)
             }
             Step::Copy(builder) => self.copy(builder, out).await,
-            Step::Publish => publish(self.kernel, self.current()).await.map(|()| true),
+            Step::Publish => {
+                (publish(self.operator, self.kernel, self.current()).await).map(|()| true)
+            }
             Step::Follow => {
                 let declaration = &self.current().declaration;
                 let followed = watch::follow(self.kernel, declaration, &self.unmade, out).await?;
@@ -493,7 +501,10 @@ impl Deploy<'_> {
     ///
     /// Returns the error of the kernel that refuses it.
     fn sign(&mut self) -> Result<()> {
-        let after = self.running.as_ref().and_then(|running| running.after);
+        let logged = self
+            .running
+            .as_ref()
+            .and_then(|running| running.logged.clone());
         let declaration = &self.plan.declaration;
         let signed = Signed::sign(declaration, &self.operator.seed());
         self.kernel
@@ -502,7 +513,7 @@ impl Deploy<'_> {
         self.running = Some(Running {
             signed,
             declaration: declaration.clone(),
-            after,
+            logged,
             published: false,
         });
         Ok(())
@@ -562,24 +573,35 @@ fn credentials(
     hosts.map(|host| (host.clone(), credential(host))).collect()
 }
 
-/// Publishes the declaration of `current` on the log, conditional on the log's newest being the
-/// one it was observed after, or there being none.
+/// Publishes the declaration of `current` on the log, conditional on the log as it was observed,
+/// or as it is read now where it did not answer then ([`operator::after`]); a declaration the log
+/// holds is not published again.
 ///
 /// # Errors
 ///
-/// Returns [`Refusal::Superseded`] where another declaration was published after it, and the
-/// errors of the log.
-async fn publish(kernel: &Kernel, current: &Running) -> Result<()> {
+/// Returns [`Refusal::Superseded`] where another declaration was published after it,
+/// [`Refusal::Unreachable`] where the log does not answer, and the errors of the log.
+async fn publish(operator: &Operator<'_>, kernel: &Kernel, current: &Running) -> Result<()> {
+    let logged = match &current.logged {
+        Some(logged) => logged.clone(),
+        None => operator::logged(kernel)
+            .await
+            .map_err(Refusal::Unreachable)?,
+    };
+    let Some(when) = operator::after(&operator.seed().id(), current, &logged)? else {
+        return Ok(());
+    };
     let put = Put {
         topic: Signed::TOPIC,
         key: String::new(),
         value: Some(schema::encode(&current.signed)),
-        when: Some(current.after.map_or(When::Absent, When::At)),
+        when: Some(when),
     };
     let log = kernel.log();
     match retried(|| log.append(vec![put.clone()])).await {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(_)) => Err(Refusal::Superseded.into()),
+        Err(error) if error.is_transient() => Err(Refusal::Unreachable(error).into()),
         Err(error) => Err(anyhow!(error).context("failed to publish the declaration")),
     }
 }
@@ -591,7 +613,7 @@ async fn publish(kernel: &Kernel, current: &Running) -> Result<()> {
 /// # Errors
 ///
 /// Returns nix's error, the request's, or an error where no component of `builder` exports
-/// `locket:nix/store`.
+/// `locket:nix/copy`.
 async fn copy_to(
     kernel: &Kernel,
     nix: Nix<'_>,
@@ -602,10 +624,10 @@ async fn copy_to(
     let store = (declaration.components.iter())
         .find(|(_, component)| {
             component.runs_on(builder)
-                && component.world.exports.iter().any(|export| export == STORE)
+                && component.world.exports.iter().any(|export| export == COPY)
         })
         .map(|(name, _)| name.clone())
-        .with_context(|| format!("no component of `{builder}` exports `{STORE}`"))?;
+        .with_context(|| format!("no component of `{builder}` exports `{COPY}`"))?;
     let derivations: Vec<StorePath> = derivations.iter().cloned().collect();
     let requisites = nix.requisites(&derivations).await?;
     let sender = Name::from_static(native::KERNEL);
@@ -636,23 +658,21 @@ async fn copy_to(
         .await
 }
 
-/// Realises the image of the release of `platform` through nix, and returns its file; writes a
-/// line where it fails to, and returns `None`.
+/// Realises the image of `platform` the locket's flake in `directory` states through nix on
+/// `machine`, and returns its file; writes a line where it fails to, and returns `None`.
 ///
 /// # Errors
 ///
 /// Returns the error of `out`.
 async fn image(
     machine: &Machine,
+    directory: &Path,
     platform: Platform,
     out: &mut (dyn Write + Send),
 ) -> Result<Option<PathBuf>> {
     let realised = async {
-        let release = machine.release.clone()?;
-        let flake =
-            (release.flake.as_deref()).context("no release flake: `LOCKET_FLAKE` is not set")?;
-        let output = PathBuf::from(machine.nix().image(flake, platform).await?.to_string());
-        let output = under(&machine.root, &output);
+        let output = machine.nix().image(directory, platform).await?.to_string();
+        let output = under(&machine.root, Path::new(&output));
         anyhow::Ok(output.join(format!("base-{platform}.raw.zst")))
     };
     match realised.await {

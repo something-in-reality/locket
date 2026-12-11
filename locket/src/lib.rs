@@ -3,7 +3,7 @@
 //! A component is its world: the interfaces it imports and exports, typed WIT in WASI 0.3's
 //! idiom. Locket's own packages are under `wit/`: `locket:component` (the `error` every request
 //! may answer), `locket:proc`, `locket:identity`, the providers' `locket:machine`, `locket:dns`
-//! and `locket:bucket`, `locket:deploy`, and the interfaces of state, `locket:log` and
+//! and `locket:bucket`, and the interfaces of state, `locket:log` and
 //! `locket:blobstore`, which `log` and `object` serve. What a component signs, logs or sends is
 //! [`schema`]'s, which this crate re-exports.
 //!
@@ -13,13 +13,15 @@
 //! `with`, so its exports take their types.
 //!
 //! [`setting`] reads a setting of `wasi:config`, parsed. [`declarations`] subscribes to the
-//! declarations the locket's key signs: the newest, then each newer one.
+//! declarations the locket's key signs: the newest, then each newer one; [`declaration`] is the
+//! newest a subscription of the component returned.
 //!
-//! A [`Topic`] is a topic of one [`Event`] type, read and written through `locket:log`: its
-//! events are appended, and read as a [`Subscription`], the topic as it stands and then as it
-//! changes, which a [`Table`](schema::log::Table) folds to the newest event of each key. A
-//! component that acts on a topic subscribes to it from its `wasi:cli/run`. Each event is its
-//! postcard.
+//! [`Log`] is `locket:log`, the log's two verbs ([`schema::log::Log`]). Over it, a [`Topic`] is
+//! a topic of one [`Event`](schema::Event) type: its events are appended, and read as a
+//! [`Subscription`], the topic as it stands and then as it changes, which a
+//! [`Table`](schema::log::Table) folds to the newest event of each key; [`Followed`] is a
+//! subscription with its table. A component that acts on a topic subscribes to it from its
+//! `wasi:cli/run`. Each event is its postcard.
 //!
 //! A [`Container`] is a container of `locket:blobstore`: objects by name, each written through a
 //! [`Writer`] and read through a [`Reader`], a stream of chunks and the end it comes to.
@@ -40,10 +42,11 @@
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use backon::{ExponentialBuilder, Retryable as _};
+use futures::StreamExt as _;
 
 use wit_bindgen::{
     FutureReader, FutureWriter, JoinHandle, StreamReader, StreamResult, StreamWriter,
@@ -68,7 +71,7 @@ mod bindings {
 
             world guest {
                 import locket:log/log@1.0.0;
-                import locket:blobstore/blobstore@0.1.0;
+                import locket:blobstore/blobstore@0.2.0;
                 import locket:proc/proc@1.0.0;
                 import locket:identity/identity@1.0.0;
                 import wasi:config/store@0.2.0-rc.1;
@@ -98,7 +101,7 @@ pub mod http;
 pub mod tcp;
 mod topic;
 
-pub use topic::{Subscription, Topic};
+pub use topic::{Followed, Items, Log, Subscription, Topic};
 
 use bindings::{wit_future, wit_stream};
 use blobstore::blobstore::get_container;
@@ -199,6 +202,19 @@ pub async fn declarations() -> Result<Declarations> {
     })
 }
 
+/// The newest declaration a [`Declarations`] of the component returned. A static, not a thread
+/// local: each component-model task, `run` and each request, holds thread locals of its own.
+static NEWEST: Mutex<Option<Arc<Declaration>>> = Mutex::new(None);
+
+/// Returns the newest declaration a [`Declarations`] of the component returned, which each of
+/// its exports answers under; `None` before one returned any.
+pub fn declaration() -> Option<Arc<Declaration>> {
+    NEWEST
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
 /// A subscription to the declarations the locket's key signs, which [`declarations`] returns.
 #[derive(Debug)]
 pub struct Declarations {
@@ -210,21 +226,29 @@ pub struct Declarations {
 
 impl Declarations {
     /// Returns the next declaration, once the topic holds one: the first is the newest the topic
-    /// holds, and each after has a serial above the one before. An event the locket's key did
-    /// not sign is passed over. Cancel safe, as [`Subscription::next`] is.
+    /// holds, and each after supersedes the one before. An event the locket's key did not sign is
+    /// passed over. A declaration returned is [`declaration`]'s where it supersedes the one held
+    /// there. Cancel safe, as a [`Subscription`] is.
     ///
     /// # Errors
     ///
-    /// As [`Subscription::next`].
+    /// The refusal that ends the subscription.
     pub async fn next(&mut self) -> Result<Declaration> {
         loop {
-            let Item::Event(event) = self.signed.next().await? else {
+            let item = self.signed.next().await;
+            let Item::Event(event) =
+                item.unwrap_or_else(|| Err(schema::log::Error::Ended.into()))?
+            else {
                 continue;
             };
             let signed = event.decode::<Signed>().ok().and_then(|event| event.value);
             let opened = signed.and_then(|signed| signed.open(&self.locket).ok());
-            if let Some(declaration) = opened.filter(|opened| Some(opened.serial) > self.serial) {
+            if let Some(declaration) = opened.filter(|opened| opened.supersedes(self.serial)) {
                 self.serial = Some(declaration.serial);
+                let mut newest = NEWEST.lock().unwrap_or_else(PoisonError::into_inner);
+                if declaration.supersedes(newest.as_ref().map(|newest| newest.serial)) {
+                    *newest = Some(Arc::new(declaration.clone()));
+                }
                 return Ok(declaration);
             }
         }
@@ -333,13 +357,13 @@ impl Process {
 const CHUNK: usize = 64 * 1024;
 
 /// An object's end as `locket:blobstore` carries it: `ok`, or why the object is incomplete.
-type End = std::result::Result<(), String>;
+pub type End = std::result::Result<(), component::types::Error>;
 
 /// A container of `locket:blobstore`: its objects, by name.
 ///
 /// The component's grant names the container and whether it writes; the kernel refuses what it
 /// does not grant. A container not granted, or an object it does not hold, is answered
-/// [`Error::Reject`]; any other failure of the draft, which it leaves as text, [`Error::Retry`].
+/// [`Error::Reject`], and a failure that may pass [`Error::Retry`], as `object` classes it.
 pub struct Container {
     name: schema::TopicName,
     container: Arc<blobstore::container::Container>,
@@ -353,22 +377,6 @@ impl fmt::Debug for Container {
     }
 }
 
-/// Returns a failure of `locket:blobstore`, which the draft leaves as text, as a request's
-/// error: [`Error::Reject`] where what it named is `missing`, a container not granted or an
-/// object the container does not hold, and [`Error::Retry`] otherwise.
-fn drafted(error: String, missing: bool) -> Error {
-    if missing {
-        Error::Reject(error)
-    } else {
-        Error::Retry(error)
-    }
-}
-
-/// Returns a failure of `locket:blobstore` that names nothing missing.
-fn unnamed(error: String) -> Error {
-    drafted(error, false)
-}
-
 impl Container {
     /// Opens the container `name`.
     ///
@@ -377,8 +385,7 @@ impl Container {
     /// Returns [`Error::Reject`] where the component is granted no use of the container: the
     /// one error `get-container` answers.
     pub async fn open(name: &schema::TopicName) -> Result<Container> {
-        let container = get_container(name.to_string()).await;
-        let container = container.map_err(|error| drafted(error, true))?;
+        let container = get_container(name.to_string()).await?;
         Ok(Container {
             name: name.clone(),
             container: Arc::new(container),
@@ -430,11 +437,10 @@ impl Container {
     /// As [`read`](Container::read).
     pub async fn read_range(&self, object: &str, range: RangeInclusive<u64>) -> Result<Reader> {
         let (start, end) = range.into_inner();
-        let read = self.container.get_data(object.to_owned(), start, end).await;
-        let (stream, end) = match read {
-            Ok(read) => read,
-            Err(error) => return Err(self.failed(object, error).await),
-        };
+        let (stream, end) = self
+            .container
+            .get_data(object.to_owned(), start, end)
+            .await?;
         Ok(Reader { stream, end })
     }
 
@@ -444,10 +450,7 @@ impl Container {
     ///
     /// Returns [`Error::Retry`] where the removal cannot be published now.
     pub async fn delete(&self, object: &str) -> Result<()> {
-        self.container
-            .delete_object(object.to_owned())
-            .await
-            .map_err(unnamed)
+        Ok(self.container.delete_object(object.to_owned()).await?)
     }
 
     /// Returns whether the container holds the object `object`.
@@ -456,10 +459,7 @@ impl Container {
     ///
     /// Returns [`Error::Retry`] where the container cannot be read now.
     pub async fn contains(&self, object: &str) -> Result<bool> {
-        self.container
-            .has_object(object.to_owned())
-            .await
-            .map_err(unnamed)
+        Ok(self.container.has_object(object.to_owned()).await?)
     }
 
     /// Returns the size of the object `object`, in bytes.
@@ -468,17 +468,7 @@ impl Container {
     ///
     /// As [`read`](Container::read).
     pub async fn size(&self, object: &str) -> Result<u64> {
-        match self.container.object_info(object.to_owned()).await {
-            Ok(info) => Ok(info.size),
-            Err(error) => Err(self.failed(object, error).await),
-        }
-    }
-
-    /// Returns the failure `error` of an operation on the object `object`, as [`drafted`]
-    /// classifies it once the container is asked whether it holds the object.
-    async fn failed(&self, object: &str, error: String) -> Error {
-        let held = self.container.has_object(object.to_owned()).await;
-        drafted(error, matches!(held, Ok(false)))
+        Ok(self.container.object_info(object.to_owned()).await?.size)
     }
 
     /// Returns the names of the container's objects.
@@ -487,16 +477,17 @@ impl Container {
     ///
     /// As [`contains`](Container::contains), and where the names end incomplete.
     pub async fn names(&self) -> Result<Vec<String>> {
-        let (names, end) = self.container.list_objects().await.map_err(unnamed)?;
+        let (names, end) = self.container.list_objects().await?;
         let names = names.collect().await;
-        end.await.map_err(unnamed)?;
+        end.await?;
         Ok(names)
     }
 }
 
 /// Returns the end of an object whose writer was dropped unfinished.
 fn unfinished() -> End {
-    Err("the object's writer was dropped unfinished".to_owned())
+    let reason = "the object's writer was dropped unfinished";
+    Err(component::types::Error::Reject(reason.to_owned()))
 }
 
 /// The writer of one object: its content, chunk by chunk, then its end.
@@ -523,17 +514,16 @@ impl Writer {
             return Ok(());
         }
         let refused = (&mut self.written).await.and_then(std::result::Result::err);
-        Err(unnamed(refused.unwrap_or_else(|| {
-            "the object was not taken whole".to_owned()
-        })))
+        let unknown = || Error::Retry("the object was not taken whole".to_owned());
+        Err(refused.map_or_else(unknown, Error::from))
     }
 
     /// Ends the object whole, and returns once the container holds it.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] where the container did not store it: the component is not
-    /// granted to write the container, or the write cannot be published now.
+    /// Returns [`Error::Reject`] where the component is not granted to write the container, and
+    /// [`Error::Retry`] where the write cannot be published now.
     pub async fn finish(self) -> Result<()> {
         let Writer {
             stream,
@@ -542,10 +532,8 @@ impl Writer {
         } = self;
         drop(stream);
         drop(end.write(Ok(())).await);
-        let written = written
-            .await
-            .unwrap_or_else(|| Err("the write was cancelled".to_owned()));
-        written.map_err(unnamed)
+        let cancelled = || Error::Retry("the write was cancelled".to_owned());
+        Ok(written.await.ok_or_else(cancelled)??)
     }
 }
 
@@ -580,20 +568,15 @@ impl Reader {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] where it ended incomplete.
+    /// Returns the error `object` ended the object with where it ended incomplete.
     pub async fn finish(self) -> Result<()> {
         drop(self.stream);
-        self.end.await.map_err(unnamed)
+        Ok(self.end.await?)
     }
 
     /// Returns the object's stream and the future of its end, to hand to another interface that
     /// takes a stream, as a `wasi:http` response's body.
-    pub fn into_parts(
-        self,
-    ) -> (
-        StreamReader<u8>,
-        FutureReader<std::result::Result<(), String>>,
-    ) {
+    pub fn into_parts(self) -> (StreamReader<u8>, FutureReader<End>) {
         (self.stream, self.end)
     }
 }
@@ -674,7 +657,7 @@ mod tests {
     }
 
     /// The packages of locket's that write a WASI draft, which the kernel serves a component as it
-    /// serves `wasi:filesystem`, with the draft's resources and errors.
+    /// serves `wasi:filesystem`, with the draft's resources.
     const DRAFTS: [&str; 1] = ["blobstore"];
 
     /// Returns each interface of a package of locket's that is no WASI draft: an interface one
@@ -688,7 +671,7 @@ mod tests {
     }
 
     #[test]
-    fn every_interface_between_components_returns_a_component_error() {
+    fn every_function_of_locket_returns_a_component_error() {
         let resolve = &resolved();
         let types = interfaces(resolve).find(|interface| {
             resolve.id_of(*interface).as_deref() == Some("locket:component/types@1.0.0")
@@ -704,7 +687,7 @@ mod tests {
             matches!(result.err, Some(Type::Id(err)) if defined(resolve, err) == error)
         };
         let mut others = Vec::new();
-        for interface in between_components(resolve) {
+        for interface in interfaces(resolve) {
             for function in resolve.interfaces[interface].functions.values() {
                 if !returns_error(function.result) {
                     others.push((resolve.id_of(interface), function.name.clone()));
@@ -743,14 +726,5 @@ mod tests {
         send::<Writer>();
         send::<Reader>();
         send::<Process>();
-    }
-
-    #[test]
-    fn a_drafts_refusal_is_reject_and_any_other_failure_retry() {
-        use super::{Error, drafted};
-
-        let classed = [true, false].map(|missing| drafted("failed".to_owned(), missing));
-        let transient = classed.map(|error| matches!(error, Error::Retry(_)));
-        assert_eq!(transient, [false, true]);
     }
 }

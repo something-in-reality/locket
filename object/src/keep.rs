@@ -11,10 +11,11 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use futures::{StreamExt as _, TryStreamExt as _};
+use log::Log;
 use object_store::ObjectStoreExt as _;
 use object_store::path::Path;
 use schema::TopicName;
-use schema::log::{Item, Record, Start};
+use schema::log::{Start, Subscription};
 use schema::object::Object;
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
@@ -128,27 +129,11 @@ async fn kept(shared: &Shared, unnamed: &mut Unnamed) -> Result<(), Error> {
 /// Returns the object each event the log holds of `container` names: every event, not each key's
 /// newest alone, read up to the first bookmark.
 async fn objects(shared: &Shared, container: &TopicName) -> Result<Vec<Object>, Error> {
-    let mut items = shared.log.subscribe(container, None, Start::All);
-    let mut objects = Vec::new();
-    loop {
-        match items.next().await {
-            Some(Ok(Item::Event(event))) => {
-                if let Ok(Record {
-                    value: Some(object),
-                    ..
-                }) = event.decode::<Object>()
-                {
-                    objects.push(object);
-                }
-            }
-            Some(Ok(Item::Bookmark(_))) => return Ok(objects),
-            Some(Err(error)) => return Err(Error::Log(error)),
-            None => {
-                let ended = String::from("the subscription has ended");
-                return Err(Error::Log(log::Error::Rejected(ended)));
-            }
-        }
-    }
+    let every = Subscription::<Object, Log>::new(&shared.log, container, None, Start::All);
+    let stood = async { every.await?.stood().await };
+    let events = stood.await.map_err(Error::Log)?.into_iter();
+    let objects = events.filter_map(|event| event.decode::<Object>().ok()?.value);
+    Ok(objects.collect())
 }
 
 /// Brings `object`'s content into this host's store from another host of the role `object`.

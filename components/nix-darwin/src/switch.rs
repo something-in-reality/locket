@@ -15,6 +15,7 @@
 //! the job's last lines, and the Mac changes again only at a switch to another system.
 
 use locket::schema::nix::{Stage, StorePath, SwitchError};
+use nix_store::system::Step;
 
 /// The label of the launchd job that runs the activation of the system the profile names.
 pub(crate) const LABEL: &str = "org.nixos.locket-activate";
@@ -45,24 +46,16 @@ pub(crate) struct Observed {
     pub(crate) job: Job,
 }
 
-/// What a round does next.
+/// A step of a Mac's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Step {
-    /// Nothing, until the next declaration.
-    Wait,
-    /// Nothing yet: the activation runs, which the round observes again after a pause.
-    Poll,
-    /// Publishes the switch at this stage.
-    Publish(Stage),
-    /// Fetches what the Mac holds: its system and each app placed on it.
-    Fetch,
-    /// Sets the profile to the system and starts the activation's job.
-    Activate,
+pub(crate) enum Act {
+    /// Sets the profile to this system and starts the activation's job.
+    Activate(StorePath),
 }
 
 /// Returns what the Mac does next toward `target`, given the stage of its switch to it, `None`
 /// where none has begun, and what is observed of the Mac.
-pub(crate) fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step {
+pub(crate) fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step<Act> {
     let running = observed.current == *target;
     match stage {
         None => Step::Publish(Stage::Fetching),
@@ -81,7 +74,7 @@ pub(crate) fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observe
             (Job::Ended, false, true) => Step::Publish(Stage::Done(Err(SwitchError::Runs {
                 current: observed.current.clone(),
             }))),
-            (_, false, false) => Step::Activate,
+            (_, false, false) => Step::Act(Act::Activate(target.clone())),
         },
     }
 }
@@ -101,5 +94,77 @@ pub(crate) fn job(printed: &str) -> Job {
     match (exited, status) {
         (Some(code), Some(status)) if status != 0 => Job::Failed(format!("exit code {code}")),
         _ => Job::Ended,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use locket::schema::nix::Stage::{Done, Fetching, Switching};
+    use locket::schema::test::path;
+
+    use super::*;
+
+    /// Returns the system switched to.
+    fn new() -> StorePath {
+        path("system-new")
+    }
+
+    /// Returns what a round observes of a Mac that runs `system-old`, holds the system switched
+    /// to, and whose round has not started the activation, which does not run.
+    fn observed() -> Observed {
+        Observed {
+            current: path("system-old"),
+            fetched: true,
+            activated: false,
+            job: Job::Ended,
+        }
+    }
+
+    #[test]
+    fn a_mac_fetches_then_switches_where_it_does_not_run_the_system() {
+        let unfetched = Observed {
+            fetched: false,
+            ..observed()
+        };
+        assert_eq!(next(&new(), Some(&Fetching), &unfetched), Step::Fetch);
+        assert_eq!(
+            next(&new(), Some(&Fetching), &observed()),
+            Step::Publish(Switching)
+        );
+        let running = Observed {
+            current: new(),
+            ..observed()
+        };
+        assert_eq!(
+            next(&new(), Some(&Fetching), &running),
+            Step::Publish(Done(Ok(())))
+        );
+    }
+
+    #[test]
+    fn a_switch_whose_round_did_not_start_the_job_starts_it() {
+        let activate = Step::Act(Act::Activate(new()));
+        assert_eq!(next(&new(), Some(&Switching), &observed()), activate);
+    }
+
+    #[test]
+    fn a_failed_job_ends_the_switch_with_its_last_lines() {
+        let failed = Observed {
+            activated: true,
+            job: Job::Failed("error: activation".to_owned()),
+            ..observed()
+        };
+        let error = SwitchError::Activation {
+            result: "error: activation".to_owned(),
+        };
+        assert_eq!(
+            next(&new(), Some(&Switching), &failed),
+            Step::Publish(Done(Err(error)))
+        );
+        let running = Observed {
+            job: Job::Running,
+            ..failed
+        };
+        assert_eq!(next(&new(), Some(&Switching), &running), Step::Poll);
     }
 }

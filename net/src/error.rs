@@ -37,6 +37,12 @@ pub enum Error {
         /// The bound.
         bound: Duration,
     },
+    /// The peer refused the connection: it holds this endpoint no member.
+    #[error("`{peer}` refused the connection")]
+    Refused {
+        /// The peer.
+        peer: EndpointId,
+    },
     /// The network does not reach the peer.
     #[error("`{peer}` is unreachable")]
     Unreachable {
@@ -57,30 +63,24 @@ pub enum Error {
     Decode(#[source] postcard::Error),
 }
 
-impl Error {
+impl schema::Transient for Error {
     /// Returns whether the operation may succeed if tried again as it is: the peer was not
-    /// reached, or the connection was cut.
-    #[must_use]
-    pub fn is_transient(&self) -> bool {
+    /// reached or refused the connection, as its members may change, or the connection was cut.
+    fn is_transient(&self) -> bool {
         match self {
             Error::Connect { .. }
             | Error::TimedOut { .. }
+            | Error::Refused { .. }
             | Error::Unreachable { .. }
             | Error::Cut(_) => true,
             Error::Bind { .. } | Error::Limit { .. } | Error::Decode(_) => false,
         }
     }
+}
 
+impl Error {
     /// Returns the error of a connection or a stream cut by `source`.
     pub(crate) fn cut(source: impl std::error::Error + Send + Sync + 'static) -> Error {
         Error::Cut(Box::new(source))
-    }
-}
-
-impl From<Error> for schema::Error {
-    /// Returns `error` as a request's or a stream's: [`schema::Error::Retry`] where it is
-    /// transient, and [`schema::Error::Reject`] otherwise, each with the error's report.
-    fn from(error: Error) -> schema::Error {
-        schema::Error::of(&error, error.is_transient())
     }
 }

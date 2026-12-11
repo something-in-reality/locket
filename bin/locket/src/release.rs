@@ -1,9 +1,8 @@
-//! [`Release`]: the components the command is installed with, and the flake it is built from.
+//! [`Release`]: the components the command is installed with.
 //!
 //! The release's directory of components holds, for each, `<name>/component.wasm` beside the
 //! `world.wit`, `deps/` and `component.toml` of its source, which state it ([`Release::stated`]):
-//! the kernel reads the WebAssembly from there. Its flake's `packages.<platform>.image` is each
-//! Linux platform's base image, which a deploy realises where it makes a machine.
+//! the kernel reads the WebAssembly from there.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -14,13 +13,11 @@ use schema::Name;
 use schema::declaration::{WASM, World};
 use wit_parser::{PackageId, Resolve, WorldItem, WorldKey};
 
-/// The components the command is installed with, and the flake it is built from.
+/// The components the command is installed with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     /// The directory of the components, each `<name>/`.
     pub components: PathBuf,
-    /// The flake reference of the release; `None` for a command built outside nix.
-    pub flake: Option<String>,
 }
 
 impl Release {

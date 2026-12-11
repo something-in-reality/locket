@@ -152,7 +152,7 @@ pub(crate) struct Objects {
     /// The kernel, once it is made.
     pub(crate) inner: Arc<OnceLock<Weak<Inner>>>,
     pub(crate) signer: Signer,
-    pub(crate) internet: web::Internet,
+    pub(crate) internet: Arc<dyn web::Internet>,
 }
 
 impl object::Kernel for Objects {
@@ -164,8 +164,7 @@ impl object::Kernel for Objects {
         &self,
         request: web::HttpRequest,
     ) -> BoxFuture<'static, Result<web::HttpResponse, wasmtime_wasi_http::Error>> {
-        let internet = self.internet.clone();
-        Box::pin(async move { web::send(&internet, request).await })
+        Box::pin(web::fetch(Arc::clone(&self.internet), request))
     }
 
     fn request(

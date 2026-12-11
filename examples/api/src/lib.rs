@@ -14,7 +14,7 @@ use axum::routing::get;
 use bindings::exports::wasi::cli::run;
 use bindings::exports::wasi::http::handler;
 use locket::Topic;
-use locket::schema::log::{Start, Table};
+use locket::schema::log::Table;
 use locket::schema::{Error, Result};
 use parking_lot::Mutex;
 use tower::ServiceExt as _;
@@ -58,11 +58,10 @@ fn proof(workload: &str) -> Result<Option<Proof>> {
 ///
 /// Returns the error that ended the subscription.
 async fn follow() -> Result<Infallible> {
-    let mut subscription = Topic::<Proof>::new().subscribe(Start::Newest).await?;
-    let mut table = Table::default();
+    let mut followed = Topic::<Proof>::new().follow().await?;
     loop {
-        subscription.changed(&mut table).await?;
-        *PROOFS.lock() = table.clone();
+        *PROOFS.lock() = followed.table().clone();
+        followed.changed().await?;
     }
 }
 

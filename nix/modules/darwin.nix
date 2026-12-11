@@ -4,15 +4,13 @@
 # creates both, mode 0711, and the kernel's umask makes each file it writes root's alone. Its
 # standard error is /Library/Logs/locket.log.
 #
-# The `secrets` component writes each file of `locket.secrets` at its path below /run/secrets,
-# root's and listed by root alone. /run is nix-darwin's link to /private/var/run, which macOS
-# clears at boot, so the daemon makes the directory at each start, before the kernel, and each
-# owner's below it, root's, whose inherited entry gives the owner each file written there to read.
-# A daemon that names one of those paths in its `WatchPaths` reads it, and the daemon
-# `locket-secrets-<daemon>` restarts it (`launchctl kickstart -k`) each time one is written, or
-# starts it where it does not run.
-#
-# Each user's managed files are hjem's, which replace a file already at their paths.
+# The `secrets` component writes each file of `locket.secrets` at its path below
+# `locket.secretsDirectory`, root's and listed by root alone. It is below /run, nix-darwin's link
+# to /private/var/run, which macOS clears at boot, so the daemon makes the directory at each
+# start, before the kernel, and each owner's below it, root's, whose inherited entry gives the
+# owner each file written there to read. A daemon that names one of those paths in its
+# `WatchPaths` reads it, and the daemon `locket-secrets-<daemon>` restarts it
+# (`launchctl kickstart -k`) each time one is written, or starts it where it does not run.
 #
 # The `nix-darwin` component switches the host's system through `proc`, with nix and launchctl
 # from the daemon's PATH. It sets the profile and starts the launchd job `locket-activate`, which
@@ -45,7 +43,7 @@ let
   packages = self.packages.${pkgs.stdenv.hostPlatform.system};
   launcher = lib.getExe packages.launcher;
   support = "/Library/Application Support/locket";
-  secrets = "/run/secrets";
+  secrets = config.locket.secretsDirectory;
   output = "/var/log/locket";
 
   # The guests' directory, as `components/hypervisor/component.toml` states it, and the
@@ -53,12 +51,8 @@ let
   guests = "${support}/guests";
   hypervisor = "${config.system.primaryUserHome}/Applications/Hypervisor.app/Contents/MacOS/hypervisor";
 
-  paths = lib.mapAttrsToList (_: secret: secret.path) config.locket.secrets;
-  owners = lib.unique (
-    lib.filter (owner: owner != null) (
-      lib.mapAttrsToList (_: secret: secret.owner) config.locket.secrets
-    )
-  );
+  paths = config.locket.secretPaths;
+  owners = config.locket.secretOwners;
 
   # The paths of `locket.secrets` each daemon reads, by daemon.
   readers = lib.filterAttrs (_: read: read != [ ]) (
@@ -81,10 +75,7 @@ let
   ];
 in
 {
-  imports = [
-    ./common.nix
-    self.inputs.hjem.darwinModules.default
-  ];
+  imports = [ ./common.nix ];
 
   options.locket.guests = lib.mkOption {
     type = lib.types.listOf lib.types.str;
@@ -93,8 +84,6 @@ in
   };
 
   config = {
-    hjem.clobberByDefault = true;
-
     # Each reader's restart, started each time a file it reads is written.
     environment.launchDaemons = lib.mapAttrs' (
       daemon: read:

@@ -5,8 +5,9 @@
 //! files alone ([`Nix::lockets`]); each app's flake, locked, evaluated on the platform it is built
 //! on, and read from the store ([`Nix::app`]); and the derivations a builder lacks, as
 //! `nix-store --export` writes their closure ([`Nix::requisites`], [`Nix::export`]). It builds a
-//! Mac's system where it brings the Mac in ([`Nix::build`]), and locks the flake's inputs again
-//! ([`Nix::update`]).
+//! Mac's system where it brings the Mac in ([`Nix::build`]), realises the base image the flake
+//! states of a platform where a machine of it is made ([`Nix::image`]), and locks the flake's
+//! inputs again ([`Nix::update`]).
 
 use std::collections::BTreeMap;
 use std::io;
@@ -246,14 +247,18 @@ impl Nix<'_> {
         self.path(command).await
     }
 
-    /// Realises the base image of `platform` of the release `flake`, its package `image`, in this
-    /// machine's store, and returns its directory.
+    /// Realises the base image of `platform` the flake in `directory` states, its package
+    /// `image`, in this machine's store, and returns its directory.
     ///
     /// # Errors
     ///
     /// Returns the error of nix, or [`Error::Printed`] where it prints no store path.
-    pub(crate) async fn image(self, flake: &str, platform: Platform) -> Result<StorePath, Error> {
-        let installable = format!("{flake}#packages.{platform}.image");
+    pub(crate) async fn image(
+        self,
+        directory: &Path,
+        platform: Platform,
+    ) -> Result<StorePath, Error> {
+        let installable = format!("{}#packages.{platform}.image", directory.display());
         let command = nix([
             "build",
             "--no-link",

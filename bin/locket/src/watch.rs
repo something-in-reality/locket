@@ -13,11 +13,10 @@ use anyhow::{Result, anyhow};
 use futures::StreamExt as _;
 use jiff::{SignedDuration, Timestamp};
 use kernel::Kernel;
-use log::Subscription;
 use schema::Name;
 use schema::declaration::{Built, Declaration};
 use schema::kernel::{Diagnostic, State, Status};
-use schema::log::{Item, Start, Table};
+use schema::log::{Followed, Item, Log as _, Start};
 use schema::nix::{Build, BuildError, BuildStage, Stage, StorePath, Switch, SwitchError};
 use tokio::time::Instant;
 
@@ -245,32 +244,29 @@ impl Following {
 /// switch, and each derivation's newest build.
 #[derive(Debug)]
 struct Tables {
-    statuses: Followed<Status>,
-    switches: Followed<Switch>,
-    builds: Followed<Build>,
+    statuses: Followed<Status, log::Log>,
+    switches: Followed<Switch, log::Log>,
+    builds: Followed<Build, log::Log>,
 }
 
 impl Tables {
     /// Subscribes to the topics of `log`, and folds each to its first bookmark: the tables as
     /// the topics stand.
     async fn read(log: &log::Log) -> Result<Tables, log::Error> {
-        let mut tables = Tables {
-            statuses: Followed::new(log),
-            switches: Followed::new(log),
-            builds: Followed::new(log),
-        };
-        tokio::try_join!(
-            tables.statuses.changed(),
-            tables.switches.changed(),
-            tables.builds.changed(),
-        )?;
-        Ok(tables)
+        let topics = (log.topic(), log.topic(), log.topic());
+        let (statuses, switches, builds) =
+            tokio::try_join!(topics.0.follow(), topics.1.follow(), topics.2.follow())?;
+        Ok(Tables {
+            statuses,
+            switches,
+            builds,
+        })
     }
 
     /// Returns each host of `declaration` with its standing and its status.
     fn standings(&self, declaration: &Declaration) -> BTreeMap<Name, (Standing, Option<Status>)> {
-        let (statuses, switches) = (&self.statuses.table, &self.switches.table);
-        let builds: BTreeMap<StorePath, Build> = (self.builds.table.iter())
+        let (statuses, switches) = (self.statuses.table(), self.switches.table());
+        let builds: BTreeMap<StorePath, Build> = (self.builds.table().iter())
             .filter_map(|(_, event)| {
                 let build = event.value.clone()?;
                 Some((build.derivation.clone(), build))
@@ -308,42 +304,14 @@ impl Tables {
     }
 }
 
-/// A subscription to `E`'s topic from the newest event of each key, and the table it folds.
-#[derive(Debug)]
-struct Followed<E> {
-    subscription: Subscription,
-    table: Table<E>,
-}
-
-impl<E: schema::Event> Followed<E> {
-    /// Subscribes to `E`'s topic on `log`, with nothing yet folded.
-    fn new(log: &log::Log) -> Followed<E> {
-        Followed {
-            subscription: log.topic::<E>().subscribe(Start::Newest),
-            table: Table::default(),
-        }
-    }
-
-    /// Folds the subscription into the table to its next bookmark.
-    ///
-    /// # Errors
-    ///
-    /// As [`Subscription::changed`].
-    async fn changed(&mut self) -> Result<(), log::Error> {
-        self.subscription.changed(&mut self.table).await
-    }
-}
-
 /// Returns each host's newest status that `log` holds.
 ///
 /// # Errors
 ///
 /// Returns the log's error.
 pub(crate) async fn statuses(log: &log::Log) -> Result<BTreeMap<Name, Status>, log::Error> {
-    let mut table = Table::<Status>::default();
-    let mut subscription = log.topic::<Status>().subscribe(Start::Newest);
-    subscription.changed(&mut table).await?;
-    let statuses = table.iter().filter_map(|(_, event)| {
+    let followed = log.topic::<Status>().follow().await?;
+    let statuses = followed.table().iter().filter_map(|(_, event)| {
         let status = event.value.clone()?;
         Some((status.host.clone(), status))
     });
@@ -598,14 +566,23 @@ impl Query {
 }
 
 /// Returns the line of `event` of `locket:diagnostic` where `query` selects it, `now` being now:
-/// its time to the second, its component and the line.
+/// its time to the second, its component and the line, after the count of the component's lines
+/// lost before it where there are any.
 fn line(query: &Query, event: &log::Record, now: Timestamp) -> Option<String> {
     let diagnostic = schema::decode::<Diagnostic>(event.value.as_deref()?).ok()?;
     let millisecond = i64::try_from(event.time).ok()?;
     let time = Timestamp::from_millisecond(millisecond).ok()?;
-    query
-        .selects(&diagnostic, time, now)
-        .then(|| format!("{time:.0} {}: {}", diagnostic.component, diagnostic.line))
+    let Diagnostic {
+        component,
+        line,
+        lost,
+        ..
+    } = &diagnostic;
+    let selected = query.selects(&diagnostic, time, now);
+    selected.then(|| match lost {
+        0 => format!("{time:.0} {component}: {line}"),
+        lost => format!("{time:.0} {component}: ({lost} lines lost) {line}"),
+    })
 }
 
 /// Writes to `out` each line the log of the locket `locket` that `within` reaches from
@@ -630,7 +607,8 @@ pub(crate) async fn logs(
     let log = kernel.log();
     let now = || Timestamp::try_from(kernel.now()).unwrap_or(Timestamp::UNIX_EPOCH);
     let (started, mut live) = (now(), false);
-    let mut events = log.subscribe(&Diagnostic::TOPIC, None, Start::All);
+    let events = log.subscribe(&Diagnostic::TOPIC, None, Start::All).await;
+    let mut events = events.map_err(Refusal::Unreachable)?;
     while let Some(item) = events.next().await {
         match item.map_err(Refusal::Unreachable)? {
             Item::Event(event) => {
@@ -811,6 +789,7 @@ mod tests {
             host: GUEST,
             component: SITE,
             line: "listening".into(),
+            lost: 0,
         };
         let other = Diagnostic {
             host: CLOUD,

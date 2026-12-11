@@ -419,7 +419,7 @@ fn the_fixture_declares_its_expected_declaration() {
                                         "locket:declaration@3",
                                     ): Read,
                                     TopicName(
-                                        "locket:diagnostic@1",
+                                        "locket:diagnostic@2",
                                     ): Write,
                                     TopicName(
                                         "locket:status@4",
@@ -485,7 +485,8 @@ fn the_fixture_declares_its_expected_declaration() {
                                 ],
                                 exports: [
                                     "wasi:cli/run@0.3.2",
-                                    "locket:nix/store@1.0.0",
+                                    "locket:nix/store@2.0.0",
+                                    "locket:nix/copy@2.0.0",
                                 ],
                             },
                             hosts: [
@@ -543,7 +544,7 @@ fn the_fixture_declares_its_expected_declaration() {
                                     "wasi:config/store@0.2.0-rc.1",
                                     "locket:log/log@1.0.0",
                                     "locket:proc/proc@1.0.0",
-                                    "locket:nix/store@1.0.0",
+                                    "locket:nix/store@2.0.0",
                                 ],
                                 exports: [
                                     "wasi:cli/run@0.3.2",
@@ -602,7 +603,7 @@ fn the_fixture_declares_its_expected_declaration() {
                                     "wasi:config/store@0.2.0-rc.1",
                                     "locket:log/log@1.0.0",
                                     "locket:proc/proc@1.0.0",
-                                    "locket:nix/store@1.0.0",
+                                    "locket:nix/store@2.0.0",
                                 ],
                                 exports: [
                                     "wasi:cli/run@0.3.2",
@@ -670,9 +671,9 @@ fn the_fixture_declares_its_expected_declaration() {
                                     "locket:object/object@1.0.0",
                                 ],
                                 exports: [
-                                    "locket:blobstore/types@0.1.0",
-                                    "locket:blobstore/container@0.1.0",
-                                    "locket:blobstore/blobstore@0.1.0",
+                                    "locket:blobstore/types@0.2.0",
+                                    "locket:blobstore/container@0.2.0",
+                                    "locket:blobstore/blobstore@0.2.0",
                                     "locket:object/object@1.0.0",
                                 ],
                             },
@@ -1887,11 +1888,14 @@ fn the_fixture_declares_its_expected_declaration() {
                                 audiences: [],
                                 topics: {
                                     TopicName(
-                                        "locket:certificate@1",
+                                        "locket:certificate@2",
                                     ): Write,
                                     TopicName(
                                         "locket:declaration@3",
                                     ): Read,
+                                    TopicName(
+                                        "locket:order@1",
+                                    ): Write,
                                 },
                                 containers: {},
                             },
@@ -2047,16 +2051,19 @@ fn the_fixture_declares_its_expected_declaration() {
                             2592000,
                         ),
                         TopicName(
-                            "locket:certificate@1",
+                            "locket:certificate@2",
                         ): Compact,
                         TopicName(
                             "locket:declaration@3",
                         ): Forever,
                         TopicName(
-                            "locket:diagnostic@1",
+                            "locket:diagnostic@2",
                         ): Period(
                             2592000,
                         ),
+                        TopicName(
+                            "locket:order@1",
+                        ): Compact,
                         TopicName(
                             "locket:status@4",
                         ): Compact,

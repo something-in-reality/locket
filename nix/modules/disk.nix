@@ -4,7 +4,7 @@
 # binds each path of `environment.persistence."/persist"`, which a module states: here, what a
 # tmpfs root needs kept (users' and groups' ids, systemd's state, the journal), /tmp, emptied at
 # each boot, the kernel's state and cache directories, the credential store /etc/credstore, and
-# hjem's manifest where the host has users.
+# hjem's manifest where the host has a user, and so hjem (lib.nix).
 #
 # A switch is refused while /persist holds data no kept path holds, as a system that stops
 # keeping a path leaves it there (`system.preSwitchChecks.locket-persistence`).
@@ -94,7 +94,7 @@ in
         mode = "1777";
       }
     ]
-    ++ lib.optional (config.hjem.users != { }) "/var/lib/hjem";
+    ++ lib.optional (config ? hjem) "/var/lib/hjem";
   };
   boot.tmp.cleanOnBoot = true;
 

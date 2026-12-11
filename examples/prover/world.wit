@@ -3,7 +3,7 @@ package verify:prover-component;
 /// Proves a workload: writes its transcript to `verify:transcripts@1` and publishes its proof on
 /// `verify:proofs@1`.
 world prover {
-    import locket:blobstore/blobstore@0.1.0;
+    import locket:blobstore/blobstore@0.2.0;
     import locket:log/log@1.0.0;
 
     export verify:prover/prover@1.0.0;

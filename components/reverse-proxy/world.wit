@@ -7,8 +7,8 @@ package locket:reverse-proxy-component;
 /// there by `CONNECT` where it is another; orders certificates from an ACME directory through
 /// `wasi:http/client`, each certificate's key signing through `locket:identity`; writes the
 /// relay's certificate through `wasi:filesystem`; subscribes to `locket:declaration@3` and
-/// `locket:certificate@1` through `locket:log`, and publishes on `locket:certificate@1`. On every
-/// host, answers the edge's `CONNECT` of a name of its own host through its exported
+/// `locket:certificate@2` and `locket:order@1` through `locket:log`, and publishes on both. On
+/// every host, answers the edge's `CONNECT` of a name of its own host through its exported
 /// `wasi:http/handler`.
 world reverse-proxy {
     import wasi:sockets/types@0.3.2;

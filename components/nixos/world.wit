@@ -10,7 +10,7 @@ world nixos {
     import wasi:config/store@0.2.0-rc.1;
     import locket:log/log@1.0.0;
     import locket:proc/proc@1.0.0;
-    import locket:nix/store@1.0.0;
+    import locket:nix/store@2.0.0;
 
     export wasi:cli/run@0.3.2;
 }

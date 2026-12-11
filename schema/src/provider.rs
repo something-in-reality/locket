@@ -23,7 +23,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use crate::native::Request;
-use crate::{Error, declaration};
+use crate::{ParseError, declaration};
 
 /// wit-bindgen's types of the interfaces `types` of `locket:provider`, `locket:machine`,
 /// `locket:dns`, `locket:bucket` and `locket:cost`.
@@ -280,14 +280,14 @@ impl fmt::Display for dns::Kind {
 }
 
 impl FromStr for dns::Kind {
-    type Err = Error;
+    type Err = ParseError;
 
     /// Parses a type's name, as [`dns::Kind::as_str`] writes it.
-    fn from_str(s: &str) -> Result<dns::Kind, Error> {
+    fn from_str(s: &str) -> Result<dns::Kind, ParseError> {
         dns::Kind::ALL
             .into_iter()
             .find(|kind| kind.as_str() == s)
-            .ok_or_else(|| Error::Reject(format!("unknown record type `{s}`")))
+            .ok_or_else(|| ParseError::new("record type", s))
     }
 }
 

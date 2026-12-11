@@ -243,6 +243,38 @@ async fn a_first_deploy_hands_hosts_the_declaration_before_the_log() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_missed_first_hand_is_recovered() {
+    let logs = LOCKET.replace(r#"roles = ["builder"]"#, r#"roles = ["builder", "log"]"#);
+    for seed in seeds() {
+        let sim = Sim::builder(&logs).seed(seed).undeclared().start().await;
+        let deploy = || Verb::Deploy {
+            locket: None,
+            yes: true,
+        };
+        for host in [LAPTOP, GUEST] {
+            sim.stop(&host).await;
+        }
+        let first = sim.run(deploy()).await;
+        assert_matches!(
+            first.exit,
+            Ok(Exit::Failed | Exit::Unfinished) | Err(Refusal::Unreachable(_))
+        );
+        let kept = |host: &Name| sim.kernel(host).declaration().map(|kept| kept.serial);
+        assert_eq!(kept(&CLOUD), Some(1));
+        for host in [LAPTOP, GUEST] {
+            sim.start(&host).await;
+            assert_eq!(kept(&host), None);
+        }
+        assert_matches!(sim.run(deploy()).await.exit, Ok(Exit::Converged));
+        for host in [LAPTOP, GUEST, CLOUD] {
+            assert_eq!(kept(&host), Some(1));
+        }
+        let logged = sim.events::<Signed>().await;
+        assert_eq!(logged.len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_failed_build_fails_the_deploy_and_switches_no_host() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET).seed(seed).start().await;
@@ -374,16 +406,17 @@ async fn the_plan_shows_every_grant_and_each_providers_changes() {
         + component site: on cloud
         + component ssh: on cloud, guest, laptop
         + topic locket:build@2: keeps 30 days
-        + topic locket:certificate@1: compacted: keeps the newest of each key
+        + topic locket:certificate@2: compacted: keeps the newest of each key
         + topic locket:declaration@3: keeps every event
-        + topic locket:diagnostic@1: keeps 30 days
+        + topic locket:diagnostic@2: keeps 30 days
+        + topic locket:order@1: compacted: keeps the newest of each key
         + topic locket:status@4: compacted: keeps the newest of each key
         + topic locket:switch@3: keeps 30 days
         + hypervisor reaches filesystem /Library/Application Support/locket/guests write
         + nix reaches filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@2 write, locket:declaration@3 read
         + nix-darwin reaches filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@3 read, locket:switch@3 write
         + nixos reaches filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, journalctl, systemd-bless-boot; topics locket:declaration@3 read, locket:switch@3 write
-        + reverse-proxy reaches state; listen 25350, 25349; loopback 25352; connect 127.0.0.1:25351; http acme.example.org; keys account-key, relay-key; topics locket:certificate@1 write, locket:declaration@3 read
+        + reverse-proxy reaches state; listen 25350, 25349; loopback 25352; connect 127.0.0.1:25351; http acme.example.org; keys account-key, relay-key; topics locket:certificate@2 write, locket:declaration@3 read, locket:order@1 write
         + secrets reaches filesystem /run/secrets write
         + site reaches nothing
         + google-cloud acme: machine cloud aarch64-linux { zone = "australia-southeast1-b", machine-type = "c4a-standard-1" }

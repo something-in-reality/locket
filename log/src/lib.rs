@@ -16,12 +16,13 @@
 //! forwarded to the leader and a subscription all go so. The kernel that accepts a stream names
 //! who opened it ([`Component::serve`]).
 //!
-//! The log has two verbs. [`Log::append`] appends a batch, each put conditional on its key's
-//! newest event where it states [`When`]. [`Log::subscribe`] reads one topic, or one key of
-//! it, from a [`Start`]: the events it holds, a bookmark, then each batch appended and its
-//! bookmark, as [`schema::log::Item`]s. A [`schema::log::Table`] is the fold of a subscription,
-//! a point read is a key's subscription taken to its first bookmark, and [`Topic`] reads and
-//! writes one of locket's topics as its event's type.
+//! The log has two verbs, [`schema::log::Log`], which [`Log`] implements. `append` appends a
+//! batch, each put conditional on its key's newest event where it states [`When`]. `subscribe`
+//! reads one topic, or one key of it, from a [`Start`]: the events it holds, a bookmark, then
+//! each batch appended and its bookmark, as the [`Items`] of the subscription. Over them,
+//! [`schema::log::Topic`] reads and writes one of locket's topics as its event's type
+//! ([`Log::topic`]), and [`schema::log::Subscription`] folds a topic into a
+//! [`schema::log::Table`].
 //!
 //! [`Component`] is `log` in a kernel: it follows the declaration it is told, opens the store on
 //! a `log` host, and serves `locket:log` to each importer ([`add_to_linker`]).
@@ -35,14 +36,12 @@ mod machine;
 mod native;
 mod network;
 mod server;
-mod topic;
 mod wire;
 
-pub use crate::client::{Log, Subscription};
+pub use crate::client::{Items, Log};
 pub use crate::error::{Error, Result};
 pub use crate::event::{Offset, Put, Record, When};
 pub use crate::native::{Component, View, add_to_linker};
-pub use crate::topic::Topic;
 pub use schema::log::{Conflict, Start};
 
 /// The ALPN of the protocol between the logs of two kernels.

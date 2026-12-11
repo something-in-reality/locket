@@ -1,5 +1,9 @@
 /// Types used by blobstore.
 interface types {
+    /// Why a function has no answer: `retry` where it may succeed if called again, and `reject`
+    /// where it will not, as a container not granted or an object it does not hold.
+    use locket:component/types@1.0.0.{error};
+
     /// The name of a container, a collection of objects. The container name may be any valid
     /// UTF-8 string.
     type container-name = string;
@@ -12,9 +16,6 @@ interface types {
 
     /// The size of an object, in bytes.
     type object-size = u64;
-
-    /// An error, as a description of what failed.
-    type error = string;
 
     /// Information about a container.
     record container-metadata {

@@ -19,7 +19,7 @@ use crate::{Context, Error};
 )]
 mod bindings {
     wasmtime::component::bindgen!({
-        path: "../locket/wit/blobstore",
+        path: ["../locket/wit/component.wit", "../locket/wit/blobstore"],
         world: "locket:blobstore/imports",
         imports: { default: trappable },
         with: {
@@ -32,6 +32,7 @@ use bindings::locket::blobstore::types::{
     ContainerMetadata, IncomingValue, ObjectId, ObjectMetadata, OutgoingValue,
 };
 use bindings::locket::blobstore::{blobstore, container, types};
+pub(crate) use bindings::locket::component::types::Error as Refusal;
 
 /// A container a component holds: its name.
 #[allow(
@@ -42,13 +43,16 @@ pub struct Container {
     name: String,
 }
 
-/// What a function of `locket:blobstore` answers: a value, or the package's `error`.
-type Answer<T> = wasmtime::Result<Result<T, types::Error>>;
+/// What a function of `locket:blobstore` answers: a value, or `locket:component`'s `error`.
+type Answer<T> = wasmtime::Result<Result<T, Refusal>>;
 
-/// Returns `answer` as a function of `locket:blobstore` answers it: its error and its causes as
-/// text.
+/// Returns `answer` as a function of `locket:blobstore` answers it: its error, `retry` where it
+/// is transient and `reject` otherwise, with its causes as text.
 fn answer<T>(answer: Result<T, Error>) -> Answer<T> {
-    Ok(answer.map_err(|error| schema::Report::new(error).to_string()))
+    Ok(answer.map_err(|error| match schema::Error::from(error) {
+        schema::Error::Retry(reason) => Refusal::Retry(reason),
+        schema::Error::Reject(reason) => Refusal::Reject(reason),
+    }))
 }
 
 /// Defines `locket:blobstore`'s three interfaces in `linker`, over the [`View`] `get` returns of
@@ -209,7 +213,11 @@ impl<T> container::HostContainerWithStore<T> for Served {
         let value = accessor.with(|mut store| -> wasmtime::Result<IncomingValue> {
             let stream = StreamReader::new(&mut store, producer)?;
             let end = FutureReader::new(&mut store, async move {
-                let dropped = || Err("the stream was dropped before its end".to_owned());
+                let dropped = || {
+                    Err(Refusal::Retry(
+                        "the stream was dropped before its end".into(),
+                    ))
+                };
                 Ok::<End, wasmtime::Error>(ended.await.unwrap_or_else(|_| dropped()))
             })?;
             Ok((stream, end))

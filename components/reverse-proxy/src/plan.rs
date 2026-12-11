@@ -1,237 +1,374 @@
-//! Which of this edge's hostnames are due a certificate, which of its certificates no hostname
-//! needs, and which challenge it answers for each hostname: a pure function of the declaration's
-//! hostnames, the events of `locket:certificate@1` as this edge has read them, and the time.
+//! What the edge does next: a pure function of the declaration, the topics of certificates and
+//! orders as folded, the edge's host and the time.
 //!
-//! A name is due an order where this edge holds no certificate of it, or once its certificate
-//! has a third of its validity left ([`renewal`]). An order this edge runs is never due, and one
-//! that failed is due again after the next of [`WAITS`].
-//!
-//! A handshake presents one challenge for a name, so one order of a name is in flight at a time
-//! across the edges. Another host's event of a name that holds a challenge, first read less than
-//! [`LEASE`] ago, is an order in flight: this edge begins none of the name until it ends. Where
-//! two edges have both published a challenge, the host whose name sorts first proceeds, and the
-//! other withdraws its challenge and waits ([`State::proceeds`]); every edge answers the challenge
-//! of the host that sorts first ([`State::answering`]), and an order that fails while another
-//! host's is in flight waits for it, with no backoff.
+//! The edge serves its own certificate of each name it serves, and removes its certificate of a
+//! name it no longer serves. It orders a name it holds no certificate of, or whose certificate
+//! has a third of its validity left, once no order holds the name: an order holds its name from
+//! its newest event's log time, for [`LEASE`] while in flight and for [`wait`] of its attempt once
+//! it failed, and whether it is taken again is [`due`] of its attempt. An order whose author is no
+//! edge of the declaration holds nothing, and its challenge is not answered. Every edge answers
+//! the challenge of each order that holds a name it serves.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use backon::{BackoffBuilder as _, ExponentialBuilder};
-use locket::schema::Name;
-use locket::schema::certificate::Certificate;
-use rustls::pki_types::CertificateDer;
-use rustls::pki_types::pem::PemObject as _;
+use locket::schema::certificate::{Certificate, Key, Order, OrderStage};
+use locket::schema::declaration::Declaration;
+use locket::schema::log::{Record, Table, When};
+use locket::schema::nix::{Due, due};
+use locket::schema::{Event as _, Hostname, Name};
 
-/// How long an order may take, and the longest wait between two reads of the topics, in seconds.
-pub(crate) const LEASE: u64 = 15 * 60;
+/// How long an order in flight holds its name, from its newest event's log time.
+pub(crate) const LEASE: Duration = Duration::from_secs(15 * 60);
 
-/// The waits after each failure in a row: from a minute, doubled, up to [`LEASE`], without end.
-pub(crate) const WAITS: ExponentialBuilder = ExponentialBuilder::new()
-    .with_min_delay(Duration::from_secs(60))
-    .with_max_delay(Duration::from_secs(LEASE))
-    .without_max_times();
+/// How long an edge gives an order before it records it failed: less than [`LEASE`], so a
+/// failure is recorded while the order still holds its name.
+pub(crate) const ORDERING: Duration = Duration::from_secs(10 * 60);
 
-/// Returns the wait after the `failures`th failure in a row, in seconds: the `failures`th of
-/// [`WAITS`], the first where `failures` is 0.
-pub(crate) fn backoff(failures: u32) -> u64 {
-    WAITS
-        .build()
-        .nth(usize::try_from(failures.saturating_sub(1)).unwrap_or(usize::MAX))
-        .expect("the waits are without end")
-        .as_secs()
-}
+/// How long the first failed order of a name holds it; each failure in a row after doubles it,
+/// up to [`LONGEST`].
+const FIRST: Duration = Duration::from_secs(15 * 60);
 
-/// Returns when the certificate `chain` begins with is renewed: when a third of its validity is
-/// left, in seconds since the Unix epoch; `None` where `chain` is not PEM of an X.509
-/// certificate valid after the Unix epoch.
-pub(crate) fn renewal(chain: &str) -> Option<u64> {
-    let first = CertificateDer::pem_slice_iter(chain.as_bytes())
-        .next()?
-        .ok()?;
-    let (_, certificate) = x509_parser::parse_x509_certificate(&first).ok()?;
-    let validity = certificate.validity();
-    let from = u64::try_from(validity.not_before.timestamp()).ok()?;
-    let to = u64::try_from(validity.not_after.timestamp()).ok()?;
-    Some(to - to.saturating_sub(from) / 3)
-}
+/// The longest a failed order holds its name.
+const LONGEST: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The failed orders of a name, and when it is due again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Failed {
-    failures: u32,
-    until: u64,
-}
-
-/// Another host's event, and when this edge first read it, in seconds since the Unix epoch.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Read {
-    certificate: Certificate,
-    first: u64,
-}
-
-/// What this edge knows of its hostnames: those to hold a certificate for, its newest event of each
-/// on the topic, the other hosts' events of them, and its own orders.
-#[derive(Debug)]
-pub(crate) struct State {
-    /// The host the edge runs on.
-    host: Name,
-    /// The names to hold a certificate for; `None` until a declaration is read.
-    declared: Option<BTreeSet<String>>,
-    held: BTreeMap<String, Certificate>,
-    /// The other hosts' events, by name and host.
-    others: BTreeMap<(String, Name), Read>,
-    failed: BTreeMap<String, Failed>,
-    ordering: BTreeSet<String>,
-}
-
-/// What to do now, and when to look again.
-#[derive(Debug, Default, PartialEq, Eq)]
+/// What the edge does next.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Plan {
-    /// The names due an order, each with the chain it replaces, which is served until the next
-    /// is issued.
-    pub(crate) order: Vec<(String, Option<String>)>,
-    /// The names whose certificates no declared name needs.
-    pub(crate) remove: Vec<String>,
-    /// When the next name is due, in seconds since the Unix epoch; `None` where none will be.
+    /// The chain of each name the edge serves its own certificate of.
+    pub(crate) serve: BTreeMap<Hostname, String>,
+    /// The digest of the challenge of each name the edge answers.
+    pub(crate) answer: BTreeMap<Hostname, [u8; 32]>,
+    /// The order of each name the edge takes: the event to append, while its condition holds.
+    pub(crate) take: Vec<(Order, When)>,
+    /// The edge's certificates of names it no longer serves.
+    pub(crate) remove: Vec<Key>,
+    /// When a decision changes with the time alone, in milliseconds since the Unix epoch.
     pub(crate) wake: Option<u64>,
 }
 
-impl State {
-    /// Returns what the edge on `host` knows before it reads anything.
-    pub(crate) fn new(host: &Name) -> State {
-        State {
-            host: host.clone(),
-            declared: None,
-            held: BTreeMap::new(),
-            others: BTreeMap::new(),
-            failed: BTreeMap::new(),
-            ordering: BTreeSet::new(),
+/// Returns what the edge on `host` does at `now`, in milliseconds since the Unix epoch, where it
+/// serves `names`, as `declaration` states them, and the topics are as `certificates` and
+/// `orders` fold them.
+pub(crate) fn plan(
+    declaration: &Declaration,
+    names: &BTreeSet<Hostname>,
+    host: &Name,
+    certificates: &Table<Certificate>,
+    orders: &Table<Order>,
+    now: u64,
+) -> Plan {
+    let mut plan = Plan::default();
+    let own = certificates
+        .iter()
+        .filter_map(|(_, held)| held.value.as_ref());
+    for certificate in own.filter(|certificate| certificate.host == *host) {
+        if names.contains(&certificate.name) {
+            plan.serve
+                .insert(certificate.name.clone(), certificate.chain.clone());
+        } else {
+            plan.remove.push(certificate.key());
         }
     }
-
-    /// Sets the names to hold a certificate for; `None` where no declaration is read.
-    pub(crate) fn declare(&mut self, names: Option<BTreeSet<String>>) {
-        self.declared = names;
-    }
-
-    /// Sets this edge's newest event of each name to `own`, and the other hosts' to `others`,
-    /// read at `now`: an event read before keeps the time it was first read.
-    pub(crate) fn hold(&mut self, own: Vec<Certificate>, others: Vec<Certificate>, now: u64) {
-        self.held = own
-            .into_iter()
-            .map(|held| (held.name.clone(), held))
-            .collect();
-        let others = others.into_iter().map(|certificate| {
-            let key = (certificate.name.clone(), certificate.host.clone());
-            let first = match self.others.get(&key) {
-                Some(read) if read.certificate == certificate => read.first,
-                _ => now,
-            };
-            (key, Read { certificate, first })
-        });
-        self.others = others.collect();
-    }
-
-    /// Records that this edge orders `name`.
-    pub(crate) fn begin(&mut self, name: &str) {
-        self.ordering.insert(name.to_owned());
-    }
-
-    /// Records that this edge's order of `name` ended at `now`, as `ok` says. A failure while
-    /// another host's order of the name is in flight waits for that order, and adds no backoff.
-    pub(crate) fn end(&mut self, name: &str, ok: bool, now: u64) {
-        self.ordering.remove(name);
-        if ok {
-            self.failed.remove(name);
-            return;
-        }
-        if self.in_flight(name, now).next().is_some() {
-            return;
-        }
-        let failures = self.failed.get(name).map_or(0, |failed| failed.failures) + 1;
-        let until = now + backoff(failures);
-        self.failed
-            .insert(name.to_owned(), Failed { failures, until });
-    }
-
-    /// Returns whether this edge's order of `name`, its challenge published, proceeds at `now`:
-    /// where no host whose name sorts before this edge's has an order of it in flight.
-    pub(crate) fn proceeds(&self, name: &str, now: u64) -> bool {
-        !self
-            .in_flight(name, now)
-            .any(|read| read.certificate.host < self.host)
-    }
-
-    /// Returns the digest of the challenge this edge answers for each name at `now`: of the
-    /// orders in flight, its own and the other hosts', that of the host whose name sorts first.
-    pub(crate) fn answering(&self, now: u64) -> BTreeMap<String, [u8; 32]> {
-        let own = self
-            .held
-            .values()
-            .filter(|held| self.ordering.contains(&held.name));
-        let others = self
-            .others
-            .values()
-            .filter(|read| read.first + LEASE > now)
-            .map(|read| &read.certificate);
-        let mut answering: BTreeMap<String, (&str, [u8; 32])> = BTreeMap::new();
-        for certificate in own.chain(others) {
-            let Some(digest) = certificate.challenge else {
-                continue;
-            };
-            let first = answering
-                .get(&certificate.name)
-                .is_none_or(|(host, _)| certificate.host.as_str() < *host);
-            if first {
-                let answered = (certificate.host.as_str(), digest);
-                answering.insert(certificate.name.clone(), answered);
+    let mut wake = |at: u64| plan.wake = Some(plan.wake.map_or(at, |wake| wake.min(at)));
+    for name in names {
+        let held = orders.get(name.as_str());
+        let order = held.filter(|held| edges(declaration, held));
+        let holding = order.and_then(|held| holds(held, now));
+        if let Some((order, until)) = holding {
+            wake(until);
+            if let OrderStage::Challenged { digest } = order.stage {
+                plan.answer.insert(name.clone(), digest);
             }
         }
-        answering
-            .into_iter()
-            .map(|(name, (_, digest))| (name, digest))
-            .collect()
-    }
-
-    /// Returns the other hosts' orders of `name` in flight at `now`: their events of it that hold
-    /// a challenge and were first read less than [`LEASE`] ago.
-    fn in_flight(&self, name: &str, now: u64) -> impl Iterator<Item = &Read> {
-        let of = self
-            .others
-            .iter()
-            .filter(move |((named, _), _)| named == name);
-        of.map(|(_, read)| read)
-            .filter(move |read| read.certificate.challenge.is_some() && read.first + LEASE > now)
-    }
-
-    /// Returns when `name` is due an order at `now`, in seconds since the Unix epoch.
-    fn due(&self, name: &str, now: u64) -> u64 {
-        let chain = self.held.get(name).and_then(|held| held.chain.as_deref());
-        let renewal = chain.and_then(renewal).unwrap_or(0);
-        let failed = self.failed.get(name).map_or(0, |failed| failed.until);
-        let in_flight = self.in_flight(name, now).map(|read| read.first + LEASE);
-        renewal.max(failed).max(in_flight.max().unwrap_or(0))
-    }
-
-    /// Returns what is due at `now`, in seconds since the Unix epoch.
-    pub(crate) fn plan(&self, now: u64) -> Plan {
-        let Some(declared) = &self.declared else {
-            return Plan::default();
-        };
-        let free = declared
-            .iter()
-            .filter(|name| !self.ordering.contains(*name));
-        let order = free.clone().filter(|name| self.due(name, now) <= now);
-        let chain = |name: &String| self.held.get(name).and_then(|held| held.chain.clone());
-        let remove = self.held.keys().filter(|name| !declared.contains(*name));
-        Plan {
-            order: order.map(|name| (name.clone(), chain(name))).collect(),
-            remove: remove.cloned().collect(),
-            wake: free
-                .map(|name| self.due(name, now))
-                .filter(|&due| due > now)
-                .min(),
+        let renewal = plan.serve.get(name).and_then(|chain| renewal(chain));
+        if let Some(renewal) = renewal.filter(|renewal| *renewal > now) {
+            wake(renewal);
+            continue;
         }
+        if holding.is_some() {
+            continue;
+        }
+        let attempt = order
+            .and_then(|held| held.value.as_ref())
+            .map_or(1, Order::next);
+        plan.take.push((
+            Order {
+                name: name.clone(),
+                attempt,
+                stage: OrderStage::Ordering,
+            },
+            orders.when(name.as_str()),
+        ));
+    }
+    plan
+}
+
+/// Returns whether `held`'s author is a component on an edge of `declaration`.
+fn edges(declaration: &Declaration, held: &Record<Order>) -> bool {
+    let author = held.author.placement();
+    author.is_some_and(|author| declaration.edges.contains(&author.host))
+}
+
+/// Returns the order `held` and when it stops holding its name, where it holds it at `now`.
+fn holds(held: &Record<Order>, now: u64) -> Option<(&Order, u64)> {
+    let order = held.value.as_ref()?;
+    let held_for = match &order.stage {
+        OrderStage::Ordering | OrderStage::Challenged { .. } => LEASE,
+        OrderStage::Done(Ok(())) => Duration::ZERO,
+        OrderStage::Done(Err(_)) => wait(order.attempt),
+    };
+    let until = held.time.saturating_add(milliseconds(held_for));
+    let current = if now < until {
+        order.attempt
+    } else {
+        order.attempt + 1
+    };
+    match due(current, Some(order.attempt())) {
+        Due::Begin => None,
+        Due::Resume | Due::Done => Some((order, until)),
+    }
+}
+
+/// Returns how long the failed order of `attempt` holds its name: [`FIRST`], doubled with each
+/// attempt after the first, up to [`LONGEST`].
+fn wait(attempt: u64) -> Duration {
+    let doublings = u32::try_from(attempt.saturating_sub(1)).unwrap_or(u32::MAX);
+    let factor = 1u32.checked_shl(doublings).unwrap_or(u32::MAX);
+    FIRST.saturating_mul(factor).min(LONGEST)
+}
+
+/// Returns `duration` in milliseconds.
+fn milliseconds(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Returns when the first certificate of `chain` has a third of its validity left, in
+/// milliseconds since the Unix epoch; `None` where it is not a certificate as PEM.
+fn renewal(chain: &str) -> Option<u64> {
+    let (_, pem) = x509_parser::pem::parse_x509_pem(chain.as_bytes()).ok()?;
+    let certificate = pem.parse_x509().ok()?;
+    let validity = certificate.validity();
+    let from = u64::try_from(validity.not_before.timestamp()).ok()?;
+    let to = u64::try_from(validity.not_after.timestamp()).ok()?;
+    let renewal = to.checked_sub(to.saturating_sub(from) / 3)?;
+    renewal.checked_mul(1000)
+}
+
+#[cfg(test)]
+mod tests {
+    use locket::schema::certificate::OrderError;
+    use locket::schema::log::{Item, Offset};
+    use locket::schema::test::{CLOUD, GUEST, HOSTNAME, declaration};
+    use locket::schema::{Event, Placement, Principal};
+
+    use super::*;
+
+    /// The time of the tests: the start of 2026-01-01, in milliseconds.
+    const NOW: u64 = 1_767_225_600_000;
+
+    /// A minute, in milliseconds.
+    const MINUTE: u64 = 60_000;
+
+    /// Returns the canonical declaration with `cloud` and `guest` both edges.
+    fn edged() -> Declaration {
+        Declaration {
+            edges: vec![CLOUD, GUEST],
+            ..declaration()
+        }
+    }
+
+    /// Returns `reverse-proxy` on `host`.
+    fn edge(host: &Name) -> Principal {
+        Principal::Component(Placement {
+            component: Name::from_static("reverse-proxy"),
+            host: host.clone(),
+        })
+    }
+
+    /// Returns the table of `events`, each at its offset, by its author, at its time.
+    fn table<E: Event>(events: &[(u64, Principal, u64, E)]) -> Table<E>
+    where
+        E::Key: std::fmt::Display,
+    {
+        let mut table = Table::default();
+        for (offset, author, time, event) in events {
+            let record = Record {
+                topic: E::TOPIC,
+                offset: Offset::from(*offset),
+                key: event.key().to_string(),
+                value: Some(locket::schema::encode(event)),
+                author: author.clone(),
+                time: *time,
+            };
+            table.apply(Item::Event(record)).expect("an `E`");
+        }
+        table
+    }
+
+    /// A day of the calendar: its year, month and day.
+    type Day = (i32, u8, u8);
+
+    /// Returns a chain of one certificate of [`HOSTNAME`], valid from the start of `from` to the
+    /// start of `to`.
+    fn chain(from: Day, to: Day) -> String {
+        let mut params = rcgen::CertificateParams::new(vec![HOSTNAME.to_string()]).expect("a name");
+        params.not_before = rcgen::date_time_ymd(from.0, from.1, from.2);
+        params.not_after = rcgen::date_time_ymd(to.0, to.1, to.2);
+        let key = rcgen::KeyPair::generate().expect("a key");
+        params.self_signed(&key).expect("signed").pem()
+    }
+
+    /// Returns `host`'s certificate of [`HOSTNAME`], valid from `from` to `to`.
+    fn certificate(host: &Name, from: Day, to: Day) -> Certificate {
+        Certificate {
+            host: host.clone(),
+            name: HOSTNAME,
+            chain: chain(from, to),
+        }
+    }
+
+    /// Returns the order of [`HOSTNAME`] of `attempt` at `stage`.
+    fn order(attempt: u64, stage: OrderStage) -> Order {
+        Order {
+            name: HOSTNAME,
+            attempt,
+            stage,
+        }
+    }
+
+    /// Returns the plan of the edge on `host` serving [`HOSTNAME`] at `now`.
+    fn planned(
+        host: &Name,
+        certificates: &Table<Certificate>,
+        orders: &Table<Order>,
+        now: u64,
+    ) -> Plan {
+        let names = BTreeSet::from([HOSTNAME]);
+        plan(&edged(), &names, host, certificates, orders, now)
+    }
+
+    /// The digest of the challenges of the tests.
+    const DIGEST: [u8; 32] = [7; 32];
+
+    #[test]
+    fn two_edges_and_one_name_only_one_orders() {
+        let (none, unordered) = (Table::default(), Table::default());
+        let first = planned(&CLOUD, &none, &unordered, NOW);
+        let second = planned(&GUEST, &none, &unordered, NOW);
+        let ordering = order(1, OrderStage::Ordering);
+        assert_eq!(first.take, [(ordering.clone(), When::Absent)]);
+        assert_eq!(second.take, first.take);
+        let taken = table(&[(4, edge(&CLOUD), NOW, ordering)]);
+        let after = planned(&GUEST, &none, &taken, NOW + MINUTE);
+        assert_eq!(after.take, []);
+        assert_eq!(after.wake, Some(NOW + milliseconds(LEASE)));
+    }
+
+    #[test]
+    fn every_edge_answers_the_challenge_of_an_order_in_flight() {
+        let challenged = order(1, OrderStage::Challenged { digest: DIGEST });
+        let orders = table(&[(4, edge(&CLOUD), NOW, challenged)]);
+        let none = Table::default();
+        for host in [CLOUD, GUEST] {
+            let planned = planned(&host, &none, &orders, NOW + MINUTE);
+            assert_eq!(planned.answer, BTreeMap::from([(HOSTNAME, DIGEST)]));
+        }
+    }
+
+    #[test]
+    fn an_order_by_no_edge_holds_nothing_and_is_not_answered() {
+        let challenged = order(1, OrderStage::Challenged { digest: DIGEST });
+        let laptop = edge(&Name::from_static("laptop"));
+        for author in [laptop, Principal::Operator] {
+            let orders = table(&[(4, author, NOW, challenged.clone())]);
+            let planned = planned(&CLOUD, &Table::default(), &orders, NOW);
+            assert_eq!(planned.answer, BTreeMap::new());
+            let at = When::At(Offset::from(4));
+            assert_eq!(planned.take, [(order(1, OrderStage::Ordering), at)]);
+        }
+    }
+
+    #[test]
+    fn a_lease_that_ended_is_taken_by_another() {
+        let challenged = order(1, OrderStage::Challenged { digest: DIGEST });
+        let orders = table(&[(4, edge(&CLOUD), NOW, challenged)]);
+        let ended = NOW + milliseconds(LEASE);
+        let planned = planned(&GUEST, &Table::default(), &orders, ended);
+        let at = When::At(Offset::from(4));
+        assert_eq!(planned.take, [(order(2, OrderStage::Ordering), at)]);
+        assert_eq!(planned.answer, BTreeMap::new());
+    }
+
+    #[test]
+    fn a_failed_order_waits_longer_with_each_failure_in_a_row() {
+        let none = Table::default();
+        for (attempt, waits) in [(1, 15), (2, 30), (3, 60), (8, 24 * 60), (90, 24 * 60)] {
+            let failed = OrderStage::Done(Err(OrderError("order invalid".to_owned())));
+            let orders = table(&[(4, edge(&CLOUD), NOW, order(attempt, failed))]);
+            let until = NOW + waits * MINUTE;
+            let waiting = planned(&GUEST, &none, &orders, until - 1);
+            assert_eq!((waiting.take, waiting.wake), (vec![], Some(until)));
+            let taken = planned(&GUEST, &none, &orders, until);
+            let next = order(attempt + 1, OrderStage::Ordering);
+            assert_eq!(taken.take, [(next, When::At(Offset::from(4)))]);
+        }
+    }
+
+    #[test]
+    fn an_order_that_issued_frees_its_name_and_its_attempts_begin_again() {
+        let issued = order(3, OrderStage::Done(Ok(())));
+        let orders = table(&[(4, edge(&CLOUD), NOW, issued)]);
+        let planned = planned(&GUEST, &Table::default(), &orders, NOW);
+        let at = When::At(Offset::from(4));
+        assert_eq!(planned.take, [(order(1, OrderStage::Ordering), at)]);
+    }
+
+    #[test]
+    fn a_certificate_is_renewed_before_it_expires() {
+        let held = certificate(&CLOUD, (2025, 11, 2), (2026, 1, 31));
+        let certificates = table(&[(2, edge(&CLOUD), NOW, held)]);
+        let none = Table::default();
+        let lasting = planned(&CLOUD, &certificates, &none, NOW - 1);
+        assert_eq!((lasting.take, lasting.wake), (vec![], Some(NOW)));
+        let ending = planned(&CLOUD, &certificates, &none, NOW);
+        assert_eq!(
+            ending.take,
+            [(order(1, OrderStage::Ordering), When::Absent)]
+        );
+    }
+
+    #[test]
+    fn a_chain_is_served_until_its_replacement_is_issued() {
+        let held = certificate(&CLOUD, (2025, 10, 1), (2026, 1, 10));
+        let certificates = table(&[(2, edge(&CLOUD), NOW, held.clone())]);
+        let challenged = order(1, OrderStage::Challenged { digest: DIGEST });
+        let orders = table(&[(4, edge(&CLOUD), NOW, challenged)]);
+        let planned = planned(&CLOUD, &certificates, &orders, NOW + MINUTE);
+        assert_eq!(planned.serve, BTreeMap::from([(HOSTNAME, held.chain)]));
+        assert_eq!(planned.take, []);
+    }
+
+    #[test]
+    fn an_edge_serves_its_own_certificates_and_removes_those_of_names_it_no_longer_serves() {
+        let (from, to) = ((2025, 12, 1), (2026, 3, 1));
+        let gone: Hostname = "gone.example.org".parse().expect("a hostname");
+        let left = Certificate {
+            name: gone.clone(),
+            ..certificate(&CLOUD, from, to)
+        };
+        let certificates = table(&[
+            (1, edge(&CLOUD), NOW, certificate(&CLOUD, from, to)),
+            (2, edge(&GUEST), NOW, certificate(&GUEST, from, to)),
+            (3, edge(&CLOUD), NOW, left),
+        ]);
+        let planned = planned(&CLOUD, &certificates, &Table::default(), NOW);
+        assert_eq!(planned.serve.keys().collect::<Vec<_>>(), [&HOSTNAME]);
+        let removed = Key {
+            host: CLOUD,
+            name: gone,
+        };
+        assert_eq!(planned.remove, [removed]);
+        assert_eq!(planned.take, []);
     }
 }

@@ -2,15 +2,17 @@
 #
 # - `default`: locket, the one package a machine installs: `bin/locket`, the command, with its
 #   bash, fish and zsh completions; `bin/locketd`, a host's kernel; and the release,
-#   `share/locket/release/<name>/`, each crate under components/ built for wasm32-wasip3 as
-#   `component.wasm` beside its `world.wit`, `deps/` and `component.toml`, which both binaries
-#   name at compile time as `LOCKET_COMPONENTS`. Its version is the workspace's, with the
-#   revision of the flake it is built from as build metadata where the flake states one.
+#   `share/locket/release/<name>/`, each crate under components/ as `component` lays it out, which
+#   both binaries name at compile time as `LOCKET_COMPONENTS`. Its version is the workspace's.
 # - `iroh-relay`: iroh's relay server, the version the workspace's `iroh` speaks.
 # - `launcher`, on a Mac: the program launchd runs as the daemons `locket` and `locket-activate`.
 #
-# `workspace`, a module argument of each system, holds what dev.nix builds with.
-{ inputs, self, ... }:
+# `workspace`, a module argument of each system, holds what dev.nix, the checks and an app's flake
+# build with: `toolchain`; `src`, the workspace's sources, and `vendor`, the registry's crates its
+# Cargo.lock names; `wasmEnv`, the C toolchain and rustc's flags of wasm32-wasip3; `nativeEnv`,
+# what the native crates name at compile time; `component`, the one build of a component; and
+# `app`, an app's flake source built by it.
+{ inputs, ... }:
 {
   perSystem =
     {
@@ -20,12 +22,12 @@
       ...
     }:
     let
-      toolchain =
+      rust =
         pkgs: (inputs.rust-overlay.lib.mkRustBin { } pkgs).fromRustupToolchainFile ../rust-toolchain.toml;
-      craneLib = (inputs.crane.mkLib pkgs).overrideToolchain toolchain;
+      toolchain = rust pkgs;
+      craneLib = (inputs.crane.mkLib pkgs).overrideToolchain rust;
 
       inherit ((lib.importTOML ../Cargo.toml).workspace.package) version;
-      revision = self.shortRev or self.dirtyShortRev or null;
 
       # The components of the release: each directory under components/.
       components = lib.attrNames (
@@ -57,131 +59,172 @@
       # The registry's crates as Cargo.lock names them.
       vendor = craneLib.vendorCargoDeps { inherit src; };
 
+      llvm = pkgs.llvmPackages_23;
+
       # wasi-libc's headers for wasm32-wasip3, which aws-lc-rs's C compiles against: nixpkgs'
       # wasilibc source laid out by its own CMake with the unwrapped clang of rustc's LLVM. The
       # objects link against the libc.a rustc ships for the target.
-      wasiSysroot =
-        let
-          llvm = pkgs.llvmPackages_23;
-        in
-        pkgs.stdenvNoCC.mkDerivation {
-          pname = "wasi-sysroot-wasm32-wasip3";
-          inherit (pkgs.wasilibc) version src;
-          nativeBuildInputs = [
-            pkgs.cmake
-            pkgs.ninja
-            pkgs.wasm-tools
-          ];
-          dontUseCmakeConfigure = true;
-          buildPhase = ''
-            runHook preBuild
-            cmake -S . -B build -G Ninja \
-              -DCMAKE_C_COMPILER=${llvm.clang-unwrapped}/bin/clang \
-              -DCMAKE_AR=${llvm.llvm}/bin/llvm-ar \
-              -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
-              -DTARGET_TRIPLE=wasm32-wasip3 \
-              -DUSE_WASM_COMPONENT_LD=OFF \
-              -DBINDINGS_TARGET=OFF \
-              -DBUILTINS_LIB=/dev/null
-            ninja -C build sysroot_inc
-            runHook postBuild
-          '';
-          installPhase = ''
-            mkdir -p $out
-            cp -r build/sysroot/include $out/include
-          '';
-        };
-
-      # The C compiler, archiver and sysroot of the crates that compile C for wasm32-wasip3:
-      # aws-lc-rs's. Each source path under the toolchain or the vendored crates is written as one
-      # outside the store, so a panic's location names no store path and a component is the same
-      # bytes on every platform.
-      wasmEnv =
-        let
-          llvm = pkgs.llvmPackages_23;
-        in
-        {
-          CC_wasm32_wasip3 = "${llvm.clang-unwrapped}/bin/clang";
-          AR_wasm32_wasip3 = "${llvm.llvm}/bin/llvm-ar";
-          CFLAGS_wasm32_wasip3 = "--sysroot=${wasiSysroot}";
-          CARGO_TARGET_WASM32_WASIP3_RUSTFLAGS = lib.concatStringsSep " " [
-            "-C target-feature=+simd128"
-            "--remap-path-prefix=${toolchain pkgs}=/rust"
-            "--remap-path-prefix=${vendor}=/cargo"
-          ];
-        };
-
-      # What the native crates name at compile time: the OpenSSH `ssh` runs.
-      nativeEnv = {
-        LOCKET_OPENSSH = "${pkgs.opensshPackages.openssh}";
-      };
-
-      # The dummy source of a dependency-only build: crane's, with a target for the crate `tests`,
-      # whose only targets crane's leaves out, and the shim `wasi` as its source states it.
-      dummy = {
-        extraDummyScript = ''
-          mkdir -p $out/tests/tests
-          echo 'fn main() {}' > $out/tests/tests/dummy.rs
-          cp -f ${src}/shim/wasi/src/lib.rs $out/shim/wasi/src/lib.rs
+      wasiSysroot = pkgs.stdenvNoCC.mkDerivation {
+        pname = "wasi-sysroot-wasm32-wasip3";
+        inherit (pkgs.wasilibc) version src;
+        nativeBuildInputs = [
+          pkgs.cmake
+          pkgs.ninja
+          pkgs.wasm-tools
+        ];
+        dontUseCmakeConfigure = true;
+        buildPhase = ''
+          runHook preBuild
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_C_COMPILER=${llvm.clang-unwrapped}/bin/clang \
+            -DCMAKE_AR=${llvm.llvm}/bin/llvm-ar \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+            -DTARGET_TRIPLE=wasm32-wasip3 \
+            -DUSE_WASM_COMPONENT_LD=OFF \
+            -DBINDINGS_TARGET=OFF \
+            -DBUILTINS_LIB=/dev/null
+          ninja -C build sysroot_inc
+          runHook postBuild
+        '';
+        installPhase = ''
+          mkdir -p $out
+          cp -r build/sysroot/include $out/include
         '';
       };
 
-      common = {
+      # The C compiler, archiver and sysroot of the crates that compile C for wasm32-wasip3, as
+      # aws-lc-rs's does, and rustc's flags for the target.
+      wasmEnv = {
+        CC_wasm32_wasip3 = "${llvm.clang-unwrapped}/bin/clang";
+        AR_wasm32_wasip3 = "${llvm.llvm}/bin/llvm-ar";
+        CFLAGS_wasm32_wasip3 = "--sysroot=${wasiSysroot}";
+        CARGO_TARGET_WASM32_WASIP3_RUSTFLAGS = "-C target-feature=+simd128";
+      };
+
+      # What the native crates name at compile time: the OpenSSH `ssh` runs, and the state
+      # version of each class a locket's first host is installed with, nixpkgs' release and
+      # nix-darwin's newest.
+      nativeEnv = {
+        LOCKET_OPENSSH = "${pkgs.opensshPackages.openssh}";
+        LOCKET_NIXOS_STATE_VERSION = lib.trivial.release;
+        LOCKET_DARWIN_STATE_VERSION = toString darwinStateVersion;
+      };
+
+      # nix-darwin's newest state version, which a system it evaluates states by default.
+      darwinStateVersion =
+        (inputs.nix-darwin.lib.darwinSystem {
+          modules = [ { nixpkgs.hostPlatform = "aarch64-darwin"; } ];
+        }).config.system.maxStateVersion;
+
+      # The components of the Cargo source `src`: each package of `crates`, a directory of `src` by
+      # its package's name, built for wasm32-wasip3 in release against the registry's crates
+      # `cargoVendorDir`, and laid out by scripts/component.sh at the directory `into` gives of its
+      # name. Each source path under the toolchain or the vendored crates is written as one outside
+      # the store, so a panic's location names no store path, a component is the same bytes on
+      # every platform, and the output refers to nothing that compiled it. The other arguments are
+      # crane's; `extraDummyScript`, its dependency-only build's.
+      component =
+        {
+          src,
+          crates,
+          into,
+          cargoVendorDir ? craneLib.vendorCargoDeps { inherit src; },
+          extraDummyScript ? "",
+          ...
+        }@args:
+        let
+          script = ./scripts/component.sh;
+          common =
+            removeAttrs args [
+              "crates"
+              "into"
+              "extraDummyScript"
+            ]
+            // {
+              inherit cargoVendorDir;
+              strictDeps = true;
+              doCheck = false;
+              env = wasmEnv // {
+                CARGO_TARGET_WASM32_WASIP3_RUSTFLAGS = lib.concatStringsSep " " [
+                  wasmEnv.CARGO_TARGET_WASM32_WASIP3_RUSTFLAGS
+                  "--remap-path-prefix=${toolchain}=/rust"
+                  "--remap-path-prefix=${cargoVendorDir}=/cargo"
+                ];
+              };
+              buildPhaseCargoCommand = "cargoWithProfile build --locked --target wasm32-wasip3 $(bash ${script} packages ${
+                lib.escapeShellArgs (lib.mapAttrsToList (name: crate: "${crate}#${name}") crates)
+              })";
+              doInstallCargoArtifacts = false;
+            };
+        in
+        craneLib.mkCargoDerivation (
+          common
+          // {
+            cargoArtifacts = craneLib.buildDepsOnly (common // { inherit extraDummyScript; });
+            disallowedReferences = [
+              toolchain
+              cargoVendorDir
+            ];
+            installPhaseCommand = lib.concatStrings (
+              lib.mapAttrsToList (name: crate: ''
+                bash ${script} layout target/wasm32-wasip3/release ${name} ${crate} ${into name}
+              '') crates
+            );
+          }
+        );
+
+      # The app of the flake source `source`: its one package, a component laid out as the output
+      # itself, from its Cargo sources and its WIT.
+      app =
+        source:
+        let
+          src = lib.cleanSourceWith {
+            src = source;
+            filter = path: type: lib.hasSuffix ".wit" path || craneLib.filterCargoSources path type;
+            name = "source";
+          };
+          inherit (craneLib.crateNameFromCargoToml { inherit src; }) pname;
+        in
+        component {
+          inherit src;
+          crates.${pname} = ".";
+          into = _: "$out";
+        };
+
+      # The workspace's part of the source of a dependency-only build beside crane's: a target for
+      # the crate `tests`, whose only targets crane's leaves out, and the shim `wasi` as its source
+      # states it.
+      extraDummyScript = ''
+        mkdir -p $out/tests/tests
+        echo 'fn main() {}' > $out/tests/tests/dummy.rs
+        cp -f ${src}/shim/wasi/src/lib.rs $out/shim/wasi/src/lib.rs
+      '';
+
+      # The release: each component as `<name>/` of it.
+      release = component {
+        pname = "locket-release";
+        inherit src version extraDummyScript;
+        cargoVendorDir = vendor;
+        crates = lib.genAttrs components (name: "components/${name}");
+        into = name: "$out/${name}";
+      };
+
+      native = {
+        pname = "locket";
         inherit src version;
         strictDeps = true;
         cargoVendorDir = vendor;
         doCheck = false;
-      };
-
-      # The release build of the components, each package version-qualified, as `log` alone is
-      # also a crate of the registry.
-      wasm = common // {
-        pname = "locket-release";
-        env = wasmEnv;
-        buildPhaseCargoCommand = "cargoWithProfile build --locked --target wasm32-wasip3 ${
-          lib.concatMapStringsSep " " (name: "-p ${name}@${version}") components
-        }";
-        doInstallCargoArtifacts = false;
-      };
-
-      # The release: each component as `<name>/component.wasm` beside its `world.wit`, `deps/`
-      # and `component.toml`.
-      release = craneLib.mkCargoDerivation (
-        wasm
-        // {
-          cargoArtifacts = craneLib.buildDepsOnly (wasm // dummy);
-          # A host's system holds the release, and nothing that compiled it.
-          disallowedReferences = [
-            (toolchain pkgs)
-            vendor
-          ];
-          installPhaseCommand = lib.concatMapStrings (name: ''
-            install -D -m 0444 target/wasm32-wasip3/release/${lib.replaceStrings [ "-" ] [ "_" ] name}.wasm \
-              $out/${name}/component.wasm
-            install -m 0444 components/${name}/world.wit components/${name}/component.toml $out/${name}/
-            if [ -d components/${name}/deps ]; then
-              cp -rL components/${name}/deps $out/${name}/deps
-              chmod -R a-w $out/${name}/deps
-            fi
-          '') components;
-        }
-      );
-
-      native = common // {
-        pname = "locket";
         cargoExtraArgs = "--locked -p locket-cli -p kernel";
+        env = nativeEnv;
       };
 
       locket = craneLib.buildPackage (
         native
         // {
-          cargoArtifacts = craneLib.buildDepsOnly (native // dummy // { env = nativeEnv; });
+          cargoArtifacts = craneLib.buildDepsOnly (native // { inherit extraDummyScript; });
           env = nativeEnv // {
             LOCKET_COMPONENTS = "${placeholder "out"}/share/locket/release";
-            LOCKET_VERSION = if revision == null then version else "${version}+${revision}";
-            # The flake the package is built from, whose `packages.<system>.image` a deploy
-            # realises where it makes a machine.
-            LOCKET_FLAKE = "path:${self}";
           };
           nativeBuildInputs = [ pkgs.installShellFiles ];
           postInstall = ''
@@ -206,8 +249,15 @@
     in
     {
       _module.args.workspace = {
-        inherit wasmEnv nativeEnv;
-        toolchain = toolchain pkgs;
+        inherit
+          toolchain
+          src
+          vendor
+          wasmEnv
+          nativeEnv
+          component
+          app
+          ;
       };
 
       packages = {

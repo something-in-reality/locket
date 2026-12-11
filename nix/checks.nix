@@ -1,28 +1,33 @@
-# The flake's checks, each a rule that crosses two modules, or a module and the locket's files,
-# over the fixture locket in checks/fixture/ and the fixture chain in checks/chain/:
+# The flake's checks, over the fixture locket in checks/fixture/ and the fixture chain in
+# checks/chain/. Two are rules that cross two modules, or a module and the locket's files, each
+# holding once it evaluates and building nothing but an empty file:
 #
 # - `evaluation`: each host is a configuration of its platform's class, by its name, or by its
 #   locket and its name where a chain states the name twice; the flake's `locket` is each locket's
 #   file as nix reads it and each host as it evaluates, as fixture/locket.json states them, with
 #   each host's system its toplevel's store path and derivation; a host's system installs its
-#   host file; on Linux, the base image evaluates.
+#   host file.
 # - `modules`: a NixOS host keeps the kernel's state and cache directories and hjem's manifest,
 #   and its pre-switch check reads what the host keeps; a unit that loads a sealed file starts once
 #   it is written, and is restarted each time it changes where multi-user.target wants it and only
 #   while it runs otherwise; a Mac's daemon that watches a sealed file is restarted each time it
-#   is written; hjem places no sealed file.
+#   is written; a hostname's port that is no port's number is refused; hjem is a host's only where
+#   it has a user, and places no sealed file.
 #
-# Each holds once it evaluates, and builds nothing but an empty file. Besides them:
+# The others are what a host installs, built:
 #
-# - `app`: the app `locket new app` writes builds for wasm32-wasip3, its crate `locket` this
-#   tree's and its other crates the versions the tree's Cargo.lock names.
-{ inputs, self, ... }:
+# - `package`: the package.
+# - `image`, on Linux: the fixture's base image of this platform, as lib.outputs states it.
+# - `app`: the app `locket new app` writes, built by `lib.app`, its crate `locket` this tree's and
+#   its Cargo.lock as its first build writes it, of the crates the tree's Cargo.lock names.
+{ self, ... }:
 {
   perSystem =
     {
       lib,
       pkgs,
       self',
+      system,
       workspace,
       ...
     }:
@@ -162,12 +167,6 @@
             held = got == { };
             inherit got;
           };
-      }
-      // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-        "the base image evaluates to a system" = {
-          held = lib.hasSuffix ".drv" self'.packages.image.passthru.base.config.system.build.toplevel.drvPath;
-          got = null;
-        };
       };
 
       kept = map (directory: directory.dirPath) exeter.environment.persistence."/persist".directories;
@@ -210,6 +209,33 @@
             && lib.hasInfix "<string>/run/secrets/sync-key</string>" kickstart;
           got = kickstart;
         };
+        "a port a hostname is served on that is no port's number is refused by its type" =
+          let
+            got = builtins.tryEval (
+              (fixture.nixosConfigurations.exeter.extendModules {
+                modules = [ { locket.hostnames."site.example.org".ports.https = 3000; } ];
+              }).config.locket.hostnames."site.example.org".ports
+            );
+          in
+          {
+            held = !got.success;
+            inherit got;
+          };
+        "hjem is a host's only where it has a user" =
+          let
+            got = lib.mapAttrs (_: configuration: configuration.config ? hjem) (
+              fixture.nixosConfigurations // fixture.darwinConfigurations
+            );
+          in
+          {
+            held =
+              got == {
+                arm = false;
+                exeter = true;
+                mac = true;
+              };
+            inherit got;
+          };
         "hjem places no sealed file" =
           let
             got =
@@ -230,37 +256,31 @@
             inherit got;
           };
       };
-      craneLib = (inputs.crane.mkLib pkgs).overrideToolchain workspace.toolchain;
       inherit ((lib.importTOML ../Cargo.toml).workspace.package) repository;
 
-      # The app `app` as `locket new app` writes it, its dependency on the crate `locket` of
-      # locket's repository the crate of this tree, and its Cargo.lock the tree's.
-      written = pkgs.runCommand "app-source" { } ''
+      # The app `app` as `locket new app` writes it, with the workspace's sources in `locket/`, its
+      # dependency on the crate `locket` of locket's repository that crate of them, and the
+      # Cargo.lock its first build writes, resolved offline among the crates the workspace's
+      # Cargo.lock names.
+      written = pkgs.runCommand "app-source" { nativeBuildInputs = [ workspace.toolchain ]; } ''
         ${lib.getExe self'.packages.default} new app app
+        cp -rL --no-preserve=mode ${workspace.src} app/locket
         substituteInPlace app/Cargo.toml \
-          --replace-fail 'git = "${repository}"' 'path = "${self}/locket"'
-        cp ${../Cargo.lock} app/Cargo.lock
+          --replace-fail 'git = "${repository}"' 'path = "locket/locket"'
+        CARGO_HOME=$TMPDIR/cargo cargo generate-lockfile --offline \
+          --manifest-path app/Cargo.toml --config ${workspace.vendor}/config.toml
         mv app $out
       '';
-
-      app = craneLib.mkCargoDerivation {
-        pname = "app";
-        version = "0.1.0";
-        src = written;
-        strictDeps = true;
-        cargoVendorDir = craneLib.vendorCargoDeps { cargoLock = ../Cargo.lock; };
-        cargoArtifacts = null;
-        doCheck = false;
-        buildPhaseCargoCommand = "cargo build --offline --target wasm32-wasip3";
-        doInstallCargoArtifacts = false;
-        installPhaseCommand = ''
-          install -D -m 0444 target/wasm32-wasip3/debug/app.wasm $out/component.wasm
-        '';
-      };
     in
     {
-      checks.evaluation = verdict evaluation;
-      checks.modules = verdict modules;
-      checks.app = app;
+      checks = {
+        evaluation = verdict evaluation;
+        modules = verdict modules;
+        package = self'.packages.default;
+        app = (self.lib.app { self = written; }).packages.${system}.default;
+      }
+      // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+        image = fixture.packages.${system}.image;
+      };
     };
 }

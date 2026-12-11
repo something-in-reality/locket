@@ -112,11 +112,12 @@ A module is plain nix. What it says to locket is under `locket.<attr>` and nowhe
   and nothing is defaulted.
 - The flake's output `locket` is the files as nix read them and, per host, its system, platform,
   hostnames, secrets, buckets and firewall. The command reads only that. The other outputs are
-  nix's standard `nixosConfigurations` and `darwinConfigurations`, which nix's tools build with
-  no command of locket's.
-- An *app* is a WebAssembly component in a repository of its own: a flake with a `world.wit`, a
-  `src/lib.rs` and an optional `component.toml` (its grants, memory, topics). One written against
-  WASI 0.3 alone runs unchanged.
+  nix's standard `nixosConfigurations` and `darwinConfigurations`, and each platform's image as
+  `packages.<platform>.image`, which nix's tools build with no command of locket's.
+- An *app* is a WebAssembly component in a repository of its own: a flake over `lib.app`, as a
+  locket's is over `lib.outputs`, with a `world.wit`, a
+  `src/lib.rs` and an optional `component.toml` (its settings, grants, memory, topics). One
+  written against WASI 0.3 alone runs unchanged.
 
 ## The declaration
 
@@ -128,8 +129,8 @@ with its retention.
 - It is a function of the files and of what exists. A declaration equal to the one running is
   not signed again. A locket's first is serial 1.
 - A host applies the newest declaration the locket's key signed whose serial is above the one
-  it holds, from the log or handed to it by anyone. It keeps it on disk and starts without the
-  log.
+  it holds, from the log or handed to it by the operator or a member. It keeps it on disk and
+  starts without the log.
 - The declaration decides every *route* (which export an import reaches), every admission
   (whether a request from another host is one the declaration derives), and every placement.
   No other code decides these.
@@ -146,8 +147,8 @@ none (`locket:log`), a package of locket's is written as WASI's are.
 |---|---|---|
 | `wasi:clocks`, `wasi:random`, `wasi:cli` | The kernel | Nothing: every component has them |
 | `wasi:sockets` | The kernel | Ports it listens on, addresses it reaches, or the declaration's hostnames |
-| `wasi:filesystem` | The kernel | Directories of the host |
-| `wasi:http/client` | The kernel | Hosts it calls |
+| `wasi:filesystem` | The kernel | Directories of the host, or one of its own that its host keeps |
+| `wasi:http/client` | The kernel | Hosts it calls; a name that resolves to a local address is refused |
 | `wasi:config/store` | The kernel | Its settings |
 | `locket:identity` | The kernel | Audiences it may ask a token for |
 | `locket:log` | `log` | Topics, each to read or to write |
@@ -165,9 +166,9 @@ none (`locket:log`), a package of locket's is written as WASI's are.
   with no grant reaches nothing. There is no authorization step beside the link.
 - An interface between two components passes values, streams and futures, and no `resource`.
   Each function returns `result<_, error>`, `error` being `retry(string)` or `reject(string)`.
-- A component keeps no state. One that acts on events subscribes to a topic from
-  `wasi:cli/run`, folds it, and records what it did as an event. Restarted, it folds again from
-  each key's newest event.
+- A component decides from nothing it remembers. One that acts on events subscribes to a topic
+  from `wasi:cli/run`, folds it, reaches each offset it appended before it decides again, and
+  records what it did as an event. Restarted, it folds again from each key's newest event.
 - A component is WebAssembly unless the ecosystem's own solution is native: `log` (fjall,
   openraft), `object` (`object_store`), `proc`, `ssh` (OpenSSH), and the kernel itself. No
   caller can tell.
@@ -181,11 +182,11 @@ It promises that a component reaches nothing outside its world; that every reque
 principal that cannot be forged; that a component that fails is restarted; and that the host
 runs exactly what the newest signed declaration states.
 
-- A principal is a component on a host, the *operator*, or nobody. The kernel names it for
-  every request, and `log` stamps every event with it.
-- It is the WASI host. Outbound HTTP is its own sender; `aws-lc-rs` is the tree's one
-  cryptography provider. Its clock is the host's one clock: `wasi:clocks`, the log's time and a
-  token's are read from it.
+- A principal is a component on a host, or the *operator*. The kernel names it for every
+  request, and `log` stamps every event with it.
+- It is the WASI host. Outbound HTTP is its own sender, over `aws-lc-rs`; `identity` derives
+  and seals with RustCrypto's `p256` and `aes-siv`. Its clock is the host's one clock:
+  `wasi:clocks`, the log's time and a token's are read from it.
 - `locket:identity` answers `token(audience)` from the key derived for the caller, its issuer
   the locket's relay; and `key(name)` and `sign(name, data)` from a key derived for the caller
   and the name, which no name makes the token's. A component holds a private key only where a
@@ -200,8 +201,10 @@ runs exactly what the newest signed declaration states.
 - Two kernels share one iroh endpoint each, keyed by the host. A request is one QUIC stream
   carrying sender, target, interface, function and values as postcard; each `stream` among the
   values is a QUIC stream of its own. The log has a protocol of its own beside it.
-- An endpoint is a member where the declaration lists its key or its key is the locket's. A
-  request is admitted by its route, a declaration by its signature.
+- An endpoint is a member where the declaration lists its key or its key is the locket's; a
+  host that holds no declaration has the locket's key as its one member. A connection is
+  accepted from a member alone. A request is admitted by its route, a declaration by its
+  signature.
 - The kernel is itself a component: it reads `locket:declaration`, publishes `locket:status`
   and its components' standard error as `locket:diagnostic`.
 - It knows nothing of nix, of vendors, or of what a topic holds. WIT is the boundary between a
@@ -222,8 +225,11 @@ runs exactly what the newest signed declaration states.
   event a newer has replaced.
 - A put may hold only while its key is absent or its newest event is the one read; otherwise
   the append is answered with the conflict, which names the key's newest offset.
-- An operation that ends, an append or a key's newest, answers once and classes its failure. A
-  subscription has no end and resumes itself; a caller that needs a deadline states it.
+- An append answers once and classes its failure. A read, a subscription or a key's newest,
+  waits for the log and resumes itself; a caller that needs a deadline states it.
+- An event's type states which host may write a key, as a function of the declaration: a
+  host its own status and switch, a platform's builder a build, an edge a certificate and an
+  order. The leader refuses any other put, as it refuses one with no grant.
 - A topic states its *retention*: forever, a period, or *compaction* (the newest of each key).
   An event that expires as its key's newest is followed by its removal.
 - The store is fjall; openraft replicates it. The declaration's `log` hosts are the membership,
@@ -238,15 +244,16 @@ runs exactly what the newest signed declaration states.
 | `locket:build` | A derivation | A build's serial, stage and outcome | A period | `nix` |
 | `locket:switch` | A host | A switch's serial, stage and outcome | A period | `nixos`, `nix-darwin` |
 | `locket:status` | A host | What its kernel runs, and its addresses | Compacted | `kernel` |
-| `locket:diagnostic` | none | A line a component wrote to standard error | A period | `kernel` |
-| `locket:certificate` | A hostname | A certificate chain | Compacted | `reverse-proxy` |
+| `locket:diagnostic` | none | A line a component wrote to standard error, and how many were lost before it | A period | `kernel` |
+| `locket:certificate` | A host and a hostname | That edge's certificate chain | Compacted | `reverse-proxy` |
+| `locket:order` | A hostname | The order in flight for the name: its attempt and stage | Compacted | `reverse-proxy` |
 
 **Objects.** A *container* is a topic; an object is an event naming its content's hash and
 size. An `object` host keeps content by hash, on its disk or in the *bucket* its `objects`
 states, fetches what the log names and it lacks, and deletes what no held event has named for
 seven days.
 Every other host reads and writes through an `object` host as a request, and keeps nothing.
-Content is verified against its hash as it is read.
+Content read whole is verified against its hash as it is read.
 
 ## Convergence
 
@@ -255,10 +262,12 @@ a table that holds every event it appended itself. One rule decides
 whether work for a declaration is taken again: `due(serial, attempt)`, over the attempt the log
 holds for that serial.
 
-**Building.** There is no cache. `nix` on a builder realises what the declaration names for its
-platform, records each build, and serves `locket:nix/store` (`requisites`, `missing`, `export`,
-`import`) over nix's own export format. A host fetches from its builder. A builder that lacks an
-output it recorded builds it again.
+**Building.** Locket keeps no cache beside nix's own substituters. `nix` on a builder realises
+what the declaration names for its platform, records each build, and serves `locket:nix/store`
+(`requisites`, `missing`, `export`) over nix's own export format. A host fetches from its
+builder, and trusts what it serves. `locket:nix/copy` (`import`) no component imports: the
+operator alone adds to a builder's store. A builder that lacks an output it recorded builds it
+again.
 
 **Switching.** `nixos` reads what the host runs from the host, not from the log; fetches the
 declared system; and switches under a rollback timer, so a switch that is not confirmed reverts
@@ -267,10 +276,14 @@ counting. `nix-darwin` does the same with no rollback. Each stage is an event.
 
 **The edge.** `reverse-proxy` holds 80, 443 and each port a module states. It terminates TLS in
 its sandbox, obtains certificates by ACME, each one's key signing through `locket:identity`,
-and hands each request to `wasi:http/handler`, which
-the kernel links to the app the hostname belongs to. A module's hostname is forwarded to its
-port on its host behind a PROXY protocol header; across hosts that connection is one `CONNECT`
-request, admitted from an edge alone. No other host admits a port from the internet.
+and hands each request to `wasi:http/handler`, which the kernel links to the app the hostname
+belongs to. One order is in flight for a name across every edge: an edge takes it by a
+conditional append, the event's time is its lease, every edge answers its challenge, and one
+that fails is taken again by `due` over its attempt. A module's hostname is forwarded to its
+port on its host behind a PROXY protocol header, its addresses the socket's; across hosts that
+connection is one `CONNECT` request, which the edge alone makes and a client's never becomes.
+No other host admits a port from the internet. A connection has a deadline for its hello and
+for idleness.
 
 **Secrets.** The kernel opens what is sealed to its host; `secrets` writes it to a memory
 filesystem, and keeps each bucket's token file fresh from `locket:identity`.
@@ -338,7 +351,8 @@ holds cargo to it.
 - No type of an interface is written by hand: `wit-bindgen` in a component, wasmtime's
   `bindgen!` in a native crate, `schema`'s build for a request.
 - A type is in `schema` only where it is signed, logged, sent between two crates or hosts, or
-  the one fold of the log both a kernel and a component use.
+  is the log as a kernel and a component both use it: its two verbs, the typed topic and
+  subscription over them, and their fold.
 - No code names another component. A `match` on a principal decides nothing outside the
   declaration and the kernel's admission.
 
@@ -380,6 +394,7 @@ holds cargo to it.
   code is written.
 - `nix/gate` is the proof: `fmt`, `tree`, `nix`, `wasm`, `clippy`, `test`; `--from <step>`
   resumes, `--only <step>` runs one; logs are `target/gate/<step>.log`.
-- `nix build .#default` is the package (`locket`, `locketd`, the release); `.#image`, the image.
+- `nix build .#default` is the package (`locket`, `locketd`, the release). `nix flake check`
+  builds what a host installs: the package, an image and the app template.
 - The journal is under `~/notes/transcripts/003-locket/claude/`: the newest numbered file is
   the checkpoint; briefs and reports are under `agents/`.

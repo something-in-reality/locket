@@ -3119,8 +3119,10 @@ version = "1.0.0"
 dependencies = [
  "backon",
  "bytes",
+ "futures",
  "http",
  "http-body-util",
+ "postcard",
  "schema",
  "serde",
  "thiserror 2.0.21",
@@ -3701,7 +3703,6 @@ version = "1.0.0"
 dependencies = [
  "locket",
  "nix-store",
- "parking_lot",
  "wasip3",
  "wit-bindgen",
 ]
@@ -5209,6 +5210,7 @@ version = "1.0.0"
 dependencies = [
  "blake3",
  "expect-test",
+ "futures",
  "heck",
  "hex",
  "identity",

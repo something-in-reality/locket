@@ -90,9 +90,9 @@ mod bindings {
             "locket:log/log@1.0.0": ::locket::log::log,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
-            "locket:blobstore/types@0.1.0": ::locket::blobstore::types,
-            "locket:blobstore/container@0.1.0": ::locket::blobstore::container,
-            "locket:blobstore/blobstore@0.1.0": ::locket::blobstore::blobstore,
+            "locket:blobstore/types@0.2.0": ::locket::blobstore::types,
+            "locket:blobstore/container@0.2.0": ::locket::blobstore::container,
+            "locket:blobstore/blobstore@0.2.0": ::locket::blobstore::blobstore,
         },
     });
 

@@ -18,8 +18,8 @@ use identity::{Credential, EndpointId, Host, Id, Locket, Seed};
 use parking_lot::Mutex;
 use schema::declaration::{Component, Declaration, Signed, Source};
 use schema::interface::HTTP_HANDLER;
-use schema::kernel::{Declare, Diagnostic, State, Status};
-use schema::native::{self, Request as _};
+use schema::kernel::{Diagnostic, State, Status};
+use schema::native;
 use schema::{Error, Name, Placement, Principal, Result};
 use tokio::sync::{Notify, mpsc, watch};
 
@@ -33,6 +33,10 @@ use crate::{Builder, Directories, Message, Room, web};
 
 /// A message whose value is the postcard of its values' tuple.
 type Raw = Message<Vec<u8>>;
+
+/// The diagnostics a kernel holds while it publishes them: a line more is lost, and counted in
+/// the next diagnostic of its component.
+const DIAGNOSTICS: usize = 256;
 
 /// Who a kernel is: a host's, or the operator's.
 pub(crate) enum Identity {
@@ -201,11 +205,14 @@ pub(crate) struct Inner {
     slots: Mutex<BTreeMap<Name, Placed>>,
     /// What sends each request to the internet: a component's `wasi:http/client` request its
     /// grant admits, and `object`'s.
-    pub(crate) internet: web::Internet,
+    pub(crate) internet: Arc<dyn web::Internet>,
     /// Notified at each change of what the kernel runs.
     pub(crate) changed: Arc<Notify>,
-    /// Takes each line its components write to standard error, and why their instances end.
-    diagnostics: mpsc::UnboundedSender<Diagnostic>,
+    /// Takes each line its components write to standard error, and why their instances end, while
+    /// it holds fewer than [`DIAGNOSTICS`].
+    diagnostics: mpsc::Sender<Diagnostic>,
+    /// The lines of each component not taken since the last of its lines taken.
+    lost: Mutex<BTreeMap<Name, u64>>,
     /// Whether each diagnostic is also written to this process's standard error.
     echoed: bool,
     /// Whether the kernel has stopped: it runs and delivers nothing.
@@ -231,7 +238,7 @@ impl Inner {
     /// Returns the error of a native component or a state directory that is not made.
     pub(crate) async fn start(
         builder: Builder,
-    ) -> std::result::Result<(Arc<Inner>, mpsc::UnboundedReceiver<Diagnostic>), crate::Error> {
+    ) -> std::result::Result<(Arc<Inner>, mpsc::Receiver<Diagnostic>), crate::Error> {
         let Builder {
             identity,
             endpoint,
@@ -283,7 +290,7 @@ impl Inner {
             proc,
             ssh,
         };
-        let (diagnostics, published) = mpsc::unbounded_channel();
+        let (diagnostics, published) = mpsc::channel(DIAGNOSTICS);
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| Inner {
             me: me.clone(),
             host: identity.name(),
@@ -303,9 +310,11 @@ impl Inner {
             internet,
             changed: Arc::default(),
             diagnostics,
+            lost: Mutex::default(),
             stopped: AtomicBool::new(false),
         });
         drop(made.set(Arc::downgrade(&inner)));
+        inner.endpoint.admit(wire::Members(Arc::downgrade(&inner)));
         if let Ok(bytes) = std::fs::read(inner.kept_file())
             && let Ok(signed) = schema::decode::<Signed>(&bytes)
             && let Err(error) = inner.declare(signed)
@@ -317,17 +326,24 @@ impl Inner {
     }
 
     /// Takes `line`, which the component `component` wrote to standard error or which tells why
-    /// its instance ended.
+    /// its instance ended, as a diagnostic that counts the component's lines lost before it; where
+    /// the kernel holds [`DIAGNOSTICS`] already, loses it and counts it.
     pub(crate) fn diagnostic(&self, component: &Name, line: &str) {
+        if self.echoed {
+            eprintln!("{}/{component}: {line}", self.host);
+        }
+        let mut lost = self.lost.lock();
         let diagnostic = Diagnostic {
             host: self.host.clone(),
             component: component.clone(),
             line: line.to_owned(),
+            lost: lost.remove(component).unwrap_or(0),
         };
-        if self.echoed {
-            eprintln!("{}/{component}: {line}", self.host);
+        if let Err(mpsc::error::TrySendError::Full(diagnostic)) =
+            self.diagnostics.try_send(diagnostic)
+        {
+            lost.insert(component.clone(), diagnostic.lost + 1);
         }
-        drop(self.diagnostics.send(diagnostic));
     }
 
     /// Returns the file the kernel keeps its declaration in.
@@ -387,9 +403,7 @@ impl Inner {
         if held.as_deref() == Some(&declaration) {
             return Ok(());
         }
-        if let Some(held) = held
-            && declaration.serial <= held.serial
-        {
+        if !declaration.supersedes(held.as_ref().map(|held| held.serial)) {
             return Err(Error::Reject(
                 "the declaration's serial is not above the one held".into(),
             ));
@@ -424,7 +438,7 @@ impl Inner {
             .flat_map(|ruling| self.placed(ruling))
             .map(|(name, component)| {
                 let state = match (&component.source, slots.get(name)) {
-                    (Source::Native, _) => State::Running,
+                    (Source::Native, _) => self.natives.state(name),
                     (_, Some(placed)) => placed.state(),
                     (_, None) => State::Loading,
                 };
@@ -516,14 +530,13 @@ impl Inner {
         peer == EndpointId::from(self.identity.locket())
     }
 
-    /// Returns whether `peer` is a member: the declaration lists its key, or its key is the
+    /// Answers `request` from the endpoint `peer`, a member: its sender on the host the
+    /// declaration lists with the peer's key, or the operator where the peer's key is the
     /// locket's.
-    pub(crate) fn member(&self, peer: EndpointId) -> bool {
-        self.operator(peer) || self.host_of(peer).is_some()
-    }
-
-    /// Answers `request` from the endpoint `peer`: its sender on the host the declaration lists
-    /// with the peer's key, the operator where the peer's key is the locket's, or anonymous.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where the peer is no longer a member.
     pub(crate) async fn inbound(
         &self,
         peer: EndpointId,
@@ -531,26 +544,26 @@ impl Inner {
         message: Raw,
     ) -> Result<Raw> {
         let principal = self.principal(peer, &request.sender);
+        let principal = principal.ok_or_else(|| Error::Retry(format!("`{peer}` is no member")))?;
         self.deliver(principal, request, message).await
     }
 
-    /// Returns who `component` of the endpoint `peer` is: the component on the host the
-    /// declaration lists with the peer's key, the operator where the peer's key is the locket's,
-    /// or anonymous.
-    pub(crate) fn principal(&self, peer: EndpointId, component: &Name) -> Principal {
+    /// Returns who `component` of the endpoint `peer` is, where the peer is a member: the
+    /// component on the host the declaration lists with the peer's key, or the operator where the
+    /// peer's key is the locket's. A kernel that holds no declaration has the operator alone as
+    /// a member.
+    pub(crate) fn principal(&self, peer: EndpointId, component: &Name) -> Option<Principal> {
         match self.host_of(peer) {
-            Some(host) => Principal::Component(Placement {
+            Some(host) => Some(Principal::Component(Placement {
                 component: component.clone(),
                 host,
-            }),
-            None if self.operator(peer) => Principal::Operator,
-            None => Principal::Anonymous,
+            })),
+            None => self.operator(peer).then_some(Principal::Operator),
         }
     }
 
-    /// Admits `request` from `principal`: the operator's, where the declaration admits it, where
-    /// it hands the kernel a declaration, whose signature is its authority, or, on the operator's
-    /// kernel, where its own declaration routes it.
+    /// Admits `request` from `principal`: the operator's, where the declaration admits it, or, on
+    /// the operator's kernel, where its own declaration routes it.
     ///
     /// # Errors
     ///
@@ -558,14 +571,11 @@ impl Inner {
     /// [`Error::Reject`] where it is not admitted.
     fn admit(&self, principal: &Principal, request: &Head) -> Result<()> {
         let (target, interface) = (request.target.as_str(), request.interface.as_str());
-        let own = target == native::KERNEL
-            && interface == Declare::INTERFACE
-            && request.function == Declare::FUNCTION;
         let admits = |declaration: Option<Arc<Declaration>>| {
             declaration.is_some_and(|declaration| declaration.admits(principal, target, interface))
         };
         let operator = *principal == Principal::Operator;
-        if own || operator || admits(self.declaration()) || admits(self.ruling()) {
+        if operator || admits(self.declaration()) || admits(self.ruling()) {
             return Ok(());
         }
         if self.ruling().is_none() {

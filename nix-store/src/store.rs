@@ -1,8 +1,8 @@
-//! The host's nix store through `nix-store`, as `locket:nix/store` reads and adds it, and what a
-//! host fetches through another host's ([`fetch`]).
+//! The host's nix store through `nix-store`, as `locket:nix/store` reads it and `locket:nix/copy`
+//! adds to it, and what a host fetches through another host's ([`fetch`]).
 //!
-//! A builder's `nix` exports `locket:nix/store` over [`requisites`], [`missing`], [`export`] and
-//! [`import`]. A host fetches what it lacks first from nix's own substituters ([`substitute`]),
+//! A builder's `nix` exports `locket:nix/store` over [`requisites`], [`missing`] and [`export`],
+//! and `locket:nix/copy` over [`import`]. A host fetches what it lacks first from nix's own substituters ([`substitute`]),
 //! then the rest from the store `locket:nix/store` reaches, as `nix-store --export` writes it.
 //! A component keeps what it must hold as links of [`ROOTS`] ([`root`], [`roots`], [`unroot`]),
 //! each named by the component's prefix and the path's hash part.
@@ -30,13 +30,13 @@ mod bindings {
             package locket:nix-store;
 
             world nix-store {
-                import locket:nix/store@1.0.0;
+                import locket:nix/store@2.0.0;
             }
         "#,
         path: ["../locket/wit/component.wit", "../locket/wit/nix.wit"],
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
-            "locket:nix/store@1.0.0": generate,
+            "locket:nix/store@2.0.0": generate,
         },
     });
 }
@@ -183,8 +183,13 @@ pub async fn fetch(paths: &[StorePath]) -> Result<()> {
     let closure = closure.map_err(locket::schema::Error::from)?;
     let closure: Vec<StorePath> = closure
         .iter()
-        .map(|path| path.parse())
-        .collect::<locket::schema::Result<_>>()?;
+        .map(|path| {
+            path.parse().map_err(|_| Error::Invalid {
+                what: "store path",
+                value: path.clone(),
+            })
+        })
+        .collect::<Result<_>>()?;
     let lacking = missing(&closure).await.map_err(local)?;
     substitute(&lacking).await.map_err(local)?;
     let rest = missing(&lacking).await.map_err(local)?;

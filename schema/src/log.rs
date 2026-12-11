@@ -2,19 +2,86 @@
 //! conditional on [`When`], and the [`Conflict`] of one whose condition does not hold; and an
 //! [`Item`] of a subscription from a [`Start`], which a [`Table`] folds.
 //!
+//! [`Log`] is the log's two verbs, `append` and `subscribe`, as one principal reaches it: the
+//! crate `log` implements it in a kernel, and the crate `locket` through `locket:log` in a
+//! component. Over it, a [`Topic`] is one of locket's topics read and written as its event's
+//! type; a [`Subscription`] is the topic as it stands and then as it changes, which a [`Table`]
+//! folds; and [`Followed`] is a subscription with the table it folds.
+//!
 //! An event of one of locket's topics is put by [`Put::set`], [`Put::publish`] and
 //! [`Put::delete`], and read back as its type by [`Record::decode`].
-//!
-//! `log` runs on every host: a client everywhere, and the store on the `log` hosts. A kernel
-//! and a component fold a topic with the same [`Table`].
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::future::Future;
 
+use futures::Stream;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::{Principal, Result, TopicName};
+use crate::{Principal, Result, TopicName, Transient};
+
+mod topic;
+
+pub use topic::{Followed, Subscription, Topic};
+
+/// The log's two verbs, as one principal reaches it: every append is its author's, every read
+/// admitted by its author's grants.
+///
+/// An append answers once and classes its failure. Every read waits for the log and resumes
+/// itself: a subscription, and a key's newest event, its fold to the first bookmark; it fails
+/// only where the log refuses it for good. A caller that needs a deadline states it at its call.
+pub trait Log {
+    /// Why the log did not do what it was asked.
+    type Error: From<Error>;
+
+    /// The items of a subscription a `log` host admitted: the events the topic holds, a
+    /// bookmark, then each batch appended and its bookmark. Across the loss of a `log` host the
+    /// subscription is resumed after the last item yielded, with no item repeated. It ends after
+    /// the first failure that does not pass, which it yields.
+    type Items: Stream<Item = Result<Item, Self::Error>> + Unpin;
+
+    /// Appends `puts`, every one or none, at consecutive offsets, and returns the first; or the
+    /// conflict of the first put whose condition does not hold.
+    fn append(
+        &self,
+        puts: Vec<Put>,
+    ) -> impl Future<Output = Result<Result<Offset, Conflict>, Self::Error>>;
+
+    /// Subscribes to `topic`, or to its key `key` alone, from `start`, and returns its items once
+    /// a `log` host admits it, waiting while none answers.
+    fn subscribe(
+        &self,
+        topic: &TopicName,
+        key: Option<&str>,
+        start: Start,
+    ) -> impl Future<Output = Result<Self::Items, Self::Error>>;
+
+    /// Reports `error`, an event of `topic` before `end` whose value is not its topic's type,
+    /// which a [`Table`] folded as no value.
+    fn undecodable(topic: &TopicName, end: Offset, error: &postcard::Error);
+}
+
+/// Why a [`Topic`] or a [`Subscription`] failed on its own side of the [`Log`].
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The subscription has ended: it yielded the failure that ended it.
+    #[error("the subscription has ended")]
+    Ended,
+    /// An append that stated no condition was answered with a conflict.
+    #[error("an unconditional append conflicted")]
+    Conflict(Conflict),
+    /// An event's value is not postcard of its topic's type.
+    #[error("an event is not its topic's type")]
+    Decode(#[source] postcard::Error),
+}
+
+impl Transient for Error {
+    /// Nothing the typed topic refuses passes.
+    fn is_transient(&self) -> bool {
+        false
+    }
+}
 
 /// A position in the log: one sequence across every topic, from zero. A topic's offsets
 /// therefore have gaps.

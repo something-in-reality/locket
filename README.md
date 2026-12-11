@@ -54,6 +54,6 @@ the reference.
 | `manifest/` | Your files as types, and the declaration they state |
 | `net/` | Hosts joined to each other |
 | `provider/`, `nix-store/` | What the provider components share; what the nix components share |
-| `examples/` | A verification tool written as two components |
+| `examples/` | Apps: a site, an API, and a verification tool written as two components |
 | `tests/` | A whole locket in one process |
 | `nix/` | The package, the image, the modules |

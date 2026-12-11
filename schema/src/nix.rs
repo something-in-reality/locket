@@ -14,11 +14,14 @@ use std::str::FromStr;
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-use crate::declaration::Platform;
-use crate::{Error, Event, Name, Result, TopicName};
+use crate::declaration::{Declaration, Platform};
+use crate::{Event, Name, ParseError, Result, TopicName};
 
 /// The interface of a nix store, as a world names it.
-pub const STORE: &str = "locket:nix/store@1.0.0";
+pub const STORE: &str = "locket:nix/store@2.0.0";
+
+/// The interface of a nix store that takes store objects copied to it, as a world names it.
+pub const COPY: &str = "locket:nix/copy@2.0.0";
 
 /// A store path: `/nix/store/<digest>-<name>`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
@@ -40,15 +43,15 @@ impl fmt::Display for StorePath {
 }
 
 impl FromStr for StorePath {
-    type Err = Error;
+    type Err = ParseError;
 
     /// Parses a path of a store object: `/nix/store/` and one name.
-    fn from_str(s: &str) -> Result<StorePath> {
+    fn from_str(s: &str) -> Result<StorePath, ParseError> {
         let named = |name: &str| !name.is_empty() && !name.contains('/');
         if s.strip_prefix("/nix/store/").is_some_and(named) {
             Ok(StorePath(s.into()))
         } else {
-            Err(Error::Reject(format!("invalid store path `{s}`")))
+            Err(ParseError::new("store path", s))
         }
     }
 }
@@ -132,6 +135,12 @@ impl Event for Build {
 
     fn key(&self) -> StorePath {
         self.derivation.clone()
+    }
+
+    /// Returns whether `host` builds the derivation `key`: it is the first builder of the
+    /// platform of a derivation the declaration states ([`Declaration::builds`]).
+    fn writes(declaration: &Declaration, host: &Name, key: &StorePath) -> bool {
+        (declaration.builds(host)).any(|built| built.derivation.path == *key)
     }
 }
 
@@ -227,6 +236,11 @@ impl Event for Switch {
 
     fn key(&self) -> Name {
         self.host.clone()
+    }
+
+    /// Returns whether `host` is the host `key` names: a host's switch is its own.
+    fn writes(_: &Declaration, host: &Name, key: &Name) -> bool {
+        host == key
     }
 }
 

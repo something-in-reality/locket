@@ -1,5 +1,7 @@
-//! The operator on a [`Machine`]: where it finds a locket ([`Within`]), how it reaches one ([`Address`]), and its kernel ([`Operator`]), which learns the
-//! declaration [`Running`] and hands it to each host that keeps an older one.
+//! The operator on a [`Machine`]: where it finds a locket ([`Within`]), how it reaches one
+//! ([`Address`]), and its kernel ([`Operator`]), which observes the hosts and the log and learns
+//! from them the declaration [`Running`] ([`running`]). A declaration is handed to a host by
+//! [`hand`] alone.
 //!
 //! A request the operator's kernel sends is sent again with backoff while it is answered `retry`
 //! ([`ask`]), and an operation of the log while its error is transient ([`retried`]); a read of
@@ -17,12 +19,12 @@ use anyhow::{Context as _, Result, anyhow};
 use backon::{ExponentialBuilder, Retryable as _};
 use identity::{Id, Locket, RelayUrl, Root, Seed};
 use kernel::{Directories, Kernel, Message, Room};
-use log::Offset;
+use log::{Offset, When};
 use manifest::HostFile;
-use schema::Name;
 use schema::declaration::{Component, Declaration, Signed};
 use schema::kernel::{Declare, Declared as Kept};
 use schema::native::{self, Request};
+use schema::{Name, Transient as _};
 
 use crate::Machine;
 use crate::deploy::Refusal;
@@ -214,17 +216,17 @@ impl From<HostFile> for Address {
 
 /// The declaration the hosts run: the newest the locket signed that a host, the operator's
 /// kernel or the log holds.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Running {
     /// The declaration, signed.
     pub(crate) signed: Signed,
     /// What it declares.
     pub(crate) declaration: Declaration,
-    /// The offset of the log's newest event on `locket:declaration`, on which a publish is
-    /// conditional; `None` where the log holds none.
-    pub(crate) after: Option<Offset>,
-    /// Whether that event holds this declaration; `false` where a deploy handed it to the hosts
-    /// and did not publish it.
+    /// What the log held of `locket:declaration` as it was observed, on which a publish is
+    /// conditional ([`after`]); `None` where the log did not answer.
+    pub(crate) logged: Option<Logged>,
+    /// Whether the log's newest holds this declaration; `false` where a deploy handed it to the
+    /// hosts and did not publish it, or the log did not answer.
     pub(crate) published: bool,
 }
 
@@ -335,24 +337,49 @@ impl<'a> Operator<'a> {
     }
 
     /// Returns the declaration the hosts run, and the serial of the one each host that answers
-    /// keeps.
+    /// keeps, as [`running`] decides them from what is observed; it hands no host a declaration.
     ///
-    /// Each host of the address is asked, at once, for the one it keeps. The newest the locket
-    /// signed is handed to `kernel`, and then to each host that answered with an older one or
-    /// none: a host that missed a deploy takes it so, and a `log` host that missed the locket's
-    /// first begins the log. The log's newest is handed to `kernel` where it is newer, and the
-    /// running declaration is the one `kernel` keeps then. `None` where it keeps none: the
-    /// locket's first deploy.
+    /// Each host of the address is asked, at once, for the one it keeps. Where the operator's
+    /// kernel or a host keeps one, the log's newest is read, `kernel` having taken the newest
+    /// they keep so as to reach the log's hosts; a log that does not answer, as where too few of
+    /// its hosts hold a declaration to begin it, is observed so. Then `kernel` takes the running
+    /// declaration, by which it routes what the command sends after. `None` where none is kept:
+    /// the locket's first deploy.
     ///
     /// # Errors
     ///
-    /// Returns [`Refusal::Unreachable`] where the kernel keeps a declaration and the log does not
-    /// answer, and the kernel's refusal of a newer declaration.
+    /// Returns [`Refusal::Unreachable`] where no host answers and the log does not answer, or
+    /// the log refuses the read, and the kernel's refusal of a declaration.
     pub(crate) async fn running(
         &self,
         kernel: &Kernel,
     ) -> Result<(Option<Running>, BTreeMap<Name, Option<u64>>)> {
         let id = self.seed().id();
+        let held = kernel.declaration();
+        let held = held.map(|held| Signed::sign(&held, &self.seed()));
+        let answers = self.kept(kernel).await;
+        let (kept, serials) = running(&id, held.clone(), &answers, None);
+        let Some(kept) = kept else {
+            return Ok((None, serials));
+        };
+        route(kernel, &kept)?;
+        let logged = match logged(kernel).await {
+            Ok(logged) => Some(logged),
+            Err(error) if answers.is_empty() || !error.is_transient() => {
+                return Err(Refusal::Unreachable(error).into());
+            }
+            Err(_) => None,
+        };
+        let (running, serials) = running(&id, held, &answers, logged);
+        if let Some(running) = &running {
+            route(kernel, running)?;
+        }
+        Ok((running, serials))
+    }
+
+    /// Returns the declaration each host of the address that answers within [`ASKED`] keeps, or
+    /// none.
+    async fn kept(&self, kernel: &Kernel) -> BTreeMap<Name, Option<Signed>> {
         let component = Name::from_static(native::KERNEL);
         let asked = self.address.hosts.iter().map(|host| {
             let component = &component;
@@ -362,85 +389,108 @@ impl<'a> Operator<'a> {
                 Some((host.clone(), answered.ok()?.ok()?.value))
             }
         });
-        let answers: Vec<(Name, Option<Signed>)> = futures::future::join_all(asked)
-            .await
-            .into_iter()
-            .flatten()
-            .collect();
-        let mut serials: BTreeMap<Name, Option<u64>> = answers
-            .iter()
-            .map(|(host, signed)| {
-                let serial = signed.as_ref().and_then(|signed| signed.open(&id).ok());
-                (host.clone(), serial.map(|declaration| declaration.serial))
-            })
-            .collect();
-        let answered = answers.into_iter().filter_map(|(_, signed)| signed);
-        if let Some((signed, declaration)) = newest(answered, &id) {
-            take(kernel, signed, &declaration)?;
-        }
-        let Some(kept) = kernel.declaration() else {
-            return Ok((None, serials));
-        };
-        let behind: Vec<Name> = (serials.iter())
-            .filter(|(_, serial)| serial.is_none_or(|serial| serial < kept.serial))
-            .map(|(host, _)| host.clone())
-            .collect();
-        let signed = Signed::sign(&kept, &self.seed());
-        for host in hand(kernel, &behind, &signed, |_| HANDED).await.into_keys() {
-            serials.insert(host, Some(kept.serial));
-        }
-        let declarations = kernel.log().topic::<Signed>();
-        let newest = retried(|| declarations.newest())
-            .await
-            .map_err(Refusal::Unreachable)?;
-        let after = newest.as_ref().map(|event| event.offset);
-        let logged = newest.and_then(|event| {
-            let signed = event.value?;
-            Some((signed.open(&id).ok()?, signed))
-        });
-        if let Some((declaration, signed)) = &logged {
-            take(kernel, signed.clone(), declaration)?;
-        }
-        let declaration = Declaration::clone(&kernel.declaration().unwrap_or(kept));
-        let published = logged.is_some_and(|(logged, _)| logged == declaration);
-        let running = Running {
-            signed: Signed::sign(&declaration, &self.seed()),
-            declaration,
-            after,
-            published,
-        };
-        Ok((Some(running), serials))
+        let answers = futures::future::join_all(asked).await;
+        answers.into_iter().flatten().collect()
     }
 }
 
-/// Hands `kernel` `signed`, which declares `declaration`, where it is newer than the one the
-/// kernel keeps.
+/// What the log holds of `locket:declaration`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Logged {
+    /// The offset of its newest event; `None` where it holds none.
+    pub(crate) after: Option<Offset>,
+    /// The declaration that event holds.
+    pub(crate) signed: Option<Signed>,
+}
+
+/// Returns what the log holds of `locket:declaration` now, read through `kernel` within
+/// [`REACH`].
+///
+/// # Errors
+///
+/// Returns the log's error, transient where it does not answer.
+pub(crate) async fn logged(kernel: &Kernel) -> std::result::Result<Logged, log::Error> {
+    let declarations = kernel.log().topic::<Signed>();
+    let newest = reached(declarations.newest()).await?;
+    Ok(Logged {
+        after: newest.as_ref().map(|event| event.offset),
+        signed: newest.and_then(|event| event.value),
+    })
+}
+
+/// Returns the declaration the hosts run, and the serial of the one each host of `answers`
+/// keeps, or none: of the declarations the locket whose id is `id` signed, the one `held`, the
+/// operator's kernel's, then each host's of `answers`, then `logged`'s, each taken where it
+/// supersedes the one taken before. `logged` is `None` where the log did not answer, and the
+/// running declaration is then the newest of the others, unpublished. `None` where there is none.
+pub(crate) fn running(
+    id: &Id<Locket>,
+    held: Option<Signed>,
+    answers: &BTreeMap<Name, Option<Signed>>,
+    logged: Option<Logged>,
+) -> (Option<Running>, BTreeMap<Name, Option<u64>>) {
+    let opened = |signed: Signed| Some((signed.open(id).ok()?, signed));
+    let serials = answers.iter().map(|(host, signed)| {
+        let opened = signed.clone().and_then(opened);
+        (
+            host.clone(),
+            opened.map(|(declaration, _)| declaration.serial),
+        )
+    });
+    let logged_signed = logged.as_ref().and_then(|logged| logged.signed.clone());
+    let logged_declaration = logged_signed.and_then(opened);
+    let kept = held.into_iter().chain(answers.values().flatten().cloned());
+    let newest = kept.filter_map(opened).chain(logged_declaration.clone());
+    let newest = newest.fold(None, |newest: Option<(Declaration, Signed)>, next| {
+        let serial = newest.as_ref().map(|(declaration, _)| declaration.serial);
+        if next.0.supersedes(serial) {
+            Some(next)
+        } else {
+            newest
+        }
+    });
+    let running = newest.map(|(declaration, signed)| Running {
+        published: logged_declaration.is_some_and(|(logged, _)| logged == declaration),
+        signed,
+        declaration,
+        logged,
+    });
+    (running, serials.collect())
+}
+
+/// Returns what publishing `running` is conditional on, `logged` being what the log holds of
+/// `locket:declaration`, read before: its newest event, or none, where `running` supersedes the
+/// declaration it holds; `None` where it holds `running`, which is published.
+///
+/// # Errors
+///
+/// Returns [`Refusal::Superseded`] where the log holds another declaration `running` does not
+/// supersede.
+pub(crate) fn after(
+    id: &Id<Locket>,
+    running: &Running,
+    logged: &Logged,
+) -> std::result::Result<Option<When>, Refusal> {
+    let held = logged.signed.as_ref().map(|signed| signed.open(id));
+    let held = held.and_then(std::result::Result::ok);
+    if held.as_ref() == Some(&running.declaration) {
+        return Ok(None);
+    }
+    if !running.declaration.supersedes(held.map(|held| held.serial)) {
+        return Err(Refusal::Superseded);
+    }
+    Ok(Some(logged.after.map_or(When::Absent, When::At)))
+}
+
+/// Has `kernel` take the declaration `running`, by which it routes the requests the command
+/// sends.
 ///
 /// # Errors
 ///
 /// Returns the kernel's refusal of it.
-fn take(kernel: &Kernel, signed: Signed, declaration: &Declaration) -> Result<()> {
-    let held = kernel.declaration().map(|held| held.serial);
-    if held.is_none_or(|held| held < declaration.serial) {
-        kernel
-            .declare(signed)
-            .map_err(|error| anyhow!(error).context("the kernel refused the declaration"))?;
-    }
-    Ok(())
-}
-
-/// Returns the newest of `answers` the locket whose id is `id` signed, with what it declares.
-fn newest(
-    answers: impl IntoIterator<Item = Signed>,
-    id: &Id<Locket>,
-) -> Option<(Signed, Declaration)> {
-    answers
-        .into_iter()
-        .filter_map(|signed| {
-            let declaration = signed.open(id).ok()?;
-            Some((signed, declaration))
-        })
-        .max_by_key(|(_, declaration)| declaration.serial)
+fn route(kernel: &Kernel, running: &Running) -> Result<()> {
+    (kernel.declare(running.signed.clone()))
+        .map_err(|error| anyhow!(error).context("the kernel refused the declaration"))
 }
 
 /// Hands each of `hosts` the signed declaration `signed`, at once, each sent again with backoff
@@ -533,7 +583,7 @@ pub(crate) async fn reached<T>(
 }
 
 /// Returns what `operation` returns once it is not a transient error of the log, calling it
-/// again with [`BACKOFF`] for [`REACH`]: an append, or a read of one key.
+/// again with [`BACKOFF`] for [`REACH`]: an append.
 ///
 /// # Errors
 ///
@@ -549,4 +599,132 @@ where
         .retry(BACKOFF)
         .when(|error: &log::Error| error.is_transient() && tokio::time::Instant::now() < deadline)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+    use std::collections::BTreeMap;
+
+    use identity::{Locket, Seed};
+    use log::When;
+    use schema::declaration::{Declaration, Signed};
+    use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, root};
+
+    use super::{Logged, Running, after, running};
+    use crate::deploy::Refusal;
+
+    /// Returns the seed of the canonical locket.
+    fn locket() -> Seed<Locket> {
+        root(0).child(&LOCKET)
+    }
+
+    /// Returns the canonical declaration at `serial`, signed by `locket`.
+    fn signed(serial: u64, locket: &Seed<Locket>) -> (Declaration, Signed) {
+        let declaration = Declaration {
+            serial,
+            ..declaration()
+        };
+        let signed = Signed::sign(&declaration, locket);
+        (declaration, signed)
+    }
+
+    /// Returns a log whose newest event, at offset 7, holds `signed`.
+    fn logged(signed: &Signed) -> Logged {
+        Logged {
+            after: Some(7.into()),
+            signed: Some(signed.clone()),
+        }
+    }
+
+    #[test]
+    fn the_running_declaration_is_the_newest_the_kernel_a_host_or_the_log_keeps() {
+        let locket = locket();
+        let [one, two, three] = [1, 2, 3].map(|serial| signed(serial, &locket));
+        let answers = BTreeMap::from([
+            (CLOUD, Some(one.1.clone())),
+            (GUEST, Some(two.1.clone())),
+            (LAPTOP, None),
+        ]);
+        let held = Some(one.1.clone());
+        let id = locket.id();
+        let (from_hosts, serials) = running(&id, held.clone(), &answers, Some(logged(&one.1)));
+        assert_eq!(from_hosts.map(|running| running.declaration), Some(two.0));
+        let serials: Vec<Option<u64>> = serials.into_values().collect();
+        assert_eq!(serials, [Some(1), Some(2), None]);
+        let (from_log, _) = running(&id, held, &answers, Some(logged(&three.1)));
+        let published = Running {
+            signed: three.1.clone(),
+            declaration: three.0,
+            logged: Some(logged(&three.1)),
+            published: true,
+        };
+        assert_eq!(from_log, Some(published));
+        let (from_kernel, _) = running(&id, Some(three.1), &answers, Some(logged(&one.1)));
+        assert_eq!(from_kernel.map(|running| running.published), Some(false));
+    }
+
+    #[test]
+    fn a_log_that_does_not_answer_leaves_the_newest_a_host_keeps_running_unpublished() {
+        let locket = locket();
+        let (declaration, one) = signed(1, &locket);
+        let answers = BTreeMap::from([(CLOUD, Some(one.clone())), (GUEST, None), (LAPTOP, None)]);
+        let (running, serials) = running(&locket.id(), None, &answers, None);
+        let unpublished = Running {
+            signed: one,
+            declaration,
+            logged: None,
+            published: false,
+        };
+        assert_eq!(running, Some(unpublished));
+        let serials: Vec<Option<u64>> = serials.into_values().collect();
+        assert_eq!(serials, [Some(1), None, None]);
+    }
+
+    #[test]
+    fn a_declaration_another_locket_signed_is_passed_over() {
+        let locket = locket();
+        let other = root(1).child(&LOCKET);
+        let (declaration, ours) = signed(1, &locket);
+        let answers = BTreeMap::from([(CLOUD, Some(ours)), (GUEST, Some(signed(2, &other).1))]);
+        let (running, serials) = running(&locket.id(), None, &answers, None);
+        assert_eq!(
+            running.map(|running| running.declaration),
+            Some(declaration)
+        );
+        assert_eq!(serials[&GUEST], None);
+    }
+
+    #[test]
+    fn nothing_runs_where_nothing_is_kept() {
+        let answers = BTreeMap::from([(CLOUD, None)]);
+        let empty = Some(Logged::default());
+        let (running, serials) = running(&locket().id(), None, &answers, empty);
+        assert_eq!(running, None);
+        assert_eq!(serials, BTreeMap::from([(CLOUD, None)]));
+    }
+
+    #[test]
+    fn a_publish_is_conditional_on_the_log_it_supersedes_and_refused_where_it_does_not() {
+        let locket = locket();
+        let id = locket.id();
+        let [one, two] = [1, 2].map(|serial| signed(serial, &locket));
+        let running = Running {
+            signed: two.1.clone(),
+            declaration: two.0,
+            logged: None,
+            published: false,
+        };
+        let absent = after(&id, &running, &Logged::default());
+        assert_eq!(absent.ok(), Some(Some(When::Absent)));
+        let at = after(&id, &running, &logged(&one.1));
+        assert_eq!(at.ok(), Some(Some(When::At(7.into()))));
+        assert_eq!(after(&id, &running, &logged(&two.1)).ok(), Some(None));
+        let other = Declaration {
+            hosts: BTreeMap::new(),
+            ..running.declaration.clone()
+        };
+        let other = logged(&Signed::sign(&other, &locket));
+        assert_matches!(after(&id, &running, &other), Err(Refusal::Superseded));
+    }
 }

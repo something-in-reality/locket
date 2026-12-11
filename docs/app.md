@@ -56,7 +56,7 @@ http = ["api.example.org"]
 sockets = { listen = [8080], loopback = ["port"], connect = ["127.0.0.1:5432"] }
 filesystem = { "/var/lib/app" = "read" }
 state = true                            # a directory of its own at /state, which the host keeps
-key = true                              # the key its host derives for it, as the setting `key`
+keys = ["signing"]                      # a P-256 key it holds itself, as the setting of its name
 audiences = ["https://example.org"]
 
 [topics."app:visits@1"]                 # a topic it produces

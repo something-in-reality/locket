@@ -9,7 +9,7 @@ use postcard_schema::Schema;
 use postcard_schema::schema::NamedType;
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
-use crate::{Error, Result};
+use crate::ParseError;
 
 /// The longest hostname, in bytes: RFC 1035's 255 octets of a name on the wire, less its length
 /// octets.
@@ -93,31 +93,31 @@ const fn is_label(bytes: &[u8], start: usize, end: usize) -> bool {
 }
 
 impl FromStr for Hostname {
-    type Err = Error;
+    type Err = ParseError;
 
     /// Parses a hostname.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] where the text is not a hostname.
-    fn from_str(text: &str) -> Result<Hostname> {
+    /// Returns [`ParseError`] where the text is not a hostname.
+    fn from_str(text: &str) -> Result<Hostname, ParseError> {
         Hostname::try_from(text.to_owned())
     }
 }
 
 impl TryFrom<String> for Hostname {
-    type Error = Error;
+    type Error = ParseError;
 
     /// Parses a hostname, keeping the text it parsed.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] where the text is not a hostname.
-    fn try_from(text: String) -> Result<Hostname> {
+    /// Returns [`ParseError`] where the text is not a hostname.
+    fn try_from(text: String) -> Result<Hostname, ParseError> {
         if is_hostname(text.as_bytes()) {
             Ok(Hostname(Cow::Owned(text)))
         } else {
-            Err(Error::Reject(format!("invalid hostname `{text}`")))
+            Err(ParseError::new("hostname", text))
         }
     }
 }

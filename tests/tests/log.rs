@@ -9,11 +9,13 @@ use futures::StreamExt as _;
 use locket_test::guests::test::probe::probe::Append;
 use locket_test::{EPOCH, LOCKET, Sim, Verb, seeds};
 use log::{Put, Start, When};
+use schema::certificate::{Certificate, Order, OrderStage};
 use schema::declaration::{Component, Grants, Mode, Signed};
 use schema::kernel::{Diagnostic, Status};
-use schema::log::{Conflict, Item, Table};
-use schema::test::{CLOUD, GUEST};
-use schema::{Event as _, Name, Principal, Retention, TopicName};
+use schema::log::{Conflict, Item, Log as _, Subscription, Table};
+use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
+use schema::test::{CLOUD, GUEST, HOSTNAME};
+use schema::{Event as _, Name, Placement, Principal, Retention, TopicName};
 
 /// A locket of three `log` hosts: `guest`, which builds, `cloud` and `store`.
 const LOGS: &str = r#"
@@ -111,7 +113,8 @@ async fn every_host_reads_one_order() {
         let mut orders = Vec::new();
         for host in [GUEST, CLOUD, STORE] {
             let log = sim.kernel(&host).log().clone();
-            let mut items = log.subscribe(&Diagnostic::TOPIC, None, Start::All);
+            let items = log.subscribe(&Diagnostic::TOPIC, None, Start::All).await;
+            let mut items = items.expect("admitted");
             let mut order = Vec::new();
             while let Some(Item::Event(record)) = items.next().await.transpose().expect("read") {
                 order.push((record.offset, record.key));
@@ -132,6 +135,7 @@ async fn a_read_sees_every_acknowledged_append() {
                 host: a.clone(),
                 component: Name::from_static("kernel"),
                 line: b.to_string(),
+                lost: 0,
             };
             let appended = sim
                 .kernel(&a)
@@ -249,17 +253,17 @@ async fn a_topic_is_read_and_written_only_as_granted() {
             }
             Err(error) => panic!("{name}: {error}"),
         }
-        match log.subscribe(&NOTES, None, Start::Newest).next().await {
-            Some(Ok(_)) => assert!(reads, "{name} read"),
-            Some(Err(log::Error::PermissionDenied {
+        match log.subscribe(&NOTES, None, Start::Newest).await {
+            Ok(_) => assert!(reads, "{name} read"),
+            Err(log::Error::PermissionDenied {
                 author: denied,
                 topic,
                 how,
-            })) => {
+            }) => {
                 assert!(!reads, "{name} did not read");
                 assert_eq!((denied, topic, how), (author, NOTES, Mode::Read));
             }
-            ended => panic!("{name}: {ended:?}"),
+            Err(error) => panic!("{name}: {error}"),
         }
     }
 }
@@ -287,7 +291,8 @@ async fn a_keys_newest_event_is_its_value_and_a_removal_unbinds_it() {
         .expect("appended")
         .expect("no conflict");
     let newest = async || {
-        let mut items = log.subscribe(&NOTES, Some("a"), Start::Newest);
+        let items = Subscription::new(&log, &NOTES, Some("a"), Start::Newest).await;
+        let mut items = items.expect("admitted");
         let mut table = Table::<u8>::default();
         items.changed(&mut table).await.expect("admitted");
         table.get("a").map(|record| record.value)
@@ -315,6 +320,7 @@ async fn an_event_with_no_key_is_the_empty_keys() {
         host: CLOUD,
         component: Name::from_static("kernel"),
         line: "a line".to_owned(),
+        lost: 0,
     };
     let diagnostics = log.topic::<Diagnostic>();
     let offset = diagnostics.publish(&line).await.expect("appended");
@@ -411,7 +417,10 @@ async fn a_subscription_yields_the_topic_as_it_stood_then_a_bookmark_then_each_b
         .await
         .expect("appended")
         .expect("no conflict");
-    let mut items = log.subscribe(&NOTES, None, Start::All);
+    let mut items = log
+        .subscribe(&NOTES, None, Start::All)
+        .await
+        .expect("admitted");
     let mut offset = async || match items.next().await.expect("an item").expect("admitted") {
         Item::Event(record) => Ok(record.offset),
         Item::Bookmark(offset) => Err(offset >= held.next().next()),
@@ -441,7 +450,10 @@ async fn a_newest_subscription_never_yields_an_event_its_batch_replaces() {
         .await
         .expect("appended")
         .expect("no conflict");
-    let mut items = log.subscribe(&NOTES, None, Start::Newest);
+    let mut items = log
+        .subscribe(&NOTES, None, Start::Newest)
+        .await
+        .expect("admitted");
     let mut value = async || match items.next().await.expect("an item").expect("admitted") {
         Item::Event(record) => Some((record.key, record.value)),
         Item::Bookmark(_) => None,
@@ -481,7 +493,9 @@ async fn a_fold_resumed_after_any_offset_equals_the_fold_from_the_start() {
             };
             let reader = Principal::Component(sim.place("reader", reader).await);
             let log = sim.log_as(&Principal::Operator);
-            let mut resumed = sim.log_as(&reader).subscribe(&NOTES, None, Start::Newest);
+            let reading = sim.log_as(&reader);
+            let resumed = Subscription::new(&reading, &NOTES, None, Start::Newest).await;
+            let mut resumed = resumed.expect("admitted");
             let (mut folded, mut newest) = (Table::<u8>::default(), None);
             for append in 0..=APPENDS {
                 if append == seed % APPENDS {
@@ -508,7 +522,8 @@ async fn a_fold_resumed_after_any_offset_equals_the_fold_from_the_start() {
             let newest = newest.expect("appended");
             resumed.reach(&mut folded, newest).await.expect("admitted");
             let mut whole = Table::<u8>::default();
-            let mut fresh = log.subscribe(&NOTES, None, Start::Newest);
+            let fresh = Subscription::new(&log, &NOTES, None, Start::Newest).await;
+            let mut fresh = fresh.expect("admitted");
             fresh.reach(&mut whole, newest).await.expect("admitted");
             let rows = |table: &Table<u8>| -> Vec<_> {
                 let rows = table.iter();
@@ -525,7 +540,8 @@ async fn a_subscription_outlasts_the_loss_of_a_log_host_without_a_repeat() {
     for seed in seeds() {
         let sim = Sim::builder(LOGS).seed(seed).start().await;
         let log = sim.log_as(&Principal::Operator);
-        let mut items = log.subscribe(&Diagnostic::TOPIC, None, Start::All);
+        let items = log.subscribe(&Diagnostic::TOPIC, None, Start::All).await;
+        let mut items = items.expect("admitted");
         let mut read = Vec::new();
         for (lost, writer) in [(GUEST, CLOUD), (CLOUD, STORE), (STORE, GUEST)] {
             sim.stop(&lost).await;
@@ -534,6 +550,7 @@ async fn a_subscription_outlasts_the_loss_of_a_log_host_without_a_repeat() {
                 host: writer.clone(),
                 component: Name::from_static("kernel"),
                 line: lost.to_string(),
+                lost: 0,
             };
             let lines = sim.kernel(&writer).log().topic::<Diagnostic>();
             let appended = lines.publish(&line).await.expect("acknowledged");
@@ -563,7 +580,11 @@ async fn a_subscription_ends_rejected_once_its_grant_is_withdrawn() {
         ..sim.guest("probe", &[CLOUD])
     };
     let reader = Principal::Component(sim.place("reader", reader).await);
-    let mut items = sim.log_as(&reader).subscribe(&NOTES, None, Start::All);
+    let items = sim
+        .log_as(&reader)
+        .subscribe(&NOTES, None, Start::All)
+        .await;
+    let mut items = items.expect("admitted");
     assert_matches!(items.next().await, Some(Ok(Item::Bookmark(_))));
     sim.declare(|declaration| {
         let reader = declaration.components.get_mut("reader");
@@ -582,7 +603,8 @@ async fn a_subscription_ends_rejected_once_its_grant_is_withdrawn() {
 async fn an_append_is_folded_once_the_table_reaches_its_offset() {
     let sim = logged().await;
     let log = sim.log_as(&Principal::Operator);
-    let mut notes = log.subscribe(&NOTES, None, Start::Newest);
+    let notes = Subscription::new(&log, &NOTES, None, Start::Newest).await;
+    let mut notes = notes.expect("admitted");
     let mut table = Table::<u8>::default();
     let put = Put {
         topic: NOTES,
@@ -702,7 +724,8 @@ async fn only_the_first_declaration_begins_a_log() {
     for seed in seeds() {
         let sim = Sim::builder(LOGS).seed(seed).undeclared().start().await;
         let status = sim.kernel(&GUEST).log().topic::<Status>();
-        assert_matches!(status.get(&GUEST).await, Err(log::Error::Unavailable(_)));
+        let unanswered = tokio::time::timeout(ELECTED, status.get(&GUEST)).await;
+        assert!(unanswered.is_err(), "no log answers within {ELECTED:?}");
         sim.run(Verb::Deploy {
             locket: None,
             yes: true,
@@ -720,6 +743,7 @@ async fn the_log_hosts_are_the_declarations_log_hosts() {
             host: CLOUD,
             component: Name::from_static("kernel"),
             line: String::new(),
+            lost: 0,
         };
         sim.declare(|declaration| declaration.logs = vec![GUEST, CLOUD])
             .await;
@@ -746,6 +770,119 @@ async fn the_logs_protocol_is_admitted_from_members_alone() {
         assert_matches!(member.get(&GUEST).await, Ok(_));
         let stranger = sim.stranger().await;
         let stranger = stranger.log().topic::<Status>();
-        assert_matches!(stranger.get(&GUEST).await, Err(log::Error::Unavailable(_)));
+        let unanswered = tokio::time::timeout(ELECTED, stranger.get(&GUEST)).await;
+        assert!(
+            unanswered.is_err(),
+            "no log answers a stranger within {ELECTED:?}"
+        );
     }
+}
+
+/// Places a probe on `cloud`, the leader, and `guest`, granted to write `topics`, and returns it
+/// on each.
+async fn writer(sim: &Sim, topics: &[TopicName]) -> [Principal; 2] {
+    let grants = Grants {
+        topics: topics
+            .iter()
+            .map(|topic| (topic.clone(), Mode::Write))
+            .collect(),
+        ..Grants::default()
+    };
+    let probe = Component {
+        grants,
+        ..sim.guest("probe", &[CLOUD, GUEST])
+    };
+    let placed = sim.place("writer", probe).await;
+    let on = |host: Name| {
+        Principal::Component(Placement {
+            component: placed.component.clone(),
+            host,
+        })
+    };
+    [on(CLOUD), on(GUEST)]
+}
+
+/// Asserts that the log appends `put` as `author`'s.
+async fn written(sim: &Sim, author: &Principal, put: Put) {
+    let appended = sim.log_as(author).append(vec![put.clone()]).await;
+    assert_matches!(appended, Ok(Ok(_)), "{author} writes `{}`", put.key);
+}
+
+/// Asserts that the log refuses `put` as `author`'s for its key.
+async fn denied(sim: &Sim, author: &Principal, put: Put) {
+    match sim.log_as(author).append(vec![put.clone()]).await {
+        Err(log::Error::KeyDenied {
+            author: denied,
+            topic,
+            key,
+        }) => {
+            assert_eq!((&denied, topic, key), (author, put.topic, put.key));
+        }
+        appended => panic!("{author} wrote `{}`: {appended:?}", put.key),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hosts_component_cannot_write_another_hosts_status() {
+    let sim = logged().await;
+    let [_, guest] = writer(&sim, &[Status::TOPIC]).await;
+    let declaration = sim.declaration();
+    let status = |host: &Name| Put::set(&schema::test::status(&declaration, host));
+    denied(&sim, &guest, status(&CLOUD)).await;
+    written(&sim, &guest, status(&GUEST)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hosts_component_cannot_write_another_hosts_switch() {
+    let sim = logged().await;
+    let [_, guest] = writer(&sim, &[Switch::TOPIC]).await;
+    let serial = sim.declaration().serial;
+    let switch = |host: Name| {
+        Put::set(&Switch {
+            host,
+            serial,
+            system: None,
+            stage: Stage::Done(Err(SwitchError::Unconfirmed)),
+        })
+    };
+    denied(&sim, &guest, switch(CLOUD)).await;
+    written(&sim, &guest, switch(GUEST)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_that_is_no_builder_cannot_record_a_build() {
+    let sim = logged().await;
+    let [cloud, guest] = writer(&sim, &[Build::TOPIC]).await;
+    let declaration = sim.declaration();
+    let system = declaration.hosts[&CLOUD].system.as_ref().expect("a system");
+    let build = Put::set(&Build {
+        derivation: system.derivation.path.clone(),
+        serial: declaration.serial,
+        stage: BuildStage::Done(Err(BuildError::Rejected(String::from("forged")))),
+    });
+    denied(&sim, &cloud, build.clone()).await;
+    written(&sim, &guest, build).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_that_is_no_edge_cannot_publish_a_certificate_or_its_challenge() {
+    let sim = logged().await;
+    let [cloud, guest] = writer(&sim, &[Certificate::TOPIC, Order::TOPIC]).await;
+    let certificate = |host: Name| {
+        Put::set(&Certificate {
+            host,
+            name: HOSTNAME,
+            chain: String::from("-----BEGIN CERTIFICATE-----"),
+        })
+    };
+    let challenge = Put::set(&Order {
+        name: HOSTNAME,
+        attempt: 1,
+        stage: OrderStage::Challenged { digest: [1; 32] },
+    });
+    denied(&sim, &guest, certificate(GUEST)).await;
+    denied(&sim, &guest, certificate(CLOUD)).await;
+    denied(&sim, &guest, challenge.clone()).await;
+    written(&sim, &cloud, certificate(CLOUD)).await;
+    written(&sim, &cloud, challenge).await;
 }

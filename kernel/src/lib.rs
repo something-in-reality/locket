@@ -6,16 +6,16 @@
 //! native component, or by another kernel reached on the kernel's [`net::Endpoint`]. Every request
 //! is admitted in one place, by the declaration: from a component, where the declaration places it
 //! and routes its import to the target ([`Declaration::admits`]); from the operator, whose
-//! endpoint's key is the locket's; a declaration handed to the kernel, from anyone, its signature
-//! being its authority. A request is answered the `ok` of its function's `result<_, error>`, and
-//! its `error` is the request's.
+//! endpoint's key is the locket's. The kernel's endpoint accepts a connection from a member alone:
+//! a host the declaration lists, or the operator, the only member of a kernel that holds no
+//! declaration. A request is answered the `ok` of its function's `result<_, error>`, and its
+//! `error` is the request's.
 //!
 //! The native components are five, linked into the kernel: `kernel` itself, handed declarations
 //! and asked for the one it keeps; `log`, its store under the kernel's state; `object`, the host's
 //! objects; `proc`, the host's programs ([`Proc`]); and, on a host, `ssh`, one `sshd -i`
 //! per session, run through `proc`, with the keys the host's seed derives. Beside requests, the
-//! endpoint accepts the streams of the log's protocol ([`ALPNS`]) from a
-//! member: a host the declaration lists, or the operator.
+//! endpoint accepts the streams of the log's protocol ([`ALPNS`]).
 //!
 //! A host's kernel ([`Kernel::host`]) runs what the declaration places on its host, each
 //! component acting as itself there, and publishes its status and its components' diagnostics.
@@ -96,7 +96,6 @@ use schema::native::Request;
 use schema::{Name, Result};
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime_wasi::HostWallClock;
-use wasmtime_wasi_http::WasiHttpHooks;
 
 mod bindings;
 mod clock;
@@ -121,6 +120,7 @@ pub use bindings::proc::proc::Command;
 pub use net::Message;
 pub use object::Room;
 pub use proc::{Proc, Process, SystemProc};
+pub use web::{HttpRequest, HttpResponse, Internet, Io};
 
 use clock::{Clock, SystemWall};
 use inner::{Identity, Inner};
@@ -289,9 +289,10 @@ pub struct Builder {
     /// WASI randomness, and `log`'s store ids and Raft node; the operating system's randomness where
     /// none is given.
     seed: [u8; 32],
-    /// What sends each request to the internet: a component's `wasi:http/client` request its
-    /// grant admits, and `object`'s.
-    internet: web::Internet,
+    /// What each request to the internet is resolved and sent through: a component's
+    /// `wasi:http/client` request its grant admits, and `object`'s; and the names a component's
+    /// `connect` grant states.
+    internet: Arc<dyn Internet>,
 }
 
 impl fmt::Debug for Builder {
@@ -316,7 +317,7 @@ impl Builder {
             clock: Clock::new(SystemWall),
             room: None,
             seed: system_seed(),
-            internet: web::internet(),
+            internet: Arc::new(send::SystemInternet),
         }
     }
 
@@ -367,12 +368,15 @@ impl Builder {
         }
     }
 
-    /// Sends each request to the internet through `hooks`, in place of the internet's hosts: a
-    /// component's `wasi:http/client` request, once its grant names the request's host, and
-    /// `object`'s.
-    pub fn internet(self, hooks: impl WasiHttpHooks + Clone + Sync + 'static) -> Builder {
-        let internet: web::Internet = Arc::new(move || Box::new(hooks.clone()));
-        Builder { internet, ..self }
+    /// Resolves names and sends each request to the internet through `internet`, in place of the
+    /// system's resolver and the internet's hosts: a component's `wasi:http/client` request, once
+    /// its grant names the request's host, and `object`'s; and the names a component's `connect`
+    /// grant states. The kernel decides which resolved address a request or a connection reaches.
+    pub fn internet(self, internet: impl Internet) -> Builder {
+        Builder {
+            internet: Arc::new(internet),
+            ..self
+        }
     }
 
     /// Starts the kernel: opens `log`, `object`, and on a host `ssh`; accepts on its endpoint;

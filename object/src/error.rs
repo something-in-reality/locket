@@ -4,7 +4,7 @@ use std::io;
 
 use schema::declaration::Mode;
 use schema::object::Hash;
-use schema::{Name, TopicName};
+use schema::{Name, TopicName, Transient};
 
 /// Why `object` refuses or fails a request.
 #[derive(Debug, thiserror::Error)]
@@ -84,10 +84,9 @@ impl std::fmt::Display for Tried<'_> {
     }
 }
 
-impl Error {
+impl Transient for Error {
     /// Returns whether the request may succeed if sent again.
-    #[must_use]
-    pub fn is_transient(&self) -> bool {
+    fn is_transient(&self) -> bool {
         match self {
             Error::Unavailable { .. } | Error::Store(_) | Error::Undeclared => true,
             Error::Remote { source, .. } => source.is_transient(),
@@ -99,11 +98,5 @@ impl Error {
             | Error::Corrupt(_)
             | Error::Decode(_) => false,
         }
-    }
-}
-
-impl From<Error> for schema::Error {
-    fn from(error: Error) -> schema::Error {
-        schema::Error::of(&error, error.is_transient())
     }
 }

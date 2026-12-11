@@ -15,7 +15,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 /// transport's failure is [`schema::Error::Retry`] where [`Error::is_transient`] holds, and
 /// [`schema::Error::Reject`] otherwise.
 ///
-/// [`Error::is_transient`]: crate::Error::is_transient
+/// [`Error::is_transient`]: schema::Transient::is_transient
 pub struct Message<T = Vec<u8>> {
     /// The value.
     pub value: T,

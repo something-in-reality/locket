@@ -1,6 +1,7 @@
 //! The edge: `reverse-proxy` terminates TLS for an app's hostname under a certificate it orders
-//! by ACME, redirects HTTP to HTTPS, carries a module's hostname to its port behind a PROXY
-//! header, and passes the relay's hostname to the relay.
+//! by ACME, one order of a name in flight across the edges, redirects HTTP to HTTPS, carries a
+//! module's hostname to its port behind a PROXY header built from the connection alone, and
+//! passes the relay's hostname to the relay.
 
 use std::assert_matches;
 use std::collections::BTreeMap;
@@ -9,8 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::header::{HOST, LOCATION};
-use http::{Request, StatusCode};
+use futures::StreamExt as _;
+use http::header::{FORWARDED, HOST, LOCATION};
+use http::{Method, Request, StatusCode};
 use http_body_util::Empty;
 use hyper_util::rt::TokioIo;
 use identity::EndpointId;
@@ -18,10 +20,11 @@ use locket_test::acme::{self, First, Trusted};
 use locket_test::{Exit, LOCKET, Sim, Verb, seeds};
 use manifest::HostnameOption;
 use proxy_header::{ProxiedAddress, ProxyHeader, Tlv};
-use schema::Name;
-use schema::certificate::{Certificate, Key};
+use schema::certificate::{Certificate, Key, Order, OrderStage};
 use schema::declaration::Setting;
+use schema::log::{Item, Start};
 use schema::test::{CLOUD, GUEST, HOSTNAME};
+use schema::{Hostname, Name, Principal};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -56,7 +59,36 @@ hostnames = ["example.org"]
 "#;
 
 /// The relay's hostname, as [`RELAYED`] states it.
-const RELAY: &str = "relay.example.org";
+const RELAY: Hostname = Hostname::from_static("relay.example.org");
+
+/// The canonical locket with `guest` a second edge.
+const EDGES: &str = r#"
+[locket]
+name = "test"
+
+[hosts.laptop]
+platform = "aarch64-darwin"
+roles = ["builder"]
+modules = ["base"]
+users = []
+
+[hosts.guest]
+platform = "aarch64-linux"
+roles = ["builder", "edge"]
+modules = ["base"]
+users = []
+
+[hosts.cloud]
+platform = "aarch64-linux"
+roles = ["log", "object", "edge"]
+modules = ["base"]
+users = []
+
+[apps.site]
+source = "github:example/site"
+hosts = ["cloud"]
+hostnames = ["example.org"]
+"#;
 
 /// The component that serves the edge.
 const REVERSE_PROXY: Name = Name::from_static("reverse-proxy");
@@ -112,16 +144,10 @@ async fn a_certificate_is_published_per_edge_and_name() {
     let sim = edge(LOCKET, &[]).await;
     let key = Key {
         host: CLOUD,
-        name: HOSTNAME.to_string(),
+        name: HOSTNAME,
     };
-    let issued = async || sim.newest::<Certificate>(&key).await?.chain;
-    let chain = sim.until(issued).await;
-    let certificate = Certificate {
-        host: CLOUD,
-        name: HOSTNAME.to_string(),
-        chain: Some(chain),
-        challenge: None,
-    };
+    let issued = async || sim.newest::<Certificate>(&key).await;
+    let certificate = sim.until(issued).await;
     assert_eq!(
         sim.table::<Certificate>().await,
         BTreeMap::from([(key, certificate)])
@@ -133,10 +159,10 @@ async fn a_certificate_is_ordered_once() {
     let sim = edge(LOCKET, &[]).await;
     let key = Key {
         host: CLOUD,
-        name: HOSTNAME.to_string(),
+        name: HOSTNAME,
     };
-    let issued = async || sim.newest::<Certificate>(&key).await?.chain;
-    let chain = sim.until(issued).await;
+    let issued = async || sim.newest::<Certificate>(&key).await;
+    let chain = sim.until(issued).await.chain;
     tokio::time::sleep(Duration::from_secs(60)).await;
     assert_eq!(sim.acme().issued(), [chain]);
 }
@@ -174,15 +200,15 @@ async fn an_order_serves_the_chain_it_replaces() {
     assert_matches!(deploy.exit, Ok(Exit::Converged));
     let key = Key {
         host: CLOUD,
-        name: HOSTNAME.to_string(),
+        name: HOSTNAME,
     };
-    sim.until(async || sim.newest::<Certificate>(&key).await?.challenge)
-        .await;
+    let first = sim.until(async || challenged(&sim).await).await;
     sim.acme().release();
     sim.acme().hold();
     let ordering = async || {
         let certificate = sim.newest::<Certificate>(&key).await?;
-        certificate.challenge.and(certificate.chain)
+        let next = challenged(&sim).await.filter(|next| *next != first);
+        next.map(|_| certificate.chain)
     };
     let replaced = sim.until(ordering).await;
     assert_eq!(sim.acme().issued(), std::slice::from_ref(&replaced));
@@ -289,9 +315,9 @@ async fn the_relays_hostname_reaches_the_relay() {
     let sim = edge(RELAYED, &[]).await;
     let key = Key {
         host: CLOUD,
-        name: RELAY.to_owned(),
+        name: RELAY,
     };
-    sim.until(async || sim.newest::<Certificate>(&key).await?.chain)
+    sim.until(async || sim.newest::<Certificate>(&key).await)
         .await;
     let declaration = sim.declaration();
     let settings = &declaration.components[&REVERSE_PROXY].settings;
@@ -301,7 +327,7 @@ async fn the_relays_hostname_reaches_the_relay() {
     let relay = TcpListener::bind(relay.as_str())
         .await
         .expect("the relay binds");
-    let hello = acme::client_hello(RELAY);
+    let hello = acme::client_hello(RELAY.as_str());
     let mut client = TcpStream::connect(sim.address(443))
         .await
         .expect("the edge listens");
@@ -317,9 +343,9 @@ async fn the_relay_admits_the_locket_and_each_declared_host() {
     let sim = edge(RELAYED, &[]).await;
     let key = Key {
         host: CLOUD,
-        name: RELAY.to_owned(),
+        name: RELAY,
     };
-    sim.until(async || sim.newest::<Certificate>(&key).await?.chain)
+    sim.until(async || sim.newest::<Certificate>(&key).await)
         .await;
     let declaration = sim.declaration();
     let settings = &declaration.components[&REVERSE_PROXY].settings;
@@ -351,4 +377,136 @@ async fn the_relay_admits_the_locket_and_each_declared_host() {
     }
     let ok = StatusCode::OK;
     assert_eq!(answered, [ok, ok, ok, ok, StatusCode::FORBIDDEN]);
+}
+
+/// Returns the digest of the challenge of the order of [`HOSTNAME`] in flight, where one is.
+async fn challenged(sim: &Sim) -> Option<[u8; 32]> {
+    match sim.newest::<Order>(&HOSTNAME).await?.stage {
+        OrderStage::Challenged { digest } => Some(digest),
+        OrderStage::Ordering | OrderStage::Done(_) => None,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_edge_does_not_order_a_name_in_flight() {
+    let sim = Sim::builder(EDGES).undeclared().start().await;
+    sim.acme().hold();
+    let deploy = sim
+        .run(Verb::Deploy {
+            locket: None,
+            yes: true,
+        })
+        .await;
+    assert_matches!(deploy.exit, Ok(Exit::Converged));
+    let orders = sim.log_as(&Principal::Operator).topic::<Order>();
+    let mut orders = orders.subscribe(Start::All).await.expect("admitted");
+    sim.until(async || challenged(&sim).await).await;
+    sim.acme().release();
+    let certified = async || {
+        let table = sim.table::<Certificate>().await;
+        (table.len() == 2).then(|| table.into_keys().map(|key| key.host).collect::<Vec<_>>())
+    };
+    assert_eq!(sim.until(certified).await, [CLOUD, GUEST]);
+    let mut stages = Vec::new();
+    let read = Duration::from_secs(1);
+    while let Ok(Some(item)) = tokio::time::timeout(read, orders.next()).await {
+        let Item::Event(event) = item.expect("admitted") else {
+            continue;
+        };
+        let event = event.decode::<Order>().expect("an order");
+        let author = event
+            .author
+            .placement()
+            .map(|placement| placement.host.clone());
+        stages.push((author, event.value.expect("a stage").stage));
+    }
+    let taken = stages.windows(2).filter_map(|pair| match pair {
+        [before, (by, OrderStage::Ordering)] => Some((before, by)),
+        _ => None,
+    });
+    for ((held_by, held), by) in taken {
+        assert_matches!(
+            held,
+            OrderStage::Done(_),
+            "{by:?} took the name while {held_by:?} held it"
+        );
+    }
+    let issued = stages
+        .iter()
+        .filter(|(_, stage)| *stage == OrderStage::Done(Ok(())));
+    let mut issued: Vec<_> = issued.filter_map(|(by, _)| by.clone()).collect();
+    issued.sort();
+    assert_eq!(issued, [CLOUD, GUEST]);
+    assert_eq!(sim.acme().issued().len(), 2);
+}
+
+/// Returns the edge's HTTP/1.1 over TLS for [`HOSTNAME`], once it serves the certificate the
+/// ACME stand-in issued.
+async fn terminated(sim: &Sim) -> hyper::client::conn::http1::SendRequest<Empty<Bytes>> {
+    let trusted = Arc::new(Trusted::new(&sim.acme().ca()));
+    let port = sim.address(443).port();
+    let tls = sim
+        .until(async || {
+            acme::tls(port, HOSTNAME.as_str(), b"http/1.1", trusted.clone())
+                .await
+                .ok()
+        })
+        .await;
+    let handshake = hyper::client::conn::http1::handshake(TokioIo::new(tls)).await;
+    let (sender, connection) = handshake.expect("HTTP/1.1");
+    tokio::spawn(connection);
+    sender
+}
+
+/// Returns the `CONNECT` of `name:port` a client sends, stating `forwarded` as its `Forwarded`.
+fn connect(name: &str, port: u16, forwarded: &str) -> Request<Empty<Bytes>> {
+    let request = Request::builder()
+        .method(Method::CONNECT)
+        .uri(format!("{name}:{port}"))
+        .header(FORWARDED, forwarded)
+        .body(Empty::new());
+    request.expect("a request")
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_clients_connect_is_refused() {
+    let (public, port) = (42_029, 42_129);
+    let sim = edge(LOCKET, &[(CLOUD, MAIL, public, port)]).await;
+    let mut sender = terminated(&sim).await;
+    let request = connect(MAIL, public, "for=\"192.0.2.1:1\";by=\"192.0.2.2:2\"");
+    let response = sender.send_request(request).await.expect("an answer");
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    let request = Request::get("/")
+        .header(HOST, MAIL)
+        .body(Empty::<Bytes>::new());
+    let response = sender.send_request(request.expect("a request")).await;
+    let misdirected = response.expect("an answer").status();
+    assert_eq!(misdirected, StatusCode::MISDIRECTED_REQUEST);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_clients_forwarded_header_does_not_reach_a_modules_proxy_header() {
+    let (public, port) = (42_030, 42_130);
+    let sim = edge(LOCKET, &[(GUEST, MAIL, public, port)]).await;
+    let mut sender = terminated(&sim).await;
+    let forged = "for=\"192.0.2.1:1\";by=\"192.0.2.2:2\"";
+    let clients = async {
+        let request = connect(MAIL, public, forged);
+        let refused = sender.send_request(request).await.expect("an answer");
+        assert_eq!(refused.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let client = TcpStream::connect(sim.address(public)).await;
+        let mut client = client.expect("the edge listens");
+        client.write_all(b"EHLO").await.expect("written");
+        client
+    };
+    let (mut backend, client) = tokio::join!(sim.backend(port), clients);
+    let peer = client.local_addr().expect("an address");
+    let address = ProxiedAddress::stream(peer, sim.address(public));
+    let mut sent = Vec::new();
+    let header = ProxyHeader::with_tlvs(Some(address), [Tlv::Authority(MAIL.into())]);
+    header.encode_v2(&mut sent).expect("a header");
+    sent.extend_from_slice(b"EHLO");
+    let mut read = vec![0; sent.len()];
+    backend.read_exact(&mut read).await.expect("read");
+    assert_eq!(read, sent);
 }

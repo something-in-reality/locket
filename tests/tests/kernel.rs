@@ -10,7 +10,7 @@ use futures::StreamExt as _;
 use futures::stream;
 use identity::EndpointId;
 use kernel::Message;
-use locket_test::guests::test::probe::probe::Fold;
+use locket_test::guests::test::probe::probe::{Fold, WriteStderr};
 use locket_test::guests::verify::prover::prover::{Check, Proof, Prove, Workload};
 use locket_test::{LOCKET, Sim, seeds};
 use log::Start;
@@ -98,21 +98,7 @@ async fn a_sender_is_admitted_only_where_placed_on_its_host() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_stranger_is_anonymous_and_admitted_nowhere() {
-    for seed in seeds() {
-        let sim = Sim::builder(LOCKET).seed(seed).start().await;
-        let stranger = sim.stranger().await;
-        for host in HOSTS {
-            let sent = stranger
-                .request::<Declared>(&KERNEL, Some(&host), &KERNEL, Declared)
-                .await;
-            assert_matches!(sent, Err(schema::Error::Reject(_)));
-        }
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_declaration_is_admitted_from_anyone_by_its_signature() {
+async fn a_peer_that_is_no_member_is_refused_at_the_connection() {
     for seed in seeds() {
         let sim = Sim::builder(LOCKET).seed(seed).start().await;
         let stranger = sim.stranger().await;
@@ -125,6 +111,44 @@ async fn a_declaration_is_admitted_from_anyone_by_its_signature() {
             let handed = stranger
                 .request::<Declare>(&KERNEL, Some(&host), &KERNEL, hand)
                 .await;
+            assert_matches!(handed, Err(schema::Error::Retry(_)));
+            assert_eq!(
+                sim.kernel(&host).status().serial,
+                Some(declaration.serial - 1)
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_that_is_no_member_is_refused_at_the_connection_on_iroh() {
+    let sim = Sim::builder(LOCKET).iroh().start().await;
+    let stranger = sim.stranger().await;
+    let sent = stranger
+        .request::<Declared>(&KERNEL, Some(&GUEST), &KERNEL, Declared)
+        .await;
+    assert_matches!(sent, Err(schema::Error::Retry(_)));
+    let member = sim.kernel(&CLOUD);
+    let sent = member
+        .request::<Declared>(&KERNEL, Some(&GUEST), &KERNEL, Declared)
+        .await;
+    assert_matches!(sent, Ok(_));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_declaration_is_handed_by_a_member_and_admitted_by_its_signature() {
+    for seed in seeds() {
+        let sim = Sim::builder(LOCKET).seed(seed).start().await;
+        let member = sim.kernel(&GUEST);
+        let mut declaration = sim.declaration();
+        declaration.serial += 1;
+        for host in HOSTS {
+            let hand = Declare {
+                signed: sim.sign(&declaration),
+            };
+            let handed = member
+                .request::<Declare>(&KERNEL, Some(&host), &KERNEL, hand)
+                .await;
             assert_matches!(handed, Ok(_));
             assert_eq!(sim.kernel(&host).status().serial, Some(declaration.serial));
         }
@@ -132,10 +156,31 @@ async fn a_declaration_is_admitted_from_anyone_by_its_signature() {
         let forge = Declare {
             signed: sim.forge(&declaration),
         };
-        let forged = stranger
-            .request::<Declare>(&KERNEL, Some(&GUEST), &KERNEL, forge)
+        let forged = member
+            .request::<Declare>(&KERNEL, Some(&CLOUD), &KERNEL, forge)
             .await;
         assert_matches!(forged, Err(schema::Error::Reject(_)));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_with_no_declaration_takes_one_from_the_lockets_key_alone() {
+    for seed in seeds() {
+        let sim = Sim::builder(LOCKET).seed(seed).start().await;
+        let declaration = sim.declaration();
+        sim.lose(&CLOUD).await;
+        let hand = || Declare {
+            signed: sim.sign(&declaration),
+        };
+        let member = sim.kernel(&GUEST);
+        let handed = member
+            .request::<Declare>(&KERNEL, Some(&CLOUD), &KERNEL, hand())
+            .await;
+        assert_matches!(handed, Err(schema::Error::Retry(_)));
+        assert_eq!(sim.kernel(&CLOUD).status().serial, None);
+        let handed = sim.request::<Declare>(&KERNEL, Some(&CLOUD), hand()).await;
+        assert_matches!(handed, Ok(_));
+        assert_eq!(sim.kernel(&CLOUD).status().serial, Some(declaration.serial));
     }
 }
 
@@ -435,6 +480,7 @@ async fn a_line_on_standard_error_is_a_diagnostic() {
         host: GUEST,
         component: prover.component,
         line: TRAPPED.to_owned(),
+        lost: 0,
     };
     sim.until(async || {
         sim.events::<Diagnostic>()
@@ -443,6 +489,61 @@ async fn a_line_on_standard_error_is_a_diagnostic() {
             .then_some(())
     })
     .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn lines_written_faster_than_the_log_takes_them_are_lost_and_counted_in_the_next_diagnostic()
+{
+    let sim = Sim::builder(LOCKET).start().await;
+    let probe = sim.place("probe", sim.guest("probe", &[GUEST])).await;
+    let written = 1024;
+    let flood = WriteStderr {
+        lines: (0..written).map(|line| line.to_string()).collect(),
+    };
+    assert_eq!(sim.call(&probe, flood).await, Ok(()));
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let last = WriteStderr {
+        lines: vec!["last".to_owned()],
+    };
+    assert_eq!(sim.call(&probe, last).await, Ok(()));
+    let lines = sim
+        .until(async || {
+            let lines = sim.events::<Diagnostic>().await.into_iter();
+            let lines: Vec<Diagnostic> = lines
+                .filter(|line| line.host == GUEST && line.component == probe.component)
+                .collect();
+            lines
+                .iter()
+                .any(|line| line.line == "last")
+                .then_some(lines)
+        })
+        .await;
+    let lost: u64 = lines.iter().map(|line| line.lost).sum();
+    assert!(lost > 0, "a flood of {written} lines loses some");
+    let taken = u64::try_from(lines.len()).expect("a count");
+    assert_eq!(taken + lost, written + 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_log_store_that_does_not_open_is_not_running_until_it_opens() {
+    let sim = Sim::builder(LOCKET).start().await;
+    let store = sim.directories(&GUEST).state.join(native::LOG);
+    drop(std::fs::remove_dir_all(&store));
+    std::fs::write(&store, b"").expect("a file where the store's directory is");
+    sim.declare(|declaration| declaration.logs.push(GUEST))
+        .await;
+    let log = Name::from_static(native::LOG);
+    let state = |sim: &Sim| sim.kernel(&GUEST).status().components.get(&log).cloned();
+    let failed = sim
+        .until(async || match state(&sim) {
+            Some(State::Restarting(ended)) => Some(ended),
+            _ => None,
+        })
+        .await;
+    assert_matches!(failed, Ended::State(_));
+    std::fs::remove_file(&store).expect("the file is removed");
+    sim.until(async || (state(&sim) == Some(State::Running)).then_some(()))
+        .await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -535,9 +636,8 @@ async fn a_component_folds_a_topic_as_the_kernel_does() {
     let certificates = sim.log_as(&Principal::Operator).topic::<Certificate>();
     let certificate = |name: &str, chain: &str| Certificate {
         host: CLOUD,
-        name: name.to_owned(),
-        chain: Some(chain.to_owned()),
-        challenge: None,
+        name: name.parse().expect("a hostname"),
+        chain: chain.to_owned(),
     };
     for (name, chain) in [("a.example.org", "one"), ("b.example.org", "one")] {
         let set = certificates.set(&certificate(name, chain)).await;
@@ -547,11 +647,12 @@ async fn a_component_folds_a_topic_as_the_kernel_does() {
     certificates.set(&replaced).await.expect("appended");
     let removed = certificate::Key {
         host: CLOUD,
-        name: "b.example.org".to_owned(),
+        name: "b.example.org".parse().expect("a hostname"),
     };
     let newest = certificates.delete(&removed).await.expect("appended");
     let mut table = Table::<Certificate>::default();
-    let mut native = certificates.subscribe(Start::Newest);
+    let native = certificates.subscribe(Start::Newest).await;
+    let mut native = native.expect("admitted");
     native.reach(&mut table, newest).await.expect("admitted");
     let rows = table.iter().map(|(key, event)| {
         let value = event.value.as_ref().map(schema::encode);

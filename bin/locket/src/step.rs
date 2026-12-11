@@ -25,7 +25,7 @@ pub(crate) enum Step {
     Ask(String),
     /// Brings this Mac in as the host.
     BringIn(Name),
-    /// Realises the release's image of the platform: the file a provider makes machines from.
+    /// Realises the locket's image of the platform: the file a provider makes machines from.
     Image(Platform),
     /// Has the account's provider make the change of its plan of the machines.
     Machine(Asked, Change),
@@ -166,13 +166,13 @@ fn each<S>(
     changes(plans).map(move |change| (step(change), needs.clone()))
 }
 
-/// Returns the hosts of `declaration` that have not answered, in `kept`, that they keep its
-/// serial.
+/// Returns the hosts of `declaration` that have not answered, in `kept`, that they keep one it
+/// does not supersede.
 fn behind<'d>(
     declaration: &'d Declaration,
     kept: &'d BTreeMap<Name, Option<u64>>,
 ) -> impl Iterator<Item = Name> + 'd {
-    let current = |host: &Name| kept.get(host).copied().flatten() == Some(declaration.serial);
+    let current = |host: &Name| !declaration.supersedes(kept.get(host).copied().flatten());
     let hosts = declaration.hosts.keys();
     hosts.filter(move |host| !current(host)).cloned()
 }
@@ -287,7 +287,7 @@ mod tests {
             running: Some(Running {
                 signed,
                 declaration,
-                after: None,
+                logged: None,
                 published: true,
             }),
             statuses: BTreeMap::new(),

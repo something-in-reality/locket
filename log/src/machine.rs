@@ -22,7 +22,7 @@
 //!
 //! A snapshot is a file of length-prefixed frames, written, sent and read one event at a time.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -163,7 +163,7 @@ pub(crate) struct Machine {
     end: Arc<watch::Sender<Offset>>,
     /// The same offset, published for each topic a receiver follows as an apply appends to the
     /// topic.
-    ends: Arc<Mutex<HashMap<TopicName, watch::Sender<Offset>>>>,
+    ends: Arc<Mutex<BTreeMap<TopicName, watch::Sender<Offset>>>>,
     /// Held while the newest snapshot is chosen, its file retired, or opened.
     saving: Arc<Mutex<()>>,
 }

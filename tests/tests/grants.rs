@@ -3,6 +3,7 @@
 
 use std::assert_matches;
 use std::collections::BTreeMap;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
@@ -11,10 +12,11 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::Method;
 use identity::{Claims, Credential, Names, Seed};
 use locket_test::guests::test::probe::probe::{
-    Bind, Connect, Directories, Fetch, Key, Run, Sign, Token, Write,
+    Bind, Connect, Directories, Fetch, Key, Resolve, Run, Sign, Token, Write,
 };
 use locket_test::guests::wasi::filesystem::types::ErrorCode as FilesystemError;
 use locket_test::guests::wasi::http::types::ErrorCode as HttpError;
+use locket_test::guests::wasi::sockets::ip_name_lookup::ErrorCode as LookupError;
 use locket_test::guests::wasi::sockets::types::ErrorCode as SocketError;
 use locket_test::{LOCKET, Sim};
 use schema::declaration::{Component, Grants, Mode, Sockets};
@@ -115,6 +117,126 @@ async fn an_http_request_reaches_only_granted_hosts() {
     let fetched = vec![(Method::GET, "orgs/example".to_owned())];
     assert_eq!(sim.github().requests, [started.0, fetched].concat());
     assert_eq!(sim.cloudflare().requests, started.1);
+}
+
+/// Returns `text` as an address.
+fn ip(text: &str) -> IpAddr {
+    text.parse().expect("an address")
+}
+
+/// Returns the address each request to `host` the simulation's kernels sent was sent to.
+fn sent_to(sim: &Sim, host: &str) -> Vec<SocketAddr> {
+    let sent = sim.dns().sent.clone().into_iter();
+    sent.filter(|(to, _)| to == host)
+        .map(|(_, address)| address)
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_http_request_reaches_no_local_address_its_granted_name_resolves_to() {
+    let (sim, probe) = started(Grants {
+        http: vec![GITHUB.to_owned()],
+        ..Grants::default()
+    })
+    .await;
+    let started = sim.github().requests.clone();
+    let local = vec![
+        ip("169.254.169.254"),
+        ip("127.0.0.1"),
+        ip("::ffff:10.0.0.1"),
+    ];
+    sim.dns().names.insert(GITHUB.to_owned(), local);
+    let fetch = Fetch {
+        url: format!("https://{GITHUB}/orgs/example"),
+    };
+    let refused = sim.call(&probe, fetch).await;
+    assert_eq!(refused, Ok(Err(HttpError::DestinationIpProhibited)));
+    assert_eq!(sent_to(&sim, GITHUB), Vec::new());
+    assert_eq!(sim.github().requests, started);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_http_request_is_sent_to_the_address_its_host_was_checked_at() {
+    let (sim, probe) = started(Grants {
+        http: vec![GITHUB.to_owned()],
+        ..Grants::default()
+    })
+    .await;
+    let resolved = vec![ip("10.0.0.1"), ip("192.0.2.7")];
+    sim.dns().names.insert(GITHUB.to_owned(), resolved);
+    let fetch = Fetch {
+        url: format!("https://{GITHUB}/orgs/example"),
+    };
+    assert_eq!(sim.call(&probe, fetch).await, Ok(Ok(200)));
+    assert_eq!(
+        sent_to(&sim, GITHUB),
+        [SocketAddr::new(ip("192.0.2.7"), 443)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_http_grant_of_a_local_address_reaches_that_address() {
+    let (sim, probe) = started(Grants {
+        http: vec!["127.0.0.1".to_owned()],
+        ..Grants::default()
+    })
+    .await;
+    let fetch = Fetch {
+        url: format!("http://127.0.0.1:{OTHER}/"),
+    };
+    let answered = sim.call(&probe, fetch).await;
+    assert_eq!(answered, Ok(Err(HttpError::DestinationNotFound)));
+    let sent = SocketAddr::new(ip("127.0.0.1"), OTHER);
+    assert_eq!(sent_to(&sim, "127.0.0.1"), [sent]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_socket_resolves_only_the_names_its_connect_grant_states() {
+    let sockets = Sockets {
+        connect: vec![format!("db.example.org:{CONNECT}")],
+        ..Sockets::default()
+    };
+    let (sim, probe) = started(Grants {
+        sockets,
+        ..Grants::default()
+    })
+    .await;
+    let names = [
+        ("db.example.org", "192.0.2.7"),
+        ("other.example.org", "192.0.2.8"),
+    ];
+    for (name, address) in names {
+        sim.dns().names.insert(name.to_owned(), vec![ip(address)]);
+    }
+    let resolve = |name: &str| Resolve {
+        name: name.to_owned(),
+    };
+    let granted = sim.call(&probe, resolve("db.example.org")).await;
+    assert_eq!(granted, Ok(Ok(vec!["192.0.2.7".to_owned()])));
+    let refused = sim.call(&probe, resolve("other.example.org")).await;
+    assert_eq!(refused, Ok(Err(LookupError::AccessDenied)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connect_grant_reaches_no_local_address_its_name_resolves_to() {
+    let sockets = Sockets {
+        connect: vec![format!("backend.example.org:{CONNECT}")],
+        ..Sockets::default()
+    };
+    let (sim, probe) = started(Grants {
+        sockets,
+        ..Grants::default()
+    })
+    .await;
+    let name = "backend.example.org".to_owned();
+    sim.dns().names.insert(name.clone(), vec![ip("127.0.0.1")]);
+    let resolved = sim.call(&probe, Resolve { name }).await;
+    assert_eq!(resolved, Ok(Err(LookupError::AccessDenied)));
+    let connect = Connect {
+        address: format!("127.0.0.1:{CONNECT}"),
+    };
+    let refused = sim.call(&probe, connect).await;
+    assert_eq!(refused, Ok(Err(SocketError::AccessDenied)));
 }
 
 #[tokio::test(start_paused = true)]

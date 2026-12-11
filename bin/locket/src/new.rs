@@ -11,10 +11,11 @@
 //! The app is a `world.wit` that imports `wasi:config/store` and exports `wasi:http/handler`, a
 //! `component.toml` with the setting `greeting`, a crate whose `src/lib.rs` answers each request
 //! with that setting and which depends on the crate `locket` from locket's repository, the WIT of
-//! WASI's and locket's packages in `deps/`, taken from the release, and a flake whose
-//! `packages.<platform>.default` holds its `component.wasm`, built `--locked`, and whose
-//! `devShells.<platform>.default` holds cargo for wasm32-wasip3, whose first build writes the
-//! `Cargo.lock`. A locket's `locket.toml` places it as `[apps.<name>]`, its flake the `source`.
+//! WASI's and locket's packages in `deps/`, taken from the release, and a flake whose outputs are
+//! locket's `lib.app` of it: `packages.<platform>.default`, the component built `--locked` as the
+//! release's are, and `devShells.<platform>.default`, cargo for wasm32-wasip3, whose first build
+//! writes the `Cargo.lock`. A locket's `locket.toml` places it as `[apps.<name>]`, its flake the
+//! `source`.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -40,12 +41,14 @@ const LOCKET_FLAKE: &str = r#"{
 "#;
 
 /// The part of the module `base` that states the release each class's first host is installed
-/// with.
-const STATE_VERSION: &str = r#"{
-  nixos.system.stateVersion = "26.11";
-  darwin.system.stateVersion = 6;
-}
-"#;
+/// with: the state version of each class of the nixpkgs and nix-darwin locket is built with.
+const STATE_VERSION: &str = concat!(
+    "{\n  nixos.system.stateVersion = \"",
+    env!("LOCKET_NIXOS_STATE_VERSION"),
+    "\";\n  darwin.system.stateVersion = ",
+    env!("LOCKET_DARWIN_STATE_VERSION"),
+    ";\n}\n",
+);
 
 /// Returns a locket's file: `[locket]`, with `name` where given, and the shape of a host as a
 /// comment.
@@ -296,97 +299,11 @@ mod bindings {
 
 "#;
 
-/// The `flake.nix` of an app, with `{name}` for its name and `{file}` for the name of the
-/// WebAssembly its release build writes.
+/// The `flake.nix` of an app.
 const FLAKE: &str = r#"{
-  description = "{name}: a locket app";
+  inputs.locket.url = "github:something-in-reality/locket";
 
-  inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
-    rust-overlay = {
-      url = "github:oxalica/rust-overlay";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-    crane.url = "github:ipetkov/crane";
-  };
-
-  outputs =
-    {
-      nixpkgs,
-      rust-overlay,
-      crane,
-      ...
-    }:
-    let
-      inherit (nixpkgs) lib;
-      systems = [
-        "aarch64-linux"
-        "x86_64-linux"
-        "aarch64-darwin"
-      ];
-      # `f` of each system's packages, its toolchain with the target wasm32-wasip3, and crane on
-      # that toolchain.
-      each =
-        f:
-        lib.genAttrs systems (
-          system:
-          let
-            pkgs = nixpkgs.legacyPackages.${system};
-            toolchain = (rust-overlay.lib.mkRustBin { } pkgs).stable.latest.minimal.override {
-              targets = [ "wasm32-wasip3" ];
-            };
-          in
-          f {
-            inherit pkgs toolchain;
-            craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
-          }
-        );
-    in
-    {
-      # cargo and rustc for wasm32-wasip3: `cargo build --target wasm32-wasip3` writes the
-      # `Cargo.lock` the package is built by.
-      devShells = each (
-        { pkgs, toolchain, ... }:
-        {
-          default = pkgs.mkShell { packages = [ toolchain ]; };
-        }
-      );
-
-      # `component.wasm`: the crate built for wasm32-wasip3 in release.
-      packages = each (
-        { craneLib, ... }:
-        let
-          args = {
-            pname = "{name}";
-            version = "0.1.0";
-            src = lib.fileset.toSource {
-              root = ./.;
-              fileset = lib.fileset.unions [
-                (craneLib.fileset.commonCargoSources ./.)
-                ./world.wit
-                ./deps
-              ];
-            };
-            strictDeps = true;
-            cargoExtraArgs = "--locked --target wasm32-wasip3";
-            doCheck = false;
-          };
-        in
-        {
-          default = craneLib.mkCargoDerivation (
-            args
-            // {
-              cargoArtifacts = craneLib.buildDepsOnly args;
-              buildPhaseCargoCommand = "cargoWithProfile build --locked --target wasm32-wasip3";
-              doInstallCargoArtifacts = false;
-              installPhaseCommand = ''
-                install -D -m 0444 target/wasm32-wasip3/release/{file}.wasm $out/component.wasm
-              '';
-            }
-          );
-        }
-      );
-    };
+  outputs = inputs: inputs.locket.lib.app inputs;
 }
 "#;
 
@@ -427,17 +344,13 @@ fn files(name: &Name) -> Result<Vec<(String, String)>> {
             .all(|word| word.starts_with(|c: char| c.is_ascii_lowercase())),
         "`{name}` is no WIT identifier: each word of it starts with a letter"
     );
-    let fill = |template: &str| {
-        template
-            .replace("{name}", name)
-            .replace("{file}", &name.replace('-', "_"))
-    };
+    let fill = |template: &str| template.replace("{name}", name);
     Ok(vec![
         ("Cargo.toml".into(), fill(CARGO)),
         ("world.wit".into(), fill(WORLD)),
         (manifest::Component::FILE.into(), COMPONENT.into()),
         ("src/lib.rs".into(), fill(LIB)),
-        ("flake.nix".into(), fill(FLAKE)),
+        ("flake.nix".into(), FLAKE.into()),
     ])
 }
 

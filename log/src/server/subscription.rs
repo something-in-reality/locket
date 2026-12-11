@@ -46,7 +46,7 @@ impl Inner {
         from: &Principal,
         asked: Subscribe,
     ) -> Result<Pages, Failure> {
-        if !from.vouches(&asked.author) {
+        if !super::vouches(from, &asked.author) {
             let refused = format!("{from} may not ask as {}", asked.author);
             return Err(Failure::Rejected(refused));
         }

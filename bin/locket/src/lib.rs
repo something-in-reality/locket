@@ -318,10 +318,11 @@ impl From<Exit> for ExitCode {
 
 impl From<&anyhow::Error> for Exit {
     /// Returns the exit of a command that failed with `error`: usage where it had no terminal to
-    /// ask at, else failed.
+    /// ask at, unfinished where the log does not answer, else failed.
     fn from(error: &anyhow::Error) -> Exit {
         match error.downcast_ref::<Refusal>() {
             Some(Refusal::Unasked) => Exit::Usage,
+            Some(Refusal::Unreachable(_)) => Exit::Unfinished,
             _ => Exit::Failed,
         }
     }

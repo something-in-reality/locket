@@ -40,24 +40,49 @@
 
   outputs =
     inputs@{ flake-parts, self, ... }:
-    flake-parts.lib.mkFlake { inherit inputs; } {
-      systems = [
-        "aarch64-linux"
-        "x86_64-linux"
-        "aarch64-darwin"
-      ];
-      imports = [
-        ./nix/package.nix
-        ./nix/image.nix
-        ./nix/checks.nix
-        ./nix/dev.nix
-      ];
-      flake = {
-        # What a locket's flake applies to its inputs.
-        lib.outputs = import ./nix/lib.nix { inherit self; };
-        # A host's kernel, on NixOS and on a Mac.
-        nixosModules.default = import ./nix/modules/nixos.nix { inherit self; };
-        darwinModules.default = import ./nix/modules/darwin.nix { inherit self; };
-      };
-    };
+    flake-parts.lib.mkFlake { inherit inputs; } (
+      { config, withSystem, ... }:
+      let
+        # The attribute set of `f`'s value on each system, given the system's module arguments.
+        each = f: inputs.nixpkgs.lib.genAttrs config.systems (system: withSystem system f);
+      in
+      {
+        systems = [
+          "aarch64-linux"
+          "x86_64-linux"
+          "aarch64-darwin"
+        ];
+        imports = [
+          ./nix/package.nix
+          ./nix/checks.nix
+          ./nix/dev.nix
+        ];
+        flake = {
+          # What a locket's flake applies to its inputs.
+          lib.outputs = import ./nix/lib.nix {
+            inherit self;
+            platforms = config.systems;
+          };
+          # What an app's flake applies to its inputs, its own source `self`:
+          # `packages.<system>.default`, its component as the release's are built; and
+          # `devShells.<system>.default`, the toolchain and the C toolchain of wasm32-wasip3, in
+          # which cargo writes the app's Cargo.lock.
+          lib.app = app: {
+            packages = each ({ workspace, ... }: { default = workspace.app app.self; });
+            devShells = each (
+              { pkgs, workspace, ... }:
+              {
+                default = pkgs.mkShell {
+                  packages = [ workspace.toolchain ];
+                  env = workspace.wasmEnv;
+                };
+              }
+            );
+          };
+          # A host's kernel, on NixOS and on a Mac.
+          nixosModules.default = import ./nix/modules/nixos.nix { inherit self; };
+          darwinModules.default = import ./nix/modules/darwin.nix { inherit self; };
+        };
+      }
+    );
 }

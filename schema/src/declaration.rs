@@ -24,7 +24,7 @@ use serde_with::{DisplayFromStr, IfIsHumanReadable, serde_as};
 
 use crate::interface::HTTP_HANDLER;
 use crate::{
-    Error, Event, Hostname, Name, Placement, Principal, Result, Retention, TopicName, nix,
+    Event, Hostname, Name, ParseError, Placement, Principal, Result, Retention, TopicName, nix,
 };
 
 /// The declaration as published: its encoding, and the locket's key's signature of it.
@@ -195,14 +195,14 @@ impl fmt::Display for Platform {
 }
 
 impl FromStr for Platform {
-    type Err = Error;
+    type Err = ParseError;
 
     /// Parses the platform's name in nix.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] for a name that is no platform's.
-    fn from_str(text: &str) -> Result<Platform> {
+    /// Returns [`ParseError`] for a name that is no platform's.
+    fn from_str(text: &str) -> Result<Platform, ParseError> {
         [
             Platform::Aarch64Linux,
             Platform::X86_64Linux,
@@ -211,9 +211,10 @@ impl FromStr for Platform {
         .into_iter()
         .find(|platform| platform.as_str() == text)
         .ok_or_else(|| {
-            Error::Reject(format!(
-                "expected `aarch64-linux`, `x86_64-linux` or `aarch64-darwin`, found `{text}`"
-            ))
+            ParseError::new(
+                "platform: `aarch64-linux`, `x86_64-linux` or `aarch64-darwin`",
+                text,
+            )
         })
     }
 }
@@ -440,20 +441,18 @@ impl fmt::Display for Mode {
 }
 
 impl FromStr for Mode {
-    type Err = Error;
+    type Err = ParseError;
 
     /// Parses the mode as [`Display`](fmt::Display) writes it.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] for any other word.
-    fn from_str(text: &str) -> Result<Mode> {
+    /// Returns [`ParseError`] for any other word.
+    fn from_str(text: &str) -> Result<Mode, ParseError> {
         match text {
             "read" => Ok(Mode::Read),
             "write" => Ok(Mode::Write),
-            _ => Err(Error::Reject(format!(
-                "expected `read` or `write`, found `{text}`"
-            ))),
+            _ => Err(ParseError::new("mode: `read` or `write`", text)),
         }
     }
 }
@@ -487,6 +486,12 @@ impl<P> Default for Sockets<P> {
 }
 
 impl Declaration {
+    /// Returns whether it supersedes the declaration of serial `held`, or none: whether a host
+    /// that holds that one applies it. A declaration supersedes one of a lower serial alone.
+    pub fn supersedes(&self, held: Option<u64>) -> bool {
+        held.is_none_or(|held| self.serial > held)
+    }
+
     /// Returns the components whose world exports `interface`.
     pub fn exporters(&self, interface: &str) -> Vec<&str> {
         self.components
@@ -579,7 +584,6 @@ impl Declaration {
     ///
     /// The operator may send any. A component may, where the declaration places it, its world
     /// imports `interface`, and `target` exports it: where a route binds its import to `target`.
-    /// Nobody else may.
     pub fn admits(&self, principal: &Principal, target: &str, interface: &str) -> bool {
         match principal {
             Principal::Operator => true,
@@ -589,7 +593,6 @@ impl Declaration {
                         .routes(&placement.component, interface)
                         .contains(&target)
             }
-            Principal::Anonymous => false,
         }
     }
 
@@ -603,12 +606,21 @@ impl Declaration {
     }
 
     /// Returns whether `principal` is granted to reach `topic` so: the operator every topic, a
-    /// component as [`Declaration::uses`] states, nobody else none.
+    /// component as [`Declaration::uses`] states.
     pub fn grants(&self, principal: &Principal, topic: &TopicName, how: Mode) -> bool {
         match principal {
             Principal::Operator => true,
             Principal::Component(placement) => self.uses(placement, topic, how),
-            Principal::Anonymous => false,
+        }
+    }
+
+    /// Returns whether `principal` may write `key` of `topic`, where it is granted the topic:
+    /// the operator any key; a component a key its host may write by the rule of the topic's
+    /// event ([`Event::writes`]), and any key of a topic that is not one of locket's own.
+    pub fn writes(&self, principal: &Principal, topic: &TopicName, key: &str) -> bool {
+        match principal {
+            Principal::Operator => true,
+            Principal::Component(placement) => crate::writes(self, &placement.host, topic, key),
         }
     }
 
@@ -706,8 +718,11 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::certificate::Certificate;
     use crate::interface;
+    use crate::kernel::{Diagnostic, Status};
     use crate::native::{KERNEL, LOG};
+    use crate::nix::{Build, Switch};
     use crate::test::{CLOUD, GUEST, HOSTNAME, LAPTOP, LOCKET, SITE, built};
 
     fn name(text: &str) -> Name {
@@ -759,6 +774,17 @@ mod tests {
         assert_eq!(opened.expect("the locket signed it"), declaration());
         let other = crate::test::root(1).child(&LOCKET).id();
         assert_matches!(signed.open(&other), Err(identity::Error::Signature));
+    }
+
+    #[test]
+    fn a_declaration_supersedes_none_and_one_of_a_lower_serial_alone() {
+        let declaration = Declaration {
+            serial: 2,
+            ..declaration()
+        };
+        let held = [None, Some(1), Some(2), Some(3)];
+        let superseded = held.map(|held| declaration.supersedes(held));
+        assert_eq!(superseded, [true, true, false, false]);
     }
 
     #[test]
@@ -815,19 +841,17 @@ mod tests {
     }
 
     #[test]
-    fn the_operator_is_admitted_everywhere_and_anonymous_nowhere() {
+    fn the_operator_is_admitted_everywhere() {
         let declaration = declaration();
         for (target, component) in &declaration.components {
             let world = &component.world;
             for interface in world.imports.iter().chain(&world.exports) {
                 assert!(declaration.admits(&Principal::Operator, target, interface));
-                assert!(!declaration.admits(&Principal::Anonymous, target, interface));
             }
         }
         for topic in declaration.topics.keys() {
             for how in [Mode::Read, Mode::Write] {
                 assert!(declaration.grants(&Principal::Operator, topic, how));
-                assert!(!declaration.grants(&Principal::Anonymous, topic, how));
             }
         }
     }
@@ -864,12 +888,7 @@ mod tests {
         let declaration = declaration();
         let on = |component: Name, host: Name| Principal::Component(Placement { component, host });
         assert!(declaration.admits_name(&on(PROXY, CLOUD), &MAIL));
-        for other in &[
-            on(PROXY, GUEST),
-            on(SITE, CLOUD),
-            Principal::Operator,
-            Principal::Anonymous,
-        ] {
+        for other in &[on(PROXY, GUEST), on(SITE, CLOUD), Principal::Operator] {
             assert!(!declaration.admits_name(other, &MAIL), "{other}");
             assert!(declaration.admits_name(other, &HOSTNAME), "{other}");
         }
@@ -903,6 +922,83 @@ mod tests {
         let held: Vec<&Built> = declaration.holds("cloud").collect();
         let linux = |name: &str| built(name, Platform::Aarch64Linux);
         assert_eq!(held, [&linux("system-cloud-1"), &linux("site")]);
+    }
+
+    /// Returns the component `kernel` on `host`.
+    fn kernel(host: &Name) -> Principal {
+        Principal::Component(Placement {
+            component: Name::from_static(KERNEL),
+            host: host.clone(),
+        })
+    }
+
+    #[test]
+    fn a_hosts_status_and_switch_are_written_by_that_host_alone() {
+        let declaration = crate::test::declaration();
+        for topic in [Status::TOPIC, Switch::TOPIC] {
+            for host in [CLOUD, GUEST, LAPTOP] {
+                for key in [CLOUD, GUEST, LAPTOP] {
+                    let writes = declaration.writes(&kernel(&host), &topic, key.as_str());
+                    assert_eq!(writes, host == key, "{host} writes `{key}` of `{topic}`");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_build_is_written_by_the_first_builder_of_its_platform_alone() {
+        let mut declaration = crate::test::declaration();
+        let linux = built("system-cloud-1", Platform::Aarch64Linux)
+            .derivation
+            .path;
+        let darwin = built("system-laptop-1", Platform::Aarch64Darwin)
+            .derivation
+            .path;
+        let unstated = built("elsewhere", Platform::Aarch64Linux).derivation.path;
+        let writes = |declaration: &Declaration, host: &Name, key: &nix::StorePath| {
+            declaration.writes(&kernel(host), &Build::TOPIC, &key.to_string())
+        };
+        for (host, key, written) in [
+            (GUEST, &linux, true),
+            (GUEST, &darwin, false),
+            (GUEST, &unstated, false),
+            (LAPTOP, &darwin, true),
+            (LAPTOP, &linux, false),
+            (CLOUD, &linux, false),
+        ] {
+            assert_eq!(writes(&declaration, &host, key), written, "{host}: `{key}`");
+        }
+        declaration.builders.insert(0, CLOUD);
+        assert!(writes(&declaration, &CLOUD, &linux));
+        assert!(!writes(&declaration, &GUEST, &linux));
+    }
+
+    #[test]
+    fn a_key_that_does_not_parse_as_its_events_is_written_by_nobody() {
+        let declaration = crate::test::declaration();
+        for (topic, key) in [
+            (Status::TOPIC, "not a name"),
+            (Build::TOPIC, "cloud"),
+            (Certificate::TOPIC, "cloud"),
+            (Diagnostic::TOPIC, "cloud"),
+            (Signed::TOPIC, "cloud"),
+        ] {
+            assert!(
+                !declaration.writes(&kernel(&CLOUD), &topic, key),
+                "`{key}` of `{topic}`"
+            );
+        }
+        assert!(declaration.writes(&kernel(&CLOUD), &Diagnostic::TOPIC, ""));
+    }
+
+    #[test]
+    fn the_operator_writes_any_key_and_a_component_any_key_of_a_topic_not_lockets() {
+        let declaration = crate::test::declaration();
+        let notes = TopicName::from_static("site:notes@1");
+        for (topic, key) in [(Status::TOPIC, "guest"), (Build::TOPIC, "anything")] {
+            assert!(declaration.writes(&Principal::Operator, &topic, key));
+        }
+        assert!(declaration.writes(&kernel(&GUEST), &notes, "cloud"));
     }
 
     #[test]

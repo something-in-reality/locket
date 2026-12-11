@@ -5,13 +5,19 @@
 //! Both imports are `wasmtime-wasi-http`'s own `send`, each through its own [`WasiHttpHooks`]:
 //! `send_request` is where a request leaves the component. A request routed by name is a request
 //! like any other: its head is the values of a [`Message`], and its body the message's stream.
+//!
+//! A request to the internet, a component's or `object`'s, goes through the kernel's
+//! [`Internet`]: its host is resolved once, and it is sent to an address the host [`reaches`].
 
 use std::future::Future;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::Weak;
 
 use bytes::Bytes;
 use futures::StreamExt as _;
+use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use http_body_util::{BodyExt, Full, StreamBody};
@@ -28,10 +34,10 @@ use crate::instance::Jobs;
 use crate::state::State;
 
 /// A `wasi:http` request as the kernel hands it on.
-pub(crate) type HttpRequest = http::Request<WasiBody>;
+pub type HttpRequest = http::Request<WasiBody>;
 
 /// A `wasi:http` response as the kernel hands it back.
-pub(crate) type HttpResponse = http::Response<WasiBody>;
+pub type HttpResponse = http::Response<WasiBody>;
 
 /// What `send_request` answers: the response, and the future of its I/O.
 type Sent = Box<
@@ -244,44 +250,113 @@ impl WasiHttpHooks for Router {
     }
 }
 
-/// Makes the hooks the kernel sends each request to the internet through: a component's
-/// `wasi:http/client` request its grant admits, and `object`'s.
-pub(crate) type Internet = Arc<dyn Fn() -> Box<dyn WasiHttpHooks> + Send + Sync>;
+/// The future of a request's I/O, which ends with the error its connection failed with, if any.
+pub type Io = BoxFuture<'static, Result<(), Error>>;
 
-/// Returns the kernel's own [`Internet`]: [`Sender`], to the internet's hosts.
-pub(crate) fn internet() -> Internet {
-    Arc::new(|| Box::new(Sender))
-}
+/// The internet as a kernel reaches it: the addresses a name resolves to, and a request sent over
+/// a connection to an address. Between the two the kernel decides which address a request's host
+/// reaches ([`reaches`]), so a request is sent only to an address the kernel checked.
+pub trait Internet: Send + Sync + 'static {
+    /// Returns the addresses the DNS name `name` resolves to.
+    ///
+    /// # Errors
+    ///
+    /// Returns the resolver's error where the name does not resolve.
+    fn resolve(&self, name: &str) -> BoxFuture<'static, io::Result<Vec<IpAddr>>>;
 
-/// The hooks of a request to the internet's hosts: [`send`](crate::send::send).
-struct Sender;
-
-impl WasiHttpHooks for Sender {
-    fn send_request(
-        &mut self,
+    /// Sends `request` with `options` over a connection to `address`, verifying TLS by the
+    /// request's host; returns the response and its I/O.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Error`] of the step that failed: the connection, TLS, HTTP or a timeout.
+    fn send(
+        &self,
+        address: SocketAddr,
         request: HttpRequest,
         options: Option<RequestOptions>,
-        _: Box<dyn Future<Output = Result<(), Error>> + Send>,
-    ) -> Sent {
-        Box::new(async move {
-            let (response, io) = crate::send::send(request, options).await?;
-            let io: Box<dyn Future<Output = Result<(), Error>> + Send> = Box::new(io);
-            Ok((response.map(|body| body.boxed_unsync()), io))
-        })
+    ) -> BoxFuture<'static, Result<(HttpResponse, Io), Error>>;
+}
+
+/// Returns whether a connection to `host`, an address or a DNS name a grant states, may be made
+/// to `address`, one `host` resolved to: where `address` is not local ([`local`]), or `host` is
+/// `address` itself.
+pub(crate) fn reaches(host: &str, address: IpAddr) -> bool {
+    let named = host.trim_start_matches('[').trim_end_matches(']');
+    let named = named.parse::<IpAddr>().map(|named| named.to_canonical());
+    !local(address) || named == Ok(address.to_canonical())
+}
+
+/// Returns whether `address`, as its canonical form, is loopback, link-local, private or
+/// unspecified: an address of the host itself or of its own networks.
+pub(crate) fn local(address: IpAddr) -> bool {
+    match address.to_canonical() {
+        IpAddr::V4(address) => {
+            address.is_loopback()
+                || address.is_link_local()
+                || address.is_private()
+                || address.is_unspecified()
+        }
+        IpAddr::V6(address) => {
+            address.is_loopback()
+                || address.is_unicast_link_local()
+                || address.is_unique_local()
+                || address.is_unspecified()
+        }
     }
 }
 
-/// Sends `request` through `internet`, and returns the response; the request's I/O is driven by
-/// a task of its own until it ends.
+/// Sends `request` with `options` through `internet`: resolves its host once, where it is a
+/// name, and connects to the first address the host [`reaches`], at the request's port or its
+/// scheme's. Returns the response and its I/O.
 ///
 /// # Errors
 ///
-/// Returns the hooks' error where the request is not answered.
-pub(crate) async fn send(internet: &Internet, request: HttpRequest) -> Result<HttpResponse, Error> {
-    let sent = internet().send_request(request, None, Box::new(async { Ok(()) }));
-    let (response, io) = Box::into_pin(sent).await?;
+/// Returns [`Error::HttpRequestUriInvalid`] where the request names no host,
+/// [`Error::DnsError`] where its host does not resolve, [`Error::DestinationIpProhibited`] where
+/// it reaches none of the addresses it resolves to, and the internet's error otherwise.
+pub(crate) async fn send(
+    internet: Arc<dyn Internet>,
+    request: HttpRequest,
+    options: Option<RequestOptions>,
+) -> Result<(HttpResponse, Io), Error> {
+    let uri = request.uri();
+    let host = uri.host().ok_or(Error::HttpRequestUriInvalid)?.to_owned();
+    let tls = uri.scheme() == Some(&http::uri::Scheme::HTTPS);
+    let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let resolved = match bare.parse::<IpAddr>() {
+        Ok(address) => vec![address],
+        Err(_) => internet
+            .resolve(&host)
+            .await
+            .map_err(|error| Error::DnsError {
+                rcode: Some(error.to_string()),
+                info_code: None,
+            })?,
+    };
+    let address = resolved
+        .into_iter()
+        .find(|address| reaches(&host, *address))
+        .ok_or(Error::DestinationIpProhibited)?;
+    internet
+        .send(SocketAddr::new(address, port), request, options)
+        .await
+}
+
+/// Sends `request` through `internet` ([`send`]), and returns the response; the request's I/O is
+/// driven by a task of its own until it ends.
+///
+/// # Errors
+///
+/// Returns [`send`]'s error where the request is not answered.
+pub(crate) async fn fetch(
+    internet: Arc<dyn Internet>,
+    request: HttpRequest,
+) -> Result<HttpResponse, Error> {
+    let (response, io) = send(internet, request, None).await?;
     tokio::spawn(async move {
-        if let Err(error) = Box::into_pin(io).await {
+        if let Err(error) = io.await {
             tracing::debug!("a request's I/O failed: {error}");
         }
     });
@@ -289,11 +364,11 @@ pub(crate) async fn send(internet: &Internet, request: HttpRequest) -> Result<Ht
 }
 
 /// The hooks of a component's `wasi:http/client`: a request goes where its grant names the
-/// request's host, through the kernel's [`Internet`], and is denied otherwise.
+/// request's host, through the kernel's [`Internet`] ([`send`]), and is denied otherwise.
 pub(crate) struct Client {
     pub(crate) hosts: Vec<String>,
-    /// The hooks a request is sent through.
-    pub(crate) internet: Box<dyn WasiHttpHooks>,
+    /// What a request is sent through.
+    pub(crate) internet: Arc<dyn Internet>,
 }
 
 impl WasiHttpHooks for Client {
@@ -301,7 +376,7 @@ impl WasiHttpHooks for Client {
         &mut self,
         request: HttpRequest,
         options: Option<RequestOptions>,
-        sent: Box<dyn Future<Output = Result<(), Error>> + Send>,
+        _: Box<dyn Future<Output = Result<(), Error>> + Send>,
     ) -> Sent {
         let granted = request
             .uri()
@@ -310,7 +385,12 @@ impl WasiHttpHooks for Client {
         if !granted {
             return Box::new(async { Err(Error::HttpRequestDenied) });
         }
-        self.internet.send_request(request, options, sent)
+        let internet = Arc::clone(&self.internet);
+        Box::new(async move {
+            let (response, io) = send(internet, request, options).await?;
+            let io: Box<dyn Future<Output = Result<(), Error>> + Send> = Box::new(io);
+            Ok((response, io))
+        })
     }
 }
 
@@ -335,4 +415,58 @@ pub(crate) fn add_handler_to_linker(
             })
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::IpAddr;
+
+    use super::reaches;
+
+    /// Returns `text` as an address.
+    fn address(text: &str) -> IpAddr {
+        text.parse().expect("an address")
+    }
+
+    #[test]
+    fn a_name_reaches_a_public_address() {
+        assert!(reaches("api.github.com", address("140.82.112.6")));
+        assert!(reaches("api.github.com", address("2606:50c0:8000::154")));
+    }
+
+    #[test]
+    fn a_name_reaches_no_loopback_link_local_private_or_unspecified_address() {
+        let local = [
+            "127.0.0.1",
+            "::1",
+            "169.254.169.254",
+            "fe80::1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "fd00::1",
+            "0.0.0.0",
+            "::",
+        ];
+        for local in local {
+            assert!(!reaches("api.github.com", address(local)), "{local}");
+        }
+    }
+
+    #[test]
+    fn a_name_reaches_no_local_address_mapped_into_ipv6() {
+        assert!(!reaches("api.github.com", address("::ffff:127.0.0.1")));
+        assert!(!reaches(
+            "api.github.com",
+            address("::ffff:169.254.169.254")
+        ));
+    }
+
+    #[test]
+    fn a_grant_of_a_local_address_reaches_that_address_alone() {
+        assert!(reaches("10.0.0.5", address("10.0.0.5")));
+        assert!(reaches("[::1]", address("::1")));
+        assert!(reaches("127.0.0.1", address("::ffff:127.0.0.1")));
+        assert!(!reaches("10.0.0.5", address("10.0.0.6")));
+    }
 }

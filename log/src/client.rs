@@ -1,5 +1,5 @@
 //! [`Log`], the log as one principal of any kernel reaches it: its write, an append, and its one
-//! read, a [`Subscription`].
+//! read, a subscription, whose [`Items`] are a stream.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -11,17 +11,17 @@ use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
 use futures::StreamExt as _;
+use futures::future::BoxFuture;
 use futures::stream::{self, BoxStream, Stream};
 use parking_lot::Mutex;
-use schema::log::{Conflict, Item, Start, Table};
+use schema::log::{Conflict, Item, Start, Topic};
 use schema::native::LOG;
-use schema::{Name, Placement, Principal, TopicName};
-use serde::de::DeserializeOwned;
+use schema::{Name, Placement, Principal, TopicName, Transient as _};
 use tokio::sync::watch;
 
 use crate::consensus::{decode, encode};
 use crate::error::{Error, Failure, Result};
-use crate::event::{Offset, Put, Record};
+use crate::event::{Offset, Put};
 use crate::server::{DEADLINE, Inner};
 use crate::wire::{Hosts, Page, Reader, Request, Subscribe};
 
@@ -39,11 +39,11 @@ const WAITS: ExponentialBuilder = ExponentialBuilder::new()
 /// declaration's order. An append is led by it or forwarded to the leader; a subscription is
 /// served by the leader alone. A read is linearizable as it begins.
 ///
-/// An operation that ends answers once and classes its failure: [`Log::append`], and
-/// [`Log::newest`], a key's subscription read to its first bookmark, return
-/// [`Error::Unavailable`] where no `log` host that leads answered, so a request over one answers
-/// `retry`. A subscription that follows a topic has no end: [`Log::subscribe`] resumes itself
-/// after each transient failure, and a caller that needs a deadline states it at its call.
+/// It is the log's two verbs, [`schema::log::Log`]. An append answers once and classes its
+/// failure: [`Error::Unavailable`] where no `log` host that leads answered, so a request over one
+/// answers `retry`. Every read waits for the log and resumes itself: a subscription, and a key's
+/// newest event, its fold to the first bookmark. Its [`Items`] are opened again after each
+/// transient failure, and a caller that needs a deadline states it at its call.
 #[derive(Clone)]
 pub struct Log {
     inner: Arc<Client>,
@@ -94,80 +94,10 @@ impl Log {
         &self.author
     }
 
-    /// Appends `puts`, every one or none, at consecutive offsets, and returns the first; or the
-    /// conflict of the first put whose condition does not hold.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::PermissionDenied`] if the author does not write a put's topic;
-    /// [`Error::Rejected`] if a key, a value or the batch is past its limit;
-    /// [`Error::Unavailable`] if no store that leads answered, where the puts may still be
-    /// appended.
-    pub async fn append(&self, puts: Vec<Put>) -> Result<Result<Offset, Conflict>> {
-        let request = Request::Append {
-            author: self.author.clone(),
-            puts,
-        };
-        self.inner.append(&encode(&request)).await
-    }
-
-    /// Subscribes to `topic`, or to its key `key` alone, from `start`: the events it holds, a
-    /// bookmark, then each batch appended and its bookmark, for as long as it is held.
-    ///
-    /// The subscription is opened as it is first read. Across the loss of a `log` host, or
-    /// while none answers, it is opened again after the last item it yielded, with backoff, and
-    /// repeats none. It ends after the first failure that is not transient, which it yields:
-    /// [`Error::PermissionDenied`] where the author does not read the topic, or no longer does.
-    #[must_use]
-    pub fn subscribe(&self, topic: &TopicName, key: Option<&str>, start: Start) -> Subscription {
-        let source = Source {
-            hosts: self.inner.hosts.watching(),
-            asked: self.asked(topic, key, start),
-            log: self.clone(),
-            pages: None,
-            read: VecDeque::new(),
-            bookmark: None,
-            waits: WAITS.build(),
-        };
-        let items = stream::unfold(Some(source), |source| async move {
-            let mut source = source?;
-            match source.item().await {
-                Ok(item) => Some((Ok(item), Some(source))),
-                Err(error) => Some((Err(error), None)),
-            }
-        });
-        Subscription {
-            items: items.boxed(),
-        }
-    }
-
-    /// Returns the newest event of `key` on `topic`, or `None` where the key holds none: a
-    /// subscription to the key read to its first bookmark, on the first `log` host that admits
-    /// it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::PermissionDenied`] if the author does not read `topic`; [`Error::Unavailable`] if
-    /// no store that leads answered.
-    pub async fn newest(&self, topic: &TopicName, key: &str) -> Result<Option<Record>> {
-        let asked = self.asked(topic, Some(key), Start::Newest);
-        let mut pages = self.inner.subscribe(&asked).await?;
-        let mut newest = None;
-        while let Some(page) = pages.next().await {
-            for item in page? {
-                match item {
-                    Item::Event(event) => newest = Some(event),
-                    Item::Bookmark(_) => return Ok(newest),
-                }
-            }
-        }
-        Err(Error::unavailable("the subscription ended unread"))
-    }
-
     /// Returns `E`'s topic, as this log reaches it.
     #[must_use]
-    pub fn topic<E: schema::Event>(&self) -> crate::Topic<E> {
-        crate::Topic::new(self.clone())
+    pub fn topic<E: schema::Event>(&self) -> Topic<E, Log> {
+        Topic::from(self.clone())
     }
 
     /// Returns the subscription to `topic` from `start`, of `key` alone where given, as the
@@ -180,6 +110,79 @@ impl Log {
             start,
             from: Offset::default(),
         }
+    }
+}
+
+impl schema::log::Log for Log {
+    type Error = Error;
+    type Items = Items;
+
+    /// Appends `puts`, every one or none, at consecutive offsets, and returns the first; or the
+    /// conflict of the first put whose condition does not hold.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PermissionDenied`] if the author does not write a put's topic;
+    /// [`Error::KeyDenied`] if it may not write a put's key;
+    /// [`Error::Rejected`] if a key, a value or the batch is past its limit;
+    /// [`Error::Unavailable`] if no store that leads answered, where the puts may still be
+    /// appended.
+    async fn append(&self, puts: Vec<Put>) -> Result<Result<Offset, Conflict>> {
+        let request = Request::Append {
+            author: self.author.clone(),
+            puts,
+        };
+        self.inner.append(&encode(&request)).await
+    }
+
+    /// Subscribes to `topic`, or to its key `key` alone, from `start`, on the first `log` host
+    /// that admits it: the events it holds, a bookmark, then each batch appended and its
+    /// bookmark, for as long as the items are held.
+    ///
+    /// While no `log` host answers, and across the loss of one, the subscription is opened again
+    /// after the last item it yielded, with backoff, and repeats none: it waits, and a caller
+    /// that needs a deadline states it at its call. It ends after the first failure that is not
+    /// transient, which it yields: [`Error::PermissionDenied`] where the author no longer reads
+    /// the topic.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PermissionDenied`] if the author does not read `topic`.
+    fn subscribe(
+        &self,
+        topic: &TopicName,
+        key: Option<&str>,
+        start: Start,
+    ) -> impl Future<Output = Result<Items>> {
+        let mut source = Source {
+            hosts: self.inner.hosts.watching(),
+            asked: self.asked(topic, key, start),
+            log: self.clone(),
+            pages: None,
+            read: VecDeque::new(),
+            bookmark: None,
+            waits: WAITS.build(),
+        };
+        let admitted: BoxFuture<'static, Result<Items>> = Box::pin(async move {
+            let first = source.item().await?;
+            let rest = stream::unfold(Some(source), |source| async move {
+                let mut source = source?;
+                match source.item().await {
+                    Ok(item) => Some((Ok(item), Some(source))),
+                    Err(error) => Some((Err(error), None)),
+                }
+            });
+            let items = stream::once(std::future::ready(Ok(first))).chain(rest);
+            Ok(Items {
+                items: items.boxed(),
+            })
+        });
+        admitted
+    }
+
+    /// Writes a warning of the event to the kernel's trace.
+    fn undecodable(topic: &TopicName, end: Offset, error: &postcard::Error) {
+        tracing::warn!(%topic, %end, %error, "an event is not its topic's type");
     }
 }
 
@@ -377,65 +380,25 @@ async fn page(answers: &mut Reader) -> Page {
     decode::<Page>(&frame).map_err(|error| cut(&error))?
 }
 
-/// A subscription to a topic: a stream of each [`Item`] of it, which [`Subscription::changed`]
-/// folds into a [`Table`].
-pub struct Subscription {
+/// The items of a subscription a `log` host admitted, each [`Item`] of the topic: the
+/// [`schema::log::Log::Items`] of a [`Log`], which a [`schema::log::Subscription`] reads.
+///
+/// The read of an item is held across calls, so a read dropped before it returns loses no item.
+pub struct Items {
     items: BoxStream<'static, Result<Item>>,
 }
 
-impl fmt::Debug for Subscription {
+impl fmt::Debug for Items {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Subscription").finish_non_exhaustive()
+        f.debug_struct("Items").finish_non_exhaustive()
     }
 }
 
-impl Stream for Subscription {
+impl Stream for Items {
     type Item = Result<Item>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.items.poll_next_unpin(cx)
-    }
-}
-
-impl Subscription {
-    /// Folds each item into `table` up to the next bookmark: `table` then holds the topic as it
-    /// stood. An event whose value is no `V` is folded as [`Table::apply`] folds it, and
-    /// reported as a warning. Dropped before it returns, it leaves `table` with the items read.
-    ///
-    /// # Errors
-    ///
-    /// The error that ends the subscription; [`Error::Rejected`] once it has ended.
-    pub async fn changed<V: DeserializeOwned>(&mut self, table: &mut Table<V>) -> Result<()> {
-        loop {
-            let Some(item) = self.next().await else {
-                return Err(Error::Rejected(String::from("the subscription has ended")));
-            };
-            match table.apply(item?) {
-                Ok(true) => return Ok(()),
-                Ok(false) => {}
-                Err(error) => {
-                    tracing::warn!(end = %table.end(), %error, "an event is not its topic's type");
-                }
-            }
-        }
-    }
-
-    /// Folds each item into `table` until its end is past `offset`: `table` then holds the
-    /// event appended at `offset`, or a newer one of its key, where the subscription yields its
-    /// key.
-    ///
-    /// # Errors
-    ///
-    /// As [`Subscription::changed`].
-    pub async fn reach<V: DeserializeOwned>(
-        &mut self,
-        table: &mut Table<V>,
-        offset: Offset,
-    ) -> Result<()> {
-        while table.end() <= offset {
-            self.changed(table).await?;
-        }
-        Ok(())
     }
 }
 

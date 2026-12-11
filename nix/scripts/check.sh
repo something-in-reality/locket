@@ -21,16 +21,6 @@ sources() {
     --exec-batch stat --format '%Y %n' | sort | sha256sum
 }
 
-# Prints the version-qualified name of each component's and example's package: `log@<version>` is
-# the workspace's `log`, where `log` alone is also a crate of the registry.
-components() {
-  local version manifest
-  version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-  for manifest in components/*/Cargo.toml examples/*/Cargo.toml; do
-    [ -e "$manifest" ] && printf -- '-p %s@%s ' "$(basename "$(dirname "$manifest")")" "$version"
-  done
-}
-
 if [ "${1-}" = run ]; then
   seen=
   round=0
@@ -51,7 +41,8 @@ if [ "${1-}" = run ]; then
       echo
       echo "== wasm32-wasip3"
       # shellcheck disable=SC2046
-      nix/cg check --target wasm32-wasip3 --keep-going --color never $(components) 2>&1 || true
+      nix/cg check --target wasm32-wasip3 --keep-going --color never \
+        $(bash nix/scripts/component.sh packages components/* examples/*) 2>&1 || true
     } >"$out/log.tmp"
     {
       echo "# round $round started $started finished $(date +%s)"

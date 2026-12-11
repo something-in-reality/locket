@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use locket::schema::certificate::Certificate;
+use locket::schema::Hostname;
 use parking_lot::Mutex;
 use rustls::ServerConfig;
 use rustls::crypto::CryptoProvider;
@@ -38,38 +38,38 @@ struct Held {
 pub(crate) struct Certificates(Mutex<Held>);
 
 impl Certificates {
-    /// Serves the chain of each of this edge's certificates `own` for its name, answers for each
-    /// name of `answering` the challenge whose key authorization's digest it names, each with
-    /// the key named by its name, and serves nothing else. A chain that cannot be served leaves
-    /// the name's chain served before; each is returned with why.
+    /// Serves each chain of `serve` for its name, answers for each name of `answer` the
+    /// challenge whose key authorization's digest it names, each with the key named by its name,
+    /// and serves nothing else. A chain that cannot be served leaves the name's chain served
+    /// before; each is returned with why.
     pub(crate) fn hold(
         &self,
-        own: &[Certificate],
-        answering: &BTreeMap<String, [u8; 32]>,
-    ) -> Vec<(String, Error)> {
+        serve: &BTreeMap<Hostname, String>,
+        answer: &BTreeMap<Hostname, [u8; 32]>,
+    ) -> Vec<(Hostname, Error)> {
         let mut held = self.0.lock();
         let (mut named, mut challenges, mut refused) = (Served::new(), Served::new(), Vec::new());
-        for Certificate { name, chain, .. } in own {
-            let Some(chain) = chain else { continue };
-            match made(&held.named, name, chain, || {
+        for (name, chain) in serve {
+            let made = made(&held.named, name, chain, || {
                 certified(chain, Named::new(name)?)
-            }) {
+            });
+            match made {
                 Ok(served) => {
-                    named.insert(name.clone(), served);
+                    named.insert(name.to_string(), served);
                 }
                 Err(error) => {
                     refused.push((name.clone(), error));
-                    if let Some(before) = held.named.get(name) {
-                        named.insert(name.clone(), before.clone());
+                    if let Some(before) = held.named.get(name.as_str()) {
+                        named.insert(name.to_string(), before.clone());
                     }
                 }
             }
         }
-        for (name, digest) in answering {
+        for (name, digest) in answer {
             let answer = || challenge(name, digest, Named::new(name)?);
             match made(&held.challenges, name, digest, answer) {
                 Ok(served) => {
-                    challenges.insert(name.clone(), served);
+                    challenges.insert(name.to_string(), served);
                 }
                 Err(error) => refused.push((name.clone(), error)),
             }

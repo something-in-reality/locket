@@ -10,8 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
-use locket::schema::Name;
 use locket::schema::declaration::Declaration;
+use locket::schema::{Hostname, Name};
 
 use crate::edge::Ports;
 
@@ -127,11 +127,18 @@ impl Routes {
     }
 
     /// Returns the names this edge holds a certificate of: each it terminates, and the relay's.
-    pub(crate) fn certified(&self) -> BTreeSet<String> {
+    pub(crate) fn certified(&self) -> BTreeSet<Hostname> {
         let https = self.ports.get(&self.https).into_iter().flatten();
         https
             .filter(|(_, target)| matches!(target, Target::Terminated | Target::Relay(_)))
-            .map(|(name, _)| name.clone())
+            .filter_map(|(name, _)| name.parse().ok())
             .collect()
+    }
+
+    /// Returns whether this edge terminates `name` and hands its requests on: an app's name.
+    pub(crate) fn terminates(&self, name: &str) -> bool {
+        let https = self.ports.get(&self.https);
+        let target = https.and_then(|https| https.get(&name.to_ascii_lowercase()));
+        target == Some(&Target::Terminated)
     }
 }

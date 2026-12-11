@@ -21,7 +21,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
-use crate::endpoint::{Inbox, Incoming};
+use crate::endpoint::{Admission, Inbox, Incoming, Members};
 use crate::{BiStream, Endpoint, Error, Message, Result};
 
 /// The bytes a stream of another protocol holds in flight each way.
@@ -33,7 +33,8 @@ const STREAM: usize = 1 << 16;
 ///
 /// - Each message and stream, of any protocol, is delivered to its endpoint's inbox, after a
 ///   delay drawn from [`Network::delay`], unless it is dropped: with probability
-///   [`Network::loss`], or where the two endpoints are partitioned.
+///   [`Network::loss`], or where the two endpoints are partitioned. One from an endpoint that is
+///   no member of the receiver's ([`Endpoint::admit`]) is refused with [`Error::Refused`].
 /// - A partition ([`Network::partition`]) ends what is in flight between the two endpoints, as a
 ///   real partition does once the connection's idle timeout passes: a message awaiting its
 ///   answer gets [`Error::Unreachable`] while the endpoint that took it answers on; an answer is not
@@ -57,8 +58,9 @@ struct Shared {
 /// The state of a [`Network`].
 struct Links {
     random: StdRng,
-    /// What hands each endpoint on the network what arrives at it, and the endpoint's number.
-    inboxes: BTreeMap<EndpointId, (u64, mpsc::UnboundedSender<Incoming>)>,
+    /// What hands each endpoint on the network what arrives at it, the endpoint's number, and
+    /// the members it accepts.
+    inboxes: BTreeMap<EndpointId, (u64, mpsc::Sender<Incoming>, Admission)>,
     /// The number of the next endpoint made.
     next: u64,
     /// The pairs of endpoints that reach each other not, in both orders.
@@ -126,10 +128,13 @@ impl Network {
     #[must_use]
     pub fn endpoint(&self, id: EndpointId, addresses: BTreeSet<IpAddr>) -> Endpoint {
         let (arrived, inbox) = Inbox::new();
+        let admission = Admission::default();
         let mut links = self.0.links.lock();
         let number = links.next;
         links.next += 1;
-        links.inboxes.insert(id, (number, arrived));
+        links
+            .inboxes
+            .insert(id, (number, arrived, admission.clone()));
         drop(links);
         Endpoint::memory(Port {
             id,
@@ -137,6 +142,7 @@ impl Network {
             network: self.clone(),
             number,
             inbox,
+            admission,
         })
     }
 
@@ -192,12 +198,13 @@ impl Network {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unreachable`] where the network drops it.
+    /// Returns [`Error::Unreachable`] where the network drops it, and [`Error::Refused`] where
+    /// `from` is no member of `to`'s.
     async fn reach(
         &self,
         from: EndpointId,
         to: EndpointId,
-    ) -> Result<(mpsc::UnboundedSender<Incoming>, CancellationToken)> {
+    ) -> Result<(mpsc::Sender<Incoming>, CancellationToken)> {
         let (arrived, cut, delay) = {
             let mut links = self.0.links.lock();
             let loss = links.loss;
@@ -210,8 +217,11 @@ impl Network {
                 let range = links.delay.clone();
                 links.random.random_range(range)
             };
-            let arrived = links.inboxes.get(&to).map(|(_, arrived)| arrived.clone());
-            let arrived = arrived.ok_or_else(|| unreachable(to))?;
+            let (_, arrived, admission) = links.inboxes.get(&to).ok_or_else(|| unreachable(to))?;
+            if !admission.contains(from) {
+                return Err(Error::Refused { peer: to });
+            }
+            let arrived = arrived.clone();
             let cut = links.cuts.entry(pair(from, to)).or_default().clone();
             (arrived, cut, delay)
         };
@@ -285,6 +295,8 @@ pub(crate) struct Port {
     /// The endpoint's number, by which the network tells it from another of its id.
     number: u64,
     inbox: Inbox,
+    /// The members it accepts.
+    admission: Admission,
 }
 
 impl Port {
@@ -298,11 +310,16 @@ impl Port {
         &self.addresses
     }
 
+    /// Accepts what the peers `members` contains send alone.
+    pub(crate) fn admit(&self, members: impl Members) {
+        self.admission.set(members);
+    }
+
     /// Leaves the network: what arrives at the endpoint is dropped, and what is in flight to it
     /// or from it ends, as a partition ends it.
     pub(crate) fn close(&self) {
         let mut links = self.network.0.links.lock();
-        if links.inboxes.get(&self.id).map(|(number, _)| *number) == Some(self.number) {
+        if links.inboxes.get(&self.id).map(|(number, ..)| *number) == Some(self.number) {
             links.inboxes.remove(&self.id);
         }
         let id = self.id;
@@ -332,7 +349,10 @@ impl Port {
             message,
             answer,
         };
-        arrived.send(incoming).map_err(|_| unreachable(peer))?;
+        arrived
+            .send(incoming)
+            .await
+            .map_err(|_| unreachable(peer))?;
         let answer = network.answer(from, peer, cut.clone(), answered).await?;
         let answer = answer.map_err(|_| unreachable(peer))?;
         Ok(network.carry(answer, &cut, 1))
@@ -348,7 +368,10 @@ impl Port {
             alpn,
             stream: cut_stream(accepted, &cut),
         };
-        arrived.send(incoming).map_err(|_| unreachable(peer))?;
+        arrived
+            .send(incoming)
+            .await
+            .map_err(|_| unreachable(peer))?;
         Ok(cut_stream(opened, &cut))
     }
 }
@@ -453,6 +476,7 @@ mod tests {
         let network = Network::new(0);
         let a = network.endpoint(SecretKey::from_bytes(&[1; 32]).public(), BTreeSet::new());
         let b = network.endpoint(SecretKey::from_bytes(&[2; 32]).public(), BTreeSet::new());
+        b.admit(|_| true);
         let streams: Vec<BoxStream<'static, schema::Result<Bytes>>> =
             vec![Box::pin(futures::stream::pending())];
         let called = a.call(
@@ -477,5 +501,27 @@ mod tests {
         let (called, (ended, _answer)) = tokio::join!(called, partitioned);
         assert_matches!(ended, Some(Err(schema::Error::Retry(_))));
         assert_matches!(called, Err(Error::Unreachable { peer }) if peer == b.id());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_is_no_member_is_refused() {
+        let network = Network::new(0);
+        let a = network.endpoint(SecretKey::from_bytes(&[1; 32]).public(), BTreeSet::new());
+        let b = network.endpoint(SecretKey::from_bytes(&[2; 32]).public(), BTreeSet::new());
+        let refused = a.call(b.id(), Message::from(Vec::new())).await;
+        assert_matches!(refused, Err(Error::Refused { peer }) if peer == b.id());
+        let opened = a.open(b.id(), b"protocol").await;
+        assert_matches!(opened, Err(Error::Refused { peer }) if peer == b.id());
+        let member = a.id();
+        b.admit(move |peer| peer == member);
+        let called = a.call(b.id(), Message::from(Vec::new()));
+        let answered = async {
+            let Some(Incoming::Message { answer, .. }) = b.accept().await else {
+                panic!("a message arrives");
+            };
+            drop(answer.send(Message::from(vec![1])));
+        };
+        let (called, ()) = tokio::join!(called, answered);
+        assert_matches!(called, Ok(Message { value, .. }) if value == [1]);
     }
 }

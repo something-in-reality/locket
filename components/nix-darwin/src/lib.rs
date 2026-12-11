@@ -1,35 +1,33 @@
 //! `nix-darwin`: switches a Mac to the declaration, as `darwin-rebuild switch` does, with no
 //! rollback.
 //!
-//! Its `wasi:cli/run` subscribes to `locket:declaration@3` ([`nix_store::reconcile`]). For each
-//! declaration that becomes the newest it subscribes to its host's switches on `locket:switch@3`
-//! ([`Switches`]), reads what is due of the newest ([`system::target`]), the system the Mac runs
-//! and the activation's launchd job, takes the step [`switch::next`] returns through `proc`, and
-//! observes again, until there is none. It first fetches what the declaration places on the Mac: its
-//! system and each app, from nix's substituters and then the builder. The activation runs as the
-//! launchd job [`LABEL`], which the host's module loads, so it outlives a reload of the kernel's
-//! own job; `launchctl kickstart` starts it and `launchctl print` observes it, and a failed run's
-//! reason is the last lines of the output the job writes. Each switch it publishes is conditional
-//! on the newest it folded. A step that fails for good is the switch's failure, published with what
-//! the program wrote last. A fetch that may pass is taken again after a backoff, the switch still
-//! `Fetching`; a builder's refusal ends it.
+//! Its `wasi:cli/run` subscribes to `locket:declaration@3` ([`nix_store::reconcile`]), and for
+//! each declaration that becomes the newest switches the Mac as [`system::switch`] does, on the
+//! platform [`Darwin`]. It observes the system the Mac runs and the activation's launchd job,
+//! takes the step [`switch::next`] returns through `proc`, and observes again, until there is
+//! none. It first fetches what the declaration places on the Mac: its system and each app, from
+//! nix's substituters and then the builder. The activation runs as the launchd job [`LABEL`],
+//! which the host's module loads, so it outlives a reload of the kernel's own job; `launchctl
+//! kickstart` starts it and `launchctl print` observes it, and a failed run's reason is the last
+//! lines of the output the job writes. A step that fails for good is the switch's failure,
+//! published with what the program wrote last. A fetch that may pass is taken again after a
+//! backoff, the switch still `Fetching`; a builder's refusal ends it.
 
 mod switch;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use bindings::exports::wasi::cli::run;
+use locket::Process;
 use locket::proc::proc::Command;
+use locket::schema::Report;
 use locket::schema::declaration::Declaration;
 use locket::schema::nix::{Stage, StorePath};
-use locket::schema::{Name, Report};
-use locket::{Process, setting, sleep};
 use nix_store::Result;
 use nix_store::log::LINES;
-use nix_store::system::{self, Links, Switches};
+use nix_store::system::{self, Acted, Links, Platform, Step, taken};
 
-use crate::switch::{Job, LABEL, Observed, Step};
+use crate::switch::{Act, Job, LABEL, Observed};
 
 /// launchd's manager.
 pub(crate) const LAUNCHCTL: &str = "launchctl";
@@ -40,13 +38,10 @@ pub(crate) const OUTPUT: &str = "/var/log/locket";
 /// The file of [`OUTPUT`] the activation's job writes its standard output and error to.
 pub(crate) const ACTIVATION: &str = "activate.log";
 
-/// The wait before a round observes again an activation that runs.
-const POLL: Duration = Duration::from_secs(5);
-
 /// The component: it exports `wasi:cli/run`.
-struct NixDarwin;
+struct Component;
 
-impl run::Guest for NixDarwin {
+impl run::Guest for Component {
     async fn run() -> std::result::Result<(), ()> {
         let Err(error) = nix_store::reconcile("switching the host", round).await;
         eprintln!("nix-darwin stopped: {}", Report::new(&error));
@@ -56,51 +51,45 @@ impl run::Guest for NixDarwin {
 
 /// Switches the Mac toward the system `declaration` states, until it has no step to take.
 async fn round(declaration: Arc<Declaration>) -> Result<()> {
-    let host: Name = setting(locket::schema::setting::HOST)?;
-    let mut switches = Switches::read(&host).await?;
-    let (mut fetched, mut activated) = (None, None);
-    loop {
-        let links = Links::read().await?;
-        let Some(target) = system::target(&declaration, &host, switches.last(), &links) else {
-            return Ok(());
-        };
-        let stage = system::stage(&target, switches.last(), &links).cloned();
-        let Some(system) = target.system.clone() else {
-            if system::imaged(&declaration, &host, &target, stage.as_ref(), &mut switches).await? {
-                continue;
-            }
-            return Ok(());
-        };
-        let observed = Observed {
+    system::switch(Darwin::default(), &declaration).await
+}
+
+/// macOS under nix-darwin, as a round switches a Mac: the serial of the switch whose activation
+/// the round started.
+#[derive(Debug, Default)]
+struct Darwin {
+    /// The serial of the switch whose activation the round started; `None` where it started none.
+    activated: Option<u64>,
+}
+
+impl Platform for Darwin {
+    type Observed = Observed;
+    type Act = Act;
+
+    async fn observe(
+        &mut self,
+        serial: u64,
+        _: &StorePath,
+        links: Links,
+        fetched: bool,
+    ) -> Result<Observed> {
+        Ok(Observed {
             current: links.current,
-            fetched: fetched == Some(target.serial),
-            activated: activated == Some(target.serial),
+            fetched,
+            activated: self.activated == Some(serial),
             job: job().await?,
-        };
-        let acted = match switch::next(&system, stage.as_ref(), &observed) {
-            Step::Wait => return Ok(()),
-            Step::Poll => {
-                sleep(POLL).await;
-                continue;
-            }
-            Step::Publish(stage) => {
-                switches.publish(&target, stage).await?;
-                continue;
-            }
-            Step::Fetch => system::fetch(&declaration, &host).await.map(|()| {
-                fetched = Some(target.serial);
-            }),
-            Step::Activate => activate(&system).await.map(|()| {
-                activated = Some(target.serial);
-            }),
-        };
-        if let Err(error) = acted {
-            if error.is_transient() {
-                return Err(error);
-            }
-            switches
-                .publish(&target, Stage::Done(Err(error.into())))
-                .await?;
+        })
+    }
+
+    fn next(system: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step<Act> {
+        switch::next(system, stage, observed)
+    }
+
+    async fn act(&mut self, serial: u64, act: Act) -> Result<Acted> {
+        match act {
+            Act::Activate(system) => taken(activate(&system).await.map(|()| {
+                self.activated = Some(serial);
+            })),
         }
     }
 }
@@ -149,11 +138,11 @@ async fn job() -> Result<Job> {
     Ok(Job::Failed(if last.is_empty() { status } else { last }))
 }
 
-/// wit-bindgen's bindings of the world in `world.wit`, and the export of [`NixDarwin`].
+/// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Component`].
 mod bindings {
     #![allow(unsafe_code)]
 
-    use super::NixDarwin;
+    use super::Component;
 
     wit_bindgen::generate!({
         path: ".",
@@ -162,7 +151,7 @@ mod bindings {
             "locket:component/types@1.0.0": ::locket::component::types,
             "locket:log/log@1.0.0": ::locket::log::log,
             "locket:proc/proc@1.0.0": ::locket::proc::proc,
-            "locket:nix/store@1.0.0": ::nix_store::store::nix::store,
+            "locket:nix/store@2.0.0": ::nix_store::store::nix::store,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
@@ -171,5 +160,5 @@ mod bindings {
         },
     });
 
-    export!(NixDarwin with_types_in self);
+    export!(Component with_types_in self);
 }

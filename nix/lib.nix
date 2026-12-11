@@ -6,10 +6,13 @@
 #   }
 #
 # with each input its modules take. The flake's directory is the locket's: `locket.toml`, or a
-# chain's `chain/<name>.toml`; `modules/<module>/`; `users/<user>/`. The outputs are nix's standard
-# ones, `nixosConfigurations` and `darwinConfigurations`: each host's system, by the host's name,
-# or in a chain by `<locket>/<host>` where another locket of the chain states a host of that name;
-# and `locket`, what the `locket` command evaluates of the directory, once.
+# chain's `chain/<name>.toml`; `modules/<module>/<part>/`, a part being a directory of its module
+# holding `default.nix`; `users/<user>/`. The outputs are nix's standard ones,
+# `nixosConfigurations` and `darwinConfigurations`: each host's system, by the host's name, or in
+# a chain by `<locket>/<host>` where another locket of the chain states a host of that name;
+# `packages.<system>.image`, the base image of each Linux platform (image.nix), of the nixpkgs
+# the hosts' systems are of; and `locket`, what the `locket` command evaluates of the directory,
+# once.
 #
 # A host's system is nixpkgs' `nixosSystem` or nix-darwin's `darwinSystem`, by its platform's
 # class, of: locket's module of the class; its name, platform, roles and users as the file states
@@ -18,15 +21,16 @@
 # admitting HTTP, HTTPS and each port of every host's `locket.hostnames`; the module
 # of the class of each part its `modules` names, and of each of its users' `users/<user>`, each
 # given its attribute's name as its `_class`, so the module system refuses a module of another
-# class; and each file of those parts' `home/` in the home of each of its users, and of a user's
-# `home/` in that user's. Every module takes `inputs`, the flake's inputs.
+# class; and, where it has a user, hjem, which places each file of those parts' `home/` in the
+# home of each of its users, and of a user's `home/` in that user's, replacing a file already at
+# its path. Every module takes `inputs`, the flake's inputs.
 #
 # `locket` is `{ lockets; hosts; }`: each locket's file as nix reads it, `{ file; stated; }`, by
 # the locket's name; and each host of each locket as it evaluates, by the locket's name and then
 # the host's: its configuration's name, its system's store path and derivation, its platform,
 # `locket.hostnames`, each sealed file it reads by name with its owner, its `locket.buckets`, and the ports its own
 # firewall admits. The command reads every rule of the files from `stated`.
-{ self }:
+{ self, platforms }:
 inputs:
 let
   inherit (self.inputs.nixpkgs) lib;
@@ -68,25 +72,16 @@ let
   classOf = platform: if lib.hasSuffix "-darwin" platform then "darwin" else "nixos";
 
   # The parts the entry `entry` of a host's `modules` names, by their paths in the directory: the
-  # part `<module>/<part>`, a directory with `default.nix` or a file `<part>.nix`; or each part of
-  # the module `<module>`.
+  # part `<module>/<part>`, or each directory of the module `<module>`.
   parts =
     entry:
-    let
-      path = "${directory}/modules/${entry}";
-      isPart =
-        name: type:
-        (type == "regular" && lib.hasSuffix ".nix" name)
-        || (type == "directory" && builtins.pathExists "${path}/${name}/default.nix");
-    in
     if lib.hasInfix "/" entry then
-      if builtins.pathExists "${path}/default.nix" then
-        [ "modules/${entry}" ]
-      else
-        [ "modules/${entry}.nix" ]
+      [ "modules/${entry}" ]
     else
       map (name: "modules/${entry}/${name}") (
-        lib.attrNames (lib.filterAttrs isPart (builtins.readDir path))
+        lib.attrNames (
+          lib.filterAttrs (_: type: type == "directory") (builtins.readDir "${directory}/modules/${entry}")
+        )
       );
 
   # The modules of the part `relative` for a system of `class`: its attribute `class`, and each
@@ -122,7 +117,8 @@ let
       }
     ) taken;
 
-  # The module placing each file below the `home/` of `relative` in the home of each of `users`.
+  # The modules placing each file below the `home/` of `relative` in the home of each of `users`:
+  # none where there is no user.
   home =
     relative: users:
     let
@@ -142,7 +138,9 @@ let
           });
         };
     in
-    lib.optionals (builtins.pathExists root) (map placed (lib.filesystem.listFilesRecursive root));
+    lib.optionals (users != [ ] && builtins.pathExists root) (
+      map placed (lib.filesystem.listFilesRecursive root)
+    );
 
   # The system of the host `name`, stated as `host` by the locket `locket`, read as `of`, whose
   # systems are `composed`, by host.
@@ -203,6 +201,10 @@ let
           }
         )
         ++ lib.concatMap (part class) (taken ++ map (user: "users/${user}") host.users)
+        ++ lib.optionals (host.users != [ ]) [
+          self.inputs.hjem."${class}Modules".default
+          { hjem.clobberByDefault = true; }
+        ]
         ++ lib.concatMap (relative: home relative host.users) taken
         ++ lib.concatMap (user: home "users/${user}" [ user ]) host.users;
       };
@@ -261,6 +263,9 @@ in
 {
   nixosConfigurations = configurations "nixos";
   darwinConfigurations = configurations "darwin";
+  packages = lib.genAttrs (lib.filter (lib.hasSuffix "-linux") platforms) (system: {
+    image = import ./image.nix { inherit self; } system;
+  });
   locket = {
     inherit lockets;
     hosts = lib.mapAttrs (

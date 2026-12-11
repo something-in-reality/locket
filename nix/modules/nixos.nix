@@ -18,16 +18,15 @@
 # not yet blessed; unconfirmed within the confirm timeout it fails, and the host reboots, so
 # systemd-boot falls back to the entry before.
 #
-# The `secrets` component writes each file of `locket.secrets` at its path below /run/secrets,
-# root's and listed by root alone; an owner's directory /run/secrets/<owner> carries a default ACL
+# The `secrets` component writes each file of `locket.secrets` at its path below
+# `locket.secretsDirectory`, root's and listed by root alone; an owner's directory below it,
+# `<owner>`, carries a default ACL
 # giving the owner each file written there to read. A unit that loads one of them by
 # `LoadCredential=` starts once each is written (`ConditionPathExists=`), and the path unit
 # `locket-secrets-<unit>` acts on it each time one changes: through `locket-restart@<unit>` where
 # multi-user.target wants it, which starts it where its condition skipped it and restarts it
 # otherwise, and through `locket-try-restart@<unit>` where nothing starts it at boot, which
 # restarts it only while it runs.
-#
-# Each user's managed files are hjem's, which replace a file already at their paths.
 { self }:
 {
   config,
@@ -37,13 +36,9 @@
 }:
 let
   locket = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-  directory = "/run/secrets";
-  paths = lib.mapAttrsToList (_: secret: secret.path) config.locket.secrets;
-  owners = lib.unique (
-    lib.filter (owner: owner != null) (
-      lib.mapAttrsToList (_: secret: secret.owner) config.locket.secrets
-    )
-  );
+  directory = config.locket.secretsDirectory;
+  paths = config.locket.secretPaths;
+  owners = config.locket.secretOwners;
 
   # The paths of `locket.secrets` the service `service` loads as credentials.
   reads =
@@ -75,7 +70,6 @@ in
     ./common.nix
     (import ./disk.nix { inherit self; })
     (import ./relay.nix { inherit self; })
-    self.inputs.hjem.nixosModules.default
   ];
 
   # Each service that loads a file of `locket.secrets` starts once each is written.
@@ -230,8 +224,6 @@ in
     # The host's own firewall admits its endpoint's port, so a peer reaches the endpoint directly
     # wherever the network before the host admits it.
     networking.firewall.allowedUDPPorts = [ config.locket.port ];
-
-    hjem.clobberByDefault = true;
 
     # `ssh` runs `sshd -i` from locket's closure for each request: its privilege separation user,
     # and PAM's `sshd` service opening a logind session for each login.

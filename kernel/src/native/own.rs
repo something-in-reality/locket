@@ -9,9 +9,10 @@ use std::time::Duration;
 use backon::{BackoffBuilder as _, ExponentialBuilder};
 use futures::StreamExt as _;
 use log::{Log, Offset, Record, Start};
+use schema::Name;
 use schema::declaration::{Declaration, Signed};
 use schema::kernel::{Declare, Declared, Diagnostic, Status};
-use schema::log::{Item, Table};
+use schema::log::{Followed, Item, Table, Topic};
 use schema::native::Request as _;
 use schema::{Error, Result};
 use tokio::sync::{Notify, mpsc, watch};
@@ -70,8 +71,22 @@ pub(crate) async fn read(
     let published = log.topic::<Signed>();
     let mut waits = WAITS.build();
     loop {
-        let mut newest = published.subscribe(Start::Newest);
-        loop {
+        let subscribed = tokio::select! {
+            biased;
+            changed = declarations.changed() => match changed {
+                Ok(()) => continue,
+                Err(_) => return,
+            },
+            subscribed = published.subscribe(Start::Newest) => subscribed,
+        };
+        let mut newest = match subscribed {
+            Ok(newest) => Some(newest),
+            Err(error) => {
+                tracing::debug!("reading the declaration failed: {error}");
+                None
+            }
+        };
+        while let Some(newest) = &mut newest {
             let item = tokio::select! {
                 biased;
                 changed = declarations.changed() => match changed {
@@ -114,23 +129,23 @@ fn apply(inner: &Weak<Inner>, event: Record) {
 
 /// Publishes the status of `inner` on `locket:status` as `log`'s author wherever the log's
 /// newest status of its host is not what it runs: at its start, at each change of what it runs,
-/// which `changed` is notified of, at each change of the addresses its endpoint holds, and at
+/// which `changed` is notified of, at each change of the addresses its endpoint holds or of the
+/// state of `log`'s store, and at
 /// each event of its host's the log holds after, which it reads as a subscription to its host's
 /// key; again with backoff while publishing fails; and every [`STATUS`]. Returns once the kernel
 /// stops or is dropped.
 pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, log: Log) {
-    let Some(mut readdressed) = inner
-        .upgrade()
-        .map(|inner| inner.endpoint.watch_addresses())
-    else {
+    let Some((mut readdressed, mut store)) = inner.upgrade().map(|inner| {
+        let readdressed = inner.endpoint.watch_addresses();
+        (readdressed, inner.natives.log.state())
+    }) else {
         return;
     };
     let Some(host) = running(&inner).map(|status| status.host) else {
         return;
     };
     let statuses = log.topic::<Status>();
-    let mut logged = statuses.subscribe_key(&host, Start::Newest);
-    let mut table = Table::default();
+    let mut logged: Option<Followed<Status, Log>> = None;
     let mut published: Option<(Offset, Status)> = None;
     let mut every = tokio::time::interval_at(tokio::time::Instant::now() + STATUS, STATUS);
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -141,7 +156,8 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, log
             return;
         };
         let mut retry = None;
-        if due || !holds(&table, published.as_ref(), &status) {
+        let table = logged.as_ref().map(Followed::table);
+        if due || !holds(table, published.as_ref(), &status) {
             match statuses.set(&status).await {
                 Ok(offset) => {
                     published = Some((offset, status));
@@ -164,12 +180,12 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, log
             biased;
             () = changed.notified() => {}
             Some(_) = readdressed.next() => {}
-            folded = logged.changed(&mut table) => if let Err(error) = folded {
+            Ok(()) = store.changed() => {}
+            folded = follow(&statuses, &host, &mut logged) => if let Err(error) = folded {
                 tracing::debug!("reading the status failed: {error}");
                 let wait = waits.next().expect("the waits are without end");
                 tokio::time::sleep(wait).await;
-                logged = statuses.subscribe_key(&host, Start::Newest);
-                table = Table::default();
+                logged = None;
             },
             _ = every.tick() => due = true,
             () = retried => {}
@@ -183,11 +199,31 @@ fn running(inner: &Weak<Inner>) -> Option<Status> {
     Some(inner.status())
 }
 
+/// Folds `host`'s statuses on `statuses` into `logged` to the next bookmark: from the topic as
+/// it stands where `logged` holds none. Cancel safe: a subscription dropped before it is folded
+/// is made again.
+async fn follow(
+    statuses: &Topic<Status, Log>,
+    host: &Name,
+    logged: &mut Option<Followed<Status, Log>>,
+) -> log::Result<()> {
+    match logged {
+        Some(logged) => logged.changed().await,
+        None => {
+            *logged = Some(statuses.follow_key(host).await?);
+            Ok(())
+        }
+    }
+}
+
 /// Returns whether the newest status of `status`'s host the log holds is `status`: the newer of
 /// its event `logged` folds and the one `published` appended, with its offset.
-fn holds(logged: &Table<Status>, published: Option<&(Offset, Status)>, status: &Status) -> bool {
-    let folded = logged
-        .get(status.host.as_str())
+fn holds(
+    logged: Option<&Table<Status>>,
+    published: Option<&(Offset, Status)>,
+    status: &Status,
+) -> bool {
+    let folded = (logged.and_then(|logged| logged.get(status.host.as_str())))
         .and_then(|event| Some((event.offset, event.value.as_ref()?)));
     let appended = published.map(|(offset, status)| (*offset, status));
     let newest = folded
@@ -198,7 +234,7 @@ fn holds(logged: &Table<Status>, published: Option<&(Offset, Status)>, status: &
 }
 
 /// Publishes each diagnostic `lines` carries on `locket:diagnostic` as `log`'s author.
-pub(crate) async fn publish_diagnostics(mut lines: mpsc::UnboundedReceiver<Diagnostic>, log: Log) {
+pub(crate) async fn publish_diagnostics(mut lines: mpsc::Receiver<Diagnostic>, log: Log) {
     let diagnostics = log.topic::<Diagnostic>();
     while let Some(diagnostic) = lines.recv().await {
         if let Err(error) = diagnostics.publish(&diagnostic).await {

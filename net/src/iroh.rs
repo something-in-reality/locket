@@ -1,23 +1,32 @@
 //! [`Iroh`], an endpoint on iroh: messages and their streams framed on QUIC streams, and the
 //! streams of the other protocols.
 //!
-//! A message is one bidirectional QUIC stream on [`ALPN`]: the caller writes its head (the
-//! message's id, its value and the number of its streams) and finishes; the handler writes its
-//! answer (its value and the number of its streams) and finishes. Each stream a message carries
-//! is a unidirectional QUIC stream of its own, opened by the side that writes it, whose first
-//! bytes name the message's id and the stream's index; then come its chunks, each after its
-//! length, then a length of zero and how it ended. A cut connection ends every stream on it with
-//! [`Error::Cut`] as a [`schema::Error`], and every message awaiting its answer on it with
-//! [`Error::Cut`]. A stream of another protocol is a bidirectional QUIC stream on that
-//! protocol's ALPN. What arrives is handed to the endpoint's [`Inbox`]: a message unanswered there
-//! resets its stream.
+//! The endpoint accepts a connection only from a member ([`Admission`]): iroh's handshake hook
+//! closes any other with [`REFUSED`], and a connection whose peer is no longer a member is closed
+//! at its next stream.
+//!
+//! A message is one bidirectional QUIC stream on [`ALPN`], named by that stream's id: the caller
+//! writes its head (its value and the number of its streams) and finishes; the handler writes its
+//! answer, of the same shape, and finishes. A head is its length, then its postcard. Each stream a
+//! message carries is a unidirectional QUIC stream of its own, opened by the side that writes it,
+//! whose first bytes name the message's stream and the stream's index; then come its chunks, each
+//! after its length, then a length of zero and how it ended. A stream is held until its
+//! message's head is read, and then handed to the message's pipe or stopped. A cut connection
+//! ends every stream on it with [`Error::Cut`] as a [`schema::Error`], and every message awaiting
+//! its answer on it with [`Error::Cut`]. A stream of another protocol is a bidirectional QUIC
+//! stream on that protocol's ALPN. What arrives is handed to the endpoint's [`Inbox`]: a message
+//! unanswered there resets its stream.
+//!
+//! What a member makes the endpoint hold is bounded by QUIC's own limits: [`STREAMS`] streams of
+//! each direction on a connection, and [`WINDOW`] bytes of its heads, read or unread, on each.
+//! A message's head is held, and its handler runs, until it is answered or the caller stops
+//! waiting.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -26,24 +35,29 @@ use futures::stream::{self, BoxStream};
 use futures::{FutureExt as _, StreamExt as _};
 use identity::{EndpointId, RelayUrl};
 use iroh::address_lookup::{self, AddressLookup, EndpointInfo, Item};
-use iroh::endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream, VarInt, presets};
+use iroh::endpoint::{
+    AfterHandshakeOutcome, Connection, ConnectionError, EndpointHooks, QuicTransportConfig,
+    RecvStream, SendStream, Side, StreamId, VarInt, presets,
+};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{EndpointAddr, RelayConfig, RelayMap, RelayMode, TransportAddr, Watcher as _};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
-use crate::endpoint::{Builder, Inbox, Incoming};
+use crate::endpoint::{Admission, Builder, Inbox, Incoming, Members};
 use crate::{BiStream, Error, Message, Result};
 
 /// The ALPN of messages between endpoints.
-const ALPN: &[u8] = b"locket/kernel/3";
+const ALPN: &[u8] = b"locket/kernel/4";
 
 /// The longest a connection to a peer waits.
 const CONNECT: Duration = Duration::from_secs(30);
 
-/// The bytes of a head, an answer or a chunk at most.
-const LIMIT: usize = 64 << 20;
+/// The bytes a peer sends on a connection before it waits for the endpoint to read them, which
+/// is QUIC's receive window; the bytes of the heads read and not yet answered on a connection;
+/// and the bytes of a head or a chunk at most.
+const WINDOW: u32 = 64 << 20;
 
 /// The most streams of each direction a peer holds open on one connection at a time: QUIC's
 /// concurrent stream limit, which iroh leaves at 100. A stream opened past it waits for one to
@@ -51,8 +65,11 @@ const LIMIT: usize = 64 << 20;
 /// stays open.
 const STREAMS: u32 = 4096;
 
-/// The bytes that name a stream: its message's id and its index, little-endian.
+/// The bytes that name a stream: its message's stream id and its index, little-endian.
 const NAME: usize = 12;
+
+/// The QUIC error code a connection from a peer that is no member is closed with.
+const REFUSED: VarInt = VarInt::from_u32(1);
 
 /// An endpoint on iroh.
 pub(crate) struct Iroh {
@@ -60,13 +77,13 @@ pub(crate) struct Iroh {
     /// Accepts messages and the streams of the endpoint's protocols, until it is closed.
     router: Mutex<Option<Router>>,
     inbox: Inbox,
+    /// The peers it accepts connections from.
+    admission: Admission,
     /// The connection of messages to each peer, or its connecting, which the messages to the
     /// peer share.
     peers: Mutex<HashMap<EndpointId, Connecting>>,
     /// The connection of each other protocol to each peer.
     opened: Mutex<HashMap<(EndpointId, Vec<u8>), Connection>>,
-    /// The id of the next message.
-    next: AtomicU64,
 }
 
 impl fmt::Debug for Iroh {
@@ -90,6 +107,7 @@ impl Unconnected {
     /// Returns the error of a connection to `peer` not made.
     fn error(self, peer: EndpointId) -> Error {
         match self {
+            Unconnected::Connect(source) if refused(&*source) => Error::Refused { peer },
             Unconnected::Connect(source) => Error::Connect { peer, source },
             Unconnected::TimedOut => Error::TimedOut {
                 peer,
@@ -103,24 +121,38 @@ impl Unconnected {
 struct Peer {
     connection: Connection,
     streams: Arc<Streams>,
+    /// The bytes of the answers being read on it.
+    window: Arc<Semaphore>,
 }
 
-/// A message's head, as the caller writes it.
+/// A message's head, or its answer's: its value, and the number of its streams.
 #[derive(Debug, Serialize, Deserialize)]
 struct Head {
-    /// Unique among the messages on its connection.
-    id: u64,
     value: Vec<u8>,
-    /// The number of its streams.
     streams: u32,
 }
 
-/// A message's answer, as the handler writes it.
-#[derive(Debug, Serialize, Deserialize)]
-struct Answer {
-    value: Vec<u8>,
-    /// The number of its streams.
-    streams: u32,
+/// The hook that refuses a connection from a peer that is no member, once its handshake names
+/// the peer.
+#[derive(Debug)]
+struct Refuse(Admission);
+
+impl EndpointHooks for Refuse {
+    fn after_handshake<'a>(
+        &'a self,
+        connection: &'a Connection,
+    ) -> impl Future<Output = AfterHandshakeOutcome> + Send + 'a {
+        let admitted = connection.side() == Side::Client || self.0.contains(connection.remote_id());
+        let outcome = if admitted {
+            AfterHandshakeOutcome::Accept
+        } else {
+            AfterHandshakeOutcome::Reject {
+                error_code: REFUSED,
+                reason: b"no member".to_vec(),
+            }
+        };
+        std::future::ready(outcome)
+    }
 }
 
 impl Iroh {
@@ -138,13 +170,16 @@ impl Iroh {
             #[cfg(feature = "test-utils")]
             loopback,
         } = builder;
+        let admission = Admission::default();
         let transport = QuicTransportConfig::builder()
             .max_concurrent_bidi_streams(VarInt::from_u32(STREAMS))
             .max_concurrent_uni_streams(VarInt::from_u32(STREAMS))
+            .receive_window(VarInt::from_u32(WINDOW))
             .build();
         let iroh = iroh::Endpoint::builder(presets::Minimal)
             .secret_key(key)
-            .transport_config(transport);
+            .transport_config(transport)
+            .hooks(Refuse(admission.clone()));
         #[cfg(feature = "test-utils")]
         if let Some(loopback) = loopback {
             let iroh = iroh
@@ -158,7 +193,7 @@ impl Iroh {
                 source: Box::new(source),
             })?;
             loopback.lookup.add_endpoint_info(endpoint.addr());
-            return Ok(Iroh::new(endpoint, alpns));
+            return Ok(Iroh::new(endpoint, alpns, admission));
         }
         let relays = relays(relay.as_ref());
         let iroh = iroh
@@ -174,17 +209,27 @@ impl Iroh {
             port: port.unwrap_or(0),
             source: Box::new(source),
         })?;
-        Ok(Iroh::new(endpoint, alpns))
+        Ok(Iroh::new(endpoint, alpns, admission))
     }
 
-    /// Returns the endpoint on `endpoint`, which accepts messages and the streams of `alpns`.
-    fn new(endpoint: iroh::Endpoint, alpns: &'static [&'static [u8]]) -> Iroh {
+    /// Returns the endpoint on `endpoint`, which accepts messages and the streams of `alpns` from
+    /// the members of `admission`.
+    fn new(
+        endpoint: iroh::Endpoint,
+        alpns: &'static [&'static [u8]],
+        admission: Admission,
+    ) -> Iroh {
         let (arrived, inbox) = Inbox::new();
-        let mut router = Router::builder(endpoint.clone()).accept(ALPN, Messages(arrived.clone()));
+        let messages = Messages {
+            arrived: arrived.clone(),
+            admission: admission.clone(),
+        };
+        let mut router = Router::builder(endpoint.clone()).accept(ALPN, messages);
         for &alpn in alpns {
             let protocol = Protocol {
                 alpn,
                 arrived: arrived.clone(),
+                admission: admission.clone(),
             };
             router = router.accept(alpn, protocol);
         }
@@ -192,15 +237,20 @@ impl Iroh {
             endpoint,
             router: Mutex::new(Some(router.spawn())),
             inbox,
+            admission,
             peers: Mutex::default(),
             opened: Mutex::default(),
-            next: AtomicU64::new(0),
         }
     }
 
     /// Returns the endpoint's id.
     pub(crate) fn id(&self) -> EndpointId {
         self.endpoint.id()
+    }
+
+    /// Accepts connections from the peers `members` contains alone.
+    pub(crate) fn admit(&self, members: impl Members) {
+        self.admission.set(members);
     }
 
     /// Returns the IP addresses the endpoint holds: its interfaces', and those its relays observe
@@ -234,26 +284,41 @@ impl Iroh {
     pub(crate) async fn call(&self, peer: EndpointId, message: Message) -> Result<Message> {
         let connected = self.peer(peer).await.map_err(|error| error.error(peer))?;
         let connection = &connected.connection;
-        let (mut send, mut recv) = connection.open_bi().await.map_err(Error::cut)?;
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let head = Head {
-            id,
+        let head = frame(&Head {
             value: message.value,
             streams: count(&message.streams)?,
+        })?;
+        let opened = connection.open_bi().await;
+        let (mut send, mut recv) = opened.map_err(|source| closed(connection, peer, source))?;
+        let id = send.id();
+        connected.streams.open(id);
+        let sent = async {
+            let written = send.write_all(&head).await;
+            written.map_err(|source| closed(connection, peer, source))?;
+            send.finish()
+                .map_err(|source| closed(connection, peer, source))
         };
-        send.write_all(&encode(&head)).await.map_err(Error::cut)?;
-        send.finish().map_err(Error::cut)?;
+        if let Err(error) = sent.await {
+            connected.streams.read(id, 0);
+            return Err(error);
+        }
         for (index, pipe) in (0..).zip(message.streams) {
             tokio::spawn(send_stream(connection.clone(), id, index, pipe));
         }
-        let answer = recv.read_to_end(LIMIT).await.map_err(Error::cut)?;
-        let answer: Answer = postcard::from_bytes(&answer).map_err(Error::Decode)?;
-        let streams = (0..answer.streams)
-            .map(|index| connected.streams.expect(id, index))
-            .collect();
+        let answer = read_head(&mut recv, &connected.window).await;
+        let (answer, _window) = match answer {
+            Ok(answer) => answer,
+            Err(error) => {
+                connected.streams.read(id, 0);
+                return Err(match error {
+                    Read::Cut(source) => closed(connection, peer, source),
+                    Read::Frame(error) => error,
+                });
+            }
+        };
         Ok(Message {
             value: answer.value,
-            streams,
+            streams: connected.streams.read(id, answer.streams),
         })
     }
 
@@ -269,7 +334,8 @@ impl Iroh {
         let connection = connect(&self.endpoint, peer, alpn)
             .await
             .map_err(|error| error.error(peer))?;
-        let (send, recv) = connection.open_bi().await.map_err(Error::cut)?;
+        let opened = connection.open_bi().await;
+        let (send, recv) = opened.map_err(|source| closed(&connection, peer, source))?;
         self.opened.lock().insert(key, connection);
         Ok(stream(send, recv))
     }
@@ -295,6 +361,7 @@ impl Iroh {
             Ok(Arc::new(Peer {
                 connection,
                 streams,
+                window: window(),
             }))
         }
         .boxed()
@@ -317,8 +384,47 @@ async fn connect(
     }
 }
 
-/// The handler of [`ALPN`]: each message of a connection handed to the endpoint's inbox.
-struct Messages(mpsc::UnboundedSender<Incoming>);
+/// Returns the error of a stream of `connection`, to `peer`, that failed at `source`:
+/// [`Error::Refused`] where the peer closed the connection as from no member, and
+/// [`Error::Cut`] otherwise.
+fn closed(
+    connection: &Connection,
+    peer: EndpointId,
+    source: impl std::error::Error + Send + Sync + 'static,
+) -> Error {
+    match connection.close_reason() {
+        Some(reason) if refused(&reason) => Error::Refused { peer },
+        _ => Error::cut(source),
+    }
+}
+
+/// Returns whether `error`, or an error it is caused by, is a connection the peer closed as
+/// from no member.
+fn refused(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |error| error.source()).any(|error| {
+        matches!(
+            error.downcast_ref::<ConnectionError>(),
+            Some(ConnectionError::ApplicationClosed(close)) if close.error_code == REFUSED
+        )
+    })
+}
+
+/// Closes `connection` as from no member.
+fn refuse(connection: &Connection) {
+    connection.close(REFUSED, b"no member");
+}
+
+/// Returns the bytes of the heads a connection holds: [`WINDOW`].
+fn window() -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(WINDOW as usize))
+}
+
+/// The handler of [`ALPN`]: each message of a member's connection handed to the endpoint's
+/// inbox.
+struct Messages {
+    arrived: mpsc::Sender<Incoming>,
+    admission: Admission,
+}
 
 impl fmt::Debug for Messages {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -328,20 +434,35 @@ impl fmt::Debug for Messages {
 
 impl ProtocolHandler for Messages {
     async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
+        let peer = connection.remote_id();
         let streams = Streams::accept(connection.clone());
+        let window = window();
         while let Ok((send, recv)) = connection.accept_bi().await {
-            let (arrived, connection, streams) =
-                (self.0.clone(), connection.clone(), streams.clone());
-            tokio::spawn(answer(arrived, connection, streams, send, recv));
+            if !self.admission.contains(peer) {
+                refuse(&connection);
+                break;
+            }
+            streams.open(recv.id());
+            let answering = answer(
+                self.arrived.clone(),
+                connection.clone(),
+                streams.clone(),
+                window.clone(),
+                send,
+                recv,
+            );
+            tokio::spawn(answering);
         }
         Ok(())
     }
 }
 
-/// The handler of another protocol: each stream of a connection handed to the endpoint's inbox.
+/// The handler of another protocol: each stream of a member's connection handed to the
+/// endpoint's inbox.
 struct Protocol {
     alpn: &'static [u8],
-    arrived: mpsc::UnboundedSender<Incoming>,
+    arrived: mpsc::Sender<Incoming>,
+    admission: Admission,
 }
 
 impl fmt::Debug for Protocol {
@@ -356,12 +477,16 @@ impl ProtocolHandler for Protocol {
     async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
         let peer = connection.remote_id();
         while let Ok((send, recv)) = connection.accept_bi().await {
+            if !self.admission.contains(peer) {
+                refuse(&connection);
+                break;
+            }
             let incoming = Incoming::BiStream {
                 peer,
                 alpn: self.alpn,
                 stream: stream(send, recv),
             };
-            if self.arrived.send(incoming).is_err() {
+            if self.arrived.send(incoming).await.is_err() {
                 break;
             }
         }
@@ -370,27 +495,25 @@ impl ProtocolHandler for Protocol {
 }
 
 /// Hands `arrived` the message `recv` reads, and writes the answer it is given to `send`,
-/// opening its streams on `connection`. A head that is no frame is answered with none, and a
-/// message not answered resets `send`.
+/// opening its streams on `connection`. The message's head holds its bytes of `window` until it
+/// is answered. A head that is no frame is answered with none; a message not answered resets
+/// `send`; a message whose caller stops waiting is dropped unanswered.
 async fn answer(
-    arrived: mpsc::UnboundedSender<Incoming>,
+    arrived: mpsc::Sender<Incoming>,
     connection: Connection,
     streams: Arc<Streams>,
+    window: Arc<Semaphore>,
     mut send: SendStream,
     mut recv: RecvStream,
 ) {
-    let Ok(head) = recv.read_to_end(LIMIT).await else {
+    let id = recv.id();
+    let Ok((head, _held)) = read_head(&mut recv, &window).await else {
+        streams.read(id, 0);
         return;
     };
-    let Ok(head) = postcard::from_bytes::<Head>(&head) else {
-        return;
-    };
-    let pipes = (0..head.streams)
-        .map(|index| streams.expect(head.id, index))
-        .collect();
     let message = Message {
         value: head.value,
-        streams: pipes,
+        streams: streams.read(id, head.streams),
     };
     let (answer, answered) = oneshot::channel();
     let incoming = Incoming::Message {
@@ -398,28 +521,88 @@ async fn answer(
         message,
         answer,
     };
-    let answered = match arrived.send(incoming) {
-        Ok(()) => answered.await.ok(),
-        Err(_) => None,
+    if arrived.send(incoming).await.is_err() {
+        drop(send.reset(VarInt::from_u32(0)));
+        return;
+    }
+    let stopped = send.stopped();
+    let answered = tokio::select! {
+        answered = answered => answered.ok(),
+        _ = stopped => return,
     };
     let Some(answered) = answered else {
         drop(send.reset(VarInt::from_u32(0)));
         return;
     };
-    let Ok(count) = count(&answered.streams) else {
+    let framed = count(&answered.streams).and_then(|streams| {
+        frame(&Head {
+            value: answered.value,
+            streams,
+        })
+    });
+    let Ok(framed) = framed else {
         drop(send.reset(VarInt::from_u32(0)));
         return;
     };
-    let answer = Answer {
-        value: answered.value,
-        streams: count,
-    };
-    if send.write_all(&encode(&answer)).await.is_err() || send.finish().is_err() {
+    if send.write_all(&framed).await.is_err() || send.finish().is_err() {
         return;
     }
     for (index, pipe) in (0..).zip(answered.streams) {
-        tokio::spawn(send_stream(connection.clone(), head.id, index, pipe));
+        tokio::spawn(send_stream(connection.clone(), id, index, pipe));
     }
+}
+
+/// Why a head was not read.
+enum Read {
+    /// The stream failed.
+    Cut(io::Error),
+    /// Its bytes are past [`WINDOW`] or no frame.
+    Frame(Error),
+}
+
+/// Returns the frame of `head`: its length, little-endian, then its postcard.
+///
+/// # Errors
+///
+/// [`Error::Limit`] where it is past [`WINDOW`].
+fn frame(head: &Head) -> Result<Vec<u8>> {
+    let encoded = encode(head);
+    let length = u32::try_from(encoded.len())
+        .ok()
+        .filter(|length| *length <= WINDOW)
+        .ok_or(Error::Limit {
+            limit: WINDOW as usize,
+        })?;
+    Ok([length.to_le_bytes().as_slice(), &encoded].concat())
+}
+
+/// Reads the head [`frame`] framed from `recv`, once `window` holds its bytes, and returns it with
+/// them.
+async fn read_head(
+    recv: &mut RecvStream,
+    window: &Arc<Semaphore>,
+) -> std::result::Result<(Head, OwnedSemaphorePermit), Read> {
+    let mut length = [0; 4];
+    recv.read_exact(&mut length)
+        .await
+        .map_err(|error| Read::Cut(io::Error::other(error)))?;
+    let length = u32::from_le_bytes(length);
+    if length > WINDOW {
+        return Err(Read::Frame(Error::Limit {
+            limit: WINDOW as usize,
+        }));
+    }
+    let held = window
+        .clone()
+        .acquire_many_owned(length)
+        .await
+        .expect("a connection's window is never closed");
+    let mut bytes = vec![0; length as usize];
+    recv.read_exact(&mut bytes)
+        .await
+        .map_err(|error| Read::Cut(io::Error::other(error)))?;
+    let head = postcard::from_bytes(&bytes).map_err(|error| Read::Frame(Error::Decode(error)))?;
+    Ok((head, held))
 }
 
 /// Returns the number of `streams`.
@@ -434,12 +617,12 @@ fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_stdvec(value).expect("postcard encodes bytes, integers and results of them")
 }
 
-/// Opens a stream on `connection` named by the message `id` and `index`, and writes `pipe` to it
-/// as frames: each chunk as its length and its bytes, then a length of zero and the postcard of
-/// how the pipe ended, to the stream's end.
+/// Opens a stream on `connection` named by the message's stream `id` and `index`, and writes
+/// `pipe` to it as frames: each chunk as its length and its bytes, then a length of zero and the
+/// postcard of how the pipe ended, to the stream's end.
 async fn send_stream(
     connection: Connection,
-    id: u64,
+    id: StreamId,
     index: u32,
     mut pipe: BoxStream<'static, schema::Result<Bytes>>,
 ) {
@@ -447,7 +630,7 @@ async fn send_stream(
         return;
     };
     let mut name = [0; NAME];
-    name[..8].copy_from_slice(&id.to_le_bytes());
+    name[..8].copy_from_slice(&u64::from(id).to_le_bytes());
     name[8..].copy_from_slice(&index.to_le_bytes());
     if send.write_all(&name).await.is_err() {
         return;
@@ -456,7 +639,10 @@ async fn send_stream(
         match pipe.next().await {
             Some(Ok(chunk)) if chunk.is_empty() => {}
             Some(Ok(chunk)) => {
-                let Ok(length) = u32::try_from(chunk.len()) else {
+                let Some(length) = u32::try_from(chunk.len())
+                    .ok()
+                    .filter(|length| *length <= WINDOW)
+                else {
                     drop(send.reset(VarInt::from_u32(0)));
                     return;
                 };
@@ -490,19 +676,20 @@ fn frames(recv: RecvStream) -> BoxStream<'static, schema::Result<Bytes>> {
         if let Err(error) = recv.read_exact(&mut length).await {
             return Some((Err(Error::cut(error).into()), None));
         }
-        let length = u32::from_le_bytes(length) as usize;
-        if length > LIMIT {
-            return Some((Err(Error::Limit { limit: LIMIT }.into()), None));
+        let length = u32::from_le_bytes(length);
+        let limit = WINDOW as usize;
+        if length > WINDOW {
+            return Some((Err(Error::Limit { limit }.into()), None));
         }
         if length == 0 {
-            let ended = match recv.read_to_end(LIMIT).await {
+            let ended = match recv.read_to_end(limit).await {
                 Ok(ended) => postcard::from_bytes::<schema::Result<()>>(&ended)
                     .unwrap_or_else(|error| Err(Error::Decode(error).into())),
                 Err(error) => Err(Error::cut(error).into()),
             };
             return ended.err().map(|error| (Err(error), None));
         }
-        let mut chunk = vec![0; length];
+        let mut chunk = vec![0; length as usize];
         match recv.read_exact(&mut chunk).await {
             Ok(()) => Some((Ok(Bytes::from(chunk)), Some(recv))),
             Err(error) => Some((Err(Error::cut(error).into()), None)),
@@ -511,10 +698,22 @@ fn frames(recv: RecvStream) -> BoxStream<'static, schema::Result<Bytes>> {
     Box::pin(chunks)
 }
 
-/// The streams that arrive on a connection, each held until its message expects it.
+/// The streams that arrive on a connection, each held until its message's head is read.
 struct Streams {
-    /// Each stream by its message's id and its index; `None` once the connection is closed.
-    slots: Mutex<Option<HashMap<(u64, u32), Slot>>>,
+    /// `None` once the connection is closed.
+    slots: Mutex<Option<Slots>>,
+}
+
+/// The streams of a connection, by their message's stream id and their index, and the messages
+/// whose head is unread.
+#[derive(Default)]
+struct Slots {
+    /// Each stream expected, or arrived before its message's head is read.
+    held: BTreeMap<(u64, u32), Slot>,
+    /// The messages opened whose head is unread.
+    unread: BTreeSet<u64>,
+    /// The index of the next bidirectional stream each side opens, by [`Side`].
+    next: [u64; 2],
 }
 
 /// A stream expected, or arrived.
@@ -523,12 +722,21 @@ enum Slot {
     Arrived(RecvStream),
 }
 
+impl Slots {
+    /// Returns whether a stream of the message `id` may arrive before its head is read: the
+    /// message is opened and its head unread, or it is not yet opened.
+    fn unread(&self, id: StreamId) -> bool {
+        let opened = id.index() < self.next[id.initiator() as usize];
+        !opened || self.unread.contains(&u64::from(id))
+    }
+}
+
 impl Streams {
     /// Returns the streams of `connection`, accepting each as it arrives until the connection
     /// closes, which ends each expected stream with an error.
     fn accept(connection: Connection) -> Arc<Streams> {
         let streams = Arc::new(Streams {
-            slots: Mutex::new(Some(HashMap::new())),
+            slots: Mutex::new(Some(Slots::default())),
         });
         let accepting = streams.clone();
         tokio::spawn(async move {
@@ -548,42 +756,80 @@ impl Streams {
         streams
     }
 
-    /// Hands `recv`, the stream `index` of the message `id`, to the pipe that expects it, or
-    /// holds it until one does.
+    /// Records the message of the bidirectional stream `id` opened, its head unread.
+    fn open(&self, id: StreamId) {
+        if let Some(slots) = self.slots.lock().as_mut() {
+            let next = &mut slots.next[id.initiator() as usize];
+            *next = (*next).max(id.index() + 1);
+            slots.unread.insert(u64::from(id));
+        }
+    }
+
+    /// Hands `recv`, the stream `index` of the message `id`, to the pipe that expects it; holds
+    /// it where the message's head is unread; and stops it otherwise.
     fn arrive(&self, id: u64, index: u32, recv: RecvStream) {
         let mut slots = self.slots.lock();
         let Some(slots) = slots.as_mut() else {
             return;
         };
-        match slots.remove(&(id, index)) {
+        match slots.held.remove(&(id, index)) {
             Some(Slot::Expected(sender)) => drop(sender.send(recv)),
-            _ => {
-                slots.insert((id, index), Slot::Arrived(recv));
+            Some(Slot::Arrived(_)) => {}
+            None => {
+                let Ok(message) = VarInt::from_u64(id).map(StreamId::from) else {
+                    return;
+                };
+                if slots.unread(message) {
+                    slots.held.insert((id, index), Slot::Arrived(recv));
+                }
             }
         }
     }
 
-    /// Returns the pipe of the stream `index` of the message `id`, which reads it once it
-    /// arrives, and ends with an error where the connection closes first.
-    fn expect(&self, id: u64, index: u32) -> BoxStream<'static, schema::Result<Bytes>> {
-        let (sender, receiver) = oneshot::channel();
-        if let Some(slots) = self.slots.lock().as_mut() {
-            match slots.remove(&(id, index)) {
-                Some(Slot::Arrived(recv)) => drop(sender.send(recv)),
-                _ => {
-                    slots.insert((id, index), Slot::Expected(sender));
+    /// Records the head of the message `id` read, stating `count` streams, and returns the pipe
+    /// of each: it reads the stream once it arrives, and ends with an error where the connection
+    /// closes first. Each other stream of the message held is stopped.
+    fn read(&self, id: StreamId, count: u32) -> Vec<BoxStream<'static, schema::Result<Bytes>>> {
+        let id = u64::from(id);
+        let mut slots = self.slots.lock();
+        let receivers: Vec<_> = (0..count)
+            .map(|index| {
+                let (sender, receiver) = oneshot::channel();
+                if let Some(slots) = slots.as_mut() {
+                    match slots.held.remove(&(id, index)) {
+                        Some(Slot::Arrived(recv)) => drop(sender.send(recv)),
+                        _ => {
+                            slots.held.insert((id, index), Slot::Expected(sender));
+                        }
+                    }
                 }
+                receiver
+            })
+            .collect();
+        if let Some(slots) = slots.as_mut() {
+            slots.unread.remove(&id);
+            let unclaimed = slots.held.range((id, count)..=(id, u32::MAX));
+            let unclaimed: Vec<_> = unclaimed.map(|(key, _)| *key).collect();
+            for key in unclaimed {
+                slots.held.remove(&key);
             }
         }
-        let chunks = stream::once(receiver).flat_map(|received| match received {
-            Ok(recv) => frames(recv).left_stream(),
-            Err(_) => {
-                let closed = io::Error::new(io::ErrorKind::ConnectionAborted, "closed");
-                stream::iter([Err(Error::cut(closed).into())]).right_stream()
-            }
-        });
-        Box::pin(chunks)
+        drop(slots);
+        receivers.into_iter().map(pipe).collect()
     }
+}
+
+/// Returns the pipe of the stream `receiver` is handed, which reads it once it arrives, and ends
+/// with an error where the connection closes first.
+fn pipe(receiver: oneshot::Receiver<RecvStream>) -> BoxStream<'static, schema::Result<Bytes>> {
+    let chunks = stream::once(receiver).flat_map(|received| match received {
+        Ok(recv) => frames(recv).left_stream(),
+        Err(_) => {
+            let closed = io::Error::new(io::ErrorKind::ConnectionAborted, "closed");
+            stream::iter([Err(Error::cut(closed).into())]).right_stream()
+        }
+    });
+    Box::pin(chunks)
 }
 
 /// Returns the stream of one QUIC stream's halves.
@@ -641,4 +887,71 @@ impl Default for Loopback {
 /// Returns the IP addresses of `addr`.
 fn ips(addr: &EndpointAddr) -> BTreeSet<IpAddr> {
     addr.ip_addrs().map(SocketAddr::ip).collect()
+}
+
+#[cfg(all(test, feature = "test-utils"))]
+mod tests {
+    use std::assert_matches;
+
+    use identity::SecretKey;
+
+    use super::*;
+
+    /// Returns an endpoint on `loopback` under the key of `byte`, which admits `members`.
+    async fn bound(loopback: &Loopback, byte: u8, members: impl Members) -> Iroh {
+        let key = SecretKey::from_bytes(&[byte; 32]);
+        let builder = crate::Endpoint::builder(key).loopback(loopback);
+        let iroh = Iroh::bind(builder).await.expect("the endpoint binds");
+        iroh.admit(members);
+        iroh
+    }
+
+    /// Answers each message `iroh` takes with its own value.
+    fn echo(iroh: Arc<Iroh>) {
+        tokio::spawn(async move {
+            while let Some(incoming) = iroh.accept().await {
+                if let Incoming::Message {
+                    message, answer, ..
+                } = incoming
+                {
+                    drop(answer.send(Message::from(message.value)));
+                }
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn a_peer_that_is_no_member_is_refused_at_the_connection() {
+        let loopback = Loopback::default();
+        let a = bound(&loopback, 1, |_| false).await;
+        let b = Arc::new(bound(&loopback, 2, |_| false).await);
+        echo(b.clone());
+        let refused = a.call(b.id(), Message::from(vec![1])).await;
+        assert_matches!(refused, Err(Error::Refused { peer }) if peer == b.id());
+        let member = a.id();
+        b.admit(move |peer| peer == member);
+        let called = a.call(b.id(), Message::from(vec![1])).await;
+        assert_matches!(called, Ok(Message { value, .. }) if value == [1]);
+    }
+
+    #[tokio::test]
+    async fn a_members_stream_that_no_message_claims_is_not_held() {
+        let loopback = Loopback::default();
+        let a = bound(&loopback, 1, |_| false).await;
+        let member = a.id();
+        let b = Arc::new(bound(&loopback, 2, move |peer| peer == member).await);
+        echo(b.clone());
+        let called = a.call(b.id(), Message::from(vec![1])).await;
+        assert_matches!(called, Ok(_));
+        let Ok(peer) = a.peer(b.id()).await else {
+            panic!("the connection is open");
+        };
+        let answered = StreamId::new(Side::Client, iroh::endpoint::Dir::Bi, 0);
+        let mut send = peer.connection.open_uni().await.expect("a stream opens");
+        let mut name = [0; NAME];
+        name[..8].copy_from_slice(&u64::from(answered).to_le_bytes());
+        send.write_all(&name).await.expect("the name is written");
+        let stopped = tokio::time::timeout(Duration::from_secs(10), send.stopped()).await;
+        assert_matches!(stopped, Ok(Ok(Some(_))));
+    }
 }

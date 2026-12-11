@@ -5,8 +5,8 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use futures::StreamExt as _;
-use schema::log::Item;
-use schema::{Principal, TopicName};
+use schema::log::{Item, Log as _};
+use schema::{Principal, TopicName, Transient as _};
 use tokio::sync::oneshot;
 use wasmtime::StoreContextMut;
 use wasmtime::component::{
@@ -14,7 +14,7 @@ use wasmtime::component::{
 };
 
 use super::{Served, View};
-use crate::{Conflict, Error, Offset, Put, Record, Start, Subscription, When};
+use crate::{Conflict, Error, Offset, Put, Record, Start, When};
 
 #[allow(
     unreachable_pub,
@@ -82,16 +82,14 @@ impl<T: Send + 'static> wit::HostWithStore<T> for Served {
             Ok(topic) => topic,
             Err(error) => return Ok(Err(Refusal::Reject(error.to_string()))),
         };
-        let mut subscription = log.subscribe(&topic, key.as_deref(), start.into());
-        let first = match subscription.next().await {
-            Some(Ok(first)) => first,
-            Some(Err(error)) => return Ok(Err(refused(&error))),
-            None => return Ok(Err(Refusal::Reject(String::from("the subscription ended")))),
+        let subscription = match log.subscribe(&topic, key.as_deref(), start.into()).await {
+            Ok(subscription) => subscription,
+            Err(error) => return Ok(Err(refused(&error))),
         };
         let (ended, end) = oneshot::channel();
         let items = Items {
             subscription,
-            ready: Some(first.into()),
+            ready: None,
             ended: Some(ended),
         };
         let subscribed = accessor.with(|mut store| -> wasmtime::Result<_> {
@@ -108,9 +106,8 @@ impl<T: Send + 'static> wit::HostWithStore<T> for Served {
 /// A subscription as the `stream<item>` an importer reads: one item a read, and the error that
 /// ends it sent to the stream's future.
 struct Items {
-    subscription: Subscription,
-    /// The next item, read before the importer takes it: the first, which shows the
-    /// subscription admitted, and one a read of no item waits for.
+    subscription: crate::Items,
+    /// The next item, read before the importer takes it: one a read of no item waits for.
     ready: Option<wit::Item>,
     ended: Option<oneshot::Sender<End>>,
 }
@@ -191,7 +188,6 @@ impl From<Principal> for wit::Principal {
                 host: placement.host.to_string(),
             }),
             Principal::Operator => wit::Principal::Operator,
-            Principal::Anonymous => wit::Principal::Anonymous,
         }
     }
 }

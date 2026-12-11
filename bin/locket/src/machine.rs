@@ -107,9 +107,9 @@ pub enum Unset {
 impl Machine {
     /// Returns the machine this process runs on: its node name and system, the working
     /// directory, `$LOCKET_KEY_FILE` or `~/.config/locket/key`, `$USER`, `/`, `$XDG_STATE_HOME`
-    /// or `~/.local/state`, the release `LOCKET_COMPONENTS` and `LOCKET_FLAKE` name, the
-    /// system's programs, a kernel on iroh, and standard input, output and error. A part the
-    /// environment does not state is [`Unset`].
+    /// or `~/.local/state`, the release `LOCKET_COMPONENTS` names, the system's programs, a
+    /// kernel on iroh, and standard input, output and error. A part the environment does not
+    /// state is [`Unset`].
     #[must_use]
     pub fn this() -> Machine {
         let uname = rustix::system::uname();
@@ -241,17 +241,13 @@ fn state() -> Result<PathBuf, Unset> {
 }
 
 /// Returns the release this build of `locket` is installed with: the components of the
-/// directory `LOCKET_COMPONENTS` names, and the flake `LOCKET_FLAKE` names, each as built or else
-/// as set.
+/// directory `LOCKET_COMPONENTS` names, as built or else as set.
 fn release() -> Result<Release, Unset> {
     let components = option_env!("LOCKET_COMPONENTS")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("LOCKET_COMPONENTS").map(PathBuf::from))
         .ok_or(Unset::Release)?;
-    let flake = option_env!("LOCKET_FLAKE")
-        .map(str::to_owned)
-        .or_else(|| std::env::var("LOCKET_FLAKE").ok());
-    Ok(Release { components, flake })
+    Ok(Release { components })
 }
 
 /// The process's standard input, output and error. Output and error are written in colour where

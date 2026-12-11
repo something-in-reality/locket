@@ -17,7 +17,7 @@ use object_store::path::Path;
 use object_store::{GetOptions, GetRange, ObjectStoreExt as _, WriteMultipart};
 use schema::object::Hash;
 use schema::object::{Object, Read, Write};
-use schema::{Name, native::Request as _};
+use schema::{Name, ParseError, native::Request as _};
 use tokio::io::AsyncRead;
 use tokio::sync::oneshot;
 use tokio_util::io::StreamReader;
@@ -47,10 +47,7 @@ impl Shared {
         for host in self.others() {
             match self.remote(&host, &object.hash, span).await {
                 Ok(chunks) => return Ok(StreamReader::new(verified(chunks, object, span))),
-                Err(error) => {
-                    let transient = error.is_transient();
-                    tried.push((host, schema::Error::of(&error, transient)));
-                }
+                Err(error) => tried.push((host, error.into())),
             }
         }
         Err(Error::Unavailable {
@@ -188,7 +185,9 @@ impl Shared {
         let answered = answered.map_err(remote)?;
         let (hash, size): (String, u64) =
             schema::decode(&answered.value).map_err(|error| remote(error.into()))?;
-        let hash = hash.parse().map_err(remote)?;
+        let hash = hash
+            .parse()
+            .map_err(|error: ParseError| remote(error.into()))?;
         Ok(Object { hash, size })
     }
 }

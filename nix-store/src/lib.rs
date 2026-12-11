@@ -1,11 +1,13 @@
 //! What the nix components share: nix's command line and log, a store path moved between hosts
 //! as nix's own export format, and a host switched to the declaration.
 //!
-//! - [`store`]: the host's store through `nix-store`, as `locket:nix/store` reads and adds it,
-//!   what a host fetches through another's, and the links that root what a component keeps.
+//! - [`store`]: the host's store through `nix-store`, as `locket:nix/store` and `locket:nix/copy`
+//!   read and add to it, what a host fetches through another's, and the links that root what a
+//!   component keeps.
 //! - [`log`]: nix's command line, and its standard error under `--log-format internal-json`: what
 //!   a build reports, and what a failure reports.
-//! - [`system`]: what switching a host to the declaration shares.
+//! - [`system`]: a host switched to the declaration: one round over each platform's own
+//!   observation, pure `next` and steps.
 //! - [`reconcile`]: a controller's `wasi:cli/run`, a round of work toward each declaration as it
 //!   becomes the newest.
 //!
@@ -33,8 +35,8 @@ use std::pin::pin;
 use std::sync::Arc;
 
 use futures::future::{Either, select};
-use locket::schema::Report;
 use locket::schema::declaration::Declaration;
+use locket::schema::{Report, Transient as _};
 use locket::{declarations, retry};
 
 pub use error::{Error, Result};

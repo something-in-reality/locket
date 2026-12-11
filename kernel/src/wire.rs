@@ -2,9 +2,15 @@
 //!
 //! A request is one message: its value the postcard of its [`Head`] and its values, and its
 //! streams the request's. Its answer is the postcard of the values, or of the target's error, and
-//! the response's streams. Beside requests, the endpoint accepts the streams of the log's protocol,
-//! from a member alone: a stream of the log's is from `log` of the host the
-//! declaration lists with the peer's key, or from the operator.
+//! the response's streams. Beside requests, the endpoint accepts the streams of the log's protocol:
+//! a stream of the log's is from `log` of the host the declaration lists with the peer's key, or
+//! from the operator.
+//!
+//! The endpoint accepts a connection from a member alone ([`Members`]): an endpoint whose key the
+//! declaration the kernel applies lists, or the locket's key, which alone is a member of a kernel
+//! that holds no declaration. A request is handled until it is answered or its sender stops
+//! waiting, so the requests a member has the kernel handle are the streams its connection
+//! holds.
 
 use std::sync::Weak;
 
@@ -67,10 +73,22 @@ pub(crate) async fn call(
     })
 }
 
+/// The members of a kernel's locket, as the declaration it applies lists them: what its endpoint
+/// accepts connections from.
+pub(crate) struct Members(pub(crate) Weak<Inner>);
+
+impl net::Members for Members {
+    fn contains(&self, peer: EndpointId) -> bool {
+        let kernel = Name::from_static(native::KERNEL);
+        let inner = self.0.upgrade();
+        inner.is_some_and(|inner| inner.principal(peer, &kernel).is_some())
+    }
+}
+
 /// Hands each request that arrives at `endpoint` to the kernel `inner`, with the peer's
-/// principal, and each stream of the log's protocol from a member to its `log`. Returns once
-/// the endpoint is closed or the kernel dropped, and ends each request and stream it handed on
-/// then: what the kernel holds for them is released as it stops.
+/// principal, and each stream of the log's protocol to its `log`. Returns once the endpoint is
+/// closed or the kernel dropped, and ends each request and stream it handed on then: what the
+/// kernel holds for them is released as it stops.
 pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
     let mut handed = JoinSet::new();
     while let Some(incoming) = endpoint.accept().await {
@@ -82,16 +100,20 @@ pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
             Incoming::Message {
                 peer,
                 message,
-                answer,
+                mut answer,
             } => {
                 handed.spawn(async move {
-                    let answered = answered(&inner, peer, message).await;
-                    drop(answer.send(answered));
+                    let answered = tokio::select! {
+                        answered = answered(&inner, peer, message) => Some(answered),
+                        () = answer.closed() => None,
+                    };
+                    if let Some(answered) = answered {
+                        drop(answer.send(answered));
+                    }
                 });
             }
-            Incoming::BiStream { peer, alpn, stream } if inner.member(peer) => {
-                if alpn == log::ALPN {
-                    let from = inner.principal(peer, &Name::from_static(native::LOG));
+            Incoming::BiStream { peer, alpn, stream } if alpn == log::ALPN => {
+                if let Some(from) = inner.principal(peer, &Name::from_static(native::LOG)) {
                     let log = inner.natives.log.clone();
                     handed.spawn(async move { log.serve(from, stream).await });
                 }

@@ -14,7 +14,6 @@ workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-parking_lot.workspace = true
 locket.workspace = true
 nix-store.workspace = true
 wit-bindgen.workspace = true

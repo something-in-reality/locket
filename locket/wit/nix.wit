@@ -1,8 +1,7 @@
-package locket:nix@1.0.0;
+package locket:nix@2.0.0;
 
-/// A nix store: what it holds, read and added as `nix-store --export` writes it. A builder's
-/// `nix` exports it; each host's `nixos` or `nix-darwin` fetches through it what its own store
-/// lacks.
+/// A nix store: what it holds, read as `nix-store --export` writes it. A builder's `nix` exports
+/// it; each host's `nixos` or `nix-darwin` fetches through it what its own store lacks.
 interface store {
     use locket:component/types@1.0.0.{error};
 
@@ -23,6 +22,14 @@ interface store {
 
     /// Returns `paths`, each after the paths it refers to.
     %export: async func(paths: list<store-path>) -> result<exported, error>;
+}
+
+/// A nix store that takes store objects copied to it, as `nix copy --to` copies them. A builder's
+/// `nix` exports it, and no component imports it: the operator alone copies to a builder the
+/// derivations it builds.
+interface copy {
+    use locket:component/types@1.0.0.{error};
+    use store.{exported};
 
     /// Adds each store object of `content` the store does not hold.
     %import: async func(content: exported) -> result<_, error>;

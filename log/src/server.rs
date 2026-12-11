@@ -210,11 +210,6 @@ impl Server {
         }
     }
 
-    /// Returns whether this host's store is a voter of the log: a member a majority counts.
-    pub(crate) fn votes(&self) -> bool {
-        self.inner.votes()
-    }
-
     /// Returns what the server holds, which its host's clients reach it by.
     pub(crate) fn downgrade(&self) -> Weak<Inner> {
         Arc::downgrade(&self.inner)
@@ -575,7 +570,7 @@ impl Inner {
                 };
                 encode(&identified)
             }
-            Ok(Request::Append { author, puts }) if from.vouches(&author) => {
+            Ok(Request::Append { author, puts }) if vouches(from, &author) => {
                 self.operate(&author, puts, true).await
             }
             Ok(Request::Append { author, .. }) => {
@@ -696,6 +691,7 @@ impl Inner {
     ) -> Result<Result<Offset, Conflict>, Failure> {
         for put in &puts {
             self.granted(author, &put.topic, Mode::Write)?;
+            self.writes(author, put)?;
             let (key, value) = (put.key.len(), put.value.as_ref().map_or(0, Vec::len));
             if key > MAX_KEY {
                 let reason = format!("key of {key} bytes exceeds {MAX_KEY}");
@@ -754,11 +750,6 @@ impl Inner {
         Failure::Leaderless(format!("`{}` does not lead", self.member.host))
     }
 
-    /// Returns whether this host's store is a voter of the log.
-    pub(crate) fn votes(&self) -> bool {
-        self.raft.voter_ids().any(|voter| voter == self.member)
-    }
-
     /// Returns the leader this store knows once it knows one, or `None` once [`DEADLINE`] has
     /// passed without one.
     ///
@@ -783,6 +774,30 @@ impl Inner {
             topic: topic.clone(),
             how,
         })
+    }
+
+    /// Returns [`Failure::KeyDenied`] unless the declaration lets `author` write `put`'s key;
+    /// no declaration lets nobody.
+    fn writes(&self, author: &Principal, put: &Put) -> Result<(), Failure> {
+        let declaration = self.hosts.declaration();
+        if declaration.is_some_and(|declaration| declaration.writes(author, &put.topic, &put.key)) {
+            return Ok(());
+        }
+        Err(Failure::KeyDenied {
+            author: author.clone(),
+            topic: put.topic.clone(),
+            key: put.key.clone(),
+        })
+    }
+}
+
+/// Returns whether a request from `from` may act as `author`: a component's for any component of
+/// its own host, the operator's for the operator.
+fn vouches(from: &Principal, author: &Principal) -> bool {
+    match (from, author) {
+        (Principal::Component(from), Principal::Component(author)) => from.host == author.host,
+        (Principal::Operator, Principal::Operator) => true,
+        _ => false,
     }
 }
 
@@ -889,6 +904,27 @@ mod tests {
         Member {
             host: host.to_owned(),
             store: id,
+        }
+    }
+
+    #[test]
+    fn a_component_vouches_only_for_its_own_host() {
+        let on = |component: &'static str, host: &'static str| {
+            Principal::Component(Placement {
+                component: Name::from_static(component),
+                host: Name::from_static(host),
+            })
+        };
+        let site = on("site", "cloud");
+        for (from, author, vouched) in [
+            (&site, on("site", "cloud"), true),
+            (&site, on(LOG, "cloud"), true),
+            (&site, on("site", "guest"), false),
+            (&site, Principal::Operator, false),
+            (&Principal::Operator, Principal::Operator, true),
+            (&Principal::Operator, site.clone(), false),
+        ] {
+            assert_eq!(vouches(from, &author), vouched, "{from} as {author}");
         }
     }
 

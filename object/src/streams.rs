@@ -18,11 +18,13 @@ use wasmtime::component::{
     Destination, FutureConsumer, Lift, Source, StreamConsumer, StreamProducer, StreamResult,
 };
 
+use crate::link::Refusal;
+
 /// The bytes a read into a guest's buffer, a write from it, or a chunk of content takes at most.
 pub(crate) const CHUNK: usize = 64 * 1024;
 
 /// How a stream ended: `ok`, or why it is incomplete.
-pub(crate) type End = Result<(), String>;
+pub(crate) type End = Result<(), Refusal>;
 
 /// Returns the chunks `reader` yields, which end where `ended` resolves `ok`, and the receiver of
 /// why they are incomplete otherwise: a read that fails, or a writer's future that resolves `err`
@@ -39,7 +41,9 @@ pub(crate) fn content<R: AsyncRead + Send + 'static>(
     let chunks = ReaderStream::with_capacity(reader, CHUNK).map(|chunk| chunk.map_err(failure));
     let end = futures::stream::once(async move {
         let dropped = || Err("the value's future was dropped".to_owned());
-        ended.await.unwrap_or_else(|_| dropped())
+        ended
+            .await
+            .map_or_else(|_| dropped(), |end| end.map_err(reason))
     });
     let end = end.filter_map(|end| std::future::ready(end.err().map(Err)));
     let items = chunks.chain(end).boxed();
@@ -63,6 +67,13 @@ pub(crate) fn content<R: AsyncRead + Send + 'static>(
 /// Returns why a read failed.
 fn failure(error: io::Error) -> String {
     error.to_string()
+}
+
+/// Returns why a guest's value is incomplete, as its future resolved.
+fn reason(refusal: Refusal) -> String {
+    match refusal {
+        Refusal::Retry(reason) | Refusal::Reject(reason) => reason,
+    }
 }
 
 /// A stream's producer that reads from `R` into the reader's buffer until its end or its first
@@ -116,7 +127,7 @@ impl<D, R: AsyncRead + Send + 'static> StreamProducer<D> for ReadProducer<R> {
                 destination.mark_written(read);
                 Poll::Ready(Ok(StreamResult::Completed))
             }
-            Poll::Ready(Err(error)) => self.end(Err(error.to_string())),
+            Poll::Ready(Err(error)) => self.end(Err(Refusal::Retry(error.to_string()))),
             Poll::Pending if finish => Poll::Ready(Ok(StreamResult::Cancelled)),
             Poll::Pending => Poll::Pending,
         }

@@ -11,7 +11,7 @@ use postcard_schema::schema::NamedType;
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
-use crate::{Error, Result};
+use crate::ParseError;
 
 /// The longest topic, in bytes: with the prefix of its keyspace in the log's store,
 /// `<generation>.topic.`, fjall's 255.
@@ -124,18 +124,18 @@ const fn is_major(bytes: &[u8], start: usize) -> bool {
 }
 
 impl FromStr for TopicName {
-    type Err = Error;
+    type Err = ParseError;
 
     /// Parses a topic.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] where the text is not a package's name at most 228 bytes long.
-    fn from_str(text: &str) -> Result<TopicName> {
+    /// Returns [`ParseError`] where the text is not a package's name at most 228 bytes long.
+    fn from_str(text: &str) -> Result<TopicName, ParseError> {
         if is_topic(text.as_bytes()) {
             Ok(TopicName(Cow::Owned(text.to_owned())))
         } else {
-            Err(Error::Reject(format!("invalid topic `{text}`")))
+            Err(ParseError::new("topic", text))
         }
     }
 }
@@ -200,21 +200,17 @@ impl fmt::Display for Retention {
 }
 
 impl FromStr for Retention {
-    type Err = Error;
+    type Err = ParseError;
 
     /// Parses the value of `retention`: `forever`, or a period as jiff writes a span:
     /// `30 days`, `720h`.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] for other text, and for a period that is not a positive whole
+    /// Returns [`ParseError`] for other text, and for a period that is not a positive whole
     /// number of seconds.
-    fn from_str(text: &str) -> Result<Retention> {
-        let refused = || {
-            Error::Reject(format!(
-                "expected `forever` or a period, as `30 days`, found `{text}`"
-            ))
-        };
+    fn from_str(text: &str) -> Result<Retention, ParseError> {
+        let refused = || ParseError::new("retention: `forever` or a period, as `30 days`", text);
         if text == "forever" {
             return Ok(Retention::Forever);
         }
@@ -266,17 +262,23 @@ mod tests {
             "a:b:c",
             long.as_str(),
         ] {
-            assert_matches!(refused.parse::<TopicName>(), Err(Error::Reject(_)));
+            assert_matches!(refused.parse::<TopicName>(), Err(ParseError { .. }));
         }
     }
 
     #[test]
     fn a_retention_is_forever_compact_or_a_positive_period() {
-        assert_eq!("forever".parse(), Ok(Retention::Forever));
-        assert_eq!("30 days".parse(), Ok(Retention::Period(2_592_000)));
-        assert_eq!("720h".parse(), Ok(Retention::Period(2_592_000)));
+        assert_matches!("forever".parse::<Retention>(), Ok(Retention::Forever));
+        assert_matches!(
+            "30 days".parse::<Retention>(),
+            Ok(Retention::Period(2_592_000))
+        );
+        assert_matches!(
+            "720h".parse::<Retention>(),
+            Ok(Retention::Period(2_592_000))
+        );
         for refused in ["0s", "-1 day", "a month or so"] {
-            assert_matches!(refused.parse::<Retention>(), Err(Error::Reject(_)));
+            assert_matches!(refused.parse::<Retention>(), Err(ParseError { .. }));
         }
     }
 

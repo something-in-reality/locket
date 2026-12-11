@@ -1,7 +1,7 @@
 //! Exports `test:probe/probe`: each function uses one import of the world and answers what the
 //! import answered, its error as the import's own type.
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use bindings::{exports, locket, wasi, wit_future, wit_stream};
 use exports::test::probe::probe::Guest;
@@ -18,8 +18,9 @@ use wasi::filesystem::types::{
     DescriptorFlags, ErrorCode as FilesystemError, OpenFlags, PathFlags,
 };
 use wasi::http::types::{ErrorCode as HttpError, Fields, Method, Request, Scheme};
+use wasi::sockets::ip_name_lookup::{self, ErrorCode as LookupError};
 use wasi::sockets::types::{
-    ErrorCode as SocketError, IpAddressFamily, IpSocketAddress, Ipv4SocketAddress,
+    ErrorCode as SocketError, IpAddress, IpAddressFamily, IpSocketAddress, Ipv4SocketAddress,
     Ipv6SocketAddress, TcpSocket,
 };
 use wit_bindgen::{StreamReader, StreamResult};
@@ -62,6 +63,16 @@ fn address(text: &str) -> Result<IpSocketAddress, Error> {
     })
 }
 
+/// Returns `address`, as `wasi:sockets` gives it, as text.
+fn text(address: IpAddress) -> String {
+    match address {
+        IpAddress::Ipv4((a, b, c, d)) => Ipv4Addr::new(a, b, c, d).to_string(),
+        IpAddress::Ipv6((a, b, c, d, e, f, g, h)) => {
+            Ipv6Addr::new(a, b, c, d, e, f, g, h).to_string()
+        }
+    }
+}
+
 /// Returns a new TCP socket of the family of `address`.
 fn socket(address: &IpSocketAddress) -> Result<TcpSocket, SocketError> {
     let family = match address {
@@ -84,16 +95,16 @@ async fn drain(mut stream: StreamReader<u8>) -> Vec<u8> {
 }
 
 /// Returns the end of an object's value whose future was dropped unwritten.
-fn unfinished() -> Result<(), String> {
-    Err("the value is unfinished".to_owned())
+fn unfinished() -> Result<(), Error> {
+    Err(Error::Reject("the value is unfinished".to_owned()))
 }
 
 /// Writes `content` as the object `id`: its stream ends, and its future is `ok` where `finished`
 /// and dropped unwritten otherwise.
-async fn write_object(id: ObjectId, content: Vec<u8>, finished: bool) -> Result<(), String> {
+async fn write_object(id: ObjectId, content: Vec<u8>, finished: bool) -> Result<(), Error> {
     let container = blobstore::get_container(id.container).await?;
     let (mut stream, value) = wit_stream::new::<u8>();
-    let (end, ended) = wit_future::new::<Result<(), String>>(unfinished);
+    let (end, ended) = wit_future::new::<Result<(), Error>>(unfinished);
     let write = async move {
         stream.write_all(content).await;
         drop(stream);
@@ -205,6 +216,18 @@ impl Guest for Probe {
         })
     }
 
+    async fn resolve(name: String) -> Result<Result<Vec<String>, LookupError>, Error> {
+        let resolved = ip_name_lookup::resolve_addresses(name).await;
+        Ok(resolved.map(|addresses| addresses.into_iter().map(text).collect()))
+    }
+
+    async fn write_stderr(lines: Vec<String>) -> Result<(), Error> {
+        for line in lines {
+            eprintln!("{line}");
+        }
+        Ok(())
+    }
+
     async fn settings() -> Result<Result<Vec<(String, String)>, config::Error>, Error> {
         Ok(config::get_all())
     }
@@ -279,7 +302,7 @@ impl Guest for Probe {
         id: ObjectId,
         content: Vec<u8>,
         finished: bool,
-    ) -> Result<Result<(), String>, Error> {
+    ) -> Result<Result<(), Error>, Error> {
         Ok(write_object(id, content, finished).await)
     }
 
@@ -288,7 +311,7 @@ impl Guest for Probe {
         start: u64,
         end: u64,
         replacement: Option<Vec<u8>>,
-    ) -> Result<Result<Vec<u8>, String>, Error> {
+    ) -> Result<Result<Vec<u8>, Error>, Error> {
         let read = async {
             let container = blobstore::get_container(id.container.clone()).await?;
             let (stream, ended) = container.get_data(id.object.clone(), start, end).await?;
@@ -305,18 +328,18 @@ impl Guest for Probe {
     async fn copy_object(
         source: ObjectId,
         destination: ObjectId,
-    ) -> Result<Result<(), String>, Error> {
+    ) -> Result<Result<(), Error>, Error> {
         Ok(blobstore::copy_object(source, destination).await)
     }
 
     async fn move_object(
         source: ObjectId,
         destination: ObjectId,
-    ) -> Result<Result<(), String>, Error> {
+    ) -> Result<Result<(), Error>, Error> {
         Ok(blobstore::move_object(source, destination).await)
     }
 
-    async fn delete_object(id: ObjectId) -> Result<Result<(), String>, Error> {
+    async fn delete_object(id: ObjectId) -> Result<Result<(), Error>, Error> {
         let deleted = async {
             let container = blobstore::get_container(id.container).await?;
             container.delete_object(id.object).await

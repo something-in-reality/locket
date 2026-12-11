@@ -1,18 +1,17 @@
 //! `nixos`: switches a NixOS host to the system the declaration states, with a rollback that
 //! reverts a switch not confirmed, and confirms each counted boot of the host.
 //!
-//! Its `wasi:cli/run` subscribes to `locket:declaration@3` ([`nix_store::reconcile`]). For each
-//! declaration that becomes the newest it subscribes to its host's switches on `locket:switch@3`
-//! ([`Switches`]), reads what is due of the newest ([`system::target`]), and observes the host:
-//! the systems its links name, its boot id and the assessment of its boot, the rollback's units
-//! and the one that confirms a counted boot, and the layouts of the system it runs and of the one
-//! switched to. It takes the step [`switch::next`] returns through `proc`, and observes again,
-//! until there is none. Each switch it publishes is conditional on the newest it folded. A step that fails for good is the switch's
-//! failure, published with what the program wrote last. A switch first fetches what the
-//! declaration places on the host, from nix's substituters and then the builder: a fetch that may
-//! pass is taken again after a backoff, the switch still `Fetching`, and a builder's refusal ends
-//! it. A confirmation that fails ends the round and publishes nothing: the boot it would have
-//! confirmed falls back.
+//! Its `wasi:cli/run` subscribes to `locket:declaration@3` ([`nix_store::reconcile`]), and for
+//! each declaration that becomes the newest switches the host as [`system::switch`] does, on the
+//! platform [`Nixos`]. It observes the host: the systems its links name, its boot id and the
+//! assessment of its boot, the rollback's units and the one that confirms a counted boot, and
+//! the layouts of the system it runs and of the one switched to; takes the step [`switch::next`]
+//! returns through `proc`; and observes again, until there is none. A step that fails for good is
+//! the switch's failure, published with what the program wrote last. A switch first fetches what
+//! the declaration places on the host, from nix's substituters and then the builder: a fetch that
+//! may pass is taken again after a backoff, the switch still `Fetching`, and a builder's refusal
+//! ends it. A confirmation that fails ends the round and publishes nothing: the boot it would
+//! have confirmed falls back.
 //!
 //! Its setting [`CONFIRM_TIMEOUT`] is the confirm timeout.
 
@@ -21,21 +20,20 @@ mod layout;
 mod switch;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use bindings::exports::wasi::cli::run;
 use locket::schema::declaration::Declaration;
 use locket::schema::nix::{Stage, StorePath, SwitchError};
-use locket::schema::{Name, Report};
-use locket::{Process, setting, sleep};
-use nix_store::system::{self, Links, PROFILE, Switches};
+use locket::schema::{Report, Transient as _};
+use locket::{Process, setting};
+use nix_store::system::{self, Acted, Links, PROFILE, Platform, Step, taken};
 use nix_store::{Error, Result};
 
 use crate::command::Checks;
 use crate::layout::Layout;
 use crate::switch::{
-    ACTIVATION, CONFIRM_TIMEOUT, CONFIRMED, ConfirmTimeout, Observed, REVERT, ROLLBACK, SWITCH,
-    Shown, Step, TIMER, Unit,
+    ACTIVATION, Act, CONFIRM_TIMEOUT, CONFIRMED, ConfirmTimeout, Observed, REVERT, ROLLBACK,
+    SWITCH, Shown, TIMER, Unit,
 };
 
 /// The directory of the store, which the component's grant reads.
@@ -47,13 +45,10 @@ const RANDOM: &str = "/proc/sys/kernel/random";
 /// The file of [`RANDOM`] that holds the boot's id.
 const BOOT_ID: &str = "boot_id";
 
-/// The wait before a round observes again a host a unit is changing.
-const POLL: Duration = Duration::from_secs(5);
-
 /// The component: it exports `wasi:cli/run`.
-struct Nixos;
+struct Component;
 
-impl run::Guest for Nixos {
+impl run::Guest for Component {
     async fn run() -> std::result::Result<(), ()> {
         let Err(error) = nix_store::reconcile("switching the host", round).await;
         eprintln!("nixos stopped: {}", Report::new(&error));
@@ -63,67 +58,58 @@ impl run::Guest for Nixos {
 
 /// Switches the host toward the system `declaration` states, until it has no step to take.
 async fn round(declaration: Arc<Declaration>) -> Result<()> {
-    let host: Name = setting(locket::schema::setting::HOST)?;
     let period: ConfirmTimeout = setting(CONFIRM_TIMEOUT)?;
-    let mut switches = Switches::read(&host).await?;
-    let mut fetched = None;
-    loop {
-        let links = Links::read().await?;
-        let Some(toward) = system::target(&declaration, &host, switches.last(), &links) else {
-            return Ok(());
-        };
-        let stage = system::stage(&toward, switches.last(), &links).cloned();
-        let Some(target) = toward.system.clone() else {
-            if system::imaged(&declaration, &host, &toward, stage.as_ref(), &mut switches).await? {
-                continue;
+    system::switch(Nixos { period }, &declaration).await
+}
+
+/// NixOS, as a round switches a host of it: under the rollback's [`ConfirmTimeout`].
+struct Nixos {
+    /// How long a switch waits for its confirmation before it reverts.
+    period: ConfirmTimeout,
+}
+
+impl Platform for Nixos {
+    type Observed = Observed;
+    type Act = Act;
+
+    async fn observe(
+        &mut self,
+        _: u64,
+        system: &StorePath,
+        links: Links,
+        fetched: bool,
+    ) -> Result<Observed> {
+        observe(system, links, fetched).await
+    }
+
+    fn next(system: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step<Act> {
+        switch::next(system, stage, observed)
+    }
+
+    async fn act(&mut self, _: u64, act: Act) -> Result<Acted> {
+        match act {
+            Act::Commit { system, previous } => {
+                let committed = commit(&system, Checks::Run).await;
+                Ok(Acted::Done(undone(committed, &previous, true).await?))
             }
-            return Ok(());
-        };
-        let observed = observe(&target, fetched == Some(toward.serial)).await?;
-        let acted = match switch::next(&target, stage.as_ref(), &observed) {
-            Step::Wait => return Ok(()),
-            Step::Poll => {
-                sleep(POLL).await;
-                continue;
-            }
-            Step::Publish(stage) => {
-                switches.publish(&toward, stage).await?;
-                continue;
-            }
-            Step::Commit { previous } => {
-                let outcome = undone(commit(&target, Checks::Run).await, &previous, true).await?;
-                switches.publish(&toward, Stage::Done(outcome)).await?;
-                continue;
-            }
-            Step::Boot { previous } => {
-                let outcome = undone(boot(&target).await, &previous, false).await?;
-                if outcome.is_ok() {
-                    return std::future::pending().await;
+            Act::Boot { system, previous } => {
+                match undone(boot(&system).await, &previous, false).await? {
+                    Ok(()) => Ok(Acted::Rebooting),
+                    failed => Ok(Acted::Done(failed)),
                 }
-                switches.publish(&toward, Stage::Done(outcome)).await?;
-                continue;
             }
-            Step::Confirm => {
+            Act::Confirm => {
                 ran(command::confirm()).await?;
-                continue;
+                Ok(Acted::Observe)
             }
-            Step::Restore => commit(&observed.current, Checks::Skip).await,
-            Step::Fetch => system::fetch(&declaration, &host).await.map(|()| {
-                fetched = Some(toward.serial);
-            }),
-            Step::Reset(units) => ran(command::reset(&units)).await,
-            Step::Try => ran(command::trial(period)).await,
-            Step::Activate => ran(command::activate(SWITCH, &target.0, Checks::Run)).await,
-            Step::Revert => revert().await,
-            Step::Stop => ran(command::stop()).await,
-        };
-        if let Err(error) = acted {
-            if error.is_transient() {
-                return Err(error);
+            Act::Restore { current } => taken(commit(&current, Checks::Skip).await),
+            Act::Reset(units) => taken(ran(command::reset(&units)).await),
+            Act::Try => taken(ran(command::trial(self.period)).await),
+            Act::Activate(system) => {
+                taken(ran(command::activate(SWITCH, &system.0, Checks::Run)).await)
             }
-            switches
-                .publish(&toward, Stage::Done(Err(error.into())))
-                .await?;
+            Act::Revert => taken(revert().await),
+            Act::Stop => taken(ran(command::stop()).await),
         }
     }
 }
@@ -187,11 +173,11 @@ async fn undone(
     }))
 }
 
-/// Observes the host: the systems its links name, its boot, the rollback's units and the one that
-/// confirms a counted boot, and whether `target` reboots; `fetched` is whether this round
+/// Observes the host: the systems its `links` name, its boot, the rollback's units and the one
+/// that confirms a counted boot, and whether `target` reboots; `fetched` is whether this round
 /// fetched what the host holds.
-async fn observe(target: &StorePath, fetched: bool) -> Result<Observed> {
-    let Links { current, profile } = Links::read().await?;
+async fn observe(target: &StorePath, links: Links, fetched: bool) -> Result<Observed> {
+    let Links { current, profile } = links;
     let shown = Process::start(command::show()).await?.output().await?;
     let mut units = switch::units(&String::from_utf8_lossy(&shown));
     let mut unit = |name: &str| units.remove(name).unwrap_or_default();
@@ -280,11 +266,11 @@ async fn boot_id() -> Result<String> {
         })
 }
 
-/// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Nixos`].
+/// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Component`].
 mod bindings {
     #![allow(unsafe_code)]
 
-    use super::Nixos;
+    use super::Component;
 
     wit_bindgen::generate!({
         path: ".",
@@ -293,7 +279,7 @@ mod bindings {
             "locket:component/types@1.0.0": ::locket::component::types,
             "locket:log/log@1.0.0": ::locket::log::log,
             "locket:proc/proc@1.0.0": ::locket::proc::proc,
-            "locket:nix/store@1.0.0": ::nix_store::store::nix::store,
+            "locket:nix/store@2.0.0": ::nix_store::store::nix::store,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
@@ -302,5 +288,5 @@ mod bindings {
         },
     });
 
-    export!(Nixos with_types_in self);
+    export!(Component with_types_in self);
 }

@@ -4,8 +4,9 @@
 //! [`Message`], its value's bytes and its streams, whose answer is a message
 //! ([`Endpoint::call`]); and a [`BiStream`] of another protocol, named by its ALPN
 //! ([`Endpoint::open`]). It hands over each that arrives, with the peer it is from, as an
-//! [`Incoming`] ([`Endpoint::accept`]): a message from any peer, and a stream of each protocol
-//! its builder names ([`Builder::alpns`]).
+//! [`Incoming`] ([`Endpoint::accept`]): a message, and a stream of each protocol its builder
+//! names ([`Builder::alpns`]), each from a member alone: a peer its owner states it accepts
+//! ([`Endpoint::admit`], [`Members`]). Any other peer's connection is refused.
 //!
 //! `net` does not know what a message's value holds: its bytes are the bytes the sender gave. A
 //! stream among them ends with the [`schema::Error`] its writer ended it with, or with the
@@ -35,7 +36,7 @@ mod iroh;
 mod memory;
 mod message;
 
-pub use endpoint::{Builder, Endpoint, Incoming};
+pub use endpoint::{Builder, Endpoint, Incoming, Members};
 pub use error::{Error, Result};
 #[cfg(feature = "test-utils")]
 pub use iroh::Loopback;

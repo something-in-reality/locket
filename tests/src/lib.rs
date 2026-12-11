@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use aws_lc_rs::digest::{SHA256, digest};
 use bytes::Bytes;
-use futures::{FutureExt as _, StreamExt as _};
+use futures::FutureExt as _;
 use http_body_util::Full;
 use identity::{Credential, EndpointId, Names, RelayUrl, Root, Seed};
 use kernel::{Directories, Kernel, Message, Room};
@@ -48,14 +48,15 @@ use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use schema::declaration::{Built, Component, Declaration, Grants, Platform, Signed, Source, World};
 use schema::kernel::{Diagnostic, State, Status};
-use schema::log::{Item, Record};
+use schema::log::{Record, Subscription};
 use schema::native::{self, Request};
 use schema::nix::{Build, Stage, StorePath, Switch};
 use schema::object::Hash;
-use schema::{Event, Name, Placement, Principal, TopicName};
+use schema::{Event, Name, Placement, Principal, TopicName, Transient as _};
 use tokio_util::task::AbortOnDropHandle;
 
 pub use expect_test::expect;
+pub use internet::{Dns, STANDING};
 pub use locket_cli::{Exit, Refusal, Verb};
 pub use machine::{Machine, Op};
 pub use nix::Nix;
@@ -323,6 +324,7 @@ impl Builder {
             .collect();
         let every: Vec<Name> = stated.hosts.keys().cloned().collect();
         let vendors = Arc::new(Vendors {
+            dns: Mutex::default(),
             cloudflare: Mutex::new(Cloudflare::default()),
             google: Mutex::new(Google::default()),
             github: Mutex::new(Github::default()),
@@ -464,7 +466,6 @@ impl Command {
             state: Ok(self.root.join("state").join(state)),
             release: Ok(locket_cli::Release {
                 components: self.hosts.release.clone(),
-                flake: Some("path:/locket".to_owned()),
             }),
             kernels: self.kernels(),
             terminal: Arc::new(terminal),
@@ -534,7 +535,6 @@ impl Command {
         let files = manifest::Files::parse(&printed.lockets, accounts, []).expect("the files");
         let release = locket_cli::Release {
             components: self.hosts.release.clone(),
-            flake: None,
         };
         let release = release.stated().expect("the release states its components");
         let components = manifest::command(&files, &release, tokens).expect("the components");
@@ -996,6 +996,12 @@ impl Sim {
         self.hosts.directories(host).root
     }
 
+    /// Returns the directories the host's kernel keeps its files in, made.
+    #[must_use]
+    pub fn directories(&self, host: &Name) -> Directories {
+        self.hosts.directories(host)
+    }
+
     /// Sends `request` as the operator to `to` on the kernel of `on`, the operator's own where
     /// `None`, the operator's kernel introduced first ([`Sim::introduce`]).
     ///
@@ -1112,8 +1118,9 @@ impl Sim {
         }
     }
 
-    /// Returns what `read` returns once it is `Ok`, read again while it fails transiently, the
-    /// operator's kernel introduced first ([`Sim::introduce`]).
+    /// Returns what `read` returns once it is `Ok`, read again while it fails transiently or
+    /// does not answer within a second, the operator's kernel introduced first
+    /// ([`Sim::introduce`]).
     ///
     /// # Panics
     ///
@@ -1121,10 +1128,11 @@ impl Sim {
     async fn read<T>(&self, mut read: impl AsyncFnMut() -> log::Result<T>) -> T {
         self.until(async || {
             self.introduce();
-            match read().await {
-                Ok(value) => Some(value),
-                Err(error) if error.is_transient() => None,
-                Err(error) => panic!("the log refuses the operator: {error}"),
+            match tokio::time::timeout(Duration::from_secs(1), read()).await {
+                Ok(Ok(value)) => Some(value),
+                Ok(Err(error)) if error.is_transient() => None,
+                Ok(Err(error)) => panic!("the log refuses the operator: {error}"),
+                Err(_) => None,
             }
         })
         .await
@@ -1138,22 +1146,16 @@ impl Sim {
     /// Panics where the log refuses the operator, or [`WAIT`] passes first.
     async fn stood(&self, topic: &TopicName, start: Start) -> Vec<Record> {
         self.introduce();
-        let mut subscription = self.operator.log().subscribe(topic, None, start);
-        let mut events = Vec::new();
+        let log = self.operator.log();
         let read = async {
-            while let Some(item) = subscription.next().await {
-                match item.expect("the log admits the operator") {
-                    Item::Event(event) => events.push(event),
-                    Item::Bookmark(_) => break,
-                }
-            }
+            let subscription = Subscription::<(), log::Log>::new(log, topic, None, start);
+            subscription.await?.stood().await
         };
         let read = tokio::time::timeout(WAIT, read).await;
-        assert!(
-            read.is_ok(),
-            "the log held no bookmark within {WAIT:?}\n{self:?}"
-        );
-        events
+        let read = read.unwrap_or_else(|_| {
+            panic!("the log held no bookmark within {WAIT:?}\n{self:?}");
+        });
+        read.expect("the log admits the operator")
     }
 
     /// Returns every event of `E`'s topic, in order, as the operator reads it.
@@ -1239,6 +1241,7 @@ impl Sim {
                     host: Name::from_static(LEDGER),
                     component: Name::from_static(LEDGER),
                     line: count.to_string(),
+                    lost: 0,
                 };
                 if topic.publish(&line).await.is_ok() {
                     recorded.lock().push(count);
@@ -1428,7 +1431,7 @@ impl Sim {
     }
 
     /// Returns the log as `principal` reaches it from the kernel of its host: the operator's for
-    /// the operator and for nobody, introduced first ([`Sim::introduce`]).
+    /// the operator, introduced first ([`Sim::introduce`]).
     ///
     /// # Panics
     ///
@@ -1445,10 +1448,9 @@ impl Sim {
     }
 
     /// Starts the kernel of a machine of the locket's key whose host the declaration does not
-    /// list, handed the newest declaration, and returns it: a stranger, whose endpoint no member
-    /// knows. It sends a request as any sender, hands a declaration
-    /// ([`Kernel::request`] of [`schema::kernel::Declare`]), and opens the log's protocol
-    /// ([`Kernel::log`]); each host it reaches names it [`Principal::Anonymous`].
+    /// list, handed the newest declaration, and returns it: a stranger, which is no member. It
+    /// sends a request as any sender ([`Kernel::request`]) and opens the log's protocol
+    /// ([`Kernel::log`]); each host it reaches refuses its connection.
     ///
     /// # Panics
     ///
@@ -1597,6 +1599,11 @@ impl Sim {
     /// Returns the GitHub owner its stand-in holds.
     pub fn github(&self) -> MutexGuard<'_, Github> {
         self.vendors.github.lock()
+    }
+
+    /// Returns DNS as its stand-in holds it, and each address a kernel sent a request to.
+    pub fn dns(&self) -> MutexGuard<'_, Dns> {
+        self.vendors.dns.lock()
     }
 
     /// Returns the ACME directory's stand-in.

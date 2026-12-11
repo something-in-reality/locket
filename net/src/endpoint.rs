@@ -1,5 +1,5 @@
-//! [`Endpoint`], on iroh or in memory, the [`Builder`] of one on iroh, and what arrives at one
-//! ([`Incoming`]).
+//! [`Endpoint`], on iroh or in memory, the [`Builder`] of one on iroh, the [`Members`] it
+//! accepts connections from, and what arrives at one ([`Incoming`]).
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -9,6 +9,7 @@ use std::sync::Arc;
 use futures::stream::BoxStream;
 
 use identity::{EndpointId, RelayUrl, SecretKey};
+use parking_lot::RwLock;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::iroh::Iroh;
@@ -26,6 +27,9 @@ use crate::{BiStream, Message, Result};
 /// stream on that protocol's ALPN. A connection to a peer waits no longer than 30 seconds. The
 /// endpoint homes on the fastest of its relays, iroh's and the locket's, and resolves a peer's id
 /// to each of them; no address is published.
+///
+/// It accepts a connection only from a member ([`Endpoint::admit`]): from none until it is told
+/// its members.
 #[derive(Clone)]
 pub struct Endpoint(Kind);
 
@@ -83,14 +87,56 @@ impl fmt::Debug for Incoming {
     }
 }
 
-/// What an endpoint hands over as it arrives, in order. Clones share the queue.
+/// The peers an endpoint accepts connections from: its members.
+pub trait Members: Send + Sync + 'static {
+    /// Returns whether `peer` is a member.
+    fn contains(&self, peer: EndpointId) -> bool;
+}
+
+impl<F> Members for F
+where
+    F: Fn(EndpointId) -> bool + Send + Sync + 'static,
+{
+    fn contains(&self, peer: EndpointId) -> bool {
+        self(peer)
+    }
+}
+
+/// The members an endpoint accepts connections from: none until they are set. Clones share
+/// them.
+#[derive(Clone, Default)]
+pub(crate) struct Admission(Arc<RwLock<Option<Box<dyn Members>>>>);
+
+impl fmt::Debug for Admission {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Admission").finish_non_exhaustive()
+    }
+}
+
+impl Admission {
+    /// Sets the members to `members`.
+    pub(crate) fn set(&self, members: impl Members) {
+        *self.0.write() = Some(Box::new(members));
+    }
+
+    /// Returns whether `peer` is a member.
+    pub(crate) fn contains(&self, peer: EndpointId) -> bool {
+        let members = self.0.read();
+        members
+            .as_ref()
+            .is_some_and(|members| members.contains(peer))
+    }
+}
+
+/// What an endpoint hands over as it arrives, in order, one at a time: what arrives while one
+/// waits to be taken waits with it. Clones share the queue.
 #[derive(Debug, Clone)]
-pub(crate) struct Inbox(Arc<Mutex<mpsc::UnboundedReceiver<Incoming>>>);
+pub(crate) struct Inbox(Arc<Mutex<mpsc::Receiver<Incoming>>>);
 
 impl Inbox {
     /// Returns the inbox, and what hands it what arrives.
-    pub(crate) fn new() -> (mpsc::UnboundedSender<Incoming>, Inbox) {
-        let (sender, receiver) = mpsc::unbounded_channel();
+    pub(crate) fn new() -> (mpsc::Sender<Incoming>, Inbox) {
+        let (sender, receiver) = mpsc::channel(1);
         (sender, Inbox(Arc::new(Mutex::new(receiver))))
     }
 
@@ -139,6 +185,17 @@ impl Endpoint {
         }
     }
 
+    /// Accepts connections from the peers `members` contains alone, in place of the members it
+    /// accepted before. A connection of a peer that is no longer a member is closed at its next
+    /// message or stream.
+    pub fn admit(&self, members: impl Members) {
+        match &self.0 {
+            Kind::Iroh(iroh) => iroh.admit(members),
+            #[cfg(feature = "test-utils")]
+            Kind::Memory(port) => port.admit(members),
+        }
+    }
+
     /// Returns the IP addresses the endpoint holds: on iroh, its interfaces', and those its relays
     /// observe it at, public where it is reached from the internet; in memory, those it joined the
     /// network with.
@@ -171,6 +228,7 @@ impl Endpoint {
     ///
     /// - [`Error::Connect`](crate::Error::Connect), [`Error::TimedOut`](crate::Error::TimedOut)
     ///   and [`Error::Unreachable`](crate::Error::Unreachable) where the peer is not reached.
+    /// - [`Error::Refused`](crate::Error::Refused) where the peer holds this endpoint no member.
     /// - [`Error::Cut`](crate::Error::Cut) where the connection is cut before the answer.
     /// - [`Error::Limit`](crate::Error::Limit) and [`Error::Decode`](crate::Error::Decode) where
     ///   the message or its answer is past its limit or no frame.
@@ -196,9 +254,9 @@ impl Endpoint {
         }
     }
 
-    /// Returns what arrives next: a message from any peer, or a stream of a protocol the
-    /// endpoint accepts. Returns `None` once the endpoint is closed. Concurrent callers each take
-    /// a different arrival.
+    /// Returns what arrives next from a member: a message, or a stream of a protocol the endpoint
+    /// accepts. Returns `None` once the endpoint is closed. Concurrent callers each take a
+    /// different arrival; while none takes one, what arrives waits.
     pub async fn accept(&self) -> Option<Incoming> {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.accept().await,

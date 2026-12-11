@@ -24,7 +24,7 @@ pub use identity::{self, Name};
 pub use report::Report;
 pub use topic::{Retention, TopicName};
 
-use declaration::Signed;
+use declaration::{Declaration, Signed};
 
 /// Returns each type's name and [`schema_hash`], one line each, for a test to pin.
 #[cfg(test)]
@@ -62,11 +62,11 @@ pub mod interface {
     /// `locket:log/log`: the log's two verbs, `append` and `subscribe`. Its exporter is the log.
     pub const LOG: &str = "locket:log/log@1.0.0";
     /// `locket:blobstore/types`: the blobstore interfaces' types.
-    pub const BLOBSTORE_TYPES: &str = "locket:blobstore/types@0.1.0";
+    pub const BLOBSTORE_TYPES: &str = "locket:blobstore/types@0.2.0";
     /// `locket:blobstore/container`: a container's objects.
-    pub const BLOBSTORE_CONTAINER: &str = "locket:blobstore/container@0.1.0";
+    pub const BLOBSTORE_CONTAINER: &str = "locket:blobstore/container@0.2.0";
     /// `locket:blobstore/blobstore`: containers, by name.
-    pub const BLOBSTORE: &str = "locket:blobstore/blobstore@0.1.0";
+    pub const BLOBSTORE: &str = "locket:blobstore/blobstore@0.2.0";
     /// `locket:component/types`: the `error` every request may answer.
     pub const COMPONENT_TYPES: &str = "locket:component/types@1.0.0";
     /// `locket:proc/proc`: runs a program of the host.
@@ -86,8 +86,10 @@ pub mod interface {
     pub const IDENTITY: &str = "locket:identity/identity@1.0.0";
     /// `locket:object/object`: the store of a host of the role `object`.
     pub const OBJECT: &str = crate::object::INTERFACE;
-    /// `locket:nix/store`: a nix store, read and added in nix's export format.
+    /// `locket:nix/store`: a nix store, read in nix's export format.
     pub const NIX_STORE: &str = crate::nix::STORE;
+    /// `locket:nix/copy`: a nix store that takes store objects in nix's export format.
+    pub const NIX_COPY: &str = crate::nix::COPY;
     /// `locket:secrets/opener`: exported by the component that places its host's secrets, which
     /// are its settings.
     pub const OPENER: &str = "locket:secrets/opener@1.0.0";
@@ -100,8 +102,6 @@ pub enum Principal {
     Component(Placement),
     /// The operator: whoever holds the locket's key.
     Operator,
-    /// Nobody known.
-    Anonymous,
 }
 
 impl Principal {
@@ -109,56 +109,42 @@ impl Principal {
     pub fn placement(&self) -> Option<&Placement> {
         match self {
             Principal::Component(placement) => Some(placement),
-            Principal::Operator | Principal::Anonymous => None,
-        }
-    }
-
-    /// Returns whether a request from this principal may act as `author`: a component's for
-    /// any component of its own host, the operator's for the operator.
-    pub fn vouches(&self, author: &Principal) -> bool {
-        match (self, author) {
-            (Principal::Component(from), Principal::Component(author)) => from.host == author.host,
-            (Principal::Operator, Principal::Operator) => true,
-            _ => false,
+            Principal::Operator => None,
         }
     }
 }
 
 impl fmt::Display for Principal {
-    /// Writes the principal: `component:log@exeter`, `operator`, `anonymous`.
+    /// Writes the principal: `component:log@exeter`, `operator`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Principal::Component(placement) => {
                 write!(f, "component:{}@{}", placement.component, placement.host)
             }
             Principal::Operator => f.write_str("operator"),
-            Principal::Anonymous => f.write_str("anonymous"),
         }
     }
 }
 
 impl FromStr for Principal {
-    type Err = identity::Error;
+    type Err = ParseError;
 
     /// Parses the principal as [`Display`](fmt::Display) writes it.
     ///
     /// # Errors
     ///
-    /// Returns [`identity::Error::Value`] for text that is no principal.
-    fn from_str(s: &str) -> Result<Principal, identity::Error> {
-        let invalid = || identity::Error::Value {
-            expected: "a principal: `component:<component>@<host>`, `operator` or `anonymous`",
-            found: s.to_owned(),
-            source: None,
-        };
+    /// Returns [`ParseError`] for text that is no principal.
+    fn from_str(s: &str) -> Result<Principal, ParseError> {
+        let invalid =
+            || ParseError::new("principal: `component:<component>@<host>` or `operator`", s);
         Ok(match s.split_once(':') {
             None if s == "operator" => Principal::Operator,
-            None if s == "anonymous" => Principal::Anonymous,
             Some(("component", placement)) => {
                 let (component, host) = placement.split_once('@').ok_or_else(invalid)?;
+                let name = |name: &str| name.parse().map_err(|error| invalid().with_source(error));
                 Principal::Component(Placement {
-                    component: component.parse()?,
-                    host: host.parse()?,
+                    component: name(component)?,
+                    host: name(host)?,
                 })
             }
             _ => return Err(invalid()),
@@ -197,7 +183,7 @@ pub struct Placement {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
 pub enum Error {
     /// The request may be sent again later: its handler is restarting, unreachable or busy.
-    #[error("retry: {0}")]
+    #[error("{0}")]
     Retry(String),
     /// The request is refused for good: no route allows it, or its handler refuses it.
     #[error("{0}")]
@@ -210,12 +196,24 @@ impl Error {
     pub fn is_transient(&self) -> bool {
         matches!(self, Error::Retry(_))
     }
+}
 
-    /// Returns the error a request answers for `error`: its [`Report`], as [`Error::Retry`] where
-    /// `transient`, and as [`Error::Reject`] otherwise.
-    pub fn of(error: &(dyn std::error::Error + 'static), transient: bool) -> Error {
-        let report = Report::new(error).to_string();
-        if transient {
+/// An error classed once, where its cause is seen: whether what failed may succeed if done
+/// again as it is.
+///
+/// A request answers such an error as its [`Report`]: [`Error::Retry`] where it is transient,
+/// and [`Error::Reject`] otherwise.
+pub trait Transient: std::error::Error + 'static {
+    /// Returns whether what failed may succeed if done again as it is.
+    fn is_transient(&self) -> bool;
+}
+
+impl<E: Transient> From<E> for Error {
+    /// Returns `error` as a request answers it: its report, as [`Error::Retry`] where it is
+    /// transient, and as [`Error::Reject`] otherwise.
+    fn from(error: E) -> Error {
+        let report = Report::new(&error).to_string();
+        if error.is_transient() {
             Error::Retry(report)
         } else {
             Error::Reject(report)
@@ -223,17 +221,61 @@ impl Error {
     }
 }
 
-impl From<postcard::Error> for Error {
-    /// Returns a value that does not decode as a refusal.
-    fn from(error: postcard::Error) -> Error {
-        Error::of(&error, false)
+impl Transient for postcard::Error {
+    /// A value that does not decode is refused for good.
+    fn is_transient(&self) -> bool {
+        false
     }
 }
 
-impl From<identity::Error> for Error {
-    /// Returns a value `identity` refuses, a name or an id that does not parse, as a refusal.
-    fn from(error: identity::Error) -> Error {
-        Error::Reject(error.to_string())
+impl Transient for identity::Error {
+    /// A name, an id or a seal `identity` refuses is refused for good.
+    fn is_transient(&self) -> bool {
+        false
+    }
+}
+
+/// Text that does not parse as the value it is read as: the error of each `FromStr` of this
+/// crate.
+#[derive(Debug, thiserror::Error)]
+#[error("invalid {expected}: `{found}`")]
+pub struct ParseError {
+    expected: &'static str,
+    found: String,
+    #[source]
+    source: Option<Box<dyn std::error::Error + Send + Sync>>,
+}
+
+impl ParseError {
+    /// Returns the error of `found`, which is not `expected`: the type, and its grammar where it
+    /// has one.
+    pub fn new(expected: &'static str, found: impl Into<String>) -> ParseError {
+        ParseError {
+            expected,
+            found: found.into(),
+            source: None,
+        }
+    }
+
+    /// Returns the error with `source`, the refusal of a part of the text.
+    #[must_use]
+    pub fn with_source(self, source: impl std::error::Error + Send + Sync + 'static) -> ParseError {
+        ParseError {
+            source: Some(Box::new(source)),
+            ..self
+        }
+    }
+
+    /// Returns what the text was read as.
+    pub fn expected(&self) -> &'static str {
+        self.expected
+    }
+}
+
+impl Transient for ParseError {
+    /// Text that does not parse is refused for good.
+    fn is_transient(&self) -> bool {
+        false
     }
 }
 
@@ -255,21 +297,78 @@ pub trait Event: Serialize + DeserializeOwned + Schema {
 
     /// Returns the event's key.
     fn key(&self) -> Self::Key;
+
+    /// Returns whether a component on `host` may write `key`, as `declaration` states: of one of
+    /// locket's own topics, the log appends a component's put only where it does. By default
+    /// any host may, and the grant of the topic alone decides.
+    fn writes(declaration: &Declaration, host: &Name, key: &Self::Key) -> bool {
+        let _ = (declaration, host, key);
+        true
+    }
 }
 
 /// The period a topic that keeps a period keeps its events for, in seconds: thirty days.
 const PERIOD: u64 = 30 * 24 * 60 * 60;
 
-/// Returns each of locket's own topics, and what it keeps.
-pub fn retention() -> [(TopicName, Retention); 6] {
+/// One of locket's own topics: what it keeps, and who may write each key.
+struct Own {
+    topic: TopicName,
+    retention: Retention,
+    /// Returns whether a component on the host may write the key, as the declaration states:
+    /// [`Event::writes`] of the key parsed, and never a key that does not parse.
+    writes: fn(&Declaration, &Name, &str) -> bool,
+}
+
+impl Own {
+    /// Returns `E`'s topic, which keeps `retention`, its keys `E::Key`s.
+    fn keyed<E: Event>(retention: Retention) -> Own
+    where
+        E::Key: FromStr,
+    {
+        Own {
+            topic: E::TOPIC,
+            retention,
+            writes: |declaration, host, key| {
+                (key.parse()).is_ok_and(|key| E::writes(declaration, host, &key))
+            },
+        }
+    }
+
+    /// Returns `E`'s topic, which keeps `retention`, its one key the empty key.
+    fn keyless<E: Event<Key = ()>>(retention: Retention) -> Own {
+        Own {
+            topic: E::TOPIC,
+            retention,
+            writes: |declaration, host, key| key.is_empty() && E::writes(declaration, host, &()),
+        }
+    }
+}
+
+/// Returns each of locket's own topics.
+fn own() -> [Own; 7] {
     [
-        (Signed::TOPIC, Retention::Forever),
-        (nix::Build::TOPIC, Retention::Period(PERIOD)),
-        (nix::Switch::TOPIC, Retention::Period(PERIOD)),
-        (kernel::Status::TOPIC, Retention::Compact),
-        (kernel::Diagnostic::TOPIC, Retention::Period(PERIOD)),
-        (certificate::Certificate::TOPIC, Retention::Compact),
+        Own::keyless::<Signed>(Retention::Forever),
+        Own::keyed::<nix::Build>(Retention::Period(PERIOD)),
+        Own::keyed::<nix::Switch>(Retention::Period(PERIOD)),
+        Own::keyed::<kernel::Status>(Retention::Compact),
+        Own::keyless::<kernel::Diagnostic>(Retention::Period(PERIOD)),
+        Own::keyed::<certificate::Certificate>(Retention::Compact),
+        Own::keyed::<certificate::Order>(Retention::Compact),
     ]
+}
+
+/// Returns each of locket's own topics, and what it keeps.
+pub fn retention() -> [(TopicName, Retention); 7] {
+    own().map(|own| (own.topic, own.retention))
+}
+
+/// Returns whether a component on `host` may write `key` of `topic`, as `declaration` states:
+/// by its event's [`Event::writes`] where the topic is one of locket's own, and any key of
+/// another.
+fn writes(declaration: &Declaration, host: &Name, topic: &TopicName, key: &str) -> bool {
+    let mut own = own().into_iter();
+    own.find(|own| own.topic == *topic)
+        .is_none_or(|own| (own.writes)(declaration, host, key))
 }
 
 /// Returns `value`'s postcard.
@@ -306,25 +405,7 @@ mod tests {
     use expect_test::expect;
 
     use super::*;
-    use crate::test::{CLOUD, GUEST, SITE};
-
-    #[test]
-    fn a_component_vouches_only_for_its_own_host() {
-        let on = |component: Name, host: Name| Principal::Component(Placement { component, host });
-        let site = on(SITE, CLOUD);
-        for (from, author, vouched) in [
-            (&site, on(SITE, CLOUD), true),
-            (&site, on(Name::from_static(native::LOG), CLOUD), true),
-            (&site, on(SITE, GUEST), false),
-            (&site, Principal::Operator, false),
-            (&site, Principal::Anonymous, false),
-            (&Principal::Operator, Principal::Operator, true),
-            (&Principal::Operator, site.clone(), false),
-            (&Principal::Anonymous, Principal::Anonymous, false),
-        ] {
-            assert_eq!(from.vouches(&author), vouched, "{from} as {author}");
-        }
-    }
+    use crate::test::{CLOUD, SITE};
 
     #[test]
     fn a_principal_round_trips_through_its_text() {
@@ -332,16 +413,33 @@ mod tests {
             component: SITE,
             host: CLOUD,
         });
-        for principal in [site, Principal::Operator, Principal::Anonymous] {
+        for principal in [site, Principal::Operator] {
             let read = principal.to_string().parse::<Principal>();
             assert_eq!(read.expect("a principal's text"), principal);
         }
-        for refused in ["component:x", "Operator"] {
-            assert_matches!(
-                refused.parse::<Principal>(),
-                Err(identity::Error::Value { .. })
-            );
+        for refused in ["component:x", "component:x@", "Operator", "anonymous"] {
+            assert_matches!(refused.parse::<Principal>(), Err(ParseError { .. }));
         }
+    }
+
+    #[test]
+    fn a_transient_error_is_answered_retry_and_any_other_reject_with_its_report() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("unreached")]
+        struct Unreached(#[source] ParseError);
+
+        impl Transient for Unreached {
+            fn is_transient(&self) -> bool {
+                true
+            }
+        }
+
+        let parsed = || "Operator".parse::<Principal>().expect_err("no principal");
+        let report = Report::new(&parsed()).to_string();
+        assert_eq!(Error::from(parsed()), Error::Reject(report.clone()));
+        let retried = Error::from(Unreached(parsed()));
+        assert_eq!(retried, Error::Retry(format!("unreached: {report}")));
+        assert_eq!(retried.to_string(), format!("unreached: {report}"));
     }
 
     #[test]
@@ -368,7 +466,7 @@ mod tests {
 
                 world types {
                     import locket:kernel/kernel@2.0.0;
-                    import locket:nix/store@1.0.0;
+                    import locket:nix/store@2.0.0;
                 }
             "#,
             path: [
@@ -406,7 +504,7 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Principal b7c09e287fe182e0
+            Principal 4fde73f00081cc7d
             Placement 2db939e9575e3023
             Error 85f31568386043f4
         "#]]

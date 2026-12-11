@@ -19,7 +19,7 @@ use http::header::{self, HeaderValue};
 use http::request::Parts;
 use http::{Method, StatusCode};
 use http_body_util::{BodyExt as _, Full, Limited};
-use locket::schema::log::{Start, Table};
+use locket::schema::log::Table;
 use locket::schema::{Error, Result};
 use locket::{Container, Topic};
 use parking_lot::Mutex;
@@ -221,11 +221,10 @@ fn folded<T>(read: impl FnOnce(&Table<Proof>) -> T) -> Result<T> {
 ///
 /// Returns the error that ended the subscription.
 async fn follow() -> Result<Infallible> {
-    let mut subscription = Topic::<Proof>::new().subscribe(Start::Newest).await?;
-    let mut table = Table::default();
+    let mut followed = Topic::<Proof>::new().follow().await?;
     loop {
-        subscription.changed(&mut table).await?;
-        *PROOFS.lock() = table.clone();
+        *PROOFS.lock() = followed.table().clone();
+        followed.changed().await?;
     }
 }
 
@@ -327,7 +326,7 @@ async fn transcript(workload: String) -> Result<Option<Response>> {
         let ended = ended.await;
         let ended = ended
             .map(|()| None)
-            .map_err(|error| ErrorCode::InternalError(Some(error)));
+            .map_err(|error| ErrorCode::InternalError(Some(Error::from(error).to_string())));
         drop(trailers.write(ended).await);
     });
     Ok(Some(response))
@@ -345,9 +344,9 @@ mod bindings {
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
             "locket:log/log@1.0.0": ::locket::log::log,
-            "locket:blobstore/types@0.1.0": ::locket::blobstore::types,
-            "locket:blobstore/container@0.1.0": ::locket::blobstore::container,
-            "locket:blobstore/blobstore@0.1.0": ::locket::blobstore::blobstore,
+            "locket:blobstore/types@0.2.0": ::locket::blobstore::types,
+            "locket:blobstore/container@0.2.0": ::locket::blobstore::container,
+            "locket:blobstore/blobstore@0.2.0": ::locket::blobstore::blobstore,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:http/types@0.3.2": ::wasip3::http::types,

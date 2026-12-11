@@ -12,6 +12,7 @@ use std::net::IpAddr;
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
+use crate::declaration::Declaration;
 use crate::{Event, Name, TopicName};
 
 include!(concat!(env!("OUT_DIR"), "/kernel.rs"));
@@ -38,6 +39,11 @@ impl Event for Status {
 
     fn key(&self) -> Name {
         self.host.clone()
+    }
+
+    /// Returns whether `host` is the host `key` names: a host's status is its own.
+    fn writes(_: &Declaration, host: &Name, key: &Name) -> bool {
+        host == key
     }
 }
 
@@ -109,10 +115,13 @@ pub struct Diagnostic {
     pub component: Name,
     /// The line, with no line ending.
     pub line: String,
+    /// The lines of the component the kernel did not take since its last diagnostic: those it
+    /// wrote while the kernel held as many as it holds.
+    pub lost: u64,
 }
 
 impl Event for Diagnostic {
-    const TOPIC: TopicName = TopicName::from_static("locket:diagnostic@1");
+    const TOPIC: TopicName = TopicName::from_static("locket:diagnostic@2");
     type Key = ();
 
     fn key(&self) {}
@@ -131,7 +140,7 @@ mod tests {
             Declared ae7e02864c3264af
             Status 61438d91ac416c8f
             State 56b8b13f1cf2003e
-            Diagnostic 468167a47749db33
+            Diagnostic cdf4c049c6d4f3b1
         "#]]
         .assert_eq(&schemas!(Declare, Declared, Status, State, Diagnostic));
     }

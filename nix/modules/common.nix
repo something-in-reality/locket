@@ -16,11 +16,18 @@
 #   unit reads it by its own `LoadCredential=` (nixos.nix), a Mac's daemon by naming the path in
 #   its `WatchPaths` (darwin.nix), and either is restarted each time it changes.
 # - `locket.port`: the UDP port the host's endpoint binds.
+#
+# A key of `locket.hostnames.<hostname>.ports` that is no port's number is refused by the option's
+# type, which names the hostname.
 # - `locket.buckets.<name>`: a bucket of a vendor's account the host's services write, made by the
 #   provider of `accounts/<vendor>/<account>.toml`, whose one writer is `secrets` on the host. The
 #   `secrets` component places at `locket.buckets.<name>.directory` the vendor's credential, its
 #   `environment` (`KEY=value` lines, which a unit reads by `EnvironmentFile=`) and `url`, and a
 #   token it keeps fresh, which the vendor's exchange takes in place of a stored key.
+#
+# It states, read-only, what nixos.nix and darwin.nix read of the sealed files:
+# `locket.secretsDirectory`, the one directory the `secrets` component's grant names;
+# `locket.secretOwners`; and `locket.secretPaths`.
 {
   config,
   lib,
@@ -30,14 +37,8 @@
 let
   inherit (lib) mkOption types;
 
-  # The directory the `secrets` component writes the host's opened settings into.
-  directory = "/run/secrets";
-
-  owners = lib.unique (
-    lib.filter (owner: owner != null) (
-      lib.mapAttrsToList (_: secret: secret.owner) config.locket.secrets
-    )
-  );
+  directory = config.locket.secretsDirectory;
+  owners = config.locket.secretOwners;
 
   record = types.submodule {
     options = {
@@ -107,7 +108,16 @@ in
         types.submodule {
           options = {
             ports = mkOption {
-              type = types.attrsOf types.port;
+              type =
+                types.addCheck (types.attrsOf types.port) (
+                  ports:
+                  lib.all (port: builtins.match "0|[1-9][0-9]*" port != null && types.port.check (lib.toInt port)) (
+                    lib.attrNames ports
+                  )
+                )
+                // {
+                  description = "attribute set of port, by port number";
+                };
               default = { };
               example = {
                 "443" = 10443;
@@ -194,6 +204,36 @@ in
         git-token.owner = "alice";
       };
       description = "The sealed files the host reads, by name.";
+    };
+
+    secretsDirectory = mkOption {
+      type = types.str;
+      readOnly = true;
+      default = lib.head (
+        lib.attrNames (lib.importTOML ../../components/secrets/component.toml).grants.filesystem
+      );
+      defaultText = lib.literalExpression ''"/run/secrets"'';
+      description = "The directory the `secrets` component places each file of `locket.secrets` in: the one directory its grant names.";
+    };
+
+    secretOwners = mkOption {
+      type = types.listOf types.str;
+      readOnly = true;
+      default = lib.unique (
+        lib.filter (owner: owner != null) (
+          lib.mapAttrsToList (_: secret: secret.owner) config.locket.secrets
+        )
+      );
+      defaultText = lib.literalMD "each `owner` of `locket.secrets`";
+      description = "The users who own a file of `locket.secrets`, each of whose files is in the directory of its name below `locket.secretsDirectory`.";
+    };
+
+    secretPaths = mkOption {
+      type = types.listOf types.str;
+      readOnly = true;
+      default = lib.mapAttrsToList (_: secret: secret.path) config.locket.secrets;
+      defaultText = lib.literalMD "each `path` of `locket.secrets`";
+      description = "Where each file of `locket.secrets` is placed.";
     };
   };
 
