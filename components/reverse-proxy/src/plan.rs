@@ -1,6 +1,6 @@
-//! Which of this edge's names are due a certificate, which of its certificates no name needs,
-//! and which challenge it answers for each name: a pure function of the declaration's names, the
-//! events of `locket:certificate@1` as this edge has read them, and the time.
+//! Which of this edge's hostnames are due a certificate, which of its certificates no hostname
+//! needs, and which challenge it answers for each hostname: a pure function of the declaration's
+//! hostnames, the events of `locket:certificate@1` as this edge has read them, and the time.
 //!
 //! A name is due an order where this edge holds no certificate of it, or once its certificate
 //! has a third of its validity left ([`renewal`]). An order this edge runs is never due, and one
@@ -67,7 +67,7 @@ struct Read {
     first: u64,
 }
 
-/// What this edge knows of its names: those to hold a certificate for, its newest event of each
+/// What this edge knows of its hostnames: those to hold a certificate for, its newest event of each
 /// on the topic, the other hosts' events of them, and its own orders.
 #[derive(Debug)]
 pub(crate) struct State {

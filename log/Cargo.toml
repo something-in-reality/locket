@@ -1,6 +1,6 @@
 [package]
 name = "log"
-description = "The ordered record of events, replicated across the store hosts"
+description = "The ordered record of events, replicated across the `log` hosts"
 version.workspace = true
 license.workspace = true
 edition.workspace = true

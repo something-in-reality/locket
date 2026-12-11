@@ -414,7 +414,7 @@ impl Inner {
         declaration.map_err(|error| Error::Reject(format!("no declaration of the locket: {error}")))
     }
 
-    /// Returns what the kernel runs.
+    /// Returns what the kernel runs, and the addresses its endpoint holds.
     pub(crate) fn status(&self) -> Status {
         let declaration = self.declaration();
         let ruling = self.ruling();
@@ -438,6 +438,7 @@ impl Inner {
             version: identity::VERSION.to_owned(),
             serial: declaration.map(|declaration| declaration.serial),
             components,
+            addresses: self.endpoint.addresses(),
         }
     }
 

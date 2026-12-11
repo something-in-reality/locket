@@ -191,7 +191,7 @@ pub(crate) fn placements(
 /// file. A component of the release runs on each host its `runs` places it on. An app runs where
 /// `locket.toml` places it, from its build's output. Each native component runs on every host. A
 /// hostname of a module's `locket.hostnames` with ports is its host's
-/// [`network`](declaration::Host::network), which the edges serve.
+/// [`hostnames`](declaration::Host::hostnames), which the edges serve.
 ///
 /// # Errors
 ///

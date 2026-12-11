@@ -129,6 +129,29 @@ mod tests {
         seed.open(&parts(aad), &Sealed::decode(bytes)?)
     }
 
+    // The bytes are computed by Python's `blake3` and `cryptography` and framed by hand: the
+    // version, the length, the RFC 5297 output. They pin the host's sealing key context, so no
+    // edit makes a sealed file unreadable.
+    #[test]
+    fn sealed_bytes_are_the_known_answer() {
+        const DESTINATION: &[u8] = b"/home/dyl/.netrc";
+        let host = known_host();
+        let one = host.seal(&[SOURCE], PLAINTEXT);
+        assert_eq!(
+            hex::encode(one.encode()),
+            "00343e89eb749eadd28493885c54ce08be11dba2276609fe6bef9f56c4c2e81a3a60b8724e22435c\
+             76f2ec9dd694e60937cc55a7d3b4"
+        );
+        let two = host.seal(&[SOURCE, DESTINATION], PLAINTEXT);
+        assert_eq!(
+            hex::encode(two.encode()),
+            "00347fa5f93d7ea2ca271053e4ae11443f5f8b7c7ac1db9c05ebeeb4d1ad5e0700f549336bb6b20c\
+             12ad19b88eb67d3821323717495b"
+        );
+        let opened = host.open(&[SOURCE, DESTINATION], &two);
+        assert_eq!(*opened.expect("its seed and parts"), PLAINTEXT);
+    }
+
     #[test]
     fn debug_writes_the_length_alone() {
         let sealed = known_host().seal(&[SOURCE], PLAINTEXT);

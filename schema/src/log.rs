@@ -4,7 +4,7 @@
 //! An event of one of locket's topics is put by [`Put::set`], [`Put::publish`] and
 //! [`Put::delete`], and read back as its type by [`Record::decode`].
 //!
-//! `log` runs on every host: a client everywhere, and the store on the store hosts.
+//! `log` runs on every host: a client everywhere, and the store on the `log` hosts.
 
 use std::fmt;
 

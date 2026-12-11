@@ -15,7 +15,6 @@ use identity::{Credential, Host};
 use kernel::Command;
 use manifest::{Class, Locket};
 use schema::Name;
-use schema::kernel::Status;
 use schema::nix::{Derivation, StorePath};
 
 use crate::deploy::Refusal;
@@ -55,23 +54,6 @@ pub(crate) fn brought_in<'a>(
         });
     }
     Ok(Some(name))
-}
-
-/// Returns the host of `machine`'s name where its kernel has published its status on `log`: the
-/// one of [`brought_in`]'s `reported` that it reads.
-///
-/// # Errors
-///
-/// Returns the log's error.
-pub(crate) async fn reported(
-    log: &log::Log,
-    machine: &Machine,
-) -> Result<BTreeSet<Name>, log::Error> {
-    let Ok(name) = machine.name.parse::<Name>() else {
-        return Ok(BTreeSet::new());
-    };
-    let status = log.topic::<Status>().get(&name).await?;
-    Ok(status.map(|_| name).into_iter().collect())
 }
 
 /// Returns the commands that bring this Mac in on `system`, each as root through `sudo`: the

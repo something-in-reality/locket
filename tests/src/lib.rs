@@ -38,6 +38,7 @@ use futures::{FutureExt as _, StreamExt as _};
 use http_body_util::Full;
 use identity::{Credential, EndpointId, Names, Root, Seed};
 use kernel::{Directories, Kernel, Message};
+use object_store::ObjectStoreExt as _;
 use log::{Item, Offset};
 use manifest::{Evaluated, Evaluation, Keys, SecretFile};
 use rand::rngs::StdRng;
@@ -81,6 +82,10 @@ pub const EPOCH: Duration = Duration::from_secs(1_767_225_600);
 /// The canonical app's flake reference, whose source is `tests/site` and whose build is the
 /// kernel's guest `web`.
 const SITE: &str = "github:example/site";
+
+/// The directory a simulation's files are made under: the memory filesystem, as a simulation's
+/// machines keep their disks in memory, so writing to one waits on no device.
+const MEMORY: &str = "/dev/shm";
 
 /// The component a ledger's lines name.
 const LEDGER: &str = "ledger";
@@ -262,7 +267,7 @@ impl Builder {
     /// Panics where the release is not built (`nix/gate`'s `wasm`), the files state no
     /// declaration, or a kernel does not start.
     pub async fn start(self) -> Sim {
-        let directory = tempfile::tempdir().expect("a temporary directory");
+        let directory = tempfile::tempdir_in(MEMORY).expect("a temporary directory");
         let seed = self.seed.unwrap_or_else(|| {
             std::env::var("LOCKET_SEED").map_or(0, |seed| seed.parse().expect("a seed"))
         });
@@ -1488,11 +1493,11 @@ impl Sim {
         kernel
     }
 
-    /// Returns whether the object store of `host` holds the content of `hash`, as its disk does:
-    /// the store's own key of it, under the kernel's state.
-    #[must_use]
-    pub fn stored(&self, host: &Name, hash: &Hash) -> bool {
-        self.content(host, hash).is_file()
+    /// Returns whether the object store of `host` holds the content of `hash`, by the store's own
+    /// key of it.
+    pub async fn stored(&self, host: &Name, hash: &Hash) -> bool {
+        let store = self.hosts.store(host);
+        store.head(&content(hash)).await.is_ok()
     }
 
     /// Replaces the content of `hash` in the object store of `host` with `bytes`, as a disk that
@@ -1501,16 +1506,14 @@ impl Sim {
     /// # Panics
     ///
     /// Panics where the store does not hold the content.
-    pub fn corrupt(&self, host: &Name, hash: &Hash, bytes: &[u8]) {
-        let content = self.content(host, hash);
-        assert!(content.is_file(), "`{host}` holds no content of `{hash}`");
-        std::fs::write(content, bytes).expect("the content is written");
-    }
-
-    /// Returns the file of the content of `hash` in the object store of `host`.
-    fn content(&self, host: &Name, hash: &Hash) -> PathBuf {
-        let state = self.hosts.directories(host).state;
-        state.join(native::OBJECT).join(schema::object::key(hash))
+    pub async fn corrupt(&self, host: &Name, hash: &Hash, bytes: &[u8]) {
+        assert!(
+            self.stored(host, hash).await,
+            "`{host}` holds no content of `{hash}`"
+        );
+        let store = self.hosts.store(host);
+        let put = store.put(&content(hash), bytes.to_vec().into()).await;
+        put.expect("the content is written");
     }
 
     /// Returns each symbolic link under `path` of `host`'s root, by its path below `path`, with
@@ -1615,6 +1618,11 @@ impl Sim {
     pub fn directory(&self) -> &Path {
         self.directory.path()
     }
+}
+
+/// Returns the key of the content of `hash` in a host's object store.
+fn content(hash: &Hash) -> object_store::path::Path {
+    object_store::path::Path::from(schema::object::key(hash))
 }
 
 /// Returns how a command that ended `exit`, writing `out`, ended, and what it wrote without

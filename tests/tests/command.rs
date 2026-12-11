@@ -203,7 +203,7 @@ async fn the_plan_shows_every_grant_and_each_providers_changes() {
         + topic locket:certificate@1: compacted: keeps the newest of each key
         + topic locket:declaration@2: keeps every event
         + topic locket:diagnostic@1: keeps 30 days
-        + topic locket:status@3: compacted: keeps the newest of each key
+        + topic locket:status@4: compacted: keeps the newest of each key
         + topic locket:switch@3: keeps 30 days
         + nix reaches filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@2 produce+read, locket:declaration@2 read+watch
         + nix-darwin reaches filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@2 watch, locket:switch@3 produce+read

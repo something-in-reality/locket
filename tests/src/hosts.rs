@@ -6,8 +6,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
 use identity::{Credential, EndpointId, Names, RelayUrl, Root, SecretKey, Seed};
-use kernel::{Directories, Kernel};
+use kernel::{Directories, Kernel, Room};
 use net::{Loopback, Network};
+use object_store::memory::InMemory;
 use schema::Name;
 
 use crate::clock::Paused;
@@ -49,6 +50,9 @@ pub(crate) struct Hosts {
     /// runs its declaration; else the system of its image.
     declared: bool,
     machines: Mutex<BTreeMap<Name, Machine>>,
+    /// The store each host's `object` keeps its objects in, as its disk does: in memory, so
+    /// every read and write of it is ordered with the simulation's tasks.
+    stores: Mutex<BTreeMap<Name, InMemory>>,
     running: Mutex<BTreeMap<Name, Kernel>>,
     me: Weak<Hosts>,
 }
@@ -97,6 +101,7 @@ impl Hosts {
             declared: made.declared,
             relay: made.relay,
             machines: Mutex::default(),
+            stores: Mutex::default(),
             running: Mutex::default(),
             me: me.clone(),
         })
@@ -124,6 +129,11 @@ impl Hosts {
             Machine::new(host.clone(), system, self.me.clone())
         });
         machine.clone()
+    }
+
+    /// Returns the store of `host`'s objects, made as it is first named.
+    pub(crate) fn store(&self, host: &Name) -> InMemory {
+        lock(&self.stores).entry(host.clone()).or_default().clone()
     }
 
     /// Returns the kernel of `host`, where it runs.
@@ -184,6 +194,7 @@ impl Hosts {
             .proc(programs)
             .clock(self.clock)
             .seed(self.seed)
+            .room(Room::Memory(self.store(host)))
             .internet(self.internet.clone())
             .start()
             .await
@@ -217,13 +228,14 @@ impl Hosts {
         }
     }
 
-    /// Stops `host`, empties its directories, makes its machine again, and starts it: a machine
-    /// made again, which waits for a declaration.
+    /// Stops `host`, empties its directories and its store of objects, makes its machine again,
+    /// and starts it: a machine made again, which waits for a declaration.
     pub(crate) async fn lose(&self, host: &Name) {
         self.stop(host).await;
         let directory = self.directory.join("hosts").join(host.as_str());
         std::fs::remove_dir_all(&directory).expect("the host's directory is removed");
         lock(&self.machines).remove(host);
+        lock(&self.stores).remove(host);
         self.nix.forget(host);
         self.start(host).await;
     }

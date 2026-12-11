@@ -28,8 +28,8 @@ use crate::sealed::Sealed;
 /// distinct keys. Derivation is one-way: no seed is computable from its children or keys.
 ///
 /// A seed is neither `Clone` nor `Serialize`. Its bytes leave the crate only in a
-/// [`Credential`](crate::Credential) or a new root seed file ([`Seed::create_new`]). `Debug` names
-/// its level alone.
+/// [`Credential`](crate::Credential), a new root seed file ([`Seed::create_new`]), the root's words
+/// ([`Seed::words`]) or a component's setting ([`Seed::to_hex`]). `Debug` names its level alone.
 ///
 /// # Examples
 ///
@@ -332,9 +332,9 @@ impl Seed<Host> {
     /// Derives the seed of the component named `name`, which this host runs.
     ///
     /// The component's seed is BLAKE3 `derive_key` under its own context of the host seed's 32
-    /// bytes followed by the name, so `deploy` computes a component's id from the root seed as it
-    /// computes the host's, and the component, holding its own seed alone, derives nothing of its
-    /// host's.
+    /// bytes followed by the name, so the command computes a component's id from the root seed as
+    /// it computes the host's, and the component, holding its own seed alone, derives nothing of
+    /// its host's.
     ///
     /// # Examples
     ///
@@ -698,6 +698,26 @@ mod tests {
             let read = Seed::<Root>::from_words(&root.words()).expect("the words");
             prop_assert_eq!(read.as_bytes(), &bytes);
         }
+    }
+
+    // The ids are computed by Python's `blake3` and `cryptography` from the known-answer root: they
+    // pin each level's seed context and endpoint key context, so no edit re-keys a host.
+    #[test]
+    fn each_level_derives_its_known_id() {
+        let locket = fixture::known_root().child(&name("dev"));
+        let host = locket.child(&name("dev-3"));
+        assert_eq!(
+            locket.id().to_string(),
+            "aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d"
+        );
+        assert_eq!(
+            host.id().to_string(),
+            "6f0d4018220de03bbe8c000c77140421d03098d1b7aab9039b92fccbbf136ac1"
+        );
+        assert_eq!(
+            host.component(&name("runner")).id().to_string(),
+            "d1d6f88725faddd36bfb746c44a553c6b3efe0de78add93003cde3c0171b365e"
+        );
     }
 
     #[test]

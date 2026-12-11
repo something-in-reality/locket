@@ -22,8 +22,8 @@ use crate::seed::Seed;
 /// relay. Only the root seed mints a host's, and only a host's derives a component's
 /// ([`Credential::component`]).
 ///
-/// A credential is trusted as read, as an SSH host key is: whoever can write a host's ESP holds
-/// that host.
+/// A credential is trusted as read, as an SSH host key is: whoever can write a host's credential
+/// holds that host.
 ///
 /// # Examples
 ///
@@ -298,6 +298,65 @@ mod tests {
 
     /// A component of `dev-3`.
     const RUNNER: Name = Name::from_static("runner");
+
+    /// The relay of the known answers that carry one.
+    const RELAY: &str = "https://relay.example.org";
+
+    // Credentials framed by hand from seeds and ids computed by independent BLAKE3 and Ed25519
+    // implementations: version, level, seed, names, locket id, relay. The host `dev-3` of `dev`,
+    // then its component `runner`, each with the relay and without.
+    const KNOWN: [&str; 4] = [
+        "0004486f73748f822e972d5a922dba6b380b09421a67a7e2be286bdb2a5c6b77de446568cd54\
+         03646576056465762d33\
+         aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
+         011a68747470733a2f2f72656c61792e6578616d706c652e6f72672f",
+        "0004486f73748f822e972d5a922dba6b380b09421a67a7e2be286bdb2a5c6b77de446568cd54\
+         03646576056465762d33\
+         aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
+         00",
+        "0009436f6d706f6e656e7430210c3ce9c53ae5d8c73b2e5b8911c48251734cc690aa9fb55a5e204ddb5cd2\
+         03646576056465762d33\
+         aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
+         011a68747470733a2f2f72656c61792e6578616d706c652e6f72672f",
+        "0009436f6d706f6e656e7430210c3ce9c53ae5d8c73b2e5b8911c48251734cc690aa9fb55a5e204ddb5cd2\
+         03646576056465762d33\
+         aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
+         00",
+    ];
+
+    /// Returns the credential of `dev-3` under the known-answer root, on `relay`.
+    fn known(relay: Option<&str>) -> Credential<Host> {
+        let relay = relay.map(|relay| relay.parse().expect("a relay's URL"));
+        Credential::new(&fixture::known_root(), NAMES, relay)
+    }
+
+    #[test]
+    fn a_hosts_credential_encodes_as_its_known_answer() {
+        for (relay, known_bytes) in [Some(RELAY), None].into_iter().zip(&KNOWN[..2]) {
+            let host = known(relay);
+            assert_eq!(hex::encode(&*host.to_bytes()), *known_bytes);
+            let bytes = Zeroizing::new(hex::decode(known_bytes).expect("the vector is hex"));
+            let read = Credential::<Host>::try_from(bytes.as_slice()).expect("a host's credential");
+            assert_eq!(read.seed().id(), host.seed().id());
+            assert_eq!(read.names(), &NAMES);
+            assert_eq!(read.locket(), host.locket());
+            assert_eq!(read.relay(), host.relay());
+        }
+    }
+
+    #[test]
+    fn a_components_credential_encodes_as_its_known_answer() {
+        for (relay, known_bytes) in [Some(RELAY), None].into_iter().zip(&KNOWN[2..]) {
+            let runner = known(relay).component(&RUNNER);
+            assert_eq!(hex::encode(&*runner.to_bytes()), *known_bytes);
+            let bytes = Zeroizing::new(hex::decode(known_bytes).expect("the vector is hex"));
+            let read = Credential::<Component>::try_from(bytes.as_slice())
+                .expect("a component's credential");
+            assert_eq!(read.seed().id(), runner.seed().id());
+            assert_eq!(read.locket(), runner.locket());
+            assert_eq!(read.relay(), runner.relay());
+        }
+    }
 
     #[test]
     fn a_credential_round_trips_and_refuses_another_level() {

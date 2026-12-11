@@ -29,8 +29,8 @@ pub struct Pending {
     pub account: String,
 }
 
-/// The records of the locket's names, by the vendor and the zone that holds each, and the names
-/// that wait for a host to be made.
+/// The records of the locket's hostnames, by the vendor and the zone that holds each, and the
+/// hostnames that wait for a host to be made.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Addressed {
     /// Each record, by the vendor that publishes it and then its zone, in order: each zone of a

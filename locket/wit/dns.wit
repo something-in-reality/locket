@@ -46,7 +46,7 @@ interface types {
     }
 }
 
-/// The DNS records of the locket's names in a zone, which a provider publishes in its account:
+/// The DNS records of the locket's hostnames in a zone, which a provider publishes in its account:
 /// plan, then apply.
 ///
 /// A provider changes only what it made for this locket.

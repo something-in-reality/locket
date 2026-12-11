@@ -1,15 +1,15 @@
 //! What a Mac does next toward a system: a pure function of the stage of its switch to it and of
 //! what is observed of the Mac.
 //!
-//! A switch does what `darwin-rebuild switch` does, with no trial: `Fetching`, what the Mac holds
-//! is fetched, its system among it; `Switching`, the profile is set to the system and the launchd
-//! job [`LABEL`] started, which runs the profile's `activate` apart from the kernel; once the job
-//! has exited, the outcome is published: the Mac runs the system, or why it does not. A switch
-//! whose round did not start the job, as after a restart of the component, starts it again. A
-//! switch begins `Fetching`; a Mac that runs the system once it has fetched, as one `deploy`
-//! brought in, publishes that it runs it.
+//! A switch does what `darwin-rebuild switch` does, with no rollback: `Fetching`, what the Mac
+//! holds is fetched, its system among it; `Switching`, the profile is set to the system and the
+//! launchd job [`LABEL`] started, which runs the profile's `activate` apart from the kernel; once
+//! the job has exited, the outcome is published: the Mac runs the system, or why it does not. A
+//! switch whose round did not start the job, as after a restart of the component, starts it
+//! again. A switch begins `Fetching`; a Mac that runs the system once it has fetched, as one
+//! `deploy` brought in, publishes that it runs it.
 //!
-//! A Mac has no trial: nix-darwin counts no boot, and nothing reverts an activation. A failed
+//! A Mac has no rollback: nix-darwin counts no boot, and nothing reverts an activation. A failed
 //! activation leaves the profile naming the system switched to, and the Mac as far as `activate`
 //! changed it before it failed; the switch's failure is published with
 //! the job's last lines, and the Mac changes again only at a switch to another system.

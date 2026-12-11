@@ -1,6 +1,7 @@
 //! The native component `kernel`: the requests it handles, [`Declare`] and [`Declared`]; and
 //! its own work with the log: each newer declaration published on `locket:declaration` applied,
-//! and, on a host, the kernel's status and its components' diagnostics published.
+//! and, on a host, the kernel's status, with the addresses its endpoint holds, and its
+//! components' diagnostics published.
 
 use std::pin::pin;
 use std::sync::{Arc, Weak};
@@ -118,10 +119,16 @@ fn apply(inner: &Weak<Inner>, event: Option<Record>) {
 
 /// Publishes the status of `inner` on `locket:status` as `log`'s author wherever the log's
 /// newest status of its host is not what it runs: at its start, at each change of what it runs,
-/// which `changed` is notified of, and at each event of its host's the log holds after; again
-/// with backoff while publishing fails; and every [`STATUS`]. Returns once the kernel stops or
-/// is dropped.
+/// which `changed` is notified of, at each change of the addresses its endpoint holds, and at
+/// each event of its host's the log holds after; again with backoff while publishing fails; and
+/// every [`STATUS`]. Returns once the kernel stops or is dropped.
 pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, log: Log) {
+    let Some(mut readdressed) = inner
+        .upgrade()
+        .map(|inner| inner.endpoint.watch_addresses())
+    else {
+        return;
+    };
     let statuses = log.topic::<Status>();
     let mut published: Option<(Offset, Status)> = None;
     let mut every = tokio::time::interval_at(tokio::time::Instant::now() + STATUS, STATUS);
@@ -156,6 +163,7 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, log
             tokio::select! {
                 biased;
                 () = changed.notified() => {}
+                Some(_) = readdressed.next() => {}
                 folded = logged.changed() => if folded.is_err() {
                     break;
                 },

@@ -2,11 +2,12 @@
 //!
 //! The kernel is the native component [`native::KERNEL`](crate::native::KERNEL), on every host. It
 //! handles [`Declare`], which hands it a signed declaration, and [`Declared`], which asks for the
-//! one it keeps; it publishes [`Status`], what it
-//! runs, at each change and on a timer, and [`Diagnostic`], each line its components write to
-//! standard error.
+//! one it keeps; it publishes [`Status`], what it runs and the addresses its endpoint holds, at
+//! each change and on a timer, and [`Diagnostic`], each line its components write to standard
+//! error.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
@@ -15,7 +16,7 @@ use crate::{Event, Name, TopicName};
 
 include!(concat!(env!("OUT_DIR"), "/kernel.rs"));
 
-/// What a host's kernel runs.
+/// What a host's kernel runs, and where its endpoint is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Status {
     /// The host's name.
@@ -26,10 +27,13 @@ pub struct Status {
     pub serial: Option<u64>,
     /// Each component the declaration places on the host, by name.
     pub components: BTreeMap<Name, State>,
+    /// The IP addresses the kernel's endpoint holds: its interfaces', and those its relays
+    /// observe it at, which are public where the host is reached from the internet.
+    pub addresses: BTreeSet<IpAddr>,
 }
 
 impl Event for Status {
-    const TOPIC: TopicName = TopicName::from_static("locket:status@3");
+    const TOPIC: TopicName = TopicName::from_static("locket:status@4");
     type Key = Name;
 
     fn key(&self) -> Name {
@@ -125,7 +129,7 @@ mod tests {
         expect![[r#"
             Declare 9107caf6f173e0f0
             Declared ae7e02864c3264af
-            Status cb45cb1cfcf7d522
+            Status 61438d91ac416c8f
             State 56b8b13f1cf2003e
             Diagnostic 468167a47749db33
         "#]]

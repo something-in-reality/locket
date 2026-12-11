@@ -7,10 +7,11 @@
 //! locket's, which every host admits.
 //!
 //! [`deploy()`] states the declaration once, shows the `Plan`, and on consent applies
-//! it, signs and publishes the declaration, copies each builder the derivations it lacks, and
-//! follows every host to it (`watch`). [`status`] and [`logs`] read the log,
-//! [`ssh()`] opens a shell on a host, [`cost()`] asks each account's provider what it
-//! cost, and [`seal()`] seals a secret at its path in the locket's directory.
+//! it, signs the declaration and hands it to the hosts, copies each builder the derivations it
+//! lacks, publishes it, and follows every host to it (`watch`). [`status`] and [`logs`] read the
+//! log, each first handing the newest declaration to a host that missed it. [`ssh()`] opens a
+//! shell on a host, [`cost()`] asks each account's provider what it cost, and [`seal()`] seals a
+//! secret at its path in the locket's directory.
 
 use std::fmt;
 use std::process::ExitCode;

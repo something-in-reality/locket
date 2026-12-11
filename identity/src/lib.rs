@@ -1,6 +1,6 @@
 //! The locket's root of trust: the [`Name`]s keys derive by, the seed hierarchy, sealing,
-//! signatures, the boot [`Credential`], the persisted [`Format`], atomic file writes
-//! ([`file`](mod@file), on Unix).
+//! signatures, OIDC tokens, the [`Credential`] a principal starts from, and the persisted
+//! [`Format`].
 //!
 //! One root [`Seed`] derives every persistent key, level by level, each child by [`Name`]:
 //!
@@ -11,16 +11,15 @@
 //!       └─ Seed<Component>  by the component's name
 //! ```
 //!
-//! Every seed has an ed25519 endpoint key, whose public half is its [`Id`], and an AES-256-SIV
-//! sealing key; a host's seed also derives its SSH host and user keys, and a locket's seed each
-//! secret it derives in place of one sealed in a file ([`Seed::secret`]). Whoever derives a seed
-//! opens what is sealed to it, so authority flows down the hierarchy. The locket seed's endpoint
-//! key signs bytes ([`Seed::sign`]), and the locket's id verifies them ([`Id::verify`]).
+//! Every seed has an ed25519 endpoint key, whose public half is its [`Id`], a P-256 key, which
+//! the outside verifies ([`Seed::p256_key`], [`token()`]), and an AES-256-SIV sealing key.
+//! Whoever derives a seed opens what is sealed to it, so authority flows down the hierarchy. The
+//! locket seed's endpoint key signs bytes ([`Seed::sign`]), and the locket's id verifies them
+//! ([`Id::verify`]).
 //!
-//! No key is generated on a host and none is copied between hosts. A principal on a host holds
-//! one [`Credential`]: its seed, the names of its locket and host, the locket's id, and the
-//! relay. A NixOS host holds a `Credential<Host>`, and derives each of its
-//! components' seeds from it ([`Seed::component`]); a Mac holds the root and derives its own.
+//! No key is generated on a host and none is copied between hosts. A host holds one
+//! [`Credential`]: its seed, the names of its locket and host, the locket's id, and the relay. It
+//! derives each of its components' seeds from it ([`Seed::component`]).
 //!
 //! # Derivation
 //!
@@ -30,11 +29,11 @@
 //!
 //! # The credential
 //!
-//! | Principal | Holds | Kept current by |
-//! |---|---|---|
-//! | NixOS host | `/boot/locket`, a `Credential<Host>` | `deploy` |
-//! | Component | Nothing: its host's kernel derives its seed and hands it the seed as a setting | |
-//! | Mac | Nothing: it derives its own from the key | |
+//! | Principal | Holds |
+//! |---|---|
+//! | NixOS host | A `Credential<Host>`, systemd's credential `locket`: from a hypervisor's SMBIOS string, a provider's volume, or [`Credential::PATH`] on a host a person brings |
+//! | Mac | A `Credential<Host>` at [`Credential::DARWIN_PATH`] |
+//! | Component | Nothing: its host's kernel derives its seed, signs with it, and hands it over as the setting `key` where the component's grants name it |
 //!
 //! # Examples
 //!

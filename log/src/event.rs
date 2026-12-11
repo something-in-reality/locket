@@ -19,14 +19,11 @@ pub(crate) fn from_key(key: &[u8]) -> Option<Offset> {
         .map(Offset::from)
 }
 
-/// What a store host is told when the declaration changes.
+/// What a `log` host is told when the declaration changes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Configuration {
-    /// The store hosts, in the declaration's order.
+    /// The `log` hosts, in the declaration's order.
     pub(crate) members: Vec<String>,
     /// What each topic keeps; a topic not named keeps every event.
     pub(crate) topics: BTreeMap<TopicName, Retention>,
-    /// Whether this is the locket's first declaration, whose first member initialises a new log.
-    /// A store with an empty directory otherwise waits for the leader to add it.
-    pub(crate) initialise: bool,
 }

@@ -1,4 +1,4 @@
-//! The log: one ordered record of events, replicated across the store hosts, and the native
+//! The log: one ordered record of events, replicated across the `log` hosts, and the native
 //! component `log` that serves it.
 //!
 //! A [`Record`] is on a topic at an [`Offset`], one sequence across every topic, with a key,
@@ -6,7 +6,7 @@
 //! event is its value, and a removal is an event. An event published with no key is the event of
 //! the empty key.
 //!
-//! A server runs on each store host: a node of the log's Raft, whose state machine is the
+//! A server runs on each `log` host: a node of the log's Raft, whose state machine is the
 //! host's events in fjall. Every request goes to the leader, which proposes each append as one
 //! entry and confirms each read with a quorum, and admits each by the author's grant in the
 //! declaration it follows. A [`Log`] is the log as one principal of any kernel reaches it.
@@ -21,7 +21,7 @@
 //! [`Topic`] reads and writes one of locket's topics as its event's type.
 //!
 //! [`Component`] is `log` in a kernel: it follows the declaration it is told, opens the store on
-//! a store host, and serves `locket:keyvalue` to each importer ([`add_to_linker`]). [`tell`] tells
+//! a `log` host, and serves `locket:keyvalue` to each importer ([`add_to_linker`]). [`tell`] tells
 //! a watcher an event through its export `locket:keyvalue/watcher`.
 
 mod client;

@@ -12,10 +12,10 @@
 //! protocol's ALPN. What arrives is handed to the endpoint's [`Inbox`]: a message unanswered there
 //! resets its stream.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -28,7 +28,7 @@ use identity::{EndpointId, RelayUrl};
 use iroh::address_lookup::{self, AddressLookup, EndpointInfo, Item};
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
-use iroh::{EndpointAddr, RelayConfig, RelayMap, RelayMode, TransportAddr};
+use iroh::{EndpointAddr, RelayConfig, RelayMap, RelayMode, TransportAddr, Watcher as _};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
@@ -188,6 +188,19 @@ impl Iroh {
     /// Returns the endpoint's id.
     pub(crate) fn id(&self) -> EndpointId {
         self.endpoint.id()
+    }
+
+    /// Returns the IP addresses the endpoint holds: its interfaces', and those its relays observe
+    /// it at.
+    pub(crate) fn addresses(&self) -> BTreeSet<IpAddr> {
+        ips(&self.endpoint.addr())
+    }
+
+    /// Returns the IP addresses the endpoint holds as they change: those it holds, then each
+    /// change.
+    pub(crate) fn watch_addresses(&self) -> BoxStream<'static, BTreeSet<IpAddr>> {
+        let addresses = self.endpoint.watch_addr().stream();
+        addresses.map(|addr| ips(&addr)).boxed()
     }
 
     /// Closes the endpoint: its router stops accepting, and its connections close.
@@ -610,6 +623,11 @@ impl Default for Loopback {
             lookup: address_lookup::memory::MemoryLookup::new(),
         }
     }
+}
+
+/// Returns the IP addresses of `addr`.
+fn ips(addr: &EndpointAddr) -> BTreeSet<IpAddr> {
+    addr.ip_addrs().map(SocketAddr::ip).collect()
 }
 
 /// Returns the guard of `mutex`, whose state every holder leaves whole.

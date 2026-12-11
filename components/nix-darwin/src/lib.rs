@@ -1,5 +1,5 @@
 //! `nix-darwin`: switches a Mac to the declaration, as `darwin-rebuild switch` does, with no
-//! trial.
+//! rollback.
 //!
 //! Told each declaration of `locket:declaration@2`, it reads its host's newest switch on
 //! `locket:switch@3` and what is due of it ([`system::target`]), the system the Mac runs and the

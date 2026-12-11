@@ -17,7 +17,8 @@ use schema::interface::COST;
 use schema::provider::cost::{Charge, Cost, Month};
 
 use crate::deploy::Refusal;
-use crate::plan::{self, Asked, accounts};
+use crate::operator::{ASK, ask};
+use crate::plan::{Asked, accounts};
 use crate::{Address, Exit, Machine, Operator, Within};
 
 /// The least amount a charge is shown of, in millionths: half a cent.
@@ -71,7 +72,7 @@ async fn costs(
         let request = Cost {
             account: asked.account.clone(),
         };
-        let answer = plan::ask(kernel, None, &asked.provider, &request).await;
+        let answer = ask(kernel, None, &asked.provider, &request, ASK).await;
         costs.push((asked, answer));
     }
     costs

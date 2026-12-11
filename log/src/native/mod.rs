@@ -1,14 +1,15 @@
 //! [`Component`], `log` as a native component of a kernel: the client everywhere, the store on the
-//! store hosts, and `locket:keyvalue` for each importer ([`add_to_linker`]); [`tell`] calls a
+//! `log` hosts, and `locket:keyvalue` for each importer ([`add_to_linker`]); [`tell`] calls a
 //! watcher's export.
 //!
-//! The store hosts are the declaration's `stores`; a host among them opens its server and
-//! applies the declaration's members and topics to it. The kernel's log follows the declaration:
-//! its store hosts, and its own server where it has one. Every request between kernels, a
-//! client's and Raft's alike, is one stream of the protocol [`ALPN`](crate::ALPN) on the
-//! kernel's endpoint, to the host the declaration lists; the kernel that accepts it names who
-//! opened it ([`Component::serve`]). A store host admits an append or a read by the author's
-//! grant in the declaration.
+//! The `log` hosts are the declaration's `logs`; a host among them opens its store and applies
+//! the declaration's members and topics to it. The first of them begins the log where no member's
+//! store holds one, whichever declaration told it. The kernel's log follows the declaration: its
+//! `log` hosts, and its own store where it has one. Every request between kernels, a client's and
+//! Raft's alike, is one stream of the protocol [`ALPN`](crate::ALPN) on the kernel's endpoint, to
+//! the host the declaration lists; the kernel that accepts it names who opened it
+//! ([`Component::serve`]). A `log` host admits an append or a read by the author's grant in the
+//! declaration.
 //!
 //! A bucket is a topic. An importer's [`Context`] holds its principal and its grant, and every
 //! use of a topic outside the grant is `access-denied`; every event an import appends is its
@@ -20,7 +21,6 @@ pub(crate) mod keyvalue;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -63,11 +63,9 @@ struct Shared {
     /// The kernel's endpoint, on which the logs of other kernels are reached.
     endpoint: net::Endpoint,
     declaration: watch::Sender<Option<Arc<Declaration>>>,
-    /// Whether this host was told the locket's first declaration, which begins a new log.
-    first: AtomicBool,
     /// This host's server, while it is open.
     local: watch::Sender<Weak<Inner>>,
-    /// The log as `log` reaches it, following `stores` and `local`.
+    /// The log as `log` reaches it, following the `log` hosts and `local`.
     log: Log,
     server: Mutex<Option<Arc<Server>>>,
 }
@@ -75,7 +73,7 @@ struct Shared {
 impl Component {
     /// Returns `log` of the kernel of `host`, `None` for the operator's, which reaches the other
     /// kernels' on `endpoint`, at the ids the declaration it is told lists; opens the store under
-    /// `dir` where the declaration names this host a store host; stamps events with `clock`'s
+    /// `dir` where the declaration names this host a `log` host; stamps events with `clock`'s
     /// time; and derives a store's id and its Raft node's randomness from `seed`.
     ///
     /// # Panics
@@ -104,7 +102,6 @@ impl Component {
             seed,
             endpoint,
             declaration,
-            first: AtomicBool::new(false),
             local,
             log,
             server: Mutex::default(),
@@ -120,7 +117,7 @@ impl Component {
     }
 
     /// Returns the log as `author` of this kernel reaches it, following each declaration the
-    /// component is told: its store hosts, and this host's own store where it is one.
+    /// component is told: its `log` hosts, and this host's own store where it is one.
     #[must_use]
     pub fn log(&self, author: Principal) -> Log {
         self.shared.log.by(author)
@@ -144,11 +141,8 @@ impl Component {
         }
     }
 
-    /// Brings the component to `declaration`: its store hosts and its topics.
+    /// Brings the component to `declaration`: its `log` hosts and its topics.
     pub fn apply(&self, declaration: &Arc<Declaration>) {
-        if declaration.serial == 1 {
-            self.shared.first.store(true, Ordering::Relaxed);
-        }
         self.shared
             .declaration
             .send_replace(Some(declaration.clone()));
@@ -285,15 +279,15 @@ async fn converging(
 const OPENED: Duration = Duration::from_millis(100);
 
 impl Shared {
-    /// Brings the component to `declaration`: the store where this host is a store host, and the
-    /// store hosts the client asks. Returns whether it holds all of it: false where
+    /// Brings the component to `declaration`: the store where this host is a `log` host, and the
+    /// `log` hosts the client asks. Returns whether it holds all of it: false where
     /// this host's store did not open, which [`converging`] opens again.
     async fn converge(&self, declaration: &Declaration) -> bool {
-        let stores: Vec<String> = declaration.logs().into_iter().map(str::to_owned).collect();
+        let members: Vec<String> = declaration.logs().into_iter().map(str::to_owned).collect();
         let host = self
             .host
             .as_ref()
-            .filter(|host| stores.contains(&host.to_string()));
+            .filter(|host| members.contains(&host.to_string()));
         let server = match host {
             Some(host) => self.open(host).await,
             None => {
@@ -310,9 +304,8 @@ impl Shared {
             return host.is_none();
         };
         let configuration = Configuration {
-            members: stores,
+            members,
             topics: declaration.topics.clone(),
-            initialise: self.first.load(Ordering::Relaxed),
         };
         if let Err(error) = server.configure(configuration).await
             && !error.is_transient()
@@ -323,7 +316,7 @@ impl Shared {
     }
 
     /// Returns this host's store, waiting up to [`DEADLINE`] for it to open where the newest
-    /// declaration names this host a store host.
+    /// declaration names this host a `log` host.
     async fn store(&self) -> Option<Arc<Inner>> {
         let declaration = self.declaration.borrow().clone();
         let named = declaration.is_some_and(|declaration| {

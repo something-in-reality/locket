@@ -36,7 +36,7 @@ const LONGEST: Duration = Duration::from_secs(10);
 /// The log as one principal reaches it: every append is its author's, every read admitted by its
 /// author's grants. Cheap to clone.
 ///
-/// Each request goes to one store host, which leads it or forwards it to the leader: first the
+/// Each request goes to one `log` host, which leads it or forwards it to the leader: first the
 /// one that last answered, then each in the declaration's order. A read is linearizable.
 #[derive(Clone)]
 pub struct Log {
@@ -48,18 +48,18 @@ pub struct Log {
 struct Client {
     /// The host the kernel is of; `None` for the operator's.
     host: Option<String>,
-    /// The store hosts, as the newest declaration lists them, and how they are reached.
+    /// The `log` hosts, as the newest declaration lists them, and how they are reached.
     hosts: Hosts,
     /// The server on this host, which is reached directly, while it is open.
     local: watch::Receiver<Weak<Inner>>,
-    /// The store host to ask first: the one that last answered, or the one after the store host
+    /// The `log` host to ask first: the one that last answered, or the one after the `log` host
     /// that last could not be reached.
     first: Mutex<Option<String>>,
 }
 
 impl Log {
     /// Returns the log of the kernel of `host`, `None` for the operator's, as `author` reaches
-    /// it: its store hosts are those `hosts` lists, and its own server the one `local` holds, as
+    /// it: its `log` hosts are those `hosts` lists, and its own server the one `local` holds, as
     /// each changes.
     pub(crate) fn following(
         author: Principal,
@@ -73,7 +73,7 @@ impl Log {
         }
     }
 
-    /// Returns the log, through the same store hosts, as `author` reaches it.
+    /// Returns the log, through the same `log` hosts, as `author` reaches it.
     #[must_use]
     pub fn by(&self, author: Principal) -> Log {
         Log {
@@ -224,7 +224,7 @@ impl Log {
         crate::Topic::new(self.clone())
     }
 
-    /// Asks a store host `operation` on behalf of the author.
+    /// Asks a `log` host `operation` on behalf of the author.
     async fn call<T: DeserializeOwned>(&self, operation: Operation, repeatable: bool) -> Result<T> {
         let request = Request::Log {
             author: self.author.clone(),
@@ -244,7 +244,7 @@ impl fmt::Debug for Log {
 }
 
 impl Client {
-    /// Returns the client of the kernel of `host`, `None` for the operator's, whose store hosts
+    /// Returns the client of the kernel of `host`, `None` for the operator's, whose `log` hosts
     /// are those `hosts` lists, and whose own server is the one `local` holds.
     fn following(
         host: Option<String>,
@@ -259,10 +259,10 @@ impl Client {
         })
     }
 
-    /// Asks a store host `request`, and returns its answer, a `T`.
+    /// Asks a `log` host `request`, and returns its answer, a `T`.
     ///
-    /// A store host that cannot be reached is passed over where `repeatable`; otherwise its
-    /// failure ends the call, as the store may have done what it was asked. A store host that
+    /// A `log` host that cannot be reached is passed over where `repeatable`; otherwise its
+    /// failure ends the call, as the store may have done what it was asked. A `log` host that
     /// knows no leader did nothing, and is passed over.
     async fn call<T: DeserializeOwned>(&self, request: Vec<u8>, repeatable: bool) -> Result<T> {
         let stores = self.hosts.stores();
@@ -322,7 +322,7 @@ impl Client {
         Ok(server.handle(&from, request).await)
     }
 
-    /// Returns the store host to ask first.
+    /// Returns the `log` host to ask first.
     fn first(&self) -> Option<String> {
         self.first
             .lock()
@@ -330,7 +330,7 @@ impl Client {
             .clone()
     }
 
-    /// Makes `store` the store host to ask first.
+    /// Makes `store` the `log` host to ask first.
     fn set_first(&self, store: Option<String>) {
         *self.first.lock().unwrap_or_else(PoisonError::into_inner) = store;
     }

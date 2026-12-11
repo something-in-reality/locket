@@ -1,11 +1,11 @@
 //! Where a connection to a port of the edge goes: a pure function of the declaration, the
 //! edge's host, its ports and the locket's relay.
 //!
-//! The edge listens on its HTTPS port, its HTTP port and each public port a host's `network`
-//! states. A port one name states is that name's, and its connections are carried untouched. A
-//! port several names state, and the HTTPS port, is read as far as its ClientHello's name: an
-//! app's name is terminated, the relay's is passed to the relay's loopback address, and a
-//! module's is carried; a name the port does not serve is refused.
+//! The edge listens on its HTTPS port, its HTTP port and each public port a host's `hostnames`
+//! state. A port one hostname states is that hostname's, and its connections are carried
+//! untouched. A port several hostnames state, and the HTTPS port, is read as far as its
+//! ClientHello's name: an app's hostname is terminated, the relay's is passed to the relay's
+//! loopback address, and a module's is carried; a hostname the port does not serve is refused.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -58,8 +58,8 @@ pub(crate) struct Routes {
 
 impl Routes {
     /// Returns the routes of the edge on `host`, listening on `ports`, of `declaration`: each
-    /// app's name and the relay `relay`, at its loopback address, on the HTTPS port; each name of
-    /// a host's `network` on each public port it states.
+    /// app's hostname and the relay `relay`, at its loopback address, on the HTTPS port; each of
+    /// a host's `hostnames` on each public port it states.
     pub(crate) fn new(
         declaration: Option<&Declaration>,
         host: &Name,

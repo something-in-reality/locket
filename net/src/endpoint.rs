@@ -1,8 +1,12 @@
 //! [`Endpoint`], on iroh or in memory, the [`Builder`] of one on iroh, and what arrives at one
 //! ([`Incoming`]).
 
+use std::collections::BTreeSet;
 use std::fmt;
+use std::net::IpAddr;
 use std::sync::Arc;
+
+use futures::stream::BoxStream;
 
 use identity::{EndpointId, RelayUrl, SecretKey};
 use tokio::sync::{Mutex, mpsc, oneshot};
@@ -132,6 +136,31 @@ impl Endpoint {
             Kind::Iroh(iroh) => iroh.id(),
             #[cfg(feature = "test-utils")]
             Kind::Memory(port) => port.id(),
+        }
+    }
+
+    /// Returns the IP addresses the endpoint holds: on iroh, its interfaces', and those its relays
+    /// observe it at, public where it is reached from the internet; none in memory.
+    #[must_use]
+    pub fn addresses(&self) -> BTreeSet<IpAddr> {
+        match &self.0 {
+            Kind::Iroh(iroh) => iroh.addresses(),
+            #[cfg(feature = "test-utils")]
+            Kind::Memory(_) => BTreeSet::new(),
+        }
+    }
+
+    /// Returns [`Endpoint::addresses`] as they change: those the endpoint holds, then each change.
+    /// It ends once the last clone of the endpoint is dropped.
+    pub fn watch_addresses(&self) -> BoxStream<'static, BTreeSet<IpAddr>> {
+        match &self.0 {
+            Kind::Iroh(iroh) => iroh.watch_addresses(),
+            #[cfg(feature = "test-utils")]
+            Kind::Memory(_) => {
+                use futures::StreamExt as _;
+                let held = futures::stream::once(std::future::ready(BTreeSet::new()));
+                held.chain(futures::stream::pending()).boxed()
+            }
         }
     }
 

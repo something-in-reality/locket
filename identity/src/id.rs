@@ -188,6 +188,18 @@ mod tests {
         assert_eq!(format!("{id:?}"), format!("Id<Host>({id})"));
     }
 
+    // An id's z-base-32 form is its key's bytes in z-base-32's alphabet: RFC 8032's first public
+    // key, encoded by hand.
+    #[test]
+    fn z_base_32_writes_the_known_answer() {
+        let id: Id<Locket> = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+            .parse()
+            .expect("RFC 8032's public key");
+        let z32 = "47pjoycnsrfmxikm95jh13y88e8qnhzu5kungjpxyepgt7a8krpy";
+        assert_eq!(id.to_z32(), z32);
+        assert_eq!(Id::<Locket>::from_z32(z32).expect("an id"), id);
+    }
+
     proptest! {
         // An id reads back from its z-base-32 form, of 52 of z-base-32's letters and digits.
         #[test]

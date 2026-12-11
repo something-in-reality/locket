@@ -211,9 +211,18 @@ sd-notify = "0.5"
 [patch.crates-io]
 wasi = { path = "shim/wasi" }
 
-# A test compiles and runs components, so the dependencies are optimised in every profile.
+# A test runs a locket's hosts for days of its paused clock, so the workspace is optimised in
+# every profile, and the dependencies, which compile and run its components, more.
+[profile.dev]
+opt-level = 1
+
 [profile.dev.package."*"]
 opt-level = 2
+
+# openraft checks its whole state at each access of it under `debug_assertions`, through
+# `validit`; that check is openraft's own test of itself, and is off in every profile.
+[profile.dev.package.validit]
+debug-assertions = false
 
 [profile.release]
 lto = "thin"

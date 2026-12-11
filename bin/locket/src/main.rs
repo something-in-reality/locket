@@ -19,6 +19,7 @@ use locket_cli::{
     cost, credential, export_key, import_key, logs, moved, new_app, new_decide, new_locket,
     read_key, seal, ssh, status, update,
 };
+use identity::{Root, Seed};
 use manifest::SecretFile;
 use schema::Name;
 
@@ -216,7 +217,8 @@ async fn run(arguments: Arguments) -> Result<Exit> {
             watch: watched,
             long,
         } => {
-            let operator = operator(named, locket.as_ref()).await?;
+            let root = read_key()?;
+            let operator = operator(&root, named, locket.as_ref()).await?;
             let shown = Shown {
                 long,
                 watch: watched,
@@ -230,7 +232,8 @@ async fn run(arguments: Arguments) -> Result<Exit> {
             until,
             follow,
         } => {
-            let operator = operator(named, host.locket.as_ref()).await?;
+            let root = read_key()?;
+            let operator = operator(&root, named, host.locket.as_ref()).await?;
             let query = Query {
                 host: host.host,
                 component,
@@ -252,7 +255,8 @@ async fn run(arguments: Arguments) -> Result<Exit> {
             let host: HostRef = host
                 .parse()
                 .with_context(|| format!("invalid host `{host}`"))?;
-            let operator = operator(named, host.locket.as_ref()).await?;
+            let root = read_key()?;
+            let operator = operator(&root, named, host.locket.as_ref()).await?;
             let code = ssh(&operator, &host.host, &user, &argv).await?;
             std::process::exit(code.into());
         }
@@ -338,12 +342,16 @@ fn within(named: Option<&Path>) -> Result<Within> {
     })
 }
 
-/// Returns the operator of the locket `locket` this machine reaches: by the files `-C` names,
-/// `named`, or else by this machine's host file.
-async fn operator(named: Option<&Path>, locket: Option<&Name>) -> Result<Operator> {
-    let (root, machine) = (read_key()?, machine()?);
+/// Returns the operator under the key `root` of the locket `locket` this machine reaches: by the
+/// files `-C` names, `named`, or else by this machine's host file.
+async fn operator<'a>(
+    root: &'a Seed<Root>,
+    named: Option<&Path>,
+    locket: Option<&Name>,
+) -> Result<Operator<'a>> {
+    let machine = machine()?;
     let address = within(named)?.address(&machine, locket).await?;
-    Ok(Operator::new(&root, address, machine))
+    Ok(Operator::new(root, address, machine))
 }
 
 /// Returns this machine, with the release this build of `locket` is installed with and its

@@ -1,14 +1,15 @@
-//! `reverse-proxy`: TLS, certificates, routing by name, and the forwarding of a module's name.
+//! `reverse-proxy`: TLS, certificates, routing by hostname, and the forwarding of a module's
+//! hostname.
 //!
 //! On an edge, a host the declaration lists among its `edges`, it listens on the ports of its
-//! settings [`HTTPS`] and [`HTTP`], and on each public port a host's `network` states, on every
-//! address of both families, and serves each connection where the declaration's names send it
-//! ([`routes`]): an app's name is terminated and each request handed to the imported
-//! `wasi:http/handler`, which the kernel links to the component the name belongs to; a module's
-//! name is carried, behind a PROXY protocol header, to the port of its host it reaches, through
-//! the `reverse-proxy` of that host where it is another; the relay's name is passed to the
-//! relay. The HTTP port redirects to HTTPS. On every host, its exported `wasi:http/handler`
-//! answers the edge's `CONNECT` of a name of its own host ([`connect`]).
+//! settings [`HTTPS`] and [`HTTP`], and on each public port a host's `hostnames` state, on every
+//! address of both families, and serves each connection where the declaration's hostnames send
+//! it ([`routes`]): an app's hostname is terminated and each request handed to the imported
+//! `wasi:http/handler`, which the kernel links to the component the hostname belongs to; a
+//! module's hostname is carried, behind a PROXY protocol header, to the port of its host it
+//! reaches, through the `reverse-proxy` of that host where it is another; the relay's hostname is
+//! passed to the relay. The HTTP port redirects to HTTPS. On every host, its exported
+//! `wasi:http/handler` answers the edge's `CONNECT` of a hostname of its own host ([`connect`]).
 //!
 //! Told each change of `locket:declaration@2` and `locket:certificate@1`, and at least every
 //! fifteen minutes, an edge reads both again. A certificate is its host's alone: the edge serves
@@ -290,7 +291,7 @@ fn edges(declaration: Option<&Declaration>, host: &Name) -> bool {
 }
 
 /// The certificates' controller: it converges this edge's routes, its TLS and its certificates
-/// on the topic on the declaration's names, and the relay's certificate and admission.
+/// on the topic on the declaration's hostnames, and the relay's certificate and admission.
 #[derive(Debug)]
 struct Controller {
     /// The host the edge runs on, whose certificates it serves and orders.

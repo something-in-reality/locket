@@ -1,17 +1,21 @@
 //! The operator on a machine: the [`Machine`] the command runs on, where it finds a locket
 //! ([`Within`]), how it reaches one ([`Address`]), and its kernel ([`Operator`]), which learns the
-//! declaration [`Running`].
+//! declaration [`Running`] and hands it to each host that keeps an older one.
+//!
+//! A request the operator's kernel sends is sent again with backoff while it is answered `retry`
+//! ([`ask`]), and a read of the log while its error is transient ([`reached`]).
 //!
 //! The operator's kernel keeps its blob store in memory for every subcommand, so any number of
 //! commands run at once; a deploy alone takes the lock of the locket's state ([`Operator::lock`]),
 //! one deploy at a time.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
+use backon::{ExponentialBuilder, Retryable as _};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use identity::{Id, Locket, RelayUrl, Root, Seed};
@@ -20,8 +24,8 @@ use log::Offset;
 use manifest::HostFile;
 use schema::Name;
 use schema::declaration::{Component, Declaration, Signed};
-use schema::kernel::Declared as Kept;
-use schema::native;
+use schema::kernel::{Declare, Declared as Kept};
+use schema::native::{self, Request};
 
 use crate::Release;
 use crate::deploy::Refusal;
@@ -31,8 +35,22 @@ use crate::nix::Nix;
 /// How long each host is given to answer which declaration it keeps.
 const ASKED: Duration = Duration::from_secs(10);
 
+/// How long a host is given to take a declaration handed to it, where its machine is not being
+/// made.
+pub(crate) const HANDED: Duration = Duration::from_secs(10);
+
+/// How long a request answered `retry` is sent again for.
+pub(crate) const ASK: Duration = Duration::from_secs(120);
+
 /// How long the log is read again while it does not answer.
 const REACH: Duration = Duration::from_secs(30);
+
+/// The backoff between the attempts of a request answered `retry`, and of a read of the log that
+/// failed for now.
+pub(crate) const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(Duration::from_millis(50))
+    .with_max_delay(Duration::from_secs(2))
+    .without_max_times();
 
 /// The file of a locket's state whose lock a deploy holds.
 const LOCK: &str = "lock";
@@ -290,31 +308,34 @@ impl From<HostFile> for Address {
     }
 }
 
-/// The declaration the hosts run.
+/// The declaration the hosts run: the newest the locket signed that a host, the operator's
+/// kernel or the log holds.
 #[derive(Debug, Clone)]
 pub struct Running {
     /// The declaration, signed.
     pub signed: Signed,
     /// What it declares.
     pub declaration: Declaration,
-    /// Its event's offset on `locket:declaration`; `None` where the log holds none and the kernel
-    /// keeps it.
-    pub offset: Option<Offset>,
+    /// The offset of the log's newest event on `locket:declaration`, on which a publish is
+    /// conditional; `None` where the log holds none.
+    pub after: Option<Offset>,
+    /// Whether that event holds this declaration; `false` where a deploy handed it to the hosts
+    /// and did not publish it.
+    pub published: bool,
 }
 
 /// The operator of one locket on a machine: the key, how the locket is reached, and the machine.
 #[derive(Debug)]
-pub struct Operator {
-    root: Seed<Root>,
+pub struct Operator<'a> {
+    root: &'a Seed<Root>,
     address: Address,
     machine: Machine,
 }
 
-impl Operator {
+impl<'a> Operator<'a> {
     /// Returns the operator of the locket `address` reaches, whose key is `root`, on `machine`.
     #[must_use]
-    pub fn new(root: &Seed<Root>, address: Address, machine: Machine) -> Operator {
-        let root = Seed::from_words(&root.words()).expect("a key's words are the key");
+    pub fn new(root: &'a Seed<Root>, address: Address, machine: Machine) -> Operator<'a> {
         Operator {
             root,
             address,
@@ -374,7 +395,7 @@ impl Operator {
         let builder = made.await.context("failed to bind the endpoint")?;
         let builder = builder
             .release(&self.machine.release.components)
-            .room(Room::Memory);
+            .room(Room::Memory(Default::default()));
         builder.start().await.context("failed to start the kernel")
     }
 
@@ -408,14 +429,19 @@ impl Operator {
     }
 
     /// Returns the declaration the hosts run, and the serial of the one each host that answers
-    /// keeps: each host of the address is asked, at once, for the one it keeps, and the newest the
-    /// locket signed is handed to `kernel`; then the running one is the log's newest, or else the
-    /// one the kernel keeps. `None` where the kernel keeps none: the locket's first deploy.
+    /// keeps.
+    ///
+    /// Each host of the address is asked, at once, for the one it keeps. The newest the locket
+    /// signed is handed to `kernel`, and then to each host that answered with an older one or
+    /// none: a host that missed a deploy takes it so, and a `log` host that missed the locket's
+    /// first begins the log. The log's newest is handed to `kernel` where it is newer, and the
+    /// running declaration is the one `kernel` keeps then. `None` where it keeps none: the
+    /// locket's first deploy.
     ///
     /// # Errors
     ///
     /// Returns [`Refusal::Unreachable`] where the kernel keeps a declaration and the log does not
-    /// answer, and the kernel's refusal of the declaration a host keeps.
+    /// answer, and the kernel's refusal of a newer declaration.
     pub async fn running(
         &self,
         kernel: &Kernel,
@@ -435,7 +461,7 @@ impl Operator {
             .into_iter()
             .flatten()
             .collect();
-        let serials = answers
+        let mut serials: BTreeMap<Name, Option<u64>> = answers
             .iter()
             .map(|(host, signed)| {
                 let serial = signed.as_ref().and_then(|signed| signed.open(&id).ok());
@@ -444,39 +470,57 @@ impl Operator {
             .collect();
         let answered = answers.into_iter().filter_map(|(_, signed)| signed);
         if let Some((signed, declaration)) = newest(answered, &id) {
-            let held = kernel.declaration().map(|held| held.serial);
-            if held.is_none_or(|held| held < declaration.serial) {
-                kernel.declare(signed).map_err(|error| {
-                    anyhow!(error).context("the kernel refused the declaration")
-                })?;
-            }
+            take(kernel, signed, &declaration)?;
         }
         let Some(kept) = kernel.declaration() else {
             return Ok((None, serials));
         };
+        let behind: Vec<Name> = (serials.iter())
+            .filter(|(_, serial)| serial.is_none_or(|serial| serial < kept.serial))
+            .map(|(host, _)| host.clone())
+            .collect();
+        let signed = Signed::sign(&kept, &self.seed());
+        for host in hand(kernel, &behind, &signed, |_| HANDED).await {
+            serials.insert(host, Some(kept.serial));
+        }
         let declarations = kernel.log().topic::<Signed>();
-        let published = reached(|| declarations.newest())
+        let newest = reached(|| declarations.newest())
             .await
             .map_err(Refusal::Unreachable)?;
-        let newest = published.and_then(|event| {
+        let after = newest.as_ref().map(|event| event.offset);
+        let logged = newest.and_then(|event| {
             let signed = event.value?;
-            let declaration = signed.open(&id).ok()?;
-            Some(Running {
-                signed,
-                declaration,
-                offset: Some(event.offset),
-            })
+            Some((signed.open(&id).ok()?, signed))
         });
-        let running = match newest {
-            Some(running) => running,
-            None => Running {
-                signed: Signed::sign(&kept, &self.seed()),
-                declaration: (*kept).clone(),
-                offset: None,
-            },
+        if let Some((declaration, signed)) = &logged {
+            take(kernel, signed.clone(), declaration)?;
+        }
+        let declaration = Declaration::clone(&kernel.declaration().unwrap_or(kept));
+        let published = logged.is_some_and(|(logged, _)| logged == declaration);
+        let running = Running {
+            signed: Signed::sign(&declaration, &self.seed()),
+            declaration,
+            after,
+            published,
         };
         Ok((Some(running), serials))
     }
+}
+
+/// Hands `kernel` `signed`, which declares `declaration`, where it is newer than the one the
+/// kernel keeps.
+///
+/// # Errors
+///
+/// Returns the kernel's refusal of it.
+fn take(kernel: &Kernel, signed: Signed, declaration: &Declaration) -> Result<()> {
+    let held = kernel.declaration().map(|held| held.serial);
+    if held.is_none_or(|held| held < declaration.serial) {
+        kernel
+            .declare(signed)
+            .map_err(|error| anyhow!(error).context("the kernel refused the declaration"))?;
+    }
+    Ok(())
 }
 
 /// Returns the newest of `answers` the locket whose id is `id` signed, with what it declares.
@@ -493,8 +537,63 @@ fn newest(
         .max_by_key(|(_, declaration)| declaration.serial)
 }
 
-/// Returns what `read` returns once it is not a transient error of the log, reading again for
-/// [`REACH`].
+/// Hands each of `hosts` the signed declaration `signed`, at once, each sent again with backoff
+/// while it answers `retry` for the time `within` gives it. Returns the hosts that took it.
+pub(crate) async fn hand(
+    kernel: &Kernel,
+    hosts: &[Name],
+    signed: &Signed,
+    within: impl Fn(&Name) -> Duration,
+) -> BTreeSet<Name> {
+    let component = Name::from_static(native::KERNEL);
+    let request = Declare {
+        signed: signed.clone(),
+    };
+    let handed = hosts.iter().map(|host| {
+        let within = within(host);
+        let handed = ask(kernel, Some(host), &component, &request, within);
+        async move {
+            let taken = tokio::time::timeout(within, handed).await;
+            matches!(taken, Ok(Ok(()))).then(|| host.clone())
+        }
+    });
+    let handed = futures::future::join_all(handed).await;
+    handed.into_iter().flatten().collect()
+}
+
+/// Returns the response of the component `component` of the kernel of `host`, or of `kernel`
+/// itself where `host` is `None`, to `request`, sent again with [`BACKOFF`] while it is answered
+/// `retry` until `within` has passed.
+///
+/// # Errors
+///
+/// Returns the request's error.
+pub(crate) async fn ask<R: Request + Clone>(
+    kernel: &Kernel,
+    host: Option<&Name>,
+    component: &Name,
+    request: &R,
+    within: Duration,
+) -> schema::Result<R::Response> {
+    let sender = Name::from_static(native::KERNEL);
+    let deadline = tokio::time::Instant::now() + within;
+    let attempt = || async {
+        let response = kernel
+            .request(&sender, host, component, request.clone())
+            .await?;
+        Ok(response.value)
+    };
+    attempt
+        .retry(BACKOFF)
+        .when(|error: &schema::Error| {
+            error.is_transient() && tokio::time::Instant::now() < deadline
+        })
+        .notify(|error, _| tracing::debug!("sending again: {error}"))
+        .await
+}
+
+/// Returns what `read` returns once it is not a transient error of the log, reading again with
+/// [`BACKOFF`] for [`REACH`].
 ///
 /// # Errors
 ///
@@ -503,13 +602,8 @@ pub(crate) async fn reached<T, F>(read: impl FnMut() -> F) -> std::result::Resul
 where
     F: Future<Output = std::result::Result<T, log::Error>>,
 {
-    use backon::Retryable as _;
     let deadline = tokio::time::Instant::now() + REACH;
-    let backoff = backon::ExponentialBuilder::new()
-        .with_min_delay(Duration::from_millis(50))
-        .with_max_delay(Duration::from_secs(2))
-        .without_max_times();
-    read.retry(backoff)
+    read.retry(BACKOFF)
         .when(|error: &log::Error| error.is_transient() && tokio::time::Instant::now() < deadline)
         .await
 }

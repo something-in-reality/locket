@@ -182,7 +182,7 @@ async fn a_range_read_returns_the_bytes_inclusive() {
 async fn content_is_verified_against_its_hash_as_it_is_read() {
     let (sim, probe) = probed(CLOUD, Mode::Write).await;
     assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
-    sim.corrupt(&CLOUD, &Hash::of(OLD), NEW);
+    sim.corrupt(&CLOUD, &Hash::of(OLD), NEW).await;
     assert_matches!(sim.call(&probe, read("a")).await, Ok(Err(_)));
 }
 
@@ -192,7 +192,7 @@ async fn a_host_not_of_the_role_object_keeps_nothing() {
     assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
     let hash = Hash::of(OLD);
     assert_eq!(
-        (sim.stored(&CLOUD, &hash), sim.stored(&GUEST, &hash)),
+        (sim.stored(&CLOUD, &hash).await, sim.stored(&GUEST, &hash).await),
         (true, false)
     );
 }
@@ -244,7 +244,7 @@ async fn an_object_host_fetches_named_content_it_lacks() {
         tokio::time::sleep(COLLECT + Duration::from_secs(60)).await;
         let hash = Hash::of(OLD);
         assert_eq!(
-            (sim.stored(&CLOUD, &hash), sim.stored(&GUEST, &hash)),
+            (sim.stored(&CLOUD, &hash).await, sim.stored(&GUEST, &hash).await),
             (true, true)
         );
     }
@@ -259,7 +259,7 @@ async fn unnamed_content_is_deleted_after_a_day() {
         Ok(Ok(()))
     );
     tokio::time::sleep(HELD + COLLECT).await;
-    assert!(!sim.stored(&CLOUD, &Hash::of(OLD)));
+    assert!(!sim.stored(&CLOUD, &Hash::of(OLD)).await);
 }
 
 #[tokio::test(start_paused = true)]
@@ -267,7 +267,7 @@ async fn named_content_is_kept_past_a_day() {
     let (sim, probe) = probed(CLOUD, Mode::Write).await;
     assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
     tokio::time::sleep(HELD + COLLECT).await;
-    assert!(sim.stored(&CLOUD, &Hash::of(OLD)));
+    assert!(sim.stored(&CLOUD, &Hash::of(OLD)).await);
 }
 
 #[tokio::test(start_paused = true)]

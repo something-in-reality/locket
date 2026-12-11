@@ -68,12 +68,12 @@ pub(crate) const COLLECT: Duration = Duration::from_hours(1);
 pub(crate) const HELD: Duration = Duration::from_hours(24);
 
 /// Where a host keeps its objects where the declaration states no bucket for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum Room {
     /// On disk, in the directory.
     Disk(PathBuf),
-    /// In memory.
-    Memory,
+    /// In memory, in the store, which its clones share.
+    Memory(InMemory),
 }
 
 /// What `object` needs of its kernel: its clock, a request to `object` of another host, a token
@@ -173,7 +173,7 @@ fn roomed(room: &Room) -> object_store::Result<Arc<dyn ObjectStore>> {
             })?;
             Arc::new(LocalFileSystem::new_with_prefix(directory)?)
         }
-        Room::Memory => Arc::new(InMemory::new()),
+        Room::Memory(store) => Arc::new(store.clone()),
     })
 }
 

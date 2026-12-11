@@ -1,4 +1,4 @@
-//! What the log on one host sends the log on a store host: a [`Request`], answered with the
+//! What the log on one host sends the log on a `log` host: a [`Request`], answered with the
 //! postcard of `Result<T, Failure>`, where `T` is the answer each variant names.
 //!
 //! A request is one bidirectional stream of the protocol [`ALPN`](crate::ALPN) on the kernel's
@@ -24,17 +24,17 @@ use schema::{Principal, TopicName};
 /// The most bytes of a request or an answer.
 const LIMIT: usize = 64 << 20;
 
-/// A request to the log on a store host.
+/// A request to the log on a `log` host.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Request {
-    /// A Raft RPC from another store host to the store `to`, which no other store answers.
+    /// A Raft RPC from another `log` host to the store `to`, which no other store answers.
     Raft {
         /// The store the RPC is for.
         to: Member,
         /// The RPC.
         rpc: Box<Rpc>,
     },
-    /// Answered with the `u128` id of the store on the host.
+    /// Answered with the store on the host as an [`Identity`].
     Identify,
     /// An operation of the log, from any kernel, on behalf of `author`, whom the kernel that
     /// sent it vouches for.
@@ -44,7 +44,7 @@ pub(crate) enum Request {
         /// What they ask.
         operation: Operation,
     },
-    /// An operation a store host that does not lead forwards to the leader, as `author` asked
+    /// An operation a `log` host that does not lead forwards to the leader, as `author` asked
     /// it; answered as [`Request::Log`] is.
     Forward {
         /// Who asks, as the kernel names them.
@@ -52,6 +52,15 @@ pub(crate) enum Request {
         /// What they ask.
         operation: Operation,
     },
+}
+
+/// A store, as it answers [`Request::Identify`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Identity {
+    /// The store's id.
+    pub(crate) store: u128,
+    /// Whether the store holds a log: it was initialised, or a leader added it.
+    pub(crate) logged: bool,
 }
 
 /// A Raft RPC.
@@ -193,7 +202,7 @@ impl Hosts {
         self.declaration.borrow().clone()
     }
 
-    /// Returns the store hosts, in the newest declaration's order; none without one.
+    /// Returns the `log` hosts, in the newest declaration's order; none without one.
     pub(crate) fn stores(&self) -> Vec<String> {
         let declaration = self.declaration.borrow();
         let stores = declaration.as_ref().map(|declaration| declaration.logs());

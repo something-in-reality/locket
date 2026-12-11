@@ -1,4 +1,4 @@
-//! `locket:certificate@1`: each edge's certificate of each of its names, and the order of its
+//! `locket:certificate@1`: each edge's certificate of each of its hostnames, and the order of its
 //! next. `reverse-proxy` publishes it.
 
 use std::fmt;

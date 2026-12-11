@@ -39,8 +39,8 @@
 use std::fmt;
 use std::marker::PhantomData;
 use std::ops::RangeInclusive;
-use std::rc::Rc;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use backon::{ExponentialBuilder, Retryable as _};
@@ -97,7 +97,7 @@ pub mod tcp;
 
 use bindings::{wit_future, wit_stream};
 use blobstore::blobstore::get_container;
-use keyvalue::atomics;
+use keyvalue::{atomics, batch};
 use keyvalue::store::{self, Bucket};
 
 /// The wait after a first failure of [`retry`]'s round; it doubles with each failure after, up
@@ -245,8 +245,8 @@ impl<E: Event> Topic<E> {
         })
     }
 
-    /// Returns the newest event of each key that holds one, page by page of its keys; an event
-    /// names its own key.
+    /// Returns the newest event of each key that holds one, each page of its keys read in one
+    /// `get-many`; an event names its own key.
     ///
     /// # Errors
     ///
@@ -256,10 +256,9 @@ impl<E: Event> Topic<E> {
         let (mut values, mut cursor) = (Vec::new(), None);
         loop {
             let page = self.bucket.list_keys(cursor).await?;
-            for key in page.keys {
-                if let Some(value) = self.bucket.get(key).await? {
-                    values.push(decode(&value)?);
-                }
+            let read = batch::get_many(&self.bucket, page.keys).await?;
+            for value in read.into_iter().filter_map(|(_, value)| value) {
+                values.push(decode(&value)?);
             }
             cursor = page.cursor;
             if cursor.is_none() {
@@ -503,7 +502,7 @@ type End = std::result::Result<(), String>;
 /// [`Error::Reject`]; any other failure of the draft, which it leaves as text, [`Error::Retry`].
 pub struct Container {
     name: schema::TopicName,
-    container: Rc<blobstore::container::Container>,
+    container: Arc<blobstore::container::Container>,
 }
 
 impl fmt::Debug for Container {
@@ -571,7 +570,7 @@ impl Container {
         })?;
         Ok(Container {
             name: name.clone(),
-            container: Rc::new(container),
+            container: Arc::new(container),
         })
     }
 
@@ -929,6 +928,20 @@ mod tests {
             }
         }
         assert_eq!(resources, []);
+    }
+
+    #[test]
+    fn every_handle_is_send_so_a_routers_handler_holds_it_across_an_await() {
+        use super::{Cas, Container, Process, Reader, Topic, Writer};
+        use schema::declaration::Signed;
+
+        fn send<T: Send>() {}
+        send::<Topic<Signed>>();
+        send::<Cas<Signed>>();
+        send::<Container>();
+        send::<Writer>();
+        send::<Reader>();
+        send::<Process>();
     }
 
     #[test]

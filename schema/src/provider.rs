@@ -172,7 +172,7 @@ pub mod machine {
     include!(concat!(env!("OUT_DIR"), "/machine.rs"));
 }
 
-/// `locket:dns/provider`: the DNS records of the locket's names.
+/// `locket:dns/provider`: the DNS records of the locket's hostnames.
 pub mod dns {
     pub use super::bindings::locket::dns::types::{Kind, Record};
 

@@ -57,7 +57,7 @@ impl std::fmt::Debug for Connection {
 /// # Errors
 ///
 /// Returns the errors of the kernel and of the request.
-pub async fn connect(operator: &Operator, host: &Name) -> Result<Connection> {
+pub async fn connect(operator: &Operator<'_>, host: &Name) -> Result<Connection> {
     let keys = ::ssh::ClientKeys::new(&operator.seed(), host);
     let kernel = operator.kernel(BTreeMap::new()).await?;
     let (input, writer) = tokio::io::simplex(BUFFER);
@@ -95,7 +95,7 @@ pub async fn connect(operator: &Operator, host: &Name) -> Result<Connection> {
 /// # Errors
 ///
 /// Returns the errors of [`connect`] and of the session.
-pub async fn ssh(operator: &Operator, host: &Name, user: &str, argv: &[String]) -> Result<u8> {
+pub async fn ssh(operator: &Operator<'_>, host: &Name, user: &str, argv: &[String]) -> Result<u8> {
     let Connection {
         stream,
         keys,

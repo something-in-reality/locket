@@ -72,13 +72,14 @@ pub(crate) async fn carry(
     Ok(())
 }
 
-/// Answers `request`, a `CONNECT` the edge sent for a name of this host, `host`, as `declaration`
-/// states its `network`: connects to the port of the loopback address the name's public port
-/// reaches, sends the PROXY header of the peer and the address it reached its `Forwarded` names,
-/// and carries the request's body to it and its bytes back as the response's body.
+/// Answers `request`, a `CONNECT` the edge sent for a hostname of this host, `host`, as
+/// `declaration` states its `hostnames`: connects to the port of the loopback address the
+/// hostname's public port reaches, sends the PROXY header of the peer and the address it reached
+/// its `Forwarded` names, and carries the request's body to it and its bytes back as the
+/// response's body.
 ///
-/// Answers `405` for any other method, `400` for a request that names no name, port or
-/// addresses, `404` for a name and port this host does not serve, and `502` where the port
+/// Answers `405` for any other method, `400` for a request that names no hostname, port or
+/// addresses, `404` for a hostname and port this host does not serve, and `502` where the port
 /// refuses the connection.
 pub(crate) async fn answer(
     request: WasiRequest,

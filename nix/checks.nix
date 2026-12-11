@@ -12,14 +12,18 @@
 #   while it runs otherwise; a Mac's daemon that watches a sealed file is restarted each time it
 #   is written; hjem places no sealed file.
 #
-# Each holds once it evaluates, and builds nothing but an empty file.
-{ self, ... }:
+# Each holds once it evaluates, and builds nothing but an empty file. Besides them:
+#
+# - `app`: the app `locket new app` writes builds for wasm32-wasip3, its crate `locket` this
+#   tree's and its other crates the versions the tree's Cargo.lock names.
+{ inputs, self, ... }:
 {
   perSystem =
     {
       lib,
       pkgs,
       self',
+      workspace,
       ...
     }:
     let
@@ -225,9 +229,37 @@
             inherit got;
           };
       };
+      craneLib = (inputs.crane.mkLib pkgs).overrideToolchain workspace.toolchain;
+      inherit ((lib.importTOML ../Cargo.toml).workspace.package) repository;
+
+      # The app `app` as `locket new app` writes it, its dependency on the crate `locket` of
+      # locket's repository the crate of this tree, and its Cargo.lock the tree's.
+      written = pkgs.runCommand "app-source" { } ''
+        ${lib.getExe self'.packages.default} new app app
+        substituteInPlace app/Cargo.toml \
+          --replace-fail 'git = "${repository}"' 'path = "${self}/locket"'
+        cp ${../Cargo.lock} app/Cargo.lock
+        mv app $out
+      '';
+
+      app = craneLib.mkCargoDerivation {
+        pname = "app";
+        version = "0.1.0";
+        src = written;
+        strictDeps = true;
+        cargoVendorDir = craneLib.vendorCargoDeps { cargoLock = ../Cargo.lock; };
+        cargoArtifacts = null;
+        doCheck = false;
+        buildPhaseCargoCommand = "cargo build --offline --target wasm32-wasip3";
+        doInstallCargoArtifacts = false;
+        installPhaseCommand = ''
+          install -D -m 0444 target/wasm32-wasip3/debug/app.wasm $out/component.wasm
+        '';
+      };
     in
     {
       checks.evaluation = verdict evaluation;
       checks.modules = verdict modules;
+      checks.app = app;
     };
 }

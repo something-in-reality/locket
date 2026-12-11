@@ -45,6 +45,8 @@ serde_json.workspace = true
 # releases it.
 toml.workspace = true
 tempfile.workspace = true
+# Each host's store of objects, in memory.
+object_store.workspace = true
 # The schedule of faults, drawn from the seed.
 rand.workspace = true
 expect-test.workspace = true

@@ -317,9 +317,9 @@ fn sockets(wasi: &mut WasiCtxBuilder, grants: &Grants, inner: Weak<Inner>) {
     });
 }
 
-/// Returns what the hosts' `network` grants a component of `inner`'s host, by the declaration
+/// Returns what the hosts' `hostnames` grant a component of `inner`'s host, by the declaration
 /// it applies: the public ports it listens on, where the host is an edge, and the ports of the
-/// loopback address it connects to, which its own host's names reach.
+/// loopback address it connects to, which its own host's hostnames reach.
 fn networked(inner: &Weak<Inner>) -> (BTreeSet<u16>, BTreeSet<u16>) {
     let Some(inner) = inner.upgrade() else {
         return (BTreeSet::new(), BTreeSet::new());

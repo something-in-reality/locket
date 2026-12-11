@@ -19,7 +19,7 @@
 //!    another, the host runs the system, and `Confirming` is published; or its boot fell back,
 //!    as boot counting does for a boot never confirmed, and the profile is set back to the system
 //!    the host runs before the switch's failure is published.
-//! 4. `Confirming`: in place, the trial's timer is stopped, the profile set, the boot entry
+//! 4. `Confirming`: in place, the rollback's timer is stopped, the profile set, the boot entry
 //!    installed, and the switch's success published; booted, the success is published.
 //!
 //! A counted boot that is not yet confirmed is confirmed first, in every round: [`CONFIRMED`] is
@@ -40,19 +40,19 @@ use std::time::Duration;
 use locket::schema::nix::{Stage, StorePath, SwitchError};
 use nix_store::Error;
 
-/// The transient unit of a trial: its timer, and the service the timer starts, which reverts.
+/// The transient unit of the rollback: its timer, and the service the timer starts, which reverts.
 pub(crate) const ROLLBACK: &str = "locket-rollback";
 
-/// The transient unit that activates the system on trial.
+/// The transient unit that activates the system under the rollback.
 pub(crate) const SWITCH: &str = "locket-switch";
 
-/// The trial's timer.
+/// The rollback's timer.
 pub(crate) const TIMER: &str = "locket-rollback.timer";
 
-/// The trial's service, which activates the system the profile names.
+/// The rollback's service, which activates the system the profile names.
 pub(crate) const REVERT: &str = "locket-rollback.service";
 
-/// The service that activates the system on trial.
+/// The service that activates the system under the rollback.
 pub(crate) const ACTIVATION: &str = "locket-switch.service";
 
 /// The service whose start confirms a counted boot, which the host's module states.
@@ -62,7 +62,7 @@ pub(crate) const CONFIRMED: &str = "locket-confirmed.service";
 /// longest `locket-boot-check.service` waits for a counted boot's confirmation.
 pub(crate) const CONFIRM_TIMEOUT: &str = "confirm-timeout";
 
-/// How long a trial, in place or booted, waits for its confirmation before it reverts.
+/// How long a switch, in place or booted, waits for its confirmation before it reverts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ConfirmTimeout(pub(crate) Duration);
 
@@ -147,11 +147,11 @@ pub(crate) struct Observed {
     /// Whether the system switched to boots another kernel, initrd or command line than the one
     /// the host runs, or drops or changes a mount of it.
     pub(crate) reboots: bool,
-    /// The trial's timer.
+    /// The rollback's timer.
     pub(crate) timer: Unit,
-    /// The trial's service, which reverts.
+    /// The rollback's service, which reverts.
     pub(crate) revert: Unit,
-    /// The service that activates the system on trial.
+    /// The service that activates the system under the rollback.
     pub(crate) activation: Unit,
     /// The assessment of the boot the host runs.
     pub(crate) boot: Assessment,
@@ -172,13 +172,13 @@ pub(crate) enum Step {
     Fetch,
     /// Resets these units, which an earlier switch left failed.
     Reset(Vec<&'static str>),
-    /// Starts the trial's timer.
+    /// Starts the rollback's timer.
     Try,
     /// Activates the system in [`ACTIVATION`].
     Activate,
-    /// Reverts now: starts the trial's service and stops its timer.
+    /// Reverts now: starts the rollback's service and stops its timer.
     Revert,
-    /// Stops the trial's timer, so the trial no longer reverts.
+    /// Stops the rollback's timer, so the switch no longer reverts.
     Stop,
     /// Confirms the counted boot the host runs: starts [`CONFIRMED`].
     Confirm,
@@ -266,7 +266,7 @@ fn rebooting(observed: &Observed, running: bool, boot_id: &str) -> Step {
     }
 }
 
-/// Returns the step of a switch whose system is being activated on trial.
+/// Returns the step of a switch whose system is being activated under the rollback.
 fn switching(observed: &Observed, running: bool) -> Step {
     let trial = observed.timer == Unit::Active;
     if let Unit::Failed(why) = &observed.activation {

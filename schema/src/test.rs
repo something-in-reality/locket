@@ -5,7 +5,7 @@
 //! `example.org`. [`declaration`] is what its files declare with no component of the release,
 //! under the root seed of the simulation of seed 0, as the crate `locket-test` pins.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{Root, Seed};
 
@@ -146,5 +146,6 @@ pub fn status(declaration: &Declaration, host: &Name) -> Status {
         components: placed
             .map(|(name, _)| (name.clone(), State::Running))
             .collect(),
+        addresses: BTreeSet::new(),
     }
 }

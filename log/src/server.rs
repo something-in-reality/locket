@@ -1,4 +1,4 @@
-//! [`Server`], the log on a store host: a Raft node over the host's store, which answers the
+//! [`Server`], the log on a `log` host: a Raft node over the host's store, which answers the
 //! log on every host.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,7 +28,7 @@ use crate::error::{Error, Failure, Result};
 use crate::event::{Configuration, Offset, Put, Record};
 use crate::machine::{MAX_KEY, Machine, blocking};
 use crate::network::Network;
-use crate::wire::{AppendReply, Hosts, Operation, Request, Rpc, read, write};
+use crate::wire::{AppendReply, Hosts, Identity, Operation, Request, Rpc, read, write};
 use schema::declaration::{Declaration, Use};
 use schema::{Principal, Retention, TopicName};
 
@@ -45,7 +45,7 @@ const SNAPSHOT_TRANSFER: u64 = 60_000;
 const SNAPSHOT_AFTER: u64 = 10_000;
 
 /// The most a store waits for a leader, for a quorum to commit an entry or confirm a read, and
-/// a store host's `log` for its store to open.
+/// a `log` host's `log` for its store to open.
 pub(crate) const DEADLINE: Duration = Duration::from_secs(5);
 
 /// The most a store holds a request for the next event before it answers none.
@@ -66,9 +66,9 @@ const SNAPSHOT_EVERY: Duration = Duration::from_hours(1);
 /// entry's id.
 const MAX_ENTRY: usize = u32::MAX as usize - 1_024;
 
-/// The log on a store host.
+/// The log on a `log` host.
 ///
-/// It is one node of the log's Raft, whose members are the stores of the store hosts. Every
+/// It is one node of the log's Raft, whose members are the stores of the `log` hosts. Every
 /// request goes to the leader, which proposes each append as one entry and confirms each read
 /// with a quorum.
 pub(crate) struct Server {
@@ -91,7 +91,7 @@ pub(crate) struct Inner {
 }
 
 impl Server {
-    /// Opens the log of `host` in `dir`, created where absent, reaching the other store hosts on
+    /// Opens the log of `host` in `dir`, created where absent, reaching the other `log` hosts on
     /// `endpoint` at the ids `declaration` lists, admitting each append and read by the author's
     /// grant in it, and stamping events with `clock`'s time, in milliseconds since the Unix
     /// epoch.
@@ -171,8 +171,8 @@ impl Server {
 
     /// Applies the declaration's members and topics.
     ///
-    /// Where `initialise` is set, the first member initialises a new log of the members once
-    /// each answers with its store's id. The leader brings the members to `members`, a member
+    /// Where no member's store holds a log, the first member initialises a new log of the members
+    /// once each answers with its store's id. The leader brings the members to `members`, a member
     /// that answers with a new id becoming a new node, and brings the topics to what they keep.
     ///
     /// # Errors
@@ -276,44 +276,45 @@ impl Inner {
         u64::try_from(self.clock.now().as_millis()).unwrap_or(u64::MAX)
     }
 
-    /// Initialises the log where `configuration` asks this store to, then, where this store
-    /// leads, brings the members and what the topics keep to `configuration`, and expires
-    /// events where `expire`.
+    /// Begins the log where no member holds one, then, where this store leads, brings the
+    /// members and what the topics keep to `configuration`, and expires events where `expire`.
     async fn converge(&self, configuration: &Configuration, expire: bool) -> Result<(), Failure> {
-        self.initialize(configuration).await?;
+        self.begin(&configuration.members).await?;
         self.reconcile(&configuration.members).await?;
         self.retain(&configuration.topics, expire).await
     }
 
-    /// Initialises a new log of the members, each by the id its store answers, where
-    /// `configuration` asks it, this host is the first member, and its store is new.
-    async fn initialize(&self, configuration: &Configuration) -> Result<(), Failure> {
-        let first = configuration.members.first() == Some(&self.member.host);
-        if !configuration.initialise || !first {
+    /// Initialises a new log of `members`, each by the id its store answers, where this host is
+    /// the first member and no member's store holds a log: the locket's first, or one whose every
+    /// store was lost. A member that does not answer leaves it to the next attempt.
+    async fn begin(&self, members: &[String]) -> Result<(), Failure> {
+        if members.first() != Some(&self.member.host) || self.logged().await? {
             return Ok(());
         }
-        if self
-            .raft
-            .is_initialized()
-            .await
-            .map_err(|error| Failure::store(&error))?
-        {
-            return Ok(());
+        let mut stores = BTreeSet::new();
+        for host in members {
+            let (member, logged) = self.identify(host).await?;
+            if logged {
+                return Ok(());
+            }
+            stores.insert(member);
         }
-        let mut members = BTreeSet::new();
-        for host in &configuration.members {
-            members.insert(self.identify(host).await?);
-        }
-        match self.raft.initialize(members).await {
+        match self.raft.initialize(stores).await {
             Ok(()) | Err(RaftError::APIError(InitializeError::NotAllowed(_))) => Ok(()),
             Err(error) => Err(Failure::store(&error)),
         }
     }
 
-    /// Returns the store on `host`, by the id it answers.
-    async fn identify(&self, host: &str) -> Result<Member, Failure> {
+    /// Returns whether this store holds a log: it was initialised, or a leader added it.
+    async fn logged(&self) -> Result<bool, Failure> {
+        let initialized = self.raft.is_initialized().await;
+        initialized.map_err(|error| Failure::store(&error))
+    }
+
+    /// Returns the store on `host`, by the id it answers, and whether it holds a log.
+    async fn identify(&self, host: &str) -> Result<(Member, bool), Failure> {
         if host == self.member.host {
-            return Ok(self.member.clone());
+            return Ok((self.member.clone(), self.logged().await?));
         }
         let unreachable = |error: &dyn fmt::Display| {
             Failure::Unavailable(format!("failed to identify store of `{host}`: {error}"))
@@ -321,12 +322,13 @@ impl Inner {
         let answer = within(self.hosts.send(host, &encode(&Request::Identify)))
             .await?
             .map_err(|error| unreachable(&error))?;
-        let store =
-            decode::<Result<u128, Failure>>(&answer).map_err(|error| unreachable(&error))??;
-        Ok(Member {
+        let identity =
+            decode::<Result<Identity, Failure>>(&answer).map_err(|error| unreachable(&error))??;
+        let member = Member {
             host: host.to_owned(),
-            store,
-        })
+            store: identity.store,
+        };
+        Ok((member, identity.logged))
     }
 
     /// Returns whether the membership is joint: two configurations, of a change cut short.
@@ -357,7 +359,7 @@ impl Inner {
         let mut target = BTreeSet::new();
         for host in members {
             match self.identify(host).await {
-                Ok(member) => {
+                Ok((member, _)) => {
                     target.insert(member);
                 }
                 Err(_) => target.extend(
@@ -505,7 +507,13 @@ impl Inner {
             }
             Ok(Request::Raft { to, rpc }) => self.rpc(from, &to, *rpc).await,
             Ok(Request::Identify) => {
-                let identified = self.store_host(from).map(|()| self.member.store);
+                let identified = match self.store_host(from) {
+                    Ok(()) => self.logged().await.map(|logged| Identity {
+                        store: self.member.store,
+                        logged,
+                    }),
+                    Err(refused) => Err(refused),
+                };
                 encode(&identified)
             }
             Ok(Request::Log { author, operation }) if from.vouches(&author) => {
@@ -522,7 +530,7 @@ impl Inner {
         }
     }
 
-    /// Returns whether `from` is a store host's: a member configured, or the host of a store Raft
+    /// Returns whether `from` is a `log` host's: a member configured, or the host of a store Raft
     /// holds.
     ///
     /// # Errors
@@ -549,7 +557,7 @@ impl Inner {
         Err(Failure::Rejected(format!("`{host}` is not a store host")))
     }
 
-    /// Answers a Raft RPC to the store `to` from the store host `from` is of.
+    /// Answers a Raft RPC to the store `to` from the `log` host `from` is of.
     async fn rpc(&self, from: &Principal, to: &Member, rpc: Rpc) -> Vec<u8> {
         if let Err(refused) = self.store_host(from) {
             return encode(&Err::<(), _>(refused));

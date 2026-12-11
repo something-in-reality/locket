@@ -9,56 +9,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write;
-use std::time::Duration;
 
 use anyhow::Result;
-use backon::Retryable as _;
 use kernel::Kernel;
 use manifest::{Addressed, Note, Pending};
 use schema::declaration::{Built, Component, Declaration, Grants, Host, Mode, Source};
 use schema::interface::{ACCOUNT, BUCKET, MACHINE};
-use schema::native::{self, Request};
+use schema::native::Request;
 use schema::provider::{self as providers, Change, Outcome, Stated, Update, bucket, dns, machine};
 use schema::{Hostname, Name, Retention};
 
+use crate::operator::{ASK, ask};
 use crate::{Line, Mark, counted};
-
-/// How long a request answered `retry` is sent again for.
-pub(crate) const ASK: Duration = Duration::from_secs(120);
-
-/// Returns the response of the component `component` of the kernel of `host`, or of `kernel`
-/// itself where `host` is `None`, to `request`, sent again with backoff while it is answered
-/// `retry` until [`ASK`] has passed.
-///
-/// # Errors
-///
-/// Returns the request's error.
-pub(crate) async fn ask<R: Request + Clone>(
-    kernel: &Kernel,
-    host: Option<&Name>,
-    component: &Name,
-    request: &R,
-) -> schema::Result<R::Response> {
-    let sender = Name::from_static(native::KERNEL);
-    let deadline = tokio::time::Instant::now() + ASK;
-    let backoff = backon::ExponentialBuilder::new()
-        .with_min_delay(Duration::from_millis(50))
-        .with_max_delay(Duration::from_secs(2))
-        .without_max_times();
-    let attempt = || async {
-        let response = kernel
-            .request(&sender, host, component, request.clone())
-            .await?;
-        Ok(response.value)
-    };
-    attempt
-        .retry(backoff)
-        .when(|error| {
-            matches!(error, schema::Error::Retry(_)) && tokio::time::Instant::now() < deadline
-        })
-        .notify(|error, _| tracing::debug!("sending again: {error}"))
-        .await
-}
 
 /// A provider's account, as the command asks it: the vendor's component, and the account.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -140,7 +102,7 @@ impl Providers<'_> {
         } else {
             asked.account.name.parse::<Name>().ok()
         };
-        ask(self.kernel, host.as_ref(), &asked.provider, request).await
+        ask(self.kernel, host.as_ref(), &asked.provider, request, ASK).await
     }
 
     /// Returns the plan of each account of `stated` of what is stated of it.
@@ -307,7 +269,8 @@ impl Providers<'_> {
     }
 }
 
-/// States the records of the hostnames, given the addresses of each host and the hosts made.
+/// States the records of the hostnames, given the addresses each machine provider lists of its
+/// hosts and the hosts made.
 pub(crate) type Records<'a> = dyn Fn(&BTreeMap<Name, Vec<String>>, &BTreeSet<Name>) -> Result<Addressed, manifest::Error>
     + Sync
     + 'a;
@@ -321,7 +284,7 @@ pub(crate) struct Stating<'a> {
     pub(crate) declared: &'a manifest::Declared,
     /// What the key derives for the declaration.
     pub(crate) keys: &'a manifest::Keys,
-    /// The records of the hostnames, given the addresses of each host.
+    /// The records of the hostnames, given the addresses each machine provider lists of its hosts.
     pub(crate) records: &'a Records<'a>,
     /// The Mac this deploy brings in.
     pub(crate) bring_in: Option<Name>,

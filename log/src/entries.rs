@@ -26,7 +26,7 @@ const PURGED: &str = "purged";
 /// The key of the store's id in the `raft` keyspace.
 const STORE: &str = "store";
 
-/// The Raft log of a store host, in fjall.
+/// The Raft log of a `log` host, in fjall.
 ///
 /// Every clone shares the database, so the reader [`RaftLogStorage::get_log_reader`] returns reads
 /// every entry written through the store.

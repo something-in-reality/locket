@@ -272,6 +272,21 @@ impl Tables {
     }
 }
 
+/// Returns each host's newest status that `log` holds.
+///
+/// # Errors
+///
+/// Returns the log's error.
+pub(crate) async fn statuses(log: &log::Log) -> Result<BTreeMap<Name, Status>, log::Error> {
+    let table = log.topic::<Status>().table().await?;
+    let table = table.borrow();
+    let statuses = table.iter().filter_map(|(_, event)| {
+        let status = event.value.clone()?;
+        Some((status.host.clone(), status))
+    });
+    Ok(statuses.collect())
+}
+
 /// Returns whether an attempt of `declaration`'s serial was rejected, as the log of `kernel`
 /// holds it.
 ///
@@ -407,7 +422,7 @@ fn status_lines(
 /// [`Refusal::Unreachable`] where the log does not answer, and the errors of the kernel and
 /// `out`.
 pub async fn status(
-    operator: &Operator,
+    operator: &Operator<'_>,
     shown: Shown,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
@@ -446,7 +461,7 @@ pub async fn status(
 ///
 /// Returns [`Refusal::Undeclared`] where no declaration is published, and the errors of the
 /// kernel and of reading the declaration.
-async fn published(operator: &Operator) -> Result<(Kernel, Declaration)> {
+async fn published(operator: &Operator<'_>) -> Result<(Kernel, Declaration)> {
     let kernel = operator.kernel(BTreeMap::new()).await?;
     let (running, _) = operator.running(&kernel).await?;
     let running = running.ok_or(Refusal::Undeclared)?;
@@ -533,7 +548,7 @@ fn line(query: &Query, event: &log::Record, now: Timestamp) -> Option<String> {
 ///
 /// As [`status`].
 pub async fn logs(
-    operator: &Operator,
+    operator: &Operator<'_>,
     query: &Query,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {

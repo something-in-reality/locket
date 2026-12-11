@@ -97,7 +97,7 @@ pub struct Declaration {
     /// Each host, by name.
     pub hosts: BTreeMap<Name, Host>,
     /// The hosts of the role `log`, which keep the log, in the order the locket's file states
-    /// them: the first leads.
+    /// them: the first begins the log, and Raft elects which leads.
     pub logs: Vec<Name>,
     /// The hosts of the role `object`, which keep the objects the log names, in the order the
     /// locket's file states them.

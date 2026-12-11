@@ -375,6 +375,54 @@ mod tests {
         assert_eq!(read, Err(postcard::Error::DeserializeBadEncoding));
     }
 
+    /// wit-bindgen's types of the interfaces whose types the crate's build takes as its own.
+    #[allow(
+        missing_docs,
+        missing_debug_implementations,
+        unsafe_code,
+        clippy::all,
+        clippy::pedantic,
+        reason = "wit-bindgen generates the items and documents what the WIT documents"
+    )]
+    mod wit {
+        wit_bindgen::generate!({
+            inline: r#"
+                package locket:schema-test;
+
+                world types {
+                    import locket:kernel/kernel@1.0.0;
+                    import locket:nix/store@1.0.0;
+                }
+            "#,
+            path: [
+                "../locket/wit/component.wit",
+                "../locket/wit/kernel.wit",
+                "../locket/wit/nix.wit",
+            ],
+            additional_derives: [serde::Serialize],
+            generate_all,
+        });
+    }
+
+    // The build carries `signed` and `store-path` as `Signed` and `StorePath`: each encodes as
+    // wit-bindgen's type of the WIT does.
+    #[test]
+    fn signed_and_a_store_path_encode_as_their_wit() {
+        let signed = Signed {
+            declaration: vec![1, 2],
+            signature: vec![3],
+        };
+        let wit = wit::locket::kernel::kernel::Signed {
+            declaration: vec![1, 2],
+            signature: vec![3],
+        };
+        assert_eq!(postcard::to_allocvec(&signed), postcard::to_allocvec(&wit));
+        let path = "/nix/store/0c0xg1fp4f8wg2nfz3dnp5z7jd9ddx0m-hello-2.12.1";
+        let wit: wit::locket::nix::store::StorePath = path.to_owned();
+        let store_path = nix::StorePath(path.to_owned());
+        assert_eq!(postcard::to_allocvec(&store_path), postcard::to_allocvec(&wit));
+    }
+
     #[test]
     fn schemas() {
         expect![[r#"

@@ -378,7 +378,7 @@ fn the_fixture_declares_its_expected_declaration() {
                                         Produce,
                                     },
                                     TopicName(
-                                        "locket:status@3",
+                                        "locket:status@4",
                                     ): {
                                         Produce,
                                     },
@@ -979,7 +979,7 @@ fn the_fixture_declares_its_expected_declaration() {
                             2592000,
                         ),
                         TopicName(
-                            "locket:status@3",
+                            "locket:status@4",
                         ): Compact,
                         TopicName(
                             "locket:switch@3",

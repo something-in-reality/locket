@@ -1,5 +1,5 @@
-//! The server's TLS: rustls on ring, the certificate of each name, and the TLS-ALPN-01 challenge
-//! certificate (RFC 8737) of each name being validated, for a ClientHello that offers
+//! The server's TLS: rustls on aws-lc-rs, the certificate of each name, and the TLS-ALPN-01
+//! challenge certificate (RFC 8737) of each name being validated, for a ClientHello that offers
 //! `acme-tls/1`. A ClientHello of any other name is refused in the handshake.
 
 use std::collections::BTreeMap;

@@ -1,6 +1,6 @@
 [package]
 name = "nixos"
-description = "Switches a NixOS host to its declared system, with a trial that reverts a switch not confirmed"
+description = "Switches a NixOS host to its declared system, with a rollback that reverts a switch not confirmed"
 version.workspace = true
 license.workspace = true
 edition.workspace = true

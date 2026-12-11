@@ -62,7 +62,7 @@ fn switch_to_configuration(system: &str) -> String {
     format!("{system}/bin/switch-to-configuration")
 }
 
-/// Returns the command that describes the trial's units and the service that confirms a counted
+/// Returns the command that describes the rollback's units and the service that confirms a counted
 /// boot: their state, their result and their invocation.
 pub(crate) fn show() -> Command {
     let property = "--property=Id,ActiveState,Result,InvocationID";
@@ -112,7 +112,7 @@ pub(crate) fn reset(units: &[&str]) -> Command {
     )
 }
 
-/// Returns the command that starts the trial: its timer, which after `period` starts its
+/// Returns the command that starts the rollback: its timer, which after `period` starts its
 /// service, which activates the system the profile names, skipping its checks.
 pub(crate) fn trial(period: ConfirmTimeout) -> Command {
     let (unit, after) = (
@@ -146,7 +146,7 @@ pub(crate) fn activate(unit: &str, system: &str, checks: Checks) -> Command {
     Command::new(SYSTEMD_RUN, arguments(words))
 }
 
-/// Returns the commands that revert now: start the trial's service, then stop its timer.
+/// Returns the commands that revert now: start the rollback's service, then stop its timer.
 pub(crate) fn revert() -> [Command; 2] {
     [
         Command::new(SYSTEMCTL, arguments(["start", REVERT])),
@@ -154,7 +154,7 @@ pub(crate) fn revert() -> [Command; 2] {
     ]
 }
 
-/// Returns the command that stops the trial's timer.
+/// Returns the command that stops the rollback's timer.
 pub(crate) fn stop() -> Command {
     Command::new(SYSTEMCTL, arguments(["stop", TIMER]))
 }

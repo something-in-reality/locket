@@ -1,9 +1,9 @@
-//! `nixos`: switches a NixOS host to the system the declaration states, with a trial that reverts
-//! a switch not confirmed, and confirms each counted boot of the host.
+//! `nixos`: switches a NixOS host to the system the declaration states, with a rollback that
+//! reverts a switch not confirmed, and confirms each counted boot of the host.
 //!
 //! Told each declaration of `locket:declaration@2`, it reads its host's newest switch on
 //! `locket:switch@3` and what is due of it ([`system::target`]), and observes the host: the systems its links name, its boot id and the
-//! assessment of its boot, the trial's units and the one that confirms a counted boot, and the
+//! assessment of its boot, the rollback's units and the one that confirms a counted boot, and the
 //! layouts of the system it runs and of the one switched to. It takes the step
 //! [`switch::next`] returns through `proc`, and observes again, until there is none. Each switch it
 //! publishes is conditional on the one it read. A step that fails for good is the switch's
@@ -137,7 +137,7 @@ async fn ran(command: locket::proc::proc::Command) -> Result<()> {
     Ok(())
 }
 
-/// Reverts now: starts the trial's service, then stops its timer.
+/// Reverts now: starts the rollback's service, then stops its timer.
 async fn revert() -> Result<()> {
     for command in command::revert() {
         ran(command).await?;
@@ -190,7 +190,7 @@ async fn undone(
     }))
 }
 
-/// Observes the host: the systems its links name, its boot, the trial's units and the one that
+/// Observes the host: the systems its links name, its boot, the rollback's units and the one that
 /// confirms a counted boot, and whether `target` reboots; `fetched` is whether this round
 /// fetched what the host holds.
 async fn observe(target: &StorePath, fetched: bool) -> Result<Observed> {

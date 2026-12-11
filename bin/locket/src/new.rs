@@ -8,11 +8,13 @@
 //! `chain/NAME.toml`; `locket new chain` makes the one locket here a chain, its file moved to
 //! `chain/<name>.toml` with its name taken out, for a chain's file is named by its stem.
 //!
-//! The app is a `world.wit` that exports `wasi:http/handler`, a `component.toml`, a crate whose
-//! `src/lib.rs` answers each request with a greeting and whose `Cargo.lock` is the one its
-//! `Cargo.toml` resolves to, the WIT of WASI's and locket's packages in `deps/`, taken from the
-//! release, and a flake whose `packages.<platform>.default` holds its `component.wasm`, built
-//! `--locked`. A locket's `locket.toml` places it as `[apps.<name>]`, its flake the `source`.
+//! The app is a `world.wit` that imports `wasi:config/store` and exports `wasi:http/handler`, a
+//! `component.toml` with the setting `greeting`, a crate whose `src/lib.rs` answers each request
+//! with that setting and which depends on the crate `locket` from locket's repository, the WIT of
+//! WASI's and locket's packages in `deps/`, taken from the release, and a flake whose
+//! `packages.<platform>.default` holds its `component.wasm`, built `--locked`, and whose
+//! `devShells.<platform>.default` holds cargo for wasm32-wasip3, whose first build writes the
+//! `Cargo.lock`. A locket's `locket.toml` places it as `[apps.<name>]`, its flake the `source`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -207,28 +209,32 @@ crate-type = ["cdylib", "rlib"]
 bytes = "1"
 http = "1"
 http-body-util = "0.1"
+# What a component is written against: `Topic`, `Container`, `setting`.
+locket = { git = "https://github.com/something-in-reality/locket" }
 wasip3 = { version = "0.11", features = ["http-compat"] }
 wit-bindgen = { version = "0.64", default-features = false, features = ["async", "async-spawn", "macros", "realloc", "std"] }
 "#;
 
-/// The `Cargo.lock` of an app, with `{name}` for its name: the versions [`CARGO`] resolves to.
-const LOCK: &str = include_str!("app.lock");
-
 /// The `world.wit` of an app, with `{name}` for its name.
 const WORLD: &str = r#"package app:{name};
 
-/// Answers each request for its names.
+/// Answers each request for its hostnames with its greeting.
 world {name} {
+    import wasi:config/store@0.2.0-rc.1;
+
     export wasi:http/handler@0.3.2;
 }
 "#;
 
 /// The `component.toml` of an app.
 const COMPONENT: &str = r#"memory = "64 MiB"
+
+[settings]
+greeting = "hello"
 "#;
 
 /// The `src/lib.rs` of an app, with `{name}` for its name.
-const LIB: &str = r#"//! `{name}`: answers each request for its names with a greeting.
+const LIB: &str = r#"//! `{name}`: answers each request for its hostnames with its greeting, the setting `greeting`.
 
 use bindings::exports::wasi::http::handler::Guest;
 use bytes::Bytes;
@@ -242,14 +248,16 @@ struct App;
 impl Guest for App {
     async fn handle(request: Request) -> Result<Response, ErrorCode> {
         let request = http_from_wasi_request(request)?;
-        let body = greeting(request.uri().path());
+        let greeting: String = locket::setting("greeting")
+            .map_err(|error| ErrorCode::InternalError(Some(error.to_string())))?;
+        let body = answer(&greeting, request.uri().path());
         http_into_wasi_response(http::Response::new(Full::new(Bytes::from(body))))
     }
 }
 
-/// Returns the greeting of a request for `path`.
-fn greeting(path: &str) -> String {
-    format!("hello from {path}\n")
+/// Returns the answer `greeting` gives a request for `path`.
+fn answer(greeting: &str, path: &str) -> String {
+    format!("{greeting} from {path}\n")
 }
 
 /// wit-bindgen's bindings of the world in `world.wit`, and the export of [`App`].
@@ -260,6 +268,7 @@ mod bindings {
         path: ".",
         world: "app:{name}/{name}",
         with: {
+            "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:http/types@0.3.2": ::wasip3::http::types,
         },
@@ -298,17 +307,38 @@ const FLAKE: &str = r#"{
         "x86_64-linux"
         "aarch64-darwin"
       ];
+      # `f` of each system's packages, its toolchain with the target wasm32-wasip3, and crane on
+      # that toolchain.
+      each =
+        f:
+        lib.genAttrs systems (
+          system:
+          let
+            pkgs = nixpkgs.legacyPackages.${system};
+            toolchain = (rust-overlay.lib.mkRustBin { } pkgs).stable.latest.minimal.override {
+              targets = [ "wasm32-wasip3" ];
+            };
+          in
+          f {
+            inherit pkgs toolchain;
+            craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
+          }
+        );
     in
     {
+      # cargo and rustc for wasm32-wasip3: `cargo build --target wasm32-wasip3` writes the
+      # `Cargo.lock` the package is built by.
+      devShells = each (
+        { pkgs, toolchain, ... }:
+        {
+          default = pkgs.mkShell { packages = [ toolchain ]; };
+        }
+      );
+
       # `component.wasm`: the crate built for wasm32-wasip3 in release.
-      packages = lib.genAttrs systems (
-        system:
+      packages = each (
+        { craneLib, ... }:
         let
-          pkgs = nixpkgs.legacyPackages.${system};
-          toolchain = (rust-overlay.lib.mkRustBin { } pkgs).stable.latest.minimal.override {
-            targets = [ "wasm32-wasip3" ];
-          };
-          craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
           args = {
             pname = "{name}";
             version = "0.1.0";
@@ -385,7 +415,6 @@ fn files(name: &Name) -> Result<Vec<(String, String)>> {
     };
     Ok(vec![
         ("Cargo.toml".into(), fill(CARGO)),
-        ("Cargo.lock".into(), fill(LOCK)),
         ("world.wit".into(), fill(WORLD)),
         (manifest::Component::FILE.into(), COMPONENT.into()),
         ("src/lib.rs".into(), fill(LIB)),

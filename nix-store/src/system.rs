@@ -240,7 +240,7 @@ impl Switches {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Locket`] where the log cannot take it: a store host is unreachable, or
+    /// Returns [`Error::Locket`] where the log cannot take it: a `log` host is unreachable, or
     /// the component is not granted to produce `locket:switch@3`.
     pub async fn publish(self, target: &Target, stage: Stage) -> Result<bool> {
         let switch = Switch {

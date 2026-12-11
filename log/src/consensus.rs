@@ -33,7 +33,7 @@ openraft::declare_raft_types!(
 /// in (`Runtime::scope`), and from that of the task that spawns each other.
 pub(crate) type Runtime = DeterministicRng<TokioRuntime>;
 
-/// A store host's Raft node.
+/// A `log` host's Raft node.
 pub(crate) type Raft = openraft::Raft<Types, Machine>;
 /// An entry of the Raft log.
 pub(crate) type Entry = EntryOf<Types>;
