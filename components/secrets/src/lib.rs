@@ -29,10 +29,10 @@ use wasip3::filesystem::types::{
 };
 
 /// The setting that names the files of tokens: a line of each file's path and its audience.
-pub const TOKENS: &str = "tokens";
+pub(crate) const TOKENS: &str = "tokens";
 
 /// How often each token is written again: twice in its hour.
-pub const REFRESH: Duration = Duration::from_secs(30 * 60);
+pub(crate) const REFRESH: Duration = Duration::from_secs(30 * 60);
 
 /// The wait before a token not signed is asked for again.
 const AGAIN: Duration = Duration::from_secs(30);
@@ -43,7 +43,7 @@ const AGAIN: Duration = Duration::from_secs(30);
 ///
 /// Returns [`Error::Reject`] where a line is not a path and an audience, or the path names no
 /// file.
-pub fn tokens(setting: &str) -> Result<Vec<(String, String)>> {
+pub(crate) fn tokens(setting: &str) -> Result<Vec<(String, String)>> {
     setting
         .lines()
         .filter(|line| !line.trim().is_empty())
@@ -59,11 +59,11 @@ pub fn tokens(setting: &str) -> Result<Vec<(String, String)>> {
 
 /// What a run does to the directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Plan {
+pub(crate) struct Plan {
     /// Each file to write, by its path, and its content.
-    pub writes: BTreeMap<String, String>,
+    pub(crate) writes: BTreeMap<String, String>,
     /// Each file to remove, by its path.
-    pub removals: BTreeSet<String>,
+    pub(crate) removals: BTreeSet<String>,
 }
 
 /// Returns what places `settings` in a directory that holds the files `present`, each by its path
@@ -75,7 +75,7 @@ pub struct Plan {
 ///
 /// Returns [`Error::Reject`] where a setting's name is no relative path of plain names: one of
 /// its names empty, beginning with `.`, or holding NUL.
-pub fn plan(
+pub(crate) fn plan(
     settings: impl IntoIterator<Item = (String, String)>,
     present: BTreeMap<String, Vec<u8>>,
     kept: &BTreeSet<String>,

@@ -52,7 +52,6 @@ use locket::schema::certificate::{self, Certificate};
 use locket::schema::declaration::Declaration;
 use locket::schema::identity::{Component, Id, Locket, Seed};
 use locket::schema::{Name, Report};
-use locket::tcp::SocketError;
 use locket::{Topic, declaration, optional_setting, setting};
 use wasip3::clocks::{monotonic_clock, system_clock};
 use wasip3::http::types::{ErrorCode, Request, Response};
@@ -88,22 +87,13 @@ pub const RELAY_KEY: &str = "relay-key.pem";
 
 /// Why `reverse-proxy` stopped, a connection ended, or an order failed.
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub(crate) enum Error {
     /// The host is no longer an edge.
     #[error("no longer an edge")]
     Unedged,
     /// A request of locket failed: a setting, the log, or the declaration.
     #[error(transparent)]
     Locket(#[from] locket::schema::Error),
-    /// A setting holds what its grammar refuses.
-    #[error("invalid setting `{setting}`")]
-    Setting {
-        /// The setting.
-        setting: &'static str,
-        /// Why it is refused.
-        #[source]
-        source: Box<dyn std::error::Error + Send + Sync>,
-    },
     /// A port cannot be listened on.
     #[error("port {port} unavailable")]
     Listen {
@@ -111,7 +101,7 @@ pub enum Error {
         port: u16,
         /// Why.
         #[source]
-        source: SocketError,
+        source: wasip3::sockets::types::ErrorCode,
     },
     /// A connection failed: I/O, a ClientHello, HTTP, a PROXY header, a carried connection, or a
     /// listener that ended.

@@ -204,7 +204,7 @@ pub(crate) fn placements(
 /// [`secrets`](crate::secrets()), [`Error::Unkeyed`] for a host `keys` has no credential of,
 /// [`Error::Unprovided`] for a machine whose vendor no component provides, and the errors of
 /// [`routed`].
-pub fn declare(
+pub(crate) fn declare(
     files: &Files,
     locket: &Locket,
     release: &BTreeMap<Name, Stated>,

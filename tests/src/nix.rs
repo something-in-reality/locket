@@ -264,7 +264,7 @@ impl Nix {
     pub(crate) fn flake(&self, source: &Source) -> Flake {
         let app = self.state().apps.get(&source.reference).cloned();
         let app = app.unwrap_or_else(|| panic!("no app `{}`", source.reference));
-        let world = locket_cli::release::world(&app.source).expect("the app's world");
+        let world = locket_cli::world(&app.source).expect("the app's world");
         let component = std::fs::read_to_string(app.source.join(manifest::Component::FILE)).ok();
         Flake {
             locked: locked(&source.reference),
@@ -568,7 +568,7 @@ fn realise(state: &State, root: &Path, path: &StorePath) {
                 })
         }
         Some(Content::App(wasm)) => std::fs::create_dir_all(&directory)
-            .and_then(|()| symlink(wasm, &directory.join(locket_cli::release::WASM))),
+            .and_then(|()| symlink(wasm, &directory.join(locket_cli::WASM))),
         Some(Content::Source(source)) => {
             let parent = directory.parent().expect("a store path has a parent");
             std::fs::create_dir_all(parent).and_then(|()| symlink(source, &directory))

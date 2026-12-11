@@ -12,6 +12,10 @@ use schema::provider::dns::Kind;
 use schema::provider::machine::Ports;
 use schema::test::path;
 
+use crate::declare::declare;
+use crate::records::records;
+use crate::secrets::secrets;
+
 use super::*;
 use crate::evaluated::Stated as Record;
 use crate::files::tests::read;

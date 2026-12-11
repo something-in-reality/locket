@@ -7,7 +7,7 @@
 use std::assert_matches;
 use std::path::PathBuf;
 
-use locket_cli::{Address, Consent, Exit, Operator, Refusal, Within, watch};
+use locket_cli::{Address, Consent, Exit, Operator, Refusal, Shown, Within};
 use locket_test::{Op, Sim, expect};
 use schema::Name;
 use schema::declaration::{Platform, Setting, Signed};
@@ -137,7 +137,7 @@ async fn status(sim: &Sim, within: &Within) -> (anyhow::Result<Exit>, String) {
     let mut out = Vec::new();
     let exit = async {
         let operator = operator(sim, within, None).await?;
-        watch::status(&operator, watch::Shown::default(), &mut out).await
+        locket_cli::status(&operator, Shown::default(), &mut out).await
     }
     .await;
     let text = anstream::adapter::strip_str(&String::from_utf8_lossy(&out)).to_string();
@@ -481,7 +481,7 @@ async fn ssh_reaches_a_host_whose_log_does_not_answer() {
     let operator = operator(&sim, &Within::Named(files(&sim)), None)
         .await
         .expect("the operator");
-    let mut connection = locket_cli::ssh::connect(&operator, &GUEST)
+    let mut connection = locket_cli::connect(&operator, &GUEST)
         .await
         .expect("guest is reached");
     let sent = b"a session without the log";

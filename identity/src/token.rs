@@ -12,7 +12,7 @@ use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 use serde::Serialize;
 
 /// How long a token is valid, in seconds: an hour.
-pub const LIFETIME: u64 = 60 * 60;
+pub(crate) const LIFETIME: u64 = 60 * 60;
 
 /// The claims of an OIDC ID token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -29,14 +29,14 @@ pub struct Claims {
     /// When it was issued, in seconds since the Unix epoch.
     #[serde(rename = "iat")]
     pub issued: u64,
-    /// When it expires: [`LIFETIME`] after it was issued.
+    /// When it expires: an hour after it was issued.
     #[serde(rename = "exp")]
     pub expires: u64,
 }
 
 impl Claims {
     /// Returns the claims of a token `issuer` issues of `subject` for `audience` at `issued`,
-    /// valid for [`LIFETIME`].
+    /// valid for an hour.
     #[must_use]
     pub fn new(issuer: String, subject: String, audience: String, issued: u64) -> Claims {
         Claims {

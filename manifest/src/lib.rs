@@ -12,16 +12,19 @@
 //! [`Error`]:
 //!
 //! - [`apps`]: each app of a locket, built on the first platform of a builder.
-//! - [`secrets`]: the sealed files each host reads, each the setting of the component on it that
-//!   places them, which the command seals to that host.
 //! - [`command`]: the components the command's own kernel runs.
-//! - [`declare`]: the [`Declaration`](schema::declaration::Declaration), stated once: each host's
-//!   system and each app as a store path and the derivation that makes it, the machines each
-//!   vendor must hold, and the [`Note`]s of the files. Roles and classes place locket's
-//!   components, by each one's `runs`; `[apps.*]` place apps; the native components run on every
-//!   host.
-//! - [`records`]: the DNS records of the hostnames, each by the vendor whose zone holds it.
+//! - [`Manifest`]: a locket's files as nix evaluated them, and what they state:
+//!   [`secrets`](Manifest::secrets), the sealed files each host reads, each the setting of the
+//!   component on it that places them, which the command seals to that host;
+//!   [`declare`](Manifest::declare), the [`Declaration`](schema::declaration::Declaration),
+//!   stated once: each host's system and each app as a store path and the derivation that makes
+//!   it, the machines each vendor must hold, and the [`Note`]s of the files; and
+//!   [`records`](Manifest::records), the DNS records of the hostnames, each by the vendor whose
+//!   zone holds it.
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use schema::Name;
 use serde::de::DeserializeOwned;
 
 mod component;
@@ -35,14 +38,85 @@ mod secret;
 mod secrets;
 
 pub use component::{Class, Component, Place, Port, Stated};
-pub use declare::{Declared, Keys, Source, accessed, apps, command, declare, image};
+pub use declare::{Declared, Keys, Source, accessed, apps, command, image};
 pub use error::Error;
 pub use evaluated::{Bucket, Evaluated, Evaluation, Flake, Hostname, Printed, Read, System};
 pub use files::{App, Files, Host, Locket, Objects, Part, Role};
 pub use host_file::HostFile;
-pub use records::{Addressed, Pending, records};
+pub use records::{Addressed, Pending};
 pub use secret::{SecretFile, SecretName, UserName};
-pub use secrets::{Note, Secret, secrets};
+pub use secrets::{Note, Secret};
+
+/// The locket `locket` of `files`, its hosts and apps as nix evaluated them (`evaluated`), with
+/// what each component of locket's release states (`release`): the decisions its files state.
+#[derive(Debug, Clone, Copy)]
+pub struct Manifest<'a> {
+    files: &'a Files,
+    locket: &'a Locket,
+    release: &'a BTreeMap<Name, Stated>,
+    evaluated: &'a Evaluated,
+}
+
+impl<'a> Manifest<'a> {
+    /// Returns the manifest of the locket `locket` of `files`, as `evaluated` states its hosts
+    /// and apps, with `release`, what each component of locket's release states.
+    #[must_use]
+    pub fn new(
+        files: &'a Files,
+        locket: &'a Locket,
+        release: &'a BTreeMap<Name, Stated>,
+        evaluated: &'a Evaluated,
+    ) -> Manifest<'a> {
+        Manifest {
+            files,
+            locket,
+            release,
+            evaluated,
+        }
+    }
+
+    /// Returns the sealed files each host reads, each the setting of the component on it that
+    /// places them, and the notes of the files.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusals of the files' secrets.
+    pub fn secrets(&self) -> Result<(Vec<Secret>, Vec<Note>), Error> {
+        secrets::secrets(self.files, self.locket, self.release, self.evaluated)
+    }
+
+    /// Returns the declaration the files state, with the machines and buckets each vendor must
+    /// hold, its hosts keyed by `keys`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusal of what the files state that cannot be applied.
+    pub fn declare(&self, keys: &Keys) -> Result<Declared, Error> {
+        declare::declare(self.files, self.locket, self.release, self.evaluated, keys)
+    }
+
+    /// Returns the DNS records of the hostnames, each pointing at each edge from the addresses
+    /// `addresses` holds of it; an edge `made` holds is pending.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unaddressed`] for a name no edge has a public address of or is made,
+    /// and [`Error::Unzoned`] for a record no zone holds.
+    pub fn records(
+        &self,
+        addresses: &BTreeMap<Name, Vec<String>>,
+        made: &BTreeSet<Name>,
+    ) -> Result<Addressed, Error> {
+        records::records(
+            self.files,
+            self.locket,
+            self.release,
+            self.evaluated,
+            addresses,
+            made,
+        )
+    }
+}
 
 /// Parses `text` as the TOML file `file`.
 fn parse<T: DeserializeOwned>(text: &str, file: &str) -> Result<T, Error> {

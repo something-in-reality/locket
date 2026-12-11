@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 use bytes::Bytes;
-use schema::Hash;
+use schema::object::Hash;
 use wasmtime::component::Component;
 use wasmtime::{Config, Engine};
 

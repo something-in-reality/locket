@@ -64,7 +64,7 @@ use crate::vendors::{Cloudflare, Github, Google, PROJECT, SERVICE_ACCOUNT_KEY};
 pub const LOCKET: &str = include_str!("../locket/locket.toml");
 
 /// The command's quiet: a deploy that sees nothing move for it ends unfinished.
-pub const QUIET: Duration = locket_cli::watch::QUIET;
+pub const QUIET: Duration = locket_cli::QUIET;
 
 /// The simulated time a wait holds before it fails: twice [`QUIET`], so a wait outlasts a
 /// deploy's.
@@ -348,7 +348,7 @@ async fn operator(
         .release
         .stated()
         .expect("the release states its components");
-    let given = locket_cli::deploy::given(&machine).expect("the command's directories");
+    let given = locket_cli::given(&machine).expect("the command's directories");
     let components = manifest::command(&opened.directory.files, &stated, &tokens, &given)
         .expect("the command's components");
     let address = locket_cli::Address::from(&opened.locket);
@@ -426,8 +426,7 @@ fn written(root: &Seed<Root>, files: &Path, path: &str, contents: &str) {
     let file = files.join(path);
     std::fs::create_dir_all(file.parent().expect("a file has a directory")).expect("made");
     if let Ok(sealed) = path.parse::<SecretFile>() {
-        locket_cli::files::seal(root, files, &sealed, contents.as_bytes())
-            .expect("the file is sealed");
+        locket_cli::seal(root, files, &sealed, contents.as_bytes()).expect("the file is sealed");
     } else {
         std::fs::write(file, contents).expect("the file is written");
     }
@@ -453,7 +452,7 @@ fn seal_tokens(root: &Seed<Root>, files: &Path) {
         let file: SecretFile = format!("accounts/{vendor}/token.secret")
             .parse()
             .expect("a token's file");
-        locket_cli::files::seal(root, files, &file, token.as_bytes()).expect("the token is sealed");
+        locket_cli::seal(root, files, &file, token.as_bytes()).expect("the token is sealed");
     }
 }
 
@@ -474,7 +473,7 @@ fn released(release: &Path, components: Option<&[String]>, https: u16, http: u16
     for name in names {
         let (from, to) = (built.join(&name), release.join(&name));
         std::fs::create_dir_all(&to).expect("the component's directory");
-        for file in [locket_cli::release::WASM, "world.wit", "deps"] {
+        for file in [locket_cli::WASM, "world.wit", "deps"] {
             nix::symlink(&from.join(file), &to.join(file))
                 .unwrap_or_else(|error| panic!("`{name}` is not built: {error}"));
         }
@@ -661,8 +660,8 @@ impl Sim {
         };
         let release = release.stated().expect("the release");
         let files = &opened.directory.files;
-        let (secrets, _) =
-            manifest::secrets(files, &opened.locket, &release, &evaluated).expect("the secrets");
+        let stated = manifest::Manifest::new(files, &opened.locket, &release, &evaluated);
+        let (secrets, _) = stated.secrets().expect("the secrets");
         let credentials = (opened.locket.hosts.keys())
             .map(|host| {
                 let names = Names {
@@ -680,7 +679,7 @@ impl Sim {
             credentials,
             sealed: sealed.expect("the sealed files"),
         };
-        let declared = manifest::declare(files, &opened.locket, &release, &evaluated, &keys);
+        let declared = stated.declare(&keys);
         let mut declaration = declared.expect("the files state a declaration").declaration;
         declaration.serial = 1;
         self.copied(&declaration);
@@ -798,8 +797,8 @@ impl Sim {
         let exit = async {
             let address = within.address(&machine, None).await?;
             let operator = locket_cli::Operator::new(&self.root, address, machine);
-            let shown = locket_cli::watch::Shown::default();
-            locket_cli::watch::status(&operator, shown, &mut out).await
+            let shown = locket_cli::Shown::default();
+            locket_cli::status(&operator, shown, &mut out).await
         }
         .await;
         shown(exit, &out)

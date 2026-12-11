@@ -17,25 +17,25 @@ use crate::layout::{BOOTSPEC, FSTAB};
 use crate::switch::{ACTIVATION, CONFIRMED, ConfirmTimeout, REVERT, ROLLBACK, TIMER};
 
 /// systemd's manager.
-pub const SYSTEMCTL: &str = "systemctl";
+pub(crate) const SYSTEMCTL: &str = "systemctl";
 
 /// The program that starts a transient unit.
-pub const SYSTEMD_RUN: &str = "systemd-run";
+pub(crate) const SYSTEMD_RUN: &str = "systemd-run";
 
 /// systemd's journal.
-pub const JOURNALCTL: &str = "journalctl";
+pub(crate) const JOURNALCTL: &str = "journalctl";
 
 /// The program that prints the assessment of the boot the host runs, which the kernel's unit
 /// finds on its `PATH`.
-pub const SYSTEMD_BLESS_BOOT: &str = "systemd-bless-boot";
+pub(crate) const SYSTEMD_BLESS_BOOT: &str = "systemd-bless-boot";
 
 /// The transient unit that installs a system's boot entry.
-pub const BOOT: &str = "locket-boot";
+pub(crate) const BOOT: &str = "locket-boot";
 
 /// Whether `switch-to-configuration` runs the system's pre-switch checks
 /// (`system.preSwitchChecks`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Checks {
+pub(crate) enum Checks {
     /// Runs them: a switch to the system the declaration states.
     Run,
     /// Skips them, as `NIXOS_NO_CHECK=1` does: a way back to the system before.
@@ -65,7 +65,7 @@ fn switch_to_configuration(system: &str) -> String {
 
 /// Returns the command that describes the trial's units and the service that confirms a counted
 /// boot: their state, their result and their invocation.
-pub fn show() -> Command {
+pub(crate) fn show() -> Command {
     let property = "--property=Id,ActiveState,Result,InvocationID";
     command(
         SYSTEMCTL,
@@ -74,17 +74,17 @@ pub fn show() -> Command {
 }
 
 /// Returns the command that prints the assessment of the boot the host runs.
-pub fn assessment() -> Command {
+pub(crate) fn assessment() -> Command {
     command(SYSTEMD_BLESS_BOOT, arguments(["status"]))
 }
 
 /// Returns the command that confirms the counted boot the host runs.
-pub fn confirm() -> Command {
+pub(crate) fn confirm() -> Command {
     command(SYSTEMCTL, arguments(["start", CONFIRMED]))
 }
 
 /// Returns the command that prints the last lines the unit's invocation `invocation` wrote.
-pub fn journal(invocation: &str) -> Command {
+pub(crate) fn journal(invocation: &str) -> Command {
     let matched = format!("_SYSTEMD_INVOCATION_ID={invocation}");
     let lines = format!("--lines={LINES}");
     let options = ["--output=cat", "--no-pager", "--quiet", &lines];
@@ -97,7 +97,7 @@ pub fn journal(invocation: &str) -> Command {
 /// Returns the command that prints the files that state the layouts of the system the host runs
 /// and of `target`, each resolved whole, one per line, whether or not it exists: the bootspec and
 /// the fstab of each, in that order.
-pub fn layouts(target: &StorePath) -> Command {
+pub(crate) fn layouts(target: &StorePath) -> Command {
     let files = [CURRENT, target.0.as_str()]
         .into_iter()
         .flat_map(|system| [BOOTSPEC, FSTAB].map(|file| format!("{system}/{file}")));
@@ -106,7 +106,7 @@ pub fn layouts(target: &StorePath) -> Command {
 }
 
 /// Returns the command that resets `units` from failed.
-pub fn reset(units: &[&str]) -> Command {
+pub(crate) fn reset(units: &[&str]) -> Command {
     command(
         SYSTEMCTL,
         arguments(["reset-failed"].into_iter().chain(units.iter().copied())),
@@ -115,7 +115,7 @@ pub fn reset(units: &[&str]) -> Command {
 
 /// Returns the command that starts the trial: its timer, which after `period` starts its
 /// service, which activates the system the profile names, skipping its checks.
-pub fn trial(period: ConfirmTimeout) -> Command {
+pub(crate) fn trial(period: ConfirmTimeout) -> Command {
     let (unit, after) = (
         format!("--unit={ROLLBACK}"),
         format!("--on-active={}", period.0.as_secs()),
@@ -138,7 +138,7 @@ pub fn trial(period: ConfirmTimeout) -> Command {
 
 /// Returns the command that activates `system`, a toplevel or a profile, in the transient unit
 /// `unit`, with `checks`, and returns once the unit has started.
-pub fn activate(unit: &str, system: &str, checks: Checks) -> Command {
+pub(crate) fn activate(unit: &str, system: &str, checks: Checks) -> Command {
     let (unit, activate) = (format!("--unit={unit}"), switch_to_configuration(system));
     let words = [unit.as_str(), "--service-type=exec", "--quiet"]
         .into_iter()
@@ -148,18 +148,18 @@ pub fn activate(unit: &str, system: &str, checks: Checks) -> Command {
 }
 
 /// Returns the commands that revert now: start the trial's service, then stop its timer.
-pub fn revert() -> [Command; 2] {
+pub(crate) fn revert() -> [Command; 2] {
     [command(SYSTEMCTL, arguments(["start", REVERT])), stop()]
 }
 
 /// Returns the command that stops the trial's timer.
-pub fn stop() -> Command {
+pub(crate) fn stop() -> Command {
     command(SYSTEMCTL, arguments(["stop", TIMER]))
 }
 
 /// Returns the command that installs the boot entry of `system`, which the profile names, as the
 /// default, with `checks`, and returns once it is installed, with its output.
-pub fn boot(system: &StorePath, checks: Checks) -> Command {
+pub(crate) fn boot(system: &StorePath, checks: Checks) -> Command {
     let (unit, install) = (format!("--unit={BOOT}"), switch_to_configuration(&system.0));
     let options = [
         "--wait",
@@ -177,7 +177,7 @@ pub fn boot(system: &StorePath, checks: Checks) -> Command {
 }
 
 /// Returns the command that reboots the host.
-pub fn reboot() -> Command {
+pub(crate) fn reboot() -> Command {
     command(SYSTEMCTL, arguments(["reboot"]))
 }
 

@@ -30,7 +30,7 @@ pub struct Directory {
 }
 
 /// The sealed settings of a declaration: by component and setting, the bytes sealed to each host.
-pub type SealedSettings = BTreeMap<(Name, String), BTreeMap<Name, Vec<u8>>>;
+pub(crate) type SealedSettings = BTreeMap<(Name, String), BTreeMap<Name, Vec<u8>>>;
 
 impl Directory {
     /// Returns the nearest of `path` and the directories above it that holds a locket's files,

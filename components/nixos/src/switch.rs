@@ -41,30 +41,30 @@ use locket::schema::nix::{Stage, StorePath, SwitchError};
 use nix_store::Error;
 
 /// The transient unit of a trial: its timer, and the service the timer starts, which reverts.
-pub const ROLLBACK: &str = "locket-rollback";
+pub(crate) const ROLLBACK: &str = "locket-rollback";
 
 /// The transient unit that activates the system on trial.
-pub const SWITCH: &str = "locket-switch";
+pub(crate) const SWITCH: &str = "locket-switch";
 
 /// The trial's timer.
-pub const TIMER: &str = "locket-rollback.timer";
+pub(crate) const TIMER: &str = "locket-rollback.timer";
 
 /// The trial's service, which activates the system the profile names.
-pub const REVERT: &str = "locket-rollback.service";
+pub(crate) const REVERT: &str = "locket-rollback.service";
 
 /// The service that activates the system on trial.
-pub const ACTIVATION: &str = "locket-switch.service";
+pub(crate) const ACTIVATION: &str = "locket-switch.service";
 
 /// The service whose start confirms a counted boot, which the host's module states.
-pub const CONFIRMED: &str = "locket-confirmed.service";
+pub(crate) const CONFIRMED: &str = "locket-confirmed.service";
 
 /// The setting that holds the [`ConfirmTimeout`], in seconds. The host's module reads it as the
 /// longest `locket-boot-check.service` waits for a counted boot's confirmation.
-pub const CONFIRM_TIMEOUT: &str = "confirm-timeout";
+pub(crate) const CONFIRM_TIMEOUT: &str = "confirm-timeout";
 
 /// How long a trial, in place or booted, waits for its confirmation before it reverts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ConfirmTimeout(pub Duration);
+pub(crate) struct ConfirmTimeout(pub(crate) Duration);
 
 impl FromStr for ConfirmTimeout {
     type Err = std::num::ParseIntError;
@@ -79,7 +79,7 @@ impl FromStr for ConfirmTimeout {
 
 /// The state of a systemd unit.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum Unit {
+pub(crate) enum Unit {
     /// Not running: inactive, or not loaded.
     #[default]
     Inactive,
@@ -91,16 +91,16 @@ pub enum Unit {
 
 /// A unit as `systemctl show` describes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Shown {
+pub(crate) struct Shown {
     /// Its state, with systemd's result where it failed: `exit-code`, `signal`, `timeout`.
-    pub unit: Unit,
+    pub(crate) unit: Unit,
     /// The id of its newest invocation, which its lines in the journal carry.
-    pub invocation: Option<String>,
+    pub(crate) invocation: Option<String>,
 }
 
 /// The assessment of the boot the host runs, as `systemd-bless-boot status` prints it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Assessment {
+pub(crate) enum Assessment {
     /// No boot counting is in effect: the entry booted carries no counter.
     #[default]
     Clean,
@@ -135,33 +135,33 @@ impl FromStr for Assessment {
 
 /// What a round observes of the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Observed {
+pub(crate) struct Observed {
     /// The system the host runs.
-    pub current: StorePath,
+    pub(crate) current: StorePath,
     /// The system the profile names, which the host boots.
-    pub profile: StorePath,
+    pub(crate) profile: StorePath,
     /// The boot the host runs: Linux's `/proc/sys/kernel/random/boot_id`.
-    pub boot_id: String,
+    pub(crate) boot_id: String,
     /// Whether the store holds the system switched to and its closure, as fetched this round.
-    pub fetched: bool,
+    pub(crate) fetched: bool,
     /// Whether the system switched to boots another kernel, initrd or command line than the one
     /// the host runs, or drops or changes a mount of it.
-    pub reboots: bool,
+    pub(crate) reboots: bool,
     /// The trial's timer.
-    pub timer: Unit,
+    pub(crate) timer: Unit,
     /// The trial's service, which reverts.
-    pub revert: Unit,
+    pub(crate) revert: Unit,
     /// The service that activates the system on trial.
-    pub activation: Unit,
+    pub(crate) activation: Unit,
     /// The assessment of the boot the host runs.
-    pub boot: Assessment,
+    pub(crate) boot: Assessment,
     /// The service whose start confirms a counted boot, [`CONFIRMED`].
-    pub confirmed: Unit,
+    pub(crate) confirmed: Unit,
 }
 
 /// What a round does next.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Step {
+pub(crate) enum Step {
     /// Nothing, until the next declaration.
     Wait,
     /// Nothing yet: a unit is changing the host, which the round observes again after a pause.
@@ -201,7 +201,7 @@ pub enum Step {
 
 /// Returns what the host does next toward `target`, given the stage of its switch to it, `None`
 /// where none has begun, and what is observed of the host.
-pub fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step {
+pub(crate) fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step {
     let running = observed.current == *target;
     let booted_into = running && matches!(stage, Some(Stage::Rebooting { .. }));
     let unconfirmed =
@@ -329,7 +329,7 @@ fn failed(error: SwitchError, revert: &Unit) -> Step {
 
 /// Returns each unit `systemctl show --property=Id,ActiveState,Result,InvocationID` describes in
 /// `shown`, by its name.
-pub fn units(shown: &str) -> BTreeMap<String, Shown> {
+pub(crate) fn units(shown: &str) -> BTreeMap<String, Shown> {
     let shown = shown.split("\n\n").filter_map(|block| {
         let property = |name: &str| {
             block

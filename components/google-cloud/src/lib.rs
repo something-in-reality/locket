@@ -3,7 +3,7 @@
 //! It exports `locket:machine/provider`, `locket:bucket/provider` and `locket:cost/provider`. Its
 //! account is a project, `accounts/google-cloud/<project>.toml`, whose file names the export to
 //! BigQuery its cost is read from and where its buckets are made ([`File`](cost::File)). It
-//! reaches Google's APIs through `wasi:http/client`, granted [`HOSTS`] alone, as the service
+//! reaches Google's APIs through `wasi:http/client`, granted the hosts `component.toml` states, as the service
 //! account whose JSON key its setting [`TOKEN`] holds, with Compute Admin and Storage Admin in
 //! each project; it takes the service account's access token for each request. A machine's image
 //! is a file of the directory its setting [`IMAGES`](provider::image::IMAGES) names, which its
@@ -57,16 +57,8 @@ mod project;
 mod settings;
 mod wire;
 
-/// The hosts of Google's APIs: the ones `wasi:http/client` is granted.
-pub const HOSTS: [&str; 4] = [
-    "oauth2.googleapis.com",
-    "compute.googleapis.com",
-    "storage.googleapis.com",
-    "bigquery.googleapis.com",
-];
-
 /// The setting that holds the service account's key.
-pub const TOKEN: &str = "token";
+pub(crate) const TOKEN: &str = "token";
 
 /// The component: it exports `locket:machine/provider`, `locket:bucket/provider` and
 /// `locket:cost/provider`.

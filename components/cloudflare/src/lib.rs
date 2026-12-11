@@ -3,7 +3,7 @@
 //!
 //! It exports `locket:dns/provider` and `locket:account/provider`. Its account is a zone,
 //! `accounts/cloudflare/<zone>.toml`, found by its name; locket makes and deletes none. It
-//! reaches Cloudflare's API through `wasi:http/client`, granted [`HOST`] alone, with its setting
+//! reaches Cloudflare's API through `wasi:http/client`, granted the hosts `component.toml` states, with its setting
 //! [`TOKEN`], an API token with Zone Read and DNS Write on each zone the locket names, and Zone
 //! Settings Write and Bot Management Write on a zone whose file states either.
 //!
@@ -32,11 +32,8 @@ mod file;
 mod wire;
 mod zone;
 
-/// The host of Cloudflare's API: the one `wasi:http/client` is granted.
-pub const HOST: &str = "api.cloudflare.com";
-
 /// The setting that holds the API token.
-pub const TOKEN: &str = "token";
+pub(crate) const TOKEN: &str = "token";
 
 /// The component: it exports `locket:dns/provider` and `locket:account/provider`.
 struct Component;

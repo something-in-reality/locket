@@ -329,7 +329,7 @@ pub(crate) struct Stating<'a> {
 
 /// What a deploy changes, as a person reads it before consent.
 #[derive(Debug, Clone)]
-pub struct Plan {
+pub(crate) struct Plan {
     /// What a person reads of the files.
     notes: Vec<Note>,
     /// The declaration the hosts run; `None` before the locket's first deploy.
@@ -411,14 +411,14 @@ impl Plan {
 
     /// Returns the hosts whose machines the plan makes.
     #[must_use]
-    pub fn making(&self) -> &BTreeSet<Name> {
+    pub(crate) fn making(&self) -> &BTreeSet<Name> {
         &self.making
     }
 
     /// Returns whether the declaration states anything but its serial differently from the one
     /// the hosts run.
     #[must_use]
-    pub fn declares(&self) -> bool {
+    pub(crate) fn declares(&self) -> bool {
         !self
             .running
             .as_ref()
@@ -428,7 +428,7 @@ impl Plan {
     /// Returns whether the plan changes something: the declaration, a provider's account, a
     /// record that waits for a machine, or the Mac brought in.
     #[must_use]
-    pub fn changes(&self) -> bool {
+    pub(crate) fn changes(&self) -> bool {
         let planned =
             |plan: &schema::Result<Vec<Change>>| plan.as_ref().is_ok_and(|c| !c.is_empty());
         self.declares()
@@ -442,7 +442,7 @@ impl Plan {
 
     /// Returns whether a provider answered no plan, or no list of its machines.
     #[must_use]
-    pub fn failed(&self) -> bool {
+    pub(crate) fn failed(&self) -> bool {
         let failed = |plan: &schema::Result<Vec<Change>>| plan.is_err();
         !self.unlisted.is_empty()
             || !self.unaccessed.is_empty()
@@ -455,7 +455,7 @@ impl Plan {
     /// Returns the question a person consents to the plan by, naming each machine it deletes or
     /// replaces.
     #[must_use]
-    pub fn question(&self) -> String {
+    pub(crate) fn question(&self) -> String {
         let deleted: Vec<String> = self
             .machines
             .iter()
@@ -479,13 +479,13 @@ impl Plan {
 
     /// Returns the Mac the plan brings in.
     #[must_use]
-    pub fn bring_in(&self) -> Option<&Name> {
+    pub(crate) fn bring_in(&self) -> Option<&Name> {
         self.bring_in.as_ref()
     }
 
     /// Returns the declaration.
     #[must_use]
-    pub fn declaration(&self) -> &Declaration {
+    pub(crate) fn declaration(&self) -> &Declaration {
         &self.declaration
     }
 

@@ -1,16 +1,16 @@
 //! The `locket` command: the operator, with a person in front of it.
 //!
 //! The command is run by the operator, on any machine ([`Machine`]). It reads the key, the
-//! locket's files as nix reads them ([`files`]) and the release it is installed with
+//! locket's files as nix reads them (`files`) and the release it is installed with
 //! ([`Release`]), and runs a kernel of its own in its process: the operator's kernel
 //! ([`Operator`]), which is no host and is in no declaration, whose endpoint's key is the
 //! locket's, which every host admits.
 //!
-//! [`deploy`] states the declaration once, shows the [`Plan`](plan::Plan), and on consent applies
+//! [`deploy()`] states the declaration once, shows the `Plan`, and on consent applies
 //! it, signs and publishes the declaration, copies each builder the derivations it lacks, and
-//! follows every host to it ([`watch`]). [`watch::status`] and [`watch::logs`] read the log,
-//! [`ssh::ssh`] opens a shell on a host, [`cost::cost`] asks each account's provider what it
-//! cost, and [`files::seal`] seals a secret at its path in the locket's directory.
+//! follows every host to it (`watch`). [`status`] and [`logs`] read the log,
+//! [`ssh()`] opens a shell on a host, [`cost()`] asks each account's provider what it
+//! cost, and [`seal()`] seals a secret at its path in the locket's directory.
 
 use std::fmt;
 use std::process::ExitCode;
@@ -18,23 +18,30 @@ use std::process::ExitCode;
 use anstyle::{AnsiColor, Style};
 use schema::Name;
 
-pub mod cost;
-pub mod darwin;
-pub mod deploy;
-pub mod files;
-pub mod key;
-pub mod new;
+mod cost;
+mod darwin;
+mod deploy;
+mod files;
+mod key;
+mod new;
 mod nix;
-pub mod operator;
-pub mod plan;
-pub mod release;
-pub mod ssh;
-pub mod update;
-pub mod watch;
+mod operator;
+mod plan;
+mod release;
+mod ssh;
+mod update;
+mod watch;
 
-pub use crate::deploy::{Consent, Refusal, deploy};
+pub use crate::cost::cost;
+pub use crate::deploy::{Consent, Refusal, deploy, given};
+pub use crate::files::{moved, seal};
+pub use crate::key::{credential, export as export_key, import as import_key, read as read_key};
+pub use crate::new::{New, app as new_app, decide as new_decide, locket as new_locket};
 pub use crate::operator::{Address, Kernels, Machine, Opened, Operator, Running, Within};
-pub use crate::release::Release;
+pub use crate::release::{Release, WASM, world};
+pub use crate::ssh::{connect, ssh};
+pub use crate::update::run as update;
+pub use crate::watch::{Moment, QUIET, Query, Shown, logs, status};
 
 /// A host as a command names it: `[LOCKET/]HOST`, its locket named where the directory is a
 /// chain whose lockets state hosts of that name.

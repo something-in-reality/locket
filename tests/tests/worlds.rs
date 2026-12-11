@@ -33,7 +33,7 @@ fn each_built_component_imports_and_exports_exactly_what_its_world_wit_states() 
     let release = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/components");
     for name in locket_test::release_components() {
         let directory = release.join(&name);
-        let wasm = std::fs::read(directory.join(locket_cli::release::WASM)).expect("built");
+        let wasm = std::fs::read(directory.join(locket_cli::WASM)).expect("built");
         let DecodedWasm::Component(resolve, world) = decode(&wasm).expect("a component") else {
             panic!("`{name}` is no component");
         };

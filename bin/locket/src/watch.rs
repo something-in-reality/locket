@@ -30,7 +30,7 @@ pub const QUIET: Duration = Duration::from_secs(600);
 /// How a host stands toward a declaration: what its switch, its builder's builds and its
 /// kernel's status show of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Standing {
+pub(crate) enum Standing {
     /// The build of a store path it holds failed, for the declaration's serial.
     Unbuilt {
         /// The store path.
@@ -65,7 +65,7 @@ impl Standing {
     /// Returns how the host `name` of `declaration` stands, by its kernel's `status`, its newest
     /// `switch`, and `builds`, the newest build of each derivation.
     #[must_use]
-    pub fn of(
+    pub(crate) fn of(
         declaration: &Declaration,
         name: &Name,
         status: Option<&Status>,
@@ -136,7 +136,7 @@ impl Standing {
 
     /// Returns what the standing says of the host: done, failed, or on its way.
     #[must_use]
-    pub fn mark(&self) -> Mark {
+    pub(crate) fn mark(&self) -> Mark {
         match self {
             Standing::Runs => Mark::Done,
             Standing::Unbuilt { .. }
@@ -190,7 +190,7 @@ impl fmt::Display for Standing {
 
 /// Returns how following ends once no host is on its way: failed where one failed, else
 /// converged; `None` while one is on its way.
-pub fn verdict<'a>(standings: impl IntoIterator<Item = &'a Standing>) -> Option<Exit> {
+pub(crate) fn verdict<'a>(standings: impl IntoIterator<Item = &'a Standing>) -> Option<Exit> {
     let marks: Vec<Mark> = standings.into_iter().map(Standing::mark).collect();
     if marks
         .iter()

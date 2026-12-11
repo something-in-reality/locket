@@ -9,7 +9,8 @@
 //! `wit/` also holds the packages the tool's worlds use, as links to the contract's: a
 //! component's `deps` is `wit/`.
 
-use locket::schema::{Event, Hash, Schema, TopicName};
+use locket::schema::object::Hash;
+use locket::schema::{Event, Schema, TopicName};
 use serde::{Deserialize, Serialize};
 
 /// The container of transcripts, each the object `<workload>.bin`.

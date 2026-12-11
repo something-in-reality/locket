@@ -101,14 +101,14 @@ use keyvalue::store::{self, Bucket};
 
 /// The wait after a first failure of [`retry`]'s round; it doubles with each failure after, up
 /// to [`LONGEST`].
-pub const FIRST: Duration = Duration::from_secs(1);
+const FIRST: Duration = Duration::from_secs(1);
 
 /// The longest wait after a failure of [`retry`]'s round.
-pub const LONGEST: Duration = Duration::from_secs(5 * 60);
+const LONGEST: Duration = Duration::from_secs(5 * 60);
 
 /// Runs `round` until it succeeds or fails for good. A failure `transient` holds is written to
-/// standard error after `what`, and the round runs again after a wait from [`FIRST`] up to
-/// [`LONGEST`], without end.
+/// standard error after `what`, and the round runs again after a wait from a second, doubled
+/// with each failure, up to five minutes, without end.
 ///
 /// # Errors
 ///

@@ -3,7 +3,8 @@
 use std::io;
 
 use schema::declaration::Mode;
-use schema::{Hash, Name, TopicName};
+use schema::object::Hash;
+use schema::{Name, TopicName};
 
 /// Why `object` refuses or fails a request.
 #[derive(Debug, thiserror::Error)]

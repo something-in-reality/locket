@@ -23,7 +23,7 @@ use anyhow::{Context as _, Result, anyhow};
 use identity::{Credential, Names, Root, Seed};
 use kernel::{Kernel, Message};
 use log::{Offset, Put, When};
-use manifest::{Class, Evaluated, Keys};
+use manifest::{Class, Evaluated, Keys, Manifest};
 use schema::declaration::{Declaration, Platform, Signed};
 use schema::kernel::Declare;
 use schema::nix::{Import, Missing, STORE, StorePath};
@@ -132,16 +132,15 @@ pub async fn deploy(
     let tokens = opened.directory.tokens(root)?;
     let command = manifest::command(files, &release, &tokens, &given(&machine)?)
         .map_err(Refusal::Manifest)?;
-    let (secrets, _) =
-        manifest::secrets(files, stated_locket, &release, &evaluated).map_err(Refusal::Manifest)?;
+    let stated = Manifest::new(files, stated_locket, &release, &evaluated);
+    let (secrets, _) = stated.secrets().map_err(Refusal::Manifest)?;
     let keys = Keys {
         credentials: credentials(root, stated_locket),
         sealed: opened
             .directory
             .sealed(root, &opened.seed(root), &secrets)?,
     };
-    let mut declared = manifest::declare(files, stated_locket, &release, &evaluated, &keys)
-        .map_err(Refusal::Manifest)?;
+    let mut declared = stated.declare(&keys).map_err(Refusal::Manifest)?;
     let operator = Operator::new(root, Address::from(stated_locket), machine);
     let _held = operator.lock()?;
     let kernel = operator.kernel(command.clone()).await?;
@@ -159,14 +158,7 @@ pub async fn deploy(
     };
     let bring_in = darwin::brought_in(stated_locket, operator.machine(), &reported)?.cloned();
     let records = |addresses: &BTreeMap<Name, Vec<String>>, making: &BTreeSet<Name>| {
-        manifest::records(
-            files,
-            stated_locket,
-            &release,
-            &evaluated,
-            addresses,
-            making,
-        )
+        stated.records(addresses, making)
     };
     let stating = Stating {
         running: held,

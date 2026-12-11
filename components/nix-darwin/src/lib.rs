@@ -13,7 +13,7 @@
 //! the program wrote last. A fetch that may pass is taken again after a backoff, the switch still
 //! `Fetching`; a builder's refusal ends it.
 
-pub mod switch;
+mod switch;
 
 use std::time::Duration;
 
@@ -31,13 +31,13 @@ use nix_store::system::{self, Links, Switches};
 use crate::switch::{Job, LABEL, Observed, Step};
 
 /// launchd's manager.
-pub const LAUNCHCTL: &str = "launchctl";
+pub(crate) const LAUNCHCTL: &str = "launchctl";
 
 /// The directory the activation's job writes its output to, which the component's grant reads.
-pub const OUTPUT: &str = "/var/log/locket";
+pub(crate) const OUTPUT: &str = "/var/log/locket";
 
 /// The file of [`OUTPUT`] the activation's job writes its standard output and error to.
-pub const ACTIVATION: &str = "activate.log";
+pub(crate) const ACTIVATION: &str = "activate.log";
 
 /// The wait before a round observes again an activation that runs.
 const POLL: Duration = Duration::from_secs(5);
@@ -118,12 +118,12 @@ fn service() -> String {
 }
 
 /// Returns the command that starts the activation's job, where it does not run.
-pub fn kickstart() -> Command {
+pub(crate) fn kickstart() -> Command {
     command(LAUNCHCTL, ["kickstart".to_owned(), service()])
 }
 
 /// Returns the command that describes the activation's job.
-pub fn print() -> Command {
+pub(crate) fn print() -> Command {
     command(LAUNCHCTL, ["print".to_owned(), service()])
 }
 

@@ -203,7 +203,7 @@ impl Edge {
 async fn carry(tcp: Tcp, target: &Target) -> Result<(), Error> {
     let (peer, reached) = (tcp.peer(), tcp.local());
     let addresses = || -> Result<(SocketAddr, SocketAddr), Error> {
-        let failed = |error: locket::tcp::SocketError| io::Error::other(error.to_string());
+        let failed = |error: wasip3::sockets::types::ErrorCode| io::Error::other(error.to_string());
         Ok((peer.map_err(failed)?, reached.map_err(failed)?))
     };
     match target {

@@ -21,11 +21,6 @@ use wit_bindgen::{FutureReader, StreamReader, StreamResult, StreamWriter};
 /// The bytes one read from a socket asks for.
 const READ: usize = 64 * 1024;
 
-/// Why a socket failed: `wasi:sockets`' error code.
-#[derive(Debug, thiserror::Error)]
-#[error("socket failed: {0:?}")]
-pub struct SocketError(pub ErrorCode);
-
 /// A socket listening on one address: the connections it accepts.
 pub struct Listener {
     accepted: StreamReader<TcpSocket>,
@@ -42,9 +37,9 @@ impl Listener {
     ///
     /// # Errors
     ///
-    /// Returns [`SocketError`] where the address cannot be listened on: the component's grant
+    /// Returns `wasi:sockets`' [`ErrorCode`] where the address cannot be listened on: the component's grant
     /// does not name its port, or another socket holds it.
-    pub fn bind(address: SocketAddr) -> Result<Listener, SocketError> {
+    pub fn bind(address: SocketAddr) -> Result<Listener, ErrorCode> {
         let address = socket_address(address);
         let listen = || -> Result<StreamReader<TcpSocket>, ErrorCode> {
             let socket = TcpSocket::create(family(&address))?;
@@ -52,7 +47,7 @@ impl Listener {
             socket.listen()
         };
         Ok(Listener {
-            accepted: listen().map_err(SocketError)?,
+            accepted: listen()?,
         })
     }
 
@@ -153,11 +148,11 @@ impl Tcp {
     ///
     /// # Errors
     ///
-    /// Returns [`SocketError`] where the address cannot be connected to.
-    pub async fn connect(address: SocketAddr) -> Result<Tcp, SocketError> {
+    /// Returns `wasi:sockets`' [`ErrorCode`] where the address cannot be connected to.
+    pub async fn connect(address: SocketAddr) -> Result<Tcp, ErrorCode> {
         let address = socket_address(address);
-        let socket = TcpSocket::create(family(&address)).map_err(SocketError)?;
-        socket.connect(address).await.map_err(SocketError)?;
+        let socket = TcpSocket::create(family(&address))?;
+        socket.connect(address).await?;
         Ok(Tcp::new(socket))
     }
 
@@ -165,9 +160,9 @@ impl Tcp {
     ///
     /// # Errors
     ///
-    /// Returns [`SocketError`] where the socket is no longer connected.
-    pub fn peer(&self) -> Result<SocketAddr, SocketError> {
-        let address = self.socket.get_remote_address().map_err(SocketError)?;
+    /// Returns `wasi:sockets`' [`ErrorCode`] where the socket is no longer connected.
+    pub fn peer(&self) -> Result<SocketAddr, ErrorCode> {
+        let address = self.socket.get_remote_address()?;
         Ok(socket_addr(address))
     }
 
@@ -175,9 +170,9 @@ impl Tcp {
     ///
     /// # Errors
     ///
-    /// Returns [`SocketError`] where the socket is no longer bound.
-    pub fn local(&self) -> Result<SocketAddr, SocketError> {
-        let address = self.socket.get_local_address().map_err(SocketError)?;
+    /// Returns `wasi:sockets`' [`ErrorCode`] where the socket is no longer bound.
+    pub fn local(&self) -> Result<SocketAddr, ErrorCode> {
+        let address = self.socket.get_local_address()?;
         Ok(socket_addr(address))
     }
 

@@ -2,7 +2,7 @@
 //!
 //! It exports `locket:account/provider`. An account is an owner, a user or an organization,
 //! `accounts/github/<login>.toml`, which states the organization's settings, its members, and its
-//! repositories. It reaches GitHub's REST API through `wasi:http/client`, granted [`HOST`] alone,
+//! repositories. It reaches GitHub's REST API through `wasi:http/client`, granted the hosts `component.toml` states,
 //! with its setting [`TOKEN`], a personal access token that reaches every owner the locket
 //! states. A rate limit is answered `retry`.
 
@@ -19,11 +19,8 @@ mod file;
 mod owner;
 mod wire;
 
-/// The host of GitHub's REST API: the one `wasi:http/client` is granted.
-pub const HOST: &str = "api.github.com";
-
 /// The setting that holds the token.
-pub const TOKEN: &str = "token";
+pub(crate) const TOKEN: &str = "token";
 
 /// The component: it exports `locket:account/provider`.
 struct Component;

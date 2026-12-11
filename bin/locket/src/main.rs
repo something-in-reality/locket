@@ -14,11 +14,10 @@ use std::process::ExitCode;
 use anstyle::{AnsiColor, Style};
 use anyhow::{Context as _, Result, anyhow};
 use clap::{Args, CommandFactory as _, Parser, Subcommand};
-use locket_cli::files;
-use locket_cli::new::{self, New};
-use locket_cli::watch::{self, Moment, Query, Shown};
 use locket_cli::{
-    Consent, Exit, HostRef, Machine, Operator, Refusal, Release, Within, cost, key, ssh, update,
+    Consent, Exit, HostRef, Machine, Moment, New, Operator, Query, Refusal, Release, Shown, Within,
+    cost, credential, export_key, import_key, logs, moved, new_app, new_decide, new_locket,
+    read_key, seal, ssh, status, update,
 };
 use manifest::SecretFile;
 use schema::Name;
@@ -189,7 +188,7 @@ async fn run(arguments: Arguments) -> Result<Exit> {
     match arguments.command {
         Verb::Deploy { locket, yes } => {
             let consent = if yes { Consent::Yes } else { Consent::Ask };
-            let (root, within) = (key::read()?, within(named)?);
+            let (root, within) = (read_key()?, within(named)?);
             let deploy = locket_cli::deploy(
                 &root,
                 &within,
@@ -201,7 +200,7 @@ async fn run(arguments: Arguments) -> Result<Exit> {
             interruptible(deploy).await
         }
         Verb::Diff { locket } => {
-            let (root, within) = (key::read()?, within(named)?);
+            let (root, within) = (read_key()?, within(named)?);
             let diff = locket_cli::deploy(
                 &root,
                 &within,
@@ -222,7 +221,7 @@ async fn run(arguments: Arguments) -> Result<Exit> {
                 long,
                 watch: watched,
             };
-            interruptible(watch::status(&operator, shown, &mut out)).await
+            interruptible(status(&operator, shown, &mut out)).await
         }
         Verb::Logs {
             host,
@@ -239,7 +238,7 @@ async fn run(arguments: Arguments) -> Result<Exit> {
                 until,
                 follow,
             };
-            interruptible(watch::logs(&operator, &query, &mut out)).await
+            interruptible(logs(&operator, &query, &mut out)).await
         }
         Verb::Ssh {
             target,
@@ -254,34 +253,34 @@ async fn run(arguments: Arguments) -> Result<Exit> {
                 .parse()
                 .with_context(|| format!("invalid host `{host}`"))?;
             let operator = operator(named, host.locket.as_ref()).await?;
-            let code = ssh::ssh(&operator, &host.host, &user, &argv).await?;
+            let code = ssh(&operator, &host.host, &user, &argv).await?;
             std::process::exit(code.into());
         }
         Verb::New {
             app: Some(NewApp::App { name }),
             ..
         } => {
-            new::app(Path::new("."), &name, &release()?)?;
+            new_app(Path::new("."), &name, &release()?)?;
             anstream::eprintln!("wrote the app `{name}` in {name}/");
             Ok(Exit::Converged)
         }
         Verb::New { name, app: None } => {
             let directory = absolute(directory)?;
-            let new: New = new::decide(&directory, name)?;
-            anstream::eprintln!("{}", new::locket(&directory, &new, &machine()?).await?);
+            let new: New = new_decide(&directory, name)?;
+            anstream::eprintln!("{}", new_locket(&directory, &new, &machine()?).await?);
             Ok(Exit::Converged)
         }
         Verb::Seal { path, from } => {
             let directory = absolute(directory)?;
-            let root = key::read()?;
+            let root = read_key()?;
             match from {
                 Some(from) => {
-                    files::moved(&root, &directory, &from, &path)?;
+                    moved(&root, &directory, &from, &path)?;
                     anstream::eprintln!("sealed `{path}` from `{}`", from.display());
                 }
                 None => {
                     let value = read_secret(&format!("secret for {path}: "))?;
-                    files::seal(&root, &directory, &path, &value)?;
+                    seal(&root, &directory, &path, &value)?;
                     anstream::eprintln!("sealed `{path}`");
                 }
             }
@@ -289,25 +288,25 @@ async fn run(arguments: Arguments) -> Result<Exit> {
         }
         Verb::Key {
             action: KeyAction::Export,
-        } => key::export().map(|()| Exit::Converged),
+        } => export_key().map(|()| Exit::Converged),
         Verb::Key {
             action: KeyAction::Import,
-        } => key::import().map(|()| Exit::Converged),
+        } => import_key().map(|()| Exit::Converged),
         Verb::Key {
             action: KeyAction::Credential { host, path },
         } => {
             let within = Within::Named(absolute(directory)?);
             let opened = within.opened(&machine()?, host.locket.as_ref()).await?;
-            key::credential(&key::read()?, &opened.locket, &host.host, &path)?;
+            credential(&read_key()?, &opened.locket, &host.host, &path)?;
             anstream::eprintln!("wrote the credential of `{host}` to {}", path.display());
             Ok(Exit::Converged)
         }
-        Verb::Update { input } => update::run(&machine()?, &absolute(directory)?, &input, &mut out)
+        Verb::Update { input } => update(&machine()?, &absolute(directory)?, &input, &mut out)
             .await
             .map(|()| Exit::Converged),
         Verb::Cost { locket } => {
-            let (root, within) = (key::read()?, within(named)?);
-            let cost = cost::cost(&root, &within, locket.as_ref(), machine()?, &mut out);
+            let (root, within) = (read_key()?, within(named)?);
+            let cost = cost(&root, &within, locket.as_ref(), machine()?, &mut out);
             interruptible(cost).await
         }
     }
@@ -342,7 +341,7 @@ fn within(named: Option<&Path>) -> Result<Within> {
 /// Returns the operator of the locket `locket` this machine reaches: by the files `-C` names,
 /// `named`, or else by this machine's host file.
 async fn operator(named: Option<&Path>, locket: Option<&Name>) -> Result<Operator> {
-    let (root, machine) = (key::read()?, machine()?);
+    let (root, machine) = (read_key()?, machine()?);
     let address = within(named)?.address(&machine, locket).await?;
     Ok(Operator::new(&root, address, machine))
 }

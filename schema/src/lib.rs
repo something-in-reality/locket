@@ -20,7 +20,6 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub use identity::{self, Name};
-pub use object::Hash;
 pub use report::Report;
 pub use topic::{Retention, TopicName};
 

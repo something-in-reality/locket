@@ -17,11 +17,11 @@
 use locket::schema::nix::{Stage, StorePath, SwitchError};
 
 /// The label of the launchd job that runs the activation of the system the profile names.
-pub const LABEL: &str = "org.nixos.locket-activate";
+pub(crate) const LABEL: &str = "org.nixos.locket-activate";
 
 /// The state of the activation's launchd job, as `launchctl print` describes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum Job {
+pub(crate) enum Job {
     /// Not running, its last run exited 0, or it has not run.
     #[default]
     Ended,
@@ -34,20 +34,20 @@ pub enum Job {
 
 /// What a round observes of the Mac.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Observed {
+pub(crate) struct Observed {
     /// The system the Mac runs.
-    pub current: StorePath,
+    pub(crate) current: StorePath,
     /// Whether the store holds the system switched to and its closure, as fetched this round.
-    pub fetched: bool,
+    pub(crate) fetched: bool,
     /// Whether this round started the activation of the system switched to.
-    pub activated: bool,
+    pub(crate) activated: bool,
     /// The activation's job.
-    pub job: Job,
+    pub(crate) job: Job,
 }
 
 /// What a round does next.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Step {
+pub(crate) enum Step {
     /// Nothing, until the next declaration.
     Wait,
     /// Nothing yet: the activation runs, which the round observes again after a pause.
@@ -62,7 +62,7 @@ pub enum Step {
 
 /// Returns what the Mac does next toward `target`, given the stage of its switch to it, `None`
 /// where none has begun, and what is observed of the Mac.
-pub fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step {
+pub(crate) fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step {
     let running = observed.current == *target;
     match stage {
         None => Step::Publish(Stage::Fetching),
@@ -87,7 +87,7 @@ pub fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> S
 }
 
 /// Returns the state of the job `launchctl print` describes in `printed`.
-pub fn job(printed: &str) -> Job {
+pub(crate) fn job(printed: &str) -> Job {
     let property = |name: &str| {
         printed
             .lines()

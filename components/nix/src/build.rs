@@ -5,11 +5,11 @@ use locket::schema::declaration::{Built, Declaration};
 use locket::schema::nix::{Build, BuildStage, Derivation, Due, StorePath, due};
 
 /// The prefix of the links of [`ROOTS`](nix_store::store::ROOTS) that root what a builder made.
-pub const BUILT: &str = "built";
+pub(crate) const BUILT: &str = "built";
 
 /// Returns the arguments of `nix` that realise every output of `derivation`, substituting what it
 /// needs from nix's own substituters.
-pub fn arguments(derivation: &Derivation) -> Vec<String> {
+pub(crate) fn arguments(derivation: &Derivation) -> Vec<String> {
     let head = ["build", "--no-link"].map(str::to_owned);
     head.into_iter()
         .chain([format!("{}^*", derivation.path)])
@@ -20,7 +20,7 @@ pub fn arguments(derivation: &Derivation) -> Vec<String> {
 /// `declaration`, `build` being the build of the derivation that makes it: `retry` while that
 /// build of the declaration's serial is due or under way, or ended `Ok`, as the builder makes
 /// again what its store lost; and `reject` where it failed or the builder does not make the path.
-pub fn unserved(
+pub(crate) fn unserved(
     declaration: &Declaration,
     host: &str,
     path: &StorePath,
@@ -45,7 +45,11 @@ pub fn unserved(
 
 /// Returns the derivation that makes `path`, of what the builder `host` makes under
 /// `declaration`.
-pub fn making<'a>(declaration: &'a Declaration, host: &str, path: &StorePath) -> Option<&'a Built> {
+pub(crate) fn making<'a>(
+    declaration: &'a Declaration,
+    host: &str,
+    path: &StorePath,
+) -> Option<&'a Built> {
     declaration.builds(host).find(|built| built.path == *path)
 }
 

@@ -25,7 +25,7 @@ const BUFFER: usize = 64 * 1024;
 
 /// A stream to a host's sshd, which `ssh` speaks SSH over: what is written is sshd's standard
 /// input, and what is read its standard output.
-pub type Stream = tokio::io::Join<
+pub(crate) type Stream = tokio::io::Join<
     StreamReader<
         MapErr<BoxStream<'static, schema::Result<Bytes>>, fn(schema::Error) -> io::Error>,
         Bytes,

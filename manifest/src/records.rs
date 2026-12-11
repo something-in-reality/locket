@@ -49,7 +49,7 @@ pub struct Addressed {
 ///
 /// Returns [`Error::Unaddressed`] for a name no edge has a public address of or is made, and
 /// [`Error::Unzoned`] for a record, or a pending name, no zone holds.
-pub fn records(
+pub(crate) fn records(
     files: &Files,
     locket: &Locket,
     release: &BTreeMap<Name, Stated>,

@@ -27,9 +27,10 @@ use std::collections::BTreeMap;
 use bytesize::ByteSize;
 use jiff::SignedDuration;
 use locket::schema::identity::{self, Id};
+use locket::schema::object::Hash;
 use locket::schema::provider::Resource;
 use locket::schema::provider::machine::{self as machines, KIND, Machine, Platform, Ports};
-use locket::schema::{Error, Hash, Result};
+use locket::schema::{Error, Result};
 use serde_json::{Value, json};
 
 use crate::settings::{Schedule, Settings, Zone};

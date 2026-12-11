@@ -20,7 +20,7 @@ const VARIABLE: &str = "LOCKET_KEY_FILE";
 /// # Errors
 ///
 /// Returns an error where neither `$LOCKET_KEY_FILE` nor the home directory is known.
-pub fn path() -> Result<PathBuf> {
+pub(crate) fn path() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os(VARIABLE) {
         return Ok(path.into());
     }
@@ -45,7 +45,7 @@ pub fn read() -> Result<Seed<Root>> {
 /// # Errors
 ///
 /// Returns an error where the path does not read, or the file does not write.
-pub fn ensure() -> Result<()> {
+pub(crate) fn ensure() -> Result<()> {
     let path = path()?;
     let held = path
         .try_exists()

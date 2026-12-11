@@ -69,7 +69,7 @@ impl fmt::Display for Note {
 /// Returns [`Error::Unsealed`] for a secret with no owner that no part of the host holds,
 /// [`Error::SealedTwice`] for a secret several of the files it may be read from hold, and
 /// [`Error::Unopened`] for a host that reads secrets and runs no one component that places them.
-pub fn secrets(
+pub(crate) fn secrets(
     files: &Files,
     locket: &Locket,
     release: &BTreeMap<Name, Stated>,

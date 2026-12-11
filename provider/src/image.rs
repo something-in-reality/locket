@@ -3,8 +3,9 @@
 //! [`IMAGES`] names, and is read and decompressed in order ([`Image`]).
 
 use locket::filesystem::failed;
+use locket::schema::object::Hash;
 pub use locket::schema::setting::IMAGES;
-use locket::schema::{Error, Hash, Result};
+use locket::schema::{Error, Result};
 use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 use std::io::Read;
 use wasip3::filesystem::types::{Descriptor, DescriptorFlags, ErrorCode, OpenFlags, PathFlags};

@@ -13,7 +13,7 @@
 //! [`build::unserved`] states, `retry` while it is being built and `reject` once its build
 //! failed.
 
-pub mod build;
+mod build;
 
 use bindings::exports::locket::keyvalue::watcher;
 use bindings::exports::locket::nix::store::{self as served, Exported};

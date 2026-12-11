@@ -15,9 +15,9 @@
 //!
 //! Its setting [`CONFIRM_TIMEOUT`] is the confirm timeout.
 
-pub mod command;
-pub mod layout;
-pub mod switch;
+mod command;
+mod layout;
+mod switch;
 
 use std::time::Duration;
 

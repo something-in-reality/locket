@@ -33,7 +33,7 @@ const PROFILE: &str = "/nix/var/nix/profiles/system";
 ///
 /// Returns [`Refusal::Platform`] where `machine` is not of the platform the files state of that
 /// host.
-pub fn brought_in<'a>(
+pub(crate) fn brought_in<'a>(
     locket: &'a Locket,
     machine: &Machine,
     reported: &BTreeSet<Name>,
@@ -78,7 +78,7 @@ pub(crate) async fn reported(
 /// host's credential written from standard input at [`Credential::DARWIN_PATH`], in a directory
 /// root alone reads; the system profile set to `system`; and `system` activated.
 #[must_use]
-pub fn commands(system: &StorePath) -> [Command; 3] {
+pub(crate) fn commands(system: &StorePath) -> [Command; 3] {
     let write = [
         "/bin/sh",
         "-c",
