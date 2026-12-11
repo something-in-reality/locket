@@ -1,5 +1,4 @@
-//! The operator on a machine: the [`Machine`] the command runs on, where it finds a locket
-//! ([`Within`]), how it reaches one ([`Address`]), and its kernel ([`Operator`]), which learns the
+//! The operator on a [`Machine`]: where it finds a locket ([`Within`]), how it reaches one ([`Address`]), and its kernel ([`Operator`]), which learns the
 //! declaration [`Running`] and hands it to each host that keeps an older one.
 //!
 //! A request the operator's kernel sends is sent again with backoff while it is answered `retry`
@@ -11,15 +10,12 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use backon::{ExponentialBuilder, Retryable as _};
-use futures::FutureExt as _;
-use futures::future::BoxFuture;
 use identity::{Id, Locket, RelayUrl, Root, Seed};
-use kernel::{Directories, Kernel, Message, Proc, Room};
+use kernel::{Directories, Kernel, Message, Room};
 use log::Offset;
 use manifest::HostFile;
 use schema::Name;
@@ -27,10 +23,9 @@ use schema::declaration::{Component, Declaration, Signed};
 use schema::kernel::{Declare, Declared as Kept};
 use schema::native::{self, Request};
 
-use crate::Release;
+use crate::Machine;
 use crate::deploy::Refusal;
 use crate::files::Directory;
-use crate::nix::Nix;
 
 /// How long each host is given to answer which declaration it keeps.
 const ASKED: Duration = Duration::from_secs(10);
@@ -106,13 +101,35 @@ impl Opened {
 }
 
 impl Within {
+    /// Returns where a command finds the locket: the directory `named`, as `-C` names it, or else
+    /// `working`, each resolved against `working`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error where the directory does not resolve.
+    pub fn new(named: Option<PathBuf>, working: &Path) -> Result<Within> {
+        let typed = named.clone().unwrap_or_else(|| PathBuf::from("."));
+        let directory = std::fs::canonicalize(working.join(&typed))
+            .with_context(|| format!("failed to resolve `{}`", typed.display()))?;
+        Ok(match named {
+            Some(_) => Within::Named(directory),
+            None => Within::Current(directory),
+        })
+    }
+
+    /// Returns the directory the command runs in.
+    #[must_use]
+    pub fn directory(&self) -> &Path {
+        match self {
+            Within::Current(path) | Within::Named(path) => path,
+        }
+    }
+
     /// Returns the directory of the locket's files: the nearest of the directory and those above
     /// it that holds them, or the directory itself.
     #[must_use]
     pub fn files(&self) -> &Path {
-        let path = match self {
-            Within::Current(path) | Within::Named(path) => path,
-        };
+        let path = self.directory();
         Directory::nearest(path).unwrap_or(path)
     }
 
@@ -212,13 +229,13 @@ pub struct Running {
 pub struct Operator<'a> {
     root: &'a Seed<Root>,
     address: Address,
-    machine: Machine,
+    machine: &'a Machine,
 }
 
 impl<'a> Operator<'a> {
     /// Returns the operator of the locket `address` reaches, whose key is `root`, on `machine`.
     #[must_use]
-    pub fn new(root: &'a Seed<Root>, address: Address, machine: Machine) -> Operator<'a> {
+    pub fn new(root: &'a Seed<Root>, address: Address, machine: &'a Machine) -> Operator<'a> {
         Operator {
             root,
             address,
@@ -240,8 +257,8 @@ impl<'a> Operator<'a> {
 
     /// Returns the machine.
     #[must_use]
-    pub fn machine(&self) -> &Machine {
-        &self.machine
+    pub fn machine(&self) -> &'a Machine {
+        self.machine
     }
 
     /// Returns the directories of the operator's kernel of the locket: its state that of the

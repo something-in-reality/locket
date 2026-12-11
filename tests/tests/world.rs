@@ -23,6 +23,12 @@ const MEMORY: u64 = 16 << 20;
 /// The memory a test has the probe hold within [`MEMORY`].
 const HELD: u64 = 4 << 20;
 
+/// An interface of `wasi:filesystem` the probe imports.
+const PREOPENS: &str = "wasi:filesystem/preopens@0.3.2";
+
+/// Another interface of `wasi:filesystem` the probe imports.
+const DESCRIPTORS: &str = "wasi:filesystem/types@0.3.2";
+
 /// Starts the canonical locket whose release is the edge's proxy.
 async fn started() -> Sim {
     Sim::builder(LOCKET)
@@ -42,6 +48,21 @@ async fn an_import_the_world_does_not_list_fails_the_link() {
     let placed = sim.place("probe", Component { world, ..probe }).await;
     let state = sim.state(&placed, |_| true).await;
     assert_matches!(state, State::Restarting(Ended::Link(_)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_world_that_lists_one_interface_of_a_package_admits_no_other() {
+    let sim = started().await;
+    let probe = sim.guest("probe", &[GUEST]);
+    let mut world = probe.world.clone();
+    assert!(world.imports.contains(&PREOPENS.to_owned()));
+    world.imports.retain(|import| import != DESCRIPTORS);
+    let placed = sim.place("probe", Component { world, ..probe }).await;
+    let state = sim.state(&placed, |_| true).await;
+    assert_matches!(
+        state,
+        State::Restarting(Ended::Link(reason)) if reason.contains(DESCRIPTORS)
+    );
 }
 
 #[tokio::test(start_paused = true)]

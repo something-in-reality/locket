@@ -9,7 +9,6 @@ use std::collections::BTreeMap;
 use std::io::Write;
 
 use anyhow::Result;
-use identity::{Root, Seed};
 use kernel::Kernel;
 use schema::Name;
 use schema::declaration::Component;
@@ -19,7 +18,7 @@ use schema::provider::cost::{Charge, Cost, Month};
 use crate::deploy::Refusal;
 use crate::operator::{ASK, ask};
 use crate::plan::{Asked, accounts};
-use crate::{Address, Exit, Machine, Operator, Within};
+use crate::{Address, Exit, Machine, Operator, Within, key};
 
 /// The least amount a charge is shown of, in millionths: half a cent.
 const SHOWN: i64 = 5_000;
@@ -28,27 +27,27 @@ const SHOWN: i64 = 5_000;
 /// answered none.
 type Costs = Vec<(Asked, schema::Result<Option<Vec<Month>>>)>;
 
-/// Writes to `out` what each account of the files `within` finds cost in its current and previous
-/// invoice month, as its provider answers it, or that its file names no billing export. Exits
-/// failed where a provider answered none.
+/// Writes to `out` what each account of the locket `locket` of the files `within` finds, or the
+/// one they state, cost in its current and previous invoice month, as its provider answers it to
+/// the operator's kernel on `machine`, or that its file names no billing export. Exits failed
+/// where a provider answered none.
 ///
 /// # Errors
 ///
-/// Returns the errors of the files, the release, the kernel and `out`.
+/// Returns the errors of the key, the files, the release, the kernel and `out`.
 pub async fn cost(
-    root: &Seed<Root>,
+    machine: &Machine,
     within: &Within,
     locket: Option<&Name>,
-    machine: Machine,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
-    let opened = within.opened(&machine, locket).await?;
+    let root = key::read(machine)?;
+    let opened = within.opened(machine, locket).await?;
     let release = machine.release.stated()?;
-    let tokens = opened.directory.tokens(root)?;
+    let tokens = opened.directory.tokens(&root)?;
     let files = &opened.directory.files;
-    let command =
-        manifest::command(files, &release, &tokens).map_err(Refusal::Manifest)?;
-    let operator = Operator::new(root, Address::from(&opened.locket), machine);
+    let command = manifest::command(files, &release, &tokens).map_err(Refusal::Manifest)?;
+    let operator = Operator::new(&root, Address::from(&opened.locket), machine);
     let kernel = operator.kernel(command.clone()).await?;
     let costs = costs(&kernel, &command, &files.accounts).await;
     write!(out, "{}", render(&costs))?;

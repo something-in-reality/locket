@@ -193,6 +193,8 @@ mod bindings {
             "wasi:http/types@0.3.2": ::wasip3::http::types,
             "wasi:http/client@0.3.2": ::wasip3::http::client,
             "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
+            "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
+            "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
         },
     });
 

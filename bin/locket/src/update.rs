@@ -9,23 +9,25 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 use serde_json::Value;
 
-use crate::{Line, Machine, Mark};
+use crate::operator::Within;
+use crate::{Exit, Line, Machine, Mark};
 
 /// The flake's lock file in the locket's directory.
 const LOCK: &str = "flake.lock";
 
-/// Locks again the inputs `inputs` of the flake in `directory`, every input where it is empty,
-/// with nix, and writes to `out` a line for each input that moved.
+/// Locks again the inputs `inputs` of the flake in the directory `within` names, every input
+/// where it is empty, with nix on `machine`, and writes to `out` a line for each input that moved.
 ///
 /// # Errors
 ///
 /// Returns an error where nix fails, or `flake.lock` does not read as JSON.
-pub async fn run(
+pub(crate) async fn update(
     machine: &Machine,
-    directory: &Path,
+    within: &Within,
     inputs: &[String],
     out: &mut (dyn Write + Send),
-) -> Result<()> {
+) -> Result<Exit> {
+    let directory = within.directory();
     let before = locked(directory)?;
     (machine.nix().update(directory, inputs).await).context("nix failed to lock the flake")?;
     let lines = moved(&before, &locked(directory)?);
@@ -35,7 +37,7 @@ pub async fn run(
     for line in lines {
         writeln!(out, "{line}")?;
     }
-    Ok(())
+    Ok(Exit::Converged)
 }
 
 /// Returns the revision of each node of the flake's lock file: its commit, or its NAR's hash.

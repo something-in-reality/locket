@@ -22,7 +22,8 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::deploy::Refusal;
-use crate::{Exit, Line, Mark, Operator, counted};
+use crate::operator::Within;
+use crate::{Exit, Line, Machine, Mark, Operator, counted, key};
 
 /// How long a deploy follows the hosts while none of them moves.
 pub const QUIET: Duration = Duration::from_secs(600);
@@ -446,21 +447,27 @@ fn status_lines(
     lines
 }
 
-/// Writes to `out` what each host of the declaration running runs, beside its standing; with
-/// [`Shown::watch`], again each time it changes. Exits converged where each runs it, failed where
-/// one failed, and unfinished otherwise.
+/// Writes to `out` what each host of the declaration running the locket `locket` that `within`
+/// reaches from `machine` runs, beside its standing; with [`Shown::watch`], again each time it
+/// changes. Exits converged where each runs it, failed where one failed, and unfinished
+/// otherwise.
 ///
 /// # Errors
 ///
 /// Returns [`Refusal::Undeclared`] where no declaration is published,
-/// [`Refusal::Unreachable`] where the log does not answer, and the errors of the kernel and
-/// `out`.
+/// [`Refusal::Unreachable`] where the log does not answer, and the errors of the key, of
+/// reaching the locket, of the kernel and of `out`.
 pub async fn status(
-    operator: &Operator<'_>,
+    machine: &Machine,
+    within: &Within,
+    locket: Option<&Name>,
     shown: Shown,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
-    let (kernel, declaration) = published(operator).await?;
+    let root = key::read(machine)?;
+    let address = within.address(machine, locket).await?;
+    let operator = Operator::new(&root, address, machine);
+    let (kernel, declaration) = published(&operator).await?;
     let mut tables = Tables::read(kernel.log())
         .await
         .map_err(Refusal::Unreachable)?;
@@ -540,17 +547,17 @@ impl FromStr for Moment {
 
 /// Which lines `logs` prints: a host's, of one component or every component, between two times.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Query {
+pub(crate) struct Query {
     /// The host.
-    pub host: Name,
+    pub(crate) host: Name,
     /// The component; every component where `None`.
-    pub component: Option<Name>,
+    pub(crate) component: Option<Name>,
     /// The earliest line's time.
-    pub since: Option<Moment>,
+    pub(crate) since: Option<Moment>,
     /// The latest line's time.
-    pub until: Option<Moment>,
+    pub(crate) until: Option<Moment>,
     /// Whether to keep printing lines as the log takes them, until interrupted.
-    pub follow: bool,
+    pub(crate) follow: bool,
 }
 
 impl Query {
@@ -575,19 +582,25 @@ fn line(query: &Query, event: &log::Record, now: Timestamp) -> Option<String> {
         .then(|| format!("{time:.0} {}: {}", diagnostic.component, diagnostic.line))
 }
 
-/// Writes to `out` each line the log holds that `query` selects; with [`Query::follow`], then
-/// each as the log takes it, until interrupted.
+/// Writes to `out` each line the log of the locket `locket` that `within` reaches from
+/// `machine` holds that `query` selects; with [`Query::follow`], then each as the log takes it,
+/// until interrupted.
 ///
 /// # Errors
 ///
 /// As [`status`].
-pub async fn logs(
-    operator: &Operator<'_>,
+pub(crate) async fn logs(
+    machine: &Machine,
+    within: &Within,
+    locket: Option<&Name>,
     query: &Query,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
     use schema::Event as _;
-    let (kernel, _) = published(operator).await?;
+    let root = key::read(machine)?;
+    let address = within.address(machine, locket).await?;
+    let operator = Operator::new(&root, address, machine);
+    let (kernel, _) = published(&operator).await?;
     let log = kernel.log();
     let now = || Timestamp::try_from(kernel.now()).unwrap_or(Timestamp::UNIX_EPOCH);
     let (started, mut live) = (now(), false);

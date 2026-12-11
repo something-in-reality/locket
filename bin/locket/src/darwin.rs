@@ -24,20 +24,21 @@ use crate::{Line, Machine, Mark};
 /// The system profile a Mac boots and runs.
 const PROFILE: &str = "/nix/var/nix/profiles/system";
 
-/// Returns the host of `locket` that `machine` is brought in as: the host of its name, a Mac a
-/// person brings, which `reported`, the hosts whose kernel has published its status, lacks.
-/// `None` where `locket` states no such host.
+/// Returns the host of `locket` that the machine named `machine`, of nix's system `system`, is
+/// brought in as: the host of its name, a Mac a person brings, which `reported`, the hosts whose
+/// kernel has published its status, lacks. `None` where `locket` states no such host.
 ///
 /// # Errors
 ///
-/// Returns [`Refusal::Platform`] where `machine` is not of the platform the files state of that
+/// Returns [`Refusal::Platform`] where `system` is not the platform the files state of that
 /// host.
 pub(crate) fn brought_in<'a>(
     locket: &'a Locket,
-    machine: &Machine,
+    machine: &str,
+    system: &str,
     reported: &BTreeSet<Name>,
 ) -> Result<Option<&'a Name>, Refusal> {
-    let Some((name, host)) = locket.hosts.get_key_value(machine.name.as_str()) else {
+    let Some((name, host)) = locket.hosts.get_key_value(machine) else {
         return Ok(None);
     };
     let brought = Class::from(host.platform) == Class::Darwin
@@ -46,11 +47,11 @@ pub(crate) fn brought_in<'a>(
     if !brought {
         return Ok(None);
     }
-    if host.platform.as_str() != machine.system {
+    if host.platform.as_str() != system {
         return Err(Refusal::Platform {
             host: name.clone(),
             stated: host.platform,
-            machine: machine.system.clone(),
+            machine: system.to_owned(),
         });
     }
     Ok(Some(name))
@@ -125,14 +126,13 @@ pub(crate) fn brought(host: &Name, brought: &Result<StorePath, nix::Error>) -> L
 mod tests {
     use std::assert_matches;
     use std::collections::BTreeSet;
-    use std::path::PathBuf;
 
     use manifest::{Locket, Read};
     use schema::declaration::Platform;
     use schema::test::LAPTOP;
 
     use super::brought_in;
-    use crate::{Machine, Refusal, Release};
+    use crate::Refusal;
 
     /// The canonical locket's `locket.toml`, in which `laptop` is a Mac a person brings.
     const LOCKET: &str = include_str!("../../../tests/locket/locket.toml");
@@ -146,26 +146,14 @@ mod tests {
             stated,
         };
         let locket = Locket::parse("test", &read).expect("the locket");
-        let release = Release {
-            components: PathBuf::new(),
-            flake: None,
-        };
-        let mac = Machine {
-            name: "laptop".into(),
-            system: "aarch64-darwin".into(),
-            ..Machine::this(release, PathBuf::new())
-        };
-        let linux = Machine {
-            system: "aarch64-linux".into(),
-            ..mac.clone()
-        };
         let (none, reported) = (BTreeSet::new(), BTreeSet::from([LAPTOP]));
-        assert_matches!(brought_in(&locket, &mac, &none), Ok(Some(host)) if *host == LAPTOP);
+        let (mac, linux) = ("aarch64-darwin", "aarch64-linux");
+        assert_matches!(brought_in(&locket, "laptop", mac, &none), Ok(Some(host)) if *host == LAPTOP);
         assert_matches!(
-            brought_in(&locket, &linux, &none),
+            brought_in(&locket, "laptop", linux, &none),
             Err(Refusal::Platform { host, stated: Platform::Aarch64Darwin, machine })
                 if host == LAPTOP && machine == "aarch64-linux"
         );
-        assert_matches!(brought_in(&locket, &mac, &reported), Ok(None));
+        assert_matches!(brought_in(&locket, "laptop", mac, &reported), Ok(None));
     }
 }

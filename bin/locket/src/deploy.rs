@@ -22,7 +22,7 @@
 //!    ended.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{IsTerminal as _, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -45,7 +45,8 @@ use crate::operator::{self, ASK, BACKOFF, HANDED, Opened, ask, reached};
 use crate::plan::{self, Plan, Providers, Stating};
 use crate::step::{self, Step};
 use crate::watch::{self, QUIET};
-use crate::{Address, Exit, Line, Machine, Mark, Operator, Running, Within, darwin};
+use crate::operator::Running;
+use crate::{Address, Exit, Line, Machine, Mark, Operator, Within, darwin, key};
 
 /// How a person consents to a deploy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,23 +111,24 @@ pub enum Refusal {
 }
 
 /// Deploys the locket `locket` of the files `within` finds, or the one they state, under the key
-/// `root`, from `machine`: states the declaration, shows the plan, and as `consent` allows makes
-/// it so and follows every host to it, writing what a person reads to `out`.
+/// of `machine`, from it: states the declaration, shows the plan, and as `consent` allows makes
+/// it so and follows every host to it, writing what a person reads to `out` and asking at its
+/// terminal.
 ///
 /// # Errors
 ///
-/// Returns a [`Refusal`] before anything outside the locket changes, and the errors of the files,
-/// the kernel, the log and `out`.
+/// Returns a [`Refusal`] before anything outside the locket changes, and the errors of the key,
+/// the files, the kernel, the log and `out`.
 pub async fn deploy(
-    root: &Seed<Root>,
+    machine: &Machine,
     within: &Within,
     locket: Option<&Name>,
-    machine: Machine,
     consent: Consent,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
-    let declaring = Declaring::read(root, within, locket, &machine).await?;
-    let operator = Operator::new(root, Address::from(&declaring.opened.locket), machine);
+    let root = key::read(machine)?;
+    let declaring = Declaring::read(&root, within, locket, machine).await?;
+    let operator = Operator::new(&root, Address::from(&declaring.opened.locket), machine);
     let _held = operator.lock()?;
     let kernel = operator.kernel(declaring.command.clone()).await?;
     let observed = Observed::read(&operator, &kernel).await?;
@@ -329,7 +331,8 @@ impl Observed {
     /// Returns [`Refusal::Platform`] where `machine` is not of that host's platform.
     fn bring_in(&self, locket: &manifest::Locket, machine: &Machine) -> Result<Option<Name>> {
         let reported: BTreeSet<Name> = self.statuses.keys().cloned().collect();
-        Ok(darwin::brought_in(locket, machine, &reported)?.cloned())
+        let brought = darwin::brought_in(locket, &machine.name, &machine.system, &reported)?;
+        Ok(brought.cloned())
     }
 }
 
@@ -369,10 +372,15 @@ impl Deploy<'_> {
         let providers = self.providers;
         match step {
             Step::Ask(question) => {
-                if !confirm(question.clone()).await? {
-                    return Err(Refusal::Cancelled.into());
+                let machine = self.operator.machine();
+                let prompt = format!("{question} [y/N] ");
+                let answer = machine.line(prompt, true).await;
+                let answer = answer.context("failed to read the answer")?;
+                let answer = answer.ok_or(Refusal::Unasked)?;
+                match answer.trim().to_ascii_lowercase().as_str() {
+                    "y" | "yes" => Ok(true),
+                    _ => Err(Refusal::Cancelled.into()),
                 }
-                Ok(true)
             }
             Step::BringIn(host) => self.bring_in(host, out).await,
             Step::Image(platform) => {
@@ -675,31 +683,6 @@ fn read(image: Option<&Path>) -> BoxStream<'static, schema::Result<Bytes>> {
 /// Returns the absolute path `path` under `root`.
 fn under(root: &Path, path: &Path) -> PathBuf {
     root.join(path.strip_prefix("/").unwrap_or(path))
-}
-
-/// Asks `question` at the terminal, and returns whether the answer is `y` or `yes`.
-///
-/// # Errors
-///
-/// Returns [`Refusal::Unasked`] where standard input is no terminal, and the error of reading
-/// it.
-async fn confirm(question: String) -> Result<bool> {
-    let read = tokio::task::spawn_blocking(move || -> Result<bool> {
-        let stdin = std::io::stdin();
-        if !stdin.is_terminal() {
-            return Err(Refusal::Unasked.into());
-        }
-        anstream::eprint!("{question} [y/N] ");
-        let mut answer = String::new();
-        stdin
-            .read_line(&mut answer)
-            .context("failed to read the answer")?;
-        Ok(matches!(
-            answer.trim().to_ascii_lowercase().as_str(),
-            "y" | "yes"
-        ))
-    });
-    read.await?
 }
 
 #[cfg(test)]

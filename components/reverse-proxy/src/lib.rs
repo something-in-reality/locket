@@ -505,6 +505,7 @@ mod bindings {
         world: "locket:reverse-proxy-component/reverse-proxy",
         with: {
             "locket:keyvalue/store@0.1.0": ::locket::keyvalue::store,
+            "locket:keyvalue/batch@0.1.0": ::locket::keyvalue::batch,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:sockets/types@0.3.2": ::wasip3::sockets::types,
             "wasi:http/types@0.3.2": ::wasip3::http::types,

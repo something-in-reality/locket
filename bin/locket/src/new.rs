@@ -17,14 +17,16 @@
 //! `Cargo.lock`. A locket's `locket.toml` places it as `[apps.<name>]`, its flake the `source`.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use manifest::Files;
 use schema::Name;
 
+use crate::operator::Within;
 use crate::release::Release;
-use crate::{Machine, Refusal, key};
+use crate::{Exit, Machine, Refusal, key};
 
 /// The word `locket new` takes to make the locket here a chain.
 const CHAIN: &str = "chain";
@@ -61,7 +63,7 @@ fn template(name: Option<&Name>) -> String {
 
 /// What `locket new` changes, decided from the locket's directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum New {
+pub(crate) enum New {
     /// Writes a locket of the name.
     Single(Name),
     /// Writes `chain/<name>.toml`.
@@ -72,7 +74,7 @@ pub enum New {
 
 /// Why `locket new` writes nothing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum Unwritten {
+pub(crate) enum Unwritten {
     /// The directory holds one locket, and a name other than `chain` is given.
     #[error("the directory holds a single locket: make it a chain first with `locket new chain`")]
     Single,
@@ -97,7 +99,7 @@ pub enum Unwritten {
 /// # Errors
 ///
 /// Returns the [`Unwritten`] of each case it refuses.
-pub fn decide(directory: &Path, name: Option<Name>) -> Result<New, Unwritten> {
+pub(crate) fn decide(directory: &Path, name: Option<Name>) -> Result<New, Unwritten> {
     let chain = name.as_ref().is_some_and(|name| name.as_str() == CHAIN);
     let single = directory.join(Files::LOCKET).is_file();
     let chained = directory.join(Files::CHAIN).is_dir();
@@ -118,6 +120,21 @@ pub fn decide(directory: &Path, name: Option<Name>) -> Result<New, Unwritten> {
     }
 }
 
+/// Does what `locket new [name]` does in the directory `within` names ([`decide`]), makes the key
+/// of `machine` where there is none for a locket started, and writes what was done to its
+/// terminal.
+///
+/// # Errors
+///
+/// Returns the [`Unwritten`] of a case [`decide`] refuses, and the errors of [`make`].
+pub(crate) async fn locket(machine: &Machine, within: &Within, name: Option<Name>) -> Result<Exit> {
+    let directory = within.directory();
+    let new = decide(directory, name)?;
+    let done = make(directory, &new, machine).await?;
+    writeln!(machine.terminal.err(), "{done}")?;
+    Ok(Exit::Converged)
+}
+
 /// Does what `new` is in the locket's directory `directory`, and makes the key where there is
 /// none for a locket started; returns what a person reads of it. Nix on `machine` reads the name
 /// of the locket made a chain.
@@ -126,20 +143,20 @@ pub fn decide(directory: &Path, name: Option<Name>) -> Result<New, Unwritten> {
 ///
 /// Returns an error where a file is there already, or does not read, write or move, and
 /// [`Refusal::Nix`] where nix does not read the locket made a chain.
-pub async fn locket(directory: &Path, new: &New, machine: &Machine) -> Result<String> {
+async fn make(directory: &Path, new: &New, machine: &Machine) -> Result<String> {
     match new {
         New::Single(name) => {
             write(&directory.join(Files::LOCKET), &template(Some(name)))?;
             write(&directory.join("flake.nix"), LOCKET_FLAKE)?;
             let part = directory.join("modules/base/state-version/default.nix");
             write(&part, STATE_VERSION)?;
-            key::ensure()?;
+            key::ensure(machine)?;
             Ok(format!("wrote the locket `{name}`"))
         }
         New::Chained(name) => {
             let file = format!("{}/{name}.toml", Files::CHAIN);
             write(&directory.join(&file), &template(None))?;
-            key::ensure()?;
+            key::ensure(machine)?;
             Ok(format!("wrote {file} for the locket `{name}`"))
         }
         New::Chain => {
@@ -373,18 +390,19 @@ const FLAKE: &str = r#"{
 }
 "#;
 
-/// Writes the app `name` in the new directory `name` of `directory`, with the WIT of WASI's and
-/// locket's packages from `release`.
+/// Writes the app `name` in the new directory `name` of the working directory of `machine`, with
+/// the WIT of WASI's and locket's packages from its release, and writes what was done to its
+/// terminal.
 ///
 /// # Errors
 ///
 /// Returns an error where `name` is no WIT identifier, the directory exists, or a file does not
 /// read or write.
-pub fn app(directory: &Path, name: &Name, release: &Release) -> Result<()> {
-    let app = directory.join(name.as_str());
+pub(crate) fn app(machine: &Machine, name: &Name) -> Result<Exit> {
+    let app = machine.working.join(name.as_str());
     let mut files = files(name)?;
     files.extend(
-        packages(release)?
+        packages(&machine.release)?
             .into_iter()
             .map(|(file, text)| (format!("deps/{file}"), text)),
     );
@@ -397,7 +415,8 @@ pub fn app(directory: &Path, name: &Name, release: &Release) -> Result<()> {
         std::fs::write(&path, contents)
             .with_context(|| format!("failed to write `{}`", path.display()))?;
     }
-    Ok(())
+    writeln!(machine.terminal.err(), "wrote the app `{name}` in {name}/")?;
+    Ok(Exit::Converged)
 }
 
 /// Returns each file of the app `name`, by its path in the app.

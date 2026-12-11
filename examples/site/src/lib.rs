@@ -296,6 +296,7 @@ mod bindings {
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
             "locket:keyvalue/store@0.1.0": ::locket::keyvalue::store,
+            "locket:keyvalue/batch@0.1.0": ::locket::keyvalue::batch,
             "locket:blobstore/types@0.1.0": ::locket::blobstore::types,
             "locket:blobstore/container@0.1.0": ::locket::blobstore::container,
             "locket:blobstore/blobstore@0.1.0": ::locket::blobstore::blobstore,

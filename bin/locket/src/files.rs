@@ -1,7 +1,7 @@
 //! [`Directory`]: the locket's directory, its files as [`manifest::Files`], and its sealed files.
 //!
 //! A sealed file ([`SecretFile`]) holds its value sealed under the key with the file's path in the
-//! directory as associated data; [`seal`] writes it, and [`Directory::open`] opens it. A chain's
+//! directory as associated data; [`write`] writes it, and [`Directory::open`] opens it. A chain's
 //! lockets share `modules/`, `users/` and `accounts/`, so a sealed file is the key's, not one
 //! locket's. Each deploy opens each sealed file a host reads and seals it to that host alone as
 //! the setting of the component that places it ([`Directory::sealed`]); a host's kernel opens it
@@ -9,6 +9,7 @@
 //! same.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::{Component as PathComponent, Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
@@ -18,7 +19,8 @@ use schema::Name;
 use schema::declaration::Setting;
 use zeroize::Zeroizing;
 
-use crate::Refusal;
+use crate::operator::Within;
+use crate::{Exit, Machine, Refusal, key};
 
 /// The locket's directory, and its files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,7 +234,7 @@ fn associated(path: &Path) -> Result<String> {
 /// # Errors
 ///
 /// Returns an error where `value` is no text, or the file does not write.
-pub fn seal(root: &Seed<Root>, directory: &Path, file: &SecretFile, value: &[u8]) -> Result<()> {
+pub fn write(root: &Seed<Root>, directory: &Path, file: &SecretFile, value: &[u8]) -> Result<()> {
     if std::str::from_utf8(value).is_err() {
         bail!("the secret is no text");
     }
@@ -242,8 +244,7 @@ pub fn seal(root: &Seed<Root>, directory: &Path, file: &SecretFile, value: &[u8]
     let parent = file.parent().unwrap_or(directory);
     std::fs::create_dir_all(parent)
         .with_context(|| format!("failed to create `{}`", parent.display()))?;
-    let write = || -> std::io::Result<()> {
-        use std::io::Write as _;
+    let commit = || -> std::io::Result<()> {
         use std::os::unix::fs::PermissionsExt as _;
 
         let mut out = atomic_write_file::AtomicWriteFile::open(&file)?;
@@ -251,8 +252,44 @@ pub fn seal(root: &Seed<Root>, directory: &Path, file: &SecretFile, value: &[u8]
         out.write_all(&sealed.encode())?;
         out.commit()
     };
-    write().with_context(|| format!("failed to write `{}`", file.display()))?;
+    commit().with_context(|| format!("failed to write `{}`", file.display()))?;
     Ok(())
+}
+
+/// Seals the secret `file` in the directory `within` names, under the key of `machine`: the value
+/// sealed at `from`, which is removed, or else the value typed at its terminal without echo, or
+/// else its standard input to its end. Writes what was sealed to its terminal.
+///
+/// # Errors
+///
+/// Returns the errors of the key, of reading the value, and of [`write`] and [`moved`].
+pub(crate) async fn seal(
+    machine: &Machine,
+    within: &Within,
+    file: &SecretFile,
+    from: Option<&Path>,
+) -> Result<Exit> {
+    let directory = within.directory();
+    let root = key::read(machine)?;
+    let sealed = match from {
+        Some(from) => {
+            moved(&root, directory, from, file)?;
+            format!("sealed `{file}` from `{}`", from.display())
+        }
+        None => {
+            let prompt = format!("secret for {file}: ");
+            let value = match machine.line(prompt, false).await {
+                Ok(Some(line)) => Ok(Zeroizing::new(line.as_bytes().to_vec())),
+                Ok(None) => machine.input().await,
+                Err(error) => Err(error),
+            }
+            .context("failed to read the secret")?;
+            write(&root, directory, file, &value)?;
+            format!("sealed `{file}`")
+        }
+    };
+    writeln!(machine.terminal.err(), "{sealed}")?;
+    Ok(Exit::Converged)
 }
 
 /// Seals the value sealed at `from`, a path of the locket's directory `directory`, as the sealed
@@ -263,13 +300,13 @@ pub fn seal(root: &Seed<Root>, directory: &Path, file: &SecretFile, value: &[u8]
 ///
 /// Returns an error where `from` is `file`'s own path or no path inside the directory, its file
 /// is absent or does not open under the key, or a file does not write or remove.
-pub fn moved(root: &Seed<Root>, directory: &Path, from: &Path, file: &SecretFile) -> Result<()> {
+fn moved(root: &Seed<Root>, directory: &Path, from: &Path, file: &SecretFile) -> Result<()> {
     if associated(from)? == file.to_string() {
         bail!("the secret `{file}` is its own `--from`");
     }
     let opened = unseal(root, directory, from)?
         .with_context(|| format!("no secret at `{}`", from.display()))?;
-    seal(root, directory, file, &opened)?;
+    write(root, directory, file, &opened)?;
     let old = directory.join(from);
     std::fs::remove_file(&old).with_context(|| format!("failed to remove `{}`", old.display()))
 }
@@ -280,7 +317,7 @@ mod tests {
 
     use manifest::SecretFile;
 
-    use super::{moved, seal, unseal};
+    use super::{moved, unseal, write};
 
     #[test]
     fn a_sealed_file_opens_only_at_its_path() {
@@ -297,7 +334,7 @@ mod tests {
             let opened = unseal(&root, directory, path);
             opened.map(|value| value.map(|value| value.to_vec()))
         };
-        seal(&root, directory, &a, b"hunter2").expect("sealed");
+        write(&root, directory, &a, b"hunter2").expect("sealed");
         std::fs::copy(directory.join(&at_a), directory.join(&at_b)).expect("copied");
         assert!(opened(&at_b).is_err());
         moved(&root, directory, &at_a, &b).expect("moved");

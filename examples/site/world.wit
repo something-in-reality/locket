@@ -5,6 +5,7 @@ package verify:site-component;
 world site {
     import verify:prover/prover@1.0.0;
     import locket:keyvalue/store@0.1.0;
+    import locket:keyvalue/batch@0.1.0;
     import locket:blobstore/blobstore@0.1.0;
 
     export wasi:http/handler@0.3.2;

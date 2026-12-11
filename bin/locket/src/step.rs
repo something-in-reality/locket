@@ -227,7 +227,8 @@ mod tests {
     use super::{Step, exit, next, steps};
     use crate::deploy::{Consent, Observed};
     use crate::plan::{Asked, Plan, Planned};
-    use crate::{Exit, Running};
+    use crate::Exit;
+    use crate::operator::Running;
 
     /// The account of `provider` named `name`.
     fn asked(provider: &'static str, name: &str) -> Asked {

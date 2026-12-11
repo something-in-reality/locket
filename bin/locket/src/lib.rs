@@ -192,10 +192,10 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
     match arguments.verb {
         Verb::Deploy { locket, yes } => {
             let consent = if yes { Consent::Yes } else { Consent::Ask };
-            deploy::deploy(machine, &within, locket.as_ref(), consent, out).await
+            deploy(machine, &within, locket.as_ref(), consent, out).await
         }
         Verb::Diff { locket } => {
-            deploy::deploy(machine, &within, locket.as_ref(), Consent::Diff, out).await
+            deploy(machine, &within, locket.as_ref(), Consent::Diff, out).await
         }
         Verb::Status {
             locket,
@@ -203,7 +203,7 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
             long,
         } => {
             let shown = Shown { long, watch };
-            watch::status(machine, &within, locket.as_ref(), shown, out).await
+            status(machine, &within, locket.as_ref(), shown, out).await
         }
         Verb::Logs {
             host,
@@ -238,7 +238,7 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
             action: KeyAction::Credential { host, path },
         } => key::credential(machine, &within, &host, &path).await,
         Verb::Update { input } => update::update(machine, &within, &input, out).await,
-        Verb::Cost { locket } => cost::cost(machine, &within, locket.as_ref(), out).await,
+        Verb::Cost { locket } => cost(machine, &within, locket.as_ref(), out).await,
     }
 }
 
