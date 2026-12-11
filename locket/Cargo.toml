@@ -33,3 +33,7 @@ http = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The WIT under `wit/`, resolved, as the tests read it.
+wit-parser.workspace = true

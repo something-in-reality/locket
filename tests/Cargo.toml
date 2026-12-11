@@ -66,4 +66,8 @@ tokio-util = { workspace = true, features = ["rt"] }
 # The patterns of nix/tree.toml.
 glob.workspace = true
 serde.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
+# The schema of a guest's request, as a test states the request types of its interface.
+postcard-schema.workspace = true
+# The PROXY protocol header the edge writes before a module's connection.
+proxy-header.workspace = true
+tokio ={ workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }

@@ -282,6 +282,13 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn due_begins_resumes_or_stands_by_serial() {
+        let attempt = |serial, ended| Some(Attempt { serial, ended });
+        let attempts = [None, attempt(1, true), attempt(2, false), attempt(2, true)];
+        let expected = [Due::Begin, Due::Begin, Due::Resume, Due::Done];
+        assert_eq!(attempts.map(|attempt| due(2, attempt)), expected);
+    }
 
     #[test]
     fn schemas() {

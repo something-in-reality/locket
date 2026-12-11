@@ -1,0 +1,257 @@
+//! The edge: `reverse-proxy` terminates TLS for an app's hostname under a certificate it orders
+//! by ACME, redirects HTTP to HTTPS, carries a module's hostname to its port behind a PROXY
+//! header, and passes the relay's hostname to the relay.
+
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use http::header::{HOST, LOCATION};
+use http::{Request, StatusCode};
+use http_body_util::Empty;
+use hyper_util::rt::TokioIo;
+use identity::EndpointId;
+use locket_test::acme::{self, Trusted};
+use locket_test::{LOCKET, Sim, seeds};
+use manifest::Hostname;
+use proxy_header::{ProxiedAddress, ProxyHeader, Tlv};
+use schema::Name;
+use schema::certificate::{Certificate, Key};
+use schema::declaration::Setting;
+use schema::test::{CLOUD, GUEST, HOSTNAME};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+
+/// The canonical locket with the relay [`RELAY`].
+const RELAYED: &str = r#"
+[locket]
+name = "test"
+relay = "relay.example.org"
+
+[hosts.laptop]
+platform = "aarch64-darwin"
+roles = ["builder"]
+modules = ["base"]
+users = []
+
+[hosts.guest]
+platform = "aarch64-linux"
+roles = ["builder"]
+modules = ["base"]
+users = []
+
+[hosts.cloud]
+platform = "aarch64-linux"
+roles = ["log", "object", "edge"]
+modules = ["base"]
+users = []
+
+[apps.site]
+source = "github:example/site"
+hosts = ["cloud"]
+hostnames = ["example.org"]
+"#;
+
+/// The relay's hostname, as [`RELAYED`] states it.
+const RELAY: &str = "relay.example.org";
+
+/// The component that serves the edge.
+const REVERSE_PROXY: Name = Name::from_static("reverse-proxy");
+
+/// A module's hostname, as `mail/server` states its own.
+const MAIL: &str = "mail.example.org";
+
+/// A second hostname of the module, on the public port of [`MAIL`].
+const IMAP: &str = "imap.example.org";
+
+/// The header the relay names the endpoint it asks to admit by.
+const ENDPOINT_ID: &str = "x-iroh-endpoint-id";
+
+/// Starts the locket `locket`, the release `reverse-proxy` alone, each of `modules` stated by the
+/// modules of its host: the host, the hostname, its public port and the port of its host it
+/// reaches. Each test's ports are its own, as the tests run at once.
+async fn edge(locket: &str, modules: &[(Name, &'static str, u16, u16)]) -> Sim {
+    let mut builder = Sim::builder(locket).release(&["reverse-proxy"]);
+    for (host, name, public, port) in modules.iter().cloned() {
+        builder = builder.evaluate(&host, move |evaluation| {
+            let ports = BTreeMap::from([(public, port)]);
+            let hostname = Hostname {
+                ports,
+                records: Vec::new(),
+            };
+            evaluation.hostnames.insert(name.to_owned(), hostname);
+        });
+    }
+    builder.start().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_apps_hostname_is_served_over_https() {
+    let sim = edge(LOCKET, &[]).await;
+    let trusted = Arc::new(Trusted::new(&sim.acme().ca()));
+    let port = sim.address(443).port();
+    let served = async || acme::tls(port, HOSTNAME, b"http/1.1", trusted.clone()).await.ok();
+    let tls = sim.until(served).await;
+    let presented = tls.get_ref().1.peer_certificates().and_then(<[_]>::first);
+    assert_eq!(presented, Some(&acme::leaf(&sim.acme().issued()[0])));
+    let request = Request::get(format!("https://{HOSTNAME}/")).body(Bytes::new());
+    let response = sim.https(request.expect("a request")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_certificate_is_published_per_edge_and_name() {
+    let sim = edge(LOCKET, &[]).await;
+    let key = Key {
+        host: CLOUD,
+        name: HOSTNAME.to_owned(),
+    };
+    let issued = async || sim.newest::<Certificate>(&key).await?.chain;
+    let chain = sim.until(issued).await;
+    let certificate = Certificate {
+        host: CLOUD,
+        name: HOSTNAME.to_owned(),
+        chain: Some(chain),
+        challenge: None,
+    };
+    assert_eq!(sim.table::<Certificate>().await, BTreeMap::from([(key, certificate)]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn http_redirects_to_https() {
+    let sim = edge(LOCKET, &[]).await;
+    let tcp = sim.until(async || TcpStream::connect(sim.address(80)).await.ok()).await;
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tcp))
+        .await
+        .expect("HTTP/1.1");
+    tokio::spawn(connection);
+    let request = Request::get("/a?b").header(HOST, HOSTNAME).body(Empty::<Bytes>::new());
+    let response = sender.send_request(request.expect("a request")).await;
+    let response = response.expect("an answer");
+    assert_eq!(response.status(), StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(response.headers()[LOCATION], "https://example.org/a?b");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_modules_hostname_is_forwarded_behind_a_proxy_header() {
+    let (public, port) = (42_025, 42_125);
+    let sim = edge(LOCKET, &[(CLOUD, MAIL, public, port)]).await;
+    let connected = sim.until(async || TcpStream::connect(sim.address(public)).await.ok());
+    let (mut backend, mut client) = tokio::join!(sim.backend(port), connected);
+    client.write_all(b"EHLO").await.expect("written");
+    let peer = client.local_addr().expect("an address");
+    let address = ProxiedAddress::stream(peer, sim.address(public));
+    let mut sent = Vec::new();
+    let header = ProxyHeader::with_tlvs(Some(address), [Tlv::Authority(MAIL.into())]);
+    header.encode_v2(&mut sent).expect("a header");
+    sent.extend_from_slice(b"EHLO");
+    let mut read = vec![0; sent.len()];
+    backend.read_exact(&mut read).await.expect("read");
+    assert_eq!(read, sent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn names_sharing_a_port_are_forwarded_by_their_client_hello() {
+    let (public, port) = (42_026, 42_126);
+    let modules = [(CLOUD, MAIL, public, 42_127), (CLOUD, IMAP, public, port)];
+    let sim = edge(LOCKET, &modules).await;
+    let hello = acme::client_hello(IMAP);
+    let connected = sim.until(async || {
+        let mut client = TcpStream::connect(sim.address(public)).await.ok()?;
+        client.write_all(&hello).await.ok().map(|()| client)
+    });
+    let (mut backend, client) = tokio::join!(sim.backend(port), connected);
+    let peer = client.local_addr().expect("an address");
+    let address = ProxiedAddress::stream(peer, sim.address(public));
+    let mut sent = Vec::new();
+    let header = ProxyHeader::with_tlvs(Some(address), [Tlv::Authority(IMAP.into())]);
+    header.encode_v2(&mut sent).expect("a header");
+    sent.extend_from_slice(&hello);
+    let mut read = vec![0; sent.len()];
+    backend.read_exact(&mut read).await.expect("read");
+    assert_eq!(read, sent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_modules_hostname_on_another_host_is_carried_by_connect() {
+    for seed in seeds() {
+        let (public, port) = (42_028, 42_128);
+        let ports = BTreeMap::from([(public, port)]);
+        let sim = Sim::builder(LOCKET)
+            .seed(seed)
+            .release(&["reverse-proxy"])
+            .evaluate(&GUEST, move |evaluation| {
+                let records = Vec::new();
+                evaluation.hostnames.insert(MAIL.to_owned(), Hostname { ports, records });
+            })
+            .start()
+            .await;
+        let connected = sim.until(async || TcpStream::connect(sim.address(public)).await.ok());
+        let (mut backend, mut client) = tokio::join!(sim.backend(port), connected);
+        client.write_all(b"EHLO").await.expect("written");
+        let peer = client.local_addr().expect("an address");
+        let address = ProxiedAddress::stream(peer, sim.address(public));
+        let mut sent = Vec::new();
+        let header = ProxyHeader::with_tlvs(Some(address), [Tlv::Authority(MAIL.into())]);
+        header.encode_v2(&mut sent).expect("a header");
+        sent.extend_from_slice(b"EHLO");
+        let mut read = vec![0; sent.len()];
+        backend.read_exact(&mut read).await.expect("read");
+        assert_eq!(read, sent);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_relays_hostname_reaches_the_relay() {
+    let sim = edge(RELAYED, &[]).await;
+    let key = Key {
+        host: CLOUD,
+        name: RELAY.to_owned(),
+    };
+    sim.until(async || sim.newest::<Certificate>(&key).await?.chain).await;
+    let declaration = sim.declaration();
+    let settings = &declaration.components[&REVERSE_PROXY].settings;
+    let Setting::Value(relay) = &settings["relay-https"] else {
+        panic!("the relay's address is a value");
+    };
+    let relay = TcpListener::bind(relay.as_str()).await.expect("the relay binds");
+    let hello = acme::client_hello(RELAY);
+    let mut client = TcpStream::connect(sim.address(443)).await.expect("the edge listens");
+    client.write_all(&hello).await.expect("written");
+    let (mut passed, _) = relay.accept().await.expect("a connection");
+    let mut read = vec![0; hello.len()];
+    passed.read_exact(&mut read).await.expect("read");
+    assert_eq!(read, hello);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_relay_admits_the_locket_and_each_declared_host() {
+    let sim = edge(RELAYED, &[]).await;
+    let key = Key {
+        host: CLOUD,
+        name: RELAY.to_owned(),
+    };
+    sim.until(async || sim.newest::<Certificate>(&key).await?.chain).await;
+    let declaration = sim.declaration();
+    let settings = &declaration.components[&REVERSE_PROXY].settings;
+    let Setting::Value(access) = &settings["relay-access"] else {
+        panic!("the relay's admission is a value");
+    };
+    let access: u16 = access.parse().expect("a port");
+    let locket = |seed| schema::test::root(seed).child(&schema::test::LOCKET).id();
+    let hosts = declaration.hosts.values().map(|host| EndpointId::from(host.id));
+    let ids = hosts.chain([locket(sim.seed()).into(), locket(!sim.seed()).into()]);
+    let mut answered = Vec::new();
+    for id in ids {
+        let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, access)).await;
+        let handshake = hyper::client::conn::http1::handshake(TokioIo::new(tcp.expect("a port")));
+        let (mut sender, connection) = handshake.await.expect("HTTP/1.1");
+        tokio::spawn(connection);
+        let request = Request::post("/").header(ENDPOINT_ID, id.to_string());
+        let request = request.body(Empty::<Bytes>::new()).expect("a request");
+        answered.push(sender.send_request(request).await.expect("an answer").status());
+    }
+    let ok = StatusCode::OK;
+    assert_eq!(answered, [ok, ok, ok, ok, StatusCode::FORBIDDEN]);
+}

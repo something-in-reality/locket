@@ -194,3 +194,39 @@ pub fn counted(count: usize, noun: &str) -> String {
         _ => format!("{count} {noun}s"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use schema::test::{CLOUD, LOCKET};
+
+    use super::{Exit, HostRef};
+
+    #[test]
+    fn exit_codes_are_0_1_2_75_130() {
+        let exits = [
+            Exit::Converged,
+            Exit::Failed,
+            Exit::Usage,
+            Exit::Unfinished,
+            Exit::Interrupted,
+        ];
+        assert_eq!(exits.map(u8::from), [0, 1, 2, 75, 130]);
+    }
+
+    #[test]
+    fn a_host_ref_is_an_optional_locket_and_a_host() {
+        let named = HostRef {
+            locket: Some(LOCKET),
+            host: CLOUD,
+        };
+        let alone = HostRef {
+            locket: None,
+            host: CLOUD,
+        };
+        assert_eq!("test/cloud".parse::<HostRef>().ok(), Some(named));
+        assert_eq!("cloud".parse::<HostRef>().ok(), Some(alone));
+        assert_matches!("Test/cloud".parse::<HostRef>(), Err(identity::Error::Value { .. }));
+    }
+}

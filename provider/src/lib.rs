@@ -401,3 +401,165 @@ pub fn is_owner(text: &str, locket: &Id<Locket>) -> bool {
     let id = owned.split_once(' ').map_or(owned, |(id, _)| id);
     Id::<Locket>::from_z32(id).is_ok_and(|id| id == *locket)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+    use std::cell::RefCell;
+
+    use locket::schema::identity::{Root, Seed};
+    use locket::schema::provider::{Change, Outcome, Resource, Update};
+    use locket::schema::{Error, Result};
+    use serde::{Deserialize, Serialize};
+
+    use super::{Held, Kind, apply, changes, is_owner, owner, plan, table, written};
+
+    /// An account in memory: each thing it holds, with whether the locket owns it.
+    struct Memory(RefCell<Vec<Held<Resource>>>);
+
+    /// Things held as their resources: a `machine` is made again by any change, and the account
+    /// refuses to make a thing whose state is `refused`.
+    struct Things;
+
+    impl Kind for Things {
+        type Account = Memory;
+        type Resource = Resource;
+
+        fn resource(thing: &Resource) -> Resource {
+            thing.clone()
+        }
+
+        fn replaces(from: &Resource, _: &Resource) -> bool {
+            from.kind == "machine"
+        }
+
+        async fn list(account: &Memory, _: &[Resource]) -> Result<Vec<Held<Resource>>> {
+            Ok(account.0.borrow().clone())
+        }
+
+        async fn create(account: &Memory, thing: &Resource) -> Result<Resource> {
+            if thing.state == "refused" {
+                return Err(Error::Reject("refused".into()));
+            }
+            account.0.borrow_mut().push(Held::owned(thing.clone()));
+            Ok(thing.clone())
+        }
+
+        async fn update(_: &Memory, _: &Resource, to: &Resource) -> Result<Resource> {
+            Ok(to.clone())
+        }
+
+        async fn delete(_: &Memory, _: &Resource) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_plan_refuses_a_stated_name_held_unowned() {
+        let setting = |state: &str| Resource {
+            kind: "setting".into(),
+            name: "ssl".into(),
+            state: state.into(),
+        };
+        let held = vec![Held {
+            thing: setting("full"),
+            owned: false,
+        }];
+        let planned = changes::<Things>(&[setting("strict")], held);
+        assert_matches!(planned, Err(Error::Reject(_)));
+    }
+
+    #[test]
+    fn a_plan_never_deletes_what_the_locket_does_not_own() {
+        let setting = |name: &str| Resource {
+            kind: "setting".into(),
+            name: name.into(),
+            state: "on".into(),
+        };
+        let unowned = Held {
+            thing: setting("ipv6"),
+            owned: false,
+        };
+        let held = vec![unowned, Held::owned(setting("brotli"))];
+        let planned = changes::<Things>(&[], held);
+        assert_eq!(planned, Ok(vec![Change::Delete(setting("brotli"))]));
+    }
+
+    #[test]
+    fn an_update_that_remakes_the_thing_is_a_replace() {
+        let thing = |kind: &str, state: &str| Resource {
+            kind: kind.into(),
+            name: "forge".into(),
+            state: state.into(),
+        };
+        let update = |kind: &str| Update {
+            from: thing(kind, "zone=a"),
+            to: thing(kind, "zone=b"),
+        };
+        let planned = |kind: &str| {
+            changes::<Things>(&[thing(kind, "zone=b")], vec![Held::owned(thing(kind, "zone=a"))])
+        };
+        assert_eq!(planned("machine"), Ok(vec![Change::Replace(update("machine"))]));
+        assert_eq!(planned("record"), Ok(vec![Change::Update(update("record"))]));
+    }
+
+    #[tokio::test]
+    async fn apply_leaves_a_change_the_new_plan_does_not_hold() {
+        let stated = [Resource {
+            kind: "setting".into(),
+            name: "ssl".into(),
+            state: "strict".into(),
+        }];
+        let account = Memory(RefCell::default());
+        let planned = plan::<Things>(&account, &stated).await.expect("a plan");
+        account.0.borrow_mut().push(Held::owned(stated[0].clone()));
+        let outcomes = apply::<Things>(&account, &stated, &planned).await;
+        assert_matches!(outcomes.as_deref(), Ok([Outcome::Left(_)]));
+    }
+
+    #[tokio::test]
+    async fn apply_goes_on_past_a_refused_change() {
+        let record = |name: &str, state: &str| Resource {
+            kind: "record".into(),
+            name: name.into(),
+            state: state.into(),
+        };
+        let stated = [record("a", "refused"), record("b", "on")];
+        let account = Memory(RefCell::default());
+        let planned = plan::<Things>(&account, &stated).await.expect("a plan");
+        let outcomes = apply::<Things>(&account, &stated, &planned).await;
+        let made = Outcome::Made(stated[1].clone());
+        assert_matches!(outcomes.as_deref(), Ok([Outcome::Failed(_), outcome]) if *outcome == made);
+    }
+
+    #[test]
+    fn the_owner_text_names_the_locket_by_its_z32_id() {
+        let root = Seed::<Root>::from_hex(&"11".repeat(32)).expect("64 hex characters");
+        let [ours, theirs] = ["home", "work"].map(|name| {
+            let name = name.parse().expect("a locket's name");
+            root.child(&name).id()
+        });
+        let text = format!("{} cloud", owner(&ours));
+        assert_eq!((is_owner(&text, &ours), is_owner(&text, &theirs)), (true, false));
+    }
+
+    #[test]
+    fn machine_settings_round_trip_as_a_toml_inline_table() {
+        /// A vendor's settings of a machine.
+        #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields, rename_all = "kebab-case")]
+        struct Settings {
+            zone: String,
+            machine_type: String,
+        }
+        let settings = Settings {
+            zone: "us-central1-a".into(),
+            machine_type: "c4a-standard-1".into(),
+        };
+        let read = table::<Settings>("machine `forge`", &written(&settings));
+        assert_eq!(read, Ok(settings));
+        let unknown = r#"{ zone = "a", machine-type = "b", cores = 4 }"#;
+        let read = table::<Settings>("machine `forge`", unknown);
+        assert_matches!(read, Err(Error::Reject(_)));
+    }
+}

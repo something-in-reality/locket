@@ -322,10 +322,50 @@ pub const fn schema_hash<T: Schema + ?Sized>() -> [u8; 8] {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
 
     use expect_test::expect;
 
     use super::*;
+    use crate::test::{CLOUD, GUEST, SITE};
+
+    #[test]
+    fn a_component_vouches_only_for_its_own_host() {
+        let on = |component: Name, host: Name| Principal::Component(Placement { component, host });
+        let site = on(SITE, CLOUD);
+        for (from, author, vouched) in [
+            (&site, on(SITE, CLOUD), true),
+            (&site, on(Name::from_static(native::LOG), CLOUD), true),
+            (&site, on(SITE, GUEST), false),
+            (&site, Principal::Operator, false),
+            (&site, Principal::Anonymous, false),
+            (&Principal::Operator, Principal::Operator, true),
+            (&Principal::Operator, site.clone(), false),
+            (&Principal::Anonymous, Principal::Anonymous, false),
+        ] {
+            assert_eq!(from.vouches(&author), vouched, "{from} as {author}");
+        }
+    }
+
+    #[test]
+    fn a_principal_round_trips_through_its_text() {
+        let site = Principal::Component(Placement { component: SITE, host: CLOUD });
+        for principal in [site, Principal::Operator, Principal::Anonymous] {
+            let read = principal.to_string().parse::<Principal>();
+            assert_eq!(read.expect("a principal's text"), principal);
+        }
+        for refused in ["component:x", "Operator"] {
+            assert_matches!(refused.parse::<Principal>(), Err(identity::Error::Value { .. }));
+        }
+    }
+
+    #[test]
+    fn an_event_value_with_bytes_after_it_does_not_decode() {
+        let status = test::status(&test::declaration(), &CLOUD);
+        let bytes = [encode(&status), vec![0]].concat();
+        let read = decode::<kernel::Status>(&bytes);
+        assert_eq!(read, Err(postcard::Error::DeserializeBadEncoding));
+    }
 
 
     #[test]

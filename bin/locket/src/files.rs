@@ -267,3 +267,32 @@ pub fn moved(root: &Seed<Root>, directory: &Path, from: &Path, file: &SecretFile
     let old = directory.join(from);
     std::fs::remove_file(&old).with_context(|| format!("failed to remove `{}`", old.display()))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use manifest::SecretFile;
+
+    use super::{moved, seal, unseal};
+
+    #[test]
+    fn a_sealed_file_opens_only_at_its_path() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let directory = directory.path();
+        let root = schema::test::root(0);
+        let paths = ["users/alice/secrets/a.secret", "users/alice/secrets/b.secret"];
+        let [a, b]: [SecretFile; 2] = paths.map(|path| path.parse().expect("a sealed file's path"));
+        let [at_a, at_b] = paths.map(PathBuf::from);
+        let opened = |path| {
+            let opened = unseal(&root, directory, path);
+            opened.map(|value| value.map(|value| value.to_vec()))
+        };
+        seal(&root, directory, &a, b"hunter2").expect("sealed");
+        std::fs::copy(directory.join(&at_a), directory.join(&at_b)).expect("copied");
+        assert!(opened(&at_b).is_err());
+        moved(&root, directory, &at_a, &b).expect("moved");
+        assert_eq!(opened(&at_b).ok(), Some(Some(b"hunter2".to_vec())));
+        assert_eq!(opened(&at_a).ok(), Some(None));
+    }
+}

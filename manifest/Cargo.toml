@@ -26,3 +26,5 @@ toml = { workspace = true, features = ["preserve_order"] }
 [dev-dependencies]
 expect-test.workspace = true
 schema = { workspace = true, features = ["test-utils"] }
+# The worlds of the release's components, from their `world.wit`.
+wit-parser.workspace = true

@@ -765,30 +765,234 @@ fn lists(interfaces: &[String], interface: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use expect_test::expect;
     use proptest::prelude::*;
 
     use super::*;
-
+    use crate::interface::KEYVALUE_STORE;
+    use crate::native::{KERNEL, LOG};
+    use crate::test::{CLOUD, GUEST, HOSTNAME, LAPTOP, LOCKET, SITE, built};
 
     fn name(text: &str) -> Name {
         text.parse().expect("a name")
     }
-
 
     /// Returns the seed of the locket `home` under the root seed of the simulation of `seed`.
     fn locket(seed: u8) -> Seed<Locket> {
         crate::test::root(seed.into()).child(&name("home"))
     }
 
+    /// The hostname `guest`'s modules serve, on the public ports 25 and 443.
+    const MAIL: &str = "mail.example.org";
 
+    /// The component that handles `wasi:http/handler`, on `cloud` and `guest`.
+    const PROXY: Name = Name::from_static("reverse-proxy");
 
+    /// Returns the canonical declaration with `guest`'s modules serving [`MAIL`] from its ports
+    /// 10025 and 10443, and [`PROXY`].
+    fn declaration() -> Declaration {
+        let mut declaration = crate::test::declaration();
+        let guest = declaration.hosts.get_mut(&GUEST).expect("the guest");
+        let ports = BTreeMap::from([(25, 10025), (443, 10443)]);
+        guest.hostnames.insert(MAIL.to_owned(), ports);
+        let handler = vec![HTTP_HANDLER.to_owned()];
+        let proxy = Component {
+            source: Source::Release,
+            world: World {
+                imports: handler.clone(),
+                exports: handler,
+            },
+            hosts: vec![CLOUD, GUEST],
+            hostnames: Vec::new(),
+            ..declaration.components[&SITE].clone()
+        };
+        declaration.components.insert(PROXY, proxy);
+        declaration
+    }
 
+    /// Returns the seed of the canonical locket.
+    fn canonical() -> Seed<Locket> {
+        crate::test::root(0).child(&LOCKET)
+    }
 
+    #[test]
+    fn a_declaration_opens_only_under_the_lockets_id() {
+        let signed = Signed::sign(&declaration(), &canonical());
+        let opened = signed.open(&canonical().id());
+        assert_eq!(opened.expect("the locket signed it"), declaration());
+        let other = crate::test::root(1).child(&LOCKET).id();
+        assert_matches!(signed.open(&other), Err(identity::Error::Signature));
+    }
 
+    #[test]
+    fn a_signature_of_the_bare_encoding_does_not_open() {
+        let encoding = crate::encode(&declaration());
+        let signed = Signed {
+            signature: canonical().sign(&encoding).to_bytes().to_vec(),
+            declaration: encoding,
+        };
+        assert_matches!(signed.open(&canonical().id()), Err(identity::Error::Signature));
+    }
 
+    #[test]
+    fn a_route_binds_an_import_to_its_one_exporter() {
+        let mut declaration = declaration();
+        assert_eq!(declaration.route(KERNEL, KEYVALUE_STORE), Some(LOG));
+        assert_eq!(declaration.route(&SITE, KEYVALUE_STORE), None);
+        let log = declaration.components[LOG].clone();
+        declaration.components.insert(Name::from_static("replica"), log);
+        assert_eq!(declaration.route(KERNEL, KEYVALUE_STORE), None);
+    }
 
+    #[test]
+    fn a_component_is_admitted_only_along_its_routes() {
+        let declaration = declaration();
+        let components = &declaration.components;
+        let worlds = components.values().map(|component| &component.world);
+        let interfaces: BTreeSet<&String> = worlds
+            .flat_map(|world| world.imports.iter().chain(&world.exports))
+            .collect();
+        for (name, sender) in components {
+            for host in declaration.hosts.keys() {
+                let placement = Placement {
+                    component: name.clone(),
+                    host: host.clone(),
+                };
+                let principal = Principal::Component(placement);
+                for (target, exporter) in components {
+                    for &interface in &interfaces {
+                        let routed = sender.runs_on(host)
+                            && sender.world.imports.contains(interface)
+                            && exporter.world.exports.contains(interface);
+                        let admitted = declaration.admits(&principal, target, interface);
+                        assert_eq!(admitted, routed, "{principal} to {target} by {interface}");
+                    }
+                }
+            }
+        }
+    }
 
+    #[test]
+    fn the_operator_is_admitted_everywhere_and_anonymous_nowhere() {
+        let declaration = declaration();
+        for (target, component) in &declaration.components {
+            let world = &component.world;
+            for interface in world.imports.iter().chain(&world.exports) {
+                assert!(declaration.admits(&Principal::Operator, target, interface));
+                assert!(!declaration.admits(&Principal::Anonymous, target, interface));
+            }
+        }
+        for topic in declaration.topics.keys() {
+            for how in [Use::Produce, Use::Read, Use::Watch] {
+                assert!(declaration.grants(&Principal::Operator, topic, how));
+                assert!(!declaration.grants(&Principal::Anonymous, topic, how));
+            }
+        }
+    }
+
+    #[test]
+    fn a_request_is_served_on_the_senders_host_first() {
+        let mut declaration = declaration();
+        let site = declaration.components.get_mut(&SITE).expect("the app");
+        site.hosts = vec![LAPTOP, CLOUD];
+        assert_eq!(declaration.host(&SITE, "laptop"), Some("laptop"));
+        assert_eq!(declaration.host(&SITE, "guest"), Some("cloud"));
+        assert_eq!(declaration.host(&SITE, "elsewhere"), Some("laptop"));
+        assert_eq!(declaration.host("unplaced", "guest"), None);
+    }
+
+    #[test]
+    fn a_hostname_is_delivered_to_the_component_that_serves_it() {
+        let declaration = declaration();
+        let site = Placement {
+            component: SITE,
+            host: CLOUD,
+        };
+        let proxy = Placement {
+            component: PROXY,
+            host: GUEST,
+        };
+        assert_eq!(declaration.named(HOSTNAME, "guest"), Some(site));
+        assert_eq!(declaration.named(MAIL, "cloud"), Some(proxy));
+        assert_eq!(declaration.named("unserved.example.org", "cloud"), None);
+    }
+
+    #[test]
+    fn a_modules_hostname_is_admitted_from_an_edge_alone() {
+        let declaration = declaration();
+        let on = |component: Name, host: Name| Principal::Component(Placement { component, host });
+        assert!(declaration.admits_name(&on(PROXY, CLOUD), MAIL));
+        for other in &[
+            on(PROXY, GUEST),
+            on(SITE, CLOUD),
+            Principal::Operator,
+            Principal::Anonymous,
+        ] {
+            assert!(!declaration.admits_name(other, MAIL), "{other}");
+            assert!(declaration.admits_name(other, HOSTNAME), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_builder_builds_each_path_of_its_platform_once() {
+        let mut declaration = declaration();
+        let site = declaration.components[&SITE].clone();
+        declaration.components.insert(Name::from_static("mirror"), site);
+        let builds = |host: &str| declaration.builds(host).cloned().collect::<Vec<_>>();
+        let linux = |name: &str| built(name, Platform::Aarch64Linux);
+        let systems = [linux("system-cloud-1"), linux("system-guest-1"), linux("site")];
+        assert_eq!(builds("guest"), systems);
+        assert_eq!(builds("laptop"), [built("system-laptop-1", Platform::Aarch64Darwin)]);
+        assert_eq!(builds("cloud"), Vec::new());
+    }
+
+    #[test]
+    fn a_host_holds_its_system_and_its_apps() {
+        let declaration = declaration();
+        let held: Vec<&Built> = declaration.holds("cloud").collect();
+        let linux = |name: &str| built(name, Platform::Aarch64Linux);
+        assert_eq!(held, [&linux("system-cloud-1"), &linux("site")]);
+    }
+
+    #[test]
+    fn a_container_grant_reads_and_a_write_grant_produces() {
+        let container = TopicName::from_static("site:uploads");
+        let uses = |mode| {
+            let grants: Grants = Grants {
+                containers: BTreeMap::from([(container.clone(), mode)]),
+                ..Grants::default()
+            };
+            [Use::Produce, Use::Read, Use::Watch].map(|how| grants.uses(&container, how))
+        };
+        assert_eq!(uses(Mode::Read), [false, true, false]);
+        assert_eq!(uses(Mode::Write), [true, true, false]);
+    }
+
+    #[test]
+    fn the_public_ports_are_those_the_hostnames_state() {
+        let declaration = declaration();
+        assert_eq!(declaration.public(), BTreeSet::from([25, 443]));
+        assert_eq!(declaration.hosts[&GUEST].reached(), BTreeSet::from([10025, 10443]));
+        assert_eq!(declaration.hosts[&CLOUD].reached(), BTreeSet::new());
+    }
+
+    #[test]
+    fn a_sealed_setting_opens_only_for_its_host_component_and_name() {
+        let (cloud, guest) = (canonical().child(&CLOUD), canonical().child(&GUEST));
+        let sealed = Setting::seal(&cloud, "secrets", "token", "re_123");
+        let opened = Setting::open(&cloud, "secrets", "token", &sealed);
+        assert_eq!(opened.expect("its host, component and name"), "re_123");
+        for (host, component, setting) in [
+            (&guest, "secrets", "token"),
+            (&cloud, "site", "token"),
+            (&cloud, "secrets", "key"),
+        ] {
+            let opened = Setting::open(host, component, setting, &sealed);
+            assert_matches!(opened, Err(identity::Error::Open));
+        }
+    }
 
     /// Returns the declaration of the locket `home` with `serial`, which states nothing else.
     fn empty(serial: u64) -> Declaration {

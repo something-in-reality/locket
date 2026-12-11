@@ -231,10 +231,49 @@ impl FromStr for Retention {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use expect_test::expect;
 
     use super::*;
 
+    #[test]
+    fn a_topic_name_is_a_wit_package_name() {
+        let longest = format!("locket:{}", "a".repeat(MAX_TOPIC - "locket:".len()));
+        let long = format!("{longest}a");
+        for name in [
+            "locket:status",
+            "locket:build@2",
+            "verify:proof-request@10",
+            longest.as_str(),
+        ] {
+            assert_eq!(name.parse::<TopicName>().expect("a package's name").as_str(), name);
+        }
+        for refused in [
+            "",
+            "status",
+            "Locket:status",
+            "locket:-status",
+            "locket:2fa",
+            "locket:status@",
+            "locket:status@01",
+            "locket:status@1.0.0",
+            "a:b:c",
+            long.as_str(),
+        ] {
+            assert_matches!(refused.parse::<TopicName>(), Err(Error::Reject(_)));
+        }
+    }
+
+    #[test]
+    fn a_retention_is_forever_compact_or_a_positive_period() {
+        assert_eq!("forever".parse(), Ok(Retention::Forever));
+        assert_eq!("30 days".parse(), Ok(Retention::Period(2_592_000)));
+        assert_eq!("720h".parse(), Ok(Retention::Period(2_592_000)));
+        for refused in ["0s", "-1 day", "a month or so"] {
+            assert_matches!(refused.parse::<Retention>(), Err(Error::Reject(_)));
+        }
+    }
 
     #[test]
     fn schemas() {

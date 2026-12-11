@@ -21,3 +21,7 @@ serde_json.workspace = true
 serde.workspace = true
 # A machine's settings: a TOML inline table.
 toml.workspace = true
+
+[dev-dependencies]
+# The runtime of the tests of `apply`.
+tokio = { workspace = true, features = ["macros", "rt"] }

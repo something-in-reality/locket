@@ -282,15 +282,40 @@ impl<L: Level> TryFrom<&[u8]> for Credential<L> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use proptest::prelude::*;
 
     use super::*;
     use crate::fixture;
 
+    /// The host `dev-3` of the locket `dev`.
+    const NAMES: Names = Names {
+        locket: Name::from_static("dev"),
+        host: Name::from_static("dev-3"),
+    };
 
+    /// A component of `dev-3`.
+    const RUNNER: Name = Name::from_static("runner");
 
+    #[test]
+    fn a_credential_round_trips_and_refuses_another_level() {
+        let host = Credential::new(&fixture::known_root(), NAMES, None);
+        let bytes = host.to_bytes();
+        let read = Credential::<Host>::try_from(bytes.as_slice()).expect("a host's credential");
+        assert_eq!(*read.to_bytes(), *bytes);
+        let runner = host.component(&RUNNER).to_bytes();
+        let read = Credential::<Host>::try_from(runner.as_slice());
+        assert_matches!(read, Err(Error::Level { found, expected: "Host" }) if found == "Component");
+    }
 
-
+    #[test]
+    fn a_components_credential_derives_from_its_hosts() {
+        let root = fixture::known_root();
+        let credential = Credential::new(&root, NAMES, None).component(&RUNNER);
+        let host = root.child(&NAMES.locket).child(&NAMES.host);
+        assert_eq!(credential.seed().id(), host.component(&RUNNER).id());
+    }
 
     proptest! {
         #[test]

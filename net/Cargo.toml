@@ -31,3 +31,7 @@ tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time
 rand = { workspace = true, optional = true }
 # The partitions of the network in memory.
 tokio-util = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The paused clock of the tests of the network in memory.
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }

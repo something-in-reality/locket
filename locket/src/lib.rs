@@ -764,3 +764,90 @@ impl From<Error> for component::types::Error {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use wit_parser::{InterfaceId, Resolve, Type, TypeDefKind, TypeId, UnresolvedPackageGroup};
+
+    /// Returns the WIT under `wit/`: each package, and WASI's under `wit/deps/`, resolved.
+    fn resolved() -> Resolve {
+        let wit = Path::new(env!("CARGO_MANIFEST_DIR")).join("wit");
+        let mut groups = Vec::new();
+        for directory in [wit.clone(), wit.join("deps")] {
+            for entry in std::fs::read_dir(directory).expect("the WIT reads").flatten() {
+                let path = entry.path();
+                if path.is_dir() && entry.file_name() != "deps" {
+                    groups.push(UnresolvedPackageGroup::parse_dir(&path).expect("a package"));
+                } else if path.is_file() {
+                    let text = std::fs::read_to_string(&path).expect("a file of WIT");
+                    let group = UnresolvedPackageGroup::parse(&path, &text);
+                    groups.push(group.map_err(|(_, error)| error).expect("a package"));
+                }
+            }
+        }
+        let main = groups.pop().expect("a package");
+        let mut resolve = Resolve::default();
+        resolve.push_groups(main, groups).expect("the WIT resolves");
+        resolve
+    }
+
+    /// Returns each interface of a package of locket's, as `resolve` holds them.
+    fn interfaces(resolve: &Resolve) -> impl Iterator<Item = InterfaceId> {
+        let packages = resolve.packages.iter().map(|(_, package)| package);
+        let locket = packages.filter(|package| package.name.namespace == "locket");
+        locket.flat_map(|package| package.interfaces.values().copied())
+    }
+
+    /// Returns the type `id` names, through each `use` of it.
+    fn defined(resolve: &Resolve, mut id: TypeId) -> TypeId {
+        while let TypeDefKind::Type(Type::Id(used)) = resolve.types[id].kind {
+            id = used;
+        }
+        id
+    }
+
+    #[test]
+    #[ignore = "the drafts locket:keyvalue and locket:blobstore answer errors of their own"]
+    fn every_component_interface_returns_a_component_error() {
+        let resolve = &resolved();
+        let types = interfaces(resolve).find(|interface| {
+            resolve.id_of(*interface).as_deref() == Some("locket:component/types@1.0.0")
+        });
+        let error = resolve.interfaces[types.expect("locket:component/types")].types["error"];
+        let returns_error = |result: Option<Type>| {
+            let Some(Type::Id(result)) = result else {
+                return false;
+            };
+            let TypeDefKind::Result(result) = &resolve.types[result].kind else {
+                return false;
+            };
+            matches!(result.err, Some(Type::Id(err)) if defined(resolve, err) == error)
+        };
+        let mut others = Vec::new();
+        for interface in interfaces(resolve) {
+            for function in resolve.interfaces[interface].functions.values() {
+                if !returns_error(function.result) {
+                    others.push((resolve.id_of(interface), function.name.clone()));
+                }
+            }
+        }
+        assert_eq!(others, []);
+    }
+
+    #[test]
+    #[ignore = "the drafts locket:keyvalue and locket:blobstore pass resources"]
+    fn no_component_interface_passes_a_resource() {
+        let resolve = &resolved();
+        let mut resources = Vec::new();
+        for interface in interfaces(resolve) {
+            for (name, id) in &resolve.interfaces[interface].types {
+                if matches!(resolve.types[defined(resolve, *id)].kind, TypeDefKind::Resource) {
+                    resources.push((resolve.id_of(interface), name.clone()));
+                }
+            }
+        }
+        assert_eq!(resources, []);
+    }
+}

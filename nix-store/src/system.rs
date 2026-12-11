@@ -253,3 +253,53 @@ impl Switches {
         Ok(self.topic.swap(self.cas, &switch).await?.is_ok())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use schema_test::test::{GUEST, declaration, path};
+
+    use super::*;
+
+    #[test]
+    fn an_older_switch_past_its_fetch_is_finished_first() {
+        let declaration = Declaration {
+            serial: 2,
+            ..declaration()
+        };
+        let older = Switch {
+            host: GUEST,
+            serial: 1,
+            system: Some(path("system-older")),
+            stage: Stage::Switching,
+        };
+        let links = Links {
+            current: path("system-older"),
+            profile: path("system-old"),
+        };
+        let finished = Target {
+            serial: 1,
+            system: Some(path("system-older")),
+        };
+        let target = target(&declaration, GUEST.as_str(), Some(&older), &links);
+        assert_eq!(target, Some(finished));
+    }
+
+    #[test]
+    fn a_switch_is_taken_again_where_the_host_runs_neither_system() {
+        let declaration = declaration();
+        let system = declaration.hosts[&GUEST].system.clone().map(|built| built.path);
+        let ended = Switch {
+            host: GUEST,
+            serial: 1,
+            system: system.clone(),
+            stage: Stage::Done(Ok(())),
+        };
+        let links = Links {
+            current: path("system-guest-0"),
+            profile: path("system-guest-0"),
+        };
+        let again = Target { serial: 1, system };
+        let target = target(&declaration, GUEST.as_str(), Some(&ended), &links);
+        assert_eq!(target, Some(again));
+    }
+}

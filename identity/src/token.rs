@@ -140,3 +140,47 @@ pub fn token(key: &SigningKey, claims: &Claims) -> String {
     let signature = URL_SAFE_NO_PAD.encode(sign(key, signed.as_bytes()));
     format!("{signed}.{signature}")
 }
+
+#[cfg(test)]
+mod tests {
+    use p256::ecdsa::signature::Verifier as _;
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::fixture;
+    use crate::level::Component;
+
+    /// The private scalar `d` of the P-256 key of RFC 7515, appendix A.3, in base64url.
+    const RFC_7515_KEY: &str = "jpsQnnGQmL-YBIffH1136cspYG6-0iY7X1fCE9-E9LI";
+
+    /// The RFC 7638 thumbprint of the public half of [`RFC_7515_KEY`]: the SHA-256 of its
+    /// required members, computed apart from this crate.
+    const RFC_7515_THUMBPRINT: &str = "oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U";
+
+    #[test]
+    fn a_token_is_es256_valid_an_hour_for_its_audience() {
+        let key = fixture::seed::<Component>([7; 32]).p256_key();
+        let claims = Claims::new("locket".into(), "operator".into(), "sts".into(), 1000);
+        let token = token(&key, &claims);
+        let base64 = |text: &str| URL_SAFE_NO_PAD.decode(text).expect("base64url");
+        let jwk: Value = serde_json::from_str(&jwk(&key)).expect("a JWK");
+        let coordinate = |name: &str| base64(jwk[name].as_str().expect("a coordinate"));
+        let point = [vec![4], coordinate("x"), coordinate("y")].concat();
+        let public = VerifyingKey::from_sec1_bytes(&point).expect("a P-256 point");
+        let (signed, signature) = token.rsplit_once('.').expect("a signed token");
+        let signature = Signature::from_slice(&base64(signature)).expect("an ES256 signature");
+        assert!(public.verify(signed.as_bytes(), &signature).is_ok());
+        let (_, payload) = signed.split_once('.').expect("a header and claims");
+        let payload: Value = serde_json::from_slice(&base64(payload)).expect("the claims");
+        let stated = json!({ "iss": "locket", "sub": "operator", "aud": "sts", "iat": 1000, "exp": 4600 });
+        assert_eq!(payload, stated);
+    }
+
+    #[test]
+    fn a_jwk_thumbprint_is_rfc_7638s() {
+        let scalar = URL_SAFE_NO_PAD.decode(RFC_7515_KEY).expect("base64url");
+        let key = SigningKey::from_slice(&scalar).expect("a P-256 scalar");
+        let jwk: Value = serde_json::from_str(&jwk(&key)).expect("a JWK");
+        assert_eq!(jwk["kid"], RFC_7515_THUMBPRINT);
+    }
+}

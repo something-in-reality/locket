@@ -98,6 +98,8 @@ impl fmt::Debug for Sealed {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use proptest::collection::vec;
     use proptest::prelude::*;
     use proptest::sample::Index;
@@ -132,6 +134,22 @@ mod tests {
     fn debug_writes_the_length_alone() {
         let sealed = known_host().seal(&[SOURCE], PLAINTEXT);
         assert_eq!(format!("{sealed:?}"), "Sealed { len: 52, .. }");
+    }
+
+    #[test]
+    fn a_sealed_value_opens_only_under_its_seed_and_parts() {
+        let sealed = known_host().seal(&[b"a", b"b"], PLAINTEXT);
+        let opened = known_host().open(&[b"a", b"b"], &sealed);
+        assert_eq!(*opened.expect("its seed and parts"), PLAINTEXT);
+        let other = fixture::seed::<Host>([7; 32]);
+        assert_matches!(other.open(&[b"a", b"b"], &sealed), Err(Error::Open));
+        assert_matches!(known_host().open(&[b"ab"], &sealed), Err(Error::Open));
+    }
+
+    #[test]
+    fn sealing_is_deterministic() {
+        let sealed = known_host().seal(&[SOURCE], PLAINTEXT);
+        assert_eq!(sealed, known_host().seal(&[SOURCE], PLAINTEXT));
     }
 
     proptest! {

@@ -36,6 +36,8 @@ mod host_file;
 mod records;
 mod secret;
 mod secrets;
+#[cfg(test)]
+mod tests;
 
 pub use component::{Class, Component, Place, Port, Stated};
 pub use declare::{Declared, Keys, Source, accessed, apps, command, image};

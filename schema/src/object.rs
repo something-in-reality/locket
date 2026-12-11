@@ -79,10 +79,20 @@ include!(concat!(env!("OUT_DIR"), "/object.rs"));
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use expect_test::expect;
 
     use super::*;
 
+    #[test]
+    fn a_hash_is_written_as_64_hex_digits() {
+        let hash = Hash::of(b"content");
+        let text = hash.to_string();
+        assert_eq!(text.len(), 64);
+        assert_eq!(text.parse(), Ok(hash));
+        assert_matches!(text[..63].parse::<Hash>(), Err(Error::Reject(_)));
+    }
 
     #[test]
     fn schemas() {

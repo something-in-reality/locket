@@ -169,3 +169,21 @@ fn rows(words: &str) -> Zeroizing<String> {
     }
     text
 }
+
+#[cfg(test)]
+mod tests {
+    use identity::{Root, Seed};
+
+    use super::{rows, words};
+
+    #[test]
+    fn key_export_refuses_a_non_terminal() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("key");
+        let key = Seed::<Root>::create_new(&path).expect("a key");
+        assert!(words(&path, None::<Vec<u8>>).is_err());
+        let mut terminal = Vec::new();
+        words(&path, Some(&mut terminal)).expect("the words");
+        assert_eq!(terminal, rows(&key.words()).as_bytes());
+    }
+}

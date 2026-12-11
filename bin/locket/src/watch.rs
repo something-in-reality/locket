@@ -562,3 +562,104 @@ pub(crate) fn behind(declaration: &Declaration, kept: &BTreeMap<Name, Option<u64
     let hosts = declaration.hosts.keys();
     hosts.filter(|host| !current(host)).cloned().collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use jiff::{SignedDuration, Timestamp};
+    use schema::kernel::{Diagnostic, State, Status};
+    use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
+    use schema::test::{CLOUD, GUEST, SITE};
+
+    use super::{Moment, Query, Standing, verdict};
+    use crate::Exit;
+
+    #[test]
+    fn a_failed_host_makes_the_verdict_failed() {
+        let failed = Standing::Reverted(SwitchError::Unconfirmed);
+        let verdicts = [
+            verdict(&[Standing::Runs, failed.clone()]),
+            verdict(&[Standing::Runs, Standing::Runs]),
+            verdict(&[failed, Standing::Fetching]),
+        ];
+        assert_eq!(verdicts, [Some(Exit::Failed), Some(Exit::Converged), None]);
+    }
+
+    #[test]
+    fn a_hosts_standing_reads_its_switch_then_builds_then_status() {
+        let declaration = schema::test::declaration();
+        let system = declaration.hosts[&GUEST].system.clone().expect("a system");
+        let derivation = system.derivation.path.clone();
+        let switch = |stage| Switch {
+            host: GUEST,
+            serial: 1,
+            system: Some(system.path.clone()),
+            stage,
+        };
+        let build = |stage| {
+            let derivation = derivation.clone();
+            BTreeMap::from([(derivation.clone(), Build { derivation, serial: 1, stage })])
+        };
+        let status = schema::test::status(&declaration, &GUEST);
+        let applying = Status { serial: None, ..status.clone() };
+        let loading = Status {
+            components: status.components.keys().map(|c| (c.clone(), State::Loading)).collect(),
+            ..status.clone()
+        };
+        let first = status.components.keys().next().expect("a component").clone();
+        let failed = BuildError::Rejected("refused".into());
+        let (done, none) = (switch(Stage::Done(Ok(()))), BTreeMap::new());
+        let of = |status: Option<&Status>, switch: Option<&Switch>, builds: &BTreeMap<_, _>| {
+            Standing::of(&declaration, &GUEST, status, switch, builds)
+        };
+        let standings = [
+            of(Some(&status), Some(&done), &build(BuildStage::Done(Err(failed.clone())))),
+            of(Some(&status), Some(&switch(Stage::Done(Err(SwitchError::Unconfirmed)))), &none),
+            of(Some(&status), Some(&switch(Stage::Confirming)), &none),
+            of(Some(&status), None, &build(BuildStage::Building)),
+            of(Some(&status), None, &none),
+            of(None, Some(&done), &none),
+            of(Some(&applying), Some(&done), &none),
+            of(Some(&loading), Some(&done), &none),
+            of(Some(&status), Some(&done), &none),
+        ];
+        let expected = [
+            Standing::Unbuilt { path: system.path.clone(), reason: failed },
+            Standing::Reverted(SwitchError::Unconfirmed),
+            Standing::Switching(Stage::Confirming),
+            Standing::Building(system.path.clone()),
+            Standing::Fetching,
+            Standing::Silent,
+            Standing::Applying(None),
+            Standing::Waiting { component: first, state: State::Loading },
+            Standing::Runs,
+        ];
+        assert_eq!(standings, expected);
+    }
+
+    #[test]
+    fn logs_select_a_hosts_lines_between_two_times() {
+        let since: Timestamp = "2026-12-01T00:00:00Z".parse().expect("a timestamp");
+        let hour = SignedDuration::from_hours(1);
+        let (until, now) = (since + hour, since + hour * 2);
+        let query = Query {
+            host: GUEST,
+            component: None,
+            since: Some(Moment::At(since)),
+            until: Some(Moment::Ago(hour)),
+            follow: false,
+        };
+        let line = Diagnostic {
+            host: GUEST,
+            component: SITE,
+            line: "listening".into(),
+        };
+        let other = Diagnostic { host: CLOUD, ..line.clone() };
+        let second = SignedDuration::from_secs(1);
+        let times = [since - second, since, until, until + second];
+        let selected = times.map(|time| query.selects(&line, time, now));
+        assert_eq!(selected, [false, true, true, false]);
+        assert!(!query.selects(&other, since, now));
+    }
+}

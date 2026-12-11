@@ -141,3 +141,30 @@ impl From<Failure> for Error {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_unanswered_log_is_transient() {
+        let topic = TopicName::from_static("test:notes@1");
+        let errors = [
+            Error::Conflict {
+                index: 0,
+                newest: None,
+            },
+            Error::PermissionDenied {
+                author: Principal::Anonymous,
+                topic,
+                how: Use::Produce,
+            },
+            Error::unavailable("no log host answered"),
+            Error::Rejected(String::from("refused")),
+            Error::Decode(postcard::Error::DeserializeBadEncoding),
+            Error::Store(io::Error::other("failed")),
+        ];
+        let transient = errors.map(|error| error.is_transient());
+        assert_eq!(transient, [false, false, true, false, false, false]);
+    }
+}

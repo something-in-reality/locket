@@ -52,3 +52,46 @@ pub(crate) fn making<'a>(
 ) -> Option<&'a Built> {
     declaration.builds(host).find(|built| built.path == *path)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use locket::schema::Error::{Reject, Retry};
+    use locket::schema::nix::{BuildError, Exited};
+    use schema_test::declaration::Platform;
+    use schema_test::test::{CLOUD, GUEST, built, declaration, path};
+
+    use super::*;
+
+    #[test]
+    fn a_store_answers_retry_while_building_and_reject_once_failed() {
+        let declaration = declaration();
+        let made = declaration.hosts[&CLOUD].system.clone().expect("a system");
+        let build = |stage| Build {
+            derivation: made.derivation.path.clone(),
+            serial: declaration.serial,
+            stage,
+        };
+        let failed = BuildError::Exited(Exited {
+            program: "nix".to_owned(),
+            status: 1,
+            output: String::new(),
+        });
+        let answer = |path: &StorePath, stage: Option<BuildStage>| {
+            unserved(&declaration, GUEST.as_str(), path, stage.map(build).as_ref())
+        };
+        assert_matches!(answer(&made.path, None), Retry(_));
+        assert_matches!(answer(&made.path, Some(BuildStage::Building)), Retry(_));
+        assert_matches!(answer(&made.path, Some(BuildStage::Done(Ok(())))), Retry(_));
+        assert_matches!(answer(&made.path, Some(BuildStage::Done(Err(failed)))), Reject(_));
+        assert_matches!(answer(&path("unmade"), None), Reject(_));
+    }
+
+    #[test]
+    fn a_build_realises_with_nixs_own_substituters() {
+        let derivation = built("site", Platform::Aarch64Linux).derivation;
+        let realised = format!("{}^*", derivation.path);
+        assert_eq!(arguments(&derivation), ["build", "--no-link", &realised]);
+    }
+}

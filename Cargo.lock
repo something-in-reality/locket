@@ -3064,6 +3064,7 @@ dependencies = [
  "tokio",
  "wasip3",
  "wit-bindgen",
+ "wit-parser 0.264.0",
 ]
 
 [[package]]
@@ -3115,6 +3116,7 @@ dependencies = [
  "serde_with",
  "thiserror 2.0.21",
  "toml",
+ "wit-parser 0.264.0",
 ]
 
 [[package]]
@@ -3128,6 +3130,7 @@ dependencies = [
  "ruzstd",
  "serde",
  "serde_json",
+ "tokio",
  "toml",
  "wasip3",
 ]
@@ -3157,6 +3160,8 @@ dependencies = [
  "locket-provider",
  "log 1.0.0",
  "net",
+ "postcard-schema",
+ "proxy-header",
  "rand",
  "rcgen",
  "rustls",

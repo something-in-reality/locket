@@ -348,3 +348,138 @@ pub(crate) fn units(shown: &str) -> BTreeMap<String, Shown> {
     });
     shown.collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use locket::schema::nix::Stage::{Confirming, Done, Fetching, Rebooting, Switching};
+    use schema_test::test::path;
+
+    use super::*;
+
+    /// The boot the host runs as each round begins.
+    const BOOT: &str = "boot-1";
+
+    /// Returns the system switched to.
+    fn new() -> StorePath {
+        path("system-new")
+    }
+
+    /// Returns what a round observes of a host that runs and boots `system-old`, holds the
+    /// system switched to, and runs no unit of a switch, in a boot not counted.
+    fn observed() -> Observed {
+        Observed {
+            current: path("system-old"),
+            profile: path("system-old"),
+            boot_id: BOOT.to_owned(),
+            fetched: true,
+            reboots: false,
+            timer: Unit::Inactive,
+            revert: Unit::Inactive,
+            activation: Unit::Inactive,
+            boot: Assessment::Clean,
+            confirmed: Unit::Inactive,
+        }
+    }
+
+    #[test]
+    fn a_system_changing_linux_or_a_filesystem_is_booted_into() {
+        let observed = Observed {
+            reboots: true,
+            ..observed()
+        };
+        let rebooting = Rebooting {
+            boot_id: BOOT.to_owned(),
+        };
+        assert_eq!(next(&new(), Some(&Fetching), &observed), Step::Publish(rebooting));
+    }
+
+    #[test]
+    fn any_other_system_is_tried_in_place_under_a_timer() {
+        assert_eq!(next(&new(), Some(&Fetching), &observed()), Step::Try);
+        let armed = Observed {
+            timer: Unit::Active,
+            ..observed()
+        };
+        assert_eq!(next(&new(), Some(&Fetching), &armed), Step::Publish(Switching));
+    }
+
+    #[test]
+    fn a_failed_activation_is_reverted_at_once() {
+        let failed = Observed {
+            timer: Unit::Active,
+            activation: Unit::Failed("exit-code".to_owned()),
+            ..observed()
+        };
+        assert_eq!(next(&new(), Some(&Switching), &failed), Step::Revert);
+        let reverted = Observed {
+            timer: Unit::Inactive,
+            ..failed
+        };
+        let error = SwitchError::Activation {
+            result: "exit-code".to_owned(),
+        };
+        let published = Step::Publish(Done(Err(error)));
+        assert_eq!(next(&new(), Some(&Switching), &reverted), published);
+    }
+
+    #[test]
+    fn a_reboot_not_yet_taken_is_taken_again() {
+        let rebooting = Rebooting {
+            boot_id: BOOT.to_owned(),
+        };
+        let boot = Step::Boot {
+            previous: path("system-old"),
+        };
+        assert_eq!(next(&new(), Some(&rebooting), &observed()), boot);
+    }
+
+    #[test]
+    fn a_fallen_back_boot_restores_the_profile_and_fails() {
+        let rebooting = Rebooting {
+            boot_id: "boot-0".to_owned(),
+        };
+        let fallen = Observed {
+            profile: new(),
+            ..observed()
+        };
+        assert_eq!(next(&new(), Some(&rebooting), &fallen), Step::Restore);
+        let runs = SwitchError::Runs {
+            current: path("system-old"),
+        };
+        let published = Step::Publish(Done(Err(runs)));
+        assert_eq!(next(&new(), Some(&rebooting), &observed()), published);
+    }
+
+    #[test]
+    fn confirming_in_place_disarms_and_installs_the_entry() {
+        let trial = Observed {
+            current: new(),
+            timer: Unit::Active,
+            ..observed()
+        };
+        assert_eq!(next(&new(), Some(&Confirming), &trial), Step::Stop);
+        let disarmed = Observed {
+            timer: Unit::Inactive,
+            ..trial
+        };
+        let commit = Step::Commit {
+            previous: path("system-old"),
+        };
+        assert_eq!(next(&new(), Some(&Confirming), &disarmed), commit);
+    }
+
+    #[test]
+    fn a_counted_boot_is_confirmed_before_any_step() {
+        let counted = Observed {
+            boot: Assessment::Indeterminate,
+            ..observed()
+        };
+        let rebooting = Rebooting {
+            boot_id: "boot-0".to_owned(),
+        };
+        let stages = [Fetching, Switching, rebooting, Confirming, Done(Ok(()))].map(Some);
+        let steps = [None].into_iter().chain(stages);
+        let steps: Vec<Step> = steps.map(|stage| next(&new(), stage.as_ref(), &counted)).collect();
+        assert_eq!(steps, [const { Step::Confirm }; 6]);
+    }
+}

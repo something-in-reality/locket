@@ -456,3 +456,46 @@ fn package(path: &Path) -> Result<Vec<(String, String)>> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use manifest::Files;
+    use schema::Name;
+
+    use super::{New, Unwritten, decide};
+
+    #[test]
+    fn new_writes_a_locket_a_chain_member_or_a_chain() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let [empty, single, chained, unnamed] =
+            ["home", "single", "chained", "Not A Name"].map(|name| directory.path().join(name));
+        for made in [&empty, &single, &chained.join(Files::CHAIN), &unnamed] {
+            std::fs::create_dir_all(made).expect("a directory");
+        }
+        std::fs::write(single.join(Files::LOCKET), "").expect("a locket's file");
+        let [home, web, chain] = ["home", "web", "chain"].map(Name::from_static);
+        let decided = [
+            decide(&empty, None),
+            decide(&empty, Some(web.clone())),
+            decide(&empty, Some(chain.clone())),
+            decide(&single, Some(chain.clone())),
+            decide(&single, Some(web.clone())),
+            decide(&chained, Some(web.clone())),
+            decide(&chained, None),
+            decide(&chained, Some(chain)),
+            decide(&unnamed, None),
+        ];
+        let expected = [
+            Ok(New::Single(home)),
+            Ok(New::Single(web.clone())),
+            Err(Unwritten::Empty),
+            Ok(New::Chain),
+            Err(Unwritten::Single),
+            Ok(New::Chained(web)),
+            Err(Unwritten::Unnamed),
+            Err(Unwritten::Chained),
+            Err(Unwritten::Invalid("Not A Name".into())),
+        ];
+        assert_eq!(decided, expected);
+    }
+}

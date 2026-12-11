@@ -97,3 +97,23 @@ fn written<E: From<io::Error>>(
     File::open(directory)?.sync_all()?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+
+    use super::*;
+
+    #[test]
+    fn a_failed_write_leaves_the_old_file() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("file");
+        write(&path, 0o600, |file| file.write_all(b"old")).expect("the first write");
+        let failed = write(&path, 0o600, |file| {
+            file.write_all(b"new")?;
+            Err(io::Error::other("the fill failed"))
+        });
+        assert_eq!(failed.map_err(|error| error.kind()), Err(io::ErrorKind::Other));
+        assert_eq!(fs::read(&path).expect("the file"), b"old");
+    }
+}

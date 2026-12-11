@@ -138,3 +138,43 @@ pub(crate) fn brought(host: &Name, brought: &Result<StorePath, nix::Error>) -> L
         ),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+
+    use manifest::{Locket, Read};
+    use schema::declaration::Platform;
+    use schema::test::LAPTOP;
+
+    use super::brought_in;
+    use crate::{Machine, Refusal, Release};
+
+    /// The canonical locket's `locket.toml`, in which `laptop` is a Mac a person brings.
+    const LOCKET: &str = include_str!("../../../tests/locket/locket.toml");
+
+    #[test]
+    fn a_mac_is_brought_in_only_on_its_platform() {
+        let table: toml::Table = LOCKET.parse().expect("the locket's TOML");
+        let stated = serde_json::to_value(table).expect("JSON");
+        let read = Read { file: "locket.toml".into(), stated };
+        let locket = Locket::parse("test", &read).expect("the locket");
+        let release = Release { components: PathBuf::new(), flake: None };
+        let mac = Machine {
+            name: "laptop".into(),
+            system: "aarch64-darwin".into(),
+            ..Machine::this(release, PathBuf::new())
+        };
+        let linux = Machine { system: "aarch64-linux".into(), ..mac.clone() };
+        let (none, reported) = (BTreeSet::new(), BTreeSet::from([LAPTOP]));
+        assert_matches!(brought_in(&locket, &mac, &none), Ok(Some(host)) if *host == LAPTOP);
+        assert_matches!(
+            brought_in(&locket, &linux, &none),
+            Err(Refusal::Platform { host, stated: Platform::Aarch64Darwin, machine })
+                if host == LAPTOP && machine == "aarch64-linux"
+        );
+        assert_matches!(brought_in(&locket, &mac, &reported), Ok(None));
+    }
+}

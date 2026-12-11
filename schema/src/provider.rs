@@ -398,3 +398,44 @@ pub fn diff(stated: Vec<Resource>, held: Vec<Resource>) -> Vec<Change> {
 fn named(a: &Resource, b: &Resource) -> bool {
     a.kind == b.kind && a.name == b.name
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Change, Resource, Update, diff};
+
+    #[test]
+    fn diff_creates_updates_and_deletes_by_kind_and_name() {
+        let thing = |kind: &str, name: &str, state: &str| Resource {
+            kind: kind.into(),
+            name: name.into(),
+            state: state.into(),
+        };
+        let stated = vec![thing("setting", "ipv6", "on"), thing("setting", "ssl", "strict")];
+        let held = vec![thing("setting", "ssl", "full"), thing("record", "ipv6", "on")];
+        let changes = [
+            Change::Create(thing("setting", "ipv6", "on")),
+            Change::Update(Update {
+                from: thing("setting", "ssl", "full"),
+                to: thing("setting", "ssl", "strict"),
+            }),
+            Change::Delete(thing("record", "ipv6", "on")),
+        ];
+        assert_eq!(diff(stated, held), changes);
+    }
+
+    #[test]
+    fn diff_changes_only_the_differing_of_one_name() {
+        let record = |address: &str| Resource {
+            kind: "record".into(),
+            name: "example.org A".into(),
+            state: address.into(),
+        };
+        let stated = ["192.0.2.1", "192.0.2.2", "192.0.2.3"].map(record).to_vec();
+        let held = ["192.0.2.9", "192.0.2.2", "192.0.2.1"].map(record).to_vec();
+        let update = Update {
+            from: record("192.0.2.9"),
+            to: record("192.0.2.3"),
+        };
+        assert_eq!(diff(stated, held), [Change::Update(update)]);
+    }
+}

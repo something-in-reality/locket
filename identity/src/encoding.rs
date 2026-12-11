@@ -84,3 +84,20 @@ pub trait Format: Serialize + DeserializeOwned {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use super::*;
+    use crate::fixture;
+    use crate::{Root, Sealed};
+
+    #[test]
+    fn an_encoding_of_another_version_is_refused() {
+        let mut bytes = fixture::seed::<Root>([7; 32]).seal(&[], b"value").encode();
+        bytes[0] += 1;
+        let read = Sealed::decode(&bytes);
+        assert_matches!(read, Err(Error::Version { format: "sealed bytes", found: 2, expected: 1 }));
+    }
+}

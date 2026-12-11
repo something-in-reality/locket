@@ -593,6 +593,7 @@ fn derive<const N: usize>(context: &'static str, material: &[&[u8]]) -> Zeroizin
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::collections::BTreeSet;
 
     use iroh_base::PublicKey;
@@ -689,5 +690,39 @@ mod tests {
             let read = Seed::<Root>::from_words(&root.words()).expect("the words");
             prop_assert_eq!(read.as_bytes(), &bytes);
         }
+    }
+
+    #[test]
+    fn every_key_derives_from_the_root_by_name() {
+        let id = |locket: &str, host: &str| {
+            let locket = fixture::known_root().child(&name(locket));
+            locket.child(&name(host)).component(&name("runner")).id()
+        };
+        assert_eq!(id("dev", "dev-3"), id("dev", "dev-3"));
+        assert_ne!(id("dev", "dev-3"), id("dev", "dev-4"));
+        assert_ne!(id("dev", "dev-3"), id("prod", "dev-3"));
+    }
+
+    #[test]
+    fn a_seed_of_another_level_derives_another_key() {
+        let ids = [
+            *fixture::seed::<Root>([7; 32]).id().as_bytes(),
+            *fixture::seed::<Locket>([7; 32]).id().as_bytes(),
+            *fixture::seed::<Host>([7; 32]).id().as_bytes(),
+            *fixture::seed::<Component>([7; 32]).id().as_bytes(),
+        ];
+        assert_eq!(BTreeSet::from(ids).len(), ids.len());
+    }
+
+    #[test]
+    fn the_key_round_trips_through_24_words() {
+        let root = fixture::known_root();
+        let words = root.words();
+        let read = Seed::<Root>::from_words(&words).expect("the key's words");
+        assert_eq!(read.id(), root.id());
+        let mut swapped: Vec<&str> = words.split(' ').collect();
+        swapped.swap(0, 1);
+        let read = Seed::<Root>::from_words(&swapped.join(" "));
+        assert_matches!(read, Err(Error::Mnemonic(Mnemonic::Checksum)));
     }
 }

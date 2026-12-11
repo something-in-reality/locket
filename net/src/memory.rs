@@ -431,3 +431,32 @@ impl<T: AsyncWrite + ?Sized> AsyncWrite for Cut<T> {
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use identity::SecretKey;
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_partition_ends_streams_in_flight_with_an_error() {
+        let network = Network::new(0);
+        let a = network.endpoint(SecretKey::from_bytes(&[1; 32]).public());
+        let b = network.endpoint(SecretKey::from_bytes(&[2; 32]).public());
+        let streams: Vec<BoxStream<'static, schema::Result<Bytes>>> =
+            vec![Box::pin(futures::stream::pending())];
+        let called = a.call(b.id(), Message { value: Vec::new(), streams });
+        let partitioned = async {
+            let Some(Incoming::Message { mut message, answer, .. }) = b.accept().await else {
+                panic!("a message arrives");
+            };
+            network.partition(a.id(), b.id());
+            (message.streams.remove(0).next().await, answer)
+        };
+        let (called, (ended, _answer)) = tokio::join!(called, partitioned);
+        assert_matches!(ended, Some(Err(schema::Error::Retry(_))));
+        assert_matches!(called, Err(Error::Unreachable { peer }) if peer == b.id());
+    }
+}
