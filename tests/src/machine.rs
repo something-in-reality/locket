@@ -357,6 +357,7 @@ impl Machine {
                     tokio::time::sleep(period).await;
                     if let Some(held) = elapsing.upgrade() {
                         let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
+                        held.timer = None;
                         revert(&mut held);
                     }
                 });
@@ -376,9 +377,9 @@ impl Machine {
     }
 }
 
-/// Reverts `held` to the system its profile names, and stops the rollback's timer.
+/// Reverts `held` to the system its profile names, as the rollback's service does; the timer
+/// stays armed until it elapses or is stopped.
 fn revert(held: &mut Held) {
-    held.timer = None;
     let profile = held.state.profile.clone();
     held.state.current = profile.clone();
     held.ops.push(Op::Reverted(profile));

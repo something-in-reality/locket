@@ -616,22 +616,3 @@ impl Default for Loopback {
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_endpoint_s_relays_are_iroh_s_and_the_locket_s() {
-        let relay: RelayUrl = "https://relay.example.org".parse().expect("a relay's URL");
-        let default = iroh::endpoint::default_relay_mode().relay_map();
-        let mut expected: Vec<RelayUrl> = default.urls();
-        expected.push(relay.clone());
-        expected.sort();
-        let mut urls: Vec<RelayUrl> = relays(Some(&relay)).urls();
-        urls.sort();
-        assert_eq!(urls, expected);
-        assert!(!default.is_empty());
-        assert_eq!(relays(None), default);
-    }
-}

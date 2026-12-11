@@ -383,18 +383,3 @@ impl Kind for Bindings {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // A pool's id is the locket's id cut to Google's 32 characters, and the same for the locket.
-    #[test]
-    fn a_pool_s_id_is_the_locket_s_id_cut_to_32_characters() {
-        let home = Locket::home();
-        assert_eq!(id(&home).len(), LONGEST);
-        assert!(id(&home).starts_with("locket-"));
-        assert_eq!(id(&home), id(&Locket::home()));
-        assert_ne!(id(&home), id(&Locket::work()));
-    }
-}

@@ -201,6 +201,16 @@ impl Nix {
         add(&mut state, machine, paths);
     }
 
+    /// States `path` as a build whose WebAssembly is the file `wasm`, and adds it to the store
+    /// of each of `machines`.
+    pub(crate) fn install(&self, path: &StorePath, wasm: PathBuf, machines: &[Name]) {
+        let mut state = self.state();
+        state.contents.insert(path.clone(), Content::App(wasm));
+        for machine in machines {
+            add(&mut state, machine, [path.clone()]);
+        }
+    }
+
     /// Empties the store of `machine` and forgets its roots, as a machine made again.
     pub(crate) fn forget(&self, machine: &Name) {
         let mut state = self.state();

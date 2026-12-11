@@ -133,6 +133,3 @@ fn sshd_config(directory: &Path, root: bool) -> String {
         .map(|line| format!("{line}\n"))
         .collect()
 }
-
-#[cfg(test)]
-mod tests;

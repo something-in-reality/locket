@@ -140,38 +140,3 @@ pub fn token(key: &SigningKey, claims: &Claims) -> String {
     let signature = URL_SAFE_NO_PAD.encode(sign(key, signed.as_bytes()));
     format!("{signed}.{signature}")
 }
-
-#[cfg(test)]
-mod tests {
-    use p256::ecdsa::signature::Verifier as _;
-
-    use super::*;
-    use crate::{Root, Seed};
-
-    fn key() -> SigningKey {
-        let root = Seed::<Root>::from_hex(&"07".repeat(32)).expect("a seed");
-        root.child(&"home".parse().expect("a name")).p256_key()
-    }
-
-    // A token's signature is ES256's over its header and claims, by the key its JWK states.
-    #[test]
-    fn a_token_is_signed_by_the_key_its_jwk_states() {
-        let key = key();
-        let claims = Claims::new("i".into(), "operator".into(), "a".into(), 10);
-        let token = token(&key, &claims);
-        let (signed, signature) = token.rsplit_once('.').expect("three parts");
-        let signature = URL_SAFE_NO_PAD.decode(signature).expect("base64url");
-        let signature = Signature::from_slice(&signature).expect("r and s");
-        assert!(
-            key.verifying_key()
-                .verify(signed.as_bytes(), &signature)
-                .is_ok()
-        );
-        let claims = signed.split('.').nth(1).expect("claims");
-        let claims: serde_json::Value =
-            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims).expect("base64url"))
-                .expect("JSON");
-        assert_eq!(claims["exp"], 10 + LIFETIME);
-        assert_eq!(claims["sub"], "operator");
-    }
-}

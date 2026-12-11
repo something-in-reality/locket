@@ -75,31 +75,3 @@ pub fn read(held: &Resource, stated: &Resource) -> Resource {
         _ => held.clone(),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    // An object is compared by the fields stated; a field the answer lacks is as stated; a number
-    // by its value.
-    #[test]
-    fn a_held_state_is_read_as_the_file_states_it() {
-        let held = json!({ "a": 1.0, "b": "x", "c": { "d": true, "e": 2 }, "f": [1, 2] });
-        let stated = json!({ "a": 1, "c": { "d": true }, "g": "y", "f": [1, 2] });
-        assert_eq!(
-            as_stated(&held, &stated),
-            json!({ "a": 1, "c": { "d": true }, "g": "y", "f": [1, 2] })
-        );
-        assert_eq!(as_stated(&json!("on"), &json!("off")), json!("on"));
-    }
-
-    // A thing is read as the stated thing reads it, whatever the order of its fields.
-    #[test]
-    fn a_held_thing_reads_as_its_stated_thing() {
-        let stated = resource("setting", "ssl", &json!({ "a": 1, "b": 2 }));
-        let held = resource("setting", "ssl", &json!({ "b": 2, "c": 3, "a": 1.0 }));
-        assert_eq!(read(&held, &stated), stated);
-    }
-}

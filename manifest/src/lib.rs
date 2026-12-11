@@ -152,6 +152,3 @@ fn refused(file: &str, path: &serde_path_to_error::Path, message: String) -> Err
         message,
     }
 }
-
-#[cfg(test)]
-mod tests;

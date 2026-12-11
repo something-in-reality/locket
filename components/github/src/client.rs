@@ -132,22 +132,3 @@ impl Client {
         answer.success(wire::reason).map(drop)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_next_page_is_the_link_of_rel_next() {
-        let link = "<https://api.github.com/orgs/a/repos?page=2>; rel=\"next\", \
-                    <https://api.github.com/orgs/a/repos?page=5>; rel=\"last\"";
-        assert_eq!(
-            next(link).as_deref(),
-            Some("https://api.github.com/orgs/a/repos?page=2")
-        );
-        assert_eq!(
-            next("<https://api.github.com/x?page=1>; rel=\"prev\""),
-            None
-        );
-    }
-}

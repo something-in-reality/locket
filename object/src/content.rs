@@ -235,26 +235,3 @@ impl Stream for Verified {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Whole content that is not the content its hash names ends with an error; a part is not
-    // verified.
-    #[tokio::test]
-    async fn whole_content_is_verified_against_its_hash() {
-        let object = Object {
-            hash: Hash::of(b"locket"),
-            size: 6,
-        };
-        let chunks =
-            |bytes: &'static [u8]| futures::stream::iter([Ok(Bytes::from_static(bytes))]).boxed();
-        let read: Vec<_> = verified(chunks(b"locket"), &object, (0, 6)).collect().await;
-        assert!(read.iter().all(Result::is_ok));
-        let read: Vec<_> = verified(chunks(b"lockex"), &object, (0, 6)).collect().await;
-        assert!(read.last().is_some_and(Result::is_err));
-        let read: Vec<_> = verified(chunks(b"ocke"), &object, (1, 4)).collect().await;
-        assert!(read.iter().all(Result::is_ok));
-    }
-}

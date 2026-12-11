@@ -16,13 +16,13 @@ pub const ZONE: &str = "example.org";
 pub const PROJECT: &str = "acme";
 
 /// The Google Cloud project's number, by which IAM names it.
-pub const NUMBER: &str = "123456789";
+pub(crate) const NUMBER: &str = "123456789";
 
 /// The address Compute Engine assigns an instance.
 pub const ADDRESS: &str = "203.0.113.7";
 
 /// The private key of the test's service account, made for the test alone.
-pub const SERVICE_ACCOUNT_KEY: &str = "-----BEGIN PRIVATE KEY-----
+pub(crate) const SERVICE_ACCOUNT_KEY: &str = "-----BEGIN PRIVATE KEY-----
 MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDZWtayhqClF476
 aAQcWPIO39lTG3xov4fwStgAeRUdHVP/YmIaT/TQakxV/N6DU54IUaChSucUnTsk
 KYrH57NmXjCgGOcQ9f3jnNu53V/cKzphQINaf4rYTH828235AgKBbgLYSVEQbgs4
@@ -53,24 +53,24 @@ azpueuQeP1OuG2kUfkNrjnypq+e8XkIlTnFTUB1fbj7SqtRIlbP1KxiDo8kTgmGv
 ";
 
 /// The size of the image's disk.
-pub const DISK: usize = 4 << 20;
+pub(crate) const DISK: usize = 4 << 20;
 
 /// Returns an answer of `status` whose body is `body`.
-pub fn answer(status: StatusCode, body: &Value) -> http::Response<Bytes> {
+pub(crate) fn answer(status: StatusCode, body: &Value) -> http::Response<Bytes> {
     let mut response = http::Response::new(Bytes::from(body.to_string()));
     *response.status_mut() = status;
     response
 }
 
 /// Returns an answer of `status` with no body.
-pub fn empty(status: StatusCode) -> http::Response<Bytes> {
+pub(crate) fn empty(status: StatusCode) -> http::Response<Bytes> {
     let mut response = http::Response::new(Bytes::new());
     *response.status_mut() = status;
     response
 }
 
 /// Returns `request`'s body as JSON, or null.
-pub fn body(request: &http::Request<Bytes>) -> Value {
+pub(crate) fn body(request: &http::Request<Bytes>) -> Value {
     serde_json::from_slice(request.body()).unwrap_or_default()
 }
 
@@ -122,7 +122,7 @@ impl Cloudflare {
     }
 
     /// Answers `request` as Cloudflare's API does.
-    pub fn answer(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
+    pub(crate) fn answer(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
         let path = request
             .uri()
             .path()
@@ -284,7 +284,7 @@ pub struct Google {
 }
 
 /// Returns Compute Engine's answer that an operation is done.
-pub fn done() -> http::Response<Bytes> {
+pub(crate) fn done() -> http::Response<Bytes> {
     let link = format!(
         "https://compute.googleapis.com/compute/v1/projects/{PROJECT}/global/operations/operation-1"
     );
@@ -330,7 +330,7 @@ fn invalid(message: &str) -> http::Response<Bytes> {
 }
 
 /// Returns Google's answer that `what` is absent.
-pub fn absent(what: &str) -> http::Response<Bytes> {
+pub(crate) fn absent(what: &str) -> http::Response<Bytes> {
     answer(
         StatusCode::NOT_FOUND,
         &json!({ "error": { "code": 404, "message": format!("{what} was not found") } }),
@@ -339,7 +339,7 @@ pub fn absent(what: &str) -> http::Response<Bytes> {
 
 impl Google {
     /// Answers `request` as Google's APIs do.
-    pub fn answer(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
+    pub(crate) fn answer(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
         let (host, path) = (
             request.uri().host().unwrap_or_default(),
             request.uri().path(),
@@ -812,7 +812,7 @@ impl Github {
     }
 
     /// Answers `request` as GitHub's REST API does.
-    pub fn answer(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
+    pub(crate) fn answer(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
         let path = request.uri().path().trim_start_matches('/').to_owned();
         let method = request.method().clone();
         self.requests.push((method.clone(), path.clone()));
@@ -945,7 +945,7 @@ impl Github {
 }
 
 /// Returns a zstd frame of `disk` in raw blocks, stating its size, as an image is.
-pub fn frame(disk: &[u8]) -> Vec<u8> {
+pub(crate) fn frame(disk: &[u8]) -> Vec<u8> {
     let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0xe0];
     frame.extend((disk.len() as u64).to_le_bytes());
     let blocks: Vec<&[u8]> = disk.chunks(1 << 16).collect();
@@ -959,7 +959,7 @@ pub fn frame(disk: &[u8]) -> Vec<u8> {
 }
 
 /// Returns a raw GPT disk of [`DISK`] bytes whose ESP is a FAT volume holding `EFI/BOOT`.
-pub fn disk() -> Vec<u8> {
+pub(crate) fn disk() -> Vec<u8> {
     let mut disk = Cursor::new(vec![0; DISK]);
     let table = gpt::GptConfig::new().writable(true);
     let mut table = table.create_from_device(&mut disk, None).expect("a table");

@@ -81,31 +81,3 @@ fn holds(path: &Path, contents: &[u8], mode: u32) -> io::Result<bool> {
     file.take(length).read_to_end(&mut held)?;
     Ok(*held == contents)
 }
-
-#[cfg(test)]
-mod tests {
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-
-    use super::*;
-
-    // A file is replaced only if its contents or mode differ.
-    #[test]
-    fn write_replaces_a_file_only_when_it_differs() {
-        let directory = tempfile::tempdir().expect("a directory");
-        let path = directory.path().join("key");
-        let file = || std::fs::metadata(&path).expect("the file");
-        write(&path, b"a key", 0o600).expect("a write");
-        let first = file().ino();
-        write(&path, b"a key", 0o600).expect("the same again");
-        assert_eq!(file().ino(), first);
-
-        write(&path, b"b key", 0o600).expect("other contents");
-        let second = file().ino();
-        assert_ne!(second, first);
-        assert_eq!(std::fs::read(&path).expect("the contents"), b"b key");
-
-        write(&path, b"b key", 0o644).expect("another mode");
-        assert_ne!(file().ino(), second);
-        assert_eq!(file().permissions().mode() & 0o777, 0o644);
-    }
-}

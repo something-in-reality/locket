@@ -322,44 +322,11 @@ pub const fn schema_hash<T: Schema + ?Sized>() -> [u8; 8] {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
 
     use expect_test::expect;
 
     use super::*;
 
-    #[test]
-    fn a_principal_is_written_and_parsed() {
-        let principals = [
-            Principal::Component(Placement {
-                component: Name::from_static("log"),
-                host: Name::from_static("exeter"),
-            }),
-            Principal::Operator,
-            Principal::Anonymous,
-        ];
-        for principal in principals {
-            assert_eq!(
-                principal.to_string().parse::<Principal>().ok(),
-                Some(principal)
-            );
-        }
-        for invalid in ["person:alice@example.org", "host:exeter", "component:log"] {
-            assert!(invalid.parse::<Principal>().is_err(), "{invalid}");
-        }
-    }
-
-    #[test]
-    fn decoding_refuses_bytes_after_the_value() {
-        assert_eq!(decode::<u8>(&encode(&7u8)).ok(), Some(7));
-        assert!(decode::<u8>(&encode(&(7u8, 8u8))).is_err());
-    }
-
-    #[test]
-    fn each_of_locket_s_topics_is_kept_once() {
-        let topics: BTreeSet<TopicName> = retention().into_iter().map(|(topic, _)| topic).collect();
-        assert_eq!(topics.len(), retention().len());
-    }
 
     #[test]
     fn schemas() {

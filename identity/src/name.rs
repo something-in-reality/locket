@@ -213,18 +213,6 @@ mod tests {
         ]
     }
 
-    // A label may begin with a digit (RFC 1123); a dash at either end, a dot, an uppercase letter
-    // and an underscore are refused.
-    #[test]
-    fn a_label_may_begin_with_a_digit() {
-        for text in ["012", "0", "3-dev", "9a", "dev-3"] {
-            assert_eq!(text.parse::<Name>().expect(text).as_str(), text);
-        }
-        for text in ["-12", "12-", "0.1", "0A", "0_1", ""] {
-            let parsed = text.parse::<Name>();
-            assert!(matches!(parsed, Err(Error::Value { .. })), "{text:?}");
-        }
-    }
 
     proptest! {
         #[test]

@@ -40,10 +40,12 @@ use log::{Item, Offset};
 use manifest::{Evaluated, Evaluation, Keys, SecretFile};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
-use schema::declaration::{Declaration, Signed};
+use schema::declaration::{Component, Declaration, Grants, Platform, Setting, Signed, Source, World};
 use schema::kernel::{Diagnostic, State};
+use schema::log::Record;
 use schema::native::{self, Request};
-use schema::{Event, Name, Placement};
+use schema::nix::{Build, Stage, StorePath, Switch};
+use schema::{Event, Name, Placement, Principal, TopicName};
 use tokio_util::task::AbortOnDropHandle;
 
 pub use expect_test::{Expect, expect};
@@ -102,7 +104,7 @@ pub fn seeds() -> Vec<u64> {
 ///
 /// Panics where loopback has no free port.
 #[must_use]
-pub fn free() -> u16 {
+pub(crate) fn free() -> u16 {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a free port");
     listener.local_addr().expect("a bound address").port()
 }
@@ -295,6 +297,14 @@ impl Builder {
         });
         nix.root(&operator_machine, command.clone());
         let operator = operator(&hosts, &root, &files, &operator_machine, &command).await;
+        // The images a deploy realises, where a provider of the release reads them.
+        let images = command.join("state/operator/images");
+        if images.is_dir() {
+            let disk = vendors::frame(&vendors::disk());
+            for platform in [Platform::Aarch64Linux, Platform::X86_64Linux] {
+                std::fs::write(images.join(manifest::image(platform)), &disk).expect("an image");
+            }
+        }
         let sim = Sim {
             seed,
             root,
@@ -314,7 +324,7 @@ impl Builder {
                 sim.hosts.start(host).await;
             }
         } else {
-            let declaration = sim.state();
+            let declaration = sim.stated();
             for host in &every {
                 let apps = declaration.components.values();
                 let apps = apps.filter(|component| component.runs_on(host.as_str()));
@@ -494,7 +504,7 @@ fn released(release: &Path, components: Option<&[String]>, https: u16, http: u16
 ///
 /// Panics where `components/` does not read.
 #[must_use]
-pub fn release_components() -> Vec<String> {
+fn release_components() -> Vec<String> {
     let components = workspace().join("components");
     let entries = std::fs::read_dir(&components)
         .unwrap_or_else(|error| panic!("`{}` does not read: {error}", components.display()));
@@ -561,6 +571,43 @@ fn copy(from: &Path, to: &Path) {
         } else {
             std::fs::copy(&path, &target).expect("the file is copied");
         }
+    }
+}
+
+/// Returns the file of the kernel's built guest `guest`.
+fn guest_wasm(guest: &str) -> PathBuf {
+    workspace()
+        .join("kernel/guests/target/wasm32-wasip3/release")
+        .join(format!("guest_{}.wasm", guest.replace('-', "_")))
+}
+
+/// Returns the world of the component in the file `wasm`: each interface it imports and exports
+/// that holds a function, but `wasi:cli`, `wasi:clocks` and `wasi:random`, which the kernel
+/// serves to every component.
+///
+/// # Panics
+///
+/// Panics where the file does not read or is no component.
+fn world_of(wasm: &Path) -> World {
+    use wit_parser::decoding::{DecodedWasm, decode};
+    use wit_parser::{WorldItem, WorldKey};
+    let bytes = std::fs::read(wasm)
+        .unwrap_or_else(|error| panic!("`{}` is not built: {error}", wasm.display()));
+    let DecodedWasm::Component(resolve, world) = decode(&bytes).expect("a component") else {
+        panic!("`{}` is no component", wasm.display());
+    };
+    let served = ["wasi:cli/", "wasi:clocks/", "wasi:random/"];
+    let world = &resolve.worlds[world];
+    let named = |(key, item): (&WorldKey, &WorldItem)| match item {
+        WorldItem::Interface { id, .. } if !resolve.interfaces[*id].functions.is_empty() => {
+            let name = resolve.name_world_key(key);
+            (!served.iter().any(|package| name.starts_with(package))).then_some(name)
+        }
+        _ => None,
+    };
+    World {
+        imports: world.imports.iter().filter_map(named).collect(),
+        exports: world.exports.iter().filter_map(named).collect(),
     }
 }
 
@@ -645,7 +692,7 @@ impl Sim {
 
     /// Returns the declaration the files state at serial 1 with the release, as a deploy states
     /// it.
-    fn state(&self) -> Declaration {
+    fn stated(&self) -> Declaration {
         let nix = &self.hosts.nix;
         let printed = nix.printed();
         let opened = locket_cli::Opened::read(&self.files, &printed.lockets, None)
@@ -776,7 +823,7 @@ impl Sim {
     /// Returns the machine the command runs on, its kernels' state in `state`: the locket's Mac
     /// where it states one, its programs the stand-ins', its kernels on the simulation's network.
     #[must_use]
-    pub fn command(&self, state: &str) -> locket_cli::Machine {
+    fn command(&self, state: &str) -> locket_cli::Machine {
         command_machine(&self.hosts, &self.operator_machine, &self.command, state)
     }
 
@@ -944,13 +991,6 @@ impl Sim {
         *response.status_mut() = status;
         *response.headers_mut() = headers;
         response
-    }
-
-    /// Returns a TLS client's configuration that trusts the ACME directory's CA.
-    #[must_use]
-    pub fn tls(&self) -> Arc<rustls::ClientConfig> {
-        let trusted = Arc::new(Trusted::new(&self.vendors.acme.ca()));
-        Arc::new(acme::client(trusted, b"http/1.1"))
     }
 
     /// Returns the loopback address of the edge's public port `port`: 443 and 80 at the
@@ -1124,6 +1164,174 @@ impl Sim {
             counts, acknowledged,
             "every acknowledged line is held once, in order"
         );
+    }
+
+    /// Declares a new system for `host`, as a changed module states it, and returns its switch
+    /// once that serial's switch has ended.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the declaration states no host `host`.
+    pub async fn switch(&self, host: &Name) -> Switch {
+        let built = self.nix().change(host);
+        self.declare(|declaration| {
+            let stated = declaration.hosts.get_mut(host).expect("the host is declared");
+            stated.system = Some(built);
+        })
+        .await;
+        self.switched(host, self.declaration().serial).await
+    }
+
+    /// Returns `host`'s switch of `serial` once it has ended.
+    pub async fn switched(&self, host: &Name, serial: u64) -> Switch {
+        self.until(async || {
+            let switch = self.newest::<Switch>(host).await?;
+            let ended = switch.serial == serial && switch.attempt().ended;
+            ended.then_some(switch)
+        })
+        .await
+    }
+
+    /// Returns each stage `host`'s switch of `serial` was published at, in order.
+    pub async fn stages(&self, host: &Name, serial: u64) -> Vec<Stage> {
+        let switches = self.events::<Switch>().await.into_iter();
+        let switches = switches.filter(|switch| switch.host == *host && switch.serial == serial);
+        switches.map(|switch| switch.stage).collect()
+    }
+
+    /// Returns the build of `derivation` for `serial` once it has ended.
+    pub async fn built(&self, derivation: &StorePath, serial: u64) -> Build {
+        self.until(async || {
+            let build = self.newest::<Build>(derivation).await?;
+            let ended = build.serial == serial && build.attempt().ended;
+            ended.then_some(build)
+        })
+        .await
+    }
+
+    /// Declares the component `name`, the kernel's guest `guest` (`kernel/guests/<guest>`), on
+    /// `hosts` with `grants` and `settings`, its world what its WebAssembly imports and exports,
+    /// each host holding its build; returns its placement on the first host once it runs there.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the guest is not built (`kernel/guests/build`), or `hosts` is empty.
+    pub async fn place(
+        &self,
+        name: &str,
+        guest: &str,
+        hosts: &[Name],
+        grants: Grants,
+        settings: BTreeMap<String, Setting>,
+    ) -> Placement {
+        let component: Name = name.parse().expect("a component's name");
+        let wasm = guest_wasm(guest);
+        let built = schema::test::built(&format!("{name}-{guest}"), Platform::Aarch64Linux);
+        self.nix().install(&built.path, wasm.clone(), hosts);
+        let placed = Component {
+            source: Source::Store(built),
+            world: world_of(&wasm),
+            hosts: hosts.to_vec(),
+            hostnames: Vec::new(),
+            settings,
+            grants,
+            memory: 64 << 20,
+        };
+        self.declare(|declaration| {
+            declaration.components.insert(component.clone(), placed);
+        })
+        .await;
+        let placement = Placement {
+            component,
+            host: hosts.first().expect("a host to place it on").clone(),
+        };
+        self.state(&placement, |state| *state == State::Running).await;
+        placement
+    }
+
+    /// Returns the state of `placement` in its host's status once `holds` is true of it.
+    pub async fn state(&self, placement: &Placement, holds: impl Fn(&State) -> bool) -> State {
+        self.until(async || {
+            let status = self.hosts.kernel(&placement.host)?.status();
+            let state = status.components.get(&placement.component)?;
+            holds(state).then(|| state.clone())
+        })
+        .await
+    }
+
+    /// Returns each record of `topic`, in order, with its offset, key, author and time, as the
+    /// operator reads them.
+    pub async fn records(&self, topic: &TopicName) -> Vec<Record> {
+        let log = self.operator.log().clone();
+        self.read(async || {
+            let mut items = Box::pin(log.subscribe(topic, Offset::default()));
+            let mut records = Vec::new();
+            while let Some(item) = items.next().await {
+                match item? {
+                    Item::Record(record) => records.push(record),
+                    Item::Live => break,
+                }
+            }
+            Ok(records)
+        })
+        .await
+    }
+
+    /// Publishes `signed` on `locket:declaration` and hands it to no host.
+    pub async fn publish(&self, signed: Signed) {
+        let topic = self.operator.log().topic::<Signed>();
+        self.read(async || topic.publish(&signed).await).await;
+    }
+
+    /// Returns the log as `principal` reaches it from the kernel of its host: the operator's for
+    /// the operator and for nobody.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the host of a component's principal does not run.
+    #[must_use]
+    pub fn log_as(&self, principal: &Principal) -> log::Log {
+        match principal.placement() {
+            Some(placement) => self.kernel(&placement.host).log().by(principal.clone()),
+            None => self.operator.log().by(principal.clone()),
+        }
+    }
+
+    /// Returns each file under `path` of `host`'s root, by its path below `path`, with its bytes.
+    #[must_use]
+    pub fn files(&self, host: &Name, path: &str) -> BTreeMap<PathBuf, Vec<u8>> {
+        let top = self.root(host).join(path.trim_start_matches('/'));
+        let mut files = BTreeMap::new();
+        let mut directories = vec![top.clone()];
+        while let Some(directory) = directories.pop() {
+            let Ok(entries) = std::fs::read_dir(&directory) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    directories.push(path);
+                } else if let Ok(bytes) = std::fs::read(&path) {
+                    let below = path.strip_prefix(&top).expect("under the path").to_owned();
+                    files.insert(below, bytes);
+                }
+            }
+        }
+        files
+    }
+
+    /// Accepts the next connection on `port` of loopback, as a module's service on its host
+    /// does, and returns it, with the PROXY header the edge wrote read off it where it wrote one.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the port does not bind, or no connection arrives within [`WAIT`].
+    pub async fn backend(&self, port: u16) -> tokio::net::TcpStream {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await;
+        let listener = listener.expect("the service's port binds");
+        let accepted = tokio::time::timeout(WAIT, listener.accept()).await;
+        let (stream, _) = accepted.expect("a connection arrives").expect("it is accepted");
+        stream
     }
 
     /// Returns nix, as every host and the command run it.

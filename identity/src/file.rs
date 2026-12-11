@@ -97,34 +97,3 @@ fn written<E: From<io::Error>>(
     File::open(directory)?.sync_all()?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::io::Write as _;
-
-    use super::*;
-
-    // A write replaces the file whole with its mode; a create_new refuses a file already there
-    // and leaves it as it was.
-    #[test]
-    fn write_replaces_and_create_new_refuses() {
-        let dir = tempfile::tempdir().expect("a directory");
-        let path = dir.path().join("file");
-        write(&path, 0o640, |file| file.write_all(b"one")).expect("the write");
-        write(&path, 0o600, |file| file.write_all(b"two")).expect("the write");
-        assert_eq!(fs::read(&path).expect("the file"), b"two");
-        let mode = fs::metadata(&path)
-            .expect("its metadata")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
-        let refused = create_new(&path, 0o600, |file| file.write_all(b"three"));
-        assert_eq!(
-            refused.expect_err("a file is there").kind(),
-            io::ErrorKind::AlreadyExists
-        );
-        assert_eq!(fs::read(&path).expect("the file"), b"two");
-        assert_eq!(fs::read_dir(dir.path()).expect("the directory").count(), 1);
-    }
-}

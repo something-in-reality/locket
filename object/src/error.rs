@@ -107,31 +107,3 @@ impl From<Error> for schema::Error {
         schema::Error::of(&error, error.is_transient())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // A remote error is as transient as the error it carries.
-    #[test]
-    fn a_remote_error_is_as_transient_as_its_source() {
-        let host: Name = "alpha".parse().expect("a name");
-        let remote = |source| Error::Remote {
-            host: host.clone(),
-            source,
-        };
-        assert!(remote(schema::Error::Retry("down".into())).is_transient());
-        assert!(!remote(schema::Error::Reject("no".into())).is_transient());
-    }
-
-    // Content no host serves is retried; content that does not match its hash is not.
-    #[test]
-    fn unavailable_content_is_transient_and_corrupt_content_is_not() {
-        let error = Error::Unavailable {
-            hash: Hash([0; 32]),
-            tried: Vec::new(),
-        };
-        assert!(error.is_transient());
-        assert!(!Error::Corrupt(Hash([0; 32])).is_transient());
-    }
-}

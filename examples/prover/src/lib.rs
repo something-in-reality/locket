@@ -96,32 +96,3 @@ mod bindings {
 
     export!(Prover with_types_in self);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_request_names_a_workload_of_one_to_the_most_steps() {
-        assert_eq!(check("w", 1), Ok(()));
-        assert_eq!(check("w", STEPS), Ok(()));
-        assert!(matches!(check("", 1), Err(Error::Reject(_))));
-        assert!(matches!(
-            check(&"w".repeat(NAME + 1), 1),
-            Err(Error::Reject(_))
-        ));
-        assert!(matches!(check("w", 0), Err(Error::Reject(_))));
-        assert!(matches!(check("w", STEPS + 1), Err(Error::Reject(_))));
-    }
-
-    #[test]
-    fn a_proof_names_its_workload_s_object() {
-        let proof = proof("sha-chain".into(), 3);
-        let expected = Proof {
-            workload: "sha-chain".into(),
-            steps: 3,
-            transcript: "sha-chain.bin".into(),
-        };
-        assert_eq!(proof, expected);
-    }
-}

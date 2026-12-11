@@ -227,36 +227,3 @@ impl<D, W: AsyncWrite + Send + 'static> StreamConsumer<D> for WriteConsumer<W> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // The content of a writer whose future resolves `ok` is its bytes, and then its end; that of
-    // one whose future resolves `err`, or is dropped, is its bytes and no end, and why it is
-    // incomplete is received.
-    #[tokio::test]
-    async fn content_ends_only_where_its_future_resolves_ok() {
-        for end in [Some(Ok(())), Some(Err("cut".to_owned())), None] {
-            let whole = matches!(end, Some(Ok(())));
-            let (sender, ended) = oneshot::channel();
-            match end {
-                Some(end) => sender.send(end).expect("the receiver is held"),
-                None => drop(sender),
-            }
-            let (content, failed) = content(&b"bytes"[..], ended);
-            let mut content = Box::pin(content);
-            let first = content.next().await.expect("a chunk").expect("no error");
-            assert_eq!(&first[..], b"bytes");
-            if whole {
-                assert!(content.next().await.is_none());
-                assert!(failed.await.is_err(), "no reason is sent");
-            } else {
-                tokio::select! {
-                    item = content.next() => panic!("incomplete content yields {item:?}"),
-                    reason = failed => assert!(reason.is_ok(), "a reason is sent"),
-                }
-            }
-        }
-    }
-}

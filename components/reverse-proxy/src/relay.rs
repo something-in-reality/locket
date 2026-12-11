@@ -158,27 +158,3 @@ async fn replace(directory: &Descriptor, name: &str, bytes: Vec<u8>) -> Result<(
         .map_err(writing)?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use locket::schema::test::{self, CLOUD, GUEST, LOCKET};
-
-    use super::*;
-
-    #[test]
-    fn the_locket_is_admitted_before_a_declaration_and_each_host_of_the_newest_after() {
-        let locket = test::root(0).child(&LOCKET).id();
-        let mut declaration = test::declaration();
-        let (cloud, guest) = (declaration.hosts[&CLOUD].id, declaration.hosts[&GUEST].id);
-        declaration.hosts.remove(&GUEST);
-        let id = |id: EndpointId| id.to_string();
-        let admitted = Admitted::new(locket);
-        assert!(admitted.admits(&id(locket.into())));
-        assert!(!admitted.admits(&id(cloud.into())));
-        admitted.declare(&declaration);
-        assert!(admitted.admits(&id(cloud.into())));
-        assert!(admitted.admits(&id(locket.into())));
-        assert!(!admitted.admits(&id(guest.into())));
-        assert!(!admitted.admits("not an id"));
-    }
-}

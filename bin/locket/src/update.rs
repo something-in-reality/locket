@@ -91,38 +91,3 @@ fn short(revision: &str) -> &str {
     let revision = revision.strip_prefix("sha256-").unwrap_or(revision);
     revision.get(..7).unwrap_or(revision)
 }
-
-#[cfg(test)]
-mod tests {
-    use expect_test::expect;
-
-    use super::*;
-
-    // Each input that moved is shown by its first seven characters before and after; one that
-    // is new has no revision before.
-    #[test]
-    fn each_input_that_moved_is_shown_by_its_revisions() {
-        let before = BTreeMap::from([
-            (
-                "nixpkgs".to_owned(),
-                "e713fda5c1d1f4a4d3c0d8b26d1f9d0b5a1c2e3f".to_owned(),
-            ),
-            (
-                "locket".to_owned(),
-                "sha256-xGE8dfzjbWHHBekBW4Vol8k=".to_owned(),
-            ),
-        ]);
-        let mut after = before.clone();
-        after.insert("nixpkgs".into(), "0123456789abcdef".into());
-        after.insert("crane".into(), "fedcba9876543210".into());
-        let shown: String = moved(&before, &after)
-            .iter()
-            .map(|line| format!("{}\n", anstream::adapter::strip_str(&line.to_string())))
-            .collect();
-        expect![[r#"
-            ~ crane: - -> fedcba9
-            ~ nixpkgs: e713fda -> 0123456
-        "#]]
-        .assert_eq(&shown);
-    }
-}

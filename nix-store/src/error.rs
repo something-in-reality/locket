@@ -88,24 +88,3 @@ impl From<Error> for BuildError {
 
 /// The result of running a program, or reading what nix wrote.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // A fetch that failed is taken again, whatever failed; a program's failure alone is not.
-    #[test]
-    fn a_failed_fetch_is_transient_whatever_failed() {
-        let exited = || {
-            Error::Exited(Exited {
-                program: "nix-store".into(),
-                status: 1,
-                output: "unable to download: HTTP error 503".into(),
-            })
-        };
-        assert!(!exited().is_transient());
-        assert!(Error::Fetch(Box::new(exited())).is_transient());
-        let rejected = Error::Locket(schema::Error::Reject("failed".into()));
-        assert!(!rejected.is_transient());
-    }
-}

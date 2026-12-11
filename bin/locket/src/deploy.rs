@@ -530,25 +530,3 @@ async fn ask(question: String) -> Result<bool> {
     });
     read.await?
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // A path the command grants is absolute under its kernel's root.
-    #[test]
-    fn a_granted_path_is_under_the_kernel_s_root() {
-        assert_eq!(
-            granted(Path::new("/tmp/root"), Path::new("/tmp/root/images")).expect("under"),
-            "/images"
-        );
-        assert_eq!(
-            granted(Path::new("/"), Path::new("/home/dyl/images")).expect("under"),
-            "/home/dyl/images"
-        );
-        assert!(matches!(
-            granted(Path::new("/tmp/root"), Path::new("/images")),
-            Err(Refusal::Outside(_))
-        ));
-    }
-}

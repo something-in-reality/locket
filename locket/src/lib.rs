@@ -764,14 +764,3 @@ impl From<Error> for component::types::Error {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_failure_of_wasi_config_may_pass() {
-        let failed = config::store::Error::Io("unreadable".into());
-        assert_eq!(Error::from(failed), Error::Retry("unreadable".into()));
-    }
-}

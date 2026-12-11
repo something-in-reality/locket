@@ -115,31 +115,3 @@ fn private(key: &SecretKey) -> PrivateKey {
     let seed = Zeroizing::new(key.to_bytes());
     PrivateKey::from(Ed25519Keypair::from_seed(&seed))
 }
-
-#[cfg(test)]
-mod tests {
-    use identity::Root;
-
-    use super::*;
-
-    // The host and the operator hold the two halves of each key: the host key the server writes
-    // is the one the client accepts, and the key the server authorizes is the client's.
-    #[test]
-    fn the_server_and_the_client_hold_each_key_s_halves() {
-        let locket = Seed::<Root>::generate().child(&"dev".parse().expect("a name"));
-        let name: Name = "dev-3".parse().expect("a name");
-        let server = ServerKeys::new(&locket.child(&name), locket.id());
-        let client = ClientKeys::new(&locket, &name);
-        let host = PrivateKey::from_openssh(&*server.host_private().expect("a key"))
-            .expect("an OpenSSH private key");
-        assert_eq!(host.public_key(), client.host_key());
-        assert_eq!(
-            client
-                .operator_key()
-                .public_key()
-                .to_openssh()
-                .expect("a line"),
-            server.operator_public().expect("a line")
-        );
-    }
-}

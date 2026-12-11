@@ -91,17 +91,3 @@ pub enum Mnemonic {
     #[error("the words fail their checksum")]
     Checksum,
 }
-
-#[cfg(test)]
-mod tests {
-    use std::error::Error as _;
-
-    // A decoding's source is postcard's refusal.
-    #[test]
-    fn a_decoding_has_postcards_refusal_as_its_source() {
-        let error = crate::Credential::<crate::Host>::try_from(&[][..])
-            .expect_err("no credential is empty");
-        let source = error.source().expect("a decoding has a source");
-        assert!(source.is::<postcard::Error>(), "{source}");
-    }
-}

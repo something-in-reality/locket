@@ -15,25 +15,3 @@ pub(crate) fn ungranted(name: &str) -> bool {
         .iter()
         .any(|package| name.starts_with(package))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_wasi_interface_is_matched_at_any_version() {
-        assert!(is("wasi:http/handler@0.3.0", "wasi:http/handler"));
-        assert!(is("wasi:http/handler@0.3.2", "wasi:http/handler"));
-        assert!(!is("wasi:http/handlers@0.3.0", "wasi:http/handler"));
-        assert!(!is("wasi:http/client@0.3.0", "wasi:http/handler"));
-    }
-
-    #[test]
-    fn the_packages_served_with_no_grant_are_cli_clocks_and_random() {
-        assert!(ungranted("wasi:cli/environment@0.3.2"));
-        assert!(ungranted("wasi:clocks/system-clock@0.3.2"));
-        assert!(ungranted("wasi:random/random@0.3.2"));
-        assert!(!ungranted("wasi:filesystem/preopens@0.3.2"));
-        assert!(!ungranted("wasi:sockets/types@0.3.2"));
-    }
-}

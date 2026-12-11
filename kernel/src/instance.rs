@@ -631,16 +631,3 @@ async fn answer(
         Err(_) => web::status(http::StatusCode::SERVICE_UNAVAILABLE),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_backoff_doubles_up_to_a_minute() {
-        let waits: Vec<u64> = (1..=8)
-            .map(|failures| backoff(FIRST, LONGEST, failures).as_secs())
-            .collect();
-        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60]);
-    }
-}

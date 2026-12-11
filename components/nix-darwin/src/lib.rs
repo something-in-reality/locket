@@ -177,19 +177,3 @@ mod bindings {
 
     export!(NixDarwin with_types_in self);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_activation_s_job_is_started_by_kickstart_and_observed_by_print() {
-        for (command, subcommand) in [(kickstart(), "kickstart"), (print(), "print")] {
-            assert_eq!(command.program, LAUNCHCTL);
-            assert_eq!(
-                command.arguments,
-                [subcommand, "system/org.nixos.locket-activate"]
-            );
-        }
-    }
-}

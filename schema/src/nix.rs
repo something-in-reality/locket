@@ -282,63 +282,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn a_store_path_is_written_and_parsed() {
-        let path = "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-hello-2.12.drv";
-        let parsed = path.parse::<StorePath>();
-        assert_eq!(parsed, Ok(StorePath(path.into())));
-        for invalid in ["hello", "/nix/store/", "/nix/store/a/b"] {
-            assert!(invalid.parse::<StorePath>().is_err(), "{invalid}");
-        }
-    }
-
-    #[test]
-    fn a_store_path_s_hash_part_is_the_digest_before_its_name() {
-        let path = StorePath("/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-hello-2.12.drv".into());
-        assert_eq!(path.hash_part(), "0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx");
-        assert_eq!(StorePath("hello".into()).hash_part(), "");
-    }
-
-    // Work of an older serial, or none, begins anew; of this serial it resumes until it ends,
-    // and then stands, held or rejected.
-    #[test]
-    fn work_is_due_once_per_serial() {
-        let attempt = |serial, ended| Some(Attempt { serial, ended });
-        assert_eq!(due(3, None), Due::Begin);
-        assert_eq!(due(3, attempt(2, false)), Due::Begin);
-        assert_eq!(due(3, attempt(2, true)), Due::Begin);
-        assert_eq!(due(3, attempt(3, false)), Due::Resume);
-        assert_eq!(due(3, attempt(3, true)), Due::Done);
-        assert_eq!(due(3, attempt(4, false)), Due::Resume);
-    }
-
-    #[test]
-    fn a_build_and_a_switch_are_attempts_of_their_serial() {
-        let build = |stage| Build {
-            derivation: crate::test::path("a.drv"),
-            serial: 2,
-            stage,
-        };
-        assert!(!build(BuildStage::Building).attempt().ended);
-        let failed = build(BuildStage::Done(Err(BuildError::Exited(Exited {
-            program: "nix".into(),
-            status: 1,
-            output: String::new(),
-        }))));
-        assert!(failed.attempt().ended);
-        let switch = |stage| Switch {
-            host: crate::test::GUEST,
-            serial: 2,
-            system: None,
-            stage,
-        };
-        assert!(!switch(Stage::Confirming).attempt().ended);
-        assert!(
-            switch(Stage::Done(Err(SwitchError::Unconfirmed)))
-                .attempt()
-                .ended
-        );
-    }
 
     #[test]
     fn schemas() {

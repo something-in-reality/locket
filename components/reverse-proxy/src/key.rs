@@ -34,39 +34,3 @@ fn pkcs8(key: &SigningKey) -> PrivatePkcs8KeyDer<'static> {
     let document = key.to_pkcs8_der().expect("a P-256 key encodes as PKCS #8");
     PrivatePkcs8KeyDer::from(document.as_bytes().to_vec())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn seed(byte: u8) -> Seed<Component> {
-        format!("{byte:02x}").repeat(32).parse().expect("a seed")
-    }
-
-    // A certificate's key is the seed's own; an account's differs from it and by its directory.
-    #[test]
-    fn a_certificate_s_key_is_the_seed_s_and_an_account_s_differs() {
-        let seed = seed(7);
-        let certificate = certificate(&seed);
-        assert_eq!(
-            certificate.secret_pkcs8_der(),
-            pkcs8(&seed.p256_key()).secret_pkcs8_der()
-        );
-        let account = account(&seed, "https://acme.example/directory");
-        assert_ne!(certificate.secret_pkcs8_der(), account.secret_pkcs8_der());
-        assert_ne!(
-            account.secret_pkcs8_der(),
-            super::account(&seed, "https://other.example/directory").secret_pkcs8_der()
-        );
-    }
-
-    #[test]
-    fn a_key_is_one_rcgen_and_rustls_take() {
-        let der = certificate(&seed(3));
-        rcgen::KeyPair::try_from(&der).expect("rcgen takes it");
-        let loaded = crate::tls::provider()
-            .key_provider
-            .load_private_key(der.into());
-        assert!(loaded.is_ok());
-    }
-}

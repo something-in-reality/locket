@@ -182,15 +182,6 @@ mod tests {
     use super::*;
     use crate::fixture;
 
-    #[test]
-    fn text_other_than_an_endpoint_id_is_refused() {
-        let short = "ab".repeat(31);
-        let off_curve = format!("02{}", "00".repeat(31));
-        for text in ["", "dev-3", short.as_str(), off_curve.as_str()] {
-            let refusal = text.parse::<Id<Locket>>().expect_err(text);
-            assert!(matches!(refusal, Error::Value { .. }), "{refusal}");
-        }
-    }
 
     #[test]
     fn debug_names_the_level_and_the_endpoint_id() {
@@ -198,63 +189,6 @@ mod tests {
         assert_eq!(format!("{id:?}"), format!("Id<Host>({id})"));
     }
 
-    // Bytes that are no ed25519 public key do not decode as an id.
-    #[test]
-    fn bytes_off_the_curve_are_no_id() {
-        let off_curve = (0..=u8::MAX)
-            .map(|byte| {
-                let mut bytes = [0; 32];
-                bytes[0] = byte;
-                bytes
-            })
-            .find(|bytes| EndpointId::from_bytes(bytes).is_err())
-            .expect("bytes that are no ed25519 public key");
-        let encoded = postcard::to_allocvec(&off_curve).expect("bytes encode");
-        assert!(postcard::from_bytes::<Id<Host>>(&encoded).is_err());
-    }
-
-    // A locket's signature verifies under its own id alone, and over its own message alone.
-    #[test]
-    fn a_signature_verifies_under_its_locket_and_message_alone() {
-        let (locket, other) = (
-            fixture::seed::<Locket>([1; 32]),
-            fixture::seed::<Locket>([2; 32]),
-        );
-        let signature = locket.sign(b"one");
-        assert!(locket.id().verify(b"one", &signature).is_ok());
-        assert!(matches!(
-            locket.id().verify(b"two", &signature),
-            Err(Error::Signature)
-        ));
-        assert!(matches!(
-            other.id().verify(b"one", &signature),
-            Err(Error::Signature)
-        ));
-    }
-
-    // An id's z-base-32 form is the key's bytes in z-base-32's alphabet: RFC 8032's first public
-    // key, encoded by hand.
-    #[test]
-    fn z32_writes_the_key_in_z_base_32() {
-        let id: Id<Locket> = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
-            .parse()
-            .expect("RFC 8032's public key");
-        let z32 = "47pjoycnsrfmxikm95jh13y88e8qnhzu5kungjpxyepgt7a8krpy";
-        assert_eq!(id.to_z32(), z32);
-        assert_eq!(Id::<Locket>::from_z32(z32).expect("an id"), id);
-    }
-
-    #[test]
-    fn text_other_than_an_id_in_z_base_32_is_refused() {
-        let id = fixture::seed::<Locket>([3; 32]).id();
-        let short = &id.to_z32()[..51];
-        let upper = id.to_z32().to_ascii_uppercase();
-        let hex = id.to_string();
-        for text in ["", "dev-3", short, upper.as_str(), hex.as_str()] {
-            let refusal = Id::<Locket>::from_z32(text).expect_err(text);
-            assert!(matches!(refusal, Error::Value { .. }), "{refusal}");
-        }
-    }
 
     proptest! {
         // An id reads back from its z-base-32 form, of 52 of z-base-32's letters and digits.

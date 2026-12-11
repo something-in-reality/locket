@@ -97,39 +97,3 @@ impl Archive {
         self.encoder.finish()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::io::Read as _;
-
-    use super::*;
-
-    // A disk is extended to whole GiB and archived alone as `disk.raw`, whatever the pieces its
-    // compressed bytes are taken in.
-    #[test]
-    fn a_disk_is_archived_whole_as_disk_raw() {
-        let mut archive = Archive::new(3).expect("an archive");
-        archive.write(b"GPT").expect("written");
-        let mut compressed = archive.take(5);
-        compressed.extend(archive.take(usize::MAX));
-        compressed.extend(archive.finish().expect("finished"));
-        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(compressed.as_slice()));
-        let mut entries = tar.entries().expect("its entries");
-        let mut entry = entries.next().expect("one entry").expect("an entry");
-        assert_eq!(entry.path().expect("a path").to_str(), Some(DISK));
-        assert_eq!(entry.header().size().expect("a size"), GIB);
-        let mut start = [0; 4];
-        entry.read_exact(&mut start).expect("its start");
-        assert_eq!(&start, b"GPT\0");
-        drop(entry);
-        assert!(entries.next().is_none());
-    }
-
-    #[test]
-    fn a_disk_larger_than_stated_is_refused() {
-        let mut archive = Archive::new(GIB).expect("an archive");
-        archive.written = GIB - 1;
-        archive.write(b"x").expect("written");
-        assert!(archive.write(b"x").is_err());
-    }
-}

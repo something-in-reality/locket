@@ -594,112 +594,17 @@ fn derive<const N: usize>(context: &'static str, material: &[&[u8]]) -> Zeroizin
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::io;
-    use std::os::unix::fs::PermissionsExt as _;
 
     use iroh_base::PublicKey;
     use proptest::prelude::*;
 
     use super::*;
-    use crate::fixture::{self, ROOT};
+    use crate::fixture;
 
     fn name(text: &str) -> Name {
         text.parse().expect("a DNS label")
     }
 
-    // Computed with Python's `blake3` and `cryptography`; pins the locket's, host's and component's
-    // seed contexts and their endpoint key contexts.
-    #[test]
-    fn derivation_matches_the_known_answer() {
-        let locket = fixture::known_root().child(&name("dev"));
-        let host = locket.child(&name("dev-3"));
-        assert_eq!(
-            locket.id().to_string(),
-            "aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d"
-        );
-        assert_eq!(
-            host.id().to_string(),
-            "6f0d4018220de03bbe8c000c77140421d03098d1b7aab9039b92fccbbf136ac1"
-        );
-        assert_eq!(
-            host.component(&name("runner")).id().to_string(),
-            "d1d6f88725faddd36bfb746c44a553c6b3efe0de78add93003cde3c0171b365e"
-        );
-    }
-
-    #[test]
-    fn read_refuses_contents_other_than_a_seed() {
-        let dir = tempfile::tempdir().expect("a temporary directory");
-        let path = dir.path().join("root.seed");
-        let short = "07".repeat(31);
-        let long = format!("{ROOT}07");
-        let not_hex = "zz".repeat(32);
-        let raw = [0xff; 32];
-        let contents: [&[u8]; 5] = [
-            b"",
-            short.as_bytes(),
-            long.as_bytes(),
-            not_hex.as_bytes(),
-            &raw,
-        ];
-        for contents in contents {
-            std::fs::write(&path, contents).expect("writing the seed file");
-            let refusal = Seed::<Root>::read(&path).expect_err("contents other than a seed");
-            assert!(matches!(refusal, Error::Seed { .. }), "{refusal}");
-        }
-        let refusal = Seed::<Root>::read(dir.path().join("absent")).expect_err("no file");
-        assert!(matches!(refusal, Error::Io(_)), "{refusal}");
-    }
-
-    #[test]
-    fn create_new_writes_a_private_seed_file_once() {
-        let dir = tempfile::tempdir().expect("a temporary directory");
-        let path = dir.path().join("root.seed");
-        let created = Seed::<Root>::create_new(&path).expect("a new root seed file");
-
-        let mode = std::fs::metadata(&path)
-            .expect("the seed file")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
-        let contents = std::fs::read(&path).expect("the seed file");
-        assert_eq!((contents.len(), contents.last()), (65, Some(&b'\n')));
-        assert_eq!(
-            Seed::<Root>::read(&path).expect("the seed").id(),
-            created.id()
-        );
-
-        let refusal = Seed::<Root>::create_new(&path).expect_err("an existing file");
-        assert!(
-            matches!(&refusal, Error::Io(error) if error.kind() == io::ErrorKind::AlreadyExists),
-            "{refusal}"
-        );
-        assert_eq!(
-            Seed::<Root>::read(&path).expect("the seed").id(),
-            created.id()
-        );
-    }
-
-    // A host's seed bytes read as a root seed hold the root's keys: they open nothing sealed to
-    // the host, and bind another endpoint.
-    #[test]
-    fn host_seed_read_as_a_root_opens_nothing_of_the_hosts() {
-        let host = fixture::known_root()
-            .child(&name("dev"))
-            .child(&name("dev-3"));
-        let aad: &[&[u8]] = &[b"users/dyl/.netrc.secret", b"/home/dyl/.netrc"];
-        let sealed = host.seal(aad, b"hunter2");
-
-        let dir = tempfile::tempdir().expect("a temporary directory");
-        let path = dir.path().join("root.seed");
-        std::fs::write(&path, hex::encode(host.as_bytes())).expect("writing the seed file");
-        let as_root = Seed::<Root>::read(&path).expect("32 bytes in hex");
-        assert!(matches!(as_root.open(aad, &sealed), Err(Error::Open)));
-        assert_ne!(
-            as_root.endpoint_key().public(),
-            host.endpoint_key().public()
-        );
-    }
 
     #[test]
     fn debug_names_the_level_alone() {
@@ -775,95 +680,6 @@ mod tests {
         }
     }
 
-    // The words of 32 bytes are the BIP-39 English mnemonic of that entropy, the checksum word
-    // last: the published vectors for 256 bits read both ways.
-    #[test]
-    fn words_are_the_published_bip39_vectors() {
-        let repeated = |word: &str, last: &str| format!("{} {last}", [word; 23].join(" "));
-        let vectors = [
-            ([0x00; 32], repeated("abandon", "art")),
-            (
-                [0x7f; 32],
-                "legal winner thank year wave sausage worth useful legal winner thank year wave \
-                 sausage worth useful legal winner thank year wave sausage worth title"
-                    .to_owned(),
-            ),
-            (
-                [0x80; 32],
-                "letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd \
-                 amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic \
-                 bless"
-                    .to_owned(),
-            ),
-            ([0xff; 32], repeated("zoo", "vote")),
-        ];
-        for (bytes, words) in vectors {
-            assert_eq!(fixture::seed::<Root>(bytes).words().as_str(), words);
-            let read = Seed::<Root>::from_words(&words).expect("the vector's words");
-            assert_eq!(read.as_bytes(), &bytes);
-        }
-    }
-
-    // Words are separated by any ASCII whitespace, and a key typed with line breaks reads as
-    // the key.
-    #[test]
-    fn words_read_across_whitespace() {
-        let root = fixture::seed::<Root>([0x42; 32]);
-        let broken = root.words().replace(' ', "\n  ");
-        let read = Seed::<Root>::from_words(&format!("\t{broken}\n")).expect("the words");
-        assert_eq!(read.as_bytes(), root.as_bytes());
-    }
-
-    // A phrase that is not 24 words, a word off the list and a checksum that fails are each the
-    // refusal of their own kind; a shorter phrase that is valid BIP-39 is still no key.
-    #[test]
-    fn words_refuse_what_is_not_a_key() {
-        let valid = fixture::seed::<Root>([0x42; 32]).words();
-        let words: Vec<&str> = valid.split(' ').collect();
-        let refused = |text: &str| match Seed::<Root>::from_words(text) {
-            Err(Error::Mnemonic(refusal)) => refusal,
-            other => panic!("expected a refusal of the words, found {other:?}"),
-        };
-        assert_eq!(refused(""), Mnemonic::Count { found: 0 });
-        assert_eq!(
-            refused(&words[..23].join(" ")),
-            Mnemonic::Count { found: 23 }
-        );
-        assert_eq!(
-            refused(&format!("{} abandon", valid.as_str())),
-            Mnemonic::Count { found: 25 }
-        );
-        let twelve = format!("{} about", ["abandon"; 11].join(" "));
-        assert_eq!(refused(&twelve), Mnemonic::Count { found: 12 });
-
-        let mut mistyped = words.clone();
-        mistyped[6] = "locket";
-        assert_eq!(
-            refused(&mistyped.join(" ")),
-            Mnemonic::Unknown { position: 7 }
-        );
-
-        let swapped = format!("{} abandon", words[..23].join(" "));
-        assert_eq!(refused(&swapped), Mnemonic::Checksum);
-    }
-
-    // A secret sealed under a key opens under the key read from its words, and one sealed under
-    // another key does not.
-    #[test]
-    fn a_secret_opens_under_the_key_read_from_its_words() {
-        let root = Seed::<Root>::generate();
-        let sealed = root.seal(&[b"secrets/token"], b"hunter2");
-        let restored = Seed::<Root>::from_words(&root.words()).expect("the words");
-        let opened = restored
-            .open(&[b"secrets/token"], &sealed)
-            .expect("the secret");
-        assert_eq!(opened.as_slice(), b"hunter2");
-        let other = Seed::<Root>::generate();
-        assert!(matches!(
-            other.open(&[b"secrets/token"], &sealed),
-            Err(Error::Open)
-        ));
-    }
 
     proptest! {
         // Any 32 bytes are 24 words and read back as the bytes.

@@ -79,17 +79,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn a_key_is_written_and_parsed() {
-        let key = Key {
-            host: Name::from_static("edge"),
-            name: "app.example.org".into(),
-        };
-        assert_eq!(key.to_string().parse::<Key>(), Ok(key));
-        for invalid in ["edge", " app.example.org", "edge ", "edge a b"] {
-            assert!(invalid.parse::<Key>().is_err(), "{invalid}");
-        }
-    }
 
     #[test]
     fn schemas() {

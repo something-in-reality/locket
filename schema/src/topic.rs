@@ -235,69 +235,6 @@ mod tests {
 
     use super::*;
 
-    // A topic is a package's name with an optional major version; any other text is refused.
-    #[test]
-    fn a_topic_is_a_package_name() {
-        let long = format!("locket:{}", "a".repeat(MAX_TOPIC));
-        for refused in [
-            "",
-            ":",
-            "locket",
-            "locket:",
-            ":status",
-            "Locket:status",
-            "locket:status-",
-            "locket:-status",
-            "locket:a--b",
-            "locket:1status",
-            "locket:sta_tus",
-            "locket:status@",
-            "locket:status@01",
-            "locket:status@1.0",
-            "locket:status:extra",
-            long.as_str(),
-        ] {
-            let parsed = refused.parse::<TopicName>();
-            assert!(
-                matches!(&parsed, Err(Error::Reject(_))),
-                "{refused:?}: {parsed:?}"
-            );
-        }
-        for accepted in [
-            "locket:status",
-            "locket:dead-letter@1",
-            "verify:prover2@0",
-            "a:b@10",
-        ] {
-            let topic: TopicName = accepted.parse().expect(accepted);
-            assert_eq!(topic.as_str(), accepted);
-        }
-    }
-
-    // A topic's postcard is its text's, and decoding refuses other text.
-    #[test]
-    fn a_topic_decodes_as_it_parses() {
-        let topic = TopicName::from_static("locket:status");
-        assert_eq!(crate::encode(&topic), crate::encode("locket:status"));
-        assert_eq!(
-            crate::decode::<TopicName>(&crate::encode(&topic)),
-            Ok(topic)
-        );
-        assert!(crate::decode::<TopicName>(&crate::encode("locket")).is_err());
-    }
-
-    // A retention is read as written, and a period of no whole second is refused.
-    #[test]
-    fn a_retention_is_written_and_parsed() {
-        let month = Retention::Period(30 * 24 * 60 * 60);
-        assert_eq!("30 days".parse::<Retention>(), Ok(month));
-        for retention in [Retention::Forever, month] {
-            assert_eq!(retention.to_string().parse::<Retention>(), Ok(retention));
-        }
-        for refused in ["often", "0s", "-1 day", "1ms"] {
-            assert!(refused.parse::<Retention>().is_err(), "{refused}");
-        }
-    }
 
     #[test]
     fn schemas() {

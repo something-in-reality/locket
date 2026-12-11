@@ -60,24 +60,3 @@ pub fn failed(action: &str, code: ErrorCode) -> Error {
         _ => Error::Reject(message),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::assert_matches;
-
-    use super::*;
-
-    #[test]
-    fn a_refusal_of_the_grant_is_rejected_and_a_failing_device_retried() {
-        for refused in [
-            ErrorCode::Access,
-            ErrorCode::NotPermitted,
-            ErrorCode::ReadOnly,
-        ] {
-            assert_matches!(failed("read `a`", refused), Error::Reject(_));
-        }
-        for passing in [ErrorCode::Io, ErrorCode::Busy, ErrorCode::InsufficientSpace] {
-            assert_matches!(failed("read `a`", passing), Error::Retry(_));
-        }
-    }
-}

@@ -174,36 +174,3 @@ impl Repository {
         Value::Object(held.collect())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_error_reads_as_its_message_and_errors() {
-        let body = br#"{"message": "Validation Failed", "errors": [{"resource": "Repository", "field": "name", "code": "already_exists"}], "documentation_url": "https://docs.github.com"}"#;
-        let reason = reason(body).expect("a reason");
-        assert_eq!(reason.message, "Validation Failed: name already_exists");
-        assert!(!reason.transient);
-        let limited = br#"{"message": "API rate limit exceeded for user ID 1."}"#;
-        assert!(super::reason(limited).expect("a reason").transient);
-        assert!(unchanged(
-            br#"{"message": "Visibility is already private", "errors": ["visibility is already private"]}"#
-        ));
-    }
-
-    // A repository's state is its settings as GitHub holds them; one marked private with no
-    // visibility is private.
-    #[test]
-    fn a_repository_is_read_as_its_settings() {
-        let answer: Repository = serde_json::from_value(json!({
-            "id": 1, "name": "site", "description": null, "private": true,
-            "has_issues": true, "archived": false
-        }))
-        .expect("a repository");
-        assert_eq!(
-            answer.state(),
-            json!({ "description": "", "visibility": "private", "has_issues": true, "archived": false })
-        );
-    }
-}

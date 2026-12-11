@@ -17,8 +17,6 @@ use tokio::task::JoinSet;
 
 use crate::error::{Error, Result};
 use crate::keys::ClientKeys;
-#[cfg(test)]
-use crate::keys::ServerKeys;
 
 /// The interval of keepalives while the host sends nothing, OpenSSH's `ServerAliveInterval`:
 /// nothing else ends a session with a guest that was reset.
@@ -451,6 +449,3 @@ fn threaded(mut input: impl io::Read + Send + 'static) -> io::Result<UnixStream>
     reader.set_nonblocking(true)?;
     UnixStream::from_std(reader)
 }
-
-#[cfg(test)]
-mod tests;

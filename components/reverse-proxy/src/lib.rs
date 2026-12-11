@@ -64,26 +64,26 @@ use routes::Routes;
 use tls::Certificates;
 
 /// The setting that holds the URL of the ACME directory certificates are ordered from.
-pub const ACME: &str = "acme";
+const ACME: &str = "acme";
 
 /// The setting that holds the port HTTPS is served on: `443`.
-pub const HTTPS: &str = "https";
+const HTTPS: &str = "https";
 
 /// The setting that holds the port that redirects to HTTPS: `80`.
-pub const HTTP: &str = "http";
+const HTTP: &str = "http";
 
 /// The setting that holds the loopback address the relay serves HTTPS on, to which a connection
 /// for the relay's name is passed: `127.0.0.1:7843`.
-pub const RELAY_HTTPS: &str = "relay-https";
+const RELAY_HTTPS: &str = "relay-https";
 
 /// The setting that holds the loopback port the relay's admission is answered on: `7844`.
-pub const RELAY_ACCESS: &str = "relay-access";
+const RELAY_ACCESS: &str = "relay-access";
 
 /// The file of the relay's certificate chain, in the component's state directory.
-pub const RELAY_CHAIN: &str = "relay-chain.pem";
+const RELAY_CHAIN: &str = "relay-chain.pem";
 
 /// The file of the relay's certificate's private key, in the component's state directory.
-pub const RELAY_KEY: &str = "relay-key.pem";
+const RELAY_KEY: &str = "relay-key.pem";
 
 /// Why `reverse-proxy` stopped, a connection ended, or an order failed.
 #[derive(Debug, thiserror::Error)]
