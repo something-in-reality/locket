@@ -53,8 +53,9 @@ use crate::timer::{Clock, within};
 use crate::tls::ACME_TLS;
 use crate::{connect, forward, proxy};
 
-/// The most connections the edge holds at once: its memory, 256 MiB, over what one may hold, a
-/// TLS session and HTTP's buffer of [`BUFFER`].
+/// The most connections the edge holds at once. Its memory, 256 MiB, holds a TLS session and
+/// HTTP/1.1's buffer of [`BUFFER`] for each; HTTP/2 buffers [`BUFFER`] of each response a client
+/// is slow to read, and what hyper's windows admit of its requests.
 const CONNECTIONS: usize = 1024;
 
 /// The most an HTTP/1.1 connection buffers of a request: its head, and what is read ahead.
@@ -235,6 +236,7 @@ impl Edge {
             Some(b"h2") => {
                 let mut builder = http2::Builder::new(Spawn);
                 builder.timer(Clock).keep_alive_interval(IDLE);
+                builder.max_send_buf_size(BUFFER);
                 let connection = builder.serve_connection(TokioIo::new(tls), service);
                 connection.await.map_err(served)
             }

@@ -24,9 +24,10 @@ use crate::deploy::Refusal;
 use crate::operator::{Within, reached};
 use crate::{Exit, Line, Machine, Mark, Operator, counted, key};
 
-/// How long a deploy follows the hosts while none of them moves: longer than a switch waits for
-/// its confirmation, ten minutes, so that a switch that reverts is seen to fail.
-pub(crate) const QUIET: Duration = Duration::from_secs(900);
+/// How long a deploy follows the hosts while none of them moves: twice what a switch waits for
+/// its confirmation, ten minutes, so that a switch that reverts, by a second boot where it was
+/// booted into, is seen to fail.
+pub(crate) const QUIET: Duration = Duration::from_secs(1200);
 
 /// How a host stands toward a declaration: what its switch, its builder's builds and its
 /// kernel's status show of it.

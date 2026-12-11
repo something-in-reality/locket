@@ -321,7 +321,7 @@ did.
   log until it holds one. A host answers the hand with its addresses, by which an edge a person
   brings is known.
 - A failed build fails the deploy and changes no host. A deploy ends converged, or unfinished
-  when nothing has moved for fifteen minutes, longer than a switch waits for its confirmation.
+  when nothing has moved for twenty minutes, twice what a switch waits for its confirmation.
 - A machine's image is built by nix when a plan makes the machine, and sent with the change
   that makes it. The image is generic. A host's credential is a systemd credential in its
   credential store: on a volume its provider attaches, or a file the person who brings the

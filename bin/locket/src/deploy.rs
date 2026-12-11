@@ -575,34 +575,38 @@ fn credentials(
 
 /// Publishes the declaration of `current` on the log, conditional on the log as it was observed,
 /// or as it is read now where it did not answer then ([`operator::after`]); a declaration the log
-/// holds is not published again.
+/// holds is not published again. Where the log has moved since it was read, it is read again: it
+/// holds the declaration where an append landed and its answer was lost.
 ///
 /// # Errors
 ///
 /// Returns [`Refusal::Superseded`] where another declaration was published after it,
 /// [`Refusal::Unreachable`] where the log does not answer, and the errors of the log.
 async fn publish(operator: &Operator<'_>, kernel: &Kernel, current: &Running) -> Result<()> {
-    let logged = match &current.logged {
+    let read = || async { operator::logged(kernel).await.map_err(Refusal::Unreachable) };
+    let mut logged = match &current.logged {
         Some(logged) => logged.clone(),
-        None => operator::logged(kernel)
-            .await
-            .map_err(Refusal::Unreachable)?,
-    };
-    let Some(when) = operator::after(&operator.seed().id(), current, &logged)? else {
-        return Ok(());
-    };
-    let put = Put {
-        topic: Signed::TOPIC,
-        key: String::new(),
-        value: Some(schema::encode(&current.signed)),
-        when: Some(when),
+        None => read().await?,
     };
     let log = kernel.log();
-    match retried(|| log.append(vec![put.clone()])).await {
-        Ok(Ok(_)) => Ok(()),
-        Ok(Err(_)) => Err(Refusal::Superseded.into()),
-        Err(error) if error.is_transient() => Err(Refusal::Unreachable(error).into()),
-        Err(error) => Err(anyhow!(error).context("failed to publish the declaration")),
+    loop {
+        let Some(when) = operator::after(&operator.seed().id(), current, &logged)? else {
+            return Ok(());
+        };
+        let put = Put {
+            topic: Signed::TOPIC,
+            key: String::new(),
+            value: Some(schema::encode(&current.signed)),
+            when: Some(when),
+        };
+        match retried(|| log.append(vec![put.clone()])).await {
+            Ok(Ok(_)) => return Ok(()),
+            Ok(Err(_)) => logged = read().await?,
+            Err(error) if error.is_transient() => return Err(Refusal::Unreachable(error).into()),
+            Err(error) => {
+                return Err(anyhow!(error).context("failed to publish the declaration"));
+            }
+        }
     }
 }
 

@@ -93,9 +93,10 @@ pub(crate) struct Iroh {
     admission: Admission,
     /// The connection of messages to each peer, or its connecting, which the messages to the
     /// peer share.
-    peers: Mutex<HashMap<EndpointId, Connecting>>,
-    /// The connection of each other protocol to each peer.
-    opened: Mutex<HashMap<(EndpointId, Vec<u8>), Connection>>,
+    peers: Mutex<HashMap<EndpointId, Connecting<Arc<Peer>>>>,
+    /// The connection of each other protocol to each peer, or its connecting, which the streams
+    /// to the peer share.
+    opened: Mutex<HashMap<Peered, Connecting<Connection>>>,
 }
 
 impl fmt::Debug for Iroh {
@@ -104,9 +105,37 @@ impl fmt::Debug for Iroh {
     }
 }
 
-/// A connection of messages to a peer, as the messages to it share it: connecting, connected,
-/// or failed.
-type Connecting = Shared<BoxFuture<'static, Result<Arc<Peer>, Unconnected>>>;
+/// A connection to a peer, as what is sent to the peer shares it: connecting, connected, or
+/// failed.
+type Connecting<T> = Shared<BoxFuture<'static, std::result::Result<T, Unconnected>>>;
+
+/// Returns the connection of `key` among `held`: the one connecting, or connected and `open`, or
+/// the one `connect` makes, which it holds.
+fn sharing<K, T>(
+    held: &Mutex<HashMap<K, Connecting<T>>>,
+    key: K,
+    open: impl Fn(&T) -> bool,
+    connect: impl Future<Output = std::result::Result<T, Unconnected>> + Send + 'static,
+) -> Connecting<T>
+where
+    K: Eq + std::hash::Hash,
+    T: Clone,
+{
+    let mut held = held.lock();
+    if let Some(connecting) = held.get(&key) {
+        let shared = match connecting.peek() {
+            None => true,
+            Some(Ok(connected)) => open(connected),
+            Some(Err(_)) => false,
+        };
+        if shared {
+            return connecting.clone();
+        }
+    }
+    let connecting = connect.boxed().shared();
+    held.insert(key, connecting.clone());
+    connecting
+}
 
 /// Why a connection was not made.
 #[derive(Debug, Clone)]
@@ -347,47 +376,40 @@ impl Iroh {
         connected.call(message).await
     }
 
-    /// Opens a stream of the protocol `alpn` to `peer`: on the connection open, or a new one.
+    /// Opens a stream of the protocol `alpn` to `peer`, on the one connection of the protocol to
+    /// the peer, or on a new one where that one is closed.
     pub(crate) async fn open(&self, peer: EndpointId, alpn: &'static [u8]) -> Result<BiStream> {
-        let key = (peer, alpn.to_vec());
-        let held = self.opened.lock().get(&key).cloned();
-        if let Some(connection) = held
-            && let Ok((send, recv)) = connection.open_bi().await
-        {
+        let held = self.opened(peer, alpn).await;
+        let connection = held.map_err(|error| error.error(peer))?;
+        if let Ok((send, recv)) = connection.open_bi().await {
             return Ok(stream(send, recv));
         }
-        let connection = connect(&self.endpoint, peer, alpn)
-            .await
-            .map_err(|error| error.error(peer))?;
+        let anew = self.opened(peer, alpn).await;
+        let connection = anew.map_err(|error| error.error(peer))?;
         let opened = connection.open_bi().await;
         let (send, recv) = opened.map_err(|source| closed(&connection, peer, source))?;
-        self.opened.lock().insert(key, connection);
         Ok(stream(send, recv))
+    }
+
+    /// Returns the connection of the protocol `alpn` to `id`: the one open or connecting, or a
+    /// new one where none is open and the last failed.
+    fn opened(&self, id: EndpointId, alpn: &'static [u8]) -> Connecting<Connection> {
+        let endpoint = self.endpoint.clone();
+        let open = |connection: &Connection| connection.close_reason().is_none();
+        let connect = async move { connect(&endpoint, id, alpn).await };
+        sharing(&self.opened, (id, alpn), open, connect)
     }
 
     /// Returns the connection of messages to `id`: the one open or connecting, or a new one
     /// where none is open and the last failed.
-    fn peer(&self, id: EndpointId) -> Connecting {
-        let mut peers = self.peers.lock();
-        if let Some(connecting) = peers.get(&id) {
-            let open = match connecting.peek() {
-                None => true,
-                Some(Ok(peer)) => peer.connection.close_reason().is_none(),
-                Some(Err(_)) => false,
-            };
-            if open {
-                return connecting.clone();
-            }
-        }
+    fn peer(&self, id: EndpointId) -> Connecting<Arc<Peer>> {
         let endpoint = self.endpoint.clone();
-        let connecting = async move {
+        let open = |peer: &Arc<Peer>| peer.connection.close_reason().is_none();
+        let connect = async move {
             let connection = connect(&endpoint, id, ALPN).await?;
             Ok(Arc::new(Peer::new(connection)))
-        }
-        .boxed()
-        .shared();
-        peers.insert(id, connecting.clone());
-        connecting
+        };
+        sharing(&self.peers, id, open, connect)
     }
 }
 
@@ -1006,6 +1028,26 @@ mod tests {
         b.admit(move |peer| peer == member);
         let called = a.call(b.id(), Message::from(vec![1])).await;
         assert_matches!(called, Ok(Message { value, .. }) if value == [1]);
+    }
+
+    #[tokio::test]
+    async fn callers_that_connect_at_once_share_one_connection() {
+        let held = Mutex::new(HashMap::new());
+        let made = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let connect = || {
+            let made = made.clone();
+            async move {
+                tokio::task::yield_now().await;
+                Ok(made.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+            }
+        };
+        let first = sharing(&held, (), |_| true, connect());
+        let second = sharing(&held, (), |_| true, connect());
+        assert_eq!((first.await.ok(), second.await.ok()), (Some(0), Some(0)));
+        let held_open = sharing(&held, (), |_| true, connect());
+        assert_eq!(held_open.await.ok(), Some(0));
+        let closed = sharing(&held, (), |_| false, connect());
+        assert_eq!(closed.await.ok(), Some(1));
     }
 
     /// Returns `a`'s connection of messages to `b`, a member of `a`'s, which `b` echoes, once it

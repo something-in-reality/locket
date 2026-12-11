@@ -1,4 +1,4 @@
-//! `locket:declaration@2`: the whole system as stated, signed by the locket's key.
+//! `locket:declaration@3`: the whole system as stated, signed by the locket's key.
 //!
 //! A [`Declaration`] is `locket.toml` and the worlds, evaluated and built: every host, every
 //! component, every topic, and what each component may reach. The `locket` command publishes it
