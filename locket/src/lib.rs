@@ -72,6 +72,7 @@ mod bindings {
                 import locket:keyvalue/batch@0.1.0;
                 import locket:blobstore/blobstore@0.1.0;
                 import locket:proc/proc@1.0.0;
+                import locket:identity/identity@1.0.0;
                 import wasi:config/store@0.2.0-rc.1;
             }
         "#,
@@ -80,6 +81,7 @@ mod bindings {
             "wit/deps/clocks.wit",
             "wit/log.wit",
             "wit/proc.wit",
+            "wit/identity.wit",
             "wit/keyvalue",
             "wit/blobstore",
             "wit/deps/config",
@@ -89,7 +91,7 @@ mod bindings {
     });
 }
 
-pub use bindings::locket::{blobstore, component, keyvalue, log, proc};
+pub use bindings::locket::{blobstore, component, identity, keyvalue, log, proc};
 pub use bindings::wasi::config;
 
 #[cfg(feature = "filesystem")]

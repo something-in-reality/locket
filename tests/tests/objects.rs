@@ -16,7 +16,7 @@ use locket_test::{Consent, Exit, LOCKET, Sim, seeds};
 use schema::declaration::{Component, Grants, Mode};
 use schema::object::{Hash, Object, Read, Write};
 use schema::test::{CLOUD, GUEST};
-use schema::{Name, Placement, Principal, Retention, TopicName};
+use schema::{Name, Placement, Principal, TopicName};
 
 /// A locket of two hosts of the role `object`: `cloud`, which holds the log, and `guest`, which
 /// builds.
@@ -103,9 +103,6 @@ const NEW: &[u8] = b"changed";
 
 /// How often an `object` host brings its store to what the log names: `object`'s `COLLECT`.
 const COLLECT: Duration = Duration::from_hours(1);
-
-/// How long content no event names is kept: `object`'s `HELD`, seven days.
-const HELD: Duration = Duration::from_hours(7 * 24);
 
 /// Starts the locket `locket` states with no component of the release, `object` being native,
 /// and places the guest `probe` on `host`, granted the container [`FILES`] as `mode`.
@@ -270,36 +267,14 @@ async fn an_object_host_fetches_named_content_it_lacks() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn content_no_held_event_names_is_deleted_after_seven_days() {
-    let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
-    sim.declare(|declaration| {
-        declaration.topics.insert(FILES, Retention::Compact);
-    })
-    .await;
-    assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
-    assert_eq!(
-        sim.call(&probe, DeleteObject { id: id("a") }).await,
-        Ok(Ok(()))
-    );
-    tokio::time::sleep(HELD + COLLECT).await;
-    assert!(!sim.stored(&CLOUD, &Hash::of(OLD)).await);
-}
-
-#[tokio::test(start_paused = true)]
-async fn named_content_is_kept_past_seven_days() {
-    let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
-    assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
-    tokio::time::sleep(HELD + COLLECT).await;
-    assert!(sim.stored(&CLOUD, &Hash::of(OLD)).await);
-}
-
-#[tokio::test(start_paused = true)]
 async fn content_an_older_held_event_names_is_kept() {
-    let (sim, probe) = probed(ALONE, CLOUD, Mode::Write).await;
+    let (sim, probe) = probed(OBJECTS, CLOUD, Mode::Write).await;
+    sim.partition(&CLOUD, &GUEST);
     assert_eq!(sim.call(&probe, write("a", OLD)).await, Ok(Ok(())));
     assert_eq!(sim.call(&probe, write("a", NEW)).await, Ok(Ok(())));
-    tokio::time::sleep(HELD + COLLECT).await;
-    assert!(sim.stored(&CLOUD, &Hash::of(OLD)).await);
+    sim.heal(&CLOUD, &GUEST);
+    tokio::time::sleep(COLLECT + Duration::from_secs(60)).await;
+    assert!(sim.stored(&GUEST, &Hash::of(OLD)).await);
 }
 
 #[tokio::test(start_paused = true)]

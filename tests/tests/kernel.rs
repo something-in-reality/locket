@@ -537,8 +537,8 @@ async fn a_component_folds_a_topic_as_the_kernel_does() {
         let set = certificates.set(&certificate(name, chain)).await;
         set.expect("appended");
     }
-    let replaced = certificates.set(&certificate("a.example.org", "two"));
-    replaced.await.expect("appended");
+    let replaced = certificate("a.example.org", "two");
+    certificates.set(&replaced).await.expect("appended");
     let removed = certificate::Key {
         host: CLOUD,
         name: "b.example.org".to_owned(),

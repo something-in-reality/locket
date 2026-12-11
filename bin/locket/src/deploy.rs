@@ -226,7 +226,7 @@ impl Declaring {
         let release = machine.release.stated()?;
         let tokens = opened.directory.tokens(root)?;
         let files = &opened.directory.files;
-        let command = manifest::command(files, &release, &tokens, &BTreeMap::new())
+        let command = manifest::command(files, &release, &tokens)
             .map_err(Refusal::Manifest)?;
         let stated = Manifest::new(files, &opened.locket, &release, &evaluated);
         let (secrets, _) = stated.secrets().map_err(Refusal::Manifest)?;

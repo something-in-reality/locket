@@ -49,12 +49,6 @@ pub struct Source {
     pub platform: Platform,
 }
 
-/// Returns the file name of the image of `platform` in the release's directory of images.
-#[must_use]
-pub fn image(platform: Platform) -> String {
-    format!("{}.raw.zst", platform.as_str())
-}
-
 /// Returns each app of `locket` to evaluate, by name: its flake, built on the first platform, in
 /// [`Platform`]'s order, of a builder.
 ///
@@ -84,7 +78,7 @@ fn platforms(locket: &Locket) -> BTreeSet<Platform> {
 /// Returns the components the command's own kernel runs, which no declaration states: each
 /// component of `release` that lists `command`, and each that lists `account` where `files` state
 /// an account of its name, its vendor, with the vendor's token of `tokens` as its setting
-/// `token`, and the settings `given`, which the command gives.
+/// `token`.
 ///
 /// # Errors
 ///
@@ -93,7 +87,6 @@ pub fn command(
     files: &Files,
     release: &BTreeMap<Name, Stated>,
     tokens: &BTreeMap<Name, String>,
-    given: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<Name, declaration::Component>, Error> {
     let mut command = BTreeMap::new();
     for (name, stated) in release {
@@ -101,7 +94,6 @@ pub fn command(
             continue;
         }
         let mut values = stated.component.settings.clone();
-        values.extend(given.clone());
         if let Some(token) = tokens.get(name) {
             values.insert(TOKEN.to_owned(), token.clone());
         }

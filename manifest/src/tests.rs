@@ -70,10 +70,6 @@ const CLOUDFLARE: Name = Name::from_static("cloudflare");
 const GOOGLE_CLOUD: Name = Name::from_static("google-cloud");
 const HYPERVISOR: Name = Name::from_static("hypervisor");
 
-/// The settings the command gives its own kernel's components: the directories of images and of
-/// guests.
-const GIVEN: [(&str, &str); 2] = [("images", "/release/images"), ("guests", "/var/lib/guests")];
-
 /// The fixture locket as a deploy reads it.
 struct Fixture {
     /// What nix prints of it.
@@ -2617,6 +2613,7 @@ fn release_components_run_where_their_runs_place_them() {
         .map(|(name, component)| (name, component.hosts))
         .collect();
     let stated = BTreeMap::from([
+        (HYPERVISOR, vec![MAC]),
         (Name::from_static("nix"), vec![ARM, EXETER, MAC]),
         (Name::from_static("nix-darwin"), vec![MAC]),
         (NIXOS, vec![ARM, EXETER]),
@@ -2930,9 +2927,7 @@ fn the_commands_kernel_runs_each_accounts_provider() {
         (CLOUDFLARE, "cloudflare-token".to_owned()),
         (GOOGLE_CLOUD, "google-token".to_owned()),
     ]);
-    let given = GIVEN.map(|(setting, value)| (setting.to_owned(), value.to_owned()));
-    let given = BTreeMap::from(given);
-    let run = command(&fixture.files, &fixture.release, &tokens, &given).expect("the command's");
+    let run = command(&fixture.files, &fixture.release, &tokens).expect("the command's");
     let token = |name: &Name| run[name].settings.get("token").cloned();
     assert_eq!(
         run.keys().collect::<Vec<_>>(),
@@ -2995,9 +2990,7 @@ fn an_accounts_token_reaches_no_host() {
         (CLOUDFLARE, "cloudflare-token".to_owned()),
         (Name::from_static("github"), "github-token".to_owned()),
     ]);
-    let given = GIVEN.map(|(setting, value)| (setting.to_owned(), value.to_owned()));
-    let given = BTreeMap::from(given);
-    let run = command(&fixture.files, &fixture.release, &tokens, &given).expect("the command's");
+    let run = command(&fixture.files, &fixture.release, &tokens).expect("the command's");
     let tokened = run
         .iter()
         .filter(|(_, component)| component.settings.contains_key("token"));

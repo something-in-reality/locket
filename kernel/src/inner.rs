@@ -24,7 +24,7 @@ use tokio::sync::{Notify, mpsc, watch};
 use wasmtime::component::{Accessor, Instance};
 
 use crate::clock::Clock;
-use crate::instance::{Jobs, Placed, Shown, Slot};
+use crate::instance::{self, Change, Jobs, Placed, Shown, Slot};
 use crate::link::Target;
 use crate::native::Natives;
 use crate::signer::{Objects, Signer};
@@ -419,11 +419,9 @@ impl Inner {
         let declaration = self.declaration();
         let ruling = self.ruling();
         let slots = lock(&self.slots);
-        let placed = ruling
+        let components = ruling
             .iter()
-            .flat_map(|ruling| &ruling.components)
-            .filter(|(_, component)| self.identity.runs(component));
-        let components = placed
+            .flat_map(|ruling| self.placed(ruling))
             .map(|(name, component)| {
                 let state = match (&component.source, slots.get(name)) {
                     (Source::Native, _) => State::Running,
@@ -442,9 +440,19 @@ impl Inner {
         }
     }
 
-    /// Runs what `ruling`, the ruling declaration, places here: starts each component of
-    /// WebAssembly it newly places, starts beside the serving instance each whose statement
-    /// changes, and stops each it no longer places.
+    /// Returns each component `ruling`, the ruling declaration, places on this kernel.
+    fn placed<'a>(
+        &'a self,
+        ruling: &'a Declaration,
+    ) -> impl Iterator<Item = (&'a Name, &'a Component)> {
+        let components = ruling.components.iter();
+        components.filter(|(_, component)| self.identity.runs(component))
+    }
+
+    /// Runs what `ruling`, the ruling declaration, places here: makes each of [`changes`] to the
+    /// components of WebAssembly it places against those the kernel runs.
+    ///
+    /// [`changes`]: instance::changes
     fn run(&self, ruling: Option<Arc<Declaration>>) {
         if self.stopped.load(Ordering::SeqCst) {
             return;
@@ -452,21 +460,34 @@ impl Inner {
         let (Some(me), Some(ruling)) = (self.me.upgrade(), ruling) else {
             return;
         };
-        let placed: BTreeMap<_, _> = ruling
-            .components
-            .iter()
-            .filter(|(_, component)| self.identity.runs(component))
+        let stated: BTreeMap<_, _> = self
+            .placed(&ruling)
             .filter(|(_, component)| component.source != Source::Native)
             .collect();
+        let start = |name: &Name| {
+            let component = stated.get(name).expect("a component started is stated");
+            Slot::start(&me, ruling.clone(), name, (*component).clone())
+        };
         let mut slots = lock(&self.slots);
-        slots.retain(|name, _| placed.contains_key(name));
-        for (name, component) in placed {
-            let start = || Slot::start(&me, ruling.clone(), name, component.clone());
-            match slots.get_mut(name) {
-                Some(held) => held.restate(component, start),
-                None => {
-                    slots.insert(name.clone(), Placed::new(start()));
+        let running = slots
+            .iter()
+            .map(|(name, placed)| (name, placed.statements()))
+            .collect();
+        for change in instance::changes(&stated, &running) {
+            match change {
+                Change::Start(name) => {
+                    let slot = start(&name);
+                    slots.insert(name, Placed::new(slot));
                 }
+                Change::Replace(name) => {
+                    let placed = slots.get_mut(&name).expect("a component replaced runs");
+                    placed.replace(start(&name));
+                }
+                Change::Cancel(name) => {
+                    let placed = slots.get_mut(&name).expect("a component cancelled runs");
+                    placed.cancel();
+                }
+                Change::Stop(name) => drop(slots.remove(&name)),
             }
         }
         self.changed.notify_one();

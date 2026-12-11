@@ -5,6 +5,7 @@
 use std::net::SocketAddr;
 use std::sync::Mutex;
 
+use bindings::{exports, locket, wasi, wit_future, wit_stream};
 use exports::locket::keyvalue::watcher;
 use exports::test::probe::probe::{Guest, Told, Unswapped};
 use locket::blobstore::blobstore;
@@ -27,7 +28,11 @@ use wasi::sockets::types::{
 };
 use wit_bindgen::{StreamReader, StreamResult};
 
-wit_bindgen::generate!({ path: "wit", world: "test:probe/guest", generate_all });
+/// The world's bindings, in a module of their own: the package `locket` they name is not the
+/// crate `locket`.
+mod bindings {
+    wit_bindgen::generate!({ path: "wit", world: "test:probe/guest", generate_all });
+}
 
 /// The bytes one read asks for.
 const CHUNK: usize = 64 * 1024;
@@ -37,7 +42,7 @@ static TOLD: Mutex<Vec<Told>> = Mutex::new(Vec::new());
 
 struct Probe;
 
-export!(Probe);
+bindings::export!(Probe with_types_in bindings);
 
 /// Returns `text`, an IP address and a port, as `wasi:sockets` takes it.
 fn address(text: &str) -> Result<IpSocketAddress, Error> {

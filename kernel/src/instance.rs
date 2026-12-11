@@ -1,4 +1,5 @@
-//! [`Placed`]: a component placed on this kernel, as one [`Slot`] whose instance serves its
+//! [`changes`]: what a kernel does to the components it runs, to run what the declaration places
+//! on it; [`Placed`]: a component placed on this kernel, as one [`Slot`] whose instance serves its
 //! requests and, while the declaration's newer statement of it loads, the slot of that one; and
 //! the task of a slot, which runs its one instance at a time.
 //!
@@ -12,7 +13,7 @@
 //! A newer statement's slot loads beside the serving one, which serves every request until the
 //! newer one's instance runs; then the newer one serves, and the older one's task ends.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::io;
 use std::path::PathBuf;
@@ -62,6 +63,46 @@ pub(crate) fn backoff(first: Duration, longest: Duration, failures: u32) -> Dura
         .build()
         .nth(failures.saturating_sub(1) as usize)
         .unwrap_or(longest)
+}
+
+/// What a kernel does to a component, to run what the declaration places on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Change {
+    /// Starts it: the kernel runs none of its name.
+    Start(Name),
+    /// Starts it as stated beside its serving instance, in place of any that loads.
+    Replace(Name),
+    /// Drops its instance that loads: the declaration states the serving one's statement again.
+    Cancel(Name),
+    /// Stops it: the declaration no longer places it here.
+    Stop(Name),
+}
+
+/// Returns the changes that make a kernel that runs `running` run `stated`: each component of
+/// WebAssembly the declaration places on it, against each it runs, by its serving instance's
+/// statement and that of the one loading beside it.
+///
+/// The stops come first, then the rest in the order of the names.
+pub(crate) fn changes(
+    stated: &BTreeMap<&Name, &Component>,
+    running: &BTreeMap<&Name, (&Component, Option<&Component>)>,
+) -> Vec<Change> {
+    let stops = running
+        .keys()
+        .filter(|name| !stated.contains_key(*name))
+        .map(|name| Change::Stop((*name).clone()));
+    let rest = stated.iter().filter_map(|(name, component)| {
+        let name = (*name).clone();
+        match running.get(&name) {
+            None => Some(Change::Start(name)),
+            Some((serving, loading)) if serving == component => {
+                loading.map(|_| Change::Cancel(name))
+            }
+            Some((_, Some(loading))) if loading == component => None,
+            Some(_) => Some(Change::Replace(name)),
+        }
+    });
+    stops.chain(rest).collect()
 }
 
 /// Returns `ended` as a component's state shows it.
@@ -302,19 +343,20 @@ impl Placed {
         }
     }
 
-    /// Brings it to `component`, as the declaration states it: a statement the serving slot
-    /// holds drops the next one, and one neither slot holds starts in the next slot, from
-    /// `start`, in place of the next one held.
-    pub(crate) fn restate(&mut self, component: &Component, start: impl FnOnce() -> Slot) {
-        if self.serving.component == *component {
-            self.next = None;
-        } else if self
-            .next
-            .as_ref()
-            .is_none_or(|next| next.component != *component)
-        {
-            self.next = Some(start());
-        }
+    /// Returns the serving slot's statement, and the next slot's where one loads.
+    pub(crate) fn statements(&self) -> (&Component, Option<&Component>) {
+        let next = self.next.as_ref().map(|next| &next.component);
+        (&self.serving.component, next)
+    }
+
+    /// Makes `slot` the next one, in place of any next one held.
+    pub(crate) fn replace(&mut self, slot: Slot) {
+        self.next = Some(slot);
+    }
+
+    /// Drops the next slot, where one is held.
+    pub(crate) fn cancel(&mut self) {
+        self.next = None;
     }
 
     /// Makes the next slot the serving one where it is the slot whose state `shown` holds; the
@@ -631,5 +673,90 @@ async fn answer(
         Ok(Ok(response)) => response,
         Ok(Err(error)) => web::failed(&error),
         Err(_) => web::status(http::StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use schema::test::{SITE, declaration};
+
+    use super::*;
+
+    /// Returns `site` as the canonical declaration states it, and stated again with twice its
+    /// memory.
+    fn site() -> (Component, Component) {
+        let mut components = declaration().components;
+        let site = components.remove(&SITE).expect("the canonical locket states `site`");
+        let restated = Component {
+            memory: 2 * site.memory,
+            ..site.clone()
+        };
+        (site, restated)
+    }
+
+    #[test]
+    fn a_component_newly_placed_starts() {
+        let (site, _) = site();
+        assert_eq!(
+            changes(&BTreeMap::from([(&SITE, &site)]), &BTreeMap::new()),
+            vec![Change::Start(SITE)]
+        );
+    }
+
+    #[test]
+    fn a_component_running_as_stated_is_left() {
+        let (site, _) = site();
+        assert_eq!(
+            changes(
+                &BTreeMap::from([(&SITE, &site)]),
+                &BTreeMap::from([(&SITE, (&site, None))])
+            ),
+            Vec::<Change>::new()
+        );
+    }
+
+    #[test]
+    fn a_component_whose_statement_changes_is_replaced_beside_its_serving_instance() {
+        let (site, restated) = site();
+        assert_eq!(
+            changes(
+                &BTreeMap::from([(&SITE, &restated)]),
+                &BTreeMap::from([(&SITE, (&site, None))])
+            ),
+            vec![Change::Replace(SITE)]
+        );
+    }
+
+    #[test]
+    fn a_statement_already_loading_is_not_started_again() {
+        let (site, restated) = site();
+        assert_eq!(
+            changes(
+                &BTreeMap::from([(&SITE, &restated)]),
+                &BTreeMap::from([(&SITE, (&site, Some(&restated)))])
+            ),
+            Vec::<Change>::new()
+        );
+    }
+
+    #[test]
+    fn a_statement_restored_cancels_the_one_loading() {
+        let (site, restated) = site();
+        assert_eq!(
+            changes(
+                &BTreeMap::from([(&SITE, &site)]),
+                &BTreeMap::from([(&SITE, (&site, Some(&restated)))])
+            ),
+            vec![Change::Cancel(SITE)]
+        );
+    }
+
+    #[test]
+    fn a_component_no_longer_placed_stops() {
+        let (site, _) = site();
+        assert_eq!(
+            changes(&BTreeMap::new(), &BTreeMap::from([(&SITE, (&site, None))])),
+            vec![Change::Stop(SITE)]
+        );
     }
 }

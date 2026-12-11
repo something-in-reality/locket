@@ -231,6 +231,7 @@ mod tests {
                         "wasi:filesystem/types@0.3.2",
                         "wasi:filesystem/preopens@0.3.2",
                         "locket:keyvalue/store@0.1.0",
+                        "locket:identity/identity@1.0.0",
                     ],
                     exports: [
                         "wasi:cli/run@0.3.2",

@@ -987,7 +987,7 @@ impl Github {
 }
 
 /// Returns a zstd frame of `disk` in raw blocks, stating its size, as an image is.
-pub(crate) fn frame(disk: &[u8]) -> Vec<u8> {
+pub fn frame(disk: &[u8]) -> Vec<u8> {
     let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0xe0];
     frame.extend((disk.len() as u64).to_le_bytes());
     let blocks: Vec<&[u8]> = disk.chunks(1 << 16).collect();
@@ -1000,14 +1000,8 @@ pub(crate) fn frame(disk: &[u8]) -> Vec<u8> {
     frame
 }
 
-/// Returns the release's image of a Linux platform, as nix realises it: [`disk`] as a zstd frame
-/// that states its size.
-pub fn image() -> Vec<u8> {
-    frame(&disk())
-}
-
-/// Returns a raw GPT disk of 4 MiB whose ESP is a FAT volume holding `EFI/BOOT`: the disk of the
-/// release's [`image`].
+/// Returns a raw GPT disk of 4 MiB, of a new disk GUID, whose ESP is a FAT volume holding
+/// `EFI/BOOT`: the disk of the release's image, its [`frame`].
 pub fn disk() -> Vec<u8> {
     let mut disk = Cursor::new(vec![0; DISK]);
     let table = gpt::GptConfig::new().writable(true);

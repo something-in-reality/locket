@@ -192,9 +192,8 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// [`Error::Unavailable`] if a member did not answer, is not yet configured, or the leader
-    /// could not change the log in time; it tries again. [`Error::Rejected`] if a member's own
-    /// configuration excludes this host. [`Error::Store`] if the store failed.
+    /// [`Error::Unavailable`] if the leader could not change the log in time; the server tries
+    /// again. [`Error::Store`] if the store failed.
     pub(crate) async fn configure(&self, configuration: Configuration) -> Result<()> {
         self.inner.configuration.send_replace(configuration.clone());
         let converged = self.inner.converge(&configuration).await;

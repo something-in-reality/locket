@@ -379,14 +379,6 @@ impl Builder {
         });
         nix.root(&operator_machine, command.clone());
         let operator = operator(&hosts, &root, &files, &operator_machine, &command).await;
-        // The images a deploy realises, where a provider of the release reads them.
-        let images = command.join("state/operator/images");
-        if images.is_dir() {
-            let disk = vendors::frame(&vendors::disk());
-            for platform in [Platform::Aarch64Linux, Platform::X86_64Linux] {
-                std::fs::write(images.join(manifest::image(platform)), &disk).expect("an image");
-            }
-        }
         let sim = Sim {
             seed,
             root,
@@ -440,7 +432,7 @@ async fn operator(
         .release
         .stated()
         .expect("the release states its components");
-    let components = manifest::command(&opened.directory.files, &stated, &tokens, &BTreeMap::new())
+    let components = manifest::command(&opened.directory.files, &stated, &tokens)
         .expect("the command's components");
     let address = locket_cli::Address::from(&opened.locket);
     let operator = locket_cli::Operator::new(root, address, machine);
