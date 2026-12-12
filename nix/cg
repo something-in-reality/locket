@@ -1,2 +1,13 @@
 #!/usr/bin/env bash
-exec bash "$(dirname "$0")/scripts/cg.sh" "$@"
+# `cg` and `nix/cg`: runs cargo with the given arguments in the dev shell of the worktree it is
+# called from: one run at a time on this machine, and a build directory per worktree. A nextest
+# command reads nix/nextest.toml.
+set -euo pipefail
+top=$(git rev-parse --show-toplevel)
+builds="$HOME/.cargo/build"
+mkdir -p "$builds"
+if [ "${1-}" = nextest ] && [ $# -ge 2 ]; then
+  set -- "$1" "$2" --config-file "$top/nix/nextest.toml" "${@:3}"
+fi
+exec flock "$builds/cargo.lock" direnv exec "$top" \
+  cargo --config "build.build-dir='$builds/locket-$(basename "$top")'" "$@"

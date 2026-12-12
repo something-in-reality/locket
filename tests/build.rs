@@ -1,7 +1,7 @@
 //! Writes the values and requests of the kernel's guests' interfaces, from their WIT, as
 //! `schema`'s build writes locket's own.
 //!
-//! Each guest of `kernel/guests` with a `wit` directory is resolved with its `deps`. Each function
+//! Each guest of `tests/guests` with a `wit` directory is resolved with its `deps`. Each function
 //! of an interface of the guests' own packages, any but `wasi:` and `locket:`, is a struct named
 //! for the function, whose fields are its parameters in order, a unit struct where it has none,
 //! and its `impl Request`: the interface, the function, and the `ok` of its result as the
@@ -28,7 +28,7 @@ const ERROR: (&str, &str, &str) = ("locket:component/types@1.0.0", "error", "sch
 type Modules = BTreeMap<Vec<String>, BTreeMap<String, String>>;
 
 fn main() {
-    let guests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kernel/guests");
+    let guests = Path::new(env!("CARGO_MANIFEST_DIR")).join("guests");
     println!("cargo::rerun-if-changed={}", guests.join("wit").display());
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets `OUT_DIR`"));
     let mut directories: Vec<PathBuf> = std::fs::read_dir(&guests)

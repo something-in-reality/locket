@@ -9,13 +9,13 @@ use bytes::Bytes;
 use futures::StreamExt as _;
 use http::{Method, StatusCode};
 use kernel::Message;
-use locket_test::vendors::{self, ADDRESS, OWNER, PROJECT};
-use locket_test::{LOCKET, Sim, each_seed};
 use schema::provider::{
     Account, Change, Outcome, Stated as _, account, bucket, cost, dns, machine,
 };
 use schema::{Error, Name, Placement};
 use serde_json::json;
+use tests::vendors::{self, ADDRESS, OWNER, PROJECT};
+use tests::{LOCKET, Sim, each_seed};
 
 /// The provider of the zone [`ZONE`].
 static CLOUDFLARE: Name = Name::from_static("cloudflare");

@@ -9,9 +9,6 @@ use futures::StreamExt as _;
 use futures::stream;
 use identity::EndpointId;
 use kernel::Message;
-use locket_test::guests::test::probe::probe::{Fold, WriteStderr};
-use locket_test::guests::verify::prover::prover::{Check, Proof, Prove, Workload};
-use locket_test::{Exit, LOCKET, Sim, Verb, each_seed};
 use log::Start;
 use schema::certificate::{self, Certificate};
 use schema::declaration::{Declaration, Signed};
@@ -21,6 +18,9 @@ use schema::native;
 use schema::nix::{Stage, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP};
 use schema::{Event as _, Name, Placement, Principal};
+use tests::guests::test::probe::probe::{Fold, WriteStderr};
+use tests::guests::verify::prover::prover::{Check, Proof, Prove, Workload};
+use tests::{Exit, LOCKET, Sim, Verb, each_seed};
 
 /// The canonical locket's hosts, as `LOCKET` states them.
 const HOSTS: [Name; 3] = [LAPTOP, GUEST, CLOUD];
@@ -43,7 +43,7 @@ hostnames = []
 "#;
 
 /// The directory the guest `run` appends a line to at each run and reads how to end from, as
-/// `kernel/guests/run` states, below a host's root.
+/// `tests/guests/run` states, below a host's root.
 const DATA: &str = "data";
 
 /// The `component.toml` of the guest `run`, granted to write `/data`.
@@ -55,7 +55,7 @@ filesystem = { "/data" = "write" }
 "#;
 
 /// What the guest `prover`'s `check` writes to standard error as it traps on a proof of no
-/// digest: its assertion's message, as `kernel/guests/prover` states it.
+/// digest: its assertion's message, as `tests/guests/prover` states it.
 const TRAPPED: &str = "a proof has a digest";
 
 /// The bytes a stream's chunk carries at most, as the guests read them.

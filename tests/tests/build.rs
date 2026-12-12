@@ -7,12 +7,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use kernel::Message;
-use locket_test::{Exit, LOCKET, Sim, Verb, each_seed};
 use schema::declaration::Built;
 use schema::nix::BuildStage::{Building, Done};
 use schema::nix::{Build, BuildError, Exited, Export, Import, Requisites, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE, path};
 use schema::{Event as _, Name, Placement};
+use tests::{Exit, LOCKET, Sim, Verb, each_seed};
 
 /// The component that builds, as the release names it.
 const NIX: Name = Name::from_static("nix");

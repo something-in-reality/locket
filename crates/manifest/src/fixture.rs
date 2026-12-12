@@ -1,0 +1,204 @@
+//! The fixture locket of `nix/checks/fixture` as a deploy reads it, which the tests of each
+//! module state their rules over.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use identity::{Credential, Names};
+use schema::declaration::{Platform, World};
+use schema::interface::HTTP_HANDLER;
+use schema::{Hostname, Name};
+use wit_parser::{Resolve, WorldItem, WorldKey};
+
+use crate::*;
+
+/// What nix prints of the fixture locket.
+pub(crate) const PRINTED: &str = include_str!("../../../nix/checks/fixture/locket.json");
+
+/// The sealed files the fixture's hosts read, each where its owner or a part of its host holds
+/// it: the fixture's modules and users state them, and its directory holds none.
+pub(crate) const SEALED: [&str; 4] = [
+    "modules/base/host/secrets/sync-key.secret",
+    "modules/mail/server/secrets/backup-key.secret",
+    "modules/mail/server/secrets/resend-key.secret",
+    "users/alice/secrets/token.secret",
+];
+
+/// The accounts: Cloudflare's zone `example.org`, and Google Cloud's `acme`, which holds
+/// exeter's bucket `backup`, as the fixture's module `mail` states it.
+pub(crate) const ACCOUNTS: [(&str, &str); 2] = [
+    ("accounts/cloudflare/example.org.toml", ""),
+    ("accounts/google-cloud/acme.toml", ""),
+];
+
+/// The fixture locket's name, `[locket] name` of its `locket.toml`.
+pub(crate) const FIXTURE: Name = Name::from_static("fixture");
+
+/// The hostname of the relay the starter states for the fixture, which issues its tokens.
+pub(crate) const RELAY: &str = "relay.example.org";
+
+/// The fixture's host of the log, the objects and the edge.
+pub(crate) const EXETER: Name = Name::from_static("exeter");
+
+/// The fixture's builder.
+pub(crate) const ARM: Name = Name::from_static("arm");
+
+/// The fixture's Mac.
+pub(crate) const MAC: Name = Name::from_static("mac");
+
+/// The app the starter places on exeter, as the canonical locket places `site`.
+pub(crate) const SITE: Name = Name::from_static("site");
+
+/// The flake reference of [`SITE`].
+pub(crate) const SOURCE: &str = "github:alice/site";
+
+/// The hostname [`SITE`] serves.
+pub(crate) const HOSTNAME: Hostname = Hostname::from_static("example.org");
+
+/// The components of the release, each a directory of `components/`.
+pub(crate) const SECRETS: Name = Name::from_static("secrets");
+pub(crate) const NIXOS: Name = Name::from_static("nixos");
+pub(crate) const PROXY: Name = Name::from_static("reverse-proxy");
+pub(crate) const CLOUDFLARE: Name = Name::from_static("cloudflare");
+pub(crate) const GOOGLE_CLOUD: Name = Name::from_static("google-cloud");
+pub(crate) const HYPERVISOR: Name = Name::from_static("hypervisor");
+
+/// The fixture locket as a deploy reads it.
+pub(crate) struct Fixture {
+    /// What nix prints of it.
+    pub(crate) printed: Printed,
+    /// Its files.
+    pub(crate) files: Files,
+    /// What each component of the release states.
+    pub(crate) release: BTreeMap<Name, Stated>,
+    /// Its hosts and its app as nix evaluates them.
+    pub(crate) evaluated: Evaluated,
+    /// Each host's credential under the root seed of the simulation of seed 0.
+    pub(crate) keys: Keys,
+}
+
+impl Fixture {
+    /// Returns the fixture as nix prints it, with [`SEALED`] and [`ACCOUNTS`], the relay
+    /// [`RELAY`], the app [`SITE`] on exeter, and the release of `components/`.
+    pub(crate) fn new() -> Fixture {
+        let printed: Printed = serde_json::from_str(PRINTED).expect("what nix prints");
+        let mut files = Files::parse(&printed.lockets, ACCOUNTS, SEALED).expect("its files");
+        let locket = files.lockets.get_mut(&FIXTURE).expect("the fixture");
+        let relay = files::relay(RELAY, "locket.toml", "locket.relay").expect("a relay");
+        locket.relay = Some(relay);
+        let app = App {
+            source: SOURCE.to_owned(),
+            hosts: vec![EXETER],
+            hostnames: vec![HOSTNAME],
+        };
+        locket.apps.insert(SITE, app);
+        let mut evaluated = Evaluated::hosts(&printed).expect("the fixture's hosts");
+        let flake = Flake {
+            locked: SOURCE.to_owned(),
+            built: schema::test::built("site", Platform::Aarch64Linux),
+            world: World {
+                imports: Vec::new(),
+                exports: vec![HTTP_HANDLER.to_owned()],
+            },
+            component: None,
+        };
+        evaluated.apps.insert(SITE, flake);
+        let root = schema::test::root(0);
+        let credentials = (locket.hosts.keys())
+            .map(|host| {
+                let names = Names {
+                    locket: FIXTURE,
+                    host: host.clone(),
+                };
+                (host.clone(), Credential::new(&root, names, None))
+            })
+            .collect();
+        Fixture {
+            printed,
+            files,
+            release: release(),
+            evaluated,
+            keys: Keys {
+                credentials,
+                sealed: BTreeMap::new(),
+            },
+        }
+    }
+
+    /// Returns the fixture locket.
+    pub(crate) fn locket(&mut self) -> &mut Locket {
+        self.files.lockets.get_mut(&FIXTURE).expect("the fixture")
+    }
+
+    /// Returns `host` as the fixture's file states it.
+    pub(crate) fn host(&mut self, host: &Name) -> &mut Host {
+        self.locket()
+            .hosts
+            .get_mut(host)
+            .expect("a host of the fixture")
+    }
+
+    /// Returns `host` as nix evaluates it.
+    pub(crate) fn evaluation(&mut self, host: &Name) -> &mut Evaluation {
+        let hosts = self.evaluated.hosts.get_mut(&FIXTURE);
+        hosts
+            .and_then(|hosts| hosts.get_mut(host))
+            .expect("an evaluated host")
+    }
+
+    /// Returns the manifest of the fixture locket.
+    pub(crate) fn manifest(&self) -> Manifest<'_> {
+        let locket = &self.files.lockets[&FIXTURE];
+        Manifest::new(&self.files, locket, &self.release, &self.evaluated)
+    }
+
+    /// Returns the declaration the fixture states.
+    pub(crate) fn declare(&self) -> Result<Declared, Error> {
+        self.manifest().declare(&self.keys)
+    }
+}
+
+/// Returns what each component of `components/` states: its `component.toml`, and its world.
+fn release() -> BTreeMap<Name, Stated> {
+    let components = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../components");
+    let directories = std::fs::read_dir(components).expect("the release's components");
+    (directories)
+        .map(|entry| {
+            let directory = entry.expect("a component's directory").path();
+            let name = directory.file_name().and_then(|name| name.to_str());
+            let name = name.expect("a name").parse().expect("a component's name");
+            let file = std::fs::read_to_string(directory.join(Component::FILE));
+            let component = file
+                .expect("its file")
+                .parse()
+                .expect("its `component.toml`");
+            let world = world(&directory);
+            (name, Stated { world, component })
+        })
+        .collect()
+}
+
+/// Returns the world the `world.wit` in `directory` states, as the command's `release::world`
+/// resolves it: each import of an interface with a function, and each export.
+fn world(directory: &Path) -> World {
+    let mut resolve = Resolve::default();
+    let (package, _) = resolve.push_dir(directory).expect("the world resolves");
+    let world = resolve.select_world(&[package], None).expect("one world");
+    let world = &resolve.worlds[world];
+    let imported = |item: &WorldItem| {
+        matches!(item, WorldItem::Interface { id, .. }
+            if !resolve.interfaces[*id].functions.is_empty())
+    };
+    let exported = |item: &WorldItem| matches!(item, WorldItem::Interface { .. });
+    let named = |key: &WorldKey| resolve.name_world_key(key);
+    World {
+        imports: (world.imports.iter())
+            .filter(|(_, item)| imported(item))
+            .map(|(key, _)| named(key))
+            .collect(),
+        exports: (world.exports.iter())
+            .filter(|(_, item)| exported(item))
+            .map(|(key, _)| named(key))
+            .collect(),
+    }
+}

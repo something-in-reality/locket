@@ -5,7 +5,7 @@
 //! `test:probe/probe`'s `bind` is [`test::probe::probe::Bind`]; `wasi:sockets/types`'s
 //! `error-code` is [`wasi::sockets::types::ErrorCode`].
 //!
-//! The guests are `kernel/guests/*`: `probe`, which tries each import a grant governs; `prover`
+//! The guests are `tests/guests/*`: `probe`, which tries each import a grant governs; `prover`
 //! and `site`, which link and stream; `run`, a `wasi:cli/run`; and `web`, a `wasi:http/handler`.
 
 #![allow(

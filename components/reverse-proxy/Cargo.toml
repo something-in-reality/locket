@@ -14,7 +14,6 @@ workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-backon.workspace = true
 parking_lot.workspace = true
 locket = { workspace = true, features = ["http", "sockets"] }
 proxy-header.workspace = true

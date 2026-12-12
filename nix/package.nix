@@ -35,25 +35,17 @@
       );
 
       # The workspace's Cargo sources, its WIT with each link of a package's `deps/`, each
-      # `component.toml`, and the lock files the crates include; less the proofs and the launcher,
-      # which are no members.
+      # `component.toml`, and the lock files the crates include; less the launcher, which is no
+      # member.
       src = lib.fileset.toSource {
         root = ../.;
-        fileset =
-          lib.fileset.difference
-            (lib.fileset.unions [
-              (craneLib.fileset.commonCargoSources ../.)
-              (lib.fileset.fileFilter (
-                file:
-                file.hasExt "wit" || file.hasExt "lock" || file.name == "component.toml" || file.type == "symlink"
-              ) ../.)
-            ])
-            (
-              lib.fileset.unions [
-                (lib.fileset.maybeMissing ../proofs)
-                ../bin/launcher
-              ]
-            );
+        fileset = lib.fileset.difference (lib.fileset.unions [
+          (craneLib.fileset.commonCargoSources ../.)
+          (lib.fileset.fileFilter (
+            file:
+            file.hasExt "wit" || file.hasExt "lock" || file.name == "component.toml" || file.type == "symlink"
+          ) ../.)
+        ]) ../bin/launcher;
       };
 
       # The registry's crates as Cargo.lock names them.
@@ -118,7 +110,7 @@
 
       # The components of the Cargo source `src`: each package of `crates`, a directory of `src` by
       # its package's name, built for wasm32-wasip3 in release against the registry's crates
-      # `cargoVendorDir`, and laid out by scripts/component.sh at the directory `into` gives of its
+      # `cargoVendorDir`, and laid out by nix/scripts/component.sh at the directory `into` gives of its
       # name. Each source path under the toolchain or the vendored crates is written as one outside
       # the store, so a panic's location names no store path, a component is the same bytes on
       # every platform, and the output refers to nothing that compiled it. The other arguments are
@@ -192,12 +184,10 @@
         };
 
       # The workspace's part of the source of a dependency-only build beside crane's: a target for
-      # the crate `tests`, whose only targets crane's leaves out, and the shim `wasi` as its source
-      # states it.
+      # the crate `tests`, whose only targets crane's leaves out.
       extraDummyScript = ''
         mkdir -p $out/tests/tests
         echo 'fn main() {}' > $out/tests/tests/dummy.rs
-        cp -f ${src}/shim/wasi/src/lib.rs $out/shim/wasi/src/lib.rs
       '';
 
       # The release: each component as `<name>/` of it.
@@ -215,7 +205,7 @@
         strictDeps = true;
         cargoVendorDir = vendor;
         doCheck = false;
-        cargoExtraArgs = "--locked -p locket-cli -p kernel";
+        cargoExtraArgs = "--locked -p cli -p locketd";
         env = nativeEnv;
       };
 

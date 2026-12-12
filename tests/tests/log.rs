@@ -5,8 +5,6 @@ use std::assert_matches;
 use std::time::Duration;
 
 use futures::StreamExt as _;
-use locket_test::guests::test::probe::probe::Append;
-use locket_test::{EPOCH, LOCKET, Sim, each_seed};
 use log::{Put, Start, When};
 use schema::certificate::{Certificate, Order, OrderStage};
 use schema::declaration::{Mode, Signed};
@@ -16,6 +14,8 @@ use schema::native;
 use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, HOSTNAME};
 use schema::{Event as _, Name, Placement, TopicName};
+use tests::guests::test::probe::probe::Append;
+use tests::{EPOCH, LOCKET, Sim, each_seed};
 
 /// A locket of three `log` hosts: `guest`, which builds, `cloud` and `store`.
 const LOGS: &str = r#"

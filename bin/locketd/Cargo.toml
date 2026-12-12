@@ -1,0 +1,26 @@
+[package]
+name = "locketd"
+description = "The program a host runs: its kernel, until a signal ends it"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+identity.workspace = true
+schema.workspace = true
+# The host's endpoint, which its kernel is built on.
+net.workspace = true
+kernel.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
+tracing.workspace = true
+# Its arguments, and its diagnostics on standard error.
+clap.workspace = true
+tracing-subscriber.workspace = true
+# Its readiness, told to systemd.
+sd-notify.workspace = true

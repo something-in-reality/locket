@@ -7,16 +7,16 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::{StreamExt as _, stream};
 use kernel::Message;
-use locket_test::guests::locket::blobstore::types::ObjectId;
-use locket_test::guests::test::probe::probe::{
-    CopyObject, DeleteObject, MoveObject, ReadObject, WriteObject,
-};
-use locket_test::{Exit, LOCKET, Sim, Verb, each_seed};
 use object_store::ObjectStoreExt as _;
 use schema::declaration::Mode;
 use schema::object::{Hash, Object, Read, Write};
 use schema::test::{CLOUD, GUEST};
 use schema::{Name, Placement, Principal, TopicName};
+use tests::guests::locket::blobstore::types::ObjectId;
+use tests::guests::test::probe::probe::{
+    CopyObject, DeleteObject, MoveObject, ReadObject, WriteObject,
+};
+use tests::{Exit, LOCKET, Sim, Verb, each_seed};
 
 /// A locket of two hosts of the role `object`: `cloud`, which holds the log, and `guest`, which
 /// builds.

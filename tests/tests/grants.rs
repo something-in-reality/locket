@@ -11,16 +11,16 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::Method;
 use identity::{Claims, Credential, Names, Seed};
-use locket_test::guests::test::probe::probe::{
-    Bind, Connect, Directories, Fetch, Key, Resolve, Run, Sign, Token, Write,
-};
-use locket_test::guests::wasi::filesystem::types::ErrorCode as FilesystemError;
-use locket_test::guests::wasi::http::types::ErrorCode as HttpError;
-use locket_test::guests::wasi::sockets::ip_name_lookup::ErrorCode as LookupError;
-use locket_test::guests::wasi::sockets::types::ErrorCode as SocketError;
-use locket_test::{LOCKET, Sim, each_seed};
 use schema::test::{CLOUD, GUEST};
 use schema::{Name, Placement, Principal};
+use tests::guests::test::probe::probe::{
+    Bind, Connect, Directories, Fetch, Key, Resolve, Run, Sign, Token, Write,
+};
+use tests::guests::wasi::filesystem::types::ErrorCode as FilesystemError;
+use tests::guests::wasi::http::types::ErrorCode as HttpError;
+use tests::guests::wasi::sockets::ip_name_lookup::ErrorCode as LookupError;
+use tests::guests::wasi::sockets::types::ErrorCode as SocketError;
+use tests::{LOCKET, Sim, each_seed};
 
 /// A directory the probe is granted to write, as a test states it.
 const DATA: &str = "/data";
@@ -197,7 +197,7 @@ fn an_http_request_is_sent_to_the_address_its_host_was_checked_at() {
 #[test]
 fn an_http_request_reaches_its_granted_authority_over_https_alone() {
     each_seed(async || {
-        let [other, ..] = locket_test::ports();
+        let [other, ..] = tests::ports();
         let (sim, probe) = started(&github()).await;
         let started = sim.github().requests.clone();
         let operator = sim.operator();
@@ -216,7 +216,7 @@ fn an_http_request_reaches_its_granted_authority_over_https_alone() {
 #[test]
 fn an_http_grant_of_a_local_address_reaches_that_address() {
     each_seed(async || {
-        let [other, ..] = locket_test::ports();
+        let [other, ..] = tests::ports();
         let (sim, probe) = started(&format!("http = [\"127.0.0.1:{other}\"]")).await;
         let fetch = Fetch {
             url: format!("https://127.0.0.1:{other}/"),
@@ -231,7 +231,7 @@ fn an_http_grant_of_a_local_address_reaches_that_address() {
 #[test]
 fn a_socket_resolves_only_the_names_its_connect_grant_states() {
     each_seed(async || {
-        let [connect, ..] = locket_test::ports();
+        let [connect, ..] = tests::ports();
         let grants = format!("sockets = {{ connect = [\"db.example.org:{connect}\"] }}");
         let (sim, probe) = started(&grants).await;
         let names = [
@@ -255,7 +255,7 @@ fn a_socket_resolves_only_the_names_its_connect_grant_states() {
 #[test]
 fn a_connect_grant_reaches_no_local_address_its_name_resolves_to() {
     each_seed(async || {
-        let [connect, ..] = locket_test::ports();
+        let [connect, ..] = tests::ports();
         let grants = format!("sockets = {{ connect = [\"backend.example.org:{connect}\"] }}");
         let (sim, probe) = started(&grants).await;
         let name = "backend.example.org".to_owned();
@@ -274,7 +274,7 @@ fn a_connect_grant_reaches_no_local_address_its_name_resolves_to() {
 #[test]
 fn a_socket_listens_only_on_granted_ports() {
     each_seed(async || {
-        let [listen, loopback, other, _] = locket_test::ports();
+        let [listen, loopback, other, _] = tests::ports();
         let grants = format!("sockets = {{ listen = [{listen}], loopback = [{loopback}] }}");
         let (sim, probe) = started(&grants).await;
         let operator = sim.operator();
@@ -300,7 +300,7 @@ fn a_socket_listens_only_on_granted_ports() {
 #[test]
 fn a_socket_connects_only_to_granted_addresses() {
     each_seed(async || {
-        let [connect, other, ..] = locket_test::ports();
+        let [connect, other, ..] = tests::ports();
         let grants = format!("sockets = {{ connect = [\"127.0.0.1:{connect}\"] }}");
         let (sim, probe) = started(&grants).await;
         let operator = sim.operator();

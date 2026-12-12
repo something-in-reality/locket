@@ -13,8 +13,6 @@ use futures::StreamExt as _;
 use http::header::{FORWARDED, HOST, LOCATION};
 use http::{Method, Request, StatusCode};
 use identity::EndpointId;
-use locket_test::acme::{self, First};
-use locket_test::{Exit, LOCKET, Sim, Tcp, Verb, each_seed};
 use manifest::HostnameOption;
 use proxy_header::{ProxiedAddress, ProxyHeader, Tlv};
 use schema::certificate::{Certificate, Key, Order, OrderStage};
@@ -23,6 +21,8 @@ use schema::kernel::Diagnostic;
 use schema::log::{Item, Start};
 use schema::test::{CLOUD, GUEST, HOSTNAME};
 use schema::{Event as _, Hostname, Name};
+use tests::acme::{self, First};
+use tests::{Exit, LOCKET, Sim, Tcp, Verb, each_seed};
 
 /// The canonical locket with the relay [`RELAY`].
 const RELAYED: &str = r#"
@@ -246,7 +246,7 @@ fn http_redirects_to_https() {
 #[test]
 fn a_modules_hostname_is_forwarded_behind_a_proxy_header() {
     each_seed(async || {
-        let [public, port, ..] = locket_test::ports();
+        let [public, port, ..] = tests::ports();
         let sim = edge(LOCKET, &[(CLOUD, MAIL, public, port)]).await;
         let (mut backend, mut client) = tokio::join!(sim.backend(port), sim.tcp(public));
         client.write(b"EHLO").await;
@@ -258,7 +258,7 @@ fn a_modules_hostname_is_forwarded_behind_a_proxy_header() {
 #[test]
 fn names_sharing_a_port_are_forwarded_by_their_client_hello() {
     each_seed(async || {
-        let [public, port, other, _] = locket_test::ports();
+        let [public, port, other, _] = tests::ports();
         let modules = [(CLOUD, MAIL, public, other), (CLOUD, IMAP, public, port)];
         let sim = edge(LOCKET, &modules).await;
         let hello = acme::client_hello(IMAP);
@@ -276,7 +276,7 @@ fn names_sharing_a_port_are_forwarded_by_their_client_hello() {
 #[test]
 fn a_modules_hostname_on_another_host_is_carried_by_connect() {
     each_seed(async || {
-        let [public, port, ..] = locket_test::ports();
+        let [public, port, ..] = tests::ports();
         let sim = edge(LOCKET, &[(GUEST, MAIL, public, port)]).await;
         let (mut backend, mut client) = tokio::join!(sim.backend(port), sim.tcp(public));
         client.write(b"EHLO").await;
@@ -308,7 +308,7 @@ async fn diagnosed(sim: &Sim, public: u16) -> Vec<String> {
 #[test]
 fn a_modules_port_that_does_not_listen_writes_a_diagnostic() {
     each_seed(async || {
-        let [public, port, ..] = locket_test::ports();
+        let [public, port, ..] = tests::ports();
         let sim = edge(LOCKET, &[(CLOUD, MAIL, public, port)]).await;
         let lines = diagnosed(&sim, public).await;
         assert_eq!(lines.len(), 1, "{lines:?}");
@@ -318,7 +318,7 @@ fn a_modules_port_that_does_not_listen_writes_a_diagnostic() {
 #[test]
 fn a_client_that_closes_without_a_byte_writes_no_diagnostic() {
     each_seed(async || {
-        let [public, port, ..] = locket_test::ports();
+        let [public, port, ..] = tests::ports();
         let sim = edge(LOCKET, &[(CLOUD, MAIL, public, port)]).await;
         drop(sim.tcp(443).await);
         let lines = diagnosed(&sim, public).await;
@@ -329,7 +329,7 @@ fn a_client_that_closes_without_a_byte_writes_no_diagnostic() {
 #[test]
 fn a_client_that_sends_no_client_hello_writes_no_diagnostic() {
     each_seed(async || {
-        let [public, port, ..] = locket_test::ports();
+        let [public, port, ..] = tests::ports();
         let sim = edge(LOCKET, &[(CLOUD, MAIL, public, port)]).await;
         let mut client = sim.tcp(443).await;
         client
@@ -344,7 +344,7 @@ fn a_client_that_sends_no_client_hello_writes_no_diagnostic() {
 #[test]
 fn a_validation_that_closes_after_its_handshake_writes_no_diagnostic() {
     each_seed(async || {
-        let [public, port, ..] = locket_test::ports();
+        let [public, port, ..] = tests::ports();
         let sim = edge(LOCKET, &[(CLOUD, MAIL, public, port)]).await;
         certified(&sim, &CLOUDS).await;
         let lines = diagnosed(&sim, public).await;
@@ -484,7 +484,7 @@ const FORGED: &str = "for=\"192.0.2.1:1\";by=\"192.0.2.2:2\"";
 #[test]
 fn a_clients_connect_is_refused() {
     each_seed(async || {
-        let [public, port, ..] = locket_test::ports();
+        let [public, port, ..] = tests::ports();
         let sim = edge(LOCKET, &[(CLOUD, MAIL, public, port)]).await;
         let tls = terminated(&sim).await;
         let response = tls.request(connect(MAIL, public, FORGED)).await;
@@ -499,7 +499,7 @@ fn a_clients_connect_is_refused() {
 #[test]
 fn a_clients_forwarded_header_does_not_reach_a_modules_proxy_header() {
     each_seed(async || {
-        let [public, port, ..] = locket_test::ports();
+        let [public, port, ..] = tests::ports();
         let sim = edge(LOCKET, &[(GUEST, MAIL, public, port)]).await;
         let tls = terminated(&sim).await;
         let refused = tls.request(connect(MAIL, public, FORGED)).await;

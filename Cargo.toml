@@ -1,9 +1,21 @@
 [workspace]
 resolver = "3"
-members = ["identity", "schema", "locket", "manifest", "net", "kernel", "log", "object", "ssh", "nix-store", "provider", "components/*", "bin/locket", "tests", "examples/*"]
+members = [
+  "bin/locket",
+  "bin/locketd",
+  "crates/*",
+  "components/*",
+  "examples/*",
+  "tests",
+  "tests/guests/probe",
+  "tests/guests/prover",
+  "tests/guests/run",
+  "tests/guests/site",
+  "tests/guests/web",
+]
 # What `cargo check` and `cargo test` build with no target named: the native crates. A component
-# builds with `--target wasm32-wasip3`.
-default-members = ["identity", "schema", "locket", "manifest", "net", "kernel", "log", "object", "ssh", "nix-store", "provider", "bin/locket", "tests"]
+# and a test guest build with `--target wasm32-wasip3`.
+default-members = ["bin/locket", "bin/locketd", "crates/*", "tests"]
 
 [workspace.package]
 edition = "2024"
@@ -35,19 +47,19 @@ unused_workspace_package_fields = "allow"
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
-identity = { path = "identity" }
-schema = { path = "schema" }
-locket = { path = "locket" }
-manifest = { path = "manifest", package = "locket-manifest" }
-net = { path = "net" }
-kernel = { path = "kernel" }
-log = { path = "log" }
-object = { path = "object" }
-ssh = { path = "ssh" }
-nix-store = { path = "nix-store" }
-provider = { path = "provider", package = "locket-provider" }
+identity = { path = "crates/identity" }
+schema = { path = "crates/schema" }
+locket = { path = "crates/locket" }
+manifest = { path = "crates/manifest" }
+net = { path = "crates/net" }
+kernel = { path = "crates/kernel" }
+log = { path = "crates/log" }
+object = { path = "crates/object" }
+ssh = { path = "crates/ssh" }
+nix-store = { path = "crates/nix-store" }
+provider = { path = "crates/provider" }
 # The command as a library, which the tests run in process.
-locket-cli = { path = "bin/locket" }
+cli = { path = "bin/locket" }
 # The verification tool's contract, whose types the tests share.
 verify = { path = "examples/verify" }
 # The component whose settings the edge's tests share.
@@ -209,11 +221,6 @@ rpassword = "7.5"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "ansi"] }
 # A host kernel's readiness, told to systemd.
 sd-notify = "0.5"
-
-# ring 0.17's getrandom 0.2 reads randomness through `wasi` 0.11, WASI 0.1; the shim answers it
-# with WASI 0.3. Only wasm32 targets build `wasi`.
-[patch.crates-io]
-wasi = { path = "shim/wasi" }
 
 # A test runs a locket's hosts for days of its paused clock, so the workspace is optimised in
 # every profile, and the dependencies, which compile and run its components, more.

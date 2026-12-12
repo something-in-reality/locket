@@ -5,12 +5,12 @@ use std::assert_matches;
 use std::cell::RefCell;
 use std::time::Duration;
 
-use locket_test::guests::verify::prover::prover::{Check, Proof};
-use locket_test::{Exit, Fault, LOCKET, Op, Sim, Verb, each_seed};
 use schema::kernel::Status;
 use schema::log::Record;
 use schema::test::{CLOUD, GUEST, LAPTOP};
 use schema::{Placement, TopicName};
+use tests::guests::verify::prover::prover::{Check, Proof};
+use tests::{Exit, Fault, LOCKET, Op, Sim, Verb, each_seed};
 
 /// Returns `locket deploy --yes`.
 fn deploy() -> Verb {

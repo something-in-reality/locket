@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use locket_test::vendors::PROJECT;
-use locket_test::{Builder, LOCKET, Sim, each_seed};
 use manifest::Bucket;
 use schema::Name;
 use schema::test::{CLOUD, GUEST};
+use tests::vendors::PROJECT;
+use tests::{Builder, LOCKET, Sim, each_seed};
 
 /// The directory `secrets` is granted, as its `component.toml` states.
 const RUN_SECRETS: &str = "run/secrets";

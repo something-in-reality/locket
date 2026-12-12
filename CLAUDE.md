@@ -4,7 +4,7 @@ Locket makes a set of machines one computer. A person states the whole of it in 
 and signs it with one key. Every machine runs the same program, which runs what the newest
 signed statement says and nothing else.
 
-This file is the design. The interfaces are the WIT under `locket/wit`; what is signed, logged
+This file is the design. The interfaces are the WIT under `crates/locket/wit`; what is signed, logged
 or sent is the crate `schema`; a component is written against the crate `locket`. Their rustdoc
 is the reference.
 
@@ -329,24 +329,27 @@ did.
 
 ## The tree
 
-`nix/tree.toml` states every dependency a crate may have on the tree; `tests/tests/tree.rs`
-holds cargo to it.
+Binaries are in `bin/`, the libraries they link and the two the components share in `crates/`,
+components in `components/`; a package is named as its directory. `nix/tree.toml` states every
+dependency a crate may have on the tree; `tests/tests/tree.rs` holds cargo to it.
 
 | Crate | Is | May depend on |
 |---|---|---|
-| `identity` | The key and what derives from it: seeds, keys, tokens, sealing, signatures | |
-| `schema` | What is signed, logged or sent; each request, generated from the WIT by its build | `identity` |
-| `locket` | What a component is written against: the WIT, its bindings, typed topics, settings | `schema` |
-| `net` | An iroh endpoint from a credential; a message and its streams; the network in memory | `identity`, `schema` |
-| `log` | The log, and `locket:log` over it | `schema`, `net` |
-| `object` | Objects, and `locket:blobstore` over them | `schema`, `net`, `log` |
-| `ssh` | The remote shell: the client, and `sshd` per request | `identity` |
-| `kernel` | `locketd`: wasmtime under grants, the link, admission, the native components joined | All above but `locket` |
-| `manifest` | What nix prints as types, and the declaration it states | `identity`, `schema` |
-| `provider`, `nix-store` | What the provider components share; what the nix components share | `locket` |
+| `crates/identity` | The key and what derives from it: seeds, keys, tokens, sealing, signatures | |
+| `crates/schema` | What is signed, logged or sent; each request, generated from the WIT by its build | `identity` |
+| `crates/locket` | What a component is written against: the WIT, its bindings, typed topics, settings | `schema` |
+| `crates/net` | An iroh endpoint from a credential; a message and its streams; the network in memory | `identity`, `schema` |
+| `crates/log` | The log, and `locket:log` over it | `schema`, `net` |
+| `crates/object` | Objects, and `locket:blobstore` over them | `schema`, `net`, `log` |
+| `crates/ssh` | The remote shell: the client, and `sshd` per request | `identity` |
+| `crates/kernel` | The kernel: wasmtime under grants, the link, admission, the native components joined | All above but `locket` |
+| `crates/manifest` | What nix prints as types, and the declaration it states | `identity`, `schema` |
+| `crates/provider`, `crates/nix-store` | What the provider components share; what the nix components share | `locket` |
 | `components/*` | One WebAssembly component each: `world.wit`, `component.toml`, `src/lib.rs` | `locket`, `provider`, `nix-store` |
-| `bin/locket` | The command | `identity`, `schema`, `net`, `log`, `ssh`, `kernel`, `manifest` |
-| `tests` | `locket-test`: a locket in one process, and the tests that cross a component | Any |
+| `bin/locket` | The command, the package `cli` | `identity`, `schema`, `net`, `log`, `ssh`, `kernel`, `manifest` |
+| `bin/locketd` | `locketd`, a `main` over `kernel` | `identity`, `schema`, `net`, `kernel` |
+| `tests` | A locket in one process, and the tests that cross a component | Any |
+| `tests/guests/*` | The components the tests run, built by `tests/guests/build` | `locket` |
 
 - A crate's interface is what its `lib.rs` shows. A caller that needs more shows the interface
   is wrong. An item public for a test alone is a defect.
@@ -382,7 +385,7 @@ holds cargo to it.
 - No `unsafe` but in generated bindings. No `unwrap` outside tests; `expect` with its invariant.
 
 **Tests.**
-- In-process only. `locket_test::Sim` is a locket in one process: a test states its locket as
+- In-process only. `tests::Sim` is a locket in one process: a test states its locket as
   `locket.toml`, and the `Sim` starts by the command's own deploy. Nix, each machine, the
   internet, each vendor and ACME are typed stand-ins that are always present; a test changes
   their state and reads what they did.
@@ -399,8 +402,8 @@ holds cargo to it.
   rule.
 
 **Building.**
-- `nix/check <paths>` prints the shared type-check's diagnostics. Nothing else runs cargo while
-  code is written.
+- `nix/check <paths>` prints the shared type-check's diagnostics under the paths, as
+  `crates/kernel` or `components/nix`. Nothing else runs cargo while code is written.
 - `nix/gate` is the proof: `fmt`, `tree`, `nix`, `wasm`, `clippy`, `test`; `--from <step>`
   resumes, `--only <step>` runs one; logs are `target/gate/<step>.log`.
 - `nix build .#default` is the package (`locket`, `locketd`, the release). `nix flake check`

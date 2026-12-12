@@ -5,7 +5,6 @@ use std::assert_matches;
 use std::time::Duration;
 
 use http::Method;
-use locket_test::{Exit, LOCKET, Op, Refusal, Sim, Verb, each_seed, expect};
 use manifest::Bucket;
 use schema::declaration::Signed;
 use schema::kernel::{Declare, Status};
@@ -15,6 +14,7 @@ use schema::nix::Switch;
 use schema::test::{CLOUD, GUEST, LAPTOP};
 use schema::{Event as _, Name, Placement};
 use serde_json::json;
+use tests::{Exit, LOCKET, Op, Refusal, Sim, Verb, each_seed, expect};
 
 /// The canonical locket's hosts, as `LOCKET` states them.
 const HOSTS: [Name; 3] = [LAPTOP, GUEST, CLOUD];

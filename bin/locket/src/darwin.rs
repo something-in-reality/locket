@@ -135,7 +135,7 @@ mod tests {
     use crate::Refusal;
 
     /// The canonical locket's `locket.toml`, in which `laptop` is a Mac a person brings.
-    const LOCKET: &str = include_str!("../../../tests/locket/locket.toml");
+    const LOCKET: &str = schema::test::FILE;
 
     #[test]
     fn a_mac_is_brought_in_only_on_its_platform() {

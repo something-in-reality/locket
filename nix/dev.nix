@@ -1,5 +1,5 @@
-# The dev shell and the formatter. The shell holds the toolchain and the commands of the scripts
-# under scripts/, each run from the working tree it is called in: `locket-check`, the tree's one
+# The dev shell and the formatter. The shell holds the toolchain and the commands of nix/, each
+# run from the working tree it is called in: `locket-check`, the tree's one
 # type check; `locket-gate`, the whole build and every test; and `cg`, cargo in the dev shell, one
 # run at a time. A `locket` built by cargo there reads its components from target/components,
 # which the gate lays out. `nix fmt` formats the Rust with the toolchain's rustfmt in the
@@ -11,7 +11,7 @@
   perSystem =
     { pkgs, workspace, ... }:
     let
-      # The command `name`, which runs the script `script` of the working tree's scripts/.
+      # The command `name`, which runs the command `script` of the working tree's nix/.
       command =
         name: script:
         pkgs.writeShellApplication {
@@ -27,7 +27,7 @@
             pkgs.util-linux
           ];
           text = ''
-            exec bash "$(git rev-parse --show-toplevel)/nix/scripts/${script}" "$@"
+            exec bash "$(git rev-parse --show-toplevel)/nix/${script}" "$@"
           '';
         };
     in
@@ -37,9 +37,9 @@
           workspace.toolchain
           pkgs.cargo-nextest
           pkgs.wasm-tools
-          (command "locket-check" "check.sh")
-          (command "locket-gate" "gate.sh")
-          (command "cg" "cg.sh")
+          (command "locket-check" "check")
+          (command "locket-gate" "gate")
+          (command "cg" "cg")
         ];
         # tokio's unstable interfaces on this machine's target, in the shell alone: a test's runtime
         # draws its randomness from a seed (`runtime::Builder::rng_seed`). The package builds

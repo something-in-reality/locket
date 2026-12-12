@@ -21,7 +21,7 @@ pub(crate) struct Terminal {
     pub(crate) shown: Arc<Mutex<Vec<u8>>>,
 }
 
-impl locket_cli::Terminal for Terminal {
+impl cli::Terminal for Terminal {
     fn out(&self) -> Box<dyn Write + Send> {
         Box::new(Shown(Arc::clone(&self.shown)))
     }

@@ -1,0 +1,15 @@
+# Exports `wasi:http/handler`: each response's body is its request's path.
+[package]
+name = "guest-web"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+# A guest is generated bindings and a test's stand-in, held to none of the workspace's lints.
+[lints]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wasip3.workspace = true

@@ -1,0 +1,32 @@
+[package]
+name = "manifest"
+description = "A locket's files as types, and the declaration they state"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+identity.workspace = true
+schema.workspace = true
+# A key a component holds, as PKCS #8 in PEM.
+p256.workspace = true
+bytesize.workspace = true
+serde.workspace = true
+# The locket's files as nix reads them, and what it evaluates of them.
+serde_json.workspace = true
+serde_path_to_error.workspace = true
+# The contract's words through their `Display` and `FromStr`.
+serde_with.workspace = true
+thiserror.workspace = true
+toml = { workspace = true, features = ["preserve_order"] }
+
+[dev-dependencies]
+expect-test.workspace = true
+schema = { workspace = true, features = ["test-utils"] }
+# The worlds of the release's components, from their `world.wit`.
+wit-parser.workspace = true

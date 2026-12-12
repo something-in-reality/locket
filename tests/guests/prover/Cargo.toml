@@ -1,0 +1,15 @@
+# Exports `verify:prover/prover`: a transcript that echoes the input, each byte plus one.
+[package]
+name = "guest-prover"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+# A guest is generated bindings and a test's stand-in, held to none of the workspace's lints.
+[lints]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen.workspace = true

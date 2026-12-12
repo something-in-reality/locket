@@ -7,15 +7,15 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use locket_test::guests::test::probe::probe::{Allocate, Arguments, Now, Random, Settings};
-use locket_test::{LOCKET, Sim, each_seed};
 use schema::declaration::{Declaration, World};
 use schema::kernel::{Declare, Ended, State};
 use schema::native;
 use schema::test::GUEST;
 use schema::{Name, Placement};
+use tests::guests::test::probe::probe::{Allocate, Arguments, Now, Random, Settings};
+use tests::{LOCKET, Sim, each_seed};
 
-/// The directory the guest `run` appends a line to at each run, as `kernel/guests/run` states,
+/// The directory the guest `run` appends a line to at each run, as `tests/guests/run` states,
 /// below a host's root.
 const DATA: &str = "data";
 

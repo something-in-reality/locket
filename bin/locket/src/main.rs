@@ -1,4 +1,4 @@
-//! `locket`: [`locket_cli::run`] on this machine. An interrupt ends the command
+//! `locket`: [`cli::run`] on this machine. An interrupt ends the command
 //! [`Exit::Interrupted`]; a failure prints `error:` and its chain on one line.
 
 use std::process::ExitCode;
@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use anstyle::{AnsiColor, Style};
 use anyhow::Context as _;
 use clap::{CommandFactory as _, Parser as _};
-use locket_cli::{Arguments, Exit, Machine};
+use cli::{Arguments, Exit, Machine};
 
 /// The style of the label `error:`.
 const ERROR: Style = AnsiColor::Red.on_default().bold();
@@ -22,7 +22,7 @@ fn main() -> ExitCode {
             let ran = runtime.block_on(async {
                 let machine = Machine::this();
                 tokio::select! {
-                    exit = locket_cli::run(arguments, &machine) => exit,
+                    exit = cli::run(arguments, &machine) => exit,
                     interrupted = tokio::signal::ctrl_c() => {
                         interrupted.context("failed to watch for an interrupt")?;
                         Ok(Exit::Interrupted)

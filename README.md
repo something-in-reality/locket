@@ -40,20 +40,21 @@ derives from it.
 
 ## Where things are
 
-The design is `CLAUDE.md`. The interfaces are the WIT under `locket/wit`. The rustdoc of
+The design is `CLAUDE.md`. The interfaces are the WIT under `crates/locket/wit`. The rustdoc of
 `schema` (what is signed, logged or sent) and `locket` (what a component is written against) is
 the reference.
 
 | Path | Holds |
 |---|---|
-| `kernel/` | `locketd` |
-| `log/`, `object/`, `ssh/` | The components that are native code inside it |
-| `components/` | The WebAssembly components |
 | `bin/locket/` | The `locket` command |
-| `locket/`, `schema/`, `identity/` | The interfaces; the shared types; the key |
-| `manifest/` | Your files as types, and the declaration they state |
-| `net/` | Hosts joined to each other |
-| `provider/`, `nix-store/` | What the provider components share; what the nix components share |
+| `bin/locketd/` | `locketd`, the program a host runs |
+| `crates/kernel/` | The kernel `locketd` runs |
+| `crates/log/`, `crates/object/`, `crates/ssh/` | The components that are native code inside it |
+| `crates/locket/`, `crates/schema/`, `crates/identity/` | The interfaces; the shared types; the key |
+| `crates/manifest/` | Your files as types, and the declaration they state |
+| `crates/net/` | Hosts joined to each other |
+| `crates/provider/`, `crates/nix-store/` | What the provider components share; what the nix components share |
+| `components/` | The WebAssembly components |
 | `examples/` | Apps: a site, an API, and a verification tool written as two components |
 | `tests/` | A whole locket in one process |
 | `nix/` | The package, the image, the modules |

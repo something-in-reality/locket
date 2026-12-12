@@ -1,5 +1,5 @@
 [package]
-name = "locket-cli"
+name = "cli"
 description = "The `locket` command: the operator's kernel, with a person in front"
 version.workspace = true
 license.workspace = true

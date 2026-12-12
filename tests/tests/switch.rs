@@ -4,12 +4,12 @@
 use std::assert_matches;
 use std::time::Duration;
 
-use locket_test::{Exit, LOCKET, Op, Refusal, Sim, Verb, each_seed};
 use schema::declaration::Signed;
 use schema::nix::Stage::{Confirming, Done, Fetching, Rebooting, Switching};
 use schema::nix::{Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
 use schema::{Event as _, Name};
+use tests::{Exit, LOCKET, Op, Refusal, Sim, Verb, each_seed};
 
 /// The confirm timeout `nixos`'s `component.toml` states.
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(600);

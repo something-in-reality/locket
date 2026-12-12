@@ -66,10 +66,10 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_util::task::AbortOnDropHandle;
 
+pub use cli::{Exit, Refusal, Verb};
 pub use expect_test::expect;
 pub use hosts::Host;
 pub use internet::{Dns, STANDING};
-pub use locket_cli::{Exit, Refusal, Verb};
 pub use machine::{Machine, Op};
 pub use nix::Nix;
 
@@ -83,8 +83,8 @@ use crate::vendors::{Cloudflare, Github, Google};
 
 /// The canonical locket's `locket.toml`: `laptop`, a Mac that builds; `guest`, a Linux machine
 /// that builds; and `cloud`, of the roles `log`, `object` and `edge`; with the app `site` on `cloud`
-/// at `example.org`. `tests/locket/` holds its other files.
-pub const LOCKET: &str = include_str!("../locket/locket.toml");
+/// at `example.org`, [`schema::test::FILE`]. `tests/locket/` holds its other files.
+pub const LOCKET: &str = schema::test::FILE;
 
 /// The simulated time a wait holds before it fails: twenty minutes, so a wait outlasts a deploy,
 /// which ends once nothing has moved for ten.
@@ -160,8 +160,8 @@ thread_local! {
 /// ```no_run
 /// #[test]
 /// fn a_rule_as_a_clause() {
-///     locket_test::each_seed(async || {
-///         let sim = locket_test::Sim::new(locket_test::LOCKET).await;
+///     tests::each_seed(async || {
+///         let sim = tests::Sim::new(tests::LOCKET).await;
 ///         sim.settled().await;
 ///     });
 /// }
@@ -338,7 +338,7 @@ impl Builder {
     /// is the kernel's guest `guest`, its `world.wit` the guest's, and its `component.toml` the
     /// text `component`.
     ///
-    /// A guest is one of `kernel/guests`: `probe`, which tries each import a grant governs;
+    /// A guest is one of `tests/guests`: `probe`, which tries each import a grant governs;
     /// `prover` and `site`, which link and stream; `run`, a `wasi:cli/run` of `/data`; `web`, a
     /// `wasi:http/handler`; or `broken`, bytes that are no component, of `prover`'s world. The
     /// build's store path is named by the reference's last segment, so two flakes of one guest
@@ -407,7 +407,11 @@ impl Builder {
             site.join("world.wit"),
         )
         .expect("the site's world");
-        nix::symlink(&workspace().join("locket/wit/deps"), &site.join("deps")).expect("deps");
+        nix::symlink(
+            &workspace().join("crates/locket/wit/deps"),
+            &site.join("deps"),
+        )
+        .expect("deps");
         nix.app(SITE, site, guest_wasm("web"));
         for app in &self.apps {
             flake(directory.path(), &nix, app);
@@ -515,7 +519,7 @@ fn world(guest: &str) -> (String, PathBuf) {
         std::fs::read_to_string(path)
             .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()))
     };
-    let deps = workspace().join("locket/wit/deps");
+    let deps = workspace().join("crates/locket/wit/deps");
     match guest {
         "run" => (RUN.to_owned(), deps),
         "web" => {
@@ -524,7 +528,7 @@ fn world(guest: &str) -> (String, PathBuf) {
         }
         "broken" => world("prover"),
         guest => {
-            let wit = workspace().join("kernel/guests").join(guest).join("wit");
+            let wit = workspace().join("tests/guests").join(guest).join("wit");
             (read(&wit.join("world.wit")), wit.join("deps"))
         }
     }
@@ -573,7 +577,7 @@ struct Command {
 impl Command {
     /// Returns how the operator's kernel is made on the command's machine: on the simulation's
     /// network, its programs the stand-ins', on the simulation's clock, seed and internet.
-    fn kernels(&self) -> locket_cli::Kernels {
+    fn kernels(&self) -> cli::Kernels {
         let (hosts, machine, root) = (
             Arc::clone(&self.hosts),
             self.machine.clone(),
@@ -608,12 +612,12 @@ impl Command {
 
     /// Returns the machine the command runs on, its kernels' state in `state` under its root, at
     /// `terminal`: the locket's Mac where it states one, else a Linux machine of no host.
-    fn machine(&self, state: &str, terminal: Terminal) -> locket_cli::Machine {
+    fn machine(&self, state: &str, terminal: Terminal) -> cli::Machine {
         let system = match self.machine.as_str() {
             OPERATOR => "x86_64-linux",
             _ => "aarch64-darwin",
         };
-        locket_cli::Machine {
+        cli::Machine {
             name: self.machine.to_string(),
             system: system.to_owned(),
             working: self.root.clone(),
@@ -626,7 +630,7 @@ impl Command {
             }),
             root: self.root.clone(),
             state: Ok(self.root.join("state").join(state)),
-            release: Ok(locket_cli::Release {
+            release: Ok(cli::Release {
                 components: self.hosts.release.clone(),
             }),
             kernels: self.kernels(),
@@ -643,11 +647,11 @@ impl Command {
             shown: Arc::default(),
         };
         let machine = self.machine(state, terminal.clone());
-        let arguments = locket_cli::Arguments {
+        let arguments = cli::Arguments {
             directory: Some(self.files.clone()),
             verb,
         };
-        let exit = locket_cli::run(arguments, &machine).await;
+        let exit = cli::run(arguments, &machine).await;
         shown(exit, &terminal.shown.lock())
     }
 
@@ -695,7 +699,7 @@ impl Command {
             .iter()
             .map(|(path, text)| (path.as_str(), text.as_str()));
         let files = manifest::Files::parse(&printed.lockets, accounts, []).expect("the files");
-        let release = locket_cli::Release {
+        let release = cli::Release {
             components: self.hosts.release.clone(),
         };
         let release = release.stated().expect("the release states its components");
@@ -840,7 +844,7 @@ fn copy(from: &Path, to: &Path) {
 /// Returns the file of the kernel's built guest `guest`.
 fn guest_wasm(guest: &str) -> PathBuf {
     workspace()
-        .join("kernel/guests/target/wasm32-wasip3/release")
+        .join("target/wasm32-wasip3/release")
         .join(format!("guest_{}.wasm", guest.replace('-', "_")))
 }
 

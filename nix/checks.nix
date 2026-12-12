@@ -266,7 +266,7 @@
         ${lib.getExe self'.packages.default} new app app
         cp -rL --no-preserve=mode ${workspace.src} app/locket
         substituteInPlace app/Cargo.toml \
-          --replace-fail 'git = "${repository}"' 'path = "locket/locket"'
+          --replace-fail 'git = "${repository}"' 'path = "locket/crates/locket"'
         CARGO_HOME=$TMPDIR/cargo cargo generate-lockfile --offline \
           --manifest-path app/Cargo.toml --config ${workspace.vendor}/config.toml
         mv app $out
