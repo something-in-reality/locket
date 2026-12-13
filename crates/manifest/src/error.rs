@@ -151,6 +151,14 @@ pub enum Error {
         /// The vendor.
         vendor: Name,
     },
+    /// A provider returned access to a bucket that the declaration does not configure.
+    #[error("unknown bucket `{bucket}` of `{host}` in the access returned by its provider")]
+    UnknownBucket {
+        /// The host the access names.
+        host: String,
+        /// The bucket the access names.
+        bucket: String,
+    },
     /// A host's machine or bucket names an account that is neither a file under
     /// `accounts/<vendor>/` nor, for a machine, a host of its locket.
     #[error("unknown account `{vendor} {account}` for `{host}`")]

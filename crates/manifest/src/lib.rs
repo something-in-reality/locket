@@ -40,7 +40,7 @@ mod secret;
 mod secrets;
 
 pub use component::{Class, Component, Place, Port, Stated};
-pub use declare::{Declared, Keys, Source, accessed, apps, command};
+pub use declare::{Declared, Keys, Source, apps, command};
 pub use error::Error;
 pub use evaluated::{Bucket, Evaluated, Evaluation, Flake, HostnameOption, Printed, Read, System};
 pub use files::{Account, Accounted, App, At, Files, Host, Locket, Machine, Objects, Part, Role};

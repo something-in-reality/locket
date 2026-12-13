@@ -29,12 +29,14 @@ pub struct Keys {
     pub sealed: BTreeMap<(Name, String), BTreeMap<Name, Vec<u8>>>,
 }
 
-/// The declaration, with the machines each vendor must provide and the notes about the files
-/// for a person to read.
+/// The declaration without the buckets' access, with the machines and buckets each vendor must
+/// provide and the notes about the files for a person to read.
+/// [`declaration`](Declared::declaration) completes it with the access the buckets' providers
+/// return.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declared {
-    /// The declaration.
-    pub declaration: Declaration,
+    /// The declaration, without the buckets' access.
+    declaration: Declaration,
     /// The machines each account's provider must provide.
     pub machines: BTreeMap<Account, Vec<machine::Machine>>,
     /// The buckets each account's provider must provide.
@@ -518,91 +520,96 @@ fn buckets(
 /// fresh, with one line per file giving its path and its audience.
 const TOKENS: &str = "tokens";
 
-/// Returns the declaration of `declared` with `accessed`, the access that the buckets' providers
-/// returned for each bucket's writer. The bucket of a host with the role `object` becomes the
-/// host's [`objects`](declaration::Host::objects). Every other bucket becomes settings of the
-/// component that writes it, sealed to its host with `keys`: `buckets/<name>/url`,
-/// `buckets/<name>/environment` with one `KEY=value` line per variable, and each file the vendor
-/// names. A line in [`TOKENS`] names the bucket's `token` and its audience, and the component's
-/// grant admits that audience. An access for a bucket that is not declared is skipped.
-///
-/// # Errors
-///
-/// Returns [`Error::Unkeyed`] for a host with no credential in `keys`.
-pub fn accessed(
-    declared: &Declared,
-    keys: &Keys,
-    accessed: &[bucket::BucketAccess],
-) -> Result<Declaration, Error> {
-    let mut declaration = declared.declaration.clone();
-    let stated = declared.buckets.values().flatten();
-    let mut tokens: BTreeMap<(Name, Name), Vec<String>> = BTreeMap::new();
-    for access in accessed {
-        let Some(bucket) = stated
-            .clone()
-            .find(|bucket| bucket.host == access.host && bucket.name == access.name)
-        else {
-            continue;
-        };
-        let Ok(host) = access.host.parse::<Name>() else {
-            continue;
-        };
-        let Ok(schema::Principal::Component(writer)) = bucket.writer.parse() else {
-            continue;
-        };
-        if writer.component.as_str() == native::OBJECT {
-            if let Some(stated) = declaration.hosts.get_mut(&host) {
+impl Declared {
+    /// Returns the names of the declaration's hosts.
+    pub fn hosts(&self) -> impl Iterator<Item = &Name> {
+        self.declaration.hosts.keys()
+    }
+
+    /// Returns the declaration with `accessed`, the access that the buckets' providers returned
+    /// for each bucket's writer. The bucket of a host with the role `object` becomes the host's
+    /// [`objects`](declaration::Host::objects). Every other bucket becomes settings of the
+    /// component that writes it, sealed to its host with `keys`: `buckets/<name>/url`,
+    /// `buckets/<name>/environment` with one `KEY=value` line per variable, and each file the
+    /// vendor names. A line in [`TOKENS`] names the bucket's `token` and its audience, and the
+    /// component's grant admits that audience.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnknownBucket`] for an access to a bucket that is not declared, and
+    /// [`Error::Unkeyed`] for a host with no credential in `keys`.
+    pub fn declaration(
+        &self,
+        keys: &Keys,
+        accessed: &[bucket::BucketAccess],
+    ) -> Result<Declaration, Error> {
+        let mut declaration = self.declaration.clone();
+        let stated = self.buckets.values().flatten();
+        let mut tokens: BTreeMap<(Name, Name), Vec<String>> = BTreeMap::new();
+        for access in accessed {
+            let bucket = (stated.clone())
+                .find(|bucket| bucket.host == access.host && bucket.name == access.name)
+                .ok_or_else(|| Error::UnknownBucket {
+                    host: access.host.clone(),
+                    bucket: access.name.clone(),
+                })?;
+            let host: Name = (bucket.host.parse()).expect("a declared bucket's host is a host");
+            let writer = match bucket.writer.parse() {
+                Ok(schema::Principal::Component(writer)) => writer.component,
+                _ => unreachable!("a declared bucket's writer is a component"),
+            };
+            if writer.as_str() == native::OBJECT {
+                let stated = (declaration.hosts.get_mut(&host)).expect("a declared host");
                 stated.objects = Some(declaration::Objects {
                     url: access.url.clone(),
                     audience: access.audience.clone(),
                 });
+                continue;
             }
-            continue;
+            let credential = keys
+                .credentials
+                .get(&host)
+                .ok_or_else(|| Error::Unkeyed(host.clone()))?;
+            let component = (declaration.components.get_mut(&writer))
+                .expect("a declared bucket's writer is a declared component");
+            let directory = format!("buckets/{}", access.name);
+            let environment: String = access
+                .environment
+                .iter()
+                .map(|(key, value)| format!("{key}={value}\n"))
+                .collect();
+            let files = [
+                ("url".to_owned(), access.url.clone()),
+                ("environment".to_owned(), environment),
+            ]
+            .into_iter()
+            .chain(access.files.iter().cloned());
+            for (file, value) in files {
+                let setting = format!("{directory}/{file}");
+                let sealed = Setting::seal(credential.seed(), &writer, &setting, &value);
+                seal(component, setting, host.clone(), sealed);
+            }
+            tokens
+                .entry((writer.clone(), host))
+                .or_default()
+                .push(format!("{directory}/token {}", access.audience));
+            if !component.grants.audiences.contains(&access.audience) {
+                component.grants.audiences.push(access.audience.clone());
+            }
         }
-        let credential = keys
-            .credentials
-            .get(&host)
-            .ok_or_else(|| Error::Unkeyed(host.clone()))?;
-        let Some(component) = declaration.components.get_mut(&writer.component) else {
-            continue;
-        };
-        let directory = format!("buckets/{}", access.name);
-        let environment: String = access
-            .environment
-            .iter()
-            .map(|(key, value)| format!("{key}={value}\n"))
-            .collect();
-        let files = [
-            ("url".to_owned(), access.url.clone()),
-            ("environment".to_owned(), environment),
-        ]
-        .into_iter()
-        .chain(access.files.iter().cloned());
-        for (file, value) in files {
-            let setting = format!("{directory}/{file}");
-            let sealed = Setting::seal(credential.seed(), &writer.component, &setting, &value);
-            seal(component, setting, host.clone(), sealed);
-        }
-        tokens
-            .entry((writer.component.clone(), host))
-            .or_default()
-            .push(format!("{directory}/token {}", access.audience));
-        if !component.grants.audiences.contains(&access.audience) {
-            component.grants.audiences.push(access.audience.clone());
-        }
-    }
-    for ((component, host), lines) in tokens {
-        let credential = keys
-            .credentials
-            .get(&host)
-            .ok_or_else(|| Error::Unkeyed(host.clone()))?;
-        let value = lines.join("\n");
-        let sealed = Setting::seal(credential.seed(), &component, TOKENS, &value);
-        if let Some(component) = declaration.components.get_mut(&component) {
+        for ((component, host), lines) in tokens {
+            let credential = keys
+                .credentials
+                .get(&host)
+                .ok_or_else(|| Error::Unkeyed(host.clone()))?;
+            let value = lines.join("\n");
+            let sealed = Setting::seal(credential.seed(), &component, TOKENS, &value);
+            let component = (declaration.components.get_mut(&component))
+                .expect("a declared bucket's writer is a declared component");
             seal(component, TOKENS.to_owned(), host, sealed);
         }
+        Ok(declaration)
     }
-    Ok(declaration)
 }
 
 /// Adds `sealed`, sealed to `host`, to the setting `setting` of `component`.
@@ -2919,7 +2926,11 @@ mod tests {
         let declared = Fixture::new().declare().expect("the fixture's declaration");
         for (name, ..) in native::components([]) {
             assert_eq!(
-                declared.declaration.components[&name].hosts,
+                declared
+                    .declaration(&Keys::default(), &[])
+                    .expect("the declaration")
+                    .components[&name]
+                    .hosts,
                 [ARM, EXETER, MAC]
             );
         }
@@ -2928,8 +2939,12 @@ mod tests {
     #[test]
     fn release_components_run_where_their_runs_place_them() {
         let declared = Fixture::new().declare().expect("the fixture's declaration");
-        let released = (declared.declaration.components.into_iter())
-            .filter(|(_, component)| component.source == declaration::Source::Release);
+        let released = (declared
+            .declaration(&Keys::default(), &[])
+            .expect("the declaration")
+            .components
+            .into_iter())
+        .filter(|(_, component)| component.source == declaration::Source::Release);
         let placed: BTreeMap<Name, Vec<Name>> = released
             .map(|(name, component)| (name, component.hosts))
             .collect();
@@ -2958,7 +2973,13 @@ mod tests {
             objects: None,
             hostnames: BTreeMap::new(),
         };
-        assert_eq!(declared.declaration.hosts[&MAC], image);
+        assert_eq!(
+            declared
+                .declaration(&Keys::default(), &[])
+                .expect("the declaration")
+                .hosts[&MAC],
+            image
+        );
         let (secrets, _) = fixture.manifest().secrets().expect("the secrets");
         assert!(secrets.iter().all(|secret| secret.host != MAC));
     }
@@ -2990,7 +3011,10 @@ mod tests {
     fn a_granted_key_is_sealed_to_each_host_as_the_key_identity_signs_with_by_its_name() {
         let fixture = Fixture::new();
         let declared = fixture.declare().expect("the fixture's declaration");
-        let proxy = &declared.declaration.components[&PROXY];
+        let proxy = &declared
+            .declaration(&Keys::default(), &[])
+            .expect("the declaration")
+            .components[&PROXY];
         for key in &proxy.grants.keys {
             let Some(Setting::Sealed(sealed)) = proxy.settings.get(key) else {
                 panic!("`{key}` is no sealed setting");
@@ -3053,8 +3077,27 @@ mod tests {
             environment: Vec::new(),
             files: Vec::new(),
         };
-        let declaration = accessed(&declared, &fixture.keys, &[access]).expect("the access");
+        let declaration = (declared.declaration(&fixture.keys, &[access])).expect("the access");
         assert_eq!(declaration.hosts[&EXETER].objects, Some(objects));
+    }
+
+    #[test]
+    fn an_access_to_a_bucket_not_declared_is_refused() {
+        let fixture = Fixture::new();
+        let declared = fixture.declare().expect("the fixture's declaration");
+        let access = BucketAccess {
+            host: EXETER.to_string(),
+            name: "elsewhere".to_owned(),
+            url: "gs://elsewhere".to_owned(),
+            audience: "https://iam.googleapis.com/fixture".to_owned(),
+            environment: Vec::new(),
+            files: Vec::new(),
+        };
+        let unknown = Error::UnknownBucket {
+            host: EXETER.to_string(),
+            bucket: "elsewhere".to_owned(),
+        };
+        assert_eq!(declared.declaration(&fixture.keys, &[access]), Err(unknown));
     }
 
     #[test]
@@ -3114,6 +3157,13 @@ mod tests {
     #[test]
     fn the_proxy_runs_on_edges_and_hosts_serving_hostnames() {
         let declared = Fixture::new().declare().expect("the fixture's declaration");
-        assert_eq!(declared.declaration.components[&PROXY].hosts, [ARM, EXETER]);
+        assert_eq!(
+            declared
+                .declaration(&Keys::default(), &[])
+                .expect("the declaration")
+                .components[&PROXY]
+                .hosts,
+            [ARM, EXETER]
+        );
     }
 }

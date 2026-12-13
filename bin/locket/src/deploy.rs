@@ -150,12 +150,10 @@ pub(crate) async fn deploy(
     let _held = operator.lock()?;
     let kernel = operator.kernel(declaring.command.clone()).await?;
     let observed = Observed::read(&operator, &kernel).await?;
-    let mut declared = declaring.declared.clone();
-    declared.declaration.serial = observed.serial();
     let manifest = declaring.manifest();
     let stating = Stating {
         running: observed.declaration(),
-        declared: &declared,
+        declared: &declaring.declared,
         keys: &declaring.keys,
         manifest: &manifest,
         held: observed.addresses(),
@@ -174,8 +172,8 @@ pub(crate) async fn deploy(
     if observed.rejected && !plan.declares() {
         let text = format!(
             "serial {} was rejected; signing the declaration again as serial {}",
-            declared.declaration.serial - 1,
-            declared.declaration.serial,
+            plan.declaration.serial - 1,
+            plan.declaration.serial,
         );
         writeln!(out, "{}", Line::note(text))?;
     }
@@ -331,12 +329,6 @@ impl Observed {
     /// Returns the running declaration.
     fn declaration(&self) -> Option<&Declaration> {
         self.running.as_ref().map(|running| &running.declaration)
-    }
-
-    /// Returns the serial of the new declaration: one more than the running declaration's, or 1.
-    fn serial(&self) -> u64 {
-        self.declaration()
-            .map_or(1, |declaration| declaration.serial + 1)
     }
 
     /// Returns the hosts that responded with a stored declaration.
@@ -624,7 +616,7 @@ impl Deploy<'_> {
             "{}",
             Line::status("Building", format!("system for {host}"))
         )?;
-        let system = (self.stating.declared.declaration.hosts.get(host))
+        let system = (self.plan.declaration.hosts.get(host))
             .and_then(|stated| stated.system.as_ref())
             .with_context(|| format!("no system configured for `{host}`"))?;
         let credential = self.stating.keys.credentials[host].to_bytes().to_vec();

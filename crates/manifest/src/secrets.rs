@@ -329,7 +329,8 @@ mod tests {
             .filter(|secret| matches!(secret.file, SecretFile::Token { .. }));
         assert_eq!(tokens.count(), 0);
         let declared = fixture.declare().expect("the fixture's declaration");
-        let mut components = declared.declaration.components.values();
+        let declaration = (declared.declaration(&Keys::default(), &[])).expect("the declaration");
+        let mut components = declaration.components.values();
         assert!(components.all(|component| !component.settings.contains_key("token")));
         let tokens = BTreeMap::from([
             (CLOUDFLARE, "cloudflare-token".to_owned()),

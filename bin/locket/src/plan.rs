@@ -333,7 +333,7 @@ impl Plan {
             .listed(machines.iter().map(|planned| &planned.asked))
             .await;
         let addresses = addresses(&stating.held, &BTreeMap::new(), &listed);
-        let unaddressed = (declared.declaration.hosts.keys())
+        let unaddressed = (declared.hosts())
             .filter(|host| addresses.get(*host).is_none_or(Vec::is_empty))
             .cloned();
         let awaited: BTreeSet<Name> = makes(&machines).into_keys().chain(unaddressed).collect();
@@ -344,7 +344,8 @@ impl Plan {
         let stated = providers.configured(BUCKET, &declared.buckets);
         let (accessed, unaccessed) = providers.access(&stated).await;
         let buckets = providers.plan(stated).await;
-        let declaration = manifest::accessed(declared, stating.keys, &accessed)?;
+        let mut declaration = declared.declaration(stating.keys, &accessed)?;
+        declaration.serial = (stating.running).map_or(1, |running| running.serial + 1);
         let accounted = accounts(providers.command, providers.accounts, ACCOUNT);
         let accounts = providers
             .plan(accounted.into_iter().map(|asked| (asked, ())).collect())
