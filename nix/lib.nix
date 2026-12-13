@@ -17,7 +17,8 @@
 # A host's system is nixpkgs' `nixosSystem` or nix-darwin's `darwinSystem`, by its platform's
 # class, of: locket's module of the class; its name, platform, roles and users as the file states
 # them, its locket's name and relay, and each of its users as an account of its class; on a Mac
-# that a host of its locket is a guest of, the hypervisor's `darwinModules.host`; on an edge, the firewall
+# that a host of its locket is a guest of, the hypervisor's `darwinModules.host`; on a guest of a
+# Mac, the hypervisor's `nixosModules.guest`; on an edge, the firewall
 # admitting HTTP, HTTPS and each port of every host's `locket.hostnames`; the module
 # of the class of each part its `modules` names, and of each of its users' `users/<user>`, each
 # given its attribute's name as its `_class`, so the module system refuses a module of another
@@ -202,6 +203,9 @@ let
           class == "darwin"
           && lib.any (other: (other.machine.host or null) == name) (lib.attrValues (hostsOf locket))
         ) self.inputs.hypervisor.darwinModules.host
+        ++ lib.optional (
+          class == "nixos" && (host.machine.host or null) != null
+        ) self.inputs.hypervisor.nixosModules.guest
         ++ lib.optional (class == "nixos" && lib.elem "edge" host.roles) (
           lib.setDefaultModuleLocation of.file {
             networking.firewall.allowedTCPPorts = [
