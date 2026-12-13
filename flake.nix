@@ -34,7 +34,7 @@
     launcher-nixpkgs.url = "github:nixos/nixpkgs/f9a75f41be3a74eab55d3a7679d34ad6cc0da977";
     # The Mac's side of the hypervisor that runs a Mac's guests.
     hypervisor = {
-      url = "git+file:///home/dyl/code/hypervisor?ref=system-dir&rev=3bba71c48899c4ee5cb53632e5edd7e5bf9e7709";
+      url = "github:something-in-reality/hypervisor";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.rust-overlay.follows = "rust-overlay";
       inputs.crane.follows = "crane";
