@@ -134,7 +134,7 @@ users = []
 
 [hosts.vm]
 platform = "aarch64-linux"
-machine = { hypervisor = { account = "laptop" } }
+machine = { hypervisor = { host = "laptop", memory = "4GiB", disk = "20GiB" } }
 roles = ["log", "object", "builder"]
 modules = ["base"]
 users = []

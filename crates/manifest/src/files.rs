@@ -5,8 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
+use bytesize::ByteSize;
 use identity::RelayUrl;
 use schema::declaration::{Machine, Platform};
+use schema::provider::machine::Guest;
 use schema::{Hostname, Name};
 use serde::Deserialize;
 use serde::de::{self, Deserializer};
@@ -68,8 +70,9 @@ pub struct Host {
     /// Nix's system.
     #[serde_as(as = "DisplayFromStr")]
     pub platform: Platform,
-    /// The provider that makes its machine, the account it makes it in, and its settings for it;
-    /// `None` for a machine a person brings.
+    /// The provider that makes its machine, the account it makes it in, and its settings for it:
+    /// `{ <vendor> = { account, <settings>... } }`, or for a guest of a host of the locket
+    /// `{ <vendor> = { host, memory, disk } }`; `None` for a machine a person brings.
     #[serde(default, deserialize_with = "machine")]
     pub machine: Option<Machine>,
     /// Its roles.
@@ -376,31 +379,78 @@ pub(crate) fn relay(name: &str, file: &str, key: &str) -> Result<RelayUrl, Error
         })
 }
 
-/// Reads a host's `machine`: one provider, its `account`, and the rest of its table, its
-/// settings, kept as the text of a TOML inline table.
+/// Reads a host's `machine`: one provider, and its [`Made`]: the account and the settings, kept
+/// as the text of a TOML inline table.
 fn machine<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Machine>, D::Error> {
-    let stated = BTreeMap::<Name, toml::Table>::deserialize(deserializer)?;
+    let stated = BTreeMap::<Name, Made>::deserialize(deserializer)?;
     let mut providers = stated.into_iter();
-    let (Some((provider, mut settings)), None) = (providers.next(), providers.next()) else {
+    let (Some((provider, made)), None) = (providers.next(), providers.next()) else {
         return Err(de::Error::custom("expected one vendor and its settings"));
-    };
-    let account = match settings.remove(ACCOUNT) {
-        Some(toml::Value::String(account)) => account,
-        _ => {
-            return Err(de::Error::custom(format!(
-                "expected `{ACCOUNT}`, the account of `{provider}` that makes the machine"
-            )));
-        }
     };
     Ok(Some(Machine {
         provider,
-        account,
-        settings: toml::Value::Table(settings).to_string(),
+        account: made.account,
+        settings: made.settings,
     }))
 }
 
 /// The key of a machine's table that names its account.
 const ACCOUNT: &str = "account";
+
+/// The key of a machine's table that names the host a guest runs on.
+const HOST: &str = "host";
+
+/// A vendor's table of a host's `machine`: where it states `host`, a guest of that host, of
+/// locket's grammar ([`Guested`]); else the account the vendor makes the machine in, its
+/// `account`, and the rest of the table, the vendor's settings.
+struct Made {
+    /// The account: the vendor's, or the host a guest runs on.
+    account: String,
+    /// The settings, as a TOML inline table: the vendor's, or the guest's [`Guest`].
+    settings: String,
+}
+
+/// A guest as `locket.toml` states it: the host it runs on, its memory and its disk's size. Any
+/// other key is refused by name.
+#[serde_as]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Guested {
+    host: String,
+    #[serde_as(as = "DisplayFromStr")]
+    memory: ByteSize,
+    #[serde_as(as = "DisplayFromStr")]
+    disk: ByteSize,
+}
+
+impl<'de> Deserialize<'de> for Made {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Made, D::Error> {
+        let mut settings = toml::Table::deserialize(deserializer)?;
+        if settings.contains_key(HOST) {
+            let guest = Guested::deserialize(toml::Value::Table(settings))
+                .map_err(|error| de::Error::custom(error.message()))?;
+            let stated = Guest {
+                memory: guest.memory.as_u64(),
+                disk: guest.disk.as_u64(),
+            };
+            let settings =
+                toml::Value::try_from(stated).expect("a guest is a table of TOML's values");
+            return Ok(Made {
+                account: guest.host,
+                settings: settings.to_string(),
+            });
+        }
+        match settings.remove(ACCOUNT) {
+            Some(toml::Value::String(account)) => Ok(Made {
+                account,
+                settings: toml::Value::Table(settings).to_string(),
+            }),
+            _ => Err(de::Error::custom(format!(
+                "expected `{ACCOUNT}`, the account the vendor makes the machine in, or `{HOST}`, the host a guest runs on"
+            ))),
+        }
+    }
+}
 
 /// Reads a host's `objects`: one vendor, and its account and bucket.
 fn objects<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Objects>, D::Error> {
@@ -432,6 +482,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use schema::Name;
+    use schema::declaration::Machine;
     use serde_json::json;
 
     use crate::fixture::*;
@@ -520,16 +571,62 @@ mod tests {
         let mut printed = Fixture::new().printed;
         let fixture = printed.lockets.get_mut("fixture").expect("the fixture");
         let mac = &mut fixture.stated["hosts"]["mac"];
-        mac["machine"] = json!({ "hypervisor": { "account": "exeter" } });
+        mac["machine"] =
+            json!({ "hypervisor": { "host": "exeter", "memory": "4GiB", "disk": "20GiB" } });
         assert_matches!(Files::parse(&printed.lockets, [], []), Ok(_));
         let fixture = printed.lockets.get_mut("fixture").expect("the fixture");
         let mac = &mut fixture.stated["hosts"]["mac"];
-        mac["machine"] = json!({ "hypervisor": { "account": "studio" } });
+        mac["machine"] =
+            json!({ "hypervisor": { "host": "studio", "memory": "4GiB", "disk": "20GiB" } });
         let unaccounted = Error::Unaccounted {
             host: MAC,
             vendor: HYPERVISOR,
             account: "studio".to_owned(),
         };
         assert_eq!(Files::parse(&printed.lockets, [], []), Err(unaccounted));
+    }
+    /// Returns the files of the fixture with the machine of `mac` stated as `machine`.
+    fn guested(machine: serde_json::Value) -> Result<Files, Error> {
+        let mut printed = Fixture::new().printed;
+        let fixture = printed.lockets.get_mut("fixture").expect("the fixture");
+        fixture.stated["hosts"]["mac"]["machine"] = machine;
+        Files::parse(&printed.lockets, [], [])
+    }
+
+    #[test]
+    fn a_guest_is_stated_by_its_host_memory_and_disk() {
+        let files = guested(
+            json!({ "hypervisor": { "host": "exeter", "memory": "12GiB", "disk": "100GiB" } }),
+        );
+        let files = files.expect("the files");
+        let machine = files.lockets[&Name::from_static("fixture")].hosts[&MAC]
+            .machine
+            .clone();
+        let stated = Machine {
+            provider: HYPERVISOR,
+            account: "exeter".to_owned(),
+            settings: "{ memory = 12884901888, disk = 107374182400 }".to_owned(),
+        };
+        assert_eq!(machine, Some(stated));
+    }
+
+    #[test]
+    fn a_guests_other_key_is_refused_by_name() {
+        let refused = |machine| match guested(machine) {
+            Err(Error::Value { key, message, .. }) => Some((key, message)),
+            _ => None,
+        };
+        let key = "hosts.mac.machine.hypervisor".to_owned();
+        let unknown = refused(json!({ "hypervisor": {
+            "host": "exeter", "memory": "12GiB", "disk": "100GiB", "home": true
+        } }));
+        let missing = refused(json!({ "hypervisor": { "host": "exeter", "memory": "12GiB" } }));
+        let account = refused(json!({ "hypervisor": {
+            "host": "exeter", "account": "exeter", "memory": "12GiB", "disk": "100GiB"
+        } }));
+        assert_eq!(unknown.as_ref().map(|(at, _)| at), Some(&key));
+        assert!(unknown.is_some_and(|(_, message)| message.contains("`home`")));
+        assert!(missing.is_some_and(|(_, message)| message.contains("`disk`")));
+        assert!(account.is_some_and(|(_, message)| message.contains("`account`")));
     }
 }

@@ -73,6 +73,7 @@ relay = "relay.example.org"            # optional
 [hosts.cloud]
 platform = "aarch64-linux"
 machine = { google-cloud = { account = "…", zone = "…" } }   # absent: a machine a person brings
+# or a guest of a host: machine = { hypervisor = { host = "laptop", memory = "12GiB", disk = "100GiB" } }
 roles = ["log", "object", "edge"]
 objects = { google-cloud = { account = "…", bucket = "…" } } # absent: the host's disk
 modules = ["base", "mail/server"]
@@ -299,7 +300,7 @@ person consented to and answers its outcome. `locket:machine`'s `apply` carries 
 image as a stream. A provider is granted what reaches its vendor, an API host and its token or
 a directory of the host it runs on, and nothing else; records itself as *owner* of what it
 makes; and changes nothing it does not own. A guest of a Mac is a machine, and its provider
-runs on that Mac. A bucket's access is federated where the vendor allows: the vendor exchanges
+runs on that Mac: `{ host, memory, disk }` and no other key, its home shared and sound offered. A bucket's access is federated where the vendor allows: the vendor exchanges
 the host's own token, whose issuer is the locket's relay, and no vendor key is stored.
 
 ## The command

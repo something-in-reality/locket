@@ -608,7 +608,7 @@ impl Nix {
                 .cloned()
                 .unwrap_or_default();
             hosts.into_iter().filter_map(|(host, stated)| {
-                let on = stated["machine"]["hypervisor"]["account"].as_str();
+                let on = stated["machine"]["hypervisor"]["host"].as_str();
                 on.filter(|on| *on == mac.as_str())?;
                 host.parse().ok()
             })

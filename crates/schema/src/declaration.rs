@@ -228,12 +228,12 @@ impl FromStr for Platform {
 pub struct Machine {
     /// The component: `google-cloud`, `hypervisor`.
     pub provider: Name,
-    /// The account: a file's stem under `accounts/<provider>/`, or, for a provider placed on
-    /// hosts, the host it runs on.
+    /// The account: a file's stem under `accounts/<provider>/`, or, for a guest, the host it
+    /// runs on, its `host`.
     pub account: String,
-    /// The provider's settings for the machine: the table `locket.toml` states under the
-    /// provider's name, less its `account`, as a TOML inline table, which the provider alone
-    /// reads.
+    /// The provider's settings for the machine, as a TOML inline table: the table `locket.toml`
+    /// states under the provider's name less its `account`, which the provider alone reads; or,
+    /// for a guest, its [`Guest`](crate::provider::machine::Guest).
     pub settings: String,
 }
 

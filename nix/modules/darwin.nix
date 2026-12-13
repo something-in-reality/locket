@@ -80,7 +80,7 @@ in
   options.locket.guests = lib.mkOption {
     type = lib.types.listOf lib.types.str;
     default = [ ];
-    description = "The hosts whose machine is a guest of this Mac, as the locket's file states them: `machine = { hypervisor = { account = \"<this host>\" } }`.";
+    description = "The hosts whose machine is a guest of this Mac, as the locket's file states them: `machine = { hypervisor = { host = \"<this host>\"; ... } }`.";
   };
 
   config = {

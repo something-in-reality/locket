@@ -171,6 +171,18 @@ pub mod machine {
     /// The kind of a machine, as a plan names it.
     pub const KIND: &str = "machine";
 
+    /// A guest of a host of the locket, as its machine's settings state it: locket's grammar of
+    /// a machine made on a host, `{ host, memory, disk }`, less the host, which is the machine's
+    /// account. Its settings are this as a TOML inline table.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Guest {
+        /// Its memory, in bytes.
+        pub memory: u64,
+        /// Its disk's size, in bytes.
+        pub disk: u64,
+    }
+
     include!(concat!(env!("OUT_DIR"), "/machine.rs"));
 }
 

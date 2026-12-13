@@ -69,7 +69,7 @@ impl Mac {
 
     /// Returns each guest, with whether the locket made it.
     async fn held(&self) -> Result<Vec<Held<Machine>>> {
-        Ok(guest::held(&self.found().await?, &self.path, &self.locket))
+        Ok(guest::held(&self.found().await?, &self.locket))
     }
 
     /// Returns the host of each guest the locket made.
@@ -87,8 +87,7 @@ impl Mac {
         let file = guest::file(machine, &self.path)?;
         let name = guest::file_name(&machine.host);
         self.replace(&name, file.as_bytes().to_vec()).await?;
-        let table = guest::table(&file, &self.path, &machine.host);
-        Ok(guest::machine(machine.host.clone(), table))
+        Ok(guest::machine(machine.host.clone(), guest::settings(&file)))
     }
 
     /// Makes the guest `machine` from `image`: its directory, with the locket's owner text and

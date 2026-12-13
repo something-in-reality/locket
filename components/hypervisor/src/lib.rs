@@ -1,19 +1,21 @@
 //! `hypervisor`: makes, changes and deletes a Mac's guests.
 //!
 //! It runs on each Mac and exports `locket:machine/provider`; a guest's account is the Mac it
-//! runs on, and its table in `locket.toml` is the hypervisor's own guest file less what the locket
-//! states. It reaches the Mac's hypervisor through the guests' directory, which its setting
-//! [`GUESTS`] names and its `wasi:filesystem` grant writes, where a guest is its hypervisor's
-//! file, `<host>.toml`, and its directory, `<host>/` ([`guest`]). The Mac's system runs the
-//! hypervisor of each guest whose disk exists.
+//! runs on, its `host`, and its settings its memory and disk
+//! ([`Guest`](locket::schema::provider::machine::Guest)), from which it writes the hypervisor's
+//! own guest file, with the Mac's home shared and sound out and in. It reaches the Mac's
+//! hypervisor through the guests' directory, which its setting [`GUESTS`] names and its
+//! `wasi:filesystem` grant writes, where a guest is its hypervisor's file, `<host>.toml`, and
+//! its directory, `<host>/` ([`guest`]). The Mac's system runs the hypervisor of each guest
+//! whose disk exists.
 //!
 //! A guest is made from the image its request carries: its directory, with the locket's
 //! [owner](provider::owner) text, of its id, the setting `locket-id`, and its credential on the
 //! volume every provider attaches ([`provider::disk::volume`]); its file, which lists the volume
-//! as a read-only USB disk; and its disk, the image decompressed. A change of its table replaces
-//! its file, which the hypervisor applies while the guest runs or at its next start; a change of
-//! its platform makes it again. A guest is deleted with its file and its directory. A guest has
-//! no address.
+//! as a read-only USB disk; and its disk, the image decompressed. A change of its memory or disk
+//! replaces its file, which the hypervisor applies while the guest runs or at its next start; a
+//! change of its platform makes it again. A guest is deleted with its file and its directory. A
+//! guest has no address.
 
 use bindings::exports::locket::machine::provider::Guest;
 use locket::component::types;

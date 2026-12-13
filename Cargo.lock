@@ -2370,9 +2370,11 @@ dependencies = [
 name = "hypervisor"
 version = "1.0.0"
 dependencies = [
+ "bytesize",
  "futures",
  "locket",
  "provider",
+ "serde",
  "toml",
  "wasip3",
  "wit-bindgen",
