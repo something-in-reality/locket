@@ -1,7 +1,7 @@
 //! `nix`: builds the store paths that the declaration assigns to this builder's platforms, and
 //! serves its store.
 //!
-//! Its `wasi:cli/run` subscribes to `locket:declaration@3` ([`nix_store::reconcile`]). For each
+//! Its `wasi:cli/run` subscribes to `locket:declaration@4` ([`nix_store::reconcile`]). For each
 //! declaration that becomes the newest, it goes through the store paths this builder builds
 //! ([`Declaration::builds`]) that are missing from its store, one at a time, and acts on each as
 //! [`build::next`] decides from the path's newest build on `locket:build@2`. A failed build of the

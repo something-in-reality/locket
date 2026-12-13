@@ -87,7 +87,7 @@ pub fn declaration() -> Declaration {
             system: Some(system),
             machine: None,
             objects: None,
-            hostnames: BTreeMap::new(),
+            serve: BTreeMap::new(),
         };
         (name, host)
     };

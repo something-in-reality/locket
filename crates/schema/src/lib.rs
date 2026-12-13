@@ -2,7 +2,8 @@
 //!
 //! This crate defines the [`Declaration`](declaration::Declaration) and the routes derived from it;
 //! the [`TopicName`]s of the log and the [`Retention`] of each; the [`Principal`] of a request; the
-//! [`Event`]s of locket's topics ([`certificate`], [`kernel`], [`log`], [`nix`], [`object`]); the
+//! [`Event`]s of locket's topics ([`certificate`], [`kernel`], [`log`], [`nix`], [`object`]); what
+//! the edges serve ([`edge`]); the
 //! requests that native components send each other ([`native`], [`ssh`]), and the messages two
 //! kernels exchange to carry them ([`wire`]); and the values of the provider interfaces
 //! ([`provider`]). Each is encoded as postcard on the wire and at rest, and a test next to each
@@ -43,6 +44,7 @@ macro_rules! schemas {
 
 pub mod certificate;
 pub mod declaration;
+pub mod edge;
 mod hostname;
 pub mod kernel;
 pub mod log;
@@ -59,9 +61,13 @@ pub mod wire;
 
 /// The interfaces that locket uses, each as a world names it, with its version.
 pub mod interface {
-    /// `wasi:http/handler`: a component that imports it is at the edge, and a component that
-    /// exports it serves names.
+    /// `wasi:http/handler`: a component that exports it serves names, and `edge` imports it.
     pub const HTTP_HANDLER: &str = "wasi:http/handler@0.3.2";
+    /// `wasi:http/client`: `edge` exports it, and a component that imports it sends requests to
+    /// the internet.
+    pub const HTTP_CLIENT: &str = "wasi:http/client@0.3.2";
+    /// `locket:edge/edge`: the requests between the instances of `edge`.
+    pub const EDGE: &str = "locket:edge/edge@1.0.0";
     /// `locket:log/log`: the log's two operations, `append` and `subscribe`. The log exports it.
     pub const LOG: &str = "locket:log/log@1.0.0";
     /// `locket:blobstore/types`: the types of the blobstore interfaces.
@@ -316,7 +322,7 @@ pub trait Event: Serialize + DeserializeOwned + Schema {
 const PERIOD: u64 = 30 * 24 * 60 * 60;
 
 /// The lifetime, in seconds, of a certificate issued by an ACME CA: ninety days.
-/// `locket:certificate` and `locket:order` keep an event for this long.
+/// `locket:certificate` keeps an event for this long.
 const LIFETIME: u64 = 90 * 24 * 60 * 60;
 
 /// Returns whether the declaration allows a put of the key and the value, or the removal of the
@@ -368,7 +374,7 @@ impl Own {
 }
 
 /// Returns each of locket's own topics.
-fn own() -> [Own; 7] {
+fn own() -> [Own; 6] {
     [
         Own::keyless::<Signed>(Retention::Forever),
         Own::keyed::<nix::Build>(Retention::Period(PERIOD)),
@@ -376,12 +382,11 @@ fn own() -> [Own; 7] {
         Own::keyed::<kernel::Status>(Retention::Compact),
         Own::keyless::<kernel::Diagnostic>(Retention::Period(PERIOD)),
         Own::keyed::<certificate::Certificate>(Retention::Period(LIFETIME)),
-        Own::keyed::<certificate::Order>(Retention::Period(LIFETIME)),
     ]
 }
 
 /// Returns each of locket's own topics with its retention.
-pub fn retention() -> [(TopicName, Retention); 7] {
+pub fn retention() -> [(TopicName, Retention); 6] {
     own().map(|own| (own.topic, own.retention))
 }
 

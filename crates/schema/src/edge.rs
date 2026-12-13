@@ -1,0 +1,310 @@
+//! What the edges serve, computed from the declaration alone: the public ports and what each
+//! port's hostnames reach ([`Table`]), the host that orders the certificates ([`orderer`]), the
+//! hosts that hold a certificate's key ([`holders`]), and the host where the host software's
+//! proxy reaches the internet ([`exit`]).
+//!
+//! The `locket` command refuses a declaration whose table has a [`Conflict`], and `edge` serves
+//! the table of each declaration it applies.
+
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::declaration::{Declaration, Forward, Tls};
+use crate::{Hostname, Name};
+
+/// The port of the edge's redirect to HTTPS, which no hostname may be served on.
+pub const HTTP: u16 = 80;
+
+/// The port on which each app's hostnames are served.
+pub const HTTPS: u16 = 443;
+
+/// The public ports the edges serve, each with what it serves. Port [`HTTP`] is not in the table:
+/// every edge serves it, with a redirect to HTTPS for each hostname of the table.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Table {
+    /// Each public port, with what it serves.
+    pub ports: BTreeMap<u16, Port>,
+}
+
+/// What a public port serves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Port {
+    /// Hostnames, each connection to the one its ClientHello names.
+    Named(BTreeMap<Hostname, Route>),
+    /// One hostname, whose connections the edge forwards without reading them.
+    Raw(Hostname, Forwarded),
+}
+
+/// Where a connection to a hostname of a [`Port::Named`] goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Route {
+    /// The app that serves the hostname, which receives each request through its
+    /// `wasi:http/handler`, with TLS ended at the edge.
+    Handler,
+    /// A port of the host whose modules serve the hostname.
+    Forward(Forwarded),
+}
+
+/// A port of the host whose modules serve a hostname, and how the edge forwards to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Forwarded {
+    /// The host.
+    pub host: Name,
+    /// Its port, and how the edge forwards to it.
+    pub forward: Forward,
+}
+
+/// Why the hostnames of a declaration do not form a [`Table`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Conflict {
+    /// A hostname is served by two apps, by two hosts, or by an app and a host.
+    #[error("`{0}` is served twice")]
+    Twice(Hostname),
+    /// A hostname is served on port 80, which is the edge's redirect to HTTPS.
+    #[error("`{0}` is served on port 80, which is the edge's redirect to HTTPS")]
+    Redirect(Hostname),
+    /// A port serves a hostname raw and another hostname too: the edge reads nothing of a raw
+    /// connection, so a raw port has one hostname.
+    #[error("port {port} serves `{name}` raw, and another hostname")]
+    Shared {
+        /// The port.
+        port: u16,
+        /// The hostname served raw.
+        name: Hostname,
+    },
+}
+
+impl Table {
+    /// Returns the table of `declaration`: port [`HTTPS`] for each app's hostname, and each
+    /// public port of each hostname that a host's modules serve.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Conflict::Twice`] for a hostname served twice, [`Conflict::Redirect`] for a
+    /// hostname served on port [`HTTP`], and [`Conflict::Shared`] for a port that serves a
+    /// hostname raw and any other hostname.
+    pub fn of(declaration: &Declaration) -> Result<Table, Conflict> {
+        let mut served = BTreeSet::new();
+        let mut once = |name: &Hostname| {
+            served
+                .insert(name.clone())
+                .then_some(())
+                .ok_or_else(|| Conflict::Twice(name.clone()))
+        };
+        let mut entries = Vec::new();
+        for component in declaration.components.values() {
+            for name in &component.hostnames {
+                once(name)?;
+                entries.push((HTTPS, name.clone(), Route::Handler));
+            }
+        }
+        for (host, declared) in &declaration.hosts {
+            for (name, ports) in &declared.serve {
+                once(name)?;
+                for (&public, &forward) in ports {
+                    if public == HTTP {
+                        return Err(Conflict::Redirect(name.clone()));
+                    }
+                    let host = host.clone();
+                    let route = Route::Forward(Forwarded { host, forward });
+                    entries.push((public, name.clone(), route));
+                }
+            }
+        }
+        let mut ports = BTreeMap::new();
+        for (public, name, route) in entries {
+            let shared = || Conflict::Shared {
+                port: public,
+                name: name.clone(),
+            };
+            match (ports.entry(public), route) {
+                (Entry::Vacant(vacant), Route::Forward(forwarded))
+                    if forwarded.forward.tls == Tls::Raw =>
+                {
+                    vacant.insert(Port::Raw(name, forwarded));
+                }
+                (Entry::Vacant(vacant), route) => {
+                    vacant.insert(Port::Named(BTreeMap::from([(name, route)])));
+                }
+                (Entry::Occupied(mut occupied), route) => {
+                    let raw = matches!(&route, Route::Forward(forwarded) if forwarded.forward.tls == Tls::Raw);
+                    match occupied.get_mut() {
+                        Port::Named(names) if !raw => {
+                            names.insert(name, route);
+                        }
+                        Port::Named(_) => return Err(shared()),
+                        Port::Raw(raw, _) => {
+                            return Err(Conflict::Shared {
+                                port: public,
+                                name: raw.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Table { ports })
+    }
+
+    /// Returns each hostname the table serves.
+    pub fn names(&self) -> BTreeSet<&Hostname> {
+        self.ports
+            .values()
+            .flat_map(|port| match port {
+                Port::Named(names) => names.keys().collect::<Vec<_>>(),
+                Port::Raw(name, _) => vec![name],
+            })
+            .collect()
+    }
+}
+
+/// Returns the orderer: the first edge of `declaration`, which orders every certificate and
+/// answers every ACME challenge. `None` for a locket with no edge.
+pub fn orderer(declaration: &Declaration) -> Option<&Name> {
+    declaration.edges.first()
+}
+
+/// Returns the hosts that hold the key of the certificate of `name`: every edge, which serves
+/// the name, and the host whose modules serve it, which receives it as files.
+pub fn holders<'a>(declaration: &'a Declaration, name: &Hostname) -> BTreeSet<&'a Name> {
+    let server = (declaration.hosts.iter())
+        .filter(|(_, host)| host.serve.contains_key(name))
+        .map(|(host, _)| host);
+    declaration.edges.iter().chain(server).collect()
+}
+
+/// Returns the host where the proxy of the host software of `from` reaches the internet: `from`
+/// if it is an edge, otherwise the first edge. `None` for a locket with no edge.
+pub fn exit<'a>(declaration: &'a Declaration, from: &str) -> Option<&'a Name> {
+    let edges = &declaration.edges;
+    edges.iter().find(|edge| *edge == from).or(edges.first())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use super::*;
+    use crate::test::{CLOUD, GUEST, HOSTNAME, LAPTOP, declaration};
+
+    /// The hostname that the modules of `guest` serve.
+    const MAIL: Hostname = Hostname::from_static("mail.example.org");
+
+    /// Returns a forward to `port` of a host's loopback, with TLS ended at `tls` and a PROXY
+    /// header.
+    fn forward(port: u16, tls: Tls) -> Forward {
+        Forward {
+            port,
+            tls,
+            proxy: true,
+        }
+    }
+
+    /// Returns the canonical declaration with `guest` serving [`MAIL`] on `ports`.
+    fn serving(ports: &[(u16, Forward)]) -> Declaration {
+        let mut declaration = declaration();
+        let guest = declaration.hosts.get_mut(&GUEST).expect("the guest");
+        guest.serve.insert(MAIL, ports.iter().copied().collect());
+        declaration
+    }
+
+    #[test]
+    fn an_apps_hostname_is_served_on_443_to_its_handler() {
+        let table = Table::of(&declaration()).expect("a table");
+        let named = BTreeMap::from([(HOSTNAME, Route::Handler)]);
+        assert_eq!(table.ports, BTreeMap::from([(HTTPS, Port::Named(named))]));
+    }
+
+    #[test]
+    fn a_modules_port_is_forwarded_to_its_host_beside_the_apps() {
+        let imap = forward(1993, Tls::Terminate);
+        let smtp = forward(25, Tls::Raw);
+        let relay = forward(7843, Tls::Passthrough);
+        let table = Table::of(&serving(&[(993, imap), (25, smtp), (443, relay)]));
+        let to = |forward| Forwarded {
+            host: GUEST,
+            forward,
+        };
+        let named = |routes: &[(Hostname, Route)]| Port::Named(routes.iter().cloned().collect());
+        let expected = BTreeMap::from([
+            (25, Port::Raw(MAIL, to(smtp))),
+            (
+                443,
+                named(&[
+                    (HOSTNAME, Route::Handler),
+                    (MAIL, Route::Forward(to(relay))),
+                ]),
+            ),
+            (993, named(&[(MAIL, Route::Forward(to(imap)))])),
+        ]);
+        assert_eq!(table.map(|table| table.ports), Ok(expected));
+    }
+
+    #[test]
+    fn a_hostname_is_served_once() {
+        let mut declaration = serving(&[(993, forward(1993, Tls::Terminate))]);
+        let laptop = declaration.hosts.get_mut(&LAPTOP).expect("the laptop");
+        laptop.serve.insert(MAIL, BTreeMap::new());
+        assert_eq!(Table::of(&declaration), Err(Conflict::Twice(MAIL)));
+        let mut declaration = serving(&[]);
+        let guest = declaration.hosts.get_mut(&GUEST).expect("the guest");
+        guest.serve.insert(HOSTNAME, BTreeMap::new());
+        assert_eq!(Table::of(&declaration), Err(Conflict::Twice(HOSTNAME)));
+    }
+
+    #[test]
+    fn port_80_is_the_edges_redirect() {
+        let declaration = serving(&[(HTTP, forward(8080, Tls::Raw))]);
+        assert_eq!(Table::of(&declaration), Err(Conflict::Redirect(MAIL)));
+    }
+
+    #[test]
+    fn a_raw_port_serves_one_hostname() {
+        let declaration = serving(&[(443, forward(10443, Tls::Raw))]);
+        assert_matches!(
+            Table::of(&declaration),
+            Err(Conflict::Shared { port: 443, .. })
+        );
+        let mut declaration = serving(&[(25, forward(25, Tls::Raw))]);
+        let laptop = declaration.hosts.get_mut(&LAPTOP).expect("the laptop");
+        let other = Hostname::from_static("other.example.org");
+        let passthrough = BTreeMap::from([(25, forward(10025, Tls::Passthrough))]);
+        laptop.serve.insert(other, passthrough);
+        assert_eq!(
+            Table::of(&declaration),
+            Err(Conflict::Shared {
+                port: 25,
+                name: MAIL
+            })
+        );
+    }
+
+    #[test]
+    fn the_table_serves_each_hostname_of_its_ports() {
+        let table = Table::of(&serving(&[(25, forward(25, Tls::Raw))])).expect("a table");
+        assert_eq!(table.names(), BTreeSet::from([&HOSTNAME, &MAIL]));
+    }
+
+    #[test]
+    fn the_first_edge_orders_and_every_edge_and_the_server_hold_a_key() {
+        let mut declaration = serving(&[(25, forward(25, Tls::Raw))]);
+        assert_eq!(orderer(&declaration), Some(&CLOUD));
+        assert_eq!(
+            holders(&declaration, &MAIL),
+            BTreeSet::from([&CLOUD, &GUEST])
+        );
+        assert_eq!(holders(&declaration, &HOSTNAME), BTreeSet::from([&CLOUD]));
+        declaration.edges.clear();
+        assert_eq!(orderer(&declaration), None);
+    }
+
+    #[test]
+    fn the_proxy_exits_at_its_own_host_if_an_edge_and_else_at_the_first_edge() {
+        let mut declaration = declaration();
+        declaration.edges = vec![CLOUD, GUEST];
+        assert_eq!(exit(&declaration, "guest"), Some(&GUEST));
+        assert_eq!(exit(&declaration, "laptop"), Some(&CLOUD));
+        declaration.edges.clear();
+        assert_eq!(exit(&declaration, "laptop"), None);
+    }
+}

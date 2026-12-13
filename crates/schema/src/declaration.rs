@@ -1,4 +1,4 @@
-//! `locket:declaration@3`: the configuration of the whole system, signed by the locket's key.
+//! `locket:declaration@4`: the configuration of the whole system, signed by the locket's key.
 //!
 //! A [`Declaration`] is the locket's file and the worlds, evaluated and built: every host, every
 //! component, every topic, and what each component may access. The `locket` command publishes it
@@ -24,7 +24,6 @@ use postcard_schema::schema::{DataModelType, NamedType, NamedValue};
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, IfIsHumanReadable, serde_as};
 
-use crate::interface::HTTP_HANDLER;
 use crate::log::Put;
 use crate::{
     Event, Hostname, Name, ParseError, Placement, Principal, Result, Retention, TopicName, nix,
@@ -83,7 +82,7 @@ impl Signed {
 }
 
 impl Event for Signed {
-    const TOPIC: TopicName = TopicName::from_static("locket:declaration@3");
+    const TOPIC: TopicName = TopicName::from_static("locket:declaration@4");
     type Key = ();
 
     fn key(&self) {}
@@ -108,9 +107,9 @@ pub struct Declaration {
     /// The builders, in the order listed in the locket's file. The first builder for a platform
     /// realises each derivation for that platform ([`Declaration::builds`]).
     pub builders: Vec<Name>,
-    /// The edges, in order: the hosts that the locket's hostnames point to. Their components that
-    /// import `wasi:http/handler` listen on the ports specified by the hosts'
-    /// [`hostnames`](Host::hostnames).
+    /// The edges, in order: the hosts with the role `edge`, which the locket's hostnames point to
+    /// and on which `edge` listens on the public ports ([`edge::Table`](crate::edge::Table)). The
+    /// first one orders the certificates ([`edge::orderer`](crate::edge::orderer)).
     pub edges: Vec<Name>,
     /// Each component, by name.
     pub components: BTreeMap<Name, Component>,
@@ -134,19 +133,68 @@ pub struct Host {
     /// Where the host stores objects, as a host with the role `object`: a vendor's bucket, or
     /// `None` for its disk, under the kernel's state.
     pub objects: Option<Objects>,
-    /// The hostnames that the host's modules serve, as configured in nix for its system: the
-    /// public ports of each hostname, on which the edges serve it, mapped to the port on this
-    /// host that each one forwards to.
-    pub hostnames: BTreeMap<Hostname, BTreeMap<u16, u16>>,
+    /// The hostnames that the host's modules serve, as `locket.serve` configures them for its
+    /// system: each public port of each hostname, on which the edges serve it, with where on this
+    /// host and how the edge forwards it.
+    pub serve: BTreeMap<Hostname, BTreeMap<u16, Forward>>,
 }
 
-impl Host {
-    /// Returns the ports on this host that its [`hostnames`](Host::hostnames) forward to.
-    pub fn reached(&self) -> BTreeSet<u16> {
-        self.hostnames
-            .values()
-            .flat_map(|ports| ports.values().copied())
-            .collect()
+/// How the edge forwards a public port of a hostname to a port of the host that serves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Forward {
+    /// The port on the host's loopback address that the connection is forwarded to.
+    pub port: u16,
+    /// Where TLS ends.
+    pub tls: Tls,
+    /// Whether the connection begins with a PROXY protocol version 2 header that carries the
+    /// client's address.
+    pub proxy: bool,
+}
+
+/// Where the TLS of a forwarded connection ends.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema,
+)]
+pub enum Tls {
+    /// At the edge, which forwards the plaintext.
+    Terminate,
+    /// At the host's software: the edge routes by the ClientHello's server name and forwards the
+    /// bytes it received.
+    Passthrough,
+    /// At the host's software, which starts TLS within its own protocol, such as SMTP's
+    /// `STARTTLS`: the edge reads nothing and forwards the bytes it received.
+    Raw,
+}
+
+impl fmt::Display for Tls {
+    /// Writes the mode as `locket.serve` names it: `terminate`, `passthrough` or `raw`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Tls::Terminate => "terminate",
+            Tls::Passthrough => "passthrough",
+            Tls::Raw => "raw",
+        })
+    }
+}
+
+impl FromStr for Tls {
+    type Err = ParseError;
+
+    /// Parses a mode in the form written by [`Display`](fmt::Display).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseError`] for any other word.
+    fn from_str(text: &str) -> Result<Tls, ParseError> {
+        match text {
+            "terminate" => Ok(Tls::Terminate),
+            "passthrough" => Ok(Tls::Passthrough),
+            "raw" => Ok(Tls::Raw),
+            _ => Err(ParseError::new(
+                "tls: `terminate`, `passthrough` or `raw`",
+                text,
+            )),
+        }
     }
 }
 
@@ -251,7 +299,8 @@ pub struct Component {
     pub world: World,
     /// The hosts that the component runs on, one instance on each.
     pub hosts: Vec<Name>,
-    /// The hostnames that the component serves through `reverse-proxy`.
+    /// The hostnames that the component serves: `edge` sends each request for one to its
+    /// `wasi:http/handler`.
     pub hostnames: Vec<Hostname>,
     /// The component's settings, which it reads through `wasi:config`.
     pub settings: BTreeMap<String, Setting>,
@@ -366,23 +415,21 @@ fn associated<'a>(component: &'a str, setting: &'a str) -> [&'a [u8]; 2] {
     [component.as_bytes(), setting.as_bytes()]
 }
 
-/// What a component's imports may access, with each port of `sockets` of type `P`. An import
-/// without a grant has no access.
+/// What a component's imports may access. An import without a grant has no access.
 ///
-/// `component.toml` configures it as the table `grants`, with each mode and use as a word, and
-/// each port in the file's own type; the declaration stores each port as a number.
+/// `component.toml` configures it as the table `grants`, with each mode and use as a word.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct Grants<P = u16> {
+pub struct Grants {
     /// `wasi:filesystem`: paths on the host, each with read or write access.
     #[serde_as(as = "BTreeMap<_, IfIsHumanReadable<DisplayFromStr>>")]
     pub filesystem: BTreeMap<String, Mode>,
     /// `wasi:filesystem`: a private directory of the component at `/state`, which its host
     /// persists.
     pub state: bool,
-    /// `wasi:sockets`.
-    pub sockets: Sockets<P>,
+    /// `wasi:sockets`: listening on any port and connecting to any address. Only `edge` has it.
+    pub sockets: bool,
     /// `wasi:http/client`: the authorities that the component sends requests to, each over
     /// `https`, at the specified port or at 443 if none is specified.
     #[serde_as(as = "Vec<DisplayFromStr>")]
@@ -404,13 +451,13 @@ pub struct Grants<P = u16> {
     pub containers: BTreeMap<TopicName, Mode>,
 }
 
-impl<P> Default for Grants<P> {
+impl Default for Grants {
     /// Returns grants that allow no access.
-    fn default() -> Grants<P> {
+    fn default() -> Grants {
         Grants {
             filesystem: BTreeMap::new(),
             state: false,
-            sockets: Sockets::default(),
+            sockets: false,
             http: Vec::new(),
             proc: Vec::new(),
             keys: Vec::new(),
@@ -421,7 +468,7 @@ impl<P> Default for Grants<P> {
     }
 }
 
-impl<P: Schema> Schema for Grants<P> {
+impl Schema for Grants {
     /// The schema that the derive would generate, with each authority of `http` as its text.
     const SCHEMA: &'static NamedType = &NamedType {
         name: "Grants",
@@ -436,7 +483,7 @@ impl<P: Schema> Schema for Grants<P> {
             },
             &NamedValue {
                 name: "sockets",
-                ty: <Sockets<P>>::SCHEMA,
+                ty: bool::SCHEMA,
             },
             &NamedValue {
                 name: "http",
@@ -466,7 +513,7 @@ impl<P: Schema> Schema for Grants<P> {
     };
 }
 
-impl<P> Grants<P> {
+impl Grants {
     /// Returns whether the grants allow the component to access `topic` with mode `how`. A read
     /// grant allows reading, and a write grant allows reading and writing. A container is a topic.
     pub fn uses(&self, topic: &TopicName, how: Mode) -> bool {
@@ -509,36 +556,6 @@ impl FromStr for Mode {
             "read" => Ok(Mode::Read),
             "write" => Ok(Mode::Write),
             _ => Err(ParseError::new("mode: `read` or `write`", text)),
-        }
-    }
-}
-
-/// What `wasi:sockets` may access, with each port of type `P`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-#[serde(default, deny_unknown_fields)]
-pub struct Sockets<P = u16> {
-    /// The TCP ports that the component listens on for any address. Each one adds a rule to the
-    /// firewall of its hosts.
-    pub listen: Vec<P>,
-    /// The TCP ports that the component listens on for the loopback address only. These add no
-    /// firewall rule.
-    pub loopback: Vec<P>,
-    /// The addresses that the component connects to, each as `host:port`.
-    pub connect: Vec<String>,
-    /// The ports of the hosts' [`hostnames`](Host::hostnames): on an edge, the component listens
-    /// on each public port that any host specifies; on any host, it connects to each loopback
-    /// port that its own host's hostnames forward to.
-    pub hostnames: bool,
-}
-
-impl<P> Default for Sockets<P> {
-    /// Returns sockets that allow no access.
-    fn default() -> Sockets<P> {
-        Sockets {
-            listen: Vec::new(),
-            loopback: Vec::new(),
-            connect: Vec::new(),
-            hostnames: false,
         }
     }
 }
@@ -681,67 +698,20 @@ impl Declaration {
     }
 
     /// Returns where a request for the DNS name `name`, sent from the host `from`, is delivered:
-    /// to the component whose `hostnames` contain it, on `from` if it runs there and otherwise on
-    /// its first host; or, for a name in a host's [`hostnames`](Host::hostnames), to the
-    /// component on that host whose world imports and exports `wasi:http/handler`.
+    /// to the app whose `hostnames` contain it, on `from` if it runs there and otherwise on its
+    /// first host ([`Declaration::host`]).
     ///
-    /// Returns `None` for a name that nothing serves, or for a name of a host that runs no such
-    /// component.
+    /// Returns `None` for a name that no app serves.
     pub fn named(&self, name: &str, from: &str) -> Option<Placement> {
-        let app = self
+        let (component, _) = self
             .components
             .iter()
-            .find(|(_, component)| component.hostnames.iter().any(|served| served == name));
-        if let Some((component, _)) = app {
-            let host = self.host(component, from)?;
-            return Some(Placement {
-                component: component.clone(),
-                host: host.parse().ok()?,
-            });
-        }
-        let (host, _) = self
-            .hosts
-            .iter()
-            .find(|(_, host)| host.hostnames.contains_key(name))?;
-        let (component, _) = self.components.iter().find(|(_, component)| {
-            component.runs_on(host)
-                && lists(&component.world.imports, HTTP_HANDLER)
-                && lists(&component.world.exports, HTTP_HANDLER)
-        })?;
+            .find(|(_, component)| component.hostnames.iter().any(|served| served == name))?;
+        let host = self.host(component, from)?;
         Some(Placement {
             component: component.clone(),
-            host: host.clone(),
+            host: host.parse().ok()?,
         })
-    }
-
-    /// Returns whether `principal` may send a request for the DNS name `name` through its
-    /// imported `wasi:http/handler`. For a component's name, any principal that imports it may.
-    /// For a name in a host's [`hostnames`](Host::hostnames), only the component that the name is
-    /// delivered to, on an edge, may.
-    pub fn admits_name(&self, principal: &Principal, name: &str) -> bool {
-        let networked = self
-            .hosts
-            .values()
-            .any(|host| host.hostnames.contains_key(name));
-        if !networked {
-            return true;
-        }
-        let Principal::Component(sender) = principal else {
-            return false;
-        };
-        self.edges.contains(&sender.host)
-            && self
-                .named(name, sender.host.as_str())
-                .is_some_and(|placement| placement.component == sender.component)
-    }
-
-    /// Returns the public ports specified by the hosts' [`hostnames`](Host::hostnames), on which
-    /// the edges serve them.
-    pub fn public(&self) -> BTreeSet<u16> {
-        self.hosts
-            .values()
-            .flat_map(|host| host.hostnames.values().flat_map(BTreeMap::keys).copied())
-            .collect()
     }
 
     /// Returns the hosts that store the log, with the first one starting it.
@@ -810,7 +780,7 @@ mod tests {
 
     use super::*;
     use crate::certificate::Certificate;
-    use crate::interface;
+    use crate::interface::{self, HTTP_HANDLER};
     use crate::kernel::{Diagnostic, Status};
     use crate::native::{KERNEL, LOG};
     use crate::nix::{Build, Switch};
@@ -825,12 +795,9 @@ mod tests {
         crate::test::root(seed.into()).child(&name("home"))
     }
 
-    /// The hostname that the modules of `guest` serve, on the public ports 25 and 443.
-    const MAIL: Hostname = Hostname::from_static("mail.example.org");
-
     #[test]
     fn the_grants_schema_names_each_field_of_the_grants() {
-        let Grants::<u16> {
+        let Grants {
             filesystem: _,
             state: _,
             sockets: _,
@@ -841,7 +808,7 @@ mod tests {
             topics: _,
             containers: _,
         } = Grants::default();
-        let DataModelType::Struct(fields) = <Grants<u16>>::SCHEMA.ty else {
+        let DataModelType::Struct(fields) = Grants::SCHEMA.ty else {
             panic!("the grants are a struct");
         };
         let names: Vec<&str> = fields.iter().map(|field| field.name).collect();
@@ -859,22 +826,17 @@ mod tests {
         assert_eq!(names, stated);
     }
 
-    /// The component that handles `wasi:http/handler`, on `cloud` and `guest`.
-    const PROXY: Name = Name::from_static("reverse-proxy");
+    /// The component that sends requests through `wasi:http/handler`, on `cloud` and `guest`.
+    const PROXY: Name = Name::from_static("edge");
 
-    /// Returns the canonical declaration with the modules of `guest` serving [`MAIL`] from its
-    /// ports 10025 and 10443, and with [`PROXY`].
+    /// Returns the canonical declaration with [`PROXY`].
     fn declaration() -> Declaration {
         let mut declaration = crate::test::declaration();
-        let guest = declaration.hosts.get_mut(&GUEST).expect("the guest");
-        let ports = BTreeMap::from([(25, 10025), (443, 10443)]);
-        guest.hostnames.insert(MAIL, ports);
-        let handler = vec![HTTP_HANDLER.to_owned()];
         let proxy = Component {
             source: Source::Release,
             world: World {
-                imports: handler.clone(),
-                exports: handler,
+                imports: vec![HTTP_HANDLER.to_owned()],
+                exports: Vec::new(),
             },
             hosts: vec![CLOUD, GUEST],
             hostnames: Vec::new(),
@@ -990,30 +952,14 @@ mod tests {
     }
 
     #[test]
-    fn a_hostname_is_delivered_to_the_component_that_serves_it() {
+    fn a_hostname_is_delivered_to_the_app_that_serves_it() {
         let declaration = declaration();
         let site = Placement {
             component: SITE,
             host: CLOUD,
         };
-        let proxy = Placement {
-            component: PROXY,
-            host: GUEST,
-        };
         assert_eq!(declaration.named(&HOSTNAME, "guest"), Some(site));
-        assert_eq!(declaration.named(&MAIL, "cloud"), Some(proxy));
         assert_eq!(declaration.named("unserved.example.org", "cloud"), None);
-    }
-
-    #[test]
-    fn a_modules_hostname_is_admitted_from_an_edge_alone() {
-        let declaration = declaration();
-        let on = |component: Name, host: Name| Principal::Component(Placement { component, host });
-        assert!(declaration.admits_name(&on(PROXY, CLOUD), &MAIL));
-        for other in &[on(PROXY, GUEST), on(SITE, CLOUD), Principal::Operator] {
-            assert!(!declaration.admits_name(other, &MAIL), "{other}");
-            assert!(declaration.admits_name(other, &HOSTNAME), "{other}");
-        }
     }
 
     #[test]
@@ -1129,7 +1075,7 @@ mod tests {
         for (topic, key) in [
             (Status::TOPIC, "not a name"),
             (Build::TOPIC, "cloud"),
-            (Certificate::TOPIC, "cloud"),
+            (Certificate::TOPIC, "Not a hostname"),
             (Diagnostic::TOPIC, "cloud"),
             (Signed::TOPIC, "cloud"),
         ] {
@@ -1204,17 +1150,6 @@ mod tests {
     }
 
     #[test]
-    fn the_public_ports_are_those_the_hostnames_state() {
-        let declaration = declaration();
-        assert_eq!(declaration.public(), BTreeSet::from([25, 443]));
-        assert_eq!(
-            declaration.hosts[&GUEST].reached(),
-            BTreeSet::from([10025, 10443])
-        );
-        assert_eq!(declaration.hosts[&CLOUD].reached(), BTreeSet::new());
-    }
-
-    #[test]
     fn a_sealed_setting_opens_only_for_its_host_component_and_name() {
         let (cloud, guest) = (canonical().child(&CLOUD), canonical().child(&GUEST));
         let sealed = Setting::seal(&cloud, "secrets", "token", "re_123");
@@ -1284,17 +1219,18 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Signed f080ca28107b4521
-            Declaration e7ce65cf2beadcb1
-            Host 984af3fb9c0d5e4e
+            Declaration 4c3651024b7f26c0
+            Host e479765582d4b1f4
             Platform 91d79741f9eda383
             Machine b8be30b0b91c6c78
-            Component 319a3ad4c2b7a537
+            Component f84b81c9107ae5f1
             Source 34d66e49ac0b9c37
             World 8f906a1f47187c91
             Setting 7abaeaeaa71feb77
-            Grants fef7af76e4c5ffb7
+            Grants 5ff53e76f80af2fd
             Mode 1d104b3630824737
-            Sockets f3b0631554cecc95
+            Forward 536f9e577be55cad
+            Tls 768569c6ee8816d3
         "#]]
         .assert_eq(&schemas!(
             Signed,
@@ -1308,7 +1244,8 @@ mod tests {
             Setting,
             Grants,
             Mode,
-            Sockets,
+            Forward,
+            Tls,
         ));
     }
 }
