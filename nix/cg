@@ -9,5 +9,7 @@ mkdir -p "$builds"
 if [ "${1-}" = nextest ] && [ $# -ge 2 ]; then
   set -- "$1" "$2" --config-file "$top/nix/nextest.toml" "${@:3}"
 fi
+# The build directory is also the environment's, which cargo-nextest's own cargo reads.
+export CARGO_BUILD_BUILD_DIR="$builds/locket-$(basename "$top")"
 exec flock "$builds/cargo.lock" direnv exec "$top" \
-  cargo --config "build.build-dir='$builds/locket-$(basename "$top")'" "$@"
+  cargo --config "build.build-dir='$CARGO_BUILD_BUILD_DIR'" "$@"
