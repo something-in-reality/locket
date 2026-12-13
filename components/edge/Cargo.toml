@@ -1,0 +1,47 @@
+[package]
+name = "edge"
+description = "The locket's one door to the internet, in both directions"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+locket = { workspace = true, features = ["sockets"] }
+wasip3 = { workspace = true, features = ["http-compat"] }
+wit-bindgen.workspace = true
+futures.workspace = true
+bytes.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+# HTTP/1.1: the apps' requests in, the redirect, the relay's access check, and every request out.
+http.workspace = true
+http-body.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "server", "http1"] }
+# TLS in and out, with aws-lc-rs.
+rustls.workspace = true
+rustls-pki-types = { workspace = true, features = ["alloc"] }
+tokio-rustls.workspace = true
+webpki-roots.workspace = true
+# ACME's orders, the CSR of each, and the TLS-ALPN-01 response's certificate.
+instant-acme.workspace = true
+rcgen.workspace = true
+# A certificate's public key and validity.
+x509-parser.workspace = true
+# The PROXY protocol version 2 header a forwarded connection begins with.
+proxy-header.workspace = true
+# The SHA-256 of a challenge's key authorization.
+aws-lc-rs.workspace = true
+
+[dev-dependencies]
+locket = { workspace = true, features = ["test-utils"] }
+futures = { workspace = true, features = ["executor"] }
+tokio = { workspace = true, features = ["io-util"] }

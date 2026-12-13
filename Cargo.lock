@@ -1604,6 +1604,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "edge"
+version = "1.0.0"
+dependencies = [
+ "aws-lc-rs",
+ "bytes",
+ "futures",
+ "http",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "instant-acme",
+ "locket",
+ "proxy-header",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "wasip3",
+ "webpki-roots",
+ "wit-bindgen",
+ "x509-parser",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3103,8 +3129,6 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
- "hyper",
- "hyper-util",
  "identity",
  "log 1.0.0",
  "net",
@@ -3113,21 +3137,18 @@ dependencies = [
  "parking_lot",
  "postcard",
  "rand",
- "rustls",
  "schema",
  "serde",
  "ssh",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-rustls",
  "tokio-util",
  "tracing",
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-config",
  "wasmtime-wasi-http",
- "webpki-roots",
 ]
 
 [[package]]
@@ -4843,33 +4864,6 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-streams",
  "web-sys",
-]
-
-[[package]]
-name = "reverse-proxy"
-version = "1.0.0"
-dependencies = [
- "base64 0.23.1",
- "bytes",
- "futures",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "instant-acme",
- "locket",
- "p256",
- "parking_lot",
- "proxy-header",
- "rcgen",
- "rustls",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls",
- "wasip3",
- "wit-bindgen",
- "x509-parser",
 ]
 
 [[package]]

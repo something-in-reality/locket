@@ -1,0 +1,113 @@
+//! `edge`: the locket's one door to the internet, in both directions. It is the only component
+//! granted sockets, and runs on every host and in the operator's kernel.
+//!
+//! **In.** On a host with the role `edge`, it listens on port 80, which redirects to HTTPS, and on
+//! each public port of the declaration's [`Table`](locket::schema::edge::Table) ([`inbound`]). A
+//! connection to a named port is routed by its ClientHello ([`hello`]): one that offers
+//! `acme-tls/1` is carried to the orderer, which answers the ACME challenge ([`acme`]); otherwise
+//! the hostname it names decides. TLS ends here for an app's hostname, whose requests go to the
+//! app through `wasi:http/handler` ([`web`]), and for a module's port marked `terminate`. Every
+//! connection to a module's port is carried, with a PROXY protocol header, to the edge of the host
+//! that serves it, which connects to the port on its loopback address ([`carry`]).
+//!
+//! **Certificates.** The first edge of the declaration orders each hostname's certificate over
+//! ACME and publishes its chain on `locket:certificate@4`; each key is derived from the locket's
+//! key by the command and sealed to the hosts that use it, as the setting `key:<hostname>`. Every
+//! instance follows the topic: an edge serves each chain whose key it holds, and the host whose
+//! modules serve a hostname writes its key and chain to files for them ([`certificates`]).
+//!
+//! **Out.** It exports `wasi:http/client`, to which the kernel links every component's
+//! `wasi:http/client`, having admitted each request by the caller's grant. It resolves the name,
+//! refuses every local address, and sends the request over TLS ([`out`]). On every host it runs a
+//! proxy for host software, `CONNECT` and SOCKS5 on the loopback address, which reaches the
+//! internet from the nearest edge ([`proxy`]), and answers the relay's access check ([`relay`]).
+
+use bindings::exports::locket::edge::edge::{Guest as Peer, Target};
+use bindings::exports::wasi::cli::run::Guest as Run;
+use bindings::exports::wasi::http::client::Guest as Client;
+use locket::component::types::Error as Refusal;
+use wasip3::http::types::{ErrorCode, Request, Response};
+use wit_bindgen::StreamReader;
+
+pub mod acme;
+pub mod carry;
+pub mod certificates;
+pub mod hello;
+mod inbound;
+mod io;
+pub mod out;
+pub mod proxy;
+mod relay;
+mod run;
+mod state;
+mod web;
+
+/// The wit-bindgen bindings for the world in `world.wit`, and the exports of [`Edge`].
+#[allow(
+    unsafe_code,
+    missing_docs,
+    missing_debug_implementations,
+    unreachable_pub,
+    reason = "wit-bindgen generates the items and documents what the WIT documents"
+)]
+mod bindings {
+    use super::Edge;
+
+    wit_bindgen::generate!({
+        path: ".",
+        world: "locket:edge-component/edge",
+        with: {
+            "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
+            "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
+            "wasi:sockets/types@0.3.2": ::wasip3::sockets::types,
+            "wasi:sockets/ip-name-lookup@0.3.2": ::wasip3::sockets::ip_name_lookup,
+            "wasi:http/types@0.3.2": ::wasip3::http::types,
+            "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
+            "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
+            "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
+            "locket:component/types@1.0.0": ::locket::component::types,
+            "locket:log/log@1.0.0": ::locket::log::log,
+            "wasi:http/handler@0.3.2": generate,
+            "locket:edge/edge@1.0.0": generate,
+            "wasi:cli/run@0.3.2": generate,
+            "wasi:http/client@0.3.2": generate,
+        },
+    });
+
+    export!(Edge with_types_in self);
+}
+
+/// The component.
+struct Edge;
+
+impl Run for Edge {
+    /// Serves the declarations as they arrive, and returns only if the component may not read
+    /// them.
+    async fn run() -> Result<(), ()> {
+        let ended = run::run().await;
+        eprintln!("edge stopped: {}", locket::schema::Report::new(&ended));
+        Err(())
+    }
+}
+
+impl Client for Edge {
+    async fn send(request: Request) -> Result<Response, ErrorCode> {
+        out::send(request).await
+    }
+}
+
+impl Peer for Edge {
+    async fn connect(
+        host: String,
+        target: Target,
+        header: Vec<u8>,
+        sent: StreamReader<u8>,
+    ) -> Result<StreamReader<u8>, Refusal> {
+        let target = match target {
+            Target::Port(port) => carry::Target::Port(port),
+            Target::Challenge => carry::Target::Challenge,
+            Target::Internet((name, port)) => carry::Target::Internet(name, port),
+        };
+        Ok(carry::accept(&host, target, header, sent).await?)
+    }
+}

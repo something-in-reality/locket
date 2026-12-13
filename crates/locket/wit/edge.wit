@@ -1,0 +1,31 @@
+package locket:edge@1.0.0;
+
+/// The requests between the instances of `edge`: a connection carried from the edge that accepted
+/// it to the edge of the host that serves it, or that the host software's proxy reaches the
+/// internet from. The first value of each request names the host whose `edge` handles it; the
+/// kernel delivers it there.
+interface edge {
+    use locket:component/types@1.0.0.{error};
+
+    /// Where a carried connection goes on the host that handles it.
+    variant target {
+        /// A port of the host's loopback address that a hostname the host's modules serve is
+        /// forwarded to.
+        port(u16),
+        /// The responder of the ACME challenges in progress: the bytes are a TLS connection whose
+        /// ClientHello offers `acme-tls/1`. Only the orderer has one.
+        challenge,
+        /// A host on the internet, as a DNS name or an address, and its port: the exit of the host
+        /// software's proxy, on an edge. Its addresses must not be local.
+        internet(tuple<string, u16>),
+    }
+
+    /// Connects `sent` to `target` on `host`, first writing `header`, a PROXY protocol version 2
+    /// header, or nothing if it is empty; and returns the bytes the target sends back. Each stream
+    /// ends when its side of the connection ends.
+    ///
+    /// `reject` where `host`'s edge has no such target; `retry` where the target refuses or does
+    /// not answer.
+    connect: async func(host: string, target: target, header: list<u8>, sent: stream<u8>)
+        -> result<stream<u8>, error>;
+}

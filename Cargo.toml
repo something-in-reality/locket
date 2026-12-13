@@ -62,8 +62,8 @@ provider = { path = "crates/provider" }
 cli = { path = "bin/locket" }
 # The verification tool's contract, whose types the tests share.
 verify = { path = "examples/verify" }
-# The component whose settings the edge's tests share.
-reverse-proxy = { path = "components/reverse-proxy" }
+# The component whose settings and pure logic the edge's tests share.
+edge = { path = "components/edge" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -161,7 +161,7 @@ russh = { version = "0.65.4", default-features = false, features = ["aws-lc-rs"]
 # A command's words quoted for a host's shell.
 shlex = "2"
 
-# The web, in `reverse-proxy` and the providers.
+# The web, in `edge` and the providers.
 http = "1"
 http-body = "1"
 http-body-util = "0.1"
@@ -177,7 +177,7 @@ quick-xml = { version = "0.41", features = ["serialize"] }
 x509-parser = { version = "0.18", default-features = false }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
-# The roots the kernel verifies the internet's hosts by, as a component's `wasi:http/client` reaches them.
+# The roots `edge` verifies the internet's hosts by.
 webpki-roots = "1"
 instant-acme = { version = "0.8.6", default-features = false, features = ["aws-lc-rs"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "crypto"] }

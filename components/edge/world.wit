@@ -1,0 +1,25 @@
+package locket:edge-component;
+
+/// The locket's one door to the internet, in both directions, on every host. Where its host is an
+/// edge it listens on the public ports of the declaration's hostnames: it ends TLS for an app's
+/// hostname and sends each request to the app through `wasi:http/handler`, and carries each
+/// connection for a module's hostname to the edge of the host that serves it, through
+/// `locket:edge`. The first edge orders each certificate over ACME and publishes its chain on
+/// `locket:certificate@4`. On every host it writes the certificates of its modules' hostnames to
+/// files, answers the relay's access check, and runs the proxy for host software. It exports
+/// `wasi:http/client`, through which every component reaches the internet.
+world edge {
+    import wasi:sockets/types@0.3.2;
+    import wasi:sockets/ip-name-lookup@0.3.2;
+    import wasi:http/types@0.3.2;
+    import wasi:http/handler@0.3.2;
+    import wasi:config/store@0.2.0-rc.1;
+    import wasi:filesystem/types@0.3.2;
+    import wasi:filesystem/preopens@0.3.2;
+    import locket:log/log@1.0.0;
+    import locket:edge/edge@1.0.0;
+
+    export wasi:cli/run@0.3.2;
+    export wasi:http/client@0.3.2;
+    export locket:edge/edge@1.0.0;
+}

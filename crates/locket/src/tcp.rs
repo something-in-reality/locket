@@ -1,9 +1,9 @@
 //! TCP through `wasi:sockets`: a [`Listener`] on an address of either family, and a connection
 //! ([`Tcp`]) that implements tokio's `AsyncRead` and `AsyncWrite`, and to which bytes already read
-//! can be returned.
+//! can be returned. A [`Duplex`] is the same over any pair of streams, such as a connection that
+//! another component carries.
 //!
-//! The component's `sockets` grant names the ports it listens on and the addresses it connects
-//! to; the kernel rejects any other.
+//! Only a component with the `sockets` grant opens a socket; the kernel refuses every other.
 
 use std::fmt;
 use std::future::Future;
@@ -106,10 +106,10 @@ fn family(address: &IpSocketAddress) -> IpAddressFamily {
 }
 
 /// A pending read of the received stream, whose output is the stream and the bytes read.
-type Reading = Pin<Box<dyn Future<Output = (StreamReader<u8>, StreamResult, Vec<u8>)>>>;
+type Reading = Pin<Box<dyn Future<Output = (StreamReader<u8>, StreamResult, Vec<u8>)> + Send>>;
 
 /// A pending write of the sent stream, whose output is the stream and the bytes not accepted.
-type Writing = Pin<Box<dyn Future<Output = (StreamWriter<u8>, Vec<u8>)>>>;
+type Writing = Pin<Box<dyn Future<Output = (StreamWriter<u8>, Vec<u8>)> + Send>>;
 
 /// The received stream of a connection.
 enum Read {
@@ -125,13 +125,63 @@ enum Write {
     Closed,
 }
 
-/// A connected socket. The received stream is read one buffer at a time, and the sent stream is
-/// written one buffer behind the caller.
-pub struct Tcp {
+/// A connection over two streams of bytes: the stream it receives, read one buffer at a time, and
+/// the stream it sends, written one buffer behind the caller. Shutting it down ends the stream it
+/// sends.
+pub struct Duplex {
     read: Read,
     buffer: Vec<u8>,
     position: usize,
     write: Write,
+}
+
+impl fmt::Debug for Duplex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Duplex").finish_non_exhaustive()
+    }
+}
+
+impl Duplex {
+    /// Returns the connection that reads `received` and writes `sent`.
+    pub fn new(received: StreamReader<u8>, sent: StreamWriter<u8>) -> Duplex {
+        Duplex {
+            read: Read::Idle(received),
+            buffer: Vec::new(),
+            position: 0,
+            write: Write::Idle(sent),
+        }
+    }
+
+    /// Inserts `bytes` before the unread data, so the next reads return them first.
+    ///
+    /// A server that reads the first message of a protocol to decide how to serve the
+    /// connection, such as the server name in a ClientHello, returns the message so that the
+    /// handler that serves the connection reads it.
+    pub fn unread(&mut self, bytes: &[u8]) {
+        let mut buffer = Vec::with_capacity(bytes.len() + self.buffer.len() - self.position);
+        buffer.extend_from_slice(bytes);
+        buffer.extend_from_slice(&self.buffer[self.position..]);
+        self.buffer = buffer;
+        self.position = 0;
+    }
+
+    /// Drives the pending write to completion.
+    fn poll_written(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if let Write::Writing(writing) = &mut self.write {
+            let (writer, unwritten) = ready!(writing.as_mut().poll(cx));
+            if !unwritten.is_empty() {
+                self.write = Write::Closed;
+                return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+            }
+            self.write = Write::Idle(writer);
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// A connected socket: a [`Duplex`] over the streams the socket receives and sends.
+pub struct Tcp {
+    duplex: Duplex,
     // The socket and the futures of both directions are kept for the lifetime of the connection.
     socket: TcpSocket,
     _received: FutureReader<Result<(), ErrorCode>>,
@@ -178,17 +228,10 @@ impl Tcp {
         Ok(socket_addr(address))
     }
 
-    /// Inserts `bytes` before the unread data, so the next reads return them first.
-    ///
-    /// A server that reads the first message of a protocol to decide how to serve the
-    /// connection, such as the server name in a ClientHello, returns the message so that the
-    /// handler that serves the connection reads it.
+    /// Inserts `bytes` before the unread data, so the next reads return them first
+    /// ([`Duplex::unread`]).
     pub fn unread(&mut self, bytes: &[u8]) {
-        let mut buffer = Vec::with_capacity(bytes.len() + self.buffer.len() - self.position);
-        buffer.extend_from_slice(bytes);
-        buffer.extend_from_slice(&self.buffer[self.position..]);
-        self.buffer = buffer;
-        self.position = 0;
+        self.duplex.unread(bytes);
     }
 
     /// Returns the connection for `socket`, which is connected or accepted.
@@ -197,31 +240,43 @@ impl Tcp {
         let (writer, reader) = wit_stream::new::<u8>();
         let sent = socket.send(reader);
         Tcp {
-            read: Read::Idle(received),
-            buffer: Vec::new(),
-            position: 0,
-            write: Write::Idle(writer),
+            duplex: Duplex::new(received, writer),
             socket,
             _received: receiving,
             _sent: sent,
         }
     }
-
-    /// Drives the pending write to completion.
-    fn poll_written(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if let Write::Writing(writing) = &mut self.write {
-            let (writer, unwritten) = ready!(writing.as_mut().poll(cx));
-            if !unwritten.is_empty() {
-                self.write = Write::Closed;
-                return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
-            }
-            self.write = Write::Idle(writer);
-        }
-        Poll::Ready(Ok(()))
-    }
 }
 
 impl AsyncRead for Tcp {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        out: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().duplex).poll_read(cx, out)
+    }
+}
+
+impl AsyncWrite for Tcp {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().duplex).poll_write(cx, data)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().duplex).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().duplex).poll_shutdown(cx)
+    }
+}
+
+impl AsyncRead for Duplex {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -265,7 +320,7 @@ impl AsyncRead for Tcp {
     }
 }
 
-impl AsyncWrite for Tcp {
+impl AsyncWrite for Duplex {
     fn poll_write(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,

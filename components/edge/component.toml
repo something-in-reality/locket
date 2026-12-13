@@ -1,0 +1,17 @@
+memory = "256 MiB"
+runs = ["nixos", "darwin", "command"]
+
+[settings]
+# The ACME directory at which the orderer orders each certificate.
+directory = "https://acme-v02.api.letsencrypt.org/directory"
+# The roots trusted for the internet beside webpki's, as PEM: none in a release.
+roots = ""
+# The port of each host's loopback address on which the proxy for host software listens.
+proxy = "7840"
+# The port of each host's loopback address on which the relay's access check is answered.
+relay-access = "7841"
+
+[grants]
+sockets = true
+state = true
+topics = { "locket:declaration@4" = "read", "locket:certificate@4" = "write" }

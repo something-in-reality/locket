@@ -121,7 +121,7 @@ fn a_refusal_changes_nothing() {
         let shown = sim.run(deploy(true)).await;
         assert_matches!(
             shown.exit,
-            Err(Refusal::Manifest(manifest::Error::ServedTwice(_)))
+            Err(Refusal::Manifest(manifest::Error::Served(_)))
         );
         let writes = [
             sim.cloudflare().writes(),
@@ -310,6 +310,7 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + host cloud: aarch64-linux on google-cloud acme { machine-type = "c4a-standard-1", zone = "australia-southeast1-b" }
             + host guest: aarch64-linux
             + host laptop: aarch64-darwin
+            + component edge: on cloud, guest, laptop
             + component hypervisor: on laptop
             + component kernel: on cloud, guest, laptop
             + component log: on cloud, guest, laptop
@@ -318,22 +319,20 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + component nixos: on cloud, guest
             + component object: on cloud, guest, laptop
             + component proc: on cloud, guest, laptop
-            + component reverse-proxy: on cloud
             + component secrets: on cloud, guest, laptop
             + component site: on cloud
             + component ssh: on cloud, guest, laptop
             + topic locket:build@2: kept 30 days
-            + topic locket:certificate@3: kept 90 days
-            + topic locket:declaration@3: kept forever
+            + topic locket:certificate@4: kept 90 days
+            + topic locket:declaration@4: kept forever
             + topic locket:diagnostic@3: kept 30 days
-            + topic locket:order@2: kept 90 days
             + topic locket:status@4: compacted to the newest event per key
             + topic locket:switch@3: kept 30 days
+            + grants edge: state; sockets; topics locket:certificate@4 write, locket:declaration@4 read
             + grants hypervisor: proc hypervisor
-            + grants nix: filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@2 write, locket:declaration@3 read
-            + grants nix-darwin: filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@3 read, locket:switch@3 write
-            + grants nixos: filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, journalctl, systemd-bless-boot; topics locket:declaration@3 read, locket:switch@3 write
-            + grants reverse-proxy: state; listen 21685, 21684; loopback 21687; connect 127.0.0.1:21686; http acme.example.org; keys account-key, relay-key; topics locket:certificate@3 write, locket:declaration@3 read, locket:order@2 write
+            + grants nix: filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@2 write, locket:declaration@4 read
+            + grants nix-darwin: filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@4 read, locket:switch@3 write
+            + grants nixos: filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, journalctl, systemd-bless-boot; topics locket:declaration@4 read, locket:switch@3 write
             + grants secrets: filesystem /run/secrets write
             + grants site: none
             + google-cloud acme: machine cloud aarch64-linux { zone = "australia-southeast1-b", machine-type = "c4a-standard-1" }
@@ -365,8 +364,8 @@ fn status_shows_each_hosts_serial_and_components() {
         expect![[r#"
             HOST    VERSION  SERIAL  RUNNING  STATE
             cloud   1.0.0    1       9/9      running
-            guest   1.0.0    1       8/8      running
-            laptop  1.0.0    1       9/9      running
+            guest   1.0.0    1       9/9      running
+            laptop  1.0.0    1       10/10    running
         "#]]
         .assert_eq(&shown.text);
     });

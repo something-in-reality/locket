@@ -102,7 +102,7 @@ A locket is a directory that is also a standard flake.
 - A hostname is served by exactly one thing: an app, or the ports of one module. Each setting is
   configured in the file of the thing it belongs to, and nothing has a default.
 - The flake output `locket` contains each locket's file as nix evaluates it and, for each host,
-  its system, platform, hostnames, secrets, buckets and firewall. The command reads only this output. The
+  its system, platform, what its modules serve, secrets, buckets and firewall. The command reads only this output. The
   other outputs are nix's standard `nixosConfigurations` and `darwinConfigurations`, and each
   platform's image as `packages.<platform>.image`, which nix's own tools can build without
   locket.
@@ -117,7 +117,7 @@ A locket is a directory that is also a standard flake.
 ## The declaration
 
 `schema::Declaration` contains a serial number; each host with its key, platform, system (a store
-path and its derivation), machine, `objects` and hostnames; the `log` hosts, `object` hosts,
+path and its derivation), machine, `objects` and what its modules serve; the `log` hosts, `object` hosts,
 builders and edges; each component with its source, world, hosts, hostnames, settings and grants;
 and each topic with its retention.
 
@@ -142,9 +142,9 @@ same style.
 | A world imports | Served by | A *grant* specifies |
 |---|---|---|
 | `wasi:clocks`, `wasi:random`, `wasi:cli` | The kernel | Nothing; every component has these |
-| `wasi:sockets` | The kernel | Ports it listens on, addresses it connects to, or the declaration's hostnames |
+| `wasi:sockets` | The kernel | Every port and address; `edge` alone has it |
 | `wasi:filesystem` | The kernel | Directories on the host, or a private directory the host keeps for it |
-| `wasi:http/client` | The kernel | Authorities it calls over `https`, on 443 or a configured port; a name that resolves to a local address is rejected |
+| `wasi:http/client` | `edge` | Authorities it calls over `https`, on 443 or a configured port, which the kernel admits each request by; `edge` refuses every local address |
 | `wasi:config/store` | The kernel | Its settings |
 | `locket:identity` | The kernel | Audiences it may request a token for |
 | `locket:log` | `log` | Topics, each for reading or writing |
@@ -181,8 +181,11 @@ exactly what the newest signed declaration specifies.
 
 - A principal is a component on a host, or the *operator*. The kernel identifies the principal of
   every request, and `log` records the principal as the author of every event.
-- The kernel is the WASI host. It sends outbound HTTP itself, using `aws-lc-rs`; `identity`
-  derives keys and encrypts with RustCrypto's `p256` and `aes-siv`. The host has one clock, and
+- The kernel is the WASI host. It has no HTTP client and no TLS: it carries a `wasi:http` request
+  between components as a message, a component's `wasi:http/client` to `edge` and `edge`'s
+  `wasi:http/handler` to the app that serves the request's name. It serves `wasi:sockets` to `edge`
+  alone, over its `Network`. `identity` derives keys and encrypts with RustCrypto's `p256` and
+  `aes-siv`. The host has one clock, and
   `wasi:clocks`, the log's timestamps and token times all read it.
 - `locket:identity` answers `token(audience)` with a token signed by the key derived for the
   caller, issued by the locket's relay. It answers `key(name)` and `sign(name, data)` with a key
@@ -199,7 +202,9 @@ exactly what the newest signed declaration specifies.
   instances running, as changes to start, replace, cancel or stop.
 - Each kernel has one iroh endpoint, keyed by its host. A request is one QUIC stream carrying the
   sender, target, interface, function and values, encoded with postcard; each `stream` among the
-  values is a separate QUIC stream. The log uses its own protocol alongside this one.
+  values is a separate QUIC stream. The log uses its own protocol alongside this one. A component
+  that imports an interface it also exports reaches its own instance on the host that its
+  request's first value names.
 - An endpoint is a member if the declaration lists its key or its key is the locket's key. A
   host with no declaration has the locket's key as its only member. Connections are accepted only
   from members, and each member may hold a bounded number of connections. A request is admitted by
@@ -251,8 +256,7 @@ the `log` hosts, and that losing one `log` host loses no data.
 | `locket:switch` | A host | A switch's serial, stage and outcome | A period | `nixos`, `nix-darwin` |
 | `locket:status` | A host | What its kernel runs, and its addresses | Compacted | `kernel` |
 | `locket:diagnostic` | none | A line a component wrote to standard error, and the number of lines dropped before it; the host is the author's | A period | `kernel` |
-| `locket:certificate` | A host and a hostname | That edge's certificate chain | A certificate's lifetime | `reverse-proxy` |
-| `locket:order` | A hostname | The ACME order in progress for the name: its attempt and stage | A certificate's lifetime | `reverse-proxy` |
+| `locket:certificate` | A hostname | Its certificate chain | A certificate's lifetime | `edge` on the first edge |
 
 **Objects.** A *container* is a topic, and an object is an event that records its content's hash
 and size. An `object` host stores content by hash, on its disk or in the *bucket* configured as
@@ -281,17 +285,21 @@ confirmed reverts automatically. A system that changes the Linux kernel or a fil
 into using systemd's boot counting. `nix-darwin` does the same without rollback. Each stage is
 recorded as an event.
 
-**The edge.** `reverse-proxy` listens on ports 80 and 443 and on each port a module configures.
-It terminates TLS inside its sandbox, obtains certificates over ACME (signing with each
-certificate's key through `locket:identity`), and passes each request to `wasi:http/handler`,
-which the kernel links to the app that owns the hostname. Only one ACME order per name is in
-progress across all edges: an edge takes the order with a conditional append, the event's
-timestamp is its lease, every edge answers the challenge, and an order that fails is taken again
-according to `due` over its attempt. A module's hostname is forwarded to its port on its host
-with a PROXY protocol header carrying the socket's addresses; across hosts, that connection is
-one `CONNECT` request, which only the edge can make and which a client's request can never
-become. No other host accepts connections from the internet. Each connection has a deadline for
-the TLS handshake and an idle timeout.
+**The edge.** `edge` is the only component with sockets, on every host and in the operator's
+kernel. On an edge it listens on port 80, which redirects to HTTPS, and on each port of the
+declaration's table (`schema::edge::Table`): 443 for each app's hostname, and each public port a
+module serves through `locket.serve`, as `terminate` (TLS ends at the edge), `passthrough` (routed
+by SNI) or `raw` (bytes untouched, for STARTTLS). It ends TLS for an app's hostname and sends each
+request to the app through `wasi:http/handler`; it carries every module's connection, behind a
+PROXY v2 header (with the SSL TLV where it ended TLS), to the edge of the module's host through
+`locket:edge`, which connects to the port on its loopback address. The first edge is the one ACME
+client: it orders each hostname's certificate over TLS-ALPN-01, any edge carrying the CA's
+connection to it, and publishes the chain. Each certificate's key is derived from the locket's key
+by the command and sealed to every edge and to the host whose modules serve the name, whose edge
+writes the key and chain to files and whose `certificate.restartUnits` restart on renewal. Out,
+`edge` exports `wasi:http/client`: it resolves, refuses every local address, and sends over TLS.
+On every host it runs a `CONNECT` and SOCKS5 proxy for host software on the loopback address,
+which reaches the internet from the nearest edge, and answers the relay's access check.
 
 **Secrets.** The kernel decrypts what is encrypted for its host; `secrets` writes it to a memory
 filesystem, and keeps each bucket's token file current using `locket:identity`.
