@@ -12,13 +12,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use manifest::Account;
 use schema::Name;
 use schema::declaration::{Declaration, Platform};
 use schema::provider::{Change, machine};
 
 use crate::Exit;
 use crate::deploy::{Consent, Observed};
-use crate::plan::{Asked, Plan, Planned};
+use crate::plan::{Plan, Planned};
 
 /// One action a deploy performs after showing its plan.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -30,21 +31,21 @@ pub(crate) enum Step {
     /// Builds the locket's image for the platform, the file a provider creates machines from.
     Image(Platform),
     /// Has the account's provider apply the change from its plan of the machines.
-    Machine(Asked, Change),
+    Machine(Account, Change),
     /// Requests the machine plan from the provider of an account that was waiting for its host,
     /// after the host receives the declaration. The result becomes the plan's machines for that
     /// account, if it performs only what was consented to.
-    Machines(Asked),
+    Machines(Account),
     /// Has the account's provider apply the change from its plan of the buckets.
-    Bucket(Asked, Change),
+    Bucket(Account, Change),
     /// Computes the hostnames' records from the observed addresses, and requests each zone's
     /// provider's plan for them. The result becomes the plan's records, with none pending.
     Records,
     /// Has the zone's provider apply the change from its plan of the records, after no hostname
     /// is pending.
-    Record(Asked, Change),
+    Record(Account, Change),
     /// Has the account's provider apply the change from its plan of the account.
-    Account(Asked, Change),
+    Account(Account, Change),
     /// Signs the declaration and stores it in the operator's kernel.
     Sign,
     /// Sends the signed declaration to the host.
@@ -83,7 +84,8 @@ pub(crate) fn steps(
         _ => &plan.declaration,
     };
     let makes = plan.makes();
-    let machine = |(asked, change): (&Asked, &Change)| Step::Machine(asked.clone(), change.clone());
+    let machine =
+        |(asked, change): (&Account, &Change)| Step::Machine(asked.clone(), change.clone());
     let mut steps: Vec<(Step, BTreeSet<Step>)> = Vec::new();
     if consent == Consent::Ask && (plan.changes() || observed.rejected) {
         steps.push((Step::Ask(plan.question()), BTreeSet::new()));
@@ -202,7 +204,7 @@ pub(crate) fn consented(stated: &[machine::Machine], plan: &[Change]) -> Result<
 }
 
 /// Returns each change in each of `plans`, with its account, in the order of the plans.
-fn changes<S>(plans: &[Planned<S>]) -> impl Iterator<Item = (&Asked, &Change)> {
+fn changes<S>(plans: &[Planned<S>]) -> impl Iterator<Item = (&Account, &Change)> {
     plans.iter().flat_map(|planned| {
         let changes = planned.plan.as_deref().unwrap_or_default();
         changes.iter().map(move |change| (&planned.asked, change))
@@ -212,10 +214,10 @@ fn changes<S>(plans: &[Planned<S>]) -> impl Iterator<Item = (&Asked, &Change)> {
 /// Returns the step built by `step` for each change in each of `plans`, each needing `needs`.
 fn each<S>(
     plans: &[Planned<S>],
-    step: fn(Asked, Change) -> Step,
+    step: fn(Account, Change) -> Step,
     needs: &BTreeSet<Step>,
 ) -> impl Iterator<Item = (Step, BTreeSet<Step>)> {
-    let step = move |(asked, change): (&Asked, &Change)| step(asked.clone(), change.clone());
+    let step = move |(asked, change): (&Account, &Change)| step(asked.clone(), change.clone());
     changes(plans).map(move |change| (step(change), needs.clone()))
 }
 
@@ -268,10 +270,10 @@ pub(crate) fn exit(
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use manifest::Pending;
+    use manifest::{Account, At, Pending};
     use schema::Name;
     use schema::declaration::{Declaration, Platform, Signed};
-    use schema::provider::{Account, Change, Resource, machine};
+    use schema::provider::{Change, Resource, machine};
     use schema::test::{CLOUD, GUEST, HOSTNAME, LAPTOP, LOCKET};
 
     use super::Step::{
@@ -282,14 +284,14 @@ mod tests {
     use crate::Exit;
     use crate::deploy::{Consent, Observed};
     use crate::operator::Running;
-    use crate::plan::{Asked, Awaiting, Plan, Planned};
+    use crate::plan::{Awaiting, Plan, Planned};
 
     /// The account of `provider` named `name`.
-    fn asked(provider: &'static str, name: &str) -> Asked {
-        Asked {
-            provider: Name::from_static(provider),
-            account: Account {
-                name: name.to_owned(),
+    fn asked(provider: &'static str, name: &str) -> Account {
+        Account {
+            vendor: Name::from_static(provider),
+            name: name.to_owned(),
+            at: At::Command {
                 file: String::new(),
             },
         }
@@ -361,7 +363,7 @@ mod tests {
     }
 
     /// The plan of the account `asked` that applies `changes`.
-    fn planned<S: Default>(asked: &Asked, changes: Vec<Change>) -> Planned<S> {
+    fn planned<S: Default>(asked: &Account, changes: Vec<Change>) -> Planned<S> {
         Planned {
             asked: asked.clone(),
             stated: S::default(),
@@ -397,7 +399,11 @@ mod tests {
     /// machine of `GUEST`.
     fn awaiting() -> Awaiting {
         Awaiting {
-            asked: asked("hypervisor", LAPTOP.as_str()),
+            asked: Account {
+                vendor: Name::from_static("hypervisor"),
+                name: LAPTOP.to_string(),
+                at: At::Host(LAPTOP),
+            },
             host: LAPTOP,
             stated: vec![guest(&GUEST)],
         }

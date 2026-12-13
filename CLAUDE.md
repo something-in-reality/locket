@@ -107,6 +107,9 @@ A module is plain nix. Everything it tells locket is under `locket.<attr>`:
 | `locket.buckets.<name>` | `{ vendor; account; }`, with a read-only `directory` containing the bucket's URL and credential |
 | `locket.users` | The host's users, set from the file |
 
+- A host's `machine` is a nix option (`nix/machine.nix`): one vendor, `google-cloud` or
+  `hypervisor`, with that vendor's keys. Any other vendor or key fails `nix eval`, which names
+  the option's path.
 - A secret is a file encrypted under the key by `locket seal PATH` and stored next to its owner
   (`modules/<module>/<part>/secrets/`, `users/<user>/secrets/`, `accounts/<vendor>/`). There is
   no other kind of secret. Each deploy encrypts it again for each host that reads it.

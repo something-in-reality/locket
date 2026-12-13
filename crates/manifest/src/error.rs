@@ -151,9 +151,9 @@ pub enum Error {
         /// The vendor.
         vendor: Name,
     },
-    /// A host's machine names an account that is neither a file under `accounts/<vendor>/` nor a
-    /// host of its locket.
-    #[error("unknown account `{account}` for the machine of `{host}`")]
+    /// A host's machine or bucket names an account that is neither a file under
+    /// `accounts/<vendor>/` nor, for a machine, a host of its locket.
+    #[error("unknown account `{vendor} {account}` for `{host}`")]
     Unaccounted {
         /// The host.
         host: Name,
@@ -216,7 +216,7 @@ impl Error {
             Error::Unaccounted {
                 vendor, account, ..
             } => Some(format!(
-                "add `accounts/{vendor}/{account}.toml`, or set `account` to a host of the locket"
+                "add `accounts/{vendor}/{account}.toml`, or name a host of the locket"
             )),
             Error::Unzoned(_) => Some("add the zone's account under `accounts/<vendor>/`".to_owned()),
             _ => None,

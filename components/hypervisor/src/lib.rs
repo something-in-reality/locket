@@ -2,7 +2,7 @@
 //!
 //! It runs on each Mac and exports `locket:machine/provider`. A guest's account is the Mac it
 //! runs on (its `host`), and its settings are its memory and disk
-//! ([`Guest`](locket::schema::provider::machine::Guest)). From these it writes the hypervisor's
+//! (`{ memory, disk }`). From these it writes the hypervisor's
 //! own guest file, with the Mac's home directory shared and sound output and input enabled. It
 //! controls the Mac's hypervisor through the guests' directory, which is named by its setting
 //! [`GUESTS`] and writable through its `wasi:filesystem` grant. In that directory a guest consists

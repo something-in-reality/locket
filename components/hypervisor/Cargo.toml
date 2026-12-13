@@ -19,7 +19,6 @@ provider.workspace = true
 # A guest's file: the hypervisor's TOML, its sizes read as `16GiB`.
 toml.workspace = true
 serde.workspace = true
-bytesize.workspace = true
 futures.workspace = true
 wasip3.workspace = true
 wit-bindgen.workspace = true

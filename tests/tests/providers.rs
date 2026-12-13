@@ -299,7 +299,7 @@ fn a_guest_is_the_hypervisors_file_with_home_and_sound_and_its_disk_holding_its_
         let vm = vec![machine::Machine {
             host: "vm".into(),
             platform: machine::Platform::Aarch64Linux,
-            settings: "{ memory = 4294967296, disk = 21474836480 }".into(),
+            settings: r#"{ memory = "4GiB", disk = "20GiB" }"#.into(),
             credential: b"credential".to_vec(),
             ports: machine::Ports {
                 tcp: Vec::new(),
@@ -343,11 +343,11 @@ fn a_guests_changed_memory_replaces_its_file_and_keeps_its_disk() {
             name: MAC.to_string(),
             file: String::new(),
         };
-        let vm = |memory: u64| {
+        let vm = |memory: &str| {
             vec![machine::Machine {
                 host: "vm".into(),
                 platform: machine::Platform::Aarch64Linux,
-                settings: format!("{{ memory = {memory}, disk = 21474836480 }}"),
+                settings: format!(r#"{{ memory = "{memory}", disk = "20GiB" }}"#),
                 credential: b"credential".to_vec(),
                 ports: machine::Ports {
                     tcp: Vec::new(),
@@ -355,10 +355,10 @@ fn a_guests_changed_memory_replaces_its_file_and_keeps_its_disk() {
                 },
             }]
         };
-        let plan = operator.request::<machine::Plan>(&HYPERVISOR, vm(4 << 30).plan(mac.clone()));
+        let plan = operator.request::<machine::Plan>(&HYPERVISOR, vm("4GiB").plan(mac.clone()));
         let planned = plan.await.expect("a plan").value;
         let apply = Message {
-            value: vm(4 << 30).apply(mac.clone(), planned[0].clone()),
+            value: vm("4GiB").apply(mac.clone(), planned[0].clone()),
             streams: vec![
                 futures::stream::iter([Ok(Bytes::from(vendors::frame(&vendors::disk())))]).boxed(),
             ],
@@ -367,13 +367,13 @@ fn a_guests_changed_memory_replaces_its_file_and_keeps_its_disk() {
         made.await.expect("made");
         let guests = sim.host(&MAC).directories().root.join(GUESTS);
         std::fs::write(guests.join("vm/disk.raw"), b"used").expect("the guest writes its disk");
-        let plan = operator.request::<machine::Plan>(&HYPERVISOR, vm(8 << 30).plan(mac.clone()));
+        let plan = operator.request::<machine::Plan>(&HYPERVISOR, vm("8GiB").plan(mac.clone()));
         let planned = plan.await.expect("a plan").value;
         let [update @ Change::Update(_)] = planned.as_slice() else {
             panic!("a plan other than one update: {planned:?}");
         };
         let apply = Message {
-            value: vm(8 << 30).apply(mac, update.clone()),
+            value: vm("8GiB").apply(mac, update.clone()),
             streams: vec![futures::stream::empty().boxed()],
         };
         let changed = operator.request::<machine::Apply>(&HYPERVISOR, apply);
@@ -410,7 +410,7 @@ fn a_guest_no_longer_stated_is_deleted_with_its_directory() {
         let vm = vec![machine::Machine {
             host: "vm".into(),
             platform: machine::Platform::Aarch64Linux,
-            settings: "{ memory = 4294967296, disk = 21474836480 }".into(),
+            settings: r#"{ memory = "4GiB", disk = "20GiB" }"#.into(),
             credential: b"credential".to_vec(),
             ports: machine::Ports {
                 tcp: Vec::new(),
@@ -460,7 +460,7 @@ fn a_create_with_no_image_is_refused_and_makes_nothing() {
         let vm = vec![machine::Machine {
             host: "vm".into(),
             platform: machine::Platform::Aarch64Linux,
-            settings: "{ memory = 4294967296, disk = 21474836480 }".into(),
+            settings: r#"{ memory = "4GiB", disk = "20GiB" }"#.into(),
             credential: b"credential".to_vec(),
             ports: machine::Ports {
                 tcp: Vec::new(),

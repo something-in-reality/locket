@@ -6,7 +6,7 @@
 #   locket and its name where a chain states the name twice; the flake's `locket` is each locket's
 #   file as nix reads it and each host as it evaluates, as fixture/locket.json states them, with
 #   each host's system its toplevel's store path and derivation; a host's system installs its
-#   host file.
+#   host file; a machine's key that its vendor does not declare is refused at evaluation.
 # - `modules`: a NixOS host keeps the kernel's state and cache directories and hjem's manifest,
 #   and its pre-switch check reads what the host keeps; a unit that loads a sealed file starts once
 #   it is written, and is restarted each time it changes where multi-user.target wants it and only
@@ -129,6 +129,23 @@
                   "york"
                 ]
               ];
+            inherit got;
+          };
+        "a machine's key that its vendor does not declare is refused at evaluation" =
+          let
+            got = builtins.tryEval (
+              builtins.deepSeq (import ./machine.nix { inherit lib; } "locket.toml" "guest" {
+                hypervisor = {
+                  host = "mac";
+                  memory = "4GiB";
+                  disk = "20GiB";
+                  home = true;
+                };
+              }) null
+            );
+          in
+          {
+            held = !got.success;
             inherit got;
           };
         "the flake's `locket` is each locket's file and each host as fixture/locket.json states them" = {

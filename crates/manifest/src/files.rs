@@ -5,10 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
-use bytesize::ByteSize;
 use identity::RelayUrl;
-use schema::declaration::{Machine, Platform};
-use schema::provider::machine::Guest;
+use schema::declaration::Platform;
 use schema::{Hostname, Name};
 use serde::Deserialize;
 use serde::de::{self, Deserializer};
@@ -22,9 +20,8 @@ use crate::{Error, Read, SecretFile, UserName};
 pub struct Files {
     /// Each locket, keyed by name: the locket of `locket.toml`, or each locket of a chain.
     pub lockets: BTreeMap<Name, Locket>,
-    /// Each vendor's accounts, keyed by vendor, with each account's file keyed by the account's
-    /// name.
-    pub accounts: BTreeMap<Name, BTreeMap<String, String>>,
+    /// Each vendor's account, with its file.
+    pub accounts: BTreeSet<Account>,
     /// Each sealed file.
     pub sealed: BTreeSet<SecretFile>,
 }
@@ -71,11 +68,9 @@ pub struct Host {
     /// The nix system string.
     #[serde_as(as = "DisplayFromStr")]
     pub platform: Platform,
-    /// The provider that creates the host's machine, the account it is created in, and the
-    /// provider's settings for it: `{ <vendor> = { account, <settings>... } }`, or
-    /// `{ <vendor> = { host, memory, disk } }` for a guest of a host of the locket. `None` for a
-    /// machine that a person provides.
-    #[serde(default, deserialize_with = "machine")]
+    /// The vendor that creates the host's machine, with the account and the settings, or `None`
+    /// for a machine that a person provides.
+    #[serde(default)]
     pub machine: Option<Machine>,
     /// The host's roles.
     pub roles: BTreeSet<Role>,
@@ -87,6 +82,82 @@ pub struct Host {
     /// `objects = { <vendor> = { account, bucket } }`, or `None` for its disk.
     #[serde(default, deserialize_with = "objects")]
     pub objects: Option<Objects>,
+}
+
+/// A host's machine as `nix/machine.nix` evaluates it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Machine {
+    /// The vendor whose provider creates the machine.
+    pub vendor: Name,
+    /// The account the machine is created in.
+    #[serde(flatten)]
+    pub account: Accounted,
+    /// The vendor's settings.
+    pub settings: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The account a machine is created in, as the locket's file names it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Accounted {
+    /// The vendor's account `accounts/<vendor>/<account>.toml`.
+    Account(String),
+    /// A host of the locket, which runs the vendor's provider.
+    Host(Name),
+}
+
+/// A vendor's account: the vendor, the account's name, and where the vendor's provider runs.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Account {
+    /// The vendor; its provider is the component with the same name.
+    pub vendor: Name,
+    /// The account's name.
+    pub name: String,
+    /// Where the provider runs.
+    pub at: At,
+}
+
+/// Where an account's provider runs.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum At {
+    /// In the operator's kernel, with the text of the account's file.
+    Command {
+        /// The text of `accounts/<vendor>/<account>.toml`.
+        file: String,
+    },
+    /// On a host of the locket.
+    Host(Name),
+}
+
+impl Account {
+    /// Returns the account as its provider receives it. An account of a host has an empty file.
+    #[must_use]
+    pub fn provided(&self) -> schema::provider::Account {
+        let file = match &self.at {
+            At::Command { file } => file.clone(),
+            At::Host(_) => String::new(),
+        };
+        schema::provider::Account {
+            name: self.name.clone(),
+            file,
+        }
+    }
+
+    /// Returns the host that runs the account's provider, or `None` for the operator's kernel.
+    #[must_use]
+    pub fn host(&self) -> Option<&Name> {
+        match &self.at {
+            At::Command { .. } => None,
+            At::Host(host) => Some(host),
+        }
+    }
+}
+
+impl fmt::Display for Account {
+    /// Writes the vendor and the account: `cloudflare example.org`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.vendor, self.name)
+    }
 }
 
 /// The bucket in which a host with the role `object` stores its objects.
@@ -251,16 +322,20 @@ impl Files {
         accounts: impl IntoIterator<Item = (&'a str, &'a str)>,
         sealed: impl IntoIterator<Item = &'a str>,
     ) -> Result<Files, Error> {
-        let mut accounted: BTreeMap<Name, BTreeMap<String, String>> = BTreeMap::new();
+        let mut accounted = BTreeSet::new();
         for (path, text) in accounts {
             let unknown = || Error::Unknown(path.to_owned());
             let [Files::ACCOUNTS, vendor, file] = path.split('/').collect::<Vec<_>>()[..] else {
                 return Err(unknown());
             };
             let account = file.strip_suffix(".toml").ok_or_else(unknown)?;
-            let vendor: Name = vendor.parse().map_err(|_| unknown())?;
-            let held = accounted.entry(vendor).or_default();
-            held.insert(account.to_owned(), text.to_owned());
+            accounted.insert(Account {
+                vendor: vendor.parse().map_err(|_| unknown())?,
+                name: account.to_owned(),
+                at: At::Command {
+                    file: text.to_owned(),
+                },
+            });
         }
         let single = lockets.values().any(|read| read.file == Files::LOCKET);
         if lockets.is_empty() || (single && lockets.len() > 1) {
@@ -269,7 +344,11 @@ impl Files {
         let mut parsed = BTreeMap::new();
         for (name, read) in lockets {
             let locket = Locket::parse(name, read)?;
-            locket.accounted(&accounted)?;
+            for (host, stated) in &locket.hosts {
+                if let Some(machine) = &stated.machine {
+                    locket.account(&accounted, host, machine)?;
+                }
+            }
             parsed.insert(locket.name.clone(), locket);
         }
         let sealed = sealed
@@ -281,6 +360,12 @@ impl Files {
             accounts: accounted,
             sealed,
         })
+    }
+
+    /// Returns the account `name` of `vendor`, or `None` if the files have no such account.
+    #[must_use]
+    pub fn account(&self, vendor: &Name, name: &str) -> Option<&Account> {
+        filed(&self.accounts, vendor, name)
     }
 
     /// Returns the locket `name`, or, if `name` is `None`, the only locket the files declare.
@@ -336,26 +421,36 @@ impl Locket {
         })
     }
 
-    /// Checks that each machine's account is either a file of its vendor in `accounts` or a host
-    /// of the locket.
-    fn accounted(&self, accounts: &BTreeMap<Name, BTreeMap<String, String>>) -> Result<(), Error> {
-        for (host, stated) in &self.hosts {
-            let Some(machine) = &stated.machine else {
-                continue;
-            };
-            let filed = (accounts.get(&machine.provider))
-                .is_some_and(|files| files.contains_key(&machine.account));
-            let hosted = (machine.account.parse::<Name>().ok())
-                .is_some_and(|account| self.hosts.contains_key(&account));
-            if !filed && !hosted {
-                return Err(Error::Unaccounted {
-                    host: host.clone(),
-                    vendor: machine.provider.clone(),
-                    account: machine.account.clone(),
-                });
-            }
-        }
-        Ok(())
+    /// Returns the account in `accounts` that the machine `machine` of the host `host` is created
+    /// in.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unaccounted`] if the machine names neither an account in `accounts` nor a
+    /// host of the locket.
+    pub(crate) fn account(
+        &self,
+        accounts: &BTreeSet<Account>,
+        host: &Name,
+        machine: &Machine,
+    ) -> Result<Account, Error> {
+        let vendor = &machine.vendor;
+        let account = match &machine.account {
+            Accounted::Account(name) => filed(accounts, vendor, name).cloned(),
+            Accounted::Host(name) => self.hosts.contains_key(name).then(|| Account {
+                vendor: vendor.clone(),
+                name: name.to_string(),
+                at: At::Host(name.clone()),
+            }),
+        };
+        account.ok_or_else(|| Error::Unaccounted {
+            host: host.clone(),
+            vendor: vendor.clone(),
+            account: match &machine.account {
+                Accounted::Account(name) => name.clone(),
+                Accounted::Host(name) => name.to_string(),
+            },
+        })
     }
 
     /// Returns the names of the hosts with the role `role`.
@@ -382,77 +477,13 @@ pub(crate) fn relay(name: &str, file: &str, key: &str) -> Result<RelayUrl, Error
         })
 }
 
-/// Reads a host's `machine`, which names one provider with its [`Made`]: the account and the
-/// settings, which are kept as the text of a TOML inline table.
-fn machine<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Machine>, D::Error> {
-    let stated = BTreeMap::<Name, Made>::deserialize(deserializer)?;
-    let mut providers = stated.into_iter();
-    let (Some((provider, made)), None) = (providers.next(), providers.next()) else {
-        return Err(de::Error::custom("expected one vendor and its settings"));
-    };
-    Ok(Some(Machine {
-        provider,
-        account: made.account,
-        settings: made.settings,
-    }))
-}
-
-/// The key of a machine's table that names its account.
-const ACCOUNT: &str = "account";
-
-/// The key of a machine's table that names the host a guest runs on.
-const HOST: &str = "host";
-
-/// A vendor's table in a host's `machine`. If the table sets `host`, it describes a guest of
-/// that host in locket's grammar ([`Guested`]). Otherwise `account` is the account the vendor
-/// creates the machine in, and the rest of the table contains the vendor's settings.
-struct Made {
-    /// The account: the vendor's account, or the host a guest runs on.
-    account: String,
-    /// The settings as a TOML inline table: the vendor's settings, or the guest's [`Guest`].
-    settings: String,
-}
-
-/// A guest as declared in `locket.toml`: the host it runs on, its memory and its disk's size. Any
-/// other key is rejected by name.
-#[serde_as]
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Guested {
-    host: String,
-    #[serde_as(as = "DisplayFromStr")]
-    memory: ByteSize,
-    #[serde_as(as = "DisplayFromStr")]
-    disk: ByteSize,
-}
-
-impl<'de> Deserialize<'de> for Made {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Made, D::Error> {
-        let mut settings = toml::Table::deserialize(deserializer)?;
-        if settings.contains_key(HOST) {
-            let guest = Guested::deserialize(toml::Value::Table(settings))
-                .map_err(|error| de::Error::custom(error.message()))?;
-            let stated = Guest {
-                memory: guest.memory.as_u64(),
-                disk: guest.disk.as_u64(),
-            };
-            let settings =
-                toml::Value::try_from(stated).expect("a guest is a table of TOML's values");
-            return Ok(Made {
-                account: guest.host,
-                settings: settings.to_string(),
-            });
-        }
-        match settings.remove(ACCOUNT) {
-            Some(toml::Value::String(account)) => Ok(Made {
-                account,
-                settings: toml::Value::Table(settings).to_string(),
-            }),
-            _ => Err(de::Error::custom(format!(
-                "expected `{ACCOUNT}`, the account the vendor makes the machine in, or `{HOST}`, the host a guest runs on"
-            ))),
-        }
-    }
+/// Returns the account `name` of `vendor` in `accounts`.
+pub(crate) fn filed<'a>(
+    accounts: &'a BTreeSet<Account>,
+    vendor: &Name,
+    name: &str,
+) -> Option<&'a Account> {
+    (accounts.iter()).find(|account| account.vendor == *vendor && account.name == name)
 }
 
 /// Reads a host's `objects`: one vendor, with its account and bucket.
@@ -481,11 +512,9 @@ fn objects<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Objects>
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
     use std::collections::BTreeMap;
 
     use schema::Name;
-    use schema::declaration::Machine;
     use serde_json::json;
 
     use crate::fixture::*;
@@ -571,65 +600,25 @@ mod tests {
 
     #[test]
     fn a_machines_account_is_a_file_or_a_host() {
-        let mut printed = Fixture::new().printed;
-        let fixture = printed.lockets.get_mut("fixture").expect("the fixture");
-        let mac = &mut fixture.stated["hosts"]["mac"];
-        mac["machine"] =
-            json!({ "hypervisor": { "host": "exeter", "memory": "4GiB", "disk": "20GiB" } });
-        assert_matches!(Files::parse(&printed.lockets, [], []), Ok(_));
-        let fixture = printed.lockets.get_mut("fixture").expect("the fixture");
-        let mac = &mut fixture.stated["hosts"]["mac"];
-        mac["machine"] =
-            json!({ "hypervisor": { "host": "studio", "memory": "4GiB", "disk": "20GiB" } });
+        let guest = |host: &str| {
+            let mut printed = Fixture::new().printed;
+            let fixture = printed.lockets.get_mut("fixture").expect("the fixture");
+            fixture.stated["hosts"]["mac"]["machine"] = json!({
+                "vendor": "hypervisor",
+                "host": host,
+                "settings": { "memory": "4GiB", "disk": "20GiB" },
+            });
+            Files::parse(&printed.lockets, [], [])
+        };
+        let files = guest("exeter").expect("the files");
+        let machine = files.lockets[&FIXTURE].hosts[&MAC].machine.clone();
+        let account = machine.map(|machine| machine.account);
+        assert_eq!(account, Some(Accounted::Host(EXETER)));
         let unaccounted = Error::Unaccounted {
             host: MAC,
             vendor: HYPERVISOR,
             account: "studio".to_owned(),
         };
-        assert_eq!(Files::parse(&printed.lockets, [], []), Err(unaccounted));
-    }
-    /// Returns the files of the fixture with the machine of `mac` set to `machine`.
-    fn guested(machine: serde_json::Value) -> Result<Files, Error> {
-        let mut printed = Fixture::new().printed;
-        let fixture = printed.lockets.get_mut("fixture").expect("the fixture");
-        fixture.stated["hosts"]["mac"]["machine"] = machine;
-        Files::parse(&printed.lockets, [], [])
-    }
-
-    #[test]
-    fn a_guest_is_stated_by_its_host_memory_and_disk() {
-        let files = guested(
-            json!({ "hypervisor": { "host": "exeter", "memory": "12GiB", "disk": "100GiB" } }),
-        );
-        let files = files.expect("the files");
-        let machine = files.lockets[&Name::from_static("fixture")].hosts[&MAC]
-            .machine
-            .clone();
-        let stated = Machine {
-            provider: HYPERVISOR,
-            account: "exeter".to_owned(),
-            settings: "{ memory = 12884901888, disk = 107374182400 }".to_owned(),
-        };
-        assert_eq!(machine, Some(stated));
-    }
-
-    #[test]
-    fn a_guests_other_key_is_refused_by_name() {
-        let refused = |machine| match guested(machine) {
-            Err(Error::Value { key, message, .. }) => Some((key, message)),
-            _ => None,
-        };
-        let key = "hosts.mac.machine.hypervisor".to_owned();
-        let unknown = refused(json!({ "hypervisor": {
-            "host": "exeter", "memory": "12GiB", "disk": "100GiB", "home": true
-        } }));
-        let missing = refused(json!({ "hypervisor": { "host": "exeter", "memory": "12GiB" } }));
-        let account = refused(json!({ "hypervisor": {
-            "host": "exeter", "account": "exeter", "memory": "12GiB", "disk": "100GiB"
-        } }));
-        assert_eq!(unknown.as_ref().map(|(at, _)| at), Some(&key));
-        assert!(unknown.is_some_and(|(_, message)| message.contains("`home`")));
-        assert!(missing.is_some_and(|(_, message)| message.contains("`disk`")));
-        assert!(account.is_some_and(|(_, message)| message.contains("`account`")));
+        assert_eq!(guest("studio"), Err(unaccounted));
     }
 }

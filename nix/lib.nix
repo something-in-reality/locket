@@ -26,7 +26,7 @@
 # its path. Every module takes `inputs`, the flake's inputs.
 #
 # `locket` is `{ lockets; hosts; }`: each locket's file as nix reads it, `{ file; stated; }`, by
-# the locket's name; and each host of each locket as it evaluates, by the locket's name and then
+# the locket's name, each host's `machine` as machine.nix evaluates it; and each host of each locket as it evaluates, by the locket's name and then
 # the host's: its configuration's name, its system's store path and derivation, its platform,
 # `locket.hostnames`, each sealed file it reads by name with its owner, its `locket.buckets`, and the ports its own
 # firewall admits. The command reads every rule of the files from `stated`.
@@ -39,14 +39,28 @@ let
 
   read = relative: builtins.fromTOML (builtins.readFile "${directory}/${relative}");
 
+  machine = import ./machine.nix { inherit lib; };
+
   # The lockets of the directory, by name: `locket.toml`'s by its `[locket] name`, each
   # `chain/<name>.toml` by its stem.
   lockets =
     let
-      of = file: {
-        inherit file;
-        stated = read file;
-      };
+      of =
+        file:
+        let
+          stated = read file;
+        in
+        {
+          inherit file;
+          stated =
+            stated
+            // lib.optionalAttrs (stated ? hosts) {
+              hosts = lib.mapAttrs (
+                host: value:
+                value // lib.optionalAttrs (value ? machine) { machine = machine file host value.machine; }
+              ) stated.hosts;
+            };
+        };
       chain = lib.filterAttrs (name: type: type == "regular" && lib.hasSuffix ".toml" name) (
         builtins.readDir "${directory}/chain"
       );
@@ -187,7 +201,7 @@ let
         ++ lib.optional (class == "darwin") (
           lib.setDefaultModuleLocation of.file {
             locket.guests = lib.attrNames (
-              lib.filterAttrs (_: other: (other.machine.hypervisor.host or null) == name) (hostsOf locket)
+              lib.filterAttrs (_: other: (other.machine.host or null) == name) (hostsOf locket)
             );
           }
         )

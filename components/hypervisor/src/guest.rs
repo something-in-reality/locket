@@ -2,22 +2,20 @@
 //! directory, and its directory, `<host>/`, which holds its disk ([`DISK`]), its credential on its
 //! ESP, and the locket's owner text ([`OWNER`]).
 //!
-//! A guest's file is written from the [`Guest`] its machine states, in the hypervisor's grammar:
-//! its name, the host; its directory; its memory and its disk's size; and the Mac's home shared
-//! and sound out and in, which every guest has.
-//! A guest as held is the [`Guest`] its file states, so a guest stated and the file written of it
-//! are one state.
+//! A guest's file is written from the [`Guest`] in its machine's settings, in the hypervisor's
+//! format: its name, which is the host; its directory; its memory and the size of its disk; and
+//! the Mac's home shared and sound out and in, which every guest has. A guest that exists is the
+//! [`Guest`] its file configures, so a configured guest equals the guest read back from its file.
 
-use std::str::FromStr;
+use std::fmt;
 
-use bytesize::ByteSize;
 use locket::schema::Name;
 use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::Resource;
-use locket::schema::provider::machine::{Guest, KIND, Machine, Platform, Ports, Size as Bytes};
+use locket::schema::provider::machine::{KIND, Machine, Platform, Ports};
 use locket::schema::{Error, Result};
 use provider::Held;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 /// The name of the guest's disk file in its directory, which the Mac's hypervisor boots.
 pub(crate) const DISK: &str = "disk.raw";
@@ -49,10 +47,10 @@ struct File {
     name: String,
     /// Its directory, in the guests' directory.
     directory: String,
-    /// Its memory.
-    memory: Size,
-    /// The size of its disk.
-    disk_size: Size,
+    /// Its memory, as `12GiB`.
+    memory: String,
+    /// The size of its disk, as `100GiB`.
+    disk_size: String,
     /// Whether the Mac's home directory is shared with it.
     home: bool,
     /// Its sound.
@@ -69,22 +67,20 @@ struct Sound {
     input: bool,
 }
 
-/// A size in bytes, in the hypervisor's grammar: written as schema's [`Bytes`], `16GiB`, and read
-/// by bytesize.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Size(u64);
-
-impl Serialize for Size {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        serializer.collect_str(&Bytes(self.0))
-    }
+/// A guest's settings: its memory and the size of its disk, each in a binary unit, as `12GiB`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Guest {
+    /// The memory.
+    memory: String,
+    /// The size of the disk.
+    disk: String,
 }
 
-impl<'de> Deserialize<'de> for Size {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Size, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        let size = ByteSize::from_str(&text).map_err(serde::de::Error::custom)?;
-        Ok(Size(size.as_u64()))
+impl fmt::Display for Guest {
+    /// Writes its memory and disk: `12GiB memory, 100GiB disk`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} memory, {} disk", self.memory, self.disk)
     }
 }
 
@@ -132,8 +128,8 @@ pub(crate) fn file(machine: &Machine, guests: &str) -> Result<String> {
     let guest = guest(machine)?;
     let file = File {
         name: host.clone(),
-        memory: Size(guest.memory),
-        disk_size: Size(guest.disk),
+        memory: guest.memory,
+        disk_size: guest.disk,
         home: true,
         sound: Sound {
             output: true,
@@ -149,8 +145,8 @@ pub(crate) fn file(machine: &Machine, guests: &str) -> Result<String> {
 pub(crate) fn settings(text: &str) -> String {
     match toml::from_str::<File>(text) {
         Ok(file) => provider::written(&Guest {
-            memory: file.memory.0,
-            disk: file.disk_size.0,
+            memory: file.memory,
+            disk: file.disk_size,
         }),
         Err(_) => text.to_owned(),
     }
@@ -236,7 +232,7 @@ mod tests {
 
     /// Returns the guest `vm` with 12 GiB of memory and a 100 GiB disk.
     fn vm() -> Machine {
-        guest("vm", "{ memory = 12884901888, disk = 107374182400 }")
+        guest("vm", r#"{ memory = "12GiB", disk = "100GiB" }"#)
     }
 
     #[test]
@@ -265,8 +261,8 @@ mod tests {
     #[test]
     fn a_guest_of_settings_other_than_its_memory_and_disk_is_refused() {
         for settings in [
-            "{ memory = 1, disk = 1, cpus = 4 }",
-            "{ memory = 1 }",
+            r#"{ memory = "1GiB", disk = "1GiB", cpus = 4 }"#,
+            r#"{ memory = "1GiB" }"#,
             r#"{ memory = "12GiB", disk = 1 }"#,
         ] {
             assert_matches!(file(&guest("vm", settings), GUESTS), Err(Error::Reject(_)));
@@ -282,7 +278,13 @@ mod tests {
         });
         let found = |host: &str, owner, disk| Found {
             host: host.into(),
-            file: Some(file(&guest(host, "{ memory = 1, disk = 1 }"), GUESTS).expect("a file")),
+            file: Some(
+                file(
+                    &guest(host, r#"{ memory = "1GiB", disk = "1GiB" }"#),
+                    GUESTS,
+                )
+                .expect("a file"),
+            ),
             owner: Some(provider::owner(owner)),
             disk,
         };

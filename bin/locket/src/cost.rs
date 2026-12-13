@@ -5,11 +5,12 @@
 //! vendor with no billing API exports nothing, and its accounts are not queried. An account whose
 //! file configures no billing export has no cost; this is printed as a note and is not a failure.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
 use anyhow::Result;
 use kernel::Kernel;
+use manifest::Account;
 use schema::Name;
 use schema::declaration::Component;
 use schema::interface::COST;
@@ -17,7 +18,7 @@ use schema::provider::cost::{Charge, Cost, Month};
 
 use crate::deploy::Refusal;
 use crate::operator::{ASK, ask};
-use crate::plan::{Asked, accounts};
+use crate::plan::accounts;
 use crate::{Address, Exit, Machine, Operator, Within, key};
 
 /// The smallest charge that is shown, in millionths of a unit (half a cent).
@@ -25,7 +26,7 @@ const SHOWN: i64 = 5_000;
 
 /// The cost of each account: `None` if its file configures no billing export, or the error if
 /// its provider returned no cost.
-type Costs = Vec<(Asked, schema::Result<Option<Vec<Month>>>)>;
+type Costs = Vec<(Account, schema::Result<Option<Vec<Month>>>)>;
 
 /// Writes to `out` the cost of each account in the current and previous invoice months, as
 /// returned by its provider to the operator's kernel on `machine`, or a note that the account's
@@ -65,14 +66,14 @@ pub(crate) async fn cost(
 async fn costs(
     kernel: &Kernel,
     command: &BTreeMap<Name, Component>,
-    accounts: &BTreeMap<Name, BTreeMap<String, String>>,
+    accounts: &BTreeSet<Account>,
 ) -> Costs {
     let mut costs = Vec::new();
     for asked in self::accounts(command, accounts, COST) {
         let request = Cost {
-            account: asked.account.clone(),
+            account: asked.provided(),
         };
-        let answer = ask(kernel, None, &asked.provider, &request, ASK).await;
+        let answer = ask(kernel, None, &asked.vendor, &request, ASK).await;
         costs.push((asked, answer));
     }
     costs
@@ -129,7 +130,7 @@ fn lines(rows: &[Row<'_>]) -> String {
 /// months; a note that its file configures no billing export, naming the file to set it in; or
 /// the error its provider returned. If more than one account was read, a `total` heading follows
 /// with each month's total across those accounts, per currency, newest first.
-fn render(costs: &[(Asked, schema::Result<Option<Vec<Month>>>)]) -> String {
+fn render(costs: &[(Account, schema::Result<Option<Vec<Month>>>)]) -> String {
     let mut text = String::new();
     let mut totals: BTreeMap<(&str, &str), i64> = BTreeMap::new();
     let mut read = 0;
@@ -138,7 +139,7 @@ fn render(costs: &[(Asked, schema::Result<Option<Vec<Month>>>)]) -> String {
         match cost {
             Ok(None) => text.push_str(&format!(
                 "  no billing export configured\n  help: set it in `accounts/{}/{}.toml`\n",
-                account.provider, account.account.name
+                account.vendor, account.name
             )),
             Ok(Some(months)) => {
                 read += 1;

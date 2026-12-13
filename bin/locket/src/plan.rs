@@ -17,40 +17,22 @@ use anyhow::Result;
 use bytes::Bytes;
 use futures::stream::BoxStream;
 use kernel::{Kernel, Message};
-use manifest::{Addressed, Class, Manifest, Note, Pending};
+use manifest::{Account, Class, Manifest, Note, Pending};
 use schema::declaration::{Built, Component, Declaration, Grants, Host, Mode, Platform, Source};
 use schema::interface::{ACCOUNT, BUCKET, MACHINE};
 use schema::native::Request;
-use schema::provider::{self as providers, Change, Outcome, Stated, Update, bucket, dns, machine};
+use schema::provider::{Change, Outcome, Stated, Update, bucket, dns, machine};
 use schema::{Hostname, Name, Retention};
-use serde::Deserialize as _;
 
 use crate::line::{Line, Mark, counted};
 use crate::operator::{ASK, ask, send};
 
-/// A provider's account, as the command addresses it: the vendor's component and the account.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Asked {
-    /// The vendor; its provider is the component with the same name.
-    pub(crate) provider: Name,
-    /// The account, with the text of its file.
-    pub(crate) account: providers::Account,
-}
-
-impl fmt::Display for Asked {
-    /// Writes the vendor and the account: `cloudflare example.org`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.provider, self.account.name)
-    }
-}
-
-/// Returns each account in `accounts` (each vendor's files, keyed by account) whose vendor's
-/// component in `command` exports `interface`, with the text of its file.
+/// Returns each account in `accounts` whose vendor's component in `command` exports `interface`.
 pub(crate) fn accounts(
     command: &BTreeMap<Name, Component>,
-    accounts: &BTreeMap<Name, BTreeMap<String, String>>,
+    accounts: &BTreeSet<Account>,
     interface: &str,
-) -> Vec<Asked> {
+) -> Vec<Account> {
     let exports = |vendor: &Name| {
         (command.get(vendor)).is_some_and(|component| {
             component
@@ -60,18 +42,9 @@ pub(crate) fn accounts(
                 .any(|export| export == interface)
         })
     };
-    accounts
-        .iter()
-        .filter(|(vendor, _)| exports(vendor))
-        .flat_map(|(vendor, files)| {
-            files.iter().map(|(name, file)| Asked {
-                provider: vendor.clone(),
-                account: providers::Account {
-                    name: name.clone(),
-                    file: file.clone(),
-                },
-            })
-        })
+    (accounts.iter())
+        .filter(|account| exports(&account.vendor))
+        .cloned()
         .collect()
 }
 
@@ -80,7 +53,7 @@ pub(crate) fn accounts(
 #[derive(Debug, Clone)]
 pub(crate) struct Planned<S> {
     /// The account.
-    pub(crate) asked: Asked,
+    pub(crate) asked: Account,
     /// The resources configured in it.
     pub(crate) stated: S,
     /// The provider's plan, or the error it returned instead.
@@ -95,36 +68,25 @@ pub(crate) struct Providers<'a> {
     pub(crate) kernel: &'a Kernel,
     /// The components it runs.
     pub(crate) command: &'a BTreeMap<Name, Component>,
-    /// Each vendor's accounts, mapping each account's name to its file.
-    pub(crate) accounts: &'a BTreeMap<Name, BTreeMap<String, String>>,
+    /// Each vendor's account in the files.
+    pub(crate) accounts: &'a BTreeSet<Account>,
 }
 
 impl Providers<'_> {
-    /// Returns the host that runs the provider of `asked`: `None` if the operator's kernel runs
-    /// it, otherwise the host named by its account.
-    fn host(&self, asked: &Asked) -> Option<Name> {
-        if self.command.contains_key(&asked.provider) {
-            None
-        } else {
-            asked.account.name.parse::<Name>().ok()
-        }
-    }
-
     /// Returns the response of the provider of `asked` to `request`.
     async fn ask<R: Request + Clone>(
         &self,
-        asked: &Asked,
+        asked: &Account,
         request: &R,
     ) -> schema::Result<R::Response> {
-        let host = self.host(asked);
-        ask(self.kernel, host.as_ref(), &asked.provider, request, ASK).await
+        ask(self.kernel, asked.host(), &asked.vendor, request, ASK).await
     }
 
     /// Returns the plan of each account in `stated` for the resources configured in it.
-    pub(crate) async fn plan<S: Stated>(&self, stated: Vec<(Asked, S)>) -> Vec<Planned<S>> {
+    pub(crate) async fn plan<S: Stated>(&self, stated: Vec<(Account, S)>) -> Vec<Planned<S>> {
         let mut plans = Vec::with_capacity(stated.len());
         for (asked, stated) in stated {
-            let request = stated.clone().plan(asked.account.clone());
+            let request = stated.clone().plan(asked.provided());
             let plan = self.ask(&asked, &request).await;
             plans.push(Planned {
                 asked,
@@ -135,59 +97,17 @@ impl Providers<'_> {
         plans
     }
 
-    /// Returns the account of `provider` named `account`, with the text of its file.
-    fn asked(&self, provider: &Name, account: &str) -> Asked {
-        let file = (self.accounts.get(provider)).and_then(|files| files.get(account));
-        Asked {
-            provider: provider.clone(),
-            account: providers::Account {
-                name: account.to_owned(),
-                file: file.cloned().unwrap_or_default(),
-            },
-        }
-    }
-
-    /// Returns each machine provider account with the machines `machines` configures in it. The
-    /// accounts are those of every vendor whose component in the command exports
-    /// `locket:machine/provider`, and every account named in `machines`.
-    fn machines(
+    /// Returns each account in `configured` with the resources configured in it, and each other
+    /// account whose vendor's component in the command exports `interface`, with none.
+    fn configured<T: Clone>(
         &self,
-        machines: &BTreeMap<Name, BTreeMap<String, Vec<machine::Machine>>>,
-    ) -> Vec<(Asked, Vec<machine::Machine>)> {
-        let listed = accounts(self.command, self.accounts, MACHINE).into_iter();
-        let mut stated: BTreeMap<Asked, Vec<machine::Machine>> =
+        interface: &str,
+        configured: &BTreeMap<Account, Vec<T>>,
+    ) -> Vec<(Account, Vec<T>)> {
+        let listed = accounts(self.command, self.accounts, interface).into_iter();
+        let mut stated: BTreeMap<Account, Vec<T>> =
             listed.map(|asked| (asked, Vec::new())).collect();
-        for (provider, held) in machines {
-            for (account, machines) in held {
-                let asked = self.asked(provider, account);
-                stated
-                    .entry(asked)
-                    .or_default()
-                    .extend(machines.iter().cloned());
-            }
-        }
-        stated.into_iter().collect()
-    }
-
-    /// Returns each bucket provider account with the buckets `buckets` configures in it. The
-    /// accounts are those of every vendor whose component in the command exports
-    /// `locket:bucket/provider`, and every account named in `buckets`.
-    fn buckets(
-        &self,
-        buckets: &BTreeMap<Name, BTreeMap<String, Vec<bucket::Bucket>>>,
-    ) -> Vec<(Asked, Vec<bucket::Bucket>)> {
-        let listed = accounts(self.command, self.accounts, BUCKET).into_iter();
-        let mut stated: BTreeMap<Asked, Vec<bucket::Bucket>> =
-            listed.map(|asked| (asked, Vec::new())).collect();
-        for (provider, held) in buckets {
-            for (account, buckets) in held {
-                let asked = self.asked(provider, account);
-                stated
-                    .entry(asked)
-                    .or_default()
-                    .extend(buckets.iter().cloned());
-            }
-        }
+        stated.extend(configured.clone());
         stated.into_iter().collect()
     }
 
@@ -195,13 +115,13 @@ impl Providers<'_> {
     /// configures a bucket, and each account whose provider returned an error, with the error.
     async fn access(
         &self,
-        buckets: &[(Asked, Vec<bucket::Bucket>)],
-    ) -> (Vec<bucket::BucketAccess>, Vec<(Asked, schema::Error)>) {
+        buckets: &[(Account, Vec<bucket::Bucket>)],
+    ) -> (Vec<bucket::BucketAccess>, Vec<(Account, schema::Error)>) {
         let mut accessed = Vec::new();
         let mut unaccessed = Vec::new();
         for (asked, buckets) in buckets.iter().filter(|(_, buckets)| !buckets.is_empty()) {
             let request = bucket::Access {
-                account: asked.account.clone(),
+                account: asked.provided(),
                 buckets: buckets.clone(),
             };
             match self.ask(asked, &request).await {
@@ -212,25 +132,17 @@ impl Providers<'_> {
         (accessed, unaccessed)
     }
 
-    /// Returns each zone in `addressed` with its records.
-    pub(crate) fn zones(&self, addressed: &Addressed) -> Vec<(Asked, Vec<dns::Record>)> {
-        let zones = addressed.records.iter().flat_map(|(provider, zones)| {
-            (zones.iter()).map(move |(zone, records)| (self.asked(provider, zone), records.clone()))
-        });
-        zones.collect()
-    }
-
     /// Returns the addresses of each host whose machine is listed by one of the accounts in
     /// `asked`, and each account whose listing failed, with the error.
     pub(crate) async fn listed<'a>(
         &self,
-        asked: impl Iterator<Item = &'a Asked>,
-    ) -> (BTreeMap<Name, Vec<String>>, Vec<(Asked, schema::Error)>) {
+        asked: impl Iterator<Item = &'a Account>,
+    ) -> (BTreeMap<Name, Vec<String>>, Vec<(Account, schema::Error)>) {
         let mut addresses = BTreeMap::new();
         let mut unlisted = Vec::new();
         for asked in asked {
             let request = machine::Machines {
-                account: asked.account.clone(),
+                account: asked.provided(),
             };
             match self.ask(asked, &request).await {
                 Ok(machines) => {
@@ -260,13 +172,12 @@ impl Providers<'_> {
         out: &mut (dyn Write + Send),
     ) -> Result<bool> {
         let Planned { asked, stated, .. } = planned;
-        let request = (stated.clone()).apply(asked.account.clone(), change.clone());
+        let request = (stated.clone()).apply(asked.provided(), change.clone());
         let message = || Message {
             value: request.clone(),
             streams: streams(),
         };
-        let host = self.host(asked);
-        match send(self.kernel, host.as_ref(), &asked.provider, message, ASK).await {
+        match send(self.kernel, asked.host(), &asked.vendor, message, ASK).await {
             Ok(outcome) => {
                 writeln!(out, "{}", self::outcome(asked, change, &outcome))?;
                 Ok(matches!(outcome, Outcome::Made(_) | Outcome::Deleted))
@@ -285,7 +196,7 @@ impl Providers<'_> {
 #[derive(Debug, Clone)]
 pub(crate) struct Awaiting {
     /// The account.
-    pub(crate) asked: Asked,
+    pub(crate) asked: Account,
     /// The host its provider runs on.
     pub(crate) host: Name,
     /// The machines configured in it.
@@ -297,7 +208,7 @@ pub(crate) struct Awaiting {
 /// # Panics
 ///
 /// Panics if `plans` contains no plan for `asked`.
-pub(crate) fn of<'p, S>(plans: &'p [Planned<S>], asked: &Asked) -> &'p Planned<S> {
+pub(crate) fn of<'p, S>(plans: &'p [Planned<S>], asked: &Account) -> &'p Planned<S> {
     plans
         .iter()
         .find(|planned| planned.asked == *asked)
@@ -353,13 +264,13 @@ pub(crate) struct Plan {
     /// Each bucket provider's plan.
     pub(crate) buckets: Vec<Planned<Vec<bucket::Bucket>>>,
     /// Each account whose provider returned an error for its buckets' access, with the error.
-    pub(crate) unaccessed: Vec<(Asked, schema::Error)>,
+    pub(crate) unaccessed: Vec<(Account, schema::Error)>,
     /// Each DNS provider's plan, one per zone.
     pub(crate) records: Vec<Planned<Vec<dns::Record>>>,
     /// Each account's plan.
     pub(crate) accounts: Vec<Planned<()>>,
     /// Each account whose machines could not be listed, with the error.
-    pub(crate) unlisted: Vec<(Asked, schema::Error)>,
+    pub(crate) unlisted: Vec<(Account, schema::Error)>,
     /// The hostnames whose records wait for their edge, either for its machine to be created or
     /// for it to receive the declaration.
     pub(crate) pending: Vec<Pending>,
@@ -381,19 +292,21 @@ impl Plan {
         stating: &Stating<'_>,
     ) -> Result<Plan, manifest::Error> {
         let declared = stating.declared;
-        let (asked, awaiting): (Vec<_>, Vec<_>) = (providers.machines(&declared.machines))
-            .into_iter()
-            .map(|(asked, stated)| match providers.host(&asked) {
-                Some(host) if !stating.holding.contains(&host) => Err(Awaiting {
-                    asked,
+        let mut asked = Vec::new();
+        let mut awaiting = Vec::new();
+        for (account, stated) in providers.configured(MACHINE, &declared.machines) {
+            let waits = account
+                .host()
+                .filter(|host| !stating.holding.contains(*host));
+            match waits.cloned() {
+                Some(host) => awaiting.push(Awaiting {
+                    asked: account,
                     host,
                     stated,
                 }),
-                _ => Ok((asked, stated)),
-            })
-            .partition(Result::is_ok);
-        let asked = asked.into_iter().filter_map(Result::ok).collect();
-        let awaiting = awaiting.into_iter().filter_map(Result::err).collect();
+                None => asked.push((account, stated)),
+            }
+        }
         let machines = providers.plan(asked).await;
         let (listed, unlisted) = providers
             .listed(machines.iter().map(|planned| &planned.asked))
@@ -404,8 +317,10 @@ impl Plan {
             .cloned();
         let awaited: BTreeSet<Name> = makes(&machines).into_keys().chain(unaddressed).collect();
         let addressed = stating.manifest.records(&addresses, &awaited)?;
-        let records = providers.plan(providers.zones(&addressed)).await;
-        let stated = providers.buckets(&declared.buckets);
+        let records = providers
+            .plan(addressed.records.into_iter().collect())
+            .await;
+        let stated = providers.configured(BUCKET, &declared.buckets);
         let (accessed, unaccessed) = providers.access(&stated).await;
         let buckets = providers.plan(stated).await;
         let declaration = manifest::accessed(declared, stating.keys, &accessed)?;
@@ -432,7 +347,7 @@ impl Plan {
     /// Returns each host whose machine the plan creates or replaces, with its account and the
     /// change that creates it.
     #[must_use]
-    pub(crate) fn makes(&self) -> BTreeMap<Name, (&Asked, &Change)> {
+    pub(crate) fn makes(&self) -> BTreeMap<Name, (&Account, &Change)> {
         makes(&self.machines)
     }
 
@@ -611,7 +526,7 @@ pub(crate) fn planned<S>(planned: &Planned<S>) -> Vec<Line> {
 
 /// Returns the line printed after `change` is applied in the account `asked`: a status line if
 /// it was applied, a note if the provider left the resource unchanged, or an error if it failed.
-fn outcome(asked: &Asked, change: &Change, outcome: &Outcome) -> Line {
+fn outcome(asked: &Account, change: &Change, outcome: &Outcome) -> Line {
     let resource = change.resource();
     let subject = format!("{} {} in {asked}", resource.kind, resource.name);
     match outcome {
@@ -630,7 +545,7 @@ fn outcome(asked: &Asked, change: &Change, outcome: &Outcome) -> Line {
 }
 
 /// Returns the error line for `change` in the account `asked`, which failed with `error`.
-fn unapplied(asked: &Asked, change: &Change, error: &dyn fmt::Display) -> Line {
+fn unapplied(asked: &Account, change: &Change, error: &dyn fmt::Display) -> Line {
     let verb = match change {
         Change::Create(_) => "create",
         Change::Update(_) => "update",
@@ -646,7 +561,7 @@ fn unapplied(asked: &Asked, change: &Change, error: &dyn fmt::Display) -> Line {
 
 /// Returns each host whose machine one of `machines` creates or replaces, with its account and
 /// the change that creates it.
-fn makes(machines: &[Planned<Vec<machine::Machine>>]) -> BTreeMap<Name, (&Asked, &Change)> {
+fn makes(machines: &[Planned<Vec<machine::Machine>>]) -> BTreeMap<Name, (&Account, &Change)> {
     let planned =
         (machines.iter()).filter_map(|planned| Some((&planned.asked, planned.plan.as_ref().ok()?)));
     let made = planned.flat_map(|(asked, changes)| {
@@ -887,21 +802,14 @@ fn component_changes(old: &Component, new: &Component) -> Vec<&'static str> {
     ])
 }
 
-/// Returns a new host's platform, and the provider, account and settings of its machine. A
-/// guest shows the host it runs on, its memory and its disk.
+/// Returns a new host's platform, and the provider, account and settings of its machine.
 fn host_summary(host: &Host) -> String {
     let platform = host.platform.as_str();
     let Some(machine) = &host.machine else {
         return platform.to_owned();
     };
     let (provider, account) = (&machine.provider, &machine.account);
-    let guest = toml::de::ValueDeserializer::parse(&machine.settings)
-        .ok()
-        .and_then(|settings| machine::Guest::deserialize(settings).ok());
-    match guest {
-        Some(guest) => format!("{platform} on {provider} {account}, {guest}"),
-        None => format!("{platform} on {provider} {account} {}", machine.settings),
-    }
+    format!("{platform} on {provider} {account} {}", machine.settings)
 }
 
 /// Returns where a new component runs.

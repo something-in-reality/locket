@@ -564,7 +564,9 @@ impl Deploy<'_> {
                 return Ok(false);
             }
         };
-        let records = providers.plan(providers.zones(&addressed)).await;
+        let records = providers
+            .plan(addressed.records.into_iter().collect())
+            .await;
         for line in records.iter().flat_map(plan::planned) {
             writeln!(out, "{line}")?;
         }
@@ -586,7 +588,7 @@ impl Deploy<'_> {
     /// Returns the error of `out`.
     async fn machines(
         &mut self,
-        asked: &plan::Asked,
+        asked: &manifest::Account,
         out: &mut (dyn Write + Send),
     ) -> Result<bool> {
         writeln!(

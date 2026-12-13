@@ -617,7 +617,7 @@ impl Nix {
                 .cloned()
                 .unwrap_or_default();
             hosts.into_iter().filter_map(|(host, stated)| {
-                let on = stated["machine"]["hypervisor"]["host"].as_str();
+                let on = stated["machine"]["host"].as_str();
                 on.filter(|on| *on == mac.as_str())?;
                 host.parse().ok()
             })
@@ -767,7 +767,10 @@ fn lockets(files: &Path) -> BTreeMap<String, Read> {
     let read = |file: &str| -> serde_json::Value {
         let text = std::fs::read_to_string(files.join(file))
             .unwrap_or_else(|error| panic!("`{file}` does not read: {error}"));
-        toml::from_str(&text).unwrap_or_else(|error| panic!("`{file}` is no TOML: {error}"))
+        let mut stated =
+            toml::from_str(&text).unwrap_or_else(|error| panic!("`{file}` is no TOML: {error}"));
+        machines(&mut stated);
+        stated
     };
     let mut lockets = BTreeMap::new();
     if files.join("locket.toml").is_file() {
@@ -789,4 +792,29 @@ fn lockets(files: &Path) -> BTreeMap<String, Read> {
         }
     }
     lockets
+}
+
+/// Replaces each host's `machine` in `stated` with the machine as `nix/machine.nix` returns it:
+/// `{ vendor, account, settings }`, or `{ vendor, host, settings }` for a guest.
+fn machines(stated: &mut serde_json::Value) {
+    let hosts = stated
+        .get_mut("hosts")
+        .and_then(serde_json::Value::as_object_mut);
+    for host in hosts.into_iter().flat_map(|hosts| hosts.values_mut()) {
+        let Some(machine) = host.get_mut("machine") else {
+            continue;
+        };
+        let configured = machine
+            .as_object()
+            .and_then(|vendors| vendors.iter().next());
+        let (vendor, settings) = configured.expect("a machine names one vendor");
+        let mut settings = settings.as_object().cloned().unwrap_or_default();
+        let key = if settings.contains_key("host") {
+            "host"
+        } else {
+            "account"
+        };
+        let account = settings.remove(key).unwrap_or_default();
+        *machine = json!({ "vendor": vendor, key: account, "settings": settings });
+    }
 }

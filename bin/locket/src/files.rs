@@ -116,11 +116,12 @@ impl Directory {
     /// As [`Directory::open`].
     pub(crate) fn tokens(&self, root: &Seed<Root>) -> Result<BTreeMap<Name, String>> {
         let mut tokens = BTreeMap::new();
-        for vendor in self.files.accounts.keys() {
+        for account in &self.files.accounts {
+            let vendor = &account.vendor;
             let file = SecretFile::Token {
                 vendor: vendor.clone(),
             };
-            if self.files.sealed.contains(&file) {
+            if !tokens.contains_key(vendor) && self.files.sealed.contains(&file) {
                 tokens.insert(vendor.clone(), self.open(root, &file)?.to_string());
             }
         }

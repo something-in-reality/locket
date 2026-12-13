@@ -237,8 +237,8 @@ pub struct Machine {
     /// it runs on.
     pub account: String,
     /// The provider's settings for the machine, as a TOML inline table: the table that
-    /// `locket.toml` configures under the provider's name, without its `account`, and which only
-    /// the provider reads; or, for a guest, its [`Guest`](crate::provider::machine::Guest).
+    /// `locket.toml` configures under the provider's name, without its `account` or `host`, and
+    /// which only the provider reads.
     pub settings: String,
 }
 

@@ -135,7 +135,9 @@ mod tests {
     #[test]
     fn a_mac_is_brought_in_only_on_its_platform() {
         let table: toml::Table = LOCKET.parse().expect("the locket's TOML");
-        let stated = serde_json::to_value(table).expect("JSON");
+        let mut stated = serde_json::to_value(table).expect("JSON");
+        stated["hosts"]["cloud"]["machine"] =
+            serde_json::json!({ "vendor": "google-cloud", "account": "acme", "settings": {} });
         let read = Read {
             file: "locket.toml".into(),
             stated,

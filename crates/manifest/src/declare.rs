@@ -12,7 +12,9 @@ use schema::provider::{bucket, machine};
 use schema::{Hostname, Name, Retention, TopicName, native, setting};
 
 use crate::secrets::{self, Note};
-use crate::{Class, Component, Error, Evaluated, Evaluation, Files, Locket, Place, Role, Stated};
+use crate::{
+    Account, Class, Component, Error, Evaluated, Evaluation, Files, Locket, Place, Role, Stated,
+};
 
 /// The keys derived from the root key for a declaration: each host's credential, and each sealed
 /// file a host reads ([`secrets`](crate::secrets())), sealed to that host. The sealed files are
@@ -33,10 +35,10 @@ pub struct Keys {
 pub struct Declared {
     /// The declaration.
     pub declaration: Declaration,
-    /// The machines each vendor's provider must provide, keyed by vendor and then by account.
-    pub machines: BTreeMap<Name, BTreeMap<String, Vec<machine::Machine>>>,
-    /// The buckets each vendor's provider must provide, keyed by vendor and then by account.
-    pub buckets: BTreeMap<Name, BTreeMap<String, Vec<bucket::Bucket>>>,
+    /// The machines each account's provider must provide.
+    pub machines: BTreeMap<Account, Vec<machine::Machine>>,
+    /// The buckets each account's provider must provide.
+    pub buckets: BTreeMap<Account, Vec<bucket::Bucket>>,
     /// The notes about the files for a person to read.
     pub notes: Vec<Note>,
 }
@@ -123,7 +125,8 @@ pub fn command(
 fn commands(files: &Files, name: &Name, stated: &Stated) -> bool {
     let runs = &stated.component.runs;
     runs.contains(&Place::Command)
-        || (runs.contains(&Place::Account) && files.accounts.contains_key(name))
+        || (runs.contains(&Place::Account)
+            && files.accounts.iter().any(|account| account.vendor == *name))
 }
 
 /// Returns the evaluation in `evaluated` of each host of `locket`, keyed by the host's name. A
@@ -302,15 +305,16 @@ pub(crate) fn declare(
         components.insert(name, component);
     }
     let mut hosts = BTreeMap::new();
-    let mut machines: BTreeMap<Name, BTreeMap<String, Vec<machine::Machine>>> = BTreeMap::new();
+    let mut machines: BTreeMap<Account, Vec<machine::Machine>> = BTreeMap::new();
     for (name, host) in &locket.hosts {
         let credential = keys
             .credentials
             .get(name)
             .ok_or_else(|| Error::Unkeyed(name.clone()))?;
         let evaluation = evaluations.get(name);
+        let mut configured = None;
         if let Some(made) = &host.machine {
-            let vendor = &made.provider;
+            let vendor = &made.vendor;
             let provided = release
                 .get(vendor)
                 .is_some_and(|stated| commands(files, vendor, stated))
@@ -332,23 +336,31 @@ pub(crate) fn declare(
                     udp: Vec::new(),
                 },
             };
-            let account = machines.entry(vendor.clone()).or_default();
-            account
-                .entry(made.account.clone())
+            let account = locket.account(&files.accounts, name, made)?;
+            let settings = toml::Value::try_from(&made.settings)
+                .expect("a machine's settings are TOML's values")
+                .to_string();
+            machines
+                .entry(account.clone())
                 .or_default()
                 .push(machine::Machine {
                     host: name.to_string(),
                     platform: host.platform.into(),
-                    settings: made.settings.clone(),
+                    settings: settings.clone(),
                     credential: credential.to_bytes().to_vec(),
                     ports,
                 });
+            configured = Some(declaration::Machine {
+                provider: vendor.clone(),
+                account: account.name,
+                settings,
+            });
         }
         let declared = declaration::Host {
             id: credential.seed().id(),
             platform: host.platform,
             system: evaluation.map(|evaluation| evaluation.built()),
-            machine: host.machine.clone(),
+            machine: configured,
             objects: None,
             hostnames: evaluation
                 .map(|evaluation| network(evaluation))
@@ -406,9 +418,9 @@ fn buckets(
     evaluations: &BTreeMap<&Name, &Evaluation>,
     components: &BTreeMap<Name, declaration::Component>,
     keys: &Keys,
-) -> Result<BTreeMap<Name, BTreeMap<String, Vec<bucket::Bucket>>>, Error> {
+) -> Result<BTreeMap<Account, Vec<bucket::Bucket>>, Error> {
     let issuer = locket.relay.as_ref().map(identity::issuer);
-    let mut buckets: BTreeMap<Name, BTreeMap<String, Vec<bucket::Bucket>>> = BTreeMap::new();
+    let mut buckets: BTreeMap<Account, Vec<bucket::Bucket>> = BTreeMap::new();
     for (name, host) in &locket.hosts {
         let stated = evaluations.get(name).map(|evaluation| &evaluation.buckets);
         let objects = host
@@ -425,21 +437,25 @@ fn buckets(
             .credentials
             .get(name)
             .ok_or_else(|| Error::Unkeyed(name.clone()))?;
-        let provided = |vendor: &Name| {
+        let provided = |vendor: &Name, account: &str| {
             let commanded = release
                 .get(vendor)
                 .is_some_and(|stated| commands(files, vendor, stated));
             let placed = placements
                 .get(vendor)
                 .is_some_and(|hosts| !hosts.is_empty());
-            if commanded || placed {
-                Ok(())
-            } else {
-                Err(Error::Unprovided {
+            if !commanded && !placed {
+                return Err(Error::Unprovided {
                     host: name.clone(),
                     vendor: vendor.clone(),
-                })
+                });
             }
+            let filed = files.account(vendor, account).cloned();
+            filed.ok_or_else(|| Error::Unaccounted {
+                host: name.clone(),
+                vendor: vendor.clone(),
+                account: account.to_owned(),
+            })
         };
         let written = |writer: &Name, bucket: &str, directory: &str| {
             let placement = schema::Placement {
@@ -474,19 +490,14 @@ fn buckets(
                 return Err(Error::Unopened(name.clone()));
             };
             for (bucket, stated) in stated {
-                provided(&stated.vendor)?;
+                let account = provided(&stated.vendor, &stated.account)?;
                 named.insert(bucket.clone());
                 let written = written(opener, bucket, &stated.directory);
-                buckets
-                    .entry(stated.vendor.clone())
-                    .or_default()
-                    .entry(stated.account.clone())
-                    .or_default()
-                    .push(written);
+                buckets.entry(account).or_default().push(written);
             }
         }
         if let Some(objects) = objects {
-            provided(&objects.vendor)?;
+            let account = provided(&objects.vendor, &objects.account)?;
             if !named.insert(objects.bucket.clone()) {
                 return Err(Error::BucketTwice {
                     host: name.clone(),
@@ -495,9 +506,7 @@ fn buckets(
             }
             let writer = Name::from_static(native::OBJECT);
             buckets
-                .entry(objects.vendor.clone())
-                .or_default()
-                .entry(objects.account.clone())
+                .entry(account)
                 .or_default()
                 .push(written(&writer, &objects.bucket, ""));
         }
@@ -526,11 +535,7 @@ pub fn accessed(
     accessed: &[bucket::BucketAccess],
 ) -> Result<Declaration, Error> {
     let mut declaration = declared.declaration.clone();
-    let stated = declared
-        .buckets
-        .values()
-        .flat_map(BTreeMap::values)
-        .flatten();
+    let stated = declared.buckets.values().flatten();
     let mut tokens: BTreeMap<(Name, Name), Vec<String>> = BTreeMap::new();
     for access in accessed {
         let Some(bucket) = stated
@@ -791,7 +796,7 @@ mod tests {
 
     use expect_test::expect;
     use p256::pkcs8::DecodePrivateKey as _;
-    use schema::declaration::{self, Machine, Mode, Platform, Setting, World};
+    use schema::declaration::{self, Mode, Platform, Setting, World};
     use schema::kernel::Status;
     use schema::provider::bucket::BucketAccess;
     use schema::provider::dns::Kind;
@@ -2671,20 +2676,24 @@ mod tests {
                     },
                     machines: {},
                     buckets: {
-                        Name(
-                            "google-cloud",
-                        ): {
-                            "acme": [
-                                Bucket {
-                                    host: "exeter",
-                                    name: "backup",
-                                    writer: "component:secrets@exeter",
-                                    key: "{\"alg\":\"ES256\",\"crv\":\"P-256\",\"kid\":\"N0SjErjCSBtenNK-oCLDTIA-_-yhelK6i3I_FeAbjHo\",\"kty\":\"EC\",\"use\":\"sig\",\"x\":\"Lj3fC7KQCTbcP9ys7hCX_dWTZu84sv6FgopQFTf4NcQ\",\"y\":\"Nm1t78kfxJ931aHpdRCAUk_LGRmLHmOyAJ9vwjCcRbs\"}",
-                                    issuer: "https://relay.example.org",
-                                    directory: "/run/secrets/buckets/backup",
-                                },
-                            ],
-                        },
+                        Account {
+                            vendor: Name(
+                                "google-cloud",
+                            ),
+                            name: "acme",
+                            at: Command {
+                                file: "",
+                            },
+                        }: [
+                            Bucket {
+                                host: "exeter",
+                                name: "backup",
+                                writer: "component:secrets@exeter",
+                                key: "{\"alg\":\"ES256\",\"crv\":\"P-256\",\"kid\":\"N0SjErjCSBtenNK-oCLDTIA-_-yhelK6i3I_FeAbjHo\",\"kty\":\"EC\",\"use\":\"sig\",\"x\":\"Lj3fC7KQCTbcP9ys7hCX_dWTZu84sv6FgopQFTf4NcQ\",\"y\":\"Nm1t78kfxJ931aHpdRCAUk_LGRmLHmOyAJ9vwjCcRbs\"}",
+                                issuer: "https://relay.example.org",
+                                directory: "/run/secrets/buckets/backup",
+                            },
+                        ],
                     },
                     notes: [],
                 },
@@ -2858,9 +2867,9 @@ mod tests {
         let mut fixture = Fixture::new();
         let vendor = Name::from_static("absent");
         fixture.host(&MAC).machine = Some(Machine {
-            provider: vendor.clone(),
-            account: "exeter".to_owned(),
-            settings: "{}".to_owned(),
+            vendor: vendor.clone(),
+            account: Accounted::Host(EXETER),
+            settings: serde_json::Map::new(),
         });
         let unprovided = Error::Unprovided { host: MAC, vendor };
         assert_eq!(fixture.declare(), Err(unprovided));
@@ -2972,11 +2981,7 @@ mod tests {
     #[test]
     fn a_bucket_writer_is_issued_tokens_at_the_lockets_relay() {
         let declared = Fixture::new().declare().expect("the fixture's declaration");
-        let buckets = declared
-            .buckets
-            .values()
-            .flat_map(BTreeMap::values)
-            .flatten();
+        let buckets = declared.buckets.values().flatten();
         let issuers: BTreeSet<&str> = buckets.map(|bucket| bucket.issuer.as_str()).collect();
         assert_eq!(issuers, BTreeSet::from(["https://relay.example.org"]));
     }
@@ -3084,13 +3089,14 @@ mod tests {
         let mut fixture = Fixture::new();
         for host in [ARM, EXETER] {
             fixture.host(&host).machine = Some(Machine {
-                provider: GOOGLE_CLOUD,
-                account: "acme".to_owned(),
-                settings: "{}".to_owned(),
+                vendor: GOOGLE_CLOUD,
+                account: Accounted::Account("acme".to_owned()),
+                settings: serde_json::Map::new(),
             });
         }
         let declared = fixture.declare().expect("the fixture's declaration");
-        let machines = declared.machines[&GOOGLE_CLOUD]["acme"].iter();
+        let acme = fixture.files.account(&GOOGLE_CLOUD, "acme").expect("acme");
+        let machines = declared.machines[acme].iter();
         let ports: BTreeMap<&str, &Ports> = machines
             .map(|machine| (machine.host.as_str(), &machine.ports))
             .collect();

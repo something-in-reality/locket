@@ -16,7 +16,7 @@ use schema::interface::DNS;
 use schema::provider::dns::{Kind, Record};
 use schema::{Hostname, Name};
 
-use crate::{Error, Evaluated, Files, Locket, Role, Stated, declare};
+use crate::{Account, Error, Evaluated, Files, Locket, Role, Stated, declare};
 
 /// A name that points at a host whose addresses are awaited.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -32,13 +32,14 @@ pub struct Pending {
     pub account: String,
 }
 
-/// The records of the locket's hostnames, keyed by the vendor and the zone that contains each,
-/// and the hostnames that are waiting for a host's addresses.
+/// The records of the locket's hostnames, keyed by the zone that contains each, and the hostnames
+/// that are waiting for a host's addresses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Addressed {
-    /// Each record, keyed by the vendor that publishes it and then by its zone, in order. Every
-    /// zone of a vendor that publishes names is present, with no records if it contains none.
-    pub records: BTreeMap<Name, BTreeMap<String, Vec<Record>>>,
+    /// Each record, keyed by its zone, an account of the vendor that publishes it, in order.
+    /// Every zone of a vendor that publishes names is present, with no records if it contains
+    /// none.
+    pub records: BTreeMap<Account, Vec<Record>>,
     /// Each name that points at a host in `awaited`.
     pub pending: Vec<Pending>,
 }
@@ -70,24 +71,18 @@ pub(crate) fn records(
     let relay = locket.relay.as_ref().and_then(|relay| relay.host_str());
     let relay = relay.and_then(|host| host.parse::<Hostname>().ok());
     let names: BTreeSet<&Hostname> = apps.chain(served).chain(&relay).collect();
-    let zones: Vec<(&Name, &String)> = files
-        .accounts
-        .iter()
-        .filter(|(vendor, _)| {
-            release
-                .get(*vendor)
+    let zones: Vec<&Account> = (files.accounts.iter())
+        .filter(|account| {
+            (release.get(&account.vendor))
                 .is_some_and(|stated| stated.world.exports.iter().any(|export| export == DNS))
         })
-        .flat_map(|(vendor, accounts)| accounts.keys().map(move |zone| (vendor, zone)))
         .collect();
-    // The vendor and the zone that is the longest suffix of `name`.
-    let zone = |name: &Hostname| -> Result<(Name, String), Error> {
-        let held = zones
-            .iter()
-            .filter(|(_, zone)| name == zone.as_str() || name.ends_with(&format!(".{zone}")))
-            .max_by_key(|(_, zone)| zone.len());
-        let (vendor, zone) = held.ok_or_else(|| Error::Unzoned(name.clone()))?;
-        Ok(((*vendor).clone(), (*zone).clone()))
+    // The zone that is the longest suffix of `name`.
+    let zone = |name: &Hostname| -> Result<&Account, Error> {
+        let held = (zones.iter())
+            .filter(|zone| name == zone.name.as_str() || name.ends_with(&format!(".{}", zone.name)))
+            .max_by_key(|zone| zone.name.len());
+        held.copied().ok_or_else(|| Error::Unzoned(name.clone()))
     };
     let edges: Vec<&Name> = locket.with(Role::Edge).collect();
     let mut stated = Vec::new();
@@ -96,12 +91,12 @@ pub(crate) fn records(
         let mut pointed = false;
         for &host in &edges {
             if awaited.contains(host) {
-                let (vendor, account) = zone(name)?;
+                let zone = zone(name)?;
                 pending.push(Pending {
                     name: name.clone(),
                     host: host.clone(),
-                    vendor,
-                    account,
+                    vendor: zone.vendor.clone(),
+                    account: zone.name.clone(),
                 });
                 pointed = true;
                 continue;
@@ -126,15 +121,11 @@ pub(crate) fn records(
             .values()
             .flat_map(|evaluation| evaluation.records()),
     );
-    let mut records: BTreeMap<Name, BTreeMap<String, Vec<Record>>> = BTreeMap::new();
-    for (vendor, zone) in &zones {
-        let vendor = records.entry((*vendor).clone()).or_default();
-        vendor.entry((*zone).clone()).or_default();
-    }
+    let mut records: BTreeMap<Account, Vec<Record>> = (zones.iter())
+        .map(|&zone| (zone.clone(), Vec::new()))
+        .collect();
     for (name, record) in stated {
-        let (vendor, account) = zone(name)?;
-        let vendor = records.entry(vendor).or_default();
-        vendor.entry(account).or_default().push(record);
+        records.entry(zone(name)?.clone()).or_default().push(record);
     }
     Ok(Addressed { records, pending })
 }
@@ -177,7 +168,8 @@ mod tests {
         let held = ["203.0.113.7", "2001:db8::7", "10.0.0.7", "fe80::7"];
         let addresses = BTreeMap::from([(EXETER, held.map(str::to_owned).to_vec())]);
         let addressed = fixture.manifest().records(&addresses, &BTreeSet::new());
-        let records = &addressed.expect("the records").records[&CLOUDFLARE][HOSTNAME.as_str()];
+        let zone = fixture.files.account(&CLOUDFLARE, HOSTNAME.as_str());
+        let records = &addressed.expect("the records").records[zone.expect("the zone")];
         let addressing = |record: &&Record| matches!(record.kind, Kind::A | Kind::Aaaa);
         let pointed: Vec<&Record> = records.iter().filter(addressing).collect();
         let record = |name: &str, kind, value: &str| Record {
@@ -207,12 +199,14 @@ mod tests {
     #[test]
     fn a_record_goes_to_its_longest_suffix_zone() {
         let mut fixture = Fixture::new();
-        let zones = fixture
-            .files
-            .accounts
-            .get_mut(&CLOUDFLARE)
-            .expect("cloudflare's zones");
-        zones.insert("mail.example.org".to_owned(), String::new());
+        let account = |name: &str| Account {
+            vendor: CLOUDFLARE,
+            name: name.to_owned(),
+            at: At::Command {
+                file: String::new(),
+            },
+        };
+        fixture.files.accounts.insert(account("mail.example.org"));
         let addresses = BTreeMap::from([(EXETER, vec!["203.0.113.7".to_owned()])]);
         let made = BTreeSet::new();
         let addressed = fixture
@@ -220,7 +214,7 @@ mod tests {
             .records(&addresses, &made)
             .expect("the records");
         let names = |zone: &str| {
-            let records = addressed.records[&CLOUDFLARE][zone].iter();
+            let records = addressed.records[&account(zone)].iter();
             records
                 .map(|record| record.name.as_str())
                 .collect::<BTreeSet<_>>()
@@ -277,7 +271,8 @@ mod tests {
         let fixture = Fixture::new();
         let addresses = BTreeMap::from([(EXETER, vec!["203.0.113.7".to_owned()])]);
         let addressed = fixture.manifest().records(&addresses, &BTreeSet::new());
-        let records = &addressed.expect("the records").records[&CLOUDFLARE][HOSTNAME.as_str()];
+        let zone = fixture.files.account(&CLOUDFLARE, HOSTNAME.as_str());
+        let records = &addressed.expect("the records").records[zone.expect("the zone")];
         let dmarc = records
             .iter()
             .filter(|record| record.name == "_dmarc.example.org");

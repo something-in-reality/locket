@@ -455,7 +455,8 @@ fn a_macs_guest_is_made_by_the_deploy_that_brings_the_mac_in() {
     each_seed(async || {
         let sim = Sim::builder(GUESTED).undeclared().start().await;
         let shown = sim.deploy().await;
-        let line = "+ host vm: aarch64-linux on hypervisor laptop, 4GiB memory, 20GiB disk";
+        let line =
+            r#"+ host vm: aarch64-linux on hypervisor laptop { disk = "20GiB", memory = "4GiB" }"#;
         assert!(
             shown.text.lines().any(|shown| shown == line),
             "{}",
