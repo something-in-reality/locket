@@ -15,7 +15,8 @@ parking_lot.workspace = true
 identity.workspace = true
 # The canonical locket as values, which the simulation's derive from.
 schema = { workspace = true, features = ["test-utils"] }
-manifest.workspace = true
+# The canonical locket as nix evaluates it.
+manifest = { workspace = true, features = ["test-utils"] }
 kernel.workspace = true
 # The network in memory, and iroh on loopback.
 net = { workspace = true, features = ["test-utils"] }
@@ -45,8 +46,7 @@ quick-xml.workspace = true
 # The certificate the edge presents, as the ACME directory's stand-in validates it.
 x509-parser.workspace = true
 serde_json.workspace = true
-# A locket's file as nix reads it, and `reverse-proxy`'s `component.toml` as the simulation
-# releases it.
+# `reverse-proxy`'s `component.toml` as the simulation releases it.
 toml.workspace = true
 tempfile.workspace = true
 # Each host's store of objects, in memory.

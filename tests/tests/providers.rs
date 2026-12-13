@@ -15,7 +15,7 @@ use schema::provider::{
 use schema::{Error, Name, Placement};
 use serde_json::json;
 use tests::vendors::{self, ADDRESS, OWNER, PROJECT};
-use tests::{LOCKET, Sim, each_seed};
+use tests::{Sim, each_seed, locket};
 
 /// The provider of the zone [`ZONE`].
 static CLOUDFLARE: Name = Name::from_static("cloudflare");
@@ -64,7 +64,7 @@ const NUMBER: &str = "123456789";
 /// Starts the canonical locket with the file written for each provider account that has one:
 /// the zone, the project and the owner.
 async fn providers() -> Sim {
-    Sim::builder(LOCKET)
+    Sim::builder(locket())
         .write(&format!("accounts/cloudflare/{ZONE}.toml"), ZONE_FILE)
         .write(
             &format!("accounts/google-cloud/{PROJECT}.toml"),

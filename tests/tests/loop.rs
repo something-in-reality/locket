@@ -9,9 +9,9 @@ use std::time::Duration;
 use schema::kernel::Status;
 use schema::log::Record;
 use schema::test::{CLOUD, GUEST, LAPTOP};
-use schema::{Placement, TopicName};
+use schema::{Name, Placement, TopicName};
 use tests::guests::verify::prover::prover::{Check, Proof};
-use tests::{Exit, Fault, LOCKET, Op, Sim, Verb, each_seed};
+use tests::{Exit, Fault, Op, Sim, Verb, app, each_seed, locket};
 
 /// Returns `locket deploy --yes`.
 fn deploy() -> Verb {
@@ -24,7 +24,7 @@ fn deploy() -> Verb {
 #[test]
 fn a_deploy_converges_every_host_on_the_declaration() {
     each_seed(async || {
-        let sim = Sim::builder(LOCKET).undeclared().start().await;
+        let sim = Sim::builder(locket()).undeclared().start().await;
         assert_matches!(sim.run(deploy()).await.exit, Ok(Exit::Converged));
         let declaration = sim.declaration();
         for host in [LAPTOP, GUEST, CLOUD] {
@@ -41,7 +41,7 @@ fn a_deploy_converges_every_host_on_the_declaration() {
 #[test]
 fn a_deploy_switches_only_hosts_whose_system_changed() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let started = [LAPTOP, CLOUD].map(|host| sim.host(&host).machine().ops());
         let new = sim.nix().change(&GUEST);
         sim.deploy().await;
@@ -57,17 +57,14 @@ fn a_deploy_switches_only_hosts_whose_system_changed() {
 #[test]
 fn a_request_answers_the_same_on_this_host_or_another() {
     each_seed(async || {
-        let apps = r#"
-[apps.prover]
-hosts = ["guest", "cloud"]
-hostnames = []
-
-[apps.client]
-hosts = ["guest"]
-hostnames = []
-"#;
+        let mut locket = locket();
+        let prover = app([GUEST, CLOUD], []);
+        locket.apps.insert(Name::from_static("prover"), prover);
+        locket
+            .apps
+            .insert(Name::from_static("client"), app([GUEST], []));
         let plain = "memory = \"64 MiB\"\n";
-        let sim = Sim::builder(&format!("{LOCKET}{apps}"))
+        let sim = Sim::builder(locket)
             .app("github:test/prover", "prover", plain)
             .app("github:test/client", "site", plain)
             .start()
@@ -92,7 +89,7 @@ hostnames = []
 #[test]
 fn a_host_made_again_converges_at_the_next_deploy() {
     each_seed(async || {
-        let sim = Sim::builder(LOCKET).undeclared().start().await;
+        let sim = Sim::builder(locket()).undeclared().start().await;
         sim.deploy().await;
         let declaration = sim.declaration();
         let system = declaration.hosts[&GUEST]
@@ -132,7 +129,7 @@ struct Recorded {
 /// Runs the canonical locket through a deploy of a changed system under faults drawn from the
 /// seed for at least [`FAULTED`], then heals it. Returns the recorded outcome.
 async fn recorded() -> Recorded {
-    let sim = Sim::new(LOCKET).await;
+    let sim = Sim::new(locket()).await;
     let faults = sim.faults(&[GUEST, CLOUD]);
     sim.nix().change(&GUEST);
     let faulted = tokio::time::sleep(FAULTED);

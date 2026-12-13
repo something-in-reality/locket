@@ -11,8 +11,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::Method;
 use identity::{Claims, Credential, Names, Seed};
+use manifest::Locket;
 use schema::test::{CLOUD, GUEST};
-use schema::{Name, Placement, Principal};
+use schema::{Hostname, Name, Placement, Principal};
 use tests::guests::test::probe::probe::{
     Bind, Connect, Directories, Fetch, Key, Resolve, Run, Sign, Token, Write,
 };
@@ -20,7 +21,7 @@ use tests::guests::wasi::filesystem::types::ErrorCode as FilesystemError;
 use tests::guests::wasi::http::types::ErrorCode as HttpError;
 use tests::guests::wasi::sockets::ip_name_lookup::ErrorCode as LookupError;
 use tests::guests::wasi::sockets::types::ErrorCode as SocketError;
-use tests::{LOCKET, Sim, each_seed};
+use tests::{Sim, app, each_seed, locket};
 
 /// A directory a test grants the probe write access to.
 const DATA: &str = "/data";
@@ -41,7 +42,7 @@ const PROGRAM: &str = "readlink";
 const AUDIENCE: &str = "https://sts.example.org";
 
 /// The hostname of the relay a locket configures to issue its tokens.
-const RELAY: &str = "relay.example.org";
+const RELAY: Hostname = Hostname::from_static("relay.example.org");
 
 /// The flake of the guest `probe`.
 const PROBE: &str = "github:test/probe";
@@ -49,10 +50,12 @@ const PROBE: &str = "github:test/probe";
 /// An address in TEST-NET-1 (RFC 5737), which no host has.
 const UNHELD: &str = "192.0.2.1";
 
-/// Returns the `locket.toml` of the locket `locket` with the app `probe` on `hosts`, given as
-/// TOML.
-fn probing(locket: &str, hosts: &str) -> String {
-    format!("{locket}\n[apps.probe]\nhosts = {hosts}\nhostnames = []\n")
+/// Returns `locket` with the app `probe` on `hosts`.
+fn probing(mut locket: Locket, hosts: impl IntoIterator<Item = Name>) -> Locket {
+    locket
+        .apps
+        .insert(Name::from_static("probe"), app(hosts, []));
+    locket
 }
 
 /// Returns the probe's `component.toml`, with `grants` as the lines of its `[grants]` table.
@@ -71,13 +74,13 @@ fn probe(host: Name) -> Placement {
 /// Starts the canonical locket with the app `probe` on `guest`, with `grants` as the lines of
 /// its `[grants]` table.
 async fn started(grants: &str) -> (Sim, Placement) {
-    placed(LOCKET, grants).await
+    placed(locket(), grants).await
 }
 
-/// Starts the locket configured by `locket` with the app `probe` on `guest`, with `grants` as
-/// the lines of its `[grants]` table.
-async fn placed(locket: &str, grants: &str) -> (Sim, Placement) {
-    let sim = Sim::builder(&probing(locket, r#"["guest"]"#))
+/// Starts `locket` with the app `probe` on `guest`, with `grants` as the lines of its `[grants]`
+/// table.
+async fn placed(locket: Locket, grants: &str) -> (Sim, Placement) {
+    let sim = Sim::builder(probing(locket, [GUEST]))
         .app(PROBE, "probe", &granted(grants))
         .start()
         .await;
@@ -88,7 +91,7 @@ async fn placed(locket: &str, grants: &str) -> (Sim, Placement) {
 fn a_filesystem_import_sees_only_granted_directories() {
     each_seed(async || {
         let grants = format!("filesystem = {{ \"{DATA}\" = \"write\", \"{CONFIG}\" = \"read\" }}");
-        let sim = Sim::builder(&probing(LOCKET, r#"["guest"]"#))
+        let sim = Sim::builder(probing(locket(), [GUEST]))
             .app(PROBE, "probe", &granted(&grants))
             .undeclared()
             .start()
@@ -338,8 +341,11 @@ fn audiences() -> String {
 #[test]
 fn a_token_is_issued_by_the_lockets_relay_only_for_a_granted_audience() {
     each_seed(async || {
-        let relayed = LOCKET.replacen("[locket]\n", &format!("[locket]\nrelay = \"{RELAY}\"\n"), 1);
-        let (sim, probe) = placed(&relayed, &audiences()).await;
+        let relayed = Locket {
+            relay: Some(RELAY),
+            ..locket()
+        };
+        let (sim, probe) = placed(relayed, &audiences()).await;
         let token = |audience: &str| Token {
             audience: audience.to_owned(),
         };
@@ -463,7 +469,7 @@ fn two_names_give_two_keys() {
 #[test]
 fn one_name_on_two_hosts_gives_two_keys() {
     each_seed(async || {
-        let sim = Sim::builder(&probing(LOCKET, r#"["guest", "cloud"]"#))
+        let sim = Sim::builder(probing(locket(), [GUEST, CLOUD]))
             .app(PROBE, "probe", &granted(""))
             .start()
             .await;

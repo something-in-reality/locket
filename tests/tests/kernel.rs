@@ -2,6 +2,7 @@
 //! that fails is restarted, and a host runs exactly what the newest signed declaration specifies.
 
 use std::assert_matches;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -10,8 +11,9 @@ use futures::stream;
 use identity::EndpointId;
 use kernel::Message;
 use log::Start;
+use manifest::{Locket, Role};
 use schema::certificate::{self, Certificate};
-use schema::declaration::{Declaration, Signed};
+use schema::declaration::{Declaration, Platform, Signed};
 use schema::kernel::{Declare, Declared, Diagnostic, Ended, State, Status};
 use schema::log::Table;
 use schema::native;
@@ -20,9 +22,9 @@ use schema::test::{CLOUD, GUEST, LAPTOP};
 use schema::{Event as _, Name, Placement, Principal};
 use tests::guests::test::probe::probe::{Fold, WriteStderr};
 use tests::guests::verify::prover::prover::{Check, Proof, Prove, Workload};
-use tests::{Exit, LOCKET, Sim, Verb, each_seed};
+use tests::{Exit, Sim, Verb, app, each_seed, host, locket};
 
-/// The canonical locket's hosts, as `LOCKET` lists them.
+/// The canonical locket's hosts.
 const HOSTS: [Name; 3] = [LAPTOP, GUEST, CLOUD];
 
 /// The kernel, a native component of every host.
@@ -34,12 +36,20 @@ const PLAIN: &str = "memory = \"64 MiB\"\n";
 /// The flake of the guest `prover`.
 const PROVER: &str = "github:test/prover";
 
-/// The app `prover`, of [`PROVER`], on `guest`.
-const PROVING: &str = r#"
-[apps.prover]
-hosts = ["guest"]
-hostnames = []
-"#;
+/// Returns the canonical locket with each app of `apps`, given by name, on `hosts`.
+fn with(apps: &[&str], hosts: &[Name]) -> Locket {
+    let mut locket = locket();
+    for name in apps {
+        let name = name.parse().expect("an app's name");
+        locket.apps.insert(name, app(hosts.iter().cloned(), []));
+    }
+    locket
+}
+
+/// Returns the canonical locket with the app `prover`, of [`PROVER`], on `guest`.
+fn proving() -> Locket {
+    with(&["prover"], &[GUEST])
+}
 
 /// The directory, below a host's root, where the guest `run` appends a line on each run and
 /// reads how to exit, as defined in `tests/guests/run`.
@@ -148,7 +158,7 @@ async fn diagnostics(sim: &Sim) -> Vec<(Name, Diagnostic)> {
 /// Starts the canonical locket with the app `prover` on `guest`, and with each of `apps`, given
 /// by source and guest, declared as a flake. Returns the simulation and `prover` on `guest`.
 async fn started(apps: &[(&str, &str)]) -> (Sim, Placement) {
-    let mut builder = Sim::builder(&format!("{LOCKET}{PROVING}")).app(PROVER, "prover", PLAIN);
+    let mut builder = Sim::builder(proving()).app(PROVER, "prover", PLAIN);
     for (source, guest) in apps {
         builder = builder.app(source, guest, PLAIN);
     }
@@ -158,14 +168,7 @@ async fn started(apps: &[(&str, &str)]) -> (Sim, Placement) {
 /// Starts the canonical locket with the app `run` on `guest`, granted `/data`, which exists on
 /// the host's disk.
 async fn running() -> Sim {
-    let locket = format!(
-        r#"{LOCKET}
-[apps.run]
-hosts = ["guest"]
-hostnames = []
-"#
-    );
-    let sim = Sim::builder(&locket).app("github:test/run", "run", RUNS);
+    let sim = Sim::builder(with(&["run"], &[GUEST])).app("github:test/run", "run", RUNS);
     let sim = sim.undeclared().start().await;
     let data = sim.host(&GUEST).directories().root.join(DATA);
     std::fs::create_dir_all(data).expect("the host's directory is made");
@@ -185,12 +188,11 @@ fn runs(sim: &Sim) -> usize {
 #[test]
 fn a_sender_is_admitted_only_where_placed_on_its_host() {
     each_seed(async || {
-        let verifier = r#"
-[apps.verifier]
-hosts = ["cloud"]
-hostnames = []
-"#;
-        let sim = Sim::builder(&format!("{LOCKET}{PROVING}{verifier}"))
+        let mut locket = proving();
+        locket
+            .apps
+            .insert(Name::from_static("verifier"), app([CLOUD], []));
+        let sim = Sim::builder(locket)
             .app(PROVER, "prover", PLAIN)
             .app("github:test/verifier", "site", PLAIN)
             .start()
@@ -207,7 +209,7 @@ hostnames = []
 #[test]
 fn a_peer_that_is_no_member_is_refused_at_the_connection() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let stranger = sim.stranger().await;
         let serial = sim.declaration().serial;
         let newer = sim.unstated(|declaration| declaration.serial += 1);
@@ -226,7 +228,7 @@ fn a_peer_that_is_no_member_is_refused_at_the_connection() {
 /// race.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_peer_that_is_no_member_is_refused_at_the_connection_on_iroh() {
-    let sim = Sim::builder(LOCKET).iroh().start().await;
+    let sim = Sim::builder(locket()).iroh().start().await;
     let stranger = sim.stranger().await;
     let sent = stranger.call(&kernel(GUEST), Declared).await;
     assert_matches!(sent, Err(schema::Error::Retry(_)));
@@ -237,7 +239,7 @@ async fn a_peer_that_is_no_member_is_refused_at_the_connection_on_iroh() {
 #[test]
 fn a_declaration_is_handed_by_a_member_and_admitted_by_its_signature() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let member = sim.component(&kernel(GUEST));
         let serial = sim.declaration().serial + 1;
         let newer = sim.unstated(|declaration| declaration.serial = serial);
@@ -260,7 +262,7 @@ fn a_declaration_is_handed_by_a_member_and_admitted_by_its_signature() {
 #[test]
 fn a_host_with_no_declaration_takes_one_from_the_lockets_key_alone() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let kept = sim.operator().call(&kernel(GUEST), Declared).await;
         let kept = kept.expect("the kernel answers").expect("it keeps one");
         let serial = sim.declaration().serial;
@@ -280,7 +282,7 @@ fn a_host_with_no_declaration_takes_one_from_the_lockets_key_alone() {
 #[test]
 fn the_operator_is_whoever_holds_the_lockets_key() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         for host in HOSTS {
             let declared = sim.operator().call(&kernel(host), Declared).await;
             assert_matches!(declared, Ok(Some(_)));
@@ -356,9 +358,7 @@ fn a_component_whose_file_has_not_arrived_is_missing_until_it_arrives() {
             .built()
             .cloned();
         let path = built.expect("the prover is built").path;
-        let everywhere = PROVING.replace(r#"["guest"]"#, r#"["guest", "cloud"]"#);
-        sim.write("locket.toml", &format!("{LOCKET}{everywhere}"))
-            .await;
+        sim.configure(|locket| *locket = with(&["prover"], &[GUEST, CLOUD]));
         sim.partition(&CLOUD, &GUEST);
         let on_cloud = placed("prover", CLOUD);
         let missing = async {
@@ -430,7 +430,7 @@ fn a_replacement_that_fails_leaves_the_old_serving() {
 #[test]
 fn a_host_applies_a_newer_declaration_the_locket_signed() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let serial = sim.declaration().serial + 1;
         let newer = sim.unstated(|declaration| declaration.serial = serial);
         for host in HOSTS {
@@ -447,7 +447,7 @@ fn a_host_applies_a_newer_declaration_the_locket_signed() {
 #[test]
 fn a_forged_declaration_is_refused() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let kept = sim.host(&GUEST).declaration();
         let forge = Declare {
             signed: forged(&sim, |declaration| declaration.serial += 1),
@@ -461,7 +461,7 @@ fn a_forged_declaration_is_refused() {
 #[test]
 fn a_declaration_not_above_the_kept_serial_is_refused() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let older = Declare {
             signed: sim.unstated(|declaration| declaration.serial -= 1),
         };
@@ -473,7 +473,7 @@ fn a_declaration_not_above_the_kept_serial_is_refused() {
 #[test]
 fn the_kept_declaration_handed_again_changes_nothing() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let status = sim.host(&GUEST).status();
         let kept = sim.operator().call(&kernel(GUEST), Declared).await;
         let kept = kept.expect("the kernel answers").expect("it keeps one");
@@ -486,7 +486,7 @@ fn the_kept_declaration_handed_again_changes_nothing() {
 #[test]
 fn a_host_applies_a_declaration_published_on_the_log() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let serial = sim.declaration().serial + 1;
         let newer = sim.unstated(|declaration| declaration.serial = serial);
         let declarations = sim.operator().log().topic::<Signed>();
@@ -521,7 +521,7 @@ fn a_host_starts_from_its_kept_declaration_without_the_log() {
 fn a_host_runs_only_the_components_placed_on_it() {
     each_seed(async || {
         let (sim, prover) = started(&[]).await;
-        sim.write("locket.toml", LOCKET).await;
+        sim.configure(|configured| *configured = locket());
         sim.deploy().await;
         let guest = sim.host(&GUEST);
         let status = Status {
@@ -537,7 +537,7 @@ fn a_host_runs_only_the_components_placed_on_it() {
 #[test]
 fn the_kernel_answers_the_declaration_it_keeps() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let declared = sim.operator().call(&kernel(GUEST), Declared).await;
         let declared = declared.expect("the kernel answers").expect("it keeps one");
         let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
@@ -549,7 +549,7 @@ fn the_kernel_answers_the_declaration_it_keeps() {
 fn a_status_event_is_published_at_each_change() {
     each_seed(async || {
         let (sim, _) = started(&[]).await;
-        sim.write("locket.toml", LOCKET).await;
+        sim.configure(|configured| *configured = locket());
         sim.deploy().await;
         sim.settled().await;
         let statuses = HOSTS.map(|host| (host.clone(), sim.host(&host).status()));
@@ -576,12 +576,7 @@ fn a_line_on_standard_error_is_a_diagnostic() {
 #[test]
 fn lines_written_faster_than_the_log_takes_them_are_lost_and_counted_in_the_next_diagnostic() {
     each_seed(async || {
-        let probing = r#"
-[apps.probe]
-hosts = ["guest"]
-hostnames = []
-"#;
-        let sim = Sim::builder(&format!("{LOCKET}{probing}"))
+        let sim = Sim::builder(with(&["probe"], &[GUEST]))
             .app("github:test/probe", "probe", PLAIN)
             .start()
             .await;
@@ -622,18 +617,15 @@ hostnames = []
 #[test]
 fn a_log_store_that_does_not_open_is_not_running_until_it_opens() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let guest = sim.host(&GUEST);
         let store = guest.directories().state.join(native::LOG);
         drop(std::fs::remove_dir_all(&store));
         std::fs::write(&store, b"").expect("a file where the store's directory is");
-        let builder = "platform = \"aarch64-linux\"\nroles = [\"builder\"]";
-        let logs = LOCKET.replace(
-            builder,
-            &builder.replace(r#""builder""#, r#""builder", "log""#),
-        );
-        assert_ne!(logs, LOCKET, "the guest's roles are rewritten");
-        sim.write("locket.toml", &logs).await;
+        sim.configure(|locket| {
+            let guest = locket.hosts.get_mut(&GUEST).expect("guest");
+            guest.roles.insert(Role::Log);
+        });
         let log = placed(native::LOG, GUEST);
         let opened = async {
             let failed = state(&sim, &log, |state| matches!(state, State::Restarting(_)));
@@ -651,7 +643,7 @@ fn a_log_store_that_does_not_open_is_not_running_until_it_opens() {
 #[test]
 fn a_request_to_an_unreached_host_is_answered_retry() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let guest = sim.component(&kernel(GUEST));
         assert_matches!(guest.call(&kernel(CLOUD), Declared).await, Ok(_));
         sim.partition(&GUEST, &CLOUD);
@@ -663,7 +655,7 @@ fn a_request_to_an_unreached_host_is_answered_retry() {
 #[test]
 fn a_request_before_any_declaration_is_answered_retry() {
     each_seed(async || {
-        let sim = Sim::builder(LOCKET).undeclared().start().await;
+        let sim = Sim::builder(locket()).undeclared().start().await;
         let guest = sim.component(&kernel(GUEST));
         let undeclared = guest.call(&kernel(CLOUD), Declared).await;
         assert_matches!(undeclared, Err(schema::Error::Retry(_)));
@@ -689,7 +681,7 @@ fn a_stopped_kernel_answers_its_requests_in_flight_retry() {
 /// race.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_and_its_streams_cross_iroh_whole() {
-    let sim = Sim::builder(&format!("{LOCKET}{PROVING}"))
+    let sim = Sim::builder(proving())
         .app(PROVER, "prover", PLAIN)
         .iroh()
         .start()
@@ -711,7 +703,7 @@ async fn a_message_and_its_streams_cross_iroh_whole() {
 #[test]
 fn a_host_is_reached_at_the_id_the_key_derives() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
         for host in HOSTS {
             let derived = EndpointId::from(locket.child(&host).id());
@@ -723,14 +715,9 @@ fn a_host_is_reached_at_the_id_the_key_derives() {
 #[test]
 fn a_component_folds_a_topic_as_the_kernel_does() {
     each_seed(async || {
-        let probing = r#"
-[apps.probe]
-hosts = ["cloud"]
-hostnames = []
-"#;
         let topic = Certificate::TOPIC;
         let reads = format!("{PLAIN}\n[grants]\ntopics = {{ \"{topic}\" = \"read\" }}\n");
-        let sim = Sim::builder(&format!("{LOCKET}{probing}"))
+        let sim = Sim::builder(with(&["probe"], &[CLOUD]))
             .app("github:test/probe", "probe", &reads)
             .start()
             .await;
@@ -775,29 +762,17 @@ hostnames = []
 #[test]
 fn a_component_restarted_refolds_and_acts_on_the_newest_declaration() {
     each_seed(async || {
-        let logs = r#"
-[locket]
-name = "test"
-
-[hosts.guest]
-platform = "aarch64-linux"
-roles = ["builder", "log"]
-modules = ["base"]
-users = []
-
-[hosts.cloud]
-platform = "aarch64-linux"
-roles = ["log", "object"]
-modules = ["base"]
-users = []
-
-[hosts.store]
-platform = "aarch64-linux"
-roles = ["log"]
-modules = ["base"]
-users = []
-"#;
         let store = Name::from_static("store");
+        let linux = |roles: &[Role]| host(Platform::Aarch64Linux, roles.iter().copied());
+        let logs = Locket {
+            hosts: BTreeMap::from([
+                (GUEST, linux(&[Role::Builder, Role::Log])),
+                (CLOUD, linux(&[Role::Log, Role::Object])),
+                (store.clone(), linux(&[Role::Log])),
+            ]),
+            apps: BTreeMap::new(),
+            ..locket()
+        };
         let sim = Sim::new(logs).await;
         sim.host(&store).stop().await;
         let mut serials = Vec::new();

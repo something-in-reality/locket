@@ -9,7 +9,7 @@ use schema::nix::Stage::{Confirming, Done, Fetching, Rebooting, Switching};
 use schema::nix::{Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
 use schema::{Event as _, Name};
-use tests::{Exit, LOCKET, Op, Refusal, Sim, Verb, each_seed};
+use tests::{Exit, Op, Refusal, Sim, Verb, each_seed, locket};
 
 /// The confirm timeout configured in `nixos`'s `component.toml`.
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(600);
@@ -46,7 +46,7 @@ async fn stages(sim: &Sim, host: &Name, serial: u64) -> Vec<Stage> {
 #[test]
 fn a_switch_is_published_at_each_stage() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let guest = sim.host(&GUEST).machine();
         let started = guest.ops();
         let (deployed, switch) = switch(&sim, &GUEST).await;
@@ -68,7 +68,7 @@ fn a_switch_is_published_at_each_stage() {
 #[test]
 fn an_unconfirmed_switch_reverts_by_itself() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let guest = sim.host(&GUEST).machine();
         let old = guest.state().current;
         guest.hold();
@@ -93,7 +93,7 @@ fn an_unconfirmed_switch_reverts_by_itself() {
 #[test]
 fn a_failed_activation_is_published_with_its_result() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let guest = sim.host(&GUEST).machine();
         let old = guest.state().current;
         guest.fail();
@@ -107,7 +107,7 @@ fn a_failed_activation_is_published_with_its_result() {
 #[test]
 fn a_system_changing_linux_reboots_and_confirms() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let guest = sim.host(&GUEST).machine();
         let (from, started) = (guest.state().boot_id, guest.ops());
         let new = sim.nix().change(&GUEST);
@@ -131,7 +131,7 @@ fn a_system_changing_linux_reboots_and_confirms() {
 #[test]
 fn a_boot_that_fails_falls_back_and_is_published() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let guest = sim.host(&GUEST).machine();
         let old = guest.state().current;
         guest.fail_boots();
@@ -152,7 +152,7 @@ fn a_boot_that_fails_falls_back_and_is_published() {
 #[test]
 fn a_host_already_running_its_system_switches_without_activating() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let guest = sim.host(&GUEST).machine();
         let started = guest.ops();
         sim.nix().change(&CLOUD);
@@ -166,7 +166,7 @@ fn a_host_already_running_its_system_switches_without_activating() {
 #[test]
 fn a_restarted_nixos_resumes_its_switch() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let host = sim.host(&GUEST);
         let guest = host.machine();
         guest.hold();
@@ -189,7 +189,7 @@ fn a_restarted_nixos_resumes_its_switch() {
 #[test]
 fn a_mac_switches_with_no_rollback_timer() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let (deployed, switch) = switch(&sim, &LAPTOP).await;
         assert_matches!(deployed, Ok(Exit::Converged));
         assert_eq!(switch.stage, Done(Ok(())));
@@ -201,7 +201,7 @@ fn a_mac_switches_with_no_rollback_timer() {
 #[test]
 fn a_host_with_no_system_fetches_its_apps_and_runs_its_image() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let cloud = sim.host(&CLOUD);
         let image = cloud.machine().state().current;
         let serial = sim.declaration().serial + 1;
@@ -225,7 +225,7 @@ fn a_host_with_no_system_fetches_its_apps_and_runs_its_image() {
 #[test]
 fn a_builders_refusal_ends_the_switch() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let new = sim.nix().change(&GUEST);
         sim.nix().fail(&new.derivation.path);
         let deployed = sim.run(deploy()).await;
@@ -238,7 +238,7 @@ fn a_builders_refusal_ends_the_switch() {
 #[test]
 fn an_unreached_builder_leaves_the_switch_fetching() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         sim.partition(&CLOUD, &GUEST);
         sim.nix().change(&CLOUD);
         let serial = sim.declaration().serial + 1;

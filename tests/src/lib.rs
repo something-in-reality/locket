@@ -1,16 +1,16 @@
 //! A locket in one process. [`Sim`] runs the hosts' kernels on an in-memory network, driven by one
 //! seed on tokio's paused clock, with stand-ins for the systems outside the locket.
 //!
-//! A test writes its locket as files, the way a person does: `locket.toml` (the canonical one is
-//! [`LOCKET`], with its other files in `tests/locket/`), and a flake for each app, built as a
-//! kernel guest ([`Builder::app`]). The simulation starts the hosts a person installs and deploys
-//! the locket with `locket deploy --yes`, as a person does ([`Sim::new`]); alternatively, the hosts
-//! wait for a deploy that the test runs ([`Builder::undeclared`], [`Sim::deploy`]). A change is a
-//! written file ([`Sim::write`]) followed by a deploy. The command runs as a person runs it, at a
-//! terminal the test types into ([`Sim::type_line`]). Every system outside the locket is a typed
-//! stand-in that is always present: [`Nix`], each host's [`Machine`], the vendors' APIs
-//! ([`vendors`]) and the ACME directory ([`acme`]). A test changes a stand-in's state and inspects
-//! what was done; it does not install any program.
+//! A test gives its locket as nix evaluates `locket.nix` (the canonical one is [`locket`], with
+//! its other files in `tests/locket/`), and a flake for each app, built as a kernel guest
+//! ([`Builder::app`]). The simulation starts the hosts a person installs and deploys the locket
+//! with `locket deploy --yes`, as a person does ([`Sim::new`]); alternatively, the hosts wait for
+//! a deploy that the test runs ([`Builder::undeclared`], [`Sim::deploy`]). A change is an edited
+//! locket ([`Sim::configure`]) or a written file ([`Sim::write`]), followed by a deploy. The
+//! command runs as a person runs it, at a terminal the test types into ([`Sim::type_line`]). Every
+//! system outside the locket is a typed stand-in that is always present: [`Nix`], each host's
+//! [`Machine`], the vendors' APIs ([`vendors`]) and the ACME directory ([`acme`]). A test changes
+//! a stand-in's state and inspects what was done; it does not install any program.
 //!
 //! A test sends requests as a principal ([`Sim::operator`], [`Sim::component`],
 //! [`Sim::stranger`]), acts on a host as its machine ([`Sim::host`]), and reads the log
@@ -51,7 +51,7 @@ use http_body_util::Full;
 use identity::{Credential, EndpointId, Names, RelayUrl, Root, Seed};
 use kernel::{Directories, Kernel, Message, Room};
 use log::Start;
-use manifest::{Evaluation, SecretFile};
+use manifest::{Evaluation, Locket, SecretFile};
 use parking_lot::{Mutex, MutexGuard};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
@@ -83,10 +83,8 @@ use crate::programs::Programs;
 use crate::terminal::Terminal;
 use crate::vendors::{Cloudflare, Github, Google};
 
-/// The canonical locket's `locket.toml`, [`schema::test::FILE`]. It declares `laptop`, a Mac that
-/// builds; `guest`, a Linux machine that builds; and `cloud`, with the roles `log`, `object` and
-/// `edge`. The app `site` runs on `cloud` at `example.org`. Its other files are in `tests/locket/`.
-pub const LOCKET: &str = schema::test::FILE;
+/// The canonical locket, and the parts a test builds a locket of.
+pub use manifest::test::{app, host, locket, machine};
 
 /// The simulated time a wait lasts before it fails. It is twenty minutes, so a wait outlasts a
 /// deploy, which ends after ten minutes without progress.
@@ -164,7 +162,7 @@ thread_local! {
 /// #[test]
 /// fn a_rule_as_a_clause() {
 ///     tests::each_seed(async || {
-///         let sim = tests::Sim::new(tests::LOCKET).await;
+///         let sim = tests::Sim::new(tests::locket()).await;
 ///         sim.settled().await;
 ///     });
 /// }
@@ -303,7 +301,7 @@ struct App {
 /// Builds a [`Sim`].
 #[must_use]
 pub struct Builder {
-    locket: String,
+    locket: Locket,
     evaluations: Vec<(Name, Edit)>,
     written: Vec<(String, String)>,
     apps: Vec<App>,
@@ -413,10 +411,9 @@ impl Builder {
             &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("locket"),
             &files,
         );
-        std::fs::write(files.join("locket.toml"), &self.locket).expect("locket.toml");
         let ports = Ports::running();
         let release = directory.path().join("release");
-        let nix = Nix::new(files.clone());
+        let nix = Nix::new(files.clone(), self.locket.clone());
         let site = directory.path().join("sources/site");
         std::fs::create_dir_all(&site).expect("the site's source");
         std::fs::copy(
@@ -442,17 +439,16 @@ impl Builder {
         for (host, edit) in self.evaluations {
             nix.evaluate(&host, edit);
         }
-        let lockets = nix.lockets();
-        let (locket, read) = lockets.iter().next().expect("the files state a locket");
-        let stated = manifest::Locket::parse(locket, read).expect("the files state a locket");
-        let locket = stated.name.clone();
-        let mac = (stated.hosts.iter()).find(|(_, host)| host.platform == Platform::Aarch64Darwin);
+        let configured = self.locket;
+        let locket = configured.name.clone();
+        let mac =
+            (configured.hosts.iter()).find(|(_, host)| host.platform == Platform::Aarch64Darwin);
         let machine = mac.map_or(Name::from_static(OPERATOR), |(name, _)| name.clone());
-        let made: BTreeSet<Name> = (stated.hosts.iter())
+        let made: BTreeSet<Name> = (configured.hosts.iter())
             .filter(|(_, host)| host.machine.is_some())
             .map(|(name, _)| name.clone())
             .collect();
-        let every: Vec<Name> = stated.hosts.keys().cloned().collect();
+        let every: Vec<Name> = configured.hosts.keys().cloned().collect();
         let vendors = Arc::new(Vendors {
             dns: Mutex::default(),
             cloudflare: Mutex::new(Cloudflare::default()),
@@ -472,7 +468,7 @@ impl Builder {
             clock: Paused::new(EPOCH),
             nix: nix.clone(),
             vendors: Arc::clone(&vendors),
-            relay: stated.relay.clone(),
+            relay: configured.relay_url(),
         });
         nix.root(&machine, root.clone());
         let command = Command {
@@ -494,7 +490,7 @@ impl Builder {
         let accounts = accounts(&command.files);
         released(&release, ports);
         let operator = command
-            .kernel(&locket, stated.relay, &accounts, &tokens)
+            .kernel(&locket, configured.relay_url(), &accounts, &tokens)
             .await;
         let sim = Sim {
             seed,
@@ -715,11 +711,12 @@ impl Command {
         accounts: &BTreeMap<String, String>,
         tokens: &BTreeMap<Name, String>,
     ) -> Kernel {
-        let lockets = self.hosts.nix.lockets();
+        let configured = self.hosts.nix.locket();
+        let lockets = BTreeMap::from([(configured.name.clone(), configured)]);
         let accounts = accounts
             .iter()
             .map(|(path, text)| (path.as_str(), text.as_str()));
-        let files = manifest::Files::parse(&lockets, accounts, []).expect("the files");
+        let files = manifest::Files::new(lockets, accounts, []).expect("the files");
         let release = cli::Release {
             components: self.hosts.release.clone(),
         };
@@ -1013,15 +1010,15 @@ impl Attempted for Order {
 }
 
 impl Sim {
-    /// Starts the locket declared by `locket`, as [`Builder::start`] does.
-    pub async fn new(locket: &str) -> Sim {
+    /// Starts the locket `locket`, as [`Builder::start`] does.
+    pub async fn new(locket: Locket) -> Sim {
         Sim::builder(locket).start().await
     }
 
-    /// Returns the builder of the locket whose `locket.toml` is `locket`.
-    pub fn builder(locket: &str) -> Builder {
+    /// Returns the builder of the locket `locket`, its file as nix evaluates it.
+    pub fn builder(locket: Locket) -> Builder {
         Builder {
-            locket: locket.to_owned(),
+            locket,
             evaluations: Vec::new(),
             written: Vec::new(),
             apps: Vec::new(),
@@ -1088,6 +1085,11 @@ impl Sim {
     /// Returns `declaration` signed by the locket's key.
     fn sign(&self, declaration: &Declaration) -> Signed {
         Signed::sign(declaration, &self.root.child(&self.locket))
+    }
+
+    /// Edits the locket's file, as nix evaluates it, as a person edits `locket.nix`.
+    pub fn configure(&self, edit: impl FnOnce(&mut Locket)) {
+        self.hosts.nix.configure(edit);
     }
 
     /// Writes `contents` to the file `path` in the locket's directory. A `.secret` file is sealed

@@ -13,7 +13,7 @@ use schema::nix::BuildStage::{Building, Done};
 use schema::nix::{Build, BuildError, Exited, Export, Import, Requisites, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE, path};
 use schema::{Event as _, Name, Placement};
-use tests::{Exit, LOCKET, Sim, Verb, each_seed};
+use tests::{Exit, Sim, Verb, each_seed, locket};
 
 /// The component that builds, as the release names it.
 const NIX: Name = Name::from_static("nix");
@@ -61,7 +61,7 @@ async fn builds(sim: &Sim) -> Vec<Build> {
 #[test]
 fn a_derivation_is_built_once_by_the_first_builder_of_its_platform() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         switch(&sim, &CLOUD).await;
         switch(&sim, &LAPTOP).await;
         let declaration = sim.declaration();
@@ -79,7 +79,7 @@ fn a_derivation_is_built_once_by_the_first_builder_of_its_platform() {
 #[test]
 fn a_build_is_published_building_then_done() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let declaration = sim.declaration();
         let site = declaration.components[&SITE].built().expect("an app");
         let derivation = site.derivation.path.clone();
@@ -100,7 +100,7 @@ fn a_build_is_published_building_then_done() {
 #[test]
 fn a_failed_build_is_published_with_what_nix_wrote() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let new = sim.nix().change(&CLOUD);
         let derivation = new.derivation.path.clone();
         sim.nix().fail(&derivation);
@@ -124,7 +124,7 @@ fn a_failed_build_is_published_with_what_nix_wrote() {
 #[test]
 fn a_builder_that_lost_an_output_builds_it_again() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let declaration = sim.declaration();
         let system = declaration.hosts[&CLOUD].system.clone().expect("a system");
         let derivation = system.derivation.path;
@@ -145,7 +145,7 @@ fn a_builder_that_lost_an_output_builds_it_again() {
 #[test]
 fn a_host_fetches_what_it_lacks_from_its_builder() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let system = switch(&sim, &CLOUD).await.system.expect("a system");
         let builds = sim.nix().builds();
         let built_here = builds.iter().any(|(machine, _)| *machine == CLOUD);
@@ -157,7 +157,7 @@ fn a_host_fetches_what_it_lacks_from_its_builder() {
 #[test]
 fn a_builder_roots_what_it_makes_and_unroots_the_rest() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         switch(&sim, &CLOUD).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
         let declaration = sim.declaration();
@@ -174,7 +174,7 @@ fn a_builder_roots_what_it_makes_and_unroots_the_rest() {
 #[test]
 fn requisites_return_a_closure_each_path_once() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let declaration = sim.declaration();
         let site = declaration.components[&SITE].built().expect("an app");
         let system = declaration.hosts[&GUEST].system.clone().expect("a system");
@@ -194,7 +194,7 @@ fn requisites_return_a_closure_each_path_once() {
 #[test]
 fn an_export_writes_each_path_after_its_references() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let declaration = sim.declaration();
         let site = declaration.components[&SITE].built().expect("an app");
         let system = declaration.hosts[&GUEST].system.clone().expect("a system");
@@ -221,7 +221,7 @@ fn an_export_writes_each_path_after_its_references() {
 #[test]
 fn an_import_adds_only_what_the_store_lacks() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let declaration = sim.declaration();
         let site = declaration.components[&SITE].built().expect("an app");
         let system = declaration.hosts[&GUEST].system.clone().expect("a system");

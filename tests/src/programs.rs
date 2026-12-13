@@ -80,7 +80,7 @@ impl Proc for Programs {
             "sudo",
         ];
         let sshd = ssh::sshd().display().to_string();
-        let mac = hosts.nix.stated(&self.machine).map(Class::from) == Some(Class::Darwin);
+        let mac = hosts.nix.configured(&self.machine).map(Class::from) == Some(Class::Darwin);
         let hypervisor = command.program == HYPERVISOR && mac;
         if !known.contains(&command.program.as_str()) && command.program != sshd && !hypervisor {
             return Err(io::ErrorKind::NotFound.into());

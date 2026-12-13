@@ -3,21 +3,22 @@
 //! hosts from the log.
 
 use std::assert_matches;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use http::Method;
-use manifest::Bucket;
-use schema::declaration::Signed;
+use manifest::{Bucket, Locket, Role};
+use schema::declaration::{Platform, Signed};
 use schema::kernel::{Declare, Status};
 use schema::log::Record;
 use schema::native;
 use schema::nix::Switch;
-use schema::test::{CLOUD, GUEST, LAPTOP};
-use schema::{Event as _, Name, Placement};
+use schema::test::{CLOUD, GUEST, HOSTNAME, LAPTOP};
+use schema::{Event as _, Hostname, Name, Placement};
 use serde_json::json;
-use tests::{Exit, LOCKET, Op, Refusal, Sim, Verb, each_seed, expect};
+use tests::{Exit, Op, Refusal, Sim, Verb, app, each_seed, expect, host, locket, machine};
 
-/// The canonical locket's hosts, as `LOCKET` lists them.
+/// The canonical locket's hosts.
 const HOSTS: [Name; 3] = [LAPTOP, GUEST, CLOUD];
 
 /// The ten minutes from the design: a deploy that sees no progress for this long ends
@@ -28,115 +29,45 @@ const TEN_MINUTES: Duration = Duration::from_secs(600);
 /// where the project creates a host's buckets.
 const BUCKETS: &str = "[buckets]\nlocation = \"australia-southeast1\"\n";
 
-/// The canonical locket with the relay `relay.example.org`, which issues the tokens that bucket
-/// access is federated from.
-const RELAYED: &str = r#"
-[locket]
-name = "test"
-relay = "relay.example.org"
+/// Returns the canonical locket with the relay `relay.example.org`, which issues the tokens that
+/// bucket access is federated from.
+fn relayed() -> Locket {
+    let mut locket = locket();
+    locket.relay = Some(Hostname::from_static("relay.example.org"));
+    locket
+}
 
-[hosts.laptop]
-platform = "aarch64-darwin"
-roles = ["builder"]
-modules = ["base"]
-users = []
+/// Returns the canonical locket with its edge, `cloud`, on a machine that a person provides.
+fn brought() -> Locket {
+    let mut locket = locket();
+    locket.hosts.get_mut(&CLOUD).expect("cloud").machine = None;
+    locket
+}
 
-[hosts.guest]
-platform = "aarch64-linux"
-roles = ["builder"]
-modules = ["base"]
-users = []
+/// Returns [`brought`] with a second app, `mirror`, at the hostname of `site`.
+fn twice() -> Locket {
+    let mut locket = brought();
+    let mirror = app([CLOUD], [HOSTNAME]);
+    locket.apps.insert(Name::from_static("mirror"), mirror);
+    locket
+}
 
-[hosts.cloud]
-platform = "aarch64-linux"
-machine = { google-cloud = { account = "acme", zone = "australia-southeast1-b", machine-type = "c4a-standard-1" } }
-roles = ["log", "object", "edge"]
-modules = ["base"]
-users = []
-
-[apps.site]
-hosts = ["cloud"]
-hostnames = ["example.org"]
-"#;
-
-/// The canonical locket with its edge, `cloud`, on a machine that a person provides.
-const BROUGHT: &str = r#"
-[locket]
-name = "test"
-
-[hosts.laptop]
-platform = "aarch64-darwin"
-roles = ["builder"]
-modules = ["base"]
-users = []
-
-[hosts.guest]
-platform = "aarch64-linux"
-roles = ["builder"]
-modules = ["base"]
-users = []
-
-[hosts.cloud]
-platform = "aarch64-linux"
-roles = ["log", "object", "edge"]
-modules = ["base"]
-users = []
-
-[apps.site]
-hosts = ["cloud"]
-hostnames = ["example.org"]
-"#;
-
-/// The canonical locket with a second app, `mirror`, at the hostname of `site`.
-const TWICE: &str = r#"
-[locket]
-name = "test"
-
-[hosts.laptop]
-platform = "aarch64-darwin"
-roles = ["builder"]
-modules = ["base"]
-users = []
-
-[hosts.guest]
-platform = "aarch64-linux"
-roles = ["builder"]
-modules = ["base"]
-users = []
-
-[hosts.cloud]
-platform = "aarch64-linux"
-roles = ["log", "object", "edge"]
-modules = ["base"]
-users = []
-
-[apps.site]
-hosts = ["cloud"]
-hostnames = ["example.org"]
-
-[apps.mirror]
-hosts = ["cloud"]
-hostnames = ["example.org"]
-"#;
-
-/// A locket of a Mac, `laptop`, and its guest, `vm`, which the Mac's hypervisor creates.
-const GUESTED: &str = r#"
-[locket]
-name = "test"
-
-[hosts.laptop]
-platform = "aarch64-darwin"
-roles = ["builder"]
-modules = ["base"]
-users = []
-
-[hosts.vm]
-platform = "aarch64-linux"
-machine = { hypervisor = { host = "laptop", memory = "4GiB", disk = "20GiB" } }
-roles = ["log", "object", "builder"]
-modules = ["base"]
-users = []
-"#;
+/// Returns a locket of a Mac, `laptop`, and its guest, `vm`, which the Mac's hypervisor creates.
+fn guested() -> Locket {
+    let mut vm = host(
+        Platform::Aarch64Linux,
+        [Role::Log, Role::Object, Role::Builder],
+    );
+    vm.machine = Some(machine(json!({ "hypervisor": {
+        "host": "laptop", "memory": "4GiB", "disk": "20GiB",
+    }})));
+    let laptop = host(Platform::Aarch64Darwin, [Role::Builder]);
+    Locket {
+        hosts: BTreeMap::from([(LAPTOP, laptop), (Name::from_static("vm"), vm)]),
+        apps: BTreeMap::new(),
+        ..locket()
+    }
+}
 
 /// Returns `locket deploy`, with `--yes` if `yes` is true.
 fn deploy(yes: bool) -> Verb {
@@ -169,7 +100,7 @@ async fn outside(sim: &Sim) -> Outside {
 #[test]
 fn nothing_outside_the_locket_changes_before_consent() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let started = outside(&sim).await;
         sim.nix().change(&GUEST);
         let diff = sim.run(Verb::Diff { locket: None }).await;
@@ -181,7 +112,7 @@ fn nothing_outside_the_locket_changes_before_consent() {
 #[test]
 fn a_refusal_changes_nothing() {
     each_seed(async || {
-        let sim = Sim::builder(TWICE)
+        let sim = Sim::builder(twice())
             .lock("mirror", "github:example/site")
             .undeclared()
             .start()
@@ -207,7 +138,7 @@ fn a_refusal_changes_nothing() {
 #[test]
 fn a_deploy_without_a_terminal_needs_yes() {
     each_seed(async || {
-        let sim = Sim::builder(LOCKET).undeclared().start().await;
+        let sim = Sim::builder(locket()).undeclared().start().await;
         let shown = sim.run(deploy(false)).await;
         assert_matches!(shown.exit, Err(Refusal::Unasked));
     });
@@ -216,7 +147,7 @@ fn a_deploy_without_a_terminal_needs_yes() {
 #[test]
 fn a_deploy_the_person_declines_changes_nothing() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let started = outside(&sim).await;
         sim.nix().change(&GUEST);
         sim.type_line("n");
@@ -229,7 +160,7 @@ fn a_deploy_the_person_declines_changes_nothing() {
 #[test]
 fn the_first_declaration_is_serial_one() {
     each_seed(async || {
-        let sim = Sim::builder(LOCKET).undeclared().start().await;
+        let sim = Sim::builder(locket()).undeclared().start().await;
         sim.deploy().await;
         assert_eq!(sim.declaration().serial, 1);
     });
@@ -238,7 +169,7 @@ fn the_first_declaration_is_serial_one() {
 #[test]
 fn an_unchanged_declaration_is_not_signed_again() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let signed = sim.records(&Signed::TOPIC).await;
         sim.deploy().await;
         assert_eq!(sim.records(&Signed::TOPIC).await, signed);
@@ -248,7 +179,7 @@ fn an_unchanged_declaration_is_not_signed_again() {
 #[test]
 fn a_first_deploy_hands_each_host_the_declaration() {
     each_seed(async || {
-        let sim = Sim::builder(LOCKET).undeclared().start().await;
+        let sim = Sim::builder(locket()).undeclared().start().await;
         sim.deploy().await;
         for host in HOSTS {
             let kept = sim.host(&host).declaration().map(|kept| kept.serial);
@@ -260,8 +191,12 @@ fn a_first_deploy_hands_each_host_the_declaration() {
 #[test]
 fn a_missed_first_hand_is_recovered() {
     each_seed(async || {
-        let logs = LOCKET.replace(r#"roles = ["builder"]"#, r#"roles = ["builder", "log"]"#);
-        let sim = Sim::builder(&logs).undeclared().start().await;
+        let mut logs = locket();
+        for builder in [LAPTOP, GUEST] {
+            let host = logs.hosts.get_mut(&builder).expect("a builder");
+            host.roles.insert(Role::Log);
+        }
+        let sim = Sim::builder(logs).undeclared().start().await;
         for host in [LAPTOP, GUEST] {
             sim.host(&host).stop().await;
         }
@@ -287,7 +222,7 @@ fn a_missed_first_hand_is_recovered() {
 #[test]
 fn a_failed_build_fails_the_deploy_and_switches_no_host() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let ops = HOSTS.map(|host| sim.host(&host).machine().ops());
         let new = sim.nix().change(&GUEST);
         sim.nix().fail(&new.derivation.path);
@@ -300,7 +235,7 @@ fn a_failed_build_fails_the_deploy_and_switches_no_host() {
 #[test]
 fn a_deploy_nothing_moves_for_ten_minutes_is_unfinished() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         sim.nix().change(&GUEST);
         sim.nix().hold();
         let started = tokio::time::Instant::now();
@@ -313,7 +248,7 @@ fn a_deploy_nothing_moves_for_ten_minutes_is_unfinished() {
 #[test]
 fn one_deploy_runs_at_a_time_on_a_machine() {
     each_seed(async || {
-        let sim = Sim::builder(LOCKET).undeclared().start().await;
+        let sim = Sim::builder(locket()).undeclared().start().await;
         let (first, second) = tokio::join!(sim.run(deploy(true)), sim.run(deploy(true)));
         assert_matches!(
             (first.exit, second.exit),
@@ -326,7 +261,7 @@ fn one_deploy_runs_at_a_time_on_a_machine() {
 #[test]
 fn a_deploy_after_another_published_is_superseded() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let serial = sim.declaration().serial;
         let guest = sim.host(&GUEST);
         guest.stop().await;
@@ -349,7 +284,7 @@ fn a_deploy_after_another_published_is_superseded() {
 #[test]
 fn the_command_learns_from_the_hosts_a_declaration_handed_to_them_alone() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let running = sim.declaration().serial + 1;
         let handed = sim.unstated(|declaration| declaration.serial = running);
         for host in HOSTS {
@@ -368,7 +303,7 @@ fn the_command_learns_from_the_hosts_a_declaration_handed_to_them_alone() {
 #[test]
 fn the_plan_shows_every_grant_and_each_providers_changes() {
     each_seed(async || {
-        let sim = Sim::builder(LOCKET).undeclared().start().await;
+        let sim = Sim::builder(locket()).undeclared().start().await;
         let shown = sim.run(Verb::Diff { locket: None }).await;
         assert_matches!(shown.exit, Ok(Exit::Converged));
         expect![[r#"
@@ -416,7 +351,7 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
 #[test]
 fn status_shows_each_hosts_serial_and_components() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         for host in HOSTS {
             sim.ended::<Switch>(&host, 1).await;
         }
@@ -440,7 +375,7 @@ fn status_shows_each_hosts_serial_and_components() {
 #[test]
 fn a_mac_running_deploy_is_brought_in() {
     each_seed(async || {
-        let sim = Sim::builder(LOCKET).undeclared().start().await;
+        let sim = Sim::builder(locket()).undeclared().start().await;
         sim.deploy().await;
         let declaration = sim.declaration();
         let system = declaration.hosts[&LAPTOP].system.clone();
@@ -453,7 +388,7 @@ fn a_mac_running_deploy_is_brought_in() {
 #[test]
 fn a_macs_guest_is_made_by_the_deploy_that_brings_the_mac_in() {
     each_seed(async || {
-        let sim = Sim::builder(GUESTED).undeclared().start().await;
+        let sim = Sim::builder(guested()).undeclared().start().await;
         let shown = sim.deploy().await;
         let line =
             r#"+ host vm: aarch64-linux on hypervisor laptop { disk = "20GiB", memory = "4GiB" }"#;
@@ -471,7 +406,7 @@ fn a_macs_guest_is_made_by_the_deploy_that_brings_the_mac_in() {
 #[test]
 fn cost_notes_an_account_with_no_billing_export() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let shown = sim.run(Verb::Cost { locket: None }).await;
         assert_matches!(shown.exit, Ok(Exit::Converged));
         expect![[r#"
@@ -491,7 +426,7 @@ fn a_change_that_fails_stops_only_what_follows_from_it() {
             account: "acme".to_owned(),
             directory: "/run/buckets/backup".to_owned(),
         };
-        let sim = Sim::builder(RELAYED)
+        let sim = Sim::builder(relayed())
             .write("accounts/google-cloud/acme.toml", BUCKETS)
             .evaluate(&CLOUD, move |evaluation| {
                 evaluation.buckets.insert("backup".to_owned(), backup);
@@ -520,7 +455,7 @@ fn a_change_that_fails_stops_only_what_follows_from_it() {
 #[test]
 fn a_brought_edge_is_addressed_by_its_hand() {
     each_seed(async || {
-        let sim = Sim::builder(BROUGHT).undeclared().start().await;
+        let sim = Sim::builder(brought()).undeclared().start().await;
         sim.deploy().await;
         let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
         let address = sim.host(&CLOUD).addresses().into_iter().next();

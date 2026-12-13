@@ -3,12 +3,14 @@
 //! kept according to its topic's retention.
 
 use std::assert_matches;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use futures::StreamExt as _;
 use log::{Put, Start, When};
+use manifest::{Locket, Role};
 use schema::certificate::{Certificate, Order, OrderStage};
-use schema::declaration::{Mode, Signed};
+use schema::declaration::{Mode, Platform, Signed};
 use schema::kernel::{Diagnostic, Status};
 use schema::log::{Conflict, Item, Log as _, Subscription, Table};
 use schema::native;
@@ -16,33 +18,28 @@ use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, HOSTNAME};
 use schema::{Event as _, Name, Placement, TopicName};
 use tests::guests::test::probe::probe::Append;
-use tests::{EPOCH, LOCKET, Sim, each_seed};
+use tests::{EPOCH, Sim, app, each_seed, host, locket};
 
-/// A locket of three `log` hosts: `guest`, which builds, `cloud` and `store`.
-const LOGS: &str = r#"
-[locket]
-name = "test"
+/// Returns a locket of three `log` hosts: `guest`, which builds, `cloud` and `store`.
+fn logs() -> Locket {
+    Locket {
+        hosts: BTreeMap::from([
+            (
+                GUEST,
+                host(Platform::Aarch64Linux, [Role::Builder, Role::Log]),
+            ),
+            (
+                CLOUD,
+                host(Platform::Aarch64Linux, [Role::Log, Role::Object]),
+            ),
+            (STORE, host(Platform::Aarch64Linux, [Role::Log])),
+        ]),
+        apps: BTreeMap::new(),
+        ..locket()
+    }
+}
 
-[hosts.guest]
-platform = "aarch64-linux"
-roles = ["builder", "log"]
-modules = ["base"]
-users = []
-
-[hosts.cloud]
-platform = "aarch64-linux"
-roles = ["log", "object"]
-modules = ["base"]
-users = []
-
-[hosts.store]
-platform = "aarch64-linux"
-roles = ["log"]
-modules = ["base"]
-users = []
-"#;
-
-/// The third `log` host of [`LOGS`].
+/// The third `log` host of [`logs`].
 const STORE: Name = Name::from_static("store");
 
 /// The kernel, a native component of every host.
@@ -92,14 +89,14 @@ fn placed(component: &str, host: Name) -> Placement {
     }
 }
 
-/// Returns the `locket.toml` of the canonical locket with each of `apps`, given as its name and
-/// its hosts as TOML.
-fn with_apps(apps: &[(&str, &str)]) -> String {
-    let apps = apps
-        .iter()
-        .map(|(name, hosts)| format!("\n[apps.{name}]\nhosts = {hosts}\nhostnames = []\n"));
-    let apps: String = apps.collect();
-    format!("{LOCKET}{apps}")
+/// Returns the canonical locket with each of `apps`, given as its name and its hosts.
+fn with_apps(apps: &[(&str, &[Name])]) -> Locket {
+    let mut locket = locket();
+    for (name, hosts) in apps {
+        let name = name.parse().expect("an app's name");
+        locket.apps.insert(name, app(hosts.iter().cloned(), []));
+    }
+    locket
 }
 
 /// Returns a `component.toml` granted `topics`, each with its mode, and declaring `produced`,
@@ -147,7 +144,7 @@ async fn notes(sim: &Sim) -> Vec<(String, Option<Vec<u8>>)> {
 #[test]
 fn every_acknowledged_append_is_held_once_in_order() {
     each_seed(async || {
-        let sim = Sim::new(LOGS).await;
+        let sim = Sim::new(logs()).await;
         let ledger = sim.ledger();
         let faults = sim.faults(&[GUEST, CLOUD, STORE]);
         tokio::time::sleep(Duration::from_secs(60)).await;
@@ -159,7 +156,7 @@ fn every_acknowledged_append_is_held_once_in_order() {
 #[test]
 fn a_log_host_lost_loses_nothing() {
     each_seed(async || {
-        let sim = Sim::new(LOGS).await;
+        let sim = Sim::new(logs()).await;
         let ledger = sim.ledger();
         tokio::time::sleep(Duration::from_secs(10)).await;
         sim.host(&STORE).lose().await;
@@ -173,7 +170,7 @@ fn a_log_host_lost_loses_nothing() {
 #[test]
 fn every_host_reads_one_order() {
     each_seed(async || {
-        let sim = Sim::new(LOGS).await;
+        let sim = Sim::new(logs()).await;
         let ledger = sim.ledger();
         let faults = sim.faults(&[GUEST, CLOUD, STORE]);
         tokio::time::sleep(Duration::from_secs(30)).await;
@@ -199,7 +196,7 @@ fn every_host_reads_one_order() {
 #[test]
 fn a_read_sees_every_acknowledged_append() {
     each_seed(async || {
-        let sim = Sim::new(LOGS).await;
+        let sim = Sim::new(logs()).await;
         for (a, b) in [(GUEST, CLOUD), (CLOUD, STORE), (STORE, GUEST)] {
             let line = line(b.as_str());
             let lines = sim.component(&kernel(a)).log().topic::<Diagnostic>();
@@ -215,7 +212,7 @@ fn a_read_sees_every_acknowledged_append() {
 #[test]
 fn a_conflict_names_the_keys_newest_offset() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let log = sim.operator().log();
         let put = note("a", Some(vec![1]));
         let append = async |put: Put| log.append(vec![put]).await.expect("appended");
@@ -235,7 +232,7 @@ fn a_conflict_names_the_keys_newest_offset() {
 #[test]
 fn a_batch_is_appended_whole_or_not_at_all() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let log = sim.operator().log();
         let (a, b) = (note("a", Some(vec![1])), note("b", Some(vec![1])));
         let appended = log.append(vec![b.clone()]).await.expect("appended");
@@ -250,9 +247,9 @@ fn a_batch_is_appended_whole_or_not_at_all() {
 #[test]
 fn a_topic_is_read_and_written_only_as_granted() {
     each_seed(async || {
-        let cloud = r#"["cloud"]"#;
+        let cloud: &[Name] = &[CLOUD];
         let apps = [("reader", cloud), ("writer", cloud), ("neither", cloud)];
-        let sim = Sim::builder(&with_apps(&apps))
+        let sim = Sim::builder(with_apps(&apps))
             .app(
                 "github:test/reader",
                 "probe",
@@ -312,7 +309,7 @@ fn a_topic_is_read_and_written_only_as_granted() {
 #[test]
 fn a_keys_newest_event_is_its_value_and_a_removal_unbinds_it() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let log = sim.operator().log();
         let (one, two) = (note("a", Some(vec![1])), note("a", Some(vec![2])));
         let appended = log.append(vec![one, two]).await.expect("appended");
@@ -340,7 +337,7 @@ fn a_keys_newest_event_is_its_value_and_a_removal_unbinds_it() {
 #[test]
 fn an_event_with_no_key_is_the_empty_keys() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let line = line("a line");
         let diagnostics = sim.operator().log().topic::<Diagnostic>();
         let offset = diagnostics.publish(&line).await.expect("appended");
@@ -353,7 +350,7 @@ fn an_event_with_no_key_is_the_empty_keys() {
 #[test]
 fn offsets_are_one_sequence_across_topics() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let note = note("a", Some(vec![1]));
         let other = Put {
             topic: OTHER,
@@ -375,7 +372,7 @@ fn offsets_are_one_sequence_across_topics() {
 fn each_event_is_stamped_with_its_author_and_the_logs_time() {
     each_seed(async || {
         let writes = granted(&[(&NOTES, Mode::Write)], STATED);
-        let sim = Sim::builder(&with_apps(&[("writer", r#"["cloud"]"#)]))
+        let sim = Sim::builder(with_apps(&[("writer", &[CLOUD])]))
             .app("github:test/writer", "web", &writes)
             .start()
             .await;
@@ -403,7 +400,7 @@ fn each_event_is_stamped_with_its_author_and_the_logs_time() {
 #[test]
 fn a_subscription_yields_the_topic_as_it_stood_then_a_bookmark_then_each_batch() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let log = sim.operator().log();
         let put = note("a", Some(vec![1]));
         let held = log.append(vec![put.clone(), put.clone()]).await;
@@ -425,7 +422,7 @@ fn a_subscription_yields_the_topic_as_it_stood_then_a_bookmark_then_each_batch()
 #[test]
 fn a_newest_subscription_never_yields_an_event_its_batch_replaces() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let log = sim.operator().log();
         let put = |key: &str, value| note(key, Some(vec![value]));
         let held = vec![put("a", 1), put("b", 1), put("a", 2)];
@@ -464,7 +461,7 @@ fn a_fold_resumed_after_any_offset_equals_the_fold_from_the_start() {
                 &[(&NOTES, Mode::Read)],
                 &format!("\n[topics.\"{NOTES}\"]\n{keep}\n"),
             );
-            let sim = Sim::builder(&with_apps(&[("reader", r#"["guest"]"#)]))
+            let sim = Sim::builder(with_apps(&[("reader", &[GUEST])]))
                 .app("github:test/reader", "probe", &reads)
                 .start()
                 .await;
@@ -506,7 +503,7 @@ fn a_fold_resumed_after_any_offset_equals_the_fold_from_the_start() {
 #[test]
 fn a_subscription_outlasts_the_loss_of_a_log_host_without_a_repeat() {
     each_seed(async || {
-        let sim = Sim::new(LOGS).await;
+        let sim = Sim::new(logs()).await;
         let log = sim.operator().log();
         let items = log.subscribe(&Diagnostic::TOPIC, None, Start::All).await;
         let mut items = items.expect("admitted");
@@ -535,7 +532,7 @@ fn a_subscription_outlasts_the_loss_of_a_log_host_without_a_repeat() {
 fn a_subscription_ends_rejected_once_its_grant_is_withdrawn() {
     each_seed(async || {
         let reads = granted(&[(&NOTES, Mode::Read)], STATED);
-        let sim = Sim::builder(&with_apps(&[("reader", r#"["cloud"]"#)]))
+        let sim = Sim::builder(with_apps(&[("reader", &[CLOUD])]))
             .app("github:test/reader", "probe", &reads)
             .app("github:test/unread", "probe", PLAIN)
             .start()
@@ -560,7 +557,7 @@ fn a_subscription_ends_rejected_once_its_grant_is_withdrawn() {
 #[test]
 fn an_append_is_folded_once_the_table_reaches_its_offset() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let log = sim.operator().log();
         let notes = Subscription::new(&log, &NOTES, None, Start::Newest).await;
         let mut notes = notes.expect("admitted");
@@ -576,7 +573,7 @@ fn an_append_is_folded_once_the_table_reaches_its_offset() {
 #[test]
 fn a_value_past_its_limit_is_rejected() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let log = sim.operator().log();
         let put = |bytes| note("a", Some(vec![0; bytes]));
         assert_matches!(log.append(vec![put(VALUE)]).await, Ok(Ok(_)));
@@ -591,7 +588,7 @@ fn a_value_past_its_limit_is_rejected() {
 /// events with `keep`, either its `retention` or `compact = true`.
 async fn keeping(keep: &str) -> Sim {
     let produces = format!("{PLAIN}\n[topics.\"{NOTES}\"]\n{keep}\n");
-    Sim::builder(&with_apps(&[("notes", r#"["cloud"]"#)]))
+    Sim::builder(with_apps(&[("notes", &[CLOUD])]))
         .app("github:test/notes", "probe", &produces)
         .start()
         .await
@@ -633,7 +630,7 @@ fn a_period_topic_drops_events_older_than_its_period() {
 #[test]
 fn a_forever_topic_keeps_every_event() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         for _ in 0..3 {
             sim.nix().change(&GUEST);
             sim.deploy().await;
@@ -657,7 +654,7 @@ fn a_forever_topic_keeps_every_event() {
 #[test]
 fn only_the_first_declaration_begins_a_log() {
     each_seed(async || {
-        let sim = Sim::builder(LOGS).undeclared().start().await;
+        let sim = Sim::builder(logs()).undeclared().start().await;
         let status = sim.component(&kernel(GUEST)).log().topic::<Status>();
         let unanswered = tokio::time::timeout(ELECTED, status.get(&GUEST)).await;
         assert!(unanswered.is_err(), "no log answers within {ELECTED:?}");
@@ -669,13 +666,11 @@ fn only_the_first_declaration_begins_a_log() {
 #[test]
 fn the_log_hosts_are_the_declarations_log_hosts() {
     each_seed(async || {
-        let sim = Sim::new(LOGS).await;
-        let two = LOGS.replace(
-            "[hosts.store]\nplatform = \"aarch64-linux\"\nroles = [\"log\"]",
-            "[hosts.store]\nplatform = \"aarch64-linux\"\nroles = []",
-        );
-        assert_ne!(two, LOGS, "the store's roles are rewritten");
-        sim.write("locket.toml", &two).await;
+        let sim = Sim::new(logs()).await;
+        sim.configure(|locket| {
+            let store = locket.hosts.get_mut(&STORE).expect("the store");
+            store.roles.remove(&Role::Log);
+        });
         sim.deploy().await;
         tokio::time::sleep(ELECTED).await;
         sim.host(&GUEST).stop().await;
@@ -684,7 +679,7 @@ fn the_log_hosts_are_the_declarations_log_hosts() {
         let line = line("");
         assert_matches!(cloud.publish(&line).await, Err(log::Error::Unavailable(_)));
         sim.host(&GUEST).start().await;
-        sim.write("locket.toml", LOGS).await;
+        sim.configure(|locket| *locket = logs());
         sim.deploy().await;
         tokio::time::sleep(ELECTED).await;
         sim.host(&GUEST).stop().await;
@@ -696,7 +691,7 @@ fn the_log_hosts_are_the_declarations_log_hosts() {
 #[test]
 fn the_logs_protocol_is_admitted_from_members_alone() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let member = sim.component(&kernel(GUEST)).log().topic::<Status>();
         let stranger = sim.stranger().await;
         let stranger = stranger.log().topic::<Status>();
@@ -717,7 +712,7 @@ fn the_logs_protocol_is_admitted_from_members_alone() {
 /// on `guest`, and returns the probe's placement on each.
 async fn writer(topics: &[TopicName]) -> (Sim, [Placement; 2]) {
     let topics: Vec<(&TopicName, Mode)> = topics.iter().map(|topic| (topic, Mode::Write)).collect();
-    let sim = Sim::builder(&with_apps(&[("writer", r#"["cloud", "guest"]"#)]))
+    let sim = Sim::builder(with_apps(&[("writer", &[CLOUD, GUEST])]))
         .app("github:test/writer", "probe", &granted(&topics, ""))
         .start()
         .await;

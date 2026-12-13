@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use manifest::Bucket;
-use schema::Name;
+use manifest::{Bucket, Locket};
 use schema::test::{CLOUD, GUEST};
+use schema::{Hostname, Name};
 use tests::vendors::PROJECT;
-use tests::{Builder, LOCKET, Sim, each_seed};
+use tests::{Builder, Sim, each_seed, locket};
 
 /// The directory `secrets` is granted, as configured in its `component.toml`.
 const RUN_SECRETS: &str = "run/secrets";
@@ -35,10 +35,10 @@ const BUCKETS: &str = "[buckets]\nlocation = \"australia-southeast1\"\n";
 /// The project number of the Google stand-in's project, which IAM uses to name it.
 const NUMBER: &str = "123456789";
 
-/// Returns a builder of [`LOCKET`] in which `cloud` reads the module secret `resend-key`, sealed
+/// Returns a builder of the canonical locket in which `cloud` reads the module secret `resend-key`, sealed
 /// as `re_1`, and alice's `token`, sealed as `alice_1`.
 fn secrets() -> Builder {
-    Sim::builder(LOCKET)
+    Sim::builder(locket())
         .write(RESEND_KEY, "re_1")
         .write(ALICE_TOKEN, "alice_1")
         .evaluate(&CLOUD, |evaluation| {
@@ -123,13 +123,16 @@ fn a_host_lacks_a_setting_sealed_to_another() {
 #[test]
 fn a_buckets_token_file_is_kept_fresh() {
     each_seed(async || {
-        let relayed = LOCKET.replacen("[locket]\n", "[locket]\nrelay = \"relay.example.org\"\n", 1);
+        let relayed = Locket {
+            relay: Some(Hostname::from_static("relay.example.org")),
+            ..locket()
+        };
         let backups = Bucket {
             vendor: Name::from_static("google-cloud"),
             account: PROJECT.to_owned(),
             directory: "/run/buckets/backups".to_owned(),
         };
-        let sim = Sim::builder(&relayed)
+        let sim = Sim::builder(relayed)
             .write(&format!("accounts/google-cloud/{PROJECT}.toml"), BUCKETS)
             .evaluate(&CLOUD, move |evaluation| {
                 evaluation.buckets.insert("backups".to_owned(), backups);

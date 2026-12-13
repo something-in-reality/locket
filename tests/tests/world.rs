@@ -8,13 +8,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
+use manifest::Locket;
 use schema::declaration::{Declaration, World};
 use schema::kernel::{Declare, Ended, State};
 use schema::native;
 use schema::test::GUEST;
 use schema::{Name, Placement};
 use tests::guests::test::probe::probe::{Allocate, Arguments, Now, Random, Settings};
-use tests::{LOCKET, Sim, each_seed};
+use tests::{Sim, app, each_seed, locket};
 
 /// The directory, below a host's root, where the guest `run` appends a line on each run, as
 /// defined in `tests/guests/run`.
@@ -44,9 +45,12 @@ memory = "64 MiB"
 filesystem = { "/data" = "write" }
 "#;
 
-/// Returns the `locket.toml` of the canonical locket with the app `name` on `guest`.
-fn with_app(name: &str) -> String {
-    format!("{LOCKET}\n[apps.{name}]\nhosts = [\"guest\"]\nhostnames = []\n")
+/// Returns the canonical locket with the app `name` on `guest`.
+fn with_app(name: &str) -> Locket {
+    let mut locket = locket();
+    let name = name.parse().expect("an app's name");
+    locket.apps.insert(name, app([GUEST], []));
+    locket
 }
 
 /// Returns the component `component` on `guest`.
@@ -60,7 +64,7 @@ fn placed(component: &str) -> Placement {
 /// Starts the canonical locket with the app `probe` on `guest`, whose `component.toml` is
 /// `component`. Returns the simulation and the probe.
 async fn probed(component: &str) -> (Sim, Placement) {
-    let sim = Sim::builder(&with_app("probe"))
+    let sim = Sim::builder(with_app("probe"))
         .app("github:test/probe", "probe", component)
         .start()
         .await;
@@ -171,7 +175,7 @@ fn an_instance_is_bounded_by_its_memory() {
 /// with `github:test/run-again` also declared. Each flake is the guest `run` granted `/data`,
 /// which exists on the host's disk.
 async fn running() -> Sim {
-    let sim = Sim::builder(&with_app("run"))
+    let sim = Sim::builder(with_app("run"))
         .app("github:test/run", "run", RUNS)
         .app("github:test/run-again", "run", RUNS)
         .undeclared()
@@ -214,7 +218,7 @@ fn a_run_component_runs_again_when_its_statement_changes() {
 #[test]
 fn an_app_of_wasi_alone_runs_unchanged() {
     each_seed(async || {
-        let sim = Sim::new(LOCKET).await;
+        let sim = Sim::new(locket()).await;
         let request = http::Request::get("https://example.org/").body(bytes::Bytes::new());
         let response = sim.https(request.expect("a request")).await;
         assert_eq!(response.status(), http::StatusCode::OK);

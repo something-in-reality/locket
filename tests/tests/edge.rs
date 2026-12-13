@@ -13,7 +13,7 @@ use futures::StreamExt as _;
 use http::header::{FORWARDED, HOST, LOCATION};
 use http::{Method, Request, StatusCode};
 use identity::EndpointId;
-use manifest::HostnameOption;
+use manifest::{HostnameOption, Locket, Role};
 use proxy_header::{ProxiedAddress, ProxyHeader, Tlv};
 use schema::certificate::{Certificate, Key, Order, OrderStage};
 use schema::declaration::Setting;
@@ -22,67 +22,34 @@ use schema::log::{Item, Start};
 use schema::test::{CLOUD, GUEST, HOSTNAME};
 use schema::{Event as _, Hostname, Name};
 use tests::acme::{self, First};
-use tests::{Exit, LOCKET, Sim, Tcp, Verb, each_seed};
+use tests::{Exit, Sim, Tcp, Verb, each_seed, locket};
 
-/// The canonical locket with the relay [`RELAY`].
-const RELAYED: &str = r#"
-[locket]
-name = "test"
-relay = "relay.example.org"
+/// Returns the canonical locket with its edge, `cloud`, on a machine that a person provides, and
+/// the relay [`RELAY`].
+fn relayed() -> Locket {
+    let mut locket = brought();
+    locket.relay = Some(RELAY);
+    locket
+}
 
-[hosts.laptop]
-platform = "aarch64-darwin"
-roles = ["builder"]
-modules = ["base"]
-users = []
-
-[hosts.guest]
-platform = "aarch64-linux"
-roles = ["builder"]
-modules = ["base"]
-users = []
-
-[hosts.cloud]
-platform = "aarch64-linux"
-roles = ["log", "object", "edge"]
-modules = ["base"]
-users = []
-
-[apps.site]
-hosts = ["cloud"]
-hostnames = ["example.org"]
-"#;
-
-/// The relay's hostname, as configured in [`RELAYED`].
+/// The relay's hostname, as configured in [`relayed`].
 const RELAY: Hostname = Hostname::from_static("relay.example.org");
 
-/// The canonical locket with `guest` as a second edge.
-const EDGES: &str = r#"
-[locket]
-name = "test"
+/// Returns the canonical locket with its edge, `cloud`, on a machine that a person provides, and
+/// `guest` as a second edge.
+fn edges() -> Locket {
+    let mut locket = brought();
+    let guest = locket.hosts.get_mut(&GUEST).expect("guest");
+    guest.roles.insert(Role::Edge);
+    locket
+}
 
-[hosts.laptop]
-platform = "aarch64-darwin"
-roles = ["builder"]
-modules = ["base"]
-users = []
-
-[hosts.guest]
-platform = "aarch64-linux"
-roles = ["builder", "edge"]
-modules = ["base"]
-users = []
-
-[hosts.cloud]
-platform = "aarch64-linux"
-roles = ["log", "object", "edge"]
-modules = ["base"]
-users = []
-
-[apps.site]
-hosts = ["cloud"]
-hostnames = ["example.org"]
-"#;
+/// Returns the canonical locket with its edge, `cloud`, on a machine that a person provides.
+fn brought() -> Locket {
+    let mut locket = locket();
+    locket.hosts.get_mut(&CLOUD).expect("cloud").machine = None;
+    locket
+}
 
 /// The component that serves the edge.
 const REVERSE_PROXY: Name = Name::from_static("reverse-proxy");
@@ -107,7 +74,7 @@ fn deploy() -> Verb {
 /// Starts the locket `locket` with each entry of `modules` declared by the modules of its host.
 /// Each entry is the host, the hostname, its public port, and the port on the host it forwards
 /// to.
-async fn edge(locket: &str, modules: &[(Name, &'static str, u16, u16)]) -> Sim {
+async fn edge(locket: Locket, modules: &[(Name, &'static str, u16, u16)]) -> Sim {
     let mut builder = Sim::builder(locket);
     for (host, name, public, port) in modules.iter().cloned() {
         builder = builder.evaluate(&host, move |evaluation| {
@@ -157,7 +124,7 @@ fn proxied(client: &Tcp, name: &str, bytes: &[u8]) -> Vec<u8> {
 #[test]
 fn an_apps_hostname_is_served_over_https() {
     each_seed(async || {
-        let sim = edge(LOCKET, &[]).await;
+        let sim = edge(locket(), &[]).await;
         let tls = terminated(&sim).await;
         let issued = acme::leaf(&sim.acme().issued()[0]);
         assert_eq!(tls.presented(), Some(&issued));
@@ -170,7 +137,7 @@ fn an_apps_hostname_is_served_over_https() {
 #[test]
 fn a_certificate_is_published_per_edge_and_name() {
     each_seed(async || {
-        let sim = edge(LOCKET, &[]).await;
+        let sim = edge(locket(), &[]).await;
         let certificate = certified(&sim, &CLOUDS).await;
         assert_eq!(
             sim.table::<Certificate>().await,
@@ -182,7 +149,7 @@ fn a_certificate_is_published_per_edge_and_name() {
 #[test]
 fn a_certificate_is_ordered_once() {
     each_seed(async || {
-        let sim = edge(LOCKET, &[]).await;
+        let sim = edge(locket(), &[]).await;
         let chain = certified(&sim, &CLOUDS).await.chain;
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(sim.acme().issued(), [chain]);
@@ -192,7 +159,7 @@ fn a_certificate_is_ordered_once() {
 #[test]
 fn a_certificate_with_a_third_left_is_ordered_again() {
     each_seed(async || {
-        let sim = Sim::builder(LOCKET).acme(First::Ending).start().await;
+        let sim = Sim::builder(locket()).acme(First::Ending).start().await;
         let renewed = async || {
             let tls = sim.tcp(443).await.tls(HOSTNAME.as_str()).await.ok()?;
             let issued = sim.acme().issued();
@@ -206,7 +173,7 @@ fn a_certificate_with_a_third_left_is_ordered_again() {
 #[test]
 fn an_order_serves_the_chain_it_replaces() {
     each_seed(async || {
-        let sim = Sim::builder(LOCKET)
+        let sim = Sim::builder(locket())
             .acme(First::Ending)
             .undeclared()
             .start()
@@ -232,7 +199,7 @@ fn an_order_serves_the_chain_it_replaces() {
 #[test]
 fn http_redirects_to_https() {
     each_seed(async || {
-        let sim = edge(LOCKET, &[]).await;
+        let sim = edge(locket(), &[]).await;
         let request = Request::get("/a?b")
             .header(HOST, HOSTNAME.as_str())
             .body(Bytes::new());
@@ -246,7 +213,7 @@ fn http_redirects_to_https() {
 fn a_modules_hostname_is_forwarded_behind_a_proxy_header() {
     each_seed(async || {
         let [public, port, ..] = tests::ports();
-        let sim = edge(LOCKET, &[(CLOUD, MAIL, public, port)]).await;
+        let sim = edge(locket(), &[(CLOUD, MAIL, public, port)]).await;
         let (mut backend, mut client) = tokio::join!(sim.backend(port), sim.tcp(public));
         client.write(b"EHLO").await;
         let sent = proxied(&client, MAIL, b"EHLO");
@@ -259,7 +226,7 @@ fn names_sharing_a_port_are_forwarded_by_their_client_hello() {
     each_seed(async || {
         let [public, port, other, _] = tests::ports();
         let modules = [(CLOUD, MAIL, public, other), (CLOUD, IMAP, public, port)];
-        let sim = edge(LOCKET, &modules).await;
+        let sim = edge(locket(), &modules).await;
         let hello = acme::client_hello(IMAP);
         let connected = async {
             let mut client = sim.tcp(public).await;
@@ -276,7 +243,7 @@ fn names_sharing_a_port_are_forwarded_by_their_client_hello() {
 fn a_modules_hostname_on_another_host_is_carried_by_connect() {
     each_seed(async || {
         let [public, port, ..] = tests::ports();
-        let sim = edge(LOCKET, &[(GUEST, MAIL, public, port)]).await;
+        let sim = edge(locket(), &[(GUEST, MAIL, public, port)]).await;
         let (mut backend, mut client) = tokio::join!(sim.backend(port), sim.tcp(public));
         client.write(b"EHLO").await;
         let sent = proxied(&client, MAIL, b"EHLO");
@@ -308,7 +275,7 @@ async fn diagnosed(sim: &Sim, public: u16) -> Vec<String> {
 fn a_modules_port_that_does_not_listen_writes_a_diagnostic() {
     each_seed(async || {
         let [public, port, ..] = tests::ports();
-        let sim = edge(LOCKET, &[(CLOUD, MAIL, public, port)]).await;
+        let sim = edge(locket(), &[(CLOUD, MAIL, public, port)]).await;
         let lines = diagnosed(&sim, public).await;
         assert_eq!(lines.len(), 1, "{lines:?}");
     });
@@ -318,7 +285,7 @@ fn a_modules_port_that_does_not_listen_writes_a_diagnostic() {
 fn a_client_that_closes_without_a_byte_writes_no_diagnostic() {
     each_seed(async || {
         let [public, port, ..] = tests::ports();
-        let sim = edge(LOCKET, &[(CLOUD, MAIL, public, port)]).await;
+        let sim = edge(locket(), &[(CLOUD, MAIL, public, port)]).await;
         drop(sim.tcp(443).await);
         let lines = diagnosed(&sim, public).await;
         assert_eq!(lines.len(), 1, "{lines:?}");
@@ -329,7 +296,7 @@ fn a_client_that_closes_without_a_byte_writes_no_diagnostic() {
 fn a_client_that_sends_no_client_hello_writes_no_diagnostic() {
     each_seed(async || {
         let [public, port, ..] = tests::ports();
-        let sim = edge(LOCKET, &[(CLOUD, MAIL, public, port)]).await;
+        let sim = edge(locket(), &[(CLOUD, MAIL, public, port)]).await;
         let mut client = sim.tcp(443).await;
         client
             .write(b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n")
@@ -344,7 +311,7 @@ fn a_client_that_sends_no_client_hello_writes_no_diagnostic() {
 fn a_validation_that_closes_after_its_handshake_writes_no_diagnostic() {
     each_seed(async || {
         let [public, port, ..] = tests::ports();
-        let sim = edge(LOCKET, &[(CLOUD, MAIL, public, port)]).await;
+        let sim = edge(locket(), &[(CLOUD, MAIL, public, port)]).await;
         certified(&sim, &CLOUDS).await;
         let lines = diagnosed(&sim, public).await;
         assert_eq!(lines.len(), 1, "{lines:?}");
@@ -364,7 +331,7 @@ fn setting(sim: &Sim, setting: &str) -> String {
 #[test]
 fn the_relays_hostname_reaches_the_relay() {
     each_seed(async || {
-        let sim = edge(RELAYED, &[]).await;
+        let sim = edge(relayed(), &[]).await;
         let key = Key {
             host: CLOUD,
             name: RELAY,
@@ -385,7 +352,7 @@ fn the_relays_hostname_reaches_the_relay() {
 #[test]
 fn the_relay_admits_the_locket_and_each_declared_host() {
     each_seed(async || {
-        let sim = edge(RELAYED, &[]).await;
+        let sim = edge(relayed(), &[]).await;
         let key = Key {
             host: CLOUD,
             name: RELAY,
@@ -421,7 +388,7 @@ async fn challenged(sim: &Sim) -> Option<[u8; 32]> {
 #[test]
 fn a_second_edge_does_not_order_a_name_in_flight() {
     each_seed(async || {
-        let sim = Sim::builder(EDGES).undeclared().start().await;
+        let sim = Sim::builder(edges()).undeclared().start().await;
         sim.acme().hold();
         assert_matches!(sim.run(deploy()).await.exit, Ok(Exit::Converged));
         let orders = sim.operator().log().topic::<Order>();
@@ -485,7 +452,7 @@ const FORGED: &str = "for=\"192.0.2.1:1\";by=\"192.0.2.2:2\"";
 fn a_clients_connect_is_refused() {
     each_seed(async || {
         let [public, port, ..] = tests::ports();
-        let sim = edge(LOCKET, &[(CLOUD, MAIL, public, port)]).await;
+        let sim = edge(locket(), &[(CLOUD, MAIL, public, port)]).await;
         let tls = terminated(&sim).await;
         let response = tls.request(connect(MAIL, public, FORGED)).await;
         assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
@@ -500,7 +467,7 @@ fn a_clients_connect_is_refused() {
 fn a_clients_forwarded_header_does_not_reach_a_modules_proxy_header() {
     each_seed(async || {
         let [public, port, ..] = tests::ports();
-        let sim = edge(LOCKET, &[(GUEST, MAIL, public, port)]).await;
+        let sim = edge(locket(), &[(GUEST, MAIL, public, port)]).await;
         let tls = terminated(&sim).await;
         let refused = tls.request(connect(MAIL, public, FORGED)).await;
         assert_eq!(refused.status(), StatusCode::METHOD_NOT_ALLOWED);

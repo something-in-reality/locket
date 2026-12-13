@@ -1,8 +1,9 @@
 //! [`Nix`]: an in-memory nix, run by every host and by the command.
 //!
-//! It evaluates the locket's files to the output of `#locket` ([`Printed`], serialized in the
-//! form `manifest` reads). Each host evaluates to the system of its generation, plus anything a
-//! test configures for its modules ([`Nix::evaluate`]). An app is the flake input of its name,
+//! It evaluates the locket's directory to the output of `#locket` ([`Printed`], serialized in the
+//! form `manifest` reads): the locket's file evaluates to the [`Locket`] a test sets
+//! ([`Nix::configure`]), and each host to the system of its generation, plus anything a test
+//! configures for its modules ([`Nix::evaluate`]). An app is the flake input of its name,
 //! which `flake.lock` locks to a flake of the form `github:<owner>/<repo>` ([`lock`]); a flake is
 //! a directory in the tree that contains its world and a built component. Each machine has a
 //! store of paths:
@@ -20,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use manifest::{Evaluation, Input, Printed, Read, System};
+use manifest::{Evaluation, Input, Locket, Printed, Role, System};
 use parking_lot::Mutex;
 use schema::Name;
 use schema::declaration::{Built, Platform};
@@ -63,6 +64,8 @@ struct App {
 struct State {
     /// The locket's directory, whose files are evaluated.
     files: PathBuf,
+    /// The locket's file, as nix evaluates it.
+    locket: Option<Locket>,
     /// Each host's evaluation, once it has been evaluated or edited.
     evaluations: BTreeMap<Name, Evaluation>,
     /// Each host's generation, which numbers its system.
@@ -95,13 +98,26 @@ struct State {
 pub struct Nix(Arc<Mutex<State>>);
 
 impl Nix {
-    /// Creates a nix that evaluates the locket's files in `files`.
-    pub(crate) fn new(files: PathBuf) -> Nix {
+    /// Creates a nix that evaluates the locket's directory `files`, whose file evaluates to
+    /// `locket`.
+    pub(crate) fn new(files: PathBuf, locket: Locket) -> Nix {
         let state = State {
             files,
+            locket: Some(locket),
             ..State::default()
         };
         Nix(Arc::new(Mutex::new(state)))
+    }
+
+    /// Edits the locket's file, as nix evaluates it.
+    pub fn configure(&self, edit: impl FnOnce(&mut Locket)) {
+        edit(self.0.lock().locket.as_mut().expect("a locket"));
+    }
+
+    /// Returns the locket's file, as nix evaluates it.
+    #[must_use]
+    pub fn locket(&self) -> Locket {
+        self.0.lock().locket.clone().expect("a locket")
     }
 
     /// Edits the evaluation of `host`: its hostnames, secrets, buckets, firewall and system.
@@ -115,7 +131,7 @@ impl Nix {
         let evaluation = evaluation(&mut state, host, platform);
         edit(evaluation);
         let system = evaluation.system.clone();
-        stated(&mut state, &system);
+        instantiate(&mut state, &system);
     }
 
     /// Changes a module of `host`, so that its next evaluation produces a new system. Returns
@@ -133,7 +149,7 @@ impl Nix {
         let evaluation = evaluation(&mut state, host, platform);
         evaluation.system = system.clone();
         let built = evaluation.built();
-        stated(&mut state, &system);
+        instantiate(&mut state, &system);
         built
     }
 
@@ -246,85 +262,60 @@ impl Nix {
         system
     }
 
-    /// Returns each locket's file as nix reads it.
+    /// Returns the output of `#locket` for the locket's directory, or nix's error for an app with
+    /// no flake input or whose input is not a known flake.
     ///
     /// # Panics
     ///
-    /// Panics if a file cannot be read or is not valid TOML.
-    pub(crate) fn lockets(&self) -> BTreeMap<String, Read> {
-        lockets(&self.0.lock().files.clone())
-    }
-
-    /// Returns the output of `#locket` for the locket's files, or nix's error for an app with no
-    /// flake input or whose input is not a known flake.
-    ///
-    /// # Panics
-    ///
-    /// Panics if a file cannot be read or is not valid TOML, or `flake.lock` is not valid JSON.
+    /// Panics if `flake.lock` is not valid JSON.
     fn printed(&self) -> Result<Printed, Output> {
-        let files = self.0.lock().files.clone();
-        let lockets = lockets(&files);
+        let (files, locket) = {
+            let state = self.0.lock();
+            (state.files.clone(), state.locket.clone().expect("a locket"))
+        };
         let inputs = inputs(&files);
-        let mut hosts = BTreeMap::new();
-        let mut apps = BTreeMap::new();
-        for (locket, read) in &lockets {
-            let table = read.stated["hosts"]
-                .as_object()
-                .cloned()
-                .unwrap_or_default();
-            let mut evaluated = BTreeMap::new();
-            let mut builders = BTreeSet::new();
-            for (host, table) in table {
-                let name: Name = host.parse().expect("a host's name");
-                let platform = table["platform"].as_str().unwrap_or_default();
-                let platform: Platform = platform.parse().expect("a platform");
-                if table["roles"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|role| role == "builder")
-                {
-                    builders.insert(platform);
-                }
-                let mut state = self.0.lock();
-                let evaluation = evaluation(&mut state, &name, platform).clone();
-                stated(&mut state, &evaluation.system);
-                evaluated.insert(host, evaluation);
-            }
-            hosts.insert(locket.clone(), evaluated);
-            let table = read.stated["apps"].as_object().cloned().unwrap_or_default();
-            let mut of = BTreeMap::new();
-            for app in table.keys() {
-                let Some(reference) = inputs.get(app) else {
-                    let message = format!("error: no flake input `{app}` for the app `{app}`");
-                    return Err(Output::failed(&message, 1));
-                };
-                let Some(flake) = self.0.lock().apps.get(reference).cloned() else {
-                    return Err(unknown(reference));
-                };
-                let name = reference.rsplit(['/', ':']).next().unwrap_or(reference);
-                let source = path(&format!("source-{name}"));
-                self.0
-                    .lock()
-                    .contents
-                    .insert(source.clone(), Content::Source(flake.source));
-                let packages = builders.iter().map(|platform| {
-                    let built = self.built(reference, *platform);
-                    let system = System {
-                        path: built.path,
-                        derivation: built.derivation.path,
-                    };
-                    (*platform, system)
-                });
-                let packages = packages.collect();
-                of.insert(app.clone(), Input { source, packages });
-            }
-            apps.insert(locket.clone(), of);
+        let mut evaluated = BTreeMap::new();
+        let builders: BTreeSet<Platform> = (locket.hosts.values())
+            .filter(|host| host.roles.contains(&Role::Builder))
+            .map(|host| host.platform)
+            .collect();
+        for (name, host) in &locket.hosts {
+            let mut state = self.0.lock();
+            let evaluation = evaluation(&mut state, name, host.platform).clone();
+            instantiate(&mut state, &evaluation.system);
+            evaluated.insert(name.clone(), evaluation);
         }
+        let mut apps = BTreeMap::new();
+        for app in locket.apps.keys() {
+            let Some(reference) = inputs.get(app.as_str()) else {
+                let message = format!("error: no flake input `{app}` for the app `{app}`");
+                return Err(Output::failed(&message, 1));
+            };
+            let Some(flake) = self.0.lock().apps.get(reference).cloned() else {
+                return Err(unknown(reference));
+            };
+            let name = reference.rsplit(['/', ':']).next().unwrap_or(reference);
+            let source = path(&format!("source-{name}"));
+            self.0
+                .lock()
+                .contents
+                .insert(source.clone(), Content::Source(flake.source));
+            let packages = builders.iter().map(|platform| {
+                let built = self.built(reference, *platform);
+                let system = System {
+                    path: built.path,
+                    derivation: built.derivation.path,
+                };
+                (*platform, system)
+            });
+            let packages = packages.collect();
+            apps.insert(app.clone(), Input { source, packages });
+        }
+        let name = locket.name.clone();
         Ok(Printed {
-            lockets,
-            hosts,
-            apps,
+            hosts: BTreeMap::from([(name.clone(), evaluated)]),
+            apps: BTreeMap::from([(name.clone(), apps)]),
+            lockets: BTreeMap::from([(name, locket)]),
         })
     }
 
@@ -612,21 +603,17 @@ impl Nix {
         )
     }
 
-    /// Returns the platform of `host` declared in the locket's files, or `None` if they do not
-    /// declare one.
-    pub(crate) fn stated(&self, host: &Name) -> Option<Platform> {
-        let printed = lockets(&self.0.lock().files.clone());
-        printed.values().find_map(|read| {
-            read.stated["hosts"][host.as_str()]["platform"]
-                .as_str()
-                .and_then(|platform| platform.parse().ok())
-        })
+    /// Returns the platform of `host` in the locket's file, or `None` if it has no such host.
+    pub(crate) fn configured(&self, host: &Name) -> Option<Platform> {
+        let state = self.0.lock();
+        let hosts = state.locket.as_ref().map(|locket| &locket.hosts);
+        hosts.and_then(|hosts| Some(hosts.get(host)?.platform))
     }
 
-    /// Returns the platform of `host` declared in the locket's files.
+    /// Returns the platform of `host` in the locket's file.
     fn platform(&self, host: &Name) -> Platform {
-        let platform = self.stated(host);
-        platform.unwrap_or_else(|| panic!("the files state no host `{host}`"))
+        let platform = self.configured(host);
+        platform.unwrap_or_else(|| panic!("the locket has no host `{host}`"))
     }
 }
 
@@ -678,7 +665,7 @@ fn evaluation<'a>(state: &'a mut State, host: &Name, platform: Platform) -> &'a 
 }
 
 /// Records the output of the derivation of `system`.
-fn stated(state: &mut State, system: &System) {
+fn instantiate(state: &mut State, system: &System) {
     state.contents.insert(system.path.clone(), Content::System);
     state
         .contents
@@ -807,67 +794,5 @@ fn read(files: &Path) -> serde_json::Value {
         Ok(text) => serde_json::from_str(&text).expect("`flake.lock` is JSON"),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::Value::Null,
         Err(error) => panic!("`flake.lock` does not read: {error}"),
-    }
-}
-
-/// Returns each locket's file in `files` as nix reads it: `locket.toml` keyed by the locket's
-/// name, and each `chain/<name>.toml` keyed by its stem.
-///
-/// # Panics
-///
-/// Panics if a file cannot be read or is not valid TOML.
-fn lockets(files: &Path) -> BTreeMap<String, Read> {
-    let read = |file: &str| -> serde_json::Value {
-        let text = std::fs::read_to_string(files.join(file))
-            .unwrap_or_else(|error| panic!("`{file}` does not read: {error}"));
-        let mut stated =
-            toml::from_str(&text).unwrap_or_else(|error| panic!("`{file}` is no TOML: {error}"));
-        machines(&mut stated);
-        stated
-    };
-    let mut lockets = BTreeMap::new();
-    if files.join("locket.toml").is_file() {
-        let stated = read("locket.toml");
-        let name = stated["locket"]["name"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        let file = "locket.toml".to_owned();
-        lockets.insert(name, Read { file, stated });
-    }
-    if let Ok(chain) = std::fs::read_dir(files.join("chain")) {
-        for entry in chain.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let stem = name.trim_end_matches(".toml").to_owned();
-            let file = format!("chain/{name}");
-            let stated = read(&file);
-            lockets.insert(stem, Read { file, stated });
-        }
-    }
-    lockets
-}
-
-/// Replaces each host's `machine` in `stated` with the machine as `nix/machine.nix` returns it:
-/// `{ vendor, account, settings }`, or `{ vendor, host, settings }` for a guest.
-fn machines(stated: &mut serde_json::Value) {
-    let hosts = stated
-        .get_mut("hosts")
-        .and_then(serde_json::Value::as_object_mut);
-    for host in hosts.into_iter().flat_map(|hosts| hosts.values_mut()) {
-        let Some(machine) = host.get_mut("machine") else {
-            continue;
-        };
-        let configured = machine
-            .as_object()
-            .and_then(|vendors| vendors.iter().next());
-        let (vendor, settings) = configured.expect("a machine names one vendor");
-        let mut settings = settings.as_object().cloned().unwrap_or_default();
-        let key = if settings.contains_key("host") {
-            "host"
-        } else {
-            "account"
-        };
-        let account = settings.remove(key).unwrap_or_default();
-        *machine = json!({ "vendor": vendor, key: account, "settings": settings });
     }
 }
