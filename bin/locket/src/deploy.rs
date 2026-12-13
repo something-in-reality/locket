@@ -3,7 +3,7 @@
 //!
 //! [`deploy()`] reads state, decides, then acts:
 //!
-//! 1. [`Declaring::read`]: nix evaluates the files once
+//! 1. [`Prepared::read`]: nix evaluates the files once
 //!    ([`Nix::evaluate`](crate::nix::Nix::evaluate)), and each app's flake. The declaration is
 //!    computed from them, the release, and the keys derived from the root key. Each host's system
 //!    and each app is a store path with the derivation that builds it, so nothing needs to be
@@ -37,7 +37,7 @@ use schema::declaration::{Component, Declaration, Platform, Signed};
 use schema::kernel::Status;
 use schema::log::Log as _;
 use schema::nix::{COPY, Import, Missing, StorePath};
-use schema::provider::{Change, Stated};
+use schema::provider::{Change, Resources};
 use schema::{Event as _, Name, Transient as _, native};
 use tokio::time::Instant;
 use tokio_util::io::ReaderStream;
@@ -46,7 +46,7 @@ use crate::line::{Line, elapsed};
 use crate::nix::Nix;
 use crate::operator::Running;
 use crate::operator::{self, ASK, BACKOFF, HANDED, Opened, ask, reached, retried};
-use crate::plan::{self, Awaiting, Plan, Planned, Providers, Stating};
+use crate::plan::{self, Awaiting, Inputs, Plan, Planned, Providers};
 use crate::watch::{self, QUIET};
 use crate::{Address, Exit, Machine, Operator, Within, darwin, key};
 
@@ -145,27 +145,27 @@ pub(crate) async fn deploy(
 ) -> Result<Exit> {
     let started = Instant::now();
     let root = key::read(machine)?;
-    let declaring = Declaring::read(&root, within, locket, machine).await?;
-    let operator = Operator::new(&root, Address::from(&declaring.opened.locket), machine);
+    let prepared = Prepared::read(&root, within, locket, machine).await?;
+    let operator = Operator::new(&root, Address::from(&prepared.opened.locket), machine);
     let _held = operator.lock()?;
-    let kernel = operator.kernel(declaring.command.clone()).await?;
+    let kernel = operator.kernel(prepared.command.clone()).await?;
     let observed = Observed::read(&operator, &kernel).await?;
-    let manifest = declaring.manifest();
-    let stating = Stating {
+    let manifest = prepared.manifest();
+    let inputs = Inputs {
         running: observed.declaration(),
-        declared: &declaring.declared,
-        keys: &declaring.keys,
+        declared: &prepared.declared,
+        keys: &prepared.keys,
         manifest: &manifest,
         held: observed.addresses(),
-        bring_in: observed.bring_in(&declaring.opened.locket, operator.machine())?,
+        bring_in: observed.bring_in(&prepared.opened.locket, operator.machine())?,
         holding: observed.holding(),
     };
     let providers = Providers {
         kernel: &kernel,
-        command: &declaring.command,
-        accounts: &declaring.opened.directory.files.accounts,
+        command: &prepared.command,
+        accounts: &prepared.opened.directory.files.accounts,
     };
-    let plan = Plan::ask(providers, &stating)
+    let plan = Plan::ask(providers, &inputs)
         .await
         .map_err(Refusal::Manifest)?;
     write!(out, "{plan}")?;
@@ -181,10 +181,10 @@ pub(crate) async fn deploy(
         kernel: &kernel,
         operator: &operator,
         plan,
-        stating: &stating,
+        inputs: &inputs,
         providers,
         running: observed.running.clone(),
-        directory: &declaring.opened.directory.path,
+        directory: &prepared.opened.directory.path,
         images: BTreeMap::new(),
         answered: BTreeMap::new(),
     };
@@ -216,16 +216,16 @@ pub(crate) async fn deploy(
 /// evaluated by nix, the release, the components of the operator's kernel, the keys derived for
 /// the hosts, and the declaration without a serial.
 #[derive(Debug)]
-struct Declaring {
+struct Prepared {
     opened: Opened,
     evaluated: Evaluated,
-    release: BTreeMap<Name, manifest::Stated>,
+    release: BTreeMap<Name, manifest::Definition>,
     command: BTreeMap<Name, Component>,
     keys: Keys,
     declared: manifest::Declared,
 }
 
-impl Declaring {
+impl Prepared {
     /// Reads the files that `within` finds for the locket `locket`, or the only locket they
     /// declare, with the root key `root`, evaluated by nix on `machine`.
     ///
@@ -238,7 +238,7 @@ impl Declaring {
         within: &Within,
         locket: Option<&Name>,
         machine: &Machine,
-    ) -> Result<Declaring> {
+    ) -> Result<Prepared> {
         let directory = &within.files()?;
         let nix = machine.nix();
         let printed = nix.evaluate(directory).await.map_err(Refusal::Nix)?;
@@ -248,7 +248,7 @@ impl Declaring {
             let app = nix.app(&source).await.map_err(Refusal::Nix)?;
             evaluated.apps.insert(name, app);
         }
-        let release = machine.release.clone()?.stated()?;
+        let release = machine.release.clone()?.definitions()?;
         let tokens = opened.directory.tokens(root)?;
         let files = &opened.directory.files;
         let command = manifest::command(files, &release, &tokens).map_err(Refusal::Manifest)?;
@@ -261,7 +261,7 @@ impl Declaring {
                 .sealed(root, &opened.seed(root), &secrets)?,
         };
         let declared = stated.declare(&keys).map_err(Refusal::Manifest)?;
-        Ok(Declaring {
+        Ok(Prepared {
             opened,
             evaluated,
             release,
@@ -368,7 +368,7 @@ struct Deploy<'a> {
     /// The plan shown, with its records as last planned again, and each late plan.
     plan: Plan,
     /// The inputs the plan was computed from.
-    stating: &'a Stating<'a>,
+    inputs: &'a Inputs<'a>,
     /// The providers the operator's kernel asks.
     providers: Providers<'a>,
     /// The declaration the hosts are moved to: the running one, until the plan's is signed.
@@ -619,7 +619,7 @@ impl Deploy<'_> {
         let system = (self.plan.declaration.hosts.get(host))
             .and_then(|stated| stated.system.as_ref())
             .with_context(|| format!("no system configured for `{host}`"))?;
-        let credential = self.stating.keys.credentials[host].to_bytes().to_vec();
+        let credential = self.inputs.keys.credentials[host].to_bytes().to_vec();
         let machine = self.operator.machine();
         let installed = match machine.nix().build(&system.derivation).await {
             Ok(system) => {
@@ -651,8 +651,8 @@ impl Deploy<'_> {
         let providers = self.providers;
         let machines = self.plan.machines.iter().map(|planned| &planned.asked);
         let (listed, _) = providers.listed(machines).await;
-        let addresses = plan::addresses(&self.stating.held, &self.answered, &listed);
-        let addressed = match self.stating.manifest.records(&addresses, &BTreeSet::new()) {
+        let addresses = plan::addresses(&self.inputs.held, &self.answered, &listed);
+        let addressed = match self.inputs.manifest.records(&addresses, &BTreeSet::new()) {
             Ok(addressed) => addressed,
             Err(error) => {
                 let line = Line::error(format!("failed to configure DNS records: {error}"));
@@ -786,7 +786,7 @@ impl Deploy<'_> {
 /// # Errors
 ///
 /// Returns the error of `out`.
-async fn applied<S: Stated>(
+async fn applied<S: Resources>(
     providers: Providers<'_>,
     plans: &[Planned<S>],
     out: &mut (dyn Write + Send),

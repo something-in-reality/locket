@@ -9,7 +9,7 @@ use bytesize::ByteSize;
 use schema::declaration::{Grants, Platform, Sockets, World};
 use schema::{Name, Retention, TopicName};
 use serde::Deserialize;
-use serde::de::{self, Deserializer};
+use serde::de::{self, Deserializer, IntoDeserializer as _};
 use serde_with::{DeserializeFromStr, DisplayFromStr, serde_as};
 
 use crate::{Error, Role, parse};
@@ -90,7 +90,10 @@ impl FromStr for Place {
             _ => text
                 .parse()
                 .map(Place::Class)
-                .or_else(|_| text.parse().map(Place::Role))
+                .or_else(|_| {
+                    let role = Role::deserialize(text.into_deserializer());
+                    role.map(Place::Role).map_err(|_: de::value::Error| ())
+                })
                 .map_err(|_| {
                     Error::Grammar(format!(
                         "expected `nixos`, `darwin`, `log`, `object`, `builder`, `edge`, \
@@ -202,7 +205,7 @@ impl<'de> Deserialize<'de> for Port {
 /// The settings that a component's source declares: its world, from its `world.wit`, and its
 /// `component.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Stated {
+pub struct Definition {
     /// The component's world.
     pub world: World,
     /// The component's `component.toml`.

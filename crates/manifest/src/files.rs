@@ -172,7 +172,8 @@ pub struct Objects {
 }
 
 /// The function of a host in the locket.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, DeserializeFromStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Role {
     /// The host stores the log.
     Log,
@@ -182,22 +183,6 @@ pub enum Role {
     Builder,
     /// The host is reachable from the internet and serves the locket's hostnames.
     Edge,
-}
-
-impl FromStr for Role {
-    type Err = Error;
-
-    fn from_str(text: &str) -> Result<Role, Error> {
-        match text {
-            "log" => Ok(Role::Log),
-            "object" => Ok(Role::Object),
-            "builder" => Ok(Role::Builder),
-            "edge" => Ok(Role::Edge),
-            _ => Err(Error::Grammar(format!(
-                "expected `log`, `object`, `builder` or `edge`, found `{text}`"
-            ))),
-        }
-    }
 }
 
 impl fmt::Display for Role {
@@ -229,16 +214,17 @@ impl Part {
     }
 }
 
+/// The error of parsing a [`Part`]: the text is not `<module>` or `<module>/<part>`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("expected `<module>` or `<module>/<part>`, found `{0}`")]
+pub struct InvalidPart(String);
+
 impl FromStr for Part {
-    type Err = Error;
+    type Err = InvalidPart;
 
     /// Parses `<module>` or `<module>/<part>`.
-    fn from_str(text: &str) -> Result<Part, Error> {
-        let refused = || {
-            Error::Grammar(format!(
-                "expected `<module>` or `<module>/<part>`, found `{text}`"
-            ))
-        };
+    fn from_str(text: &str) -> Result<Part, InvalidPart> {
+        let refused = || InvalidPart(text.to_owned());
         let (module, part) = match text.split_once('/') {
             Some((module, part)) => (module, Some(part.parse().map_err(|_| refused())?)),
             None => (text, None),
@@ -275,7 +261,7 @@ pub struct App {
 /// A locket's file as written.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Stated {
+struct File {
     #[serde(default)]
     locket: Table,
     #[serde(default)]
@@ -400,7 +386,7 @@ impl Locket {
     /// Returns the same errors as [`Files::parse`].
     pub fn parse(name: &str, read: &Read) -> Result<Locket, Error> {
         let file = read.file.as_str();
-        let stated: Stated = crate::json(&read.stated, file)?;
+        let stated: File = crate::json(&read.stated, file)?;
         let named = || Error::Named(file.to_owned());
         let name: Name = name.parse().map_err(|_| named())?;
         let chained = file != Files::LOCKET;
@@ -491,12 +477,12 @@ fn objects<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Objects>
     /// A vendor's table of `objects`.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Stated {
+    struct Bucket {
         account: String,
         bucket: String,
     }
 
-    let stated = BTreeMap::<Name, Stated>::deserialize(deserializer)?;
+    let stated = BTreeMap::<Name, Bucket>::deserialize(deserializer)?;
     let mut vendors = stated.into_iter();
     let (Some((vendor, stated)), None) = (vendors.next(), vendors.next()) else {
         return Err(de::Error::custom(

@@ -2,13 +2,13 @@
 //!
 //! For each component, the release's components directory contains `<name>/component.wasm` next
 //! to the `world.wit`, `deps/` and `component.toml` from its source, which declare the component
-//! ([`Release::stated`]). The kernel reads the WebAssembly from there.
+//! ([`Release::definitions`]). The kernel reads the WebAssembly from there.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use manifest::{Component, Stated};
+use manifest::{Component, Definition};
 use schema::Name;
 use schema::declaration::{WASM, World};
 use wit_parser::{PackageId, Resolve, WorldItem, WorldKey};
@@ -51,8 +51,8 @@ impl Release {
     ///
     /// Returns an error if the directory cannot be read, a `world.wit` does not resolve, or a
     /// `component.toml` cannot be read or parsed.
-    pub fn stated(&self) -> Result<BTreeMap<Name, Stated>> {
-        let mut stated = BTreeMap::new();
+    pub fn definitions(&self) -> Result<BTreeMap<Name, Definition>> {
+        let mut definitions = BTreeMap::new();
         for (name, directory) in self.each()? {
             let world = world(&directory)?;
             let path = directory.join(Component::FILE);
@@ -61,9 +61,9 @@ impl Release {
             let component = text
                 .parse::<Component>()
                 .with_context(|| format!("invalid `{}`", path.display()))?;
-            stated.insert(name, Stated { world, component });
+            definitions.insert(name, Definition { world, component });
         }
-        Ok(stated)
+        Ok(definitions)
     }
 }
 

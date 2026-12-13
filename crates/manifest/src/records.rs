@@ -16,7 +16,7 @@ use schema::interface::DNS;
 use schema::provider::dns::{Kind, Record};
 use schema::{Hostname, Name};
 
-use crate::{Account, Error, Evaluated, Files, Locket, Role, Stated, declare};
+use crate::{Account, Error, Manifest, Role, declare};
 
 /// A name that points at a host whose addresses are awaited.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -44,90 +44,98 @@ pub struct Addressed {
     pub pending: Vec<Pending>,
 }
 
-/// Returns the records of the hostnames of the locket `locket` of `files`, with its hosts as
-/// `evaluated` computes them. Each hostname that an app or a module serves, and the relay's
-/// hostname, points at each edge's addresses in `addresses`. A record for an edge in `awaited`,
-/// whose addresses are not yet observed, is pending. `release` contains the settings of each
-/// component of locket's release; their worlds name the vendors that publish records.
-///
-/// # Errors
-///
-/// Returns [`Error::Unaddressed`] for a name with no edge that has a public address or is
-/// awaited, and [`Error::Unzoned`] for a record, or a pending name, that no zone contains.
-pub(crate) fn records(
-    files: &Files,
-    locket: &Locket,
-    release: &BTreeMap<Name, Stated>,
-    evaluated: &Evaluated,
-    addresses: &BTreeMap<Name, Vec<String>>,
-    awaited: &BTreeSet<Name>,
-) -> Result<Addressed, Error> {
-    let evaluations = declare::evaluations(locket, evaluated);
-    let apps = locket.apps.values().flat_map(|app| app.hostnames.iter());
-    let served = evaluations
-        .values()
-        .flat_map(|evaluation| evaluation.served())
-        .map(|(name, _)| name);
-    let relay = locket.relay.as_ref().and_then(|relay| relay.host_str());
-    let relay = relay.and_then(|host| host.parse::<Hostname>().ok());
-    let names: BTreeSet<&Hostname> = apps.chain(served).chain(&relay).collect();
-    let zones: Vec<&Account> = (files.accounts.iter())
-        .filter(|account| {
-            (release.get(&account.vendor))
-                .is_some_and(|stated| stated.world.exports.iter().any(|export| export == DNS))
-        })
-        .collect();
-    // The zone that is the longest suffix of `name`.
-    let zone = |name: &Hostname| -> Result<&Account, Error> {
-        let held = (zones.iter())
-            .filter(|zone| name == zone.name.as_str() || name.ends_with(&format!(".{}", zone.name)))
-            .max_by_key(|zone| zone.name.len());
-        held.copied().ok_or_else(|| Error::Unzoned(name.clone()))
-    };
-    let edges: Vec<&Name> = locket.with(Role::Edge).collect();
-    let mut stated = Vec::new();
-    let mut pending = Vec::new();
-    for name in names {
-        let mut pointed = false;
-        for &host in &edges {
-            if awaited.contains(host) {
-                let zone = zone(name)?;
-                pending.push(Pending {
-                    name: name.clone(),
-                    host: host.clone(),
-                    vendor: zone.vendor.clone(),
-                    account: zone.name.clone(),
-                });
-                pointed = true;
-                continue;
-            }
-            let held = addresses.get(host).into_iter().flatten();
-            for (kind, address) in held.filter_map(|address| Some((public(address)?, address))) {
-                let record = Record {
-                    name: name.to_string(),
-                    kind,
-                    value: address.clone(),
-                };
-                stated.push((name, record));
-                pointed = true;
-            }
-        }
-        if !pointed {
-            return Err(Error::Unaddressed(name.clone()));
-        }
-    }
-    stated.extend(
-        evaluations
+impl Manifest<'_> {
+    /// Returns the records of the hostnames of the locket `locket` of `files`, with its hosts as
+    /// `evaluated` computes them. Each hostname that an app or a module serves, and the relay's
+    /// hostname, points at each edge's addresses in `addresses`. A record for an edge in `awaited`,
+    /// whose addresses are not yet observed, is pending. `release` contains the settings of each
+    /// component of locket's release; their worlds name the vendors that publish records.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unaddressed`] for a name with no edge that has a public address or is
+    /// awaited, and [`Error::Unzoned`] for a record, or a pending name, that no zone contains.
+    pub fn records(
+        &self,
+        addresses: &BTreeMap<Name, Vec<String>>,
+        awaited: &BTreeSet<Name>,
+    ) -> Result<Addressed, Error> {
+        let Manifest {
+            files,
+            locket,
+            release,
+            evaluated,
+        } = *self;
+        let evaluations = declare::evaluations(locket, evaluated);
+        let apps = locket.apps.values().flat_map(|app| app.hostnames.iter());
+        let served = evaluations
             .values()
-            .flat_map(|evaluation| evaluation.records()),
-    );
-    let mut records: BTreeMap<Account, Vec<Record>> = (zones.iter())
-        .map(|&zone| (zone.clone(), Vec::new()))
-        .collect();
-    for (name, record) in stated {
-        records.entry(zone(name)?.clone()).or_default().push(record);
+            .flat_map(|evaluation| evaluation.served())
+            .map(|(name, _)| name);
+        let relay = locket.relay.as_ref().and_then(|relay| relay.host_str());
+        let relay = relay.and_then(|host| host.parse::<Hostname>().ok());
+        let names: BTreeSet<&Hostname> = apps.chain(served).chain(&relay).collect();
+        let zones: Vec<&Account> = (files.accounts.iter())
+            .filter(|account| {
+                (release.get(&account.vendor))
+                    .is_some_and(|stated| stated.world.exports.iter().any(|export| export == DNS))
+            })
+            .collect();
+        // The zone that is the longest suffix of `name`.
+        let zone = |name: &Hostname| -> Result<&Account, Error> {
+            let held = (zones.iter())
+                .filter(|zone| {
+                    name == zone.name.as_str() || name.ends_with(&format!(".{}", zone.name))
+                })
+                .max_by_key(|zone| zone.name.len());
+            held.copied().ok_or_else(|| Error::Unzoned(name.clone()))
+        };
+        let edges: Vec<&Name> = locket.with(Role::Edge).collect();
+        let mut stated = Vec::new();
+        let mut pending = Vec::new();
+        for name in names {
+            let mut pointed = false;
+            for &host in &edges {
+                if awaited.contains(host) {
+                    let zone = zone(name)?;
+                    pending.push(Pending {
+                        name: name.clone(),
+                        host: host.clone(),
+                        vendor: zone.vendor.clone(),
+                        account: zone.name.clone(),
+                    });
+                    pointed = true;
+                    continue;
+                }
+                let held = addresses.get(host).into_iter().flatten();
+                for (kind, address) in held.filter_map(|address| Some((public(address)?, address)))
+                {
+                    let record = Record {
+                        name: name.to_string(),
+                        kind,
+                        value: address.clone(),
+                    };
+                    stated.push((name, record));
+                    pointed = true;
+                }
+            }
+            if !pointed {
+                return Err(Error::Unaddressed(name.clone()));
+            }
+        }
+        stated.extend(
+            evaluations
+                .values()
+                .flat_map(|evaluation| evaluation.records()),
+        );
+        let mut records: BTreeMap<Account, Vec<Record>> = (zones.iter())
+            .map(|&zone| (zone.clone(), Vec::new()))
+            .collect();
+        for (name, record) in stated {
+            records.entry(zone(name)?.clone()).or_default().push(record);
+        }
+        Ok(Addressed { records, pending })
     }
-    Ok(Addressed { records, pending })
 }
 
 /// Returns the record type for `address` if it is a public address: `A` for IPv4 and `AAAA` for

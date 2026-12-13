@@ -3334,7 +3334,6 @@ name = "manifest"
 version = "1.0.0"
 dependencies = [
  "bytesize",
- "expect-test",
  "identity",
  "p256",
  "schema",

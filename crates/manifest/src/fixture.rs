@@ -71,7 +71,7 @@ pub(crate) struct Fixture {
     /// The fixture's files.
     pub(crate) files: Files,
     /// The settings of each component of the release.
-    pub(crate) release: BTreeMap<Name, Stated>,
+    pub(crate) release: BTreeMap<Name, Definition>,
     /// The fixture's hosts and app as nix evaluates them.
     pub(crate) evaluated: Evaluated,
     /// Each host's credential under the root seed of the simulation of seed 0.
@@ -160,7 +160,7 @@ impl Fixture {
 }
 
 /// Returns the settings of each component in `components/`: its `component.toml` and its world.
-fn release() -> BTreeMap<Name, Stated> {
+fn release() -> BTreeMap<Name, Definition> {
     let components = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../components");
     let directories = std::fs::read_dir(components).expect("the release's components");
     (directories)
@@ -174,7 +174,7 @@ fn release() -> BTreeMap<Name, Stated> {
                 .parse()
                 .expect("its `component.toml`");
             let world = world(&directory);
-            (name, Stated { world, component })
+            (name, Definition { world, component })
         })
         .collect()
 }

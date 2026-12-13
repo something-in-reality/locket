@@ -207,15 +207,15 @@ pub(crate) fn staging_bucket(locket: &Locket, host: &str, name: &str, region: &s
     })
 }
 
-/// Returns whether applying `stated` creates an instance: whether the project has no instance for
-/// its host, or has one in another zone or of another platform.
+/// Returns whether applying `stated` creates an instance: the project has no instance for its
+/// host, or has one in another zone or of another platform.
 fn makes(stated: &Machine, listed: &Listed, locket: &Locket) -> bool {
     let mut held = machines(listed, locket).into_iter();
     let held = held.find(|held| held.host == stated.host);
     held.is_none_or(|held| replaced(&held, stated))
 }
 
-/// Returns `import`, preceded by the deletion of the image `held` if it exists but is not ready.
+/// Returns `import`, preceded by the deletion of the existing image `held` if it is not ready.
 /// Returns no step if the image exists and is ready.
 fn imported(held: Option<&Image>, import: Step) -> Vec<Step> {
     match held {
@@ -225,19 +225,19 @@ fn imported(held: Option<&Image>, import: Step) -> Vec<Step> {
     }
 }
 
-/// Returns the steps, in order, that bring the machine of `host`, in a project whose resources
-/// are `listed`, to the state declared by `stated`, or that delete it if `stated` is `None`.
+/// Returns the steps, in order, that create or change the machine of `host`, in a project whose
+/// resources are `listed`, to match `stated`, or that delete it if `stated` is `None`.
 ///
-/// What the locket holds of the host and `stated` does not keep is deleted first: the instance
-/// where it is deleted or replaced; each snapshot schedule but the one of a kept instance that
-/// states one, detached from its disk where the instance is kept; the firewall rule where no port
-/// is stated; each address of another region. Then what is stated and not held is made: the
-/// network; where an instance is made, its address, the staging bucket and the boot image unless
-/// the project holds it ready, then the instance; where it
-/// is kept, its machine type between a stop and a start, and its disk grown. Then each image the
-/// locket labelled and the staging bucket are deleted, the firewall rule is made or changed, and
-/// the snapshot schedule made or changed and attached. Where `stated` is `None` and no other
-/// instance of the locket remains, the network is deleted last.
+/// First, the locket's resources for the host that `stated` does not keep are deleted: the
+/// instance if it is deleted or replaced; each snapshot schedule except that of a kept instance
+/// that configures one, detached from its disk if the instance is kept; the firewall rule if no
+/// port is configured; and each address in another region. Then the configured resources that
+/// do not exist are created: the network; if an instance is created, its address, the staging
+/// bucket and the boot image unless the project has it ready, then the instance; if the instance
+/// is kept, its machine type is changed between a stop and a start, and its disk is grown. Then
+/// each image the locket labelled and the staging bucket are deleted, the firewall rule is
+/// created or changed, and the snapshot schedule is created or changed and attached. If `stated`
+/// is `None` and no other instance of the locket remains, the network is deleted last.
 ///
 /// # Errors
 ///
@@ -469,7 +469,8 @@ pub(crate) fn networked(network: &Network, locket: &Locket) -> bool {
     locket.marks(network.description.as_deref())
 }
 
-/// Returns the name of the image `host`'s boot disk is made from: `<locket>-<host>-boot`.
+/// Returns the name of the image that `host`'s boot disk is created from:
+/// `<locket>-<host>-boot`.
 pub(crate) fn boot(locket: &str, host: &str) -> String {
     format!("{locket}-{host}-boot")
 }
@@ -810,7 +811,7 @@ pub(crate) fn resource(machine: &Machine) -> Resource {
 }
 
 /// Returns `held`, a machine that exists in the project, in the form of `stated`: without a disk
-/// size if `stated` configures none.
+/// size if `stated` has none.
 pub(crate) fn as_stated(held: &Machine, stated: &Machine) -> Machine {
     let (Ok(mut held_settings), Ok(stated_settings)) = (settings(held), settings(stated)) else {
         return held.clone();
@@ -871,8 +872,8 @@ pub(crate) fn check(stated: &[Machine], listed: &Listed, locket: &Locket) -> Res
 }
 
 /// Returns the body of the creation of the instance of `machine`, whose settings are `settings`,
-/// in `locket` and on its network, its boot disk made from the image `boot` in `project`, and its
-/// external address `address`.
+/// in `locket` and on its network, with its boot disk created from the image `boot` in `project`,
+/// and its external address `address`.
 pub(crate) fn insert(
     machine: &Machine,
     settings: &Settings,
@@ -1058,9 +1059,9 @@ mod tests {
         }
     }
 
-    /// Returns the steps that make the instance of a machine stated as `settings` in a project
-    /// that holds its network and address: its staging bucket, then `boot`, then its instance,
-    /// then each image of `deleted` and the staging bucket deleted.
+    /// Returns the steps that create the instance of a machine configured with `settings` in a
+    /// project that has its network and address: its staging bucket, then `boot`, then its
+    /// instance, then the deletion of each image of `deleted` and of the staging bucket.
     fn instance_made(settings: &str, boot: Vec<Step>, deleted: &[&str]) -> Vec<Step> {
         let bucket = staging_bucket(&locket(), FORGE, STAGING, "us-central1");
         let insert = Step::Insert {

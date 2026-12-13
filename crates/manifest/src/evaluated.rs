@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use schema::declaration::{Built, Platform, World};
 use schema::nix::{Derivation, StorePath};
-use schema::provider::dns::{Kind, Record};
+use schema::provider::dns::{self, Kind};
 use schema::provider::machine::Ports;
 use schema::{Hostname, Name};
 use serde::{Deserialize, Serialize};
@@ -95,14 +95,14 @@ pub struct HostnameOption {
     #[serde_as(as = "BTreeMap<DisplayFromStr, _>")]
     pub ports: BTreeMap<u16, u16>,
     /// The hostname's records.
-    pub records: Vec<Stated>,
+    pub records: Vec<Record>,
 }
 
 /// A record that a module declares for a hostname.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Stated {
+pub struct Record {
     /// The record's type.
     #[serde(rename = "type")]
     #[serde_as(as = "DisplayFromStr")]
@@ -125,10 +125,10 @@ impl Evaluation {
     }
 
     /// Returns each record that the host's modules declare for its hostnames, with the hostname.
-    pub fn records(&self) -> impl Iterator<Item = (&Hostname, Record)> {
+    pub fn records(&self) -> impl Iterator<Item = (&Hostname, dns::Record)> {
         self.hostnames.iter().flat_map(|(name, hostname)| {
             hostname.records.iter().map(move |stated| {
-                let record = Record {
+                let record = dns::Record {
                     name: name.to_string(),
                     kind: stated.kind,
                     value: stated.value.clone(),

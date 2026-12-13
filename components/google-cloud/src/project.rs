@@ -1,8 +1,8 @@
 //! The Google Cloud project, as accessed by one request: its machines and its buckets.
 //!
-//! A machine is brought to its declared state in three parts: [`Project::listed`] reads the
-//! project's resources, [`machine::steps`] computes the steps that create or change the machine,
-//! and [`Project::take`] performs each step.
+//! A machine is created or changed in three parts: [`Project::listed`] reads the project's
+//! resources, [`machine::steps`] computes the steps that create or change the machine, and
+//! [`Project::take`] performs each step.
 
 use http::Method;
 use locket::schema::provider::Resource;
@@ -198,9 +198,9 @@ impl Project {
         Ok(machine::addressed(&self.listed().await?, &self.locket))
     }
 
-    /// Brings the machine of `host` to the state declared by `stated`, using `image` if its
-    /// instance is created, or deletes the machine if `stated` is `None`. Lists the project and
-    /// performs each of [`machine::steps`] in order.
+    /// Creates or changes the machine of `host` to match `stated`, using `image` if its instance
+    /// is created, or deletes the machine if `stated` is `None`. Lists the project and performs
+    /// each of [`machine::steps`] in order.
     async fn converge(
         &self,
         host: &str,

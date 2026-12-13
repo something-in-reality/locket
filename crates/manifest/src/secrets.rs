@@ -13,9 +13,7 @@ use std::fmt;
 use schema::Name;
 use schema::interface::OPENER;
 
-use crate::{
-    Error, Evaluated, Files, Host, Locket, SecretFile, SecretName, Stated, UserName, declare,
-};
+use crate::{Error, Host, Manifest, SecretFile, SecretName, UserName, declare};
 
 /// A sealed file that a host reads, as a setting of the component that places it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -60,98 +58,101 @@ impl fmt::Display for Note {
     }
 }
 
-/// Returns each sealed file that each host of `locket` in `files` reads, as computed by
-/// `evaluated`, placed by the component of `release` on the host that exports
-/// `locket:secrets/opener`. Also returns a note for each owned secret that no file contains and
-/// for each file that no host of any locket in `files` reads.
-///
-/// # Errors
-///
-/// Returns [`Error::Unsealed`] for a secret with no owner that no part of the host contains,
-/// [`Error::SealedTwice`] for a secret contained in more than one of the files it may be read
-/// from, and [`Error::Unopened`] for a host that reads secrets but does not run exactly one
-/// component that places them.
-pub(crate) fn secrets(
-    files: &Files,
-    locket: &Locket,
-    release: &BTreeMap<Name, Stated>,
-    evaluated: &Evaluated,
-) -> Result<(Vec<Secret>, Vec<Note>), Error> {
-    let evaluations = declare::evaluations(locket, evaluated);
-    let placed = declare::placements(locket, release, &evaluations);
-    let mut secrets = Vec::new();
-    let mut notes = Vec::new();
-    for (name, host) in &locket.hosts {
-        let Some(evaluation) = evaluations.get(name) else {
-            continue;
-        };
-        let mut held = Vec::new();
-        for (secret, owner) in &evaluation.secrets {
-            let own = owner.as_ref().map(|user| SecretFile::User {
-                user: user.clone(),
-                name: secret.clone(),
-            });
-            let file = match own {
-                Some(own) if files.sealed.contains(&own) => Some(own),
-                _ => part(&files.sealed, name, host, secret)?,
+impl Manifest<'_> {
+    /// Returns each sealed file that each host of `locket` in `files` reads, as computed by
+    /// `evaluated`, placed by the component of `release` on the host that exports
+    /// `locket:secrets/opener`. Also returns a note for each owned secret that no file contains and
+    /// for each file that no host of any locket in `files` reads.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unsealed`] for a secret with no owner that no part of the host contains,
+    /// [`Error::SealedTwice`] for a secret contained in more than one of the files it may be read
+    /// from, and [`Error::Unopened`] for a host that reads secrets but does not run exactly one
+    /// component that places them.
+    pub fn secrets(&self) -> Result<(Vec<Secret>, Vec<Note>), Error> {
+        let Manifest {
+            files,
+            locket,
+            release,
+            evaluated,
+        } = *self;
+        let evaluations = declare::evaluations(locket, evaluated);
+        let placed = declare::placements(locket, release, &evaluations);
+        let mut secrets = Vec::new();
+        let mut notes = Vec::new();
+        for (name, host) in &locket.hosts {
+            let Some(evaluation) = evaluations.get(name) else {
+                continue;
             };
-            match (file, owner) {
-                (Some(file), None) => held.push((file, secret.to_string())),
-                (Some(file), Some(user)) => held.push((file, format!("{user}/{secret}"))),
-                (None, None) => {
-                    return Err(Error::Unsealed {
-                        host: name.clone(),
-                        secret: secret.clone(),
-                    });
-                }
-                (None, Some(user)) => notes.push(Note::Unsealed {
-                    host: name.clone(),
+            let mut held = Vec::new();
+            for (secret, owner) in &evaluation.secrets {
+                let own = owner.as_ref().map(|user| SecretFile::User {
                     user: user.clone(),
-                    secret: secret.clone(),
-                }),
+                    name: secret.clone(),
+                });
+                let file = match own {
+                    Some(own) if files.sealed.contains(&own) => Some(own),
+                    _ => part(&files.sealed, name, host, secret)?,
+                };
+                match (file, owner) {
+                    (Some(file), None) => held.push((file, secret.to_string())),
+                    (Some(file), Some(user)) => held.push((file, format!("{user}/{secret}"))),
+                    (None, None) => {
+                        return Err(Error::Unsealed {
+                            host: name.clone(),
+                            secret: secret.clone(),
+                        });
+                    }
+                    (None, Some(user)) => notes.push(Note::Unsealed {
+                        host: name.clone(),
+                        user: user.clone(),
+                        secret: secret.clone(),
+                    }),
+                }
+            }
+            if held.is_empty() {
+                continue;
+            }
+            let openers: Vec<&Name> = placed
+                .iter()
+                .filter(|(component, hosts)| {
+                    let world = &release[*component].world;
+                    hosts.contains(name) && world.exports.iter().any(|export| export == OPENER)
+                })
+                .map(|(component, _)| component)
+                .collect();
+            let [opener] = openers[..] else {
+                return Err(Error::Unopened(name.clone()));
+            };
+            secrets.extend(held.into_iter().map(|(file, setting)| Secret {
+                host: name.clone(),
+                file,
+                component: opener.clone(),
+                setting,
+            }));
+        }
+        let mut read: BTreeSet<&SecretFile> = secrets.iter().map(|secret| &secret.file).collect();
+        for other in files
+            .lockets
+            .values()
+            .filter(|other| other.name != locket.name)
+        {
+            for (name, host) in &other.hosts {
+                if let Some(evaluation) = evaluated.host(&other.name, name) {
+                    read.extend(reads(&files.sealed, host, &evaluation.secrets));
+                }
             }
         }
-        if held.is_empty() {
-            continue;
-        }
-        let openers: Vec<&Name> = placed
-            .iter()
-            .filter(|(component, hosts)| {
-                let world = &release[*component].world;
-                hosts.contains(name) && world.exports.iter().any(|export| export == OPENER)
-            })
-            .map(|(component, _)| component)
-            .collect();
-        let [opener] = openers[..] else {
-            return Err(Error::Unopened(name.clone()));
-        };
-        secrets.extend(held.into_iter().map(|(file, setting)| Secret {
-            host: name.clone(),
-            file,
-            component: opener.clone(),
-            setting,
-        }));
+        notes.extend(
+            files
+                .sealed
+                .iter()
+                .filter(|file| !matches!(file, SecretFile::Token { .. }) && !read.contains(file))
+                .map(|file| Note::Unread(file.clone())),
+        );
+        Ok((secrets, notes))
     }
-    let mut read: BTreeSet<&SecretFile> = secrets.iter().map(|secret| &secret.file).collect();
-    for other in files
-        .lockets
-        .values()
-        .filter(|other| other.name != locket.name)
-    {
-        for (name, host) in &other.hosts {
-            if let Some(evaluation) = evaluated.host(&other.name, name) {
-                read.extend(reads(&files.sealed, host, &evaluation.secrets));
-            }
-        }
-    }
-    notes.extend(
-        files
-            .sealed
-            .iter()
-            .filter(|file| !matches!(file, SecretFile::Token { .. }) && !read.contains(file))
-            .map(|file| Note::Unread(file.clone())),
-    );
-    Ok((secrets, notes))
 }
 
 /// Returns each file in `sealed` that the host declared as `host`, which reads `read`, may read:

@@ -37,7 +37,7 @@ impl HostFile {
 /// A host file as written in TOML.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Stated {
+struct File {
     locket: Name,
     host: Name,
     #[serde(default)]
@@ -54,7 +54,7 @@ impl FromStr for HostFile {
     /// Returns [`Error::Syntax`] for text that is not TOML, and [`Error::Value`] for an unknown
     /// key or a value its grammar rejects. The relay's value must be a DNS name.
     fn from_str(text: &str) -> Result<HostFile, Error> {
-        let Stated {
+        let File {
             locket,
             host,
             relay: name,

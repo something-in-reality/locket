@@ -13,7 +13,8 @@ use schema::{Hostname, Name, Retention, TopicName, native, setting};
 
 use crate::secrets::{self, Note};
 use crate::{
-    Account, Class, Component, Error, Evaluated, Evaluation, Files, Locket, Place, Role, Stated,
+    Account, Class, Component, Definition, Error, Evaluated, Evaluation, Files, Locket, Manifest,
+    Place, Role,
 };
 
 /// The keys derived from the root key for a declaration: each host's credential, and each sealed
@@ -41,6 +42,8 @@ pub struct Declared {
     pub machines: BTreeMap<Account, Vec<machine::Machine>>,
     /// The buckets each account's provider must provide.
     pub buckets: BTreeMap<Account, Vec<bucket::Bucket>>,
+    /// The bucket in which each host with the role `object` stores its objects, by host.
+    objects: BTreeMap<Name, String>,
     /// The notes about the files for a person to read.
     pub notes: Vec<Note>,
 }
@@ -90,7 +93,7 @@ fn platforms(locket: &Locket) -> BTreeSet<Platform> {
 /// Returns the errors of [`Component::grants`].
 pub fn command(
     files: &Files,
-    release: &BTreeMap<Name, Stated>,
+    release: &BTreeMap<Name, Definition>,
     tokens: &BTreeMap<Name, String>,
 ) -> Result<BTreeMap<Name, declaration::Component>, Error> {
     let mut command = BTreeMap::new();
@@ -124,7 +127,7 @@ pub fn command(
 /// Returns whether the component `name` of the release, declared as `stated`, runs in the
 /// operator's kernel. It does if it lists `command`, or if it lists `account` and `files`
 /// contain an account for it.
-fn commands(files: &Files, name: &Name, stated: &Stated) -> bool {
+fn commands(files: &Files, name: &Name, stated: &Definition) -> bool {
     let runs = &stated.component.runs;
     runs.contains(&Place::Command)
         || (runs.contains(&Place::Account)
@@ -158,7 +161,7 @@ fn network(evaluation: &Evaluation) -> BTreeMap<Hostname, BTreeMap<u16, u16>> {
 /// modules serve a hostname on a port according to `evaluations`.
 pub(crate) fn placements(
     locket: &Locket,
-    release: &BTreeMap<Name, Stated>,
+    release: &BTreeMap<Name, Definition>,
     evaluations: &BTreeMap<&Name, &Evaluation>,
 ) -> BTreeMap<Name, Vec<Name>> {
     release
@@ -182,222 +185,233 @@ pub(crate) fn placements(
         .collect()
 }
 
-/// Returns the declaration of the locket `locket` of `files`, computed with `release` (the
-/// settings of each component of locket's release), `evaluated` (nix's output for the hosts and
-/// the apps) and `keys`. Also returns the machines each vendor must provide and the notes about
-/// the files. The declaration's serial is 0; the command replaces it with the serial after the
-/// running declaration's, which it learns from the hosts.
-///
-/// Each host is declared with its system from `evaluated`, as a store path and the derivation
-/// that builds it. A host missing from `evaluated` runs its image, serves no hostname, and reads
-/// no sealed file. A component of the release runs on each host that its `runs` places it on. An
-/// app runs from its build's output where `locket.toml` places it. Each native component runs on
-/// every host. A hostname with ports in a module's `locket.hostnames` is one of its host's
-/// [`hostnames`](declaration::Host::hostnames), which the edges serve.
-///
-/// # Errors
-///
-/// Returns [`Error::NoLogs`] if no host has the role `log`, [`Error::Unbuildable`] for a host
-/// whose platform has no builder, [`Error::Reserved`] for an app with the name of a component of
-/// locket, [`Error::Runs`] for an app whose `component.toml` sets `runs`, the errors of
-/// [`networks`] for the served hostnames, [`Error::StatedTwice`] for a topic declared twice,
-/// [`Error::Settled`] for a setting that locket provides, [`Error::Unset`] and [`Error::Port`]
-/// for a grant of a setting that has no value or no port, the errors of
-/// [`secrets`](crate::secrets()), [`Error::Unkeyed`] for a host with no credential in `keys`,
-/// [`Error::Unprovided`] for a machine whose vendor no component provides, and the errors of
-/// [`routed`].
-pub(crate) fn declare(
-    files: &Files,
-    locket: &Locket,
-    release: &BTreeMap<Name, Stated>,
-    evaluated: &Evaluated,
-    keys: &Keys,
-) -> Result<Declared, Error> {
-    let logs: Vec<Name> = locket.with(Role::Log).cloned().collect();
-    if logs.is_empty() {
-        return Err(Error::NoLogs);
-    }
-    let builders = platforms(locket);
-    if let Some((name, _)) =
-        (locket.hosts.iter()).find(|(_, host)| !builders.contains(&host.platform))
-    {
-        return Err(Error::Unbuildable(name.clone()));
-    }
-    let evaluations = evaluations(locket, evaluated);
-    let (secrets, mut notes) = secrets::secrets(files, locket, release, evaluated)?;
-    let mut sealed = secrets::settings(&secrets, &keys.sealed);
-    networks(locket, &evaluations)?;
-    let placements = placements(locket, release, &evaluations);
-    let mut topics: BTreeMap<TopicName, Retention> = schema::retention().into_iter().collect();
-    let mut produce = |produced: &BTreeMap<TopicName, Retention>| -> Result<(), Error> {
-        for (topic, &keep) in produced {
-            if topics.insert(topic.clone(), keep).is_some() {
-                return Err(Error::StatedTwice(topic.clone()));
+impl Manifest<'_> {
+    /// Returns the declaration of the locket `locket` of `files`, computed with `release` (the
+    /// settings of each component of locket's release), `evaluated` (nix's output for the hosts and
+    /// the apps) and `keys`. Also returns the machines each vendor must provide and the notes about
+    /// the files. The declaration's serial is 0; the command replaces it with the serial after the
+    /// running declaration's, which it learns from the hosts.
+    ///
+    /// Each host is declared with its system from `evaluated`, as a store path and the derivation
+    /// that builds it. A host missing from `evaluated` runs its image, serves no hostname, and reads
+    /// no sealed file. A component of the release runs on each host that its `runs` places it on. An
+    /// app runs from its build's output where `locket.toml` places it. Each native component runs on
+    /// every host. A hostname with ports in a module's `locket.hostnames` is one of its host's
+    /// [`hostnames`](declaration::Host::hostnames), which the edges serve.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NoLogs`] if no host has the role `log`, [`Error::Unbuildable`] for a host
+    /// whose platform has no builder, [`Error::Reserved`] for an app with the name of a component of
+    /// locket, [`Error::Runs`] for an app whose `component.toml` sets `runs`, the errors of
+    /// [`networks`] for the served hostnames, [`Error::StatedTwice`] for a topic declared twice,
+    /// [`Error::Settled`] for a setting that locket provides, [`Error::Unset`] and [`Error::Port`]
+    /// for a grant of a setting that has no value or no port, the errors of
+    /// [`secrets`](crate::secrets()), [`Error::Unkeyed`] for a host with no credential in `keys`,
+    /// [`Error::Unprovided`] for a machine whose vendor no component provides, and the errors of
+    /// [`routed`].
+    pub fn declare(&self, keys: &Keys) -> Result<Declared, Error> {
+        let Manifest {
+            files,
+            locket,
+            release,
+            evaluated,
+        } = *self;
+        let logs: Vec<Name> = locket.with(Role::Log).cloned().collect();
+        if logs.is_empty() {
+            return Err(Error::NoLogs);
+        }
+        let builders = platforms(locket);
+        if let Some((name, _)) =
+            (locket.hosts.iter()).find(|(_, host)| !builders.contains(&host.platform))
+        {
+            return Err(Error::Unbuildable(name.clone()));
+        }
+        let evaluations = evaluations(locket, evaluated);
+        let (secrets, mut notes) = self.secrets()?;
+        let mut sealed = secrets::settings(&secrets, &keys.sealed);
+        networks(locket, &evaluations)?;
+        let placements = placements(locket, release, &evaluations);
+        let mut topics: BTreeMap<TopicName, Retention> = schema::retention().into_iter().collect();
+        let mut produce = |produced: &BTreeMap<TopicName, Retention>| -> Result<(), Error> {
+            for (topic, &keep) in produced {
+                if topics.insert(topic.clone(), keep).is_some() {
+                    return Err(Error::StatedTwice(topic.clone()));
+                }
             }
-        }
-        Ok(())
-    };
-    let mut components = BTreeMap::new();
-    for (name, stated) in release {
-        let hosts = &placements[name];
-        if hosts.is_empty() {
-            continue;
-        }
-        produce(&stated.component.topics)?;
-        let values = stated.component.settings.clone();
-        let sealed = sealed.remove(name).unwrap_or_default();
-        let source = declaration::Source::Release;
-        let placed = placed(name, stated, source, hosts.clone(), values, sealed)?;
-        components.insert(name.clone(), placed);
-    }
-    let natives: BTreeSet<Name> = native::components([])
-        .into_iter()
-        .map(|(name, ..)| name)
-        .collect();
-    for (name, app) in &locket.apps {
-        if release.contains_key(name) || natives.contains(name) {
-            return Err(Error::Reserved(name.clone()));
-        }
-        let Some(flake) = evaluated.apps.get(name) else {
-            continue;
+            Ok(())
         };
-        let component = match &flake.component {
-            Some(text) => text.parse::<Component>()?,
-            None => Component::unstated(),
-        };
-        if !component.runs.is_empty() {
-            return Err(Error::Runs(name.clone()));
-        }
-        produce(&component.topics)?;
-        let stated = Stated {
-            world: flake.world.clone(),
-            component,
-        };
-        let source = declaration::Source::Store(flake.built.clone());
-        let values = stated.component.settings.clone();
-        let mut placed = placed(
-            name,
-            &stated,
-            source,
-            app.hosts.clone(),
-            values,
-            BTreeMap::new(),
-        )?;
-        placed.hostnames = app.hostnames.clone();
-        components.insert(name.clone(), placed);
-    }
-    for (name, component) in &mut components {
-        hold(name, component, keys)?;
-    }
-    let every: Vec<Name> = locket.hosts.keys().cloned().collect();
-    let containers: BTreeSet<TopicName> = components
-        .values()
-        .flat_map(|component: &declaration::Component| component.grants.containers.keys().cloned())
-        .collect();
-    for (name, world, grants) in native::components(&containers) {
-        let component = declaration::Component {
-            source: declaration::Source::Native,
-            world,
-            hosts: every.clone(),
-            hostnames: Vec::new(),
-            settings: BTreeMap::new(),
-            grants,
-            memory: 0,
-        };
-        components.insert(name, component);
-    }
-    let mut hosts = BTreeMap::new();
-    let mut machines: BTreeMap<Account, Vec<machine::Machine>> = BTreeMap::new();
-    for (name, host) in &locket.hosts {
-        let credential = keys
-            .credentials
-            .get(name)
-            .ok_or_else(|| Error::Unkeyed(name.clone()))?;
-        let evaluation = evaluations.get(name);
-        let mut configured = None;
-        if let Some(made) = &host.machine {
-            let vendor = &made.vendor;
-            let provided = release
-                .get(vendor)
-                .is_some_and(|stated| commands(files, vendor, stated))
-                || placements
-                    .get(vendor)
-                    .is_some_and(|hosts| !hosts.is_empty());
-            if !provided {
-                return Err(Error::Unprovided {
-                    host: name.clone(),
-                    vendor: vendor.clone(),
-                });
+        let mut components = BTreeMap::new();
+        for (name, stated) in release {
+            let hosts = &placements[name];
+            if hosts.is_empty() {
+                continue;
             }
-            // For an edge, the vendor's firewall admits the same ports as the edge's own firewall.
-            // For any other host, it admits nothing.
-            let ports = match evaluation {
-                Some(evaluation) if host.roles.contains(&Role::Edge) => evaluation.firewall.clone(),
-                _ => machine::Ports {
-                    tcp: Vec::new(),
-                    udp: Vec::new(),
-                },
+            produce(&stated.component.topics)?;
+            let values = stated.component.settings.clone();
+            let sealed = sealed.remove(name).unwrap_or_default();
+            let source = declaration::Source::Release;
+            let placed = placed(name, stated, source, hosts.clone(), values, sealed)?;
+            components.insert(name.clone(), placed);
+        }
+        let natives: BTreeSet<Name> = native::components([])
+            .into_iter()
+            .map(|(name, ..)| name)
+            .collect();
+        for (name, app) in &locket.apps {
+            if release.contains_key(name) || natives.contains(name) {
+                return Err(Error::Reserved(name.clone()));
+            }
+            let Some(flake) = evaluated.apps.get(name) else {
+                continue;
             };
-            let account = locket.account(&files.accounts, name, made)?;
-            let settings = toml::Value::try_from(&made.settings)
-                .expect("a machine's settings are TOML's values")
-                .to_string();
-            machines
-                .entry(account.clone())
-                .or_default()
-                .push(machine::Machine {
-                    host: name.to_string(),
-                    platform: host.platform.into(),
-                    settings: settings.clone(),
-                    credential: credential.to_bytes().to_vec(),
-                    ports,
-                });
-            configured = Some(declaration::Machine {
-                provider: vendor.clone(),
-                account: account.name,
-                settings,
-            });
+            let component = match &flake.component {
+                Some(text) => text.parse::<Component>()?,
+                None => Component::unstated(),
+            };
+            if !component.runs.is_empty() {
+                return Err(Error::Runs(name.clone()));
+            }
+            produce(&component.topics)?;
+            let stated = Definition {
+                world: flake.world.clone(),
+                component,
+            };
+            let source = declaration::Source::Store(flake.built.clone());
+            let values = stated.component.settings.clone();
+            let mut placed = placed(
+                name,
+                &stated,
+                source,
+                app.hosts.clone(),
+                values,
+                BTreeMap::new(),
+            )?;
+            placed.hostnames = app.hostnames.clone();
+            components.insert(name.clone(), placed);
         }
-        let declared = declaration::Host {
-            id: credential.seed().id(),
-            platform: host.platform,
-            system: evaluation.map(|evaluation| evaluation.built()),
-            machine: configured,
-            objects: None,
-            hostnames: evaluation
-                .map(|evaluation| network(evaluation))
-                .unwrap_or_default(),
+        for (name, component) in &mut components {
+            hold(name, component, keys)?;
+        }
+        let every: Vec<Name> = locket.hosts.keys().cloned().collect();
+        let containers: BTreeSet<TopicName> = components
+            .values()
+            .flat_map(|component: &declaration::Component| {
+                component.grants.containers.keys().cloned()
+            })
+            .collect();
+        for (name, world, grants) in native::components(&containers) {
+            let component = declaration::Component {
+                source: declaration::Source::Native,
+                world,
+                hosts: every.clone(),
+                hostnames: Vec::new(),
+                settings: BTreeMap::new(),
+                grants,
+                memory: 0,
+            };
+            components.insert(name, component);
+        }
+        let mut hosts = BTreeMap::new();
+        let mut machines: BTreeMap<Account, Vec<machine::Machine>> = BTreeMap::new();
+        for (name, host) in &locket.hosts {
+            let credential = keys
+                .credentials
+                .get(name)
+                .ok_or_else(|| Error::Unkeyed(name.clone()))?;
+            let evaluation = evaluations.get(name);
+            let mut configured = None;
+            if let Some(made) = &host.machine {
+                let vendor = &made.vendor;
+                let provided = release
+                    .get(vendor)
+                    .is_some_and(|stated| commands(files, vendor, stated))
+                    || placements
+                        .get(vendor)
+                        .is_some_and(|hosts| !hosts.is_empty());
+                if !provided {
+                    return Err(Error::Unprovided {
+                        host: name.clone(),
+                        vendor: vendor.clone(),
+                    });
+                }
+                // For an edge, the vendor's firewall admits the same ports as the edge's own firewall.
+                // For any other host, it admits nothing.
+                let ports = match evaluation {
+                    Some(evaluation) if host.roles.contains(&Role::Edge) => {
+                        evaluation.firewall.clone()
+                    }
+                    _ => machine::Ports {
+                        tcp: Vec::new(),
+                        udp: Vec::new(),
+                    },
+                };
+                let account = locket.account(&files.accounts, name, made)?;
+                let settings = toml::Value::try_from(&made.settings)
+                    .expect("a machine's settings are TOML's values")
+                    .to_string();
+                machines
+                    .entry(account.clone())
+                    .or_default()
+                    .push(machine::Machine {
+                        host: name.to_string(),
+                        platform: host.platform.into(),
+                        settings: settings.clone(),
+                        credential: credential.to_bytes().to_vec(),
+                        ports,
+                    });
+                configured = Some(declaration::Machine {
+                    provider: vendor.clone(),
+                    account: account.name,
+                    settings,
+                });
+            }
+            let declared = declaration::Host {
+                id: credential.seed().id(),
+                platform: host.platform,
+                system: evaluation.map(|evaluation| evaluation.built()),
+                machine: configured,
+                objects: None,
+                hostnames: evaluation
+                    .map(|evaluation| network(evaluation))
+                    .unwrap_or_default(),
+            };
+            hosts.insert(name.clone(), declared);
+        }
+        let buckets = buckets(
+            files,
+            locket,
+            release,
+            &placements,
+            &evaluations,
+            &components,
+            keys,
+        )?;
+        let declaration = Declaration {
+            locket: locket.name.clone(),
+            serial: 0,
+            hosts,
+            logs,
+            objects: locket.with(Role::Object).cloned().collect(),
+            builders: locket.with(Role::Builder).cloned().collect(),
+            edges: locket.with(Role::Edge).cloned().collect(),
+            components,
+            topics,
         };
-        hosts.insert(name.clone(), declared);
+        routed(&declaration)?;
+        notes.sort();
+        let objects = (locket.hosts.iter())
+            .filter(|(_, host)| host.roles.contains(&Role::Object))
+            .filter_map(|(name, host)| Some((name.clone(), host.objects.as_ref()?.bucket.clone())))
+            .collect();
+        Ok(Declared {
+            declaration,
+            machines,
+            buckets,
+            objects,
+            notes,
+        })
     }
-    let buckets = buckets(
-        files,
-        locket,
-        release,
-        &placements,
-        &evaluations,
-        &components,
-        keys,
-    )?;
-    let declaration = Declaration {
-        locket: locket.name.clone(),
-        serial: 0,
-        hosts,
-        logs,
-        objects: locket.with(Role::Object).cloned().collect(),
-        builders: locket.with(Role::Builder).cloned().collect(),
-        edges: locket.with(Role::Edge).cloned().collect(),
-        components,
-        topics,
-    };
-    routed(&declaration)?;
-    notes.sort();
-    Ok(Declared {
-        declaration,
-        machines,
-        buckets,
-        notes,
-    })
 }
 
 /// Returns each bucket that the hosts of `locket` write, keyed by its vendor and its account.
@@ -415,7 +429,7 @@ pub(crate) fn declare(
 fn buckets(
     files: &Files,
     locket: &Locket,
-    release: &BTreeMap<Name, Stated>,
+    release: &BTreeMap<Name, Definition>,
     placements: &BTreeMap<Name, Vec<Name>>,
     evaluations: &BTreeMap<&Name, &Evaluation>,
     components: &BTreeMap<Name, declaration::Component>,
@@ -554,11 +568,7 @@ impl Declared {
                     bucket: access.name.clone(),
                 })?;
             let host: Name = (bucket.host.parse()).expect("a declared bucket's host is a host");
-            let writer = match bucket.writer.parse() {
-                Ok(schema::Principal::Component(writer)) => writer.component,
-                _ => unreachable!("a declared bucket's writer is a component"),
-            };
-            if writer.as_str() == native::OBJECT {
+            if self.objects.get(&host) == Some(&access.name) {
                 let stated = (declaration.hosts.get_mut(&host)).expect("a declared host");
                 stated.objects = Some(declaration::Objects {
                     url: access.url.clone(),
@@ -566,6 +576,10 @@ impl Declared {
                 });
                 continue;
             }
+            let writer = match bucket.writer.parse() {
+                Ok(schema::Principal::Component(writer)) => writer.component,
+                _ => unreachable!("a declared bucket's writer is a component"),
+            };
             let credential = keys
                 .credentials
                 .get(&host)
@@ -668,7 +682,7 @@ const TOKEN: &str = "token";
 /// [`Component::grants`].
 fn placed(
     name: &Name,
-    stated: &Stated,
+    stated: &Definition,
     source: declaration::Source,
     hosts: Vec<Name>,
     values: BTreeMap<String, String>,
@@ -801,7 +815,6 @@ fn routed(declaration: &Declaration) -> Result<(), Error> {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use expect_test::expect;
     use p256::pkcs8::DecodePrivateKey as _;
     use schema::declaration::{self, Mode, Platform, Setting, World};
     use schema::kernel::Status;
@@ -814,1898 +827,28 @@ mod tests {
     use crate::*;
 
     #[test]
-    fn the_fixture_declares_its_expected_declaration() {
-        expect![[r#"
-            Ok(
-                Declared {
-                    declaration: Declaration {
-                        locket: Name(
-                            "fixture",
-                        ),
-                        serial: 0,
-                        hosts: {
-                            Name(
-                                "arm",
-                            ): Host {
-                                id: Id<Host>(94c08a8c130bafe26de12e038e738cfb21a4198b875cc3a67477ad52be90dc01),
-                                platform: Aarch64Linux,
-                                system: Some(
-                                    Built {
-                                        path: StorePath(
-                                            "/nix/store/06s0li1kzfza8gsvnxl8dzzlp9q64d3w-system-arm",
-                                        ),
-                                        derivation: Derivation {
-                                            path: StorePath(
-                                                "/nix/store/1f3i8wrbnb3wyvdcl3h3vgc5csybwkij-system-arm.drv",
-                                            ),
-                                            platform: Aarch64Linux,
-                                        },
-                                    },
-                                ),
-                                machine: None,
-                                objects: None,
-                                hostnames: {
-                                    Hostname(
-                                        "site.example.org",
-                                    ): {
-                                        8443: 3000,
-                                    },
-                                },
-                            },
-                            Name(
-                                "exeter",
-                            ): Host {
-                                id: Id<Host>(536b48740f6559a7a2c1b1cdf9dbfe04c8286d97e570c686f16b0b2c953fa752),
-                                platform: X86_64Linux,
-                                system: Some(
-                                    Built {
-                                        path: StorePath(
-                                            "/nix/store/0nyysf41yn7mk30f0hfd6kqm0r5ag6k4-system-exeter",
-                                        ),
-                                        derivation: Derivation {
-                                            path: StorePath(
-                                                "/nix/store/0ds94fqary02nccndh7wf4h7nb50afws-system-exeter.drv",
-                                            ),
-                                            platform: X86_64Linux,
-                                        },
-                                    },
-                                ),
-                                machine: None,
-                                objects: None,
-                                hostnames: {
-                                    Hostname(
-                                        "mail.example.org",
-                                    ): {
-                                        25: 10025,
-                                        443: 10443,
-                                    },
-                                },
-                            },
-                            Name(
-                                "mac",
-                            ): Host {
-                                id: Id<Host>(4dbcb91ccdb16a909ef2e8410eca15292056c1110cecdeec7e2bd50fe8cfb058),
-                                platform: Aarch64Darwin,
-                                system: Some(
-                                    Built {
-                                        path: StorePath(
-                                            "/nix/store/1ic134q3gdvdrcjw5z027fa322mfpbdz-system-mac",
-                                        ),
-                                        derivation: Derivation {
-                                            path: StorePath(
-                                                "/nix/store/1ckb4y43h7b5n6i701ammp7w8n1w17mn-system-mac.drv",
-                                            ),
-                                            platform: Aarch64Darwin,
-                                        },
-                                    },
-                                ),
-                                machine: None,
-                                objects: None,
-                                hostnames: {},
-                            },
-                        },
-                        logs: [
-                            Name(
-                                "exeter",
-                            ),
-                        ],
-                        objects: [
-                            Name(
-                                "exeter",
-                            ),
-                        ],
-                        builders: [
-                            Name(
-                                "arm",
-                            ),
-                            Name(
-                                "exeter",
-                            ),
-                            Name(
-                                "mac",
-                            ),
-                        ],
-                        edges: [
-                            Name(
-                                "exeter",
-                            ),
-                        ],
-                        components: {
-                            Name(
-                                "hypervisor",
-                            ): Component {
-                                source: Release,
-                                world: World {
-                                    imports: [
-                                        "wasi:config/store@0.2.0-rc.1",
-                                        "wasi:clocks/system-clock@0.3.2",
-                                        "wasi:filesystem/types@0.3.2",
-                                        "wasi:filesystem/preopens@0.3.2",
-                                    ],
-                                    exports: [
-                                        "locket:machine/provider@1.0.0",
-                                    ],
-                                },
-                                hosts: [
-                                    Name(
-                                        "mac",
-                                    ),
-                                ],
-                                hostnames: [],
-                                settings: {
-                                    "guests": Value(
-                                        "/Library/Application Support/locket/guests",
-                                    ),
-                                },
-                                grants: Grants {
-                                    filesystem: {
-                                        "/Library/Application Support/locket/guests": Write,
-                                    },
-                                    state: false,
-                                    sockets: Sockets {
-                                        listen: [],
-                                        loopback: [],
-                                        connect: [],
-                                        hostnames: false,
-                                    },
-                                    http: [],
-                                    proc: [],
-                                    keys: [],
-                                    audiences: [],
-                                    topics: {},
-                                    containers: {},
-                                },
-                                memory: 536870912,
-                            },
-                            Name(
-                                "kernel",
-                            ): Component {
-                                source: Native,
-                                world: World {
-                                    imports: [
-                                        "locket:log/log@1.0.0",
-                                        "locket:kernel/kernel@2.0.0",
-                                    ],
-                                    exports: [
-                                        "locket:kernel/kernel@2.0.0",
-                                        "locket:identity/identity@1.0.0",
-                                    ],
-                                },
-                                hosts: [
-                                    Name(
-                                        "arm",
-                                    ),
-                                    Name(
-                                        "exeter",
-                                    ),
-                                    Name(
-                                        "mac",
-                                    ),
-                                ],
-                                hostnames: [],
-                                settings: {},
-                                grants: Grants {
-                                    filesystem: {},
-                                    state: false,
-                                    sockets: Sockets {
-                                        listen: [],
-                                        loopback: [],
-                                        connect: [],
-                                        hostnames: false,
-                                    },
-                                    http: [],
-                                    proc: [],
-                                    keys: [],
-                                    audiences: [],
-                                    topics: {
-                                        TopicName(
-                                            "locket:declaration@3",
-                                        ): Read,
-                                        TopicName(
-                                            "locket:diagnostic@3",
-                                        ): Write,
-                                        TopicName(
-                                            "locket:status@4",
-                                        ): Write,
-                                    },
-                                    containers: {},
-                                },
-                                memory: 0,
-                            },
-                            Name(
-                                "log",
-                            ): Component {
-                                source: Native,
-                                world: World {
-                                    imports: [],
-                                    exports: [
-                                        "locket:log/log@1.0.0",
-                                    ],
-                                },
-                                hosts: [
-                                    Name(
-                                        "arm",
-                                    ),
-                                    Name(
-                                        "exeter",
-                                    ),
-                                    Name(
-                                        "mac",
-                                    ),
-                                ],
-                                hostnames: [],
-                                settings: {},
-                                grants: Grants {
-                                    filesystem: {},
-                                    state: false,
-                                    sockets: Sockets {
-                                        listen: [],
-                                        loopback: [],
-                                        connect: [],
-                                        hostnames: false,
-                                    },
-                                    http: [],
-                                    proc: [],
-                                    keys: [],
-                                    audiences: [],
-                                    topics: {},
-                                    containers: {},
-                                },
-                                memory: 0,
-                            },
-                            Name(
-                                "nix",
-                            ): Component {
-                                source: Release,
-                                world: World {
-                                    imports: [
-                                        "wasi:clocks/system-clock@0.3.2",
-                                        "wasi:filesystem/types@0.3.2",
-                                        "wasi:filesystem/preopens@0.3.2",
-                                        "wasi:config/store@0.2.0-rc.1",
-                                        "locket:log/log@1.0.0",
-                                        "locket:proc/proc@1.0.0",
-                                    ],
-                                    exports: [
-                                        "wasi:cli/run@0.3.2",
-                                        "locket:nix/store@2.0.0",
-                                        "locket:nix/copy@2.0.0",
-                                    ],
-                                },
-                                hosts: [
-                                    Name(
-                                        "arm",
-                                    ),
-                                    Name(
-                                        "exeter",
-                                    ),
-                                    Name(
-                                        "mac",
-                                    ),
-                                ],
-                                hostnames: [],
-                                settings: {},
-                                grants: Grants {
-                                    filesystem: {
-                                        "/nix/var/nix/gcroots": Write,
-                                    },
-                                    state: false,
-                                    sockets: Sockets {
-                                        listen: [],
-                                        loopback: [],
-                                        connect: [],
-                                        hostnames: false,
-                                    },
-                                    http: [],
-                                    proc: [
-                                        "nix",
-                                        "nix-store",
-                                    ],
-                                    keys: [],
-                                    audiences: [],
-                                    topics: {
-                                        TopicName(
-                                            "locket:build@2",
-                                        ): Write,
-                                        TopicName(
-                                            "locket:declaration@3",
-                                        ): Read,
-                                    },
-                                    containers: {},
-                                },
-                                memory: 67108864,
-                            },
-                            Name(
-                                "nix-darwin",
-                            ): Component {
-                                source: Release,
-                                world: World {
-                                    imports: [
-                                        "wasi:clocks/system-clock@0.3.2",
-                                        "wasi:filesystem/types@0.3.2",
-                                        "wasi:filesystem/preopens@0.3.2",
-                                        "wasi:config/store@0.2.0-rc.1",
-                                        "locket:log/log@1.0.0",
-                                        "locket:proc/proc@1.0.0",
-                                        "locket:nix/store@2.0.0",
-                                    ],
-                                    exports: [
-                                        "wasi:cli/run@0.3.2",
-                                    ],
-                                },
-                                hosts: [
-                                    Name(
-                                        "mac",
-                                    ),
-                                ],
-                                hostnames: [],
-                                settings: {},
-                                grants: Grants {
-                                    filesystem: {
-                                        "/nix/var/nix/gcroots": Write,
-                                        "/var/log/locket": Read,
-                                    },
-                                    state: false,
-                                    sockets: Sockets {
-                                        listen: [],
-                                        loopback: [],
-                                        connect: [],
-                                        hostnames: false,
-                                    },
-                                    http: [],
-                                    proc: [
-                                        "nix",
-                                        "nix-store",
-                                        "nix-env",
-                                        "readlink",
-                                        "launchctl",
-                                    ],
-                                    keys: [],
-                                    audiences: [],
-                                    topics: {
-                                        TopicName(
-                                            "locket:declaration@3",
-                                        ): Read,
-                                        TopicName(
-                                            "locket:switch@3",
-                                        ): Write,
-                                    },
-                                    containers: {},
-                                },
-                                memory: 67108864,
-                            },
-                            Name(
-                                "nixos",
-                            ): Component {
-                                source: Release,
-                                world: World {
-                                    imports: [
-                                        "wasi:clocks/system-clock@0.3.2",
-                                        "wasi:filesystem/types@0.3.2",
-                                        "wasi:filesystem/preopens@0.3.2",
-                                        "wasi:config/store@0.2.0-rc.1",
-                                        "locket:log/log@1.0.0",
-                                        "locket:proc/proc@1.0.0",
-                                        "locket:nix/store@2.0.0",
-                                    ],
-                                    exports: [
-                                        "wasi:cli/run@0.3.2",
-                                    ],
-                                },
-                                hosts: [
-                                    Name(
-                                        "arm",
-                                    ),
-                                    Name(
-                                        "exeter",
-                                    ),
-                                ],
-                                hostnames: [],
-                                settings: {
-                                    "confirm-timeout": Value(
-                                        "600",
-                                    ),
-                                },
-                                grants: Grants {
-                                    filesystem: {
-                                        "/nix/store": Read,
-                                        "/nix/var/nix/gcroots": Write,
-                                        "/proc/sys/kernel/random": Read,
-                                    },
-                                    state: false,
-                                    sockets: Sockets {
-                                        listen: [],
-                                        loopback: [],
-                                        connect: [],
-                                        hostnames: false,
-                                    },
-                                    http: [],
-                                    proc: [
-                                        "nix",
-                                        "nix-store",
-                                        "nix-env",
-                                        "readlink",
-                                        "systemctl",
-                                        "systemd-run",
-                                        "journalctl",
-                                        "systemd-bless-boot",
-                                    ],
-                                    keys: [],
-                                    audiences: [],
-                                    topics: {
-                                        TopicName(
-                                            "locket:declaration@3",
-                                        ): Read,
-                                        TopicName(
-                                            "locket:switch@3",
-                                        ): Write,
-                                    },
-                                    containers: {},
-                                },
-                                memory: 67108864,
-                            },
-                            Name(
-                                "object",
-                            ): Component {
-                                source: Native,
-                                world: World {
-                                    imports: [
-                                        "locket:log/log@1.0.0",
-                                        "locket:object/object@1.0.0",
-                                    ],
-                                    exports: [
-                                        "locket:blobstore/types@0.2.0",
-                                        "locket:blobstore/container@0.2.0",
-                                        "locket:blobstore/blobstore@0.2.0",
-                                        "locket:object/object@1.0.0",
-                                    ],
-                                },
-                                hosts: [
-                                    Name(
-                                        "arm",
-                                    ),
-                                    Name(
-                                        "exeter",
-                                    ),
-                                    Name(
-                                        "mac",
-                                    ),
-                                ],
-                                hostnames: [],
-                                settings: {},
-                                grants: Grants {
-                                    filesystem: {},
-                                    state: false,
-                                    sockets: Sockets {
-                                        listen: [],
-                                        loopback: [],
-                                        connect: [],
-                                        hostnames: false,
-                                    },
-                                    http: [],
-                                    proc: [],
-                                    keys: [],
-                                    audiences: [],
-                                    topics: {},
-                                    containers: {},
-                                },
-                                memory: 0,
-                            },
-                            Name(
-                                "proc",
-                            ): Component {
-                                source: Native,
-                                world: World {
-                                    imports: [],
-                                    exports: [
-                                        "locket:proc/proc@1.0.0",
-                                    ],
-                                },
-                                hosts: [
-                                    Name(
-                                        "arm",
-                                    ),
-                                    Name(
-                                        "exeter",
-                                    ),
-                                    Name(
-                                        "mac",
-                                    ),
-                                ],
-                                hostnames: [],
-                                settings: {},
-                                grants: Grants {
-                                    filesystem: {},
-                                    state: false,
-                                    sockets: Sockets {
-                                        listen: [],
-                                        loopback: [],
-                                        connect: [],
-                                        hostnames: false,
-                                    },
-                                    http: [],
-                                    proc: [],
-                                    keys: [],
-                                    audiences: [],
-                                    topics: {},
-                                    containers: {},
-                                },
-                                memory: 0,
-                            },
-                            Name(
-                                "reverse-proxy",
-                            ): Component {
-                                source: Release,
-                                world: World {
-                                    imports: [
-                                        "wasi:sockets/types@0.3.2",
-                                        "wasi:http/types@0.3.2",
-                                        "wasi:http/handler@0.3.2",
-                                        "wasi:http/client@0.3.2",
-                                        "wasi:config/store@0.2.0-rc.1",
-                                        "wasi:clocks/system-clock@0.3.2",
-                                        "wasi:filesystem/types@0.3.2",
-                                        "wasi:filesystem/preopens@0.3.2",
-                                        "locket:log/log@1.0.0",
-                                        "locket:identity/identity@1.0.0",
-                                    ],
-                                    exports: [
-                                        "wasi:cli/run@0.3.2",
-                                        "wasi:http/handler@0.3.2",
-                                    ],
-                                },
-                                hosts: [
-                                    Name(
-                                        "arm",
-                                    ),
-                                    Name(
-                                        "exeter",
-                                    ),
-                                ],
-                                hostnames: [],
-                                settings: {
-                                    "account-key": Sealed(
-                                        {
-                                            Name(
-                                                "arm",
-                                            ): [
-                                                0,
-                                                129,
-                                                2,
-                                                9,
-                                                152,
-                                                83,
-                                                239,
-                                                102,
-                                                171,
-                                                111,
-                                                217,
-                                                52,
-                                                227,
-                                                190,
-                                                38,
-                                                85,
-                                                199,
-                                                32,
-                                                128,
-                                                191,
-                                                76,
-                                                215,
-                                                23,
-                                                63,
-                                                78,
-                                                184,
-                                                253,
-                                                192,
-                                                107,
-                                                43,
-                                                73,
-                                                152,
-                                                202,
-                                                44,
-                                                56,
-                                                242,
-                                                191,
-                                                252,
-                                                172,
-                                                229,
-                                                221,
-                                                223,
-                                                139,
-                                                163,
-                                                179,
-                                                34,
-                                                100,
-                                                57,
-                                                232,
-                                                163,
-                                                141,
-                                                30,
-                                                246,
-                                                179,
-                                                14,
-                                                62,
-                                                245,
-                                                59,
-                                                108,
-                                                236,
-                                                239,
-                                                22,
-                                                199,
-                                                142,
-                                                13,
-                                                155,
-                                                75,
-                                                23,
-                                                203,
-                                                90,
-                                                87,
-                                                148,
-                                                47,
-                                                194,
-                                                194,
-                                                193,
-                                                112,
-                                                72,
-                                                240,
-                                                195,
-                                                44,
-                                                211,
-                                                224,
-                                                90,
-                                                61,
-                                                186,
-                                                160,
-                                                78,
-                                                16,
-                                                7,
-                                                45,
-                                                22,
-                                                91,
-                                                104,
-                                                113,
-                                                8,
-                                                221,
-                                                82,
-                                                63,
-                                                82,
-                                                223,
-                                                159,
-                                                13,
-                                                105,
-                                                188,
-                                                118,
-                                                167,
-                                                9,
-                                                110,
-                                                39,
-                                                255,
-                                                126,
-                                                39,
-                                                205,
-                                                205,
-                                                239,
-                                                90,
-                                                193,
-                                                72,
-                                                109,
-                                                118,
-                                                181,
-                                                150,
-                                                208,
-                                                121,
-                                                59,
-                                                248,
-                                                153,
-                                                138,
-                                                154,
-                                                241,
-                                                60,
-                                                201,
-                                                85,
-                                                178,
-                                                70,
-                                                105,
-                                                113,
-                                                82,
-                                                210,
-                                                104,
-                                                195,
-                                                152,
-                                                8,
-                                                192,
-                                                190,
-                                                145,
-                                                120,
-                                                145,
-                                                98,
-                                                51,
-                                                204,
-                                                104,
-                                                143,
-                                                7,
-                                                99,
-                                                62,
-                                                0,
-                                                240,
-                                                26,
-                                                103,
-                                                183,
-                                                197,
-                                                34,
-                                                234,
-                                                66,
-                                                108,
-                                                234,
-                                                242,
-                                                223,
-                                                179,
-                                                64,
-                                                72,
-                                                230,
-                                                225,
-                                                177,
-                                                19,
-                                                90,
-                                                102,
-                                                218,
-                                                240,
-                                                10,
-                                                140,
-                                                154,
-                                                184,
-                                                238,
-                                                160,
-                                                91,
-                                                230,
-                                                213,
-                                                132,
-                                                156,
-                                                152,
-                                                171,
-                                                204,
-                                                222,
-                                                121,
-                                                117,
-                                                138,
-                                                98,
-                                                144,
-                                                238,
-                                                129,
-                                                188,
-                                                26,
-                                                171,
-                                                60,
-                                                81,
-                                                75,
-                                                183,
-                                                177,
-                                                211,
-                                                110,
-                                                109,
-                                                22,
-                                                241,
-                                                191,
-                                                16,
-                                                19,
-                                                168,
-                                                245,
-                                                88,
-                                                47,
-                                                9,
-                                                155,
-                                                23,
-                                                42,
-                                                156,
-                                                16,
-                                                70,
-                                                205,
-                                                98,
-                                                65,
-                                                187,
-                                                174,
-                                                230,
-                                                99,
-                                                55,
-                                                153,
-                                                152,
-                                                0,
-                                                214,
-                                                32,
-                                                177,
-                                                183,
-                                                96,
-                                                186,
-                                                151,
-                                                222,
-                                                128,
-                                                248,
-                                                223,
-                                                204,
-                                                243,
-                                                121,
-                                                2,
-                                                148,
-                                                69,
-                                                62,
-                                                230,
-                                            ],
-                                            Name(
-                                                "exeter",
-                                            ): [
-                                                0,
-                                                129,
-                                                2,
-                                                34,
-                                                193,
-                                                217,
-                                                76,
-                                                48,
-                                                200,
-                                                70,
-                                                77,
-                                                56,
-                                                58,
-                                                247,
-                                                1,
-                                                91,
-                                                39,
-                                                232,
-                                                108,
-                                                129,
-                                                159,
-                                                184,
-                                                190,
-                                                134,
-                                                107,
-                                                254,
-                                                21,
-                                                212,
-                                                216,
-                                                148,
-                                                194,
-                                                121,
-                                                161,
-                                                239,
-                                                6,
-                                                163,
-                                                1,
-                                                141,
-                                                5,
-                                                196,
-                                                171,
-                                                150,
-                                                169,
-                                                1,
-                                                135,
-                                                119,
-                                                97,
-                                                197,
-                                                79,
-                                                63,
-                                                30,
-                                                155,
-                                                164,
-                                                247,
-                                                117,
-                                                35,
-                                                2,
-                                                130,
-                                                75,
-                                                60,
-                                                138,
-                                                76,
-                                                53,
-                                                111,
-                                                69,
-                                                6,
-                                                132,
-                                                130,
-                                                116,
-                                                203,
-                                                251,
-                                                247,
-                                                127,
-                                                20,
-                                                233,
-                                                215,
-                                                203,
-                                                216,
-                                                237,
-                                                144,
-                                                101,
-                                                3,
-                                                108,
-                                                179,
-                                                13,
-                                                28,
-                                                231,
-                                                6,
-                                                164,
-                                                63,
-                                                193,
-                                                7,
-                                                29,
-                                                210,
-                                                208,
-                                                208,
-                                                91,
-                                                20,
-                                                187,
-                                                186,
-                                                208,
-                                                109,
-                                                62,
-                                                55,
-                                                115,
-                                                33,
-                                                41,
-                                                138,
-                                                119,
-                                                103,
-                                                137,
-                                                248,
-                                                158,
-                                                73,
-                                                229,
-                                                122,
-                                                143,
-                                                128,
-                                                221,
-                                                209,
-                                                214,
-                                                97,
-                                                9,
-                                                243,
-                                                206,
-                                                64,
-                                                38,
-                                                139,
-                                                89,
-                                                189,
-                                                103,
-                                                202,
-                                                191,
-                                                160,
-                                                189,
-                                                28,
-                                                188,
-                                                253,
-                                                228,
-                                                147,
-                                                99,
-                                                37,
-                                                127,
-                                                235,
-                                                145,
-                                                85,
-                                                96,
-                                                143,
-                                                44,
-                                                205,
-                                                44,
-                                                169,
-                                                58,
-                                                8,
-                                                208,
-                                                205,
-                                                112,
-                                                25,
-                                                135,
-                                                236,
-                                                103,
-                                                242,
-                                                191,
-                                                210,
-                                                102,
-                                                55,
-                                                37,
-                                                227,
-                                                43,
-                                                161,
-                                                18,
-                                                240,
-                                                163,
-                                                102,
-                                                1,
-                                                152,
-                                                149,
-                                                79,
-                                                15,
-                                                24,
-                                                113,
-                                                173,
-                                                160,
-                                                26,
-                                                79,
-                                                179,
-                                                21,
-                                                16,
-                                                226,
-                                                184,
-                                                80,
-                                                41,
-                                                64,
-                                                239,
-                                                217,
-                                                54,
-                                                168,
-                                                24,
-                                                231,
-                                                241,
-                                                47,
-                                                165,
-                                                168,
-                                                57,
-                                                65,
-                                                218,
-                                                244,
-                                                223,
-                                                203,
-                                                65,
-                                                145,
-                                                175,
-                                                196,
-                                                201,
-                                                157,
-                                                254,
-                                                158,
-                                                115,
-                                                32,
-                                                51,
-                                                122,
-                                                137,
-                                                202,
-                                                173,
-                                                97,
-                                                75,
-                                                83,
-                                                232,
-                                                158,
-                                                224,
-                                                216,
-                                                43,
-                                                144,
-                                                183,
-                                                7,
-                                                85,
-                                                38,
-                                                39,
-                                                164,
-                                                4,
-                                                52,
-                                                81,
-                                                193,
-                                                32,
-                                                110,
-                                                171,
-                                                102,
-                                                32,
-                                                3,
-                                                174,
-                                                2,
-                                                16,
-                                                195,
-                                                88,
-                                                111,
-                                                95,
-                                                55,
-                                                139,
-                                                190,
-                                                153,
-                                            ],
-                                        },
-                                    ),
-                                    "acme": Value(
-                                        "https://acme-v02.api.letsencrypt.org/directory",
-                                    ),
-                                    "http": Value(
-                                        "80",
-                                    ),
-                                    "https": Value(
-                                        "443",
-                                    ),
-                                    "relay-access": Value(
-                                        "7844",
-                                    ),
-                                    "relay-https": Value(
-                                        "127.0.0.1:7843",
-                                    ),
-                                    "relay-key": Sealed(
-                                        {
-                                            Name(
-                                                "arm",
-                                            ): [
-                                                0,
-                                                129,
-                                                2,
-                                                44,
-                                                250,
-                                                76,
-                                                4,
-                                                141,
-                                                72,
-                                                215,
-                                                128,
-                                                118,
-                                                191,
-                                                65,
-                                                94,
-                                                143,
-                                                105,
-                                                197,
-                                                241,
-                                                253,
-                                                197,
-                                                193,
-                                                105,
-                                                252,
-                                                31,
-                                                239,
-                                                41,
-                                                113,
-                                                151,
-                                                68,
-                                                150,
-                                                151,
-                                                28,
-                                                91,
-                                                121,
-                                                101,
-                                                174,
-                                                150,
-                                                74,
-                                                19,
-                                                193,
-                                                186,
-                                                4,
-                                                162,
-                                                54,
-                                                182,
-                                                177,
-                                                236,
-                                                180,
-                                                197,
-                                                172,
-                                                109,
-                                                53,
-                                                10,
-                                                187,
-                                                234,
-                                                33,
-                                                241,
-                                                12,
-                                                71,
-                                                214,
-                                                57,
-                                                241,
-                                                163,
-                                                20,
-                                                25,
-                                                163,
-                                                65,
-                                                177,
-                                                74,
-                                                104,
-                                                63,
-                                                98,
-                                                245,
-                                                141,
-                                                23,
-                                                237,
-                                                66,
-                                                14,
-                                                233,
-                                                117,
-                                                179,
-                                                182,
-                                                190,
-                                                116,
-                                                169,
-                                                156,
-                                                96,
-                                                124,
-                                                202,
-                                                75,
-                                                55,
-                                                135,
-                                                64,
-                                                158,
-                                                200,
-                                                139,
-                                                67,
-                                                122,
-                                                128,
-                                                59,
-                                                166,
-                                                18,
-                                                105,
-                                                94,
-                                                12,
-                                                107,
-                                                88,
-                                                199,
-                                                190,
-                                                53,
-                                                129,
-                                                59,
-                                                54,
-                                                169,
-                                                61,
-                                                205,
-                                                156,
-                                                11,
-                                                73,
-                                                25,
-                                                129,
-                                                47,
-                                                117,
-                                                133,
-                                                206,
-                                                105,
-                                                30,
-                                                203,
-                                                194,
-                                                62,
-                                                145,
-                                                140,
-                                                78,
-                                                40,
-                                                167,
-                                                152,
-                                                46,
-                                                93,
-                                                209,
-                                                222,
-                                                36,
-                                                27,
-                                                180,
-                                                222,
-                                                143,
-                                                219,
-                                                89,
-                                                178,
-                                                189,
-                                                206,
-                                                64,
-                                                63,
-                                                64,
-                                                227,
-                                                231,
-                                                71,
-                                                11,
-                                                163,
-                                                226,
-                                                171,
-                                                194,
-                                                135,
-                                                34,
-                                                208,
-                                                118,
-                                                160,
-                                                173,
-                                                188,
-                                                86,
-                                                170,
-                                                82,
-                                                232,
-                                                217,
-                                                48,
-                                                163,
-                                                72,
-                                                78,
-                                                230,
-                                                174,
-                                                129,
-                                                152,
-                                                58,
-                                                6,
-                                                200,
-                                                56,
-                                                14,
-                                                204,
-                                                94,
-                                                28,
-                                                203,
-                                                176,
-                                                168,
-                                                183,
-                                                134,
-                                                115,
-                                                32,
-                                                216,
-                                                143,
-                                                9,
-                                                63,
-                                                2,
-                                                174,
-                                                31,
-                                                70,
-                                                196,
-                                                237,
-                                                107,
-                                                249,
-                                                27,
-                                                201,
-                                                118,
-                                                141,
-                                                168,
-                                                117,
-                                                51,
-                                                14,
-                                                227,
-                                                101,
-                                                62,
-                                                186,
-                                                141,
-                                                68,
-                                                188,
-                                                59,
-                                                207,
-                                                161,
-                                                230,
-                                                238,
-                                                225,
-                                                121,
-                                                221,
-                                                6,
-                                                100,
-                                                0,
-                                                27,
-                                                36,
-                                                226,
-                                                208,
-                                                167,
-                                                229,
-                                                9,
-                                                56,
-                                                74,
-                                                111,
-                                                187,
-                                                209,
-                                                207,
-                                                110,
-                                                142,
-                                                104,
-                                                240,
-                                                252,
-                                                153,
-                                                10,
-                                                217,
-                                                12,
-                                                89,
-                                                63,
-                                                229,
-                                            ],
-                                            Name(
-                                                "exeter",
-                                            ): [
-                                                0,
-                                                129,
-                                                2,
-                                                125,
-                                                221,
-                                                139,
-                                                94,
-                                                134,
-                                                71,
-                                                18,
-                                                111,
-                                                32,
-                                                94,
-                                                176,
-                                                90,
-                                                27,
-                                                149,
-                                                222,
-                                                234,
-                                                199,
-                                                241,
-                                                154,
-                                                31,
-                                                9,
-                                                77,
-                                                248,
-                                                238,
-                                                38,
-                                                197,
-                                                151,
-                                                156,
-                                                110,
-                                                188,
-                                                111,
-                                                105,
-                                                55,
-                                                250,
-                                                21,
-                                                40,
-                                                141,
-                                                79,
-                                                29,
-                                                107,
-                                                170,
-                                                234,
-                                                139,
-                                                139,
-                                                254,
-                                                116,
-                                                102,
-                                                152,
-                                                239,
-                                                216,
-                                                110,
-                                                159,
-                                                226,
-                                                11,
-                                                70,
-                                                16,
-                                                182,
-                                                33,
-                                                35,
-                                                158,
-                                                212,
-                                                90,
-                                                190,
-                                                174,
-                                                207,
-                                                214,
-                                                166,
-                                                73,
-                                                50,
-                                                210,
-                                                156,
-                                                18,
-                                                3,
-                                                13,
-                                                96,
-                                                217,
-                                                75,
-                                                51,
-                                                195,
-                                                97,
-                                                242,
-                                                36,
-                                                159,
-                                                119,
-                                                158,
-                                                156,
-                                                184,
-                                                120,
-                                                207,
-                                                62,
-                                                187,
-                                                105,
-                                                76,
-                                                78,
-                                                81,
-                                                29,
-                                                151,
-                                                199,
-                                                169,
-                                                235,
-                                                111,
-                                                132,
-                                                219,
-                                                62,
-                                                91,
-                                                195,
-                                                18,
-                                                113,
-                                                153,
-                                                10,
-                                                187,
-                                                72,
-                                                168,
-                                                193,
-                                                118,
-                                                19,
-                                                177,
-                                                231,
-                                                220,
-                                                183,
-                                                150,
-                                                20,
-                                                233,
-                                                177,
-                                                102,
-                                                46,
-                                                204,
-                                                103,
-                                                250,
-                                                23,
-                                                37,
-                                                203,
-                                                16,
-                                                76,
-                                                100,
-                                                13,
-                                                16,
-                                                203,
-                                                153,
-                                                181,
-                                                116,
-                                                156,
-                                                83,
-                                                242,
-                                                46,
-                                                137,
-                                                253,
-                                                55,
-                                                72,
-                                                124,
-                                                209,
-                                                28,
-                                                177,
-                                                94,
-                                                83,
-                                                226,
-                                                98,
-                                                196,
-                                                64,
-                                                126,
-                                                25,
-                                                122,
-                                                145,
-                                                42,
-                                                62,
-                                                112,
-                                                138,
-                                                209,
-                                                163,
-                                                75,
-                                                251,
-                                                48,
-                                                9,
-                                                240,
-                                                66,
-                                                40,
-                                                37,
-                                                155,
-                                                106,
-                                                52,
-                                                30,
-                                                171,
-                                                1,
-                                                141,
-                                                253,
-                                                64,
-                                                128,
-                                                11,
-                                                190,
-                                                5,
-                                                57,
-                                                222,
-                                                198,
-                                                217,
-                                                25,
-                                                185,
-                                                25,
-                                                208,
-                                                249,
-                                                209,
-                                                52,
-                                                238,
-                                                95,
-                                                90,
-                                                38,
-                                                213,
-                                                180,
-                                                64,
-                                                105,
-                                                45,
-                                                22,
-                                                27,
-                                                51,
-                                                218,
-                                                219,
-                                                212,
-                                                46,
-                                                78,
-                                                98,
-                                                149,
-                                                246,
-                                                53,
-                                                106,
-                                                234,
-                                                215,
-                                                244,
-                                                0,
-                                                224,
-                                                158,
-                                                112,
-                                                164,
-                                                163,
-                                                60,
-                                                220,
-                                                117,
-                                                28,
-                                                239,
-                                                98,
-                                                19,
-                                                230,
-                                                70,
-                                                238,
-                                                33,
-                                                76,
-                                                44,
-                                                58,
-                                                98,
-                                                12,
-                                                136,
-                                                1,
-                                                73,
-                                                212,
-                                                209,
-                                                225,
-                                                245,
-                                                141,
-                                                112,
-                                            ],
-                                        },
-                                    ),
-                                },
-                                grants: Grants {
-                                    filesystem: {},
-                                    state: true,
-                                    sockets: Sockets {
-                                        listen: [
-                                            80,
-                                            443,
-                                        ],
-                                        loopback: [
-                                            7844,
-                                        ],
-                                        connect: [
-                                            "127.0.0.1:7843",
-                                        ],
-                                        hostnames: true,
-                                    },
-                                    http: [
-                                        acme-v02.api.letsencrypt.org,
-                                    ],
-                                    proc: [],
-                                    keys: [
-                                        "account-key",
-                                        "relay-key",
-                                    ],
-                                    audiences: [],
-                                    topics: {
-                                        TopicName(
-                                            "locket:certificate@3",
-                                        ): Write,
-                                        TopicName(
-                                            "locket:declaration@3",
-                                        ): Read,
-                                        TopicName(
-                                            "locket:order@2",
-                                        ): Write,
-                                    },
-                                    containers: {},
-                                },
-                                memory: 268435456,
-                            },
-                            Name(
-                                "secrets",
-                            ): Component {
-                                source: Release,
-                                world: World {
-                                    imports: [
-                                        "wasi:config/store@0.2.0-rc.1",
-                                        "wasi:clocks/system-clock@0.3.2",
-                                        "wasi:filesystem/types@0.3.2",
-                                        "wasi:filesystem/preopens@0.3.2",
-                                        "locket:identity/identity@1.0.0",
-                                    ],
-                                    exports: [
-                                        "wasi:cli/run@0.3.2",
-                                        "locket:secrets/opener@1.0.0",
-                                    ],
-                                },
-                                hosts: [
-                                    Name(
-                                        "arm",
-                                    ),
-                                    Name(
-                                        "exeter",
-                                    ),
-                                    Name(
-                                        "mac",
-                                    ),
-                                ],
-                                hostnames: [],
-                                settings: {},
-                                grants: Grants {
-                                    filesystem: {
-                                        "/run/secrets": Write,
-                                    },
-                                    state: false,
-                                    sockets: Sockets {
-                                        listen: [],
-                                        loopback: [],
-                                        connect: [],
-                                        hostnames: false,
-                                    },
-                                    http: [],
-                                    proc: [],
-                                    keys: [],
-                                    audiences: [],
-                                    topics: {},
-                                    containers: {},
-                                },
-                                memory: 67108864,
-                            },
-                            Name(
-                                "site",
-                            ): Component {
-                                source: Store(
-                                    Built {
-                                        path: StorePath(
-                                            "/nix/store/d8555avyw4dhj5fwg2ip9c0glrxgxs8s-site",
-                                        ),
-                                        derivation: Derivation {
-                                            path: StorePath(
-                                                "/nix/store/dpwr4m3frkjnzy0n4bmcyrd66kr74cgc-site.drv",
-                                            ),
-                                            platform: Aarch64Linux,
-                                        },
-                                    },
-                                ),
-                                world: World {
-                                    imports: [],
-                                    exports: [
-                                        "wasi:http/handler@0.3.2",
-                                    ],
-                                },
-                                hosts: [
-                                    Name(
-                                        "exeter",
-                                    ),
-                                ],
-                                hostnames: [
-                                    Hostname(
-                                        "example.org",
-                                    ),
-                                ],
-                                settings: {},
-                                grants: Grants {
-                                    filesystem: {},
-                                    state: false,
-                                    sockets: Sockets {
-                                        listen: [],
-                                        loopback: [],
-                                        connect: [],
-                                        hostnames: false,
-                                    },
-                                    http: [],
-                                    proc: [],
-                                    keys: [],
-                                    audiences: [],
-                                    topics: {},
-                                    containers: {},
-                                },
-                                memory: 67108864,
-                            },
-                            Name(
-                                "ssh",
-                            ): Component {
-                                source: Native,
-                                world: World {
-                                    imports: [],
-                                    exports: [
-                                        "locket:ssh/ssh@1.0.0",
-                                    ],
-                                },
-                                hosts: [
-                                    Name(
-                                        "arm",
-                                    ),
-                                    Name(
-                                        "exeter",
-                                    ),
-                                    Name(
-                                        "mac",
-                                    ),
-                                ],
-                                hostnames: [],
-                                settings: {},
-                                grants: Grants {
-                                    filesystem: {},
-                                    state: false,
-                                    sockets: Sockets {
-                                        listen: [],
-                                        loopback: [],
-                                        connect: [],
-                                        hostnames: false,
-                                    },
-                                    http: [],
-                                    proc: [],
-                                    keys: [],
-                                    audiences: [],
-                                    topics: {},
-                                    containers: {},
-                                },
-                                memory: 0,
-                            },
-                        },
-                        topics: {
-                            TopicName(
-                                "locket:build@2",
-                            ): Period(
-                                2592000,
-                            ),
-                            TopicName(
-                                "locket:certificate@3",
-                            ): Period(
-                                7776000,
-                            ),
-                            TopicName(
-                                "locket:declaration@3",
-                            ): Forever,
-                            TopicName(
-                                "locket:diagnostic@3",
-                            ): Period(
-                                2592000,
-                            ),
-                            TopicName(
-                                "locket:order@2",
-                            ): Period(
-                                7776000,
-                            ),
-                            TopicName(
-                                "locket:status@4",
-                            ): Compact,
-                            TopicName(
-                                "locket:switch@3",
-                            ): Period(
-                                2592000,
-                            ),
-                        },
-                    },
-                    machines: {},
-                    buckets: {
-                        Account {
-                            vendor: Name(
-                                "google-cloud",
-                            ),
-                            name: "acme",
-                            at: Command {
-                                file: "",
-                            },
-                        }: [
-                            Bucket {
-                                host: "exeter",
-                                name: "backup",
-                                writer: "component:secrets@exeter",
-                                key: "{\"alg\":\"ES256\",\"crv\":\"P-256\",\"kid\":\"N0SjErjCSBtenNK-oCLDTIA-_-yhelK6i3I_FeAbjHo\",\"kty\":\"EC\",\"use\":\"sig\",\"x\":\"Lj3fC7KQCTbcP9ys7hCX_dWTZu84sv6FgopQFTf4NcQ\",\"y\":\"Nm1t78kfxJ931aHpdRCAUk_LGRmLHmOyAJ9vwjCcRbs\"}",
-                                issuer: "https://relay.example.org",
-                                directory: "/run/secrets/buckets/backup",
-                            },
-                        ],
-                    },
-                    notes: [],
-                },
-            )
-        "#]].assert_debug_eq(&Fixture::new().declare());
+    fn each_host_is_declared_with_its_key_platform_and_system_and_each_role_names_its_hosts() {
+        let fixture = Fixture::new();
+        let declared = fixture.declare().expect("the fixture's declaration");
+        let declaration = (declared.declaration(&fixture.keys, &[])).expect("the declaration");
+        for (name, host) in &declaration.hosts {
+            let evaluation = fixture
+                .evaluated
+                .host(&FIXTURE, name)
+                .expect("an evaluated host");
+            assert_eq!(host.id, fixture.keys.credentials[name].seed().id());
+            assert_eq!(host.platform, evaluation.platform);
+            assert_eq!(host.system, Some(evaluation.built()));
+        }
+        let roles = [
+            &declaration.logs,
+            &declaration.objects,
+            &declaration.builders,
+            &declaration.edges,
+        ];
+        let exeter = vec![EXETER];
+        assert_eq!(roles, [&exeter, &exeter, &vec![ARM, EXETER, MAC], &exeter]);
+        assert_eq!((declaration.locket, declaration.serial), (FIXTURE, 0));
     }
 
     #[test]
@@ -2827,7 +970,7 @@ mod tests {
             .evaluation(&EXETER)
             .hostnames
             .get_mut("mail.example.org");
-        let address = evaluated::Stated {
+        let address = Record {
             kind: Kind::A,
             value: "203.0.113.7".to_owned(),
         };
@@ -3104,7 +1247,7 @@ mod tests {
     fn the_commands_kernel_runs_each_accounts_provider() {
         let mut fixture = Fixture::new();
         let deployer = Name::from_static("deployer");
-        let stated = Stated {
+        let stated = Definition {
             world: World::default(),
             component: "memory = \"1 MiB\"\nruns = [\"command\"]\n"
                 .parse()

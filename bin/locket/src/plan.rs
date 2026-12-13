@@ -21,7 +21,7 @@ use manifest::{Account, Class, Manifest, Note, Pending};
 use schema::declaration::{Built, Component, Declaration, Grants, Host, Mode, Platform, Source};
 use schema::interface::{ACCOUNT, BUCKET, MACHINE};
 use schema::native::Request;
-use schema::provider::{Change, Outcome, Stated, Update, bucket, dns, machine};
+use schema::provider::{Change, Outcome, Resources, Update, bucket, dns, machine};
 use schema::{Hostname, Name, Retention};
 
 use crate::line::{Line, Mark, counted};
@@ -83,7 +83,7 @@ impl Providers<'_> {
     }
 
     /// Returns the plan of each account in `stated` for the resources configured in it.
-    pub(crate) async fn plan<S: Stated>(&self, stated: Vec<(Account, S)>) -> Vec<Planned<S>> {
+    pub(crate) async fn plan<S: Resources>(&self, stated: Vec<(Account, S)>) -> Vec<Planned<S>> {
         let mut plans = Vec::with_capacity(stated.len());
         for (asked, stated) in stated {
             let request = stated.clone().plan(asked.provided());
@@ -164,7 +164,7 @@ impl Providers<'_> {
     /// # Errors
     ///
     /// Returns the error of `out`.
-    pub(crate) async fn apply<S: Stated>(
+    pub(crate) async fn apply<S: Resources>(
         &self,
         planned: &Planned<S>,
         change: &Change,
@@ -251,7 +251,7 @@ pub(crate) fn addresses(
 
 /// The inputs of a plan other than its providers: the declaration, the files the deploy read,
 /// and the state it read from the hosts.
-pub(crate) struct Stating<'a> {
+pub(crate) struct Inputs<'a> {
     /// The declaration the hosts run; `None` before the locket's first deploy.
     pub(crate) running: Option<&'a Declaration>,
     /// The declaration computed from the files.
@@ -300,7 +300,7 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    /// Returns the plan for `stating`, asking each provider through `providers`, except a
+    /// Returns the plan for `inputs`, asking each provider through `providers`, except a
     /// machine provider whose host has no declaration, which is [`Awaiting`]. The hostnames of
     /// an edge whose machine the plan creates, or that has no known address, are pending.
     ///
@@ -310,15 +310,15 @@ impl Plan {
     /// does not complete the declaration.
     pub(crate) async fn ask(
         providers: Providers<'_>,
-        stating: &Stating<'_>,
+        inputs: &Inputs<'_>,
     ) -> Result<Plan, manifest::Error> {
-        let declared = stating.declared;
+        let declared = inputs.declared;
         let mut asked = Vec::new();
         let mut awaiting = Vec::new();
         for (account, stated) in providers.configured(MACHINE, &declared.machines) {
             let waits = account
                 .host()
-                .filter(|host| !stating.holding.contains(*host));
+                .filter(|host| !inputs.holding.contains(*host));
             match waits.cloned() {
                 Some(host) => awaiting.push(Awaiting {
                     asked: account,
@@ -332,27 +332,27 @@ impl Plan {
         let (listed, unlisted) = providers
             .listed(machines.iter().map(|planned| &planned.asked))
             .await;
-        let addresses = addresses(&stating.held, &BTreeMap::new(), &listed);
+        let addresses = addresses(&inputs.held, &BTreeMap::new(), &listed);
         let unaddressed = (declared.hosts())
             .filter(|host| addresses.get(*host).is_none_or(Vec::is_empty))
             .cloned();
         let awaited: BTreeSet<Name> = makes(&machines).into_keys().chain(unaddressed).collect();
-        let addressed = stating.manifest.records(&addresses, &awaited)?;
+        let addressed = inputs.manifest.records(&addresses, &awaited)?;
         let records = providers
             .plan(addressed.records.into_iter().collect())
             .await;
         let stated = providers.configured(BUCKET, &declared.buckets);
         let (accessed, unaccessed) = providers.access(&stated).await;
         let buckets = providers.plan(stated).await;
-        let mut declaration = declared.declaration(stating.keys, &accessed)?;
-        declaration.serial = (stating.running).map_or(1, |running| running.serial + 1);
+        let mut declaration = declared.declaration(inputs.keys, &accessed)?;
+        declaration.serial = (inputs.running).map_or(1, |running| running.serial + 1);
         let accounted = accounts(providers.command, providers.accounts, ACCOUNT);
         let accounts = providers
             .plan(accounted.into_iter().map(|asked| (asked, ())).collect())
             .await;
         Ok(Plan {
             notes: declared.notes.clone(),
-            running: stating.running.cloned(),
+            running: inputs.running.cloned(),
             declaration,
             machines,
             awaiting,
@@ -362,7 +362,7 @@ impl Plan {
             accounts,
             unlisted,
             pending: addressed.pending,
-            bring_in: stating.bring_in.clone(),
+            bring_in: inputs.bring_in.clone(),
         })
     }
 

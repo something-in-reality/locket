@@ -27,11 +27,11 @@ pub type Run = (u64, Vec<u8>);
 /// A raw GPT disk's bytes in order, with a credential written at [`CREDENTIAL`] of its ESP as
 /// they pass.
 ///
-/// The bytes before the partition table names the ESP are held until it does. The ESP's bytes
-/// are held as they arrive, its blocks of zeros left out, until the ESP is whole; then the
-/// credential is written in them, replacing any file at its path, and they pass, each block of
-/// zeros still left out. Every other byte passes as it arrives. The runs that pass are in the
-/// disk's order.
+/// Bytes before the partition table that locates the ESP are buffered until the table arrives.
+/// The ESP's bytes are buffered as they arrive, without its blocks of zeros, until the ESP is
+/// complete; then the credential is written into them, replacing any file at its path, and they
+/// are returned, still without the blocks of zeros. Every other byte is returned as it arrives.
+/// The runs are returned in the disk's order.
 #[derive(Debug)]
 pub struct Stamp {
     credential: Vec<u8>,
@@ -127,8 +127,8 @@ impl Stamp {
     }
 }
 
-/// Returns where the ESP is that the partition table at the start of a disk names, once `head`,
-/// the disk's first bytes, holds the table.
+/// Returns the range of the ESP in the partition table at the start of a disk, or `None` if
+/// `head`, the disk's first bytes, does not yet contain the table.
 fn esp(head: &[u8]) -> io::Result<Option<Range<u64>>> {
     let sector = u64::from(SECTOR);
     if (head.len() as u64) < 2 * sector {
@@ -175,8 +175,8 @@ fn write<V: Read + Write + Seek>(volume: &mut V, credential: &[u8]) -> io::Resul
 /// The size of a block of [`Blocks`].
 const BLOCK: u64 = 64 << 10;
 
-/// A volume's bytes in blocks of [`BLOCK`] bytes: a block only ever written with zeros is not
-/// held, and reads as zeros.
+/// A volume's bytes in blocks of [`BLOCK`] bytes. A block only ever written with zeros is not
+/// stored, and reads as zeros.
 #[derive(Debug, Default)]
 struct Blocks {
     blocks: BTreeMap<u64, Vec<u8>>,
@@ -210,7 +210,8 @@ impl Blocks {
         }
     }
 
-    /// Returns each block held, at `start` and its offset in the volume, within its length.
+    /// Returns each stored block, at `start` plus its offset in the volume, truncated to the
+    /// volume's length.
     fn runs(self, start: u64) -> Vec<Run> {
         let len = self.len;
         let runs = self.blocks.into_iter().map(|(index, mut block)| {

@@ -10,7 +10,7 @@
 //! change that creates a machine creates its disk, and an empty stream for any other change.
 //! `locket:machine/provider` ([`machine`]), `locket:dns/provider` ([`dns`]),
 //! `locket:bucket/provider` ([`bucket`]) and `locket:account/provider` ([`account`]) each plan
-//! and apply their declared resources, described by [`Stated`]. `locket:machine/provider` also
+//! and apply their declared resources, described by [`Resources`]. `locket:machine/provider` also
 //! lists the machines it created ([`machine::Machines`]), `locket:bucket/provider` returns what a
 //! bucket's writers need ([`bucket::Access`]), and `locket:cost/provider` ([`cost`]) returns what
 //! an account was charged.
@@ -79,7 +79,7 @@ pub use bindings::locket::provider::types::{Account, Change, Outcome, Resource, 
 /// The resources that a provider interface declares for an account, and the requests that plan
 /// and apply them: the machines, the records or the buckets, or `()` for
 /// `locket:account/provider`, whose account file specifies the contents of the account.
-pub trait Stated: Clone {
+pub trait Resources: Clone {
     /// The interface's `plan`: the changes that would bring the account in line with the
     /// declared resources.
     type Plan: Request<Response = Vec<Change>> + Clone;
@@ -94,7 +94,7 @@ pub trait Stated: Clone {
     fn apply(self, account: Account, consented: Change) -> Self::Apply;
 }
 
-impl Stated for Vec<machine::Machine> {
+impl Resources for Vec<machine::Machine> {
     type Plan = machine::Plan;
     type Apply = machine::Apply;
 
@@ -114,7 +114,7 @@ impl Stated for Vec<machine::Machine> {
     }
 }
 
-impl Stated for Vec<dns::Record> {
+impl Resources for Vec<dns::Record> {
     type Plan = dns::Plan;
     type Apply = dns::Apply;
 
@@ -134,7 +134,7 @@ impl Stated for Vec<dns::Record> {
     }
 }
 
-impl Stated for Vec<bucket::Bucket> {
+impl Resources for Vec<bucket::Bucket> {
     type Plan = bucket::Plan;
     type Apply = bucket::Apply;
 
@@ -154,7 +154,7 @@ impl Stated for Vec<bucket::Bucket> {
     }
 }
 
-impl Stated for () {
+impl Resources for () {
     type Plan = account::Plan;
     type Apply = account::Apply;
 

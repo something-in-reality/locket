@@ -10,7 +10,7 @@ use futures::StreamExt as _;
 use http::{Method, StatusCode};
 use kernel::Message;
 use schema::provider::{
-    Account, Change, Outcome, Stated as _, account, bucket, cost, dns, machine,
+    Account, Change, Outcome, Resources as _, account, bucket, cost, dns, machine,
 };
 use schema::{Error, Name, Placement};
 use serde_json::json;

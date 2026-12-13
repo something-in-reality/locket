@@ -141,7 +141,7 @@ impl fmt::Display for Zone {
 /// whole number of hours that divides a day, or a day (`4h`, `1d`); `keep` is a whole number of
 /// days (`14d`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "Stated", into = "Stated")]
+#[serde(try_from = "Table", into = "Table")]
 pub(crate) struct Schedule {
     every: SignedDuration,
     keep: SignedDuration,
@@ -150,7 +150,7 @@ pub(crate) struct Schedule {
 /// A schedule as a table configures it.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Stated {
+struct Table {
     every: String,
     keep: String,
 }
@@ -220,17 +220,17 @@ fn written(period: SignedDuration) -> String {
     )
 }
 
-impl TryFrom<Stated> for Schedule {
+impl TryFrom<Table> for Schedule {
     type Error = Error;
 
-    fn try_from(Stated { every, keep }: Stated) -> Result<Schedule> {
+    fn try_from(Table { every, keep }: Table) -> Result<Schedule> {
         Schedule::new(period("every", &every)?, period("keep", &keep)?)
     }
 }
 
-impl From<Schedule> for Stated {
-    fn from(schedule: Schedule) -> Stated {
-        Stated {
+impl From<Schedule> for Table {
+    fn from(schedule: Schedule) -> Table {
+        Table {
             every: written(schedule.every),
             keep: written(schedule.keep),
         }

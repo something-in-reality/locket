@@ -712,7 +712,9 @@ impl Command {
         let release = cli::Release {
             components: self.hosts.release.clone(),
         };
-        let release = release.stated().expect("the release states its components");
+        let release = release
+            .definitions()
+            .expect("the release defines its components");
         let components = manifest::command(&files, &release, tokens).expect("the components");
         let seed = schema::test::root(self.hosts.seed).child(locket);
         let directories = Directories {

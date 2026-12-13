@@ -22,7 +22,7 @@
 //!   and the [`Note`]s of the files. [`records`](Manifest::records) returns the DNS records of
 //!   the hostnames, each assigned to the vendor whose zone contains it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use schema::Name;
 use serde::de::DeserializeOwned;
@@ -39,11 +39,15 @@ mod records;
 mod secret;
 mod secrets;
 
-pub use component::{Class, Component, Place, Port, Stated};
+pub use component::{Class, Component, Definition, Place, Port};
 pub use declare::{Declared, Keys, Source, apps, command};
 pub use error::Error;
-pub use evaluated::{Bucket, Evaluated, Evaluation, Flake, HostnameOption, Printed, Read, System};
-pub use files::{Account, Accounted, App, At, Files, Host, Locket, Machine, Objects, Part, Role};
+pub use evaluated::{
+    Bucket, Evaluated, Evaluation, Flake, HostnameOption, Printed, Read, Record, System,
+};
+pub use files::{
+    Account, Accounted, App, At, Files, Host, InvalidPart, Locket, Machine, Objects, Part, Role,
+};
 pub use host_file::HostFile;
 pub use records::{Addressed, Pending};
 pub use secret::{SecretFile, SecretName, UserName};
@@ -56,7 +60,7 @@ pub use secrets::{Note, Secret};
 pub struct Manifest<'a> {
     files: &'a Files,
     locket: &'a Locket,
-    release: &'a BTreeMap<Name, Stated>,
+    release: &'a BTreeMap<Name, Definition>,
     evaluated: &'a Evaluated,
 }
 
@@ -67,7 +71,7 @@ impl<'a> Manifest<'a> {
     pub fn new(
         files: &'a Files,
         locket: &'a Locket,
-        release: &'a BTreeMap<Name, Stated>,
+        release: &'a BTreeMap<Name, Definition>,
         evaluated: &'a Evaluated,
     ) -> Manifest<'a> {
         Manifest {
@@ -76,49 +80,6 @@ impl<'a> Manifest<'a> {
             release,
             evaluated,
         }
-    }
-
-    /// Returns the sealed files each host reads, each the setting of the component on it that
-    /// places them, and the notes of the files.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the files' secrets are invalid.
-    pub fn secrets(&self) -> Result<(Vec<Secret>, Vec<Note>), Error> {
-        secrets::secrets(self.files, self.locket, self.release, self.evaluated)
-    }
-
-    /// Returns the declaration specified by the files, with the machines and buckets each vendor
-    /// must provide, and its hosts keyed by `keys`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the files specify something that cannot be applied.
-    pub fn declare(&self, keys: &Keys) -> Result<Declared, Error> {
-        declare::declare(self.files, self.locket, self.release, self.evaluated, keys)
-    }
-
-    /// Returns the DNS records of the hostnames, each pointing at each edge's addresses in
-    /// `addresses`. A record for an edge in `awaited`, whose addresses are not yet observed, is
-    /// pending.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Unaddressed`] for a name with no edge that has a public address or is
-    /// awaited, and [`Error::Unzoned`] for a record that no zone contains.
-    pub fn records(
-        &self,
-        addresses: &BTreeMap<Name, Vec<String>>,
-        awaited: &BTreeSet<Name>,
-    ) -> Result<Addressed, Error> {
-        records::records(
-            self.files,
-            self.locket,
-            self.release,
-            self.evaluated,
-            addresses,
-            awaited,
-        )
     }
 }
 

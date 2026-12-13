@@ -1,5 +1,5 @@
-//! A Mac's guest as the hypervisor's own files state it: its file, `<host>.toml` in the guests'
-//! directory, and its directory, `<host>/`, which holds its disk ([`DISK`]), its credential on its
+//! A Mac's guest in the hypervisor's own files: its file, `<host>.toml` in the guests' directory,
+//! and its directory, `<host>/`, which contains its disk ([`DISK`]), with its credential on its
 //! ESP, and the locket's owner text ([`OWNER`]).
 //!
 //! A guest's file is written from the [`Guest`] in its machine's settings, in the hypervisor's
