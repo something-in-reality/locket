@@ -19,6 +19,7 @@ use schema::Name;
 use schema::declaration::Setting;
 use zeroize::Zeroizing;
 
+use crate::line::Line;
 use crate::operator::Within;
 use crate::{Exit, Machine, Refusal, key};
 
@@ -100,9 +101,9 @@ impl Directory {
     pub(crate) fn open(&self, root: &Seed<Root>, file: &SecretFile) -> Result<Zeroizing<String>> {
         let path = PathBuf::from(file.to_string());
         let opened = unseal(root, &self.path, &path)?
-            .with_context(|| format!("the secret `{file}` is missing"))?;
+            .with_context(|| format!("secret `{file}` not found"))?;
         let value = String::from_utf8(opened.to_vec()).ok().map(Zeroizing::new);
-        value.with_context(|| format!("the secret `{file}` is no text"))
+        value.with_context(|| format!("secret `{file}` is not valid UTF-8"))
     }
 
     /// Returns each vendor's token, opened under `root`: `accounts/<vendor>/token.secret` of
@@ -200,7 +201,7 @@ fn unseal(root: &Seed<Root>, directory: &Path, path: &Path) -> Result<Option<Zer
             return Err(error).with_context(|| format!("failed to read `{}`", file.display()));
         }
     };
-    let failed = || format!("failed to open the secret `{}`", path.display());
+    let failed = || format!("failed to open secret `{}`", path.display());
     let sealed = Sealed::decode(&bytes).with_context(failed)?;
     let opened = root
         .open(&[associated(path)?.as_bytes()], &sealed)
@@ -224,7 +225,10 @@ fn associated(path: &Path) -> Result<String> {
         .collect();
     match names {
         Some(names) if !names.is_empty() => Ok(names.join("/")),
-        _ => bail!("`{}` is no path in the locket's directory", path.display()),
+        _ => bail!(
+            "`{}` is not a relative path in the locket's directory",
+            path.display()
+        ),
     }
 }
 
@@ -241,7 +245,7 @@ pub(crate) fn write(
     value: &[u8],
 ) -> Result<()> {
     if std::str::from_utf8(value).is_err() {
-        bail!("the secret is no text");
+        bail!("secret is not valid UTF-8");
     }
     let path = file.to_string();
     let sealed = root.seal(&[path.as_bytes()], value);
@@ -279,7 +283,7 @@ pub(crate) async fn seal(
     let sealed = match from {
         Some(from) => {
             moved(&root, directory, from, file)?;
-            format!("sealed `{file}` from `{}`", from.display())
+            Line::status("Sealed", format!("{file} from {}", from.display()))
         }
         None => {
             let prompt = format!("secret for {file}: ");
@@ -290,7 +294,7 @@ pub(crate) async fn seal(
             }
             .context("failed to read the secret")?;
             write(&root, directory, file, &value)?;
-            format!("sealed `{file}`")
+            Line::status("Sealed", file.to_string())
         }
     };
     writeln!(machine.terminal.err(), "{sealed}")?;
@@ -307,10 +311,10 @@ pub(crate) async fn seal(
 /// is absent or does not open under the key, or a file does not write or remove.
 fn moved(root: &Seed<Root>, directory: &Path, from: &Path, file: &SecretFile) -> Result<()> {
     if associated(from)? == file.to_string() {
-        bail!("the secret `{file}` is its own `--from`");
+        bail!("`--from` is the same file as `{file}`");
     }
     let opened = unseal(root, directory, from)?
-        .with_context(|| format!("no secret at `{}`", from.display()))?;
+        .with_context(|| format!("secret `{}` not found", from.display()))?;
     write(root, directory, file, &opened)?;
     let old = directory.join(from);
     std::fs::remove_file(&old).with_context(|| format!("failed to remove `{}`", old.display()))

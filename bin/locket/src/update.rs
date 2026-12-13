@@ -9,8 +9,9 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 use serde_json::Value;
 
+use crate::line::Line;
 use crate::operator::Within;
-use crate::{Exit, Line, Machine, Mark};
+use crate::{Exit, Machine};
 
 /// The flake's lock file in the locket's directory.
 const LOCK: &str = "flake.lock";
@@ -29,10 +30,10 @@ pub(crate) async fn update(
 ) -> Result<Exit> {
     let directory = &within.directory()?;
     let before = locked(directory)?;
-    (machine.nix().update(directory, inputs).await).context("nix failed to lock the flake")?;
+    (machine.nix().update(directory, inputs).await).context("failed to lock the flake with nix")?;
     let lines = moved(&before, &locked(directory)?);
     if lines.is_empty() {
-        writeln!(out, "every input is locked as it was")?;
+        writeln!(out, "{}", Line::note("no inputs changed"))?;
     }
     for line in lines {
         writeln!(out, "{line}")?;
@@ -77,12 +78,12 @@ fn moved(before: &BTreeMap<String, String>, after: &BTreeMap<String, String>) ->
         .iter()
         .filter(|(input, revision)| before.get(*input) != Some(revision));
     moved
-        .map(|(input, revision)| {
-            let was = before.get(input).map_or("-", |revision| short(revision));
-            Line::new(
-                Mark::Change,
-                format!("{input}: {was} -> {}", short(revision)),
-            )
+        .map(|(input, revision)| match before.get(input) {
+            Some(was) => Line::status(
+                "Updating",
+                format!("{input} {} -> {}", short(was), short(revision)),
+            ),
+            None => Line::status("Adding", format!("{input} {}", short(revision))),
         })
         .collect()
 }

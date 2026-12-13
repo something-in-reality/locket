@@ -98,7 +98,7 @@ struct Row<'a> {
 /// `none this invoice month or the last`.
 fn lines(rows: &[Row<'_>]) -> String {
     if rows.is_empty() {
-        return "  none this invoice month or the last\n".to_owned();
+        return "  no charges this invoice month or last\n".to_owned();
     }
     let width = rows
         .iter()
@@ -136,7 +136,7 @@ fn render(costs: &[(Asked, schema::Result<Option<Vec<Month>>>)]) -> String {
         text.push_str(&format!("{account}\n"));
         match cost {
             Ok(None) => text.push_str(&format!(
-                "  no billing export\n  help: name it in `accounts/{}/{}.toml`\n",
+                "  no billing export configured\n  help: set it in `accounts/{}/{}.toml`\n",
                 account.provider, account.account.name
             )),
             Ok(Some(months)) => {
@@ -154,7 +154,7 @@ fn render(costs: &[(Asked, schema::Result<Option<Vec<Month>>>)]) -> String {
                     *totals.entry((&month.month, &month.currency)).or_default() += month.total();
                 }
             }
-            Err(error) => text.push_str(&format!("  failed: {error}\n")),
+            Err(error) => text.push_str(&format!("  error: {error}\n")),
         }
     }
     if read > 1 {
@@ -170,7 +170,7 @@ fn render(costs: &[(Asked, schema::Result<Option<Vec<Month>>>)]) -> String {
         text.push_str(&lines(&rows));
     }
     if costs.is_empty() {
-        text.push_str("no account's provider answers its cost\n");
+        text.push_str("no accounts report costs\n");
     }
     text
 }

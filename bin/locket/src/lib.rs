@@ -43,11 +43,10 @@ pub use crate::watch::Moment;
 
 use crate::cost::cost;
 use crate::deploy::{Consent, deploy};
-use crate::line::{Line, Mark, counted};
 use crate::operator::{Address, Operator, Within};
 use crate::watch::{Query, Shown, status};
 
-/// Run your machines and accounts
+/// Deploy and manage the machines of a locket
 #[derive(Debug, Parser)]
 #[command(
     name = "locket",
@@ -56,7 +55,7 @@ use crate::watch::{Query, Shown, status};
     disable_help_subcommand = true
 )]
 pub struct Arguments {
-    /// Run among the locket's files in DIR
+    /// Run in DIR instead of the current directory
     #[arg(short = 'C', value_name = "DIR", global = true)]
     pub directory: Option<PathBuf>,
     /// The command.
@@ -71,7 +70,7 @@ pub enum Verb {
     Deploy {
         /// Locket to deploy [default: the only one]
         locket: Option<Name>,
-        /// Make the changes as printed without asking
+        /// Apply the changes without asking
         #[arg(short, long)]
         yes: bool,
     },
@@ -80,14 +79,14 @@ pub enum Verb {
         /// Locket to compare [default: the only one]
         locket: Option<Name>,
     },
-    /// Show hosts
+    /// Show the state of each host
     Status {
         /// Locket to show [default: the only one]
         locket: Option<Name>,
-        /// Show the hosts again as records arrive, until interrupted
+        /// Refresh as hosts report, until interrupted
         #[arg(long)]
         watch: bool,
-        /// Add each host's system beneath it
+        /// Show each host's system store path
         #[arg(long)]
         long: bool,
     },
@@ -100,52 +99,52 @@ pub enum Verb {
         #[arg(last = true)]
         command: Vec<String>,
     },
-    /// Start a locket, a chain or an app
+    /// Create a locket, a chain or an app
     #[command(args_conflicts_with_subcommands = true)]
     New {
         /// Name of the locket, or `chain`
         name: Option<Name>,
-        /// What is started besides a locket.
+        /// What is created instead of a locket.
         #[command(subcommand)]
         app: Option<NewApp>,
     },
-    /// Seal a secret
+    /// Encrypt a secret under the key
     Seal {
         /// Path of the secret, ending in .secret
         path: SecretFile,
-        /// Seal the file at OLD as PATH and remove OLD
+        /// Re-encrypt the secret at OLD as PATH, then remove OLD
         #[arg(long, value_name = "OLD")]
         from: Option<PathBuf>,
     },
-    /// Print or restore the key as words, or write a host's credential
+    /// Export, import or derive from the key
     #[command(subcommand_required = true)]
     Key {
-        /// What is done with the key.
+        /// The key operation.
         #[command(subcommand)]
         action: KeyAction,
     },
-    /// Update pinned inputs
+    /// Update the flake's locked inputs
     Update {
         /// Inputs to update [default: all]
         input: Vec<String>,
     },
-    /// Print the lines a host's components wrote to standard error
+    /// Print the standard error of a host's components
     Logs {
-        /// Host whose lines to print: [LOCKET/]HOST
+        /// Host to read from: [LOCKET/]HOST
         host: HostRef,
-        /// Component whose lines to print [default: every component]
+        /// Component to read from [default: all]
         component: Option<Name>,
-        /// Print lines from TIME on
+        /// Print lines since TIME, an RFC 3339 timestamp or a span such as 1h
         #[arg(long, value_name = "TIME")]
         since: Option<Moment>,
-        /// Print lines up to TIME
+        /// Print lines until TIME, an RFC 3339 timestamp or a span such as 1h
         #[arg(long, value_name = "TIME")]
         until: Option<Moment>,
-        /// Keep printing lines as the log takes them
+        /// Keep printing new lines as they arrive
         #[arg(short, long)]
         follow: bool,
     },
-    /// Show what each account cost this month and last
+    /// Show each account's costs for this month and last
     Cost {
         /// Locket whose accounts to show [default: the only one]
         locket: Option<Name>,
@@ -155,7 +154,7 @@ pub enum Verb {
 /// What `locket new` starts besides a locket.
 #[derive(Debug, Subcommand)]
 pub enum NewApp {
-    /// Start an app at ./NAME
+    /// Create an app in ./NAME
     App {
         /// Name of the app
         name: Name,
@@ -165,15 +164,15 @@ pub enum NewApp {
 /// What `locket key` does.
 #[derive(Debug, Subcommand)]
 pub enum KeyAction {
-    /// Print the key's 24 words at the terminal
+    /// Print the key as 24 words
     Export,
-    /// Write the key from 24 words typed at the terminal
+    /// Restore the key from its 24 words
     Import,
-    /// Write a host's credential to a new file, for a machine no provider makes
+    /// Write a host's credential to a new file, for a machine you install yourself
     Credential {
-        /// The host: [LOCKET/]HOST
+        /// Host: [LOCKET/]HOST
         host: HostRef,
-        /// The file to write
+        /// File to write
         path: PathBuf,
     },
 }

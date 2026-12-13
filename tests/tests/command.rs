@@ -370,7 +370,7 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
         let shown = sim.run(Verb::Diff { locket: None }).await;
         assert_matches!(shown.exit, Ok(Exit::Converged));
         expect![[r#"
-            + host cloud: aarch64-linux, made by google-cloud in acme { machine-type = "c4a-standard-1", zone = "australia-southeast1-b" }
+            + host cloud: aarch64-linux on google-cloud acme { machine-type = "c4a-standard-1", zone = "australia-southeast1-b" }
             + host guest: aarch64-linux
             + host laptop: aarch64-darwin
             + component hypervisor: on laptop
@@ -385,27 +385,27 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + component secrets: on cloud, guest, laptop
             + component site: on cloud
             + component ssh: on cloud, guest, laptop
-            + topic locket:build@2: keeps 30 days
-            + topic locket:certificate@3: keeps 90 days
-            + topic locket:declaration@3: keeps every event
-            + topic locket:diagnostic@3: keeps 30 days
-            + topic locket:order@2: keeps 90 days
-            + topic locket:status@4: compacted: keeps the newest of each key
-            + topic locket:switch@3: keeps 30 days
-            + hypervisor reaches filesystem /Library/Application Support/locket/guests write
-            + nix reaches filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@2 write, locket:declaration@3 read
-            + nix-darwin reaches filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@3 read, locket:switch@3 write
-            + nixos reaches filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, journalctl, systemd-bless-boot; topics locket:declaration@3 read, locket:switch@3 write
-            + reverse-proxy reaches state; listen 21685, 21684; loopback 21687; connect 127.0.0.1:21686; http acme.example.org; keys account-key, relay-key; topics locket:certificate@3 write, locket:declaration@3 read, locket:order@2 write
-            + secrets reaches filesystem /run/secrets write
-            + site reaches nothing
+            + topic locket:build@2: kept 30 days
+            + topic locket:certificate@3: kept 90 days
+            + topic locket:declaration@3: kept forever
+            + topic locket:diagnostic@3: kept 30 days
+            + topic locket:order@2: kept 90 days
+            + topic locket:status@4: compacted to the newest event per key
+            + topic locket:switch@3: kept 30 days
+            + grants hypervisor: filesystem /Library/Application Support/locket/guests write
+            + grants nix: filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@2 write, locket:declaration@3 read
+            + grants nix-darwin: filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@3 read, locket:switch@3 write
+            + grants nixos: filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, journalctl, systemd-bless-boot; topics locket:declaration@3 read, locket:switch@3 write
+            + grants reverse-proxy: state; listen 21685, 21684; loopback 21687; connect 127.0.0.1:21686; http acme.example.org; keys account-key, relay-key; topics locket:certificate@3 write, locket:declaration@3 read, locket:order@2 write
+            + grants secrets: filesystem /run/secrets write
+            + grants site: none
             + google-cloud acme: machine cloud aarch64-linux { zone = "australia-southeast1-b", machine-type = "c4a-standard-1" }
-            + cloudflare example.org: example.org -> cloud, once it is made
+            + cloudflare example.org: example.org -> cloud (after its machine is created)
             + build app site: /nix/store/dpwr4m3frkjnzy0n4bmcyrd66kr74cgc-site.drv on aarch64-linux
-            + build system of cloud: /nix/store/3j66va3v1jai8v16s7jh0hr3y56ryh5m-system-cloud-1.drv on aarch64-linux
-            + build system of guest: /nix/store/3ld4qmacqz88jyindxdp4pz1w3smmhl6-system-guest-1.drv on aarch64-linux
-            + build system of laptop: /nix/store/pc38ikzx72b0vzymvh9f7qv9nxpca5q1-system-laptop-1.drv on aarch64-darwin
-            + bring in laptop: this Mac, its system built and activated here
+            + build system for cloud: /nix/store/3j66va3v1jai8v16s7jh0hr3y56ryh5m-system-cloud-1.drv on aarch64-linux
+            + build system for guest: /nix/store/3ld4qmacqz88jyindxdp4pz1w3smmhl6-system-guest-1.drv on aarch64-linux
+            + build system for laptop: /nix/store/pc38ikzx72b0vzymvh9f7qv9nxpca5q1-system-laptop-1.drv on aarch64-darwin
+            + install laptop on this Mac: build its system here and activate it with sudo
         "#]]
         .assert_eq(&shown.text);
     });
@@ -426,9 +426,10 @@ fn status_shows_each_hosts_serial_and_components() {
         let shown = sim.run(status).await;
         assert_matches!(shown.exit, Ok(Exit::Converged));
         expect![[r#"
-            ✓ cloud: 1.0.0, serial 1, 9 of 9 components running
-            ✓ guest: 1.0.0, serial 1, 8 of 8 components running
-            ✓ laptop: 1.0.0, serial 1, 9 of 9 components running
+            HOST    VERSION  SERIAL  RUNNING  STATE
+            cloud   1.0.0    1       9/9      running
+            guest   1.0.0    1       8/8      running
+            laptop  1.0.0    1       9/9      running
         "#]]
         .assert_eq(&shown.text);
     });
@@ -452,8 +453,7 @@ fn a_macs_guest_is_made_by_the_deploy_that_brings_the_mac_in() {
     each_seed(async || {
         let sim = Sim::builder(GUESTED).undeclared().start().await;
         let shown = sim.deploy().await;
-        let line =
-            "+ host vm: aarch64-linux, made by hypervisor on laptop, 4GiB memory, 20GiB disk";
+        let line = "+ host vm: aarch64-linux on hypervisor laptop, 4GiB memory, 20GiB disk";
         assert!(
             shown.text.lines().any(|shown| shown == line),
             "{}",
@@ -473,8 +473,8 @@ fn cost_notes_an_account_with_no_billing_export() {
         assert_matches!(shown.exit, Ok(Exit::Converged));
         expect![[r#"
             google-cloud acme
-              no billing export
-              help: name it in `accounts/google-cloud/acme.toml`
+              no billing export configured
+              help: set it in `accounts/google-cloud/acme.toml`
         "#]]
         .assert_eq(&shown.text);
     });

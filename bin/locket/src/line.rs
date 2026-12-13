@@ -1,15 +1,19 @@
-//! [`Line`]: a line a command writes, its [`Mark`] in its colour and its text.
+//! [`Line`]: one line of command output, in the forms cargo and rustc use.
 
 use std::fmt;
+use std::time::Duration;
 
 use anstyle::{AnsiColor, Style};
 
-/// What a line says of its subject.
+/// The width a status verb is right-aligned to, as in cargo.
+const VERB: usize = 12;
+
+/// The kind of change a plan line shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mark {
-    /// `+`, green: new.
+    /// `+`, green: added.
     New,
-    /// `~`, yellow: changed.
+    /// `~`, yellow: changed in place.
     Change,
     /// `±`, yellow: replaced.
     Replace,
@@ -17,70 +21,147 @@ pub(crate) enum Mark {
     Remove,
     /// `=`, dimmed: unchanged.
     Same,
-    /// `✓`, green: done.
-    Done,
-    /// `…`, dimmed: in progress.
-    Working,
-    /// `✗`, red: failed.
-    Failed,
-    /// `○`, dimmed: does not answer.
-    Silent,
-    /// `!`, yellow: a note, which changes nothing.
-    Note,
 }
 
 impl Mark {
     /// Returns the mark's symbol and style.
     fn glyph(self) -> (char, Style) {
-        let (green, yellow, red) = (AnsiColor::Green, AnsiColor::Yellow, AnsiColor::Red);
         match self {
-            Mark::New => ('+', green.on_default()),
-            Mark::Change => ('~', yellow.on_default()),
-            Mark::Replace => ('±', yellow.on_default()),
-            Mark::Remove => ('-', red.on_default()),
+            Mark::New => ('+', AnsiColor::Green.on_default()),
+            Mark::Change => ('~', AnsiColor::Yellow.on_default()),
+            Mark::Replace => ('±', AnsiColor::Yellow.on_default()),
+            Mark::Remove => ('-', AnsiColor::Red.on_default()),
             Mark::Same => ('=', Style::new().dimmed()),
-            Mark::Done => ('✓', green.on_default()),
-            Mark::Working => ('…', Style::new().dimmed()),
-            Mark::Failed => ('✗', red.on_default()),
-            Mark::Silent => ('○', Style::new().dimmed()),
-            Mark::Note => ('!', yellow.on_default()),
         }
     }
 }
 
-/// A line a command writes: a [`Mark`], one symbol in its colour, and its text. `anstream`
-/// writes the colour, and strips it where the stream is no terminal or `NO_COLOR` is set.
+/// The severity of a diagnostic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Level {
+    /// `error:`, bold red.
+    Error,
+    /// `warning:`, bold yellow.
+    Warning,
+    /// `note:`, bold cyan.
+    Note,
+}
+
+impl Level {
+    /// Returns the label and its style.
+    fn label(self) -> (&'static str, Style) {
+        match self {
+            Level::Error => ("error", AnsiColor::Red.on_default().bold()),
+            Level::Warning => ("warning", AnsiColor::Yellow.on_default().bold()),
+            Level::Note => ("note", AnsiColor::Cyan.on_default().bold()),
+        }
+    }
+}
+
+/// One line of command output. `anstream` writes the styles, and strips them where the stream
+/// is not a terminal or `NO_COLOR` is set.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Line {
-    /// What the line says of its subject.
-    pub(crate) mark: Mark,
-    /// The subject and what is said of it.
-    pub(crate) text: String,
+pub(crate) enum Line {
+    /// Progress: a verb right-aligned in bold green, then its subject:
+    /// `   Switching laptop`.
+    Status(&'static str, String),
+    /// A diagnostic: `error: failed to switch laptop: ...`.
+    Diagnostic(Level, String),
+    /// A plan line: `+ host cloud: aarch64-linux`.
+    Change(Mark, String),
 }
 
 impl Line {
-    /// Returns the line of `mark` and `text`.
-    pub(crate) fn new(mark: Mark, text: impl Into<String>) -> Line {
-        Line {
-            mark,
-            text: text.into(),
-        }
+    /// Returns a status line.
+    pub(crate) fn status(verb: &'static str, text: impl Into<String>) -> Line {
+        Line::Status(verb, text.into())
+    }
+
+    /// Returns an `error:` line.
+    pub(crate) fn error(text: impl Into<String>) -> Line {
+        Line::Diagnostic(Level::Error, text.into())
+    }
+
+    /// Returns a `warning:` line.
+    pub(crate) fn warning(text: impl Into<String>) -> Line {
+        Line::Diagnostic(Level::Warning, text.into())
+    }
+
+    /// Returns a `note:` line.
+    pub(crate) fn note(text: impl Into<String>) -> Line {
+        Line::Diagnostic(Level::Note, text.into())
+    }
+
+    /// Returns a plan line.
+    pub(crate) fn change(mark: Mark, text: impl Into<String>) -> Line {
+        Line::Change(mark, text.into())
     }
 }
 
 impl fmt::Display for Line {
-    /// Writes the mark in its style, a space and the text.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (glyph, style) = self.mark.glyph();
-        write!(f, "{style}{glyph}{style:#} {}", self.text)
+        match self {
+            Line::Status(verb, text) => {
+                let style = AnsiColor::Green.on_default().bold();
+                write!(f, "{style}{verb:>VERB$}{style:#} {text}")
+            }
+            Line::Diagnostic(level, text) => {
+                let (label, style) = level.label();
+                write!(f, "{style}{label}:{style:#} {text}")
+            }
+            Line::Change(mark, text) => {
+                let (glyph, style) = mark.glyph();
+                write!(f, "{style}{glyph}{style:#} {text}")
+            }
+        }
     }
 }
 
-/// Returns `<count> <noun>`, the noun agreeing in number.
+/// Returns `<count> <noun>`, the noun plural unless the count is 1.
 #[must_use]
 pub(crate) fn counted(count: usize, noun: &str) -> String {
     match count {
         1 => format!("1 {noun}"),
         _ => format!("{count} {noun}s"),
+    }
+}
+
+/// Returns `duration` as cargo prints an elapsed time: `4.12s` under a minute, else `4m 12s`.
+#[must_use]
+pub(crate) fn elapsed(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    if seconds < 60 {
+        format!("{:.2}s", duration.as_secs_f64())
+    } else {
+        format!("{}m {:02}s", seconds / 60, seconds % 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{Line, Mark, elapsed};
+
+    #[test]
+    fn a_status_verb_is_right_aligned_to_twelve_columns() {
+        let lines = [
+            Line::status("Switching", "laptop"),
+            Line::error("failed to switch laptop"),
+            Line::change(Mark::New, "host cloud"),
+        ];
+        let shown = lines.map(|line| anstream::adapter::strip_str(&line.to_string()).to_string());
+        let expected = [
+            "   Switching laptop",
+            "error: failed to switch laptop",
+            "+ host cloud",
+        ];
+        assert_eq!(shown, expected.map(str::to_owned));
+    }
+
+    #[test]
+    fn elapsed_time_is_seconds_under_a_minute_and_minutes_after() {
+        let shown = [Duration::from_millis(4120), Duration::from_secs(252)].map(elapsed);
+        assert_eq!(shown, ["4.12s".to_owned(), "4m 12s".to_owned()]);
     }
 }

@@ -71,7 +71,7 @@ pub(crate) async fn ssh(
         .streams
         .into_iter()
         .next()
-        .context("the session has no output")?;
+        .context("ssh session returned no output stream")?;
     let output = StreamReader::new(output.map_err(io::Error::other));
     let stream = tokio::io::join(output, writer);
     let session = ::ssh::Session::connect(stream, &keys, &user).await?;

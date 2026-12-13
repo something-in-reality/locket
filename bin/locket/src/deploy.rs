@@ -42,13 +42,14 @@ use schema::{Event as _, Name, Transient as _, native};
 use tokio::time::Instant;
 use tokio_util::io::ReaderStream;
 
+use crate::line::{Line, elapsed};
 use crate::nix::Nix;
 use crate::operator::Running;
 use crate::operator::{self, ASK, BACKOFF, HANDED, Opened, ask, reached, retried};
 use crate::plan::{self, Plan, Providers, Stating};
 use crate::step::{self, Step};
 use crate::watch::{self, QUIET};
-use crate::{Address, Exit, Line, Machine, Mark, Operator, Within, darwin, key};
+use crate::{Address, Exit, Machine, Operator, Within, darwin, key};
 
 /// How a person consents to a deploy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,26 +69,26 @@ pub enum Refusal {
     #[error(transparent)]
     Manifest(manifest::Error),
     /// Nix does not evaluate the files, or an app's flake.
-    #[error("nix refused the files")]
+    #[error("failed to evaluate the locket with nix")]
     Nix(#[source] crate::nix::Error),
     /// The log does not answer where nothing else tells what runs, or a declaration is published.
-    #[error("the log does not answer")]
+    #[error("the log is unreachable")]
     Unreachable(#[source] log::Error),
     /// No host keeps a declaration, and the operator's kernel keeps none.
-    #[error("no declaration is published")]
+    #[error("no declaration has been published")]
     Undeclared,
     /// The deploy changes something, and standard input is no terminal to ask at.
-    #[error("standard input is not a terminal to ask at; pass `--yes` to consent")]
+    #[error("cannot ask for confirmation: standard input is not a terminal")]
     Unasked,
     /// The person did not consent.
     #[error("deploy cancelled")]
     Cancelled,
     /// Another deploy published a declaration after the one this deploy read.
-    #[error("another deploy published a declaration first")]
+    #[error("another deploy published a newer declaration")]
     Superseded,
     /// This machine is named as a Mac the files state, to be brought in, and is of another
     /// platform.
-    #[error("this machine is `{host}`, which the files state on {stated}, and is {machine}")]
+    #[error("this machine is `{host}`, configured as {stated}, but its system is {machine}")]
     Platform {
         /// The host.
         host: Name,
@@ -97,10 +98,10 @@ pub enum Refusal {
         machine: String,
     },
     /// This machine is no host of a locket, and `-C` names no locket's files.
-    #[error("this machine is no host of a locket; name the locket's files with `-C`")]
+    #[error("this machine is not a host of any locket")]
     Unfound,
     /// The command names a locket other than the one this machine is a host of.
-    #[error("this machine is a host of the locket `{member}`, not `{named}`")]
+    #[error("this machine is a host of `{member}`, not `{named}`")]
     Foreign {
         /// The locket the command names.
         named: Name,
@@ -108,8 +109,21 @@ pub enum Refusal {
         member: Name,
     },
     /// Another deploy of the locket runs on this machine.
-    #[error("another deploy of `{0}` runs on this machine")]
+    #[error("another deploy of `{0}` is running on this machine")]
     Locked(Name),
+}
+
+impl Refusal {
+    /// Returns what the person can do about the refusal, printed after it as `help:`.
+    #[must_use]
+    pub fn help(&self) -> Option<String> {
+        match self {
+            Refusal::Unasked => Some("pass `--yes` to apply the changes without asking".to_owned()),
+            Refusal::Unfound => Some("pass `-C <DIR>` with the locket's directory".to_owned()),
+            Refusal::Superseded => Some("run `locket deploy` again".to_owned()),
+            _ => None,
+        }
+    }
 }
 
 /// Deploys the locket `locket` of the files `within` finds, or the one they state, under the key
@@ -128,6 +142,7 @@ pub(crate) async fn deploy(
     consent: Consent,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
+    let started = Instant::now();
     let root = key::read(machine)?;
     let declaring = Declaring::read(&root, within, locket, machine).await?;
     let operator = Operator::new(&root, Address::from(&declaring.opened.locket), machine);
@@ -157,11 +172,11 @@ pub(crate) async fn deploy(
     write!(out, "{plan}")?;
     if observed.rejected && !plan.declares() {
         let text = format!(
-            "an attempt of serial {} was rejected: the declaration is signed again at serial {}",
+            "serial {} was rejected; signing the declaration again as serial {}",
             declared.declaration.serial - 1,
             declared.declaration.serial,
         );
-        writeln!(out, "{}", Line::new(Mark::Note, text))?;
+        writeln!(out, "{}", Line::note(text))?;
     }
     let unmade =
         (step::steps(&plan, &observed, consent).into_iter()).filter_map(|(step, _)| match step {
@@ -190,7 +205,22 @@ pub(crate) async fn deploy(
         let done = deploy.take(&step, out).await?;
         made.insert(step, done);
     };
-    Ok(step::exit(&steps, &made, &deploy.plan, deploy.followed))
+    let exit = step::exit(&steps, &made, &deploy.plan, deploy.followed);
+    if consent != Consent::Diff {
+        let line = match exit {
+            Exit::Converged => Line::status(
+                "Finished",
+                format!("deploy in {}", elapsed(started.elapsed())),
+            ),
+            Exit::Unfinished => Line::warning(format!(
+                "deploy unfinished: no host changed for {}",
+                elapsed(QUIET)
+            )),
+            _ => Line::error("deploy failed"),
+        };
+        writeln!(out, "{line}")?;
+    }
+    Ok(exit)
 }
 
 /// What the files state, read before the operator's kernel starts: the locket's files as nix
@@ -396,6 +426,11 @@ impl Deploy<'_> {
             }
             Step::BringIn(host) => self.bring_in(host, out).await,
             Step::Image(platform) => {
+                writeln!(
+                    out,
+                    "{}",
+                    Line::status("Building", format!("image for {platform}"))
+                )?;
                 let machine = self.operator.machine();
                 let Some(image) = image(machine, self.directory, *platform, out).await? else {
                     return Ok(false);
@@ -426,13 +461,30 @@ impl Deploy<'_> {
                 let planned = plan::of(&self.plan.accounts, asked);
                 providers.apply(planned, change, Vec::new, out).await
             }
-            Step::Sign => self.sign().map(|()| true),
+            Step::Sign => {
+                let serial = self.plan.declaration.serial;
+                let line = Line::status("Signing", format!("declaration (serial {serial})"));
+                writeln!(out, "{line}")?;
+                self.sign().map(|()| true)
+            }
             Step::Hand(host) => {
+                writeln!(
+                    out,
+                    "{}",
+                    Line::status("Sending", format!("declaration to {host}"))
+                )?;
                 self.hand(host).await;
                 Ok(true)
             }
-            Step::Copy(builder) => self.copy(builder, out).await,
+            Step::Copy(builder) => {
+                let line = Line::status("Copying", format!("derivations to {builder}"));
+                writeln!(out, "{line}")?;
+                self.copy(builder, out).await
+            }
             Step::Publish => {
+                let serial = self.current().declaration.serial;
+                let line = Line::status("Publishing", format!("declaration (serial {serial})"));
+                writeln!(out, "{line}")?;
                 (publish(self.operator, self.kernel, self.current()).await).map(|()| true)
             }
             Step::Follow => {
@@ -458,15 +510,29 @@ impl Deploy<'_> {
     ///
     /// Returns the error of `out`, and an error where the files state no system of `host`.
     async fn bring_in(&self, host: &Name, out: &mut (dyn Write + Send)) -> Result<bool> {
-        writeln!(out, "{}", darwin::bringing(host))?;
+        writeln!(
+            out,
+            "{}",
+            Line::status("Building", format!("system for {host}"))
+        )?;
         let system = (self.stating.declared.declaration.hosts.get(host))
             .and_then(|stated| stated.system.as_ref())
-            .context("the Mac brought in states a system")?;
+            .with_context(|| format!("no system configured for `{host}`"))?;
         let credential = self.stating.keys.credentials[host].to_bytes().to_vec();
         let machine = self.operator.machine();
-        let brought = darwin::bring_in(machine, &system.derivation, &credential).await;
-        writeln!(out, "{}", darwin::brought(host, &brought))?;
-        Ok(brought.is_ok())
+        let installed = match machine.nix().build(&system.derivation).await {
+            Ok(system) => {
+                writeln!(
+                    out,
+                    "{}",
+                    Line::status("Activating", format!("{host} with sudo"))
+                )?;
+                (darwin::activate(machine, &system, &credential).await).map(|()| system)
+            }
+            Err(error) => Err(error),
+        };
+        writeln!(out, "{}", darwin::installed(host, &installed))?;
+        Ok(installed.is_ok())
     }
 
     /// States the records of the hostnames again from every address observed now, a provider's
@@ -479,6 +545,7 @@ impl Deploy<'_> {
     ///
     /// Returns the error of `out`.
     async fn records(&mut self, out: &mut (dyn Write + Send)) -> Result<bool> {
+        writeln!(out, "{}", Line::status("Planning", "DNS records"))?;
         let providers = self.providers;
         let machines = self.plan.machines.iter().map(|planned| &planned.asked);
         let (listed, _) = providers.listed(machines).await;
@@ -486,7 +553,7 @@ impl Deploy<'_> {
         let addressed = match self.stating.manifest.records(&addresses, &BTreeSet::new()) {
             Ok(addressed) => addressed,
             Err(error) => {
-                let line = Line::new(Mark::Failed, format!("records: {error}"));
+                let line = Line::error(format!("failed to configure DNS records: {error}"));
                 writeln!(out, "{line}")?;
                 return Ok(false);
             }
@@ -516,6 +583,11 @@ impl Deploy<'_> {
         asked: &plan::Asked,
         out: &mut (dyn Write + Send),
     ) -> Result<bool> {
+        writeln!(
+            out,
+            "{}",
+            Line::status("Planning", format!("machines in {asked}"))
+        )?;
         let awaiting = (self.plan.awaiting.iter())
             .position(|awaiting| awaiting.asked == *asked)
             .expect("a step's account awaits its host");
@@ -532,11 +604,8 @@ impl Deploy<'_> {
             return Ok(false);
         };
         if let Err(late) = step::consented(&planned.stated, changes) {
-            writeln!(
-                out,
-                "{}",
-                Line::new(Mark::Failed, format!("{asked}: {late}"))
-            )?;
+            let line = Line::error(format!("failed to plan machines in {asked}: {late}"));
+            writeln!(out, "{line}")?;
             return Ok(false);
         }
         self.plan.awaiting.remove(awaiting);
@@ -559,7 +628,7 @@ impl Deploy<'_> {
         let signed = Signed::sign(declaration, &self.operator.seed());
         self.kernel
             .declare(signed.clone())
-            .map_err(|error| anyhow!(error).context("the kernel refused the declaration"))?;
+            .map_err(|error| anyhow!(error).context("kernel rejected the declaration"))?;
         self.running = Some(Running {
             signed,
             declaration: declaration.clone(),
@@ -599,8 +668,8 @@ impl Deploy<'_> {
             .collect();
         let nix = self.operator.machine().nix();
         if let Err(error) = copy_to(self.kernel, nix, declaration, builder, &derivations).await {
-            let text = format!("{builder}: not copied its derivations: {error:#}");
-            writeln!(out, "{}", Line::new(Mark::Failed, text))?;
+            let text = format!("failed to copy derivations to {builder}: {error:#}");
+            writeln!(out, "{}", Line::error(text))?;
             return Ok(false);
         }
         Ok(true)
@@ -732,8 +801,8 @@ async fn image(
     match realised.await {
         Ok(file) => Ok(Some(file)),
         Err(error) => {
-            let text = format!("image of {platform}: {error:#}");
-            writeln!(out, "{}", Line::new(Mark::Failed, text))?;
+            let text = format!("failed to build image for {platform}: {error:#}");
+            writeln!(out, "{}", Line::error(text))?;
             Ok(None)
         }
     }

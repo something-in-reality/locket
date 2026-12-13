@@ -1,15 +1,19 @@
-//! `locket`: [`cli::run`] on this machine. An interrupt ends the command
-//! [`Exit::Interrupted`]; a failure prints `error:` and its chain on one line.
+//! `locket`: [`cli::run`] on this machine. An interrupt ends the command with
+//! [`Exit::Interrupted`]. A failure prints `error:` and its chain of causes on one line, then
+//! `help:` where the error has a suggestion.
 
 use std::process::ExitCode;
 
 use anstyle::{AnsiColor, Style};
 use anyhow::Context as _;
 use clap::{CommandFactory as _, Parser as _};
-use cli::{Arguments, Exit, Machine};
+use cli::{Arguments, Exit, Machine, Refusal};
 
 /// The style of the label `error:`.
 const ERROR: Style = AnsiColor::Red.on_default().bold();
+
+/// The style of the label `help:`.
+const HELP: Style = AnsiColor::Cyan.on_default().bold();
 
 fn main() -> ExitCode {
     // `COMPLETE=<shell> locket` prints the shell's completion script; a shell that sources it
@@ -24,7 +28,7 @@ fn main() -> ExitCode {
                 tokio::select! {
                     exit = cli::run(arguments, &machine) => exit,
                     interrupted = tokio::signal::ctrl_c() => {
-                        interrupted.context("failed to watch for an interrupt")?;
+                        interrupted.context("failed to listen for ctrl-c")?;
                         Ok(Exit::Interrupted)
                     }
                 }
@@ -37,6 +41,9 @@ fn main() -> ExitCode {
         Ok(exit) => exit.into(),
         Err(error) => {
             anstream::eprintln!("{ERROR}error:{ERROR:#} {error:#}");
+            if let Some(help) = error.downcast_ref::<Refusal>().and_then(Refusal::help) {
+                anstream::eprintln!("{HELP}help:{HELP:#} {help}");
+            }
             Exit::from(&error).into()
         }
     }

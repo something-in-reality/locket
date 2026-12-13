@@ -25,6 +25,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use manifest::Files;
 use schema::Name;
 
+use crate::line::Line;
 use crate::operator::Within;
 use crate::release::Release;
 use crate::{Exit, Machine, Refusal, key};
@@ -79,16 +80,16 @@ pub(crate) enum New {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Unwritten {
     /// The directory holds one locket, and a name other than `chain` is given.
-    #[error("the directory holds a single locket: make it a chain first with `locket new chain`")]
+    #[error("directory already holds a locket; run `locket new chain` to convert it to a chain")]
     Single,
     /// The directory holds a chain already, and `chain` is given.
-    #[error("the directory is a chain already")]
+    #[error("directory is already a chain")]
     Chained,
     /// The directory holds a chain, and no name is given.
-    #[error("missing name of the new locket of the chain")]
+    #[error("missing name for the new locket in the chain")]
     Unnamed,
     /// The directory holds no locket, and `chain` is given.
-    #[error("no locket here to make a chain of: start one with `locket new`")]
+    #[error("no locket in this directory to convert; run `locket new` to create one")]
     Empty,
     /// The directory's name is no locket's, and no name is given.
     #[error("invalid locket name `{0}`")]
@@ -133,8 +134,8 @@ pub(crate) fn decide(directory: &Path, name: Option<Name>) -> Result<New, Unwrit
 pub(crate) async fn locket(machine: &Machine, within: &Within, name: Option<Name>) -> Result<Exit> {
     let directory = &within.directory()?;
     let new = decide(directory, name)?;
-    let done = make(directory, &new, machine).await?;
-    writeln!(machine.terminal.err(), "{done}")?;
+    let line = make(directory, &new, machine).await?;
+    writeln!(machine.terminal.err(), "{line}")?;
     Ok(Exit::Converged)
 }
 
@@ -146,7 +147,7 @@ pub(crate) async fn locket(machine: &Machine, within: &Within, name: Option<Name
 ///
 /// Returns an error where a file is there already, or does not read, write or move, and
 /// [`Refusal::Nix`] where nix does not read the locket made a chain.
-async fn make(directory: &Path, new: &New, machine: &Machine) -> Result<String> {
+async fn make(directory: &Path, new: &New, machine: &Machine) -> Result<Line> {
     match new {
         New::Single(name) => {
             write(&directory.join(Files::LOCKET), &template(Some(name)))?;
@@ -154,13 +155,13 @@ async fn make(directory: &Path, new: &New, machine: &Machine) -> Result<String> 
             let part = directory.join("modules/base/state-version/default.nix");
             write(&part, STATE_VERSION)?;
             key::ensure(machine)?;
-            Ok(format!("wrote the locket `{name}`"))
+            Ok(Line::status("Created", format!("locket {name}")))
         }
         New::Chained(name) => {
             let file = format!("{}/{name}.toml", Files::CHAIN);
             write(&directory.join(&file), &template(None))?;
             key::ensure(machine)?;
-            Ok(format!("wrote {file} for the locket `{name}`"))
+            Ok(Line::status("Created", format!("locket {name} in {file}")))
         }
         New::Chain => {
             let from = directory.join(Files::LOCKET);
@@ -177,7 +178,10 @@ async fn make(directory: &Path, new: &New, machine: &Machine) -> Result<String> 
             write(&directory.join(&file), &unnamed(&text))?;
             std::fs::remove_file(&from)
                 .with_context(|| format!("failed to remove `{}`", from.display()))?;
-            Ok(format!("moved {} to {file}", Files::LOCKET))
+            Ok(Line::status(
+                "Moved",
+                format!("{} to {file}", Files::LOCKET),
+            ))
         }
     }
 }
@@ -208,7 +212,7 @@ fn unnamed(text: &str) -> String {
 /// Returns an error where a file is at `path`, or it does not write.
 fn write(path: &Path, contents: &str) -> Result<()> {
     if path.exists() {
-        bail!("`{}` exists already", path.display());
+        bail!("`{}` already exists", path.display());
     }
     let parent = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent)
@@ -332,7 +336,8 @@ pub(crate) fn app(machine: &Machine, name: &Name) -> Result<Exit> {
         std::fs::write(&path, contents)
             .with_context(|| format!("failed to write `{}`", path.display()))?;
     }
-    writeln!(machine.terminal.err(), "wrote the app `{name}` in {name}/")?;
+    let line = Line::status("Created", format!("app {name} in {name}/"));
+    writeln!(machine.terminal.err(), "{line}")?;
     Ok(Exit::Converged)
 }
 
@@ -342,7 +347,7 @@ fn files(name: &Name) -> Result<Vec<(String, String)>> {
     ensure!(
         name.split('-')
             .all(|word| word.starts_with(|c: char| c.is_ascii_lowercase())),
-        "`{name}` is no WIT identifier: each word of it starts with a letter"
+        "invalid app name `{name}`: each word must start with a lowercase letter"
     );
     let fill = |template: &str| template.replace("{name}", name);
     Ok(vec![

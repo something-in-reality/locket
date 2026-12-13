@@ -91,16 +91,18 @@ pub trait Terminal: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Unset {
     /// Neither `$LOCKET_KEY_FILE` nor the home directory is known.
-    #[error("no home directory, and no `$LOCKET_KEY_FILE`")]
+    #[error("cannot locate the key: `$LOCKET_KEY_FILE` is not set and there is no home directory")]
     Key,
     /// `$USER` is not set.
-    #[error("no user named and `$USER` is not set")]
+    #[error("no user given and `$USER` is not set")]
     User,
     /// Neither `$XDG_STATE_HOME` nor the home directory is known.
-    #[error("no home directory for the kernel's state")]
+    #[error(
+        "cannot locate the state directory: `$XDG_STATE_HOME` is not set and there is no home directory"
+    )]
     State,
     /// `LOCKET_COMPONENTS` is not set.
-    #[error("no release: `LOCKET_COMPONENTS` is not set")]
+    #[error("`LOCKET_COMPONENTS` is not set")]
     Release,
 }
 

@@ -49,7 +49,7 @@ pub enum Error {
     #[error(transparent)]
     Exited(#[from] Exited),
     /// A program printed what does not parse.
-    #[error("`{command}` printed no {what}: `{printed}`")]
+    #[error("expected {what} from `{command}`, found `{printed}`")]
     Printed {
         /// The command.
         command: String,
@@ -59,7 +59,7 @@ pub enum Error {
         printed: String,
     },
     /// An app's source is no package of one world.
-    #[error("the source of `{reference}` states no world")]
+    #[error("no world found in the source of `{reference}`")]
     World {
         /// The app's flake reference.
         reference: String,
@@ -292,7 +292,7 @@ impl Nix<'_> {
         let printed = self.run(command, &[]).await?;
         serde_json::from_slice(&printed).map_err(|_| Error::Printed {
             command: shown,
-            what: "JSON of its kind",
+            what: "JSON",
             printed: String::from_utf8_lossy(&printed).into_owned(),
         })
     }

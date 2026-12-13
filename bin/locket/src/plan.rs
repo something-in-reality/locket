@@ -24,8 +24,8 @@ use schema::provider::{self as providers, Change, Outcome, Stated, Update, bucke
 use schema::{Hostname, Name, Retention};
 use serde::Deserialize as _;
 
+use crate::line::{Line, Mark, counted};
 use crate::operator::{ASK, ask, send};
-use crate::{Line, Mark, counted};
 
 /// A provider's account, as the command asks it: the vendor's component, and the account.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -266,12 +266,11 @@ impl Providers<'_> {
         let host = self.host(asked);
         match send(self.kernel, host.as_ref(), &asked.provider, message, ASK).await {
             Ok(outcome) => {
-                writeln!(out, "{}", self::outcome(asked, &outcome))?;
+                writeln!(out, "{}", self::outcome(asked, change, &outcome))?;
                 Ok(matches!(outcome, Outcome::Made(_) | Outcome::Deleted))
             }
             Err(error) => {
-                let line = Line::new(Mark::Failed, format!("{asked}: {error}"));
-                writeln!(out, "{line}")?;
+                writeln!(out, "{}", unapplied(asked, change, &error))?;
                 Ok(false)
             }
         }
@@ -511,9 +510,9 @@ impl Plan {
             })
             .collect();
         match deleted.as_slice() {
-            [] => "make these changes?".to_owned(),
+            [] => "apply these changes?".to_owned(),
             deleted => format!(
-                "make these changes, deleting the machines of {}?",
+                "apply these changes and delete the machines {}?",
                 deleted.join(", ")
             ),
         }
@@ -529,22 +528,24 @@ impl fmt::Display for Plan {
         let mut lines: Vec<Line> = self
             .notes
             .iter()
-            .map(|note| Line::new(Mark::Note, note.to_string()))
+            .map(|note| Line::warning(note.to_string()))
             .collect();
         lines.extend(changes(self.running.as_ref(), &self.declaration));
         lines.extend(grants(self.running.as_ref(), &self.declaration));
-        lines.extend(
-            (self.unlisted.iter().chain(&self.unaccessed))
-                .map(|(asked, error)| Line::new(Mark::Failed, format!("{asked}: {error}"))),
-        );
+        lines.extend(self.unlisted.iter().map(|(asked, error)| {
+            Line::error(format!("failed to list machines in {asked}: {error}"))
+        }));
+        lines.extend(self.unaccessed.iter().map(|(asked, error)| {
+            Line::error(format!("failed to get bucket access in {asked}: {error}"))
+        }));
         lines.extend(self.machines.iter().flat_map(planned));
         lines.extend(self.awaiting.iter().flat_map(|awaiting| {
             awaiting.stated.iter().map(|machine| {
                 let text = format!(
-                    "{}: machine {}, planned once {} is handed the declaration",
+                    "{}: machine {} (planned after {} receives the declaration)",
                     awaiting.asked, machine.host, awaiting.host
                 );
-                Line::new(Mark::New, text)
+                Line::change(Mark::New, text)
             })
         }));
         lines.extend(self.buckets.iter().flat_map(planned));
@@ -552,24 +553,26 @@ impl fmt::Display for Plan {
         lines.extend(self.accounts.iter().flat_map(planned));
         let makes = self.makes();
         lines.extend(self.pending.iter().map(|pending| {
-            let awaits = if makes.contains_key(&pending.host) {
-                "once it is made"
+            let after = if makes.contains_key(&pending.host) {
+                "after its machine is created".to_owned()
             } else {
-                "once it is handed the declaration"
+                format!("after {} receives the declaration", pending.host)
             };
-            Line::new(
+            Line::change(
                 Mark::New,
                 format!(
-                    "{} {}: {} -> {}, {awaits}",
+                    "{} {}: {} -> {} ({after})",
                     pending.vendor, pending.account, pending.name, pending.host
                 ),
             )
         }));
         lines.extend(builds(self.running.as_ref(), &self.declaration));
         lines.extend(self.bring_in.iter().map(|host| {
-            Line::new(
+            Line::change(
                 Mark::New,
-                format!("bring in {host}: this Mac, its system built and activated here"),
+                format!(
+                    "install {host} on this Mac: build its system here and activate it with sudo"
+                ),
             )
         }));
         for line in lines {
@@ -596,22 +599,46 @@ pub(crate) fn planned<S>(planned: &Planned<S>) -> Vec<Line> {
                     }
                     Change::Delete(resource) => (Mark::Remove, resource.to_string()),
                 };
-                Line::new(mark, format!("{account}: {subject}"))
+                Line::change(mark, format!("{account}: {subject}"))
             })
             .collect(),
-        Err(error) => vec![Line::new(Mark::Failed, format!("{account}: {error}"))],
+        Err(error) => vec![Line::error(format!("failed to plan {account}: {error}"))],
     }
 }
 
-/// Returns the line of the outcome of a change made in the account of `asked`: done, left as a
-/// note, or failed.
-fn outcome(asked: &Asked, outcome: &Outcome) -> Line {
-    let mark = match outcome {
-        Outcome::Made(_) | Outcome::Deleted => Mark::Done,
-        Outcome::Left(_) => Mark::Note,
-        Outcome::Failed(_) => Mark::Failed,
+/// Returns the line printed after `change` is applied in the account `asked`: a status line
+/// where it was made, a note where the provider left it, an error where it failed.
+fn outcome(asked: &Asked, change: &Change, outcome: &Outcome) -> Line {
+    let resource = change.resource();
+    let subject = format!("{} {} in {asked}", resource.kind, resource.name);
+    match outcome {
+        Outcome::Made(_) | Outcome::Deleted => {
+            let verb = match change {
+                Change::Create(_) => "Created",
+                Change::Update(_) => "Updated",
+                Change::Replace(_) => "Replaced",
+                Change::Delete(_) => "Deleted",
+            };
+            Line::status(verb, subject)
+        }
+        Outcome::Left(reason) => Line::note(format!("left {subject} unchanged: {reason}")),
+        Outcome::Failed(reason) => unapplied(asked, change, reason),
+    }
+}
+
+/// Returns the error line of `change` in the account `asked`, which failed with `error`.
+fn unapplied(asked: &Asked, change: &Change, error: &dyn fmt::Display) -> Line {
+    let verb = match change {
+        Change::Create(_) => "create",
+        Change::Update(_) => "update",
+        Change::Replace(_) => "replace",
+        Change::Delete(_) => "delete",
     };
-    Line::new(mark, format!("{asked}: {outcome}"))
+    let resource = change.resource();
+    let (kind, name) = (&resource.kind, &resource.name);
+    Line::error(format!(
+        "failed to {verb} {kind} {name} in {asked}: {error}"
+    ))
 }
 
 /// Returns each host whose machine one of `machines` creates or replaces, with its account and
@@ -646,7 +673,7 @@ fn same(a: &Declaration, b: &Declaration) -> bool {
 fn builds(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line> {
     let stated = |declaration: &Declaration| -> BTreeMap<String, Built> {
         let systems = (declaration.hosts.iter()).filter_map(|(host, stated)| {
-            Some((format!("system of {host}"), stated.system.clone()?))
+            Some((format!("system for {host}"), stated.system.clone()?))
         });
         let apps = (declaration.components.iter()).filter_map(|(name, component)| match &component
             .source
@@ -666,7 +693,7 @@ fn builds(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line>
         .filter(|(_, built)| !held.contains(built))
         .map(|(of, built)| {
             let derivation = &built.derivation;
-            Line::new(
+            Line::change(
                 Mark::New,
                 format!("build {of}: {} on {}", derivation.path, derivation.platform),
             )
@@ -713,7 +740,7 @@ fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line
     ];
     for (role, held, stated) in roles {
         if held != stated {
-            lines.push(Line::new(
+            lines.push(Line::change(
                 Mark::Change,
                 format!("{role}: {}", stated.join(", ")),
             ));
@@ -726,7 +753,7 @@ fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line
         (topics, "topic"),
     ] {
         if count > 0 {
-            lines.push(Line::new(
+            lines.push(Line::change(
                 Mark::Same,
                 format!("{} unchanged", counted(count, noun)),
             ));
@@ -754,7 +781,7 @@ fn hostnames(running: &Declaration, declaration: &Declaration) -> Vec<Line> {
             .iter()
             .map(|(port, to)| format!("{port} → {to}"))
             .collect();
-        Line::new(
+        Line::change(
             mark,
             format!("hostname {name} on {host}: {}", ports.join(", ")),
         )
@@ -804,15 +831,18 @@ fn compare<K: Ord + fmt::Display, T: PartialEq>(
     for name in names {
         match (old.get(name), new.get(name)) {
             (None, Some(new)) => {
-                lines.push(Line::new(
+                lines.push(Line::change(
                     Mark::New,
                     format!("{kind} {name}: {}", summary(new)),
                 ));
             }
-            (Some(_), None) => lines.push(Line::new(Mark::Remove, format!("{kind} {name}"))),
+            (Some(_), None) => lines.push(Line::change(Mark::Remove, format!("{kind} {name}"))),
             (Some(old), Some(new)) if old != new => {
                 let fields = changed(old, new).join(", ");
-                lines.push(Line::new(Mark::Change, format!("{kind} {name}: {fields}")));
+                lines.push(Line::change(
+                    Mark::Change,
+                    format!("{kind} {name}: {fields}"),
+                ));
             }
             _ => unchanged += 1,
         }
@@ -853,27 +883,20 @@ fn component_changes(old: &Component, new: &Component) -> Vec<&'static str> {
     ])
 }
 
-/// Returns what a new host is: its platform, and what makes its machine with the settings the
-/// file states for it: a guest's on the host it runs on, with its memory and disk, and any other
-/// machine's in its account.
+/// Returns a new host's platform, and the provider, account and settings of its machine. A
+/// guest shows the host it runs on, its memory and its disk.
 fn host_summary(host: &Host) -> String {
     let platform = host.platform.as_str();
     let Some(machine) = &host.machine else {
         return platform.to_owned();
     };
-    let provider = &machine.provider;
+    let (provider, account) = (&machine.provider, &machine.account);
     let guest = toml::de::ValueDeserializer::parse(&machine.settings)
         .ok()
         .and_then(|settings| machine::Guest::deserialize(settings).ok());
     match guest {
-        Some(guest) => format!(
-            "{platform}, made by {provider} on {}, {guest}",
-            machine.account
-        ),
-        None => format!(
-            "{platform}, made by {provider} in {} {}",
-            machine.account, machine.settings
-        ),
+        Some(guest) => format!("{platform} on {provider} {account}, {guest}"),
+        None => format!("{platform} on {provider} {account} {}", machine.settings),
     }
 }
 
@@ -888,9 +911,9 @@ fn placement(component: &Component) -> String {
 /// Returns a topic's retention as a person reads it.
 fn retention(retention: &Retention) -> String {
     match retention {
-        Retention::Forever => "keeps every event".to_owned(),
-        Retention::Compact => "compacted: keeps the newest of each key".to_owned(),
-        Retention::Period(seconds) => format!("keeps {} days", seconds / (24 * 60 * 60)),
+        Retention::Forever => "kept forever".to_owned(),
+        Retention::Compact => "compacted to the newest event per key".to_owned(),
+        Retention::Period(seconds) => format!("kept {} days", seconds / (24 * 60 * 60)),
     }
 }
 
@@ -909,15 +932,15 @@ fn grants(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line>
                 Some(held) if held.grants != component.grants => Mark::Change,
                 Some(_) => Mark::Same,
             };
-            Line::new(
+            Line::change(
                 mark,
-                format!("{name} reaches {}", reached(&component.grants)),
+                format!("grants {name}: {}", reached(&component.grants)),
             )
         })
         .collect()
 }
 
-/// Returns what `grants` reach, each kind after its name, or `nothing`.
+/// Returns `grants` as a list of each kind and what it grants, or `none`.
 fn reached(grants: &Grants) -> String {
     let mode = |mode: &Mode| match mode {
         Mode::Read => "read",
@@ -971,7 +994,7 @@ fn reached(grants: &Grants) -> String {
         parts.push(format!("containers {}", listed(containers.collect())));
     }
     if parts.is_empty() {
-        "nothing".to_owned()
+        "none".to_owned()
     } else {
         parts.join("; ")
     }

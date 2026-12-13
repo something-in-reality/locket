@@ -12,6 +12,7 @@ use anyhow::{Context as _, Result, bail};
 use identity::{Credential, Id, Names, Root, Seed};
 use zeroize::Zeroizing;
 
+use crate::line::Line;
 use crate::operator::Within;
 use crate::{Exit, HostRef, Machine};
 
@@ -22,7 +23,7 @@ use crate::{Exit, HostRef, Machine};
 /// Returns an error where the file does not read or holds no key.
 pub(crate) fn read(machine: &Machine) -> Result<Seed<Root>> {
     let path = &machine.key.clone()?;
-    Seed::<Root>::read(path).with_context(|| format!("failed to read the key `{}`", path.display()))
+    Seed::<Root>::read(path).with_context(|| format!("failed to read key `{}`", path.display()))
 }
 
 /// Makes the key of `machine` in a new file where there is none, and writes its path and id to
@@ -40,10 +41,12 @@ pub(crate) fn ensure(machine: &Machine) -> Result<()> {
         return Ok(());
     }
     let root = Seed::<Root>::create_new(path)
-        .with_context(|| format!("failed to make the key `{}`", path.display()))?;
-    let mut err = machine.terminal.err();
-    writeln!(err, "made the key {}", path.display())?;
-    writeln!(err, "id {}", root.id())?;
+        .with_context(|| format!("failed to create key `{}`", path.display()))?;
+    let line = Line::status(
+        "Created",
+        format!("key {} (id {})", path.display(), root.id()),
+    );
+    writeln!(machine.terminal.err(), "{line}")?;
     Ok(())
 }
 
@@ -66,7 +69,7 @@ pub(crate) async fn credential(
     let locket = &opened.locket;
     let root = read(machine)?;
     if !locket.hosts.contains_key(&host.host) {
-        bail!("`{}` is no host of the locket `{}`", host.host, locket.name);
+        bail!("no host `{}` in locket `{}`", host.host, locket.name);
     }
     let names = Names {
         locket: locket.name.clone(),
@@ -85,9 +88,12 @@ pub(crate) async fn credential(
         file.write_all(&credential.to_bytes())?;
         file.sync_all()
     };
-    write().with_context(|| format!("failed to write the credential `{}`", path.display()))?;
-    let wrote = format!("wrote the credential of `{host}` to {}", path.display());
-    writeln!(machine.terminal.err(), "{wrote}")?;
+    write().with_context(|| format!("failed to write credential `{}`", path.display()))?;
+    let line = Line::status(
+        "Created",
+        format!("credential for {host} at {}", path.display()),
+    );
+    writeln!(machine.terminal.err(), "{line}")?;
     Ok(Exit::Converged)
 }
 
@@ -100,7 +106,11 @@ pub(crate) async fn credential(
 pub(crate) fn export(machine: &Machine, out: &mut (dyn Write + Send)) -> Result<Exit> {
     let terminal = machine.terminal.is_terminal().then_some(out);
     let id = words(&machine.key.clone()?, terminal)?;
-    writeln!(machine.terminal.err(), "id {id}")?;
+    writeln!(
+        machine.terminal.err(),
+        "{}",
+        Line::note(format!("key id {id}"))
+    )?;
     Ok(Exit::Converged)
 }
 
@@ -117,20 +127,22 @@ pub(crate) async fn import(machine: &Machine) -> Result<Exit> {
         .try_exists()
         .with_context(|| format!("failed to read `{}`", path.display()))?;
     if held {
-        bail!("a key is at `{}` already", path.display());
+        bail!("key `{}` already exists", path.display());
     }
     let typed = machine
-        .line("the key's 24 words: ".to_owned(), false)
+        .line("enter the key's 24 words: ".to_owned(), false)
         .await?;
     let Some(typed) = typed else {
-        bail!("the key's words are read at a terminal alone");
+        bail!("cannot read the key's words: standard input is not a terminal");
     };
-    let key = Seed::<Root>::from_words(&typed).context("failed to read the words")?;
+    let key = Seed::<Root>::from_words(&typed).context("failed to read the key's words")?;
     key.write_new(path)
-        .with_context(|| format!("failed to write the key `{}`", path.display()))?;
-    let mut err = machine.terminal.err();
-    writeln!(err, "restored the key {}", path.display())?;
-    writeln!(err, "id {}", key.id())?;
+        .with_context(|| format!("failed to write key `{}`", path.display()))?;
+    let line = Line::status(
+        "Restored",
+        format!("key {} (id {})", path.display(), key.id()),
+    );
+    writeln!(machine.terminal.err(), "{line}")?;
     Ok(Exit::Converged)
 }
 
@@ -138,10 +150,10 @@ pub(crate) async fn import(machine: &Machine) -> Result<Exit> {
 /// words; returns its id.
 fn words(path: &Path, out: Option<&mut (dyn Write + Send)>) -> Result<Id<Root>> {
     let Some(out) = out else {
-        bail!("the key's words print to a terminal alone");
+        bail!("refusing to print the key's words: standard output is not a terminal");
     };
     let key = Seed::<Root>::read(path)
-        .with_context(|| format!("failed to read the key `{}`", path.display()))?;
+        .with_context(|| format!("failed to read key `{}`", path.display()))?;
     out.write_all(rows(&key.words()).as_bytes())?;
     out.flush()?;
     Ok(key.id())

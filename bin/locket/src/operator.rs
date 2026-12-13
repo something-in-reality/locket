@@ -295,7 +295,7 @@ impl<'a> Operator<'a> {
         for path in granted.flat_map(|component| component.grants.filesystem.keys()) {
             let directory = self.machine.root.join(path.trim_start_matches('/'));
             std::fs::create_dir_all(&directory)
-                .with_context(|| format!("failed to make `{}`", directory.display()))?;
+                .with_context(|| format!("failed to create `{}`", directory.display()))?;
         }
         let name = self.address.locket.clone();
         let relay = self.address.relay.clone();
@@ -490,7 +490,7 @@ pub(crate) fn after(
 /// Returns the kernel's refusal of it.
 fn route(kernel: &Kernel, running: &Running) -> Result<()> {
     (kernel.declare(running.signed.clone()))
-        .map_err(|error| anyhow!(error).context("the kernel refused the declaration"))
+        .map_err(|error| anyhow!(error).context("kernel rejected the declaration"))
 }
 
 /// Hands each of `hosts` the signed declaration `signed`, at once, each sent again with backoff
@@ -563,7 +563,7 @@ pub(crate) async fn send<R: Request>(
         .when(|error: &schema::Error| {
             error.is_transient() && tokio::time::Instant::now() < deadline
         })
-        .notify(|error, _| tracing::debug!("sending again: {error}"))
+        .notify(|error, _| tracing::debug!("retrying: {error}"))
         .await
 }
 

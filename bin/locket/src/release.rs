@@ -37,7 +37,7 @@ impl Release {
             let file = directory.file_name().unwrap_or_default().to_string_lossy();
             let name = file
                 .parse()
-                .with_context(|| format!("`{}` is no component's name", directory.display()))?;
+                .with_context(|| format!("invalid component name `{}`", directory.display()))?;
             each.push((name, directory));
         }
         each.sort();
@@ -76,9 +76,9 @@ pub(crate) fn world(directory: &Path) -> Result<World> {
     let mut resolve = Resolve::default();
     let (package, _) = resolve
         .push_dir(directory)
-        .with_context(|| format!("`{}` does not resolve", directory.display()))?;
+        .with_context(|| format!("failed to resolve WIT in `{}`", directory.display()))?;
     resolved(&resolve, package)
-        .with_context(|| format!("`{}` states no one world", directory.display()))
+        .with_context(|| format!("expected exactly one world in `{}`", directory.display()))
 }
 
 /// Returns the interfaces the one world of `package` of `resolve` imports and exports: each

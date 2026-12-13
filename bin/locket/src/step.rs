@@ -171,7 +171,7 @@ pub(crate) fn steps(
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Late {
     /// The plan holds a change other than the creation of a machine stated of the account.
-    #[error("its plan changes what was not consented to; run `locket deploy` again")]
+    #[error("plan includes changes that were not approved; run `locket deploy` again")]
     Unconsented(Vec<Change>),
 }
 
@@ -459,7 +459,7 @@ mod tests {
                 .map(|(step, _)| step)
                 .find(|step| matches!(step, Ask(_)))
         };
-        let question = Ask("make these changes?".to_owned());
+        let question = Ask("apply these changes?".to_owned());
         let asked = [
             asks(&same, Consent::Ask),
             asks(&changed, Consent::Ask),
@@ -532,7 +532,7 @@ mod tests {
             .map(|running| &running.declaration);
         let steps = steps(&plan(running, 2), &observed, Consent::Ask);
         let expected = vec![
-            (Ask("make these changes?".to_owned()), set([])),
+            (Ask("apply these changes?".to_owned()), set([])),
             (Sign, set([])),
             (Hand(CLOUD), set([Sign])),
             (Hand(GUEST), set([Sign])),

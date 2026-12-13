@@ -15,11 +15,12 @@ use identity::{Credential, Host};
 use kernel::Command;
 use manifest::{Class, Locket};
 use schema::Name;
-use schema::nix::{Derivation, StorePath};
+use schema::nix::StorePath;
 
+use crate::Machine;
 use crate::deploy::Refusal;
+use crate::line::Line;
 use crate::nix::{self, program};
-use crate::{Line, Machine, Mark};
 
 /// The system profile a Mac boots and runs.
 const PROFILE: &str = "/nix/var/nix/profiles/system";
@@ -84,41 +85,32 @@ pub(crate) fn commands(system: &StorePath) -> [Command; 3] {
     ]
 }
 
-/// Brings `machine` in on the system of `derivation`, under `credential`: builds it, then runs
-/// each of [`commands`] through the machine's programs, the credential on the standard input of
-/// the first. Returns the system.
+/// Activates `system` on `machine` under `credential`: runs each of [`commands`] through the
+/// machine's programs, with the credential on the standard input of the first.
 ///
 /// # Errors
 ///
-/// Returns nix's error where a program does not start or exits unsuccessfully, or the build
-/// prints no store path.
-pub(crate) async fn bring_in(
+/// Returns nix's error where a program does not start or exits unsuccessfully.
+pub(crate) async fn activate(
     machine: &Machine,
-    derivation: &Derivation,
+    system: &StorePath,
     credential: &[u8],
-) -> Result<StorePath, nix::Error> {
-    let system = machine.nix().build(derivation).await?;
-    let [write, set, activate] = commands(&system);
+) -> Result<(), nix::Error> {
+    let [write, set, activate] = commands(system);
     nix::run(&*machine.proc, write, credential).await?;
     nix::run(&*machine.proc, set, &[]).await?;
     nix::run(&*machine.proc, activate, &[]).await?;
-    Ok(system)
+    Ok(())
 }
 
-/// Returns the line of `host` as it is brought in.
-pub(crate) fn bringing(host: &Name) -> Line {
-    let text = format!("{host}: building its system, then activating it through sudo");
-    Line::new(Mark::Working, text)
-}
-
-/// Returns the line of `host` brought in on `system`, or why it was not.
-pub(crate) fn brought(host: &Name, brought: &Result<StorePath, nix::Error>) -> Line {
-    match brought {
-        Ok(system) => Line::new(Mark::Done, format!("{host}: brought in on {system}")),
-        Err(error) => Line::new(
-            Mark::Failed,
-            format!("{host}: not brought in: {}", schema::Report::new(error)),
-        ),
+/// Returns the line printed once `host` is installed on this Mac with `system`, or failed to be.
+pub(crate) fn installed(host: &Name, installed: &Result<StorePath, nix::Error>) -> Line {
+    match installed {
+        Ok(system) => Line::status("Installed", format!("{host} on this Mac ({system})")),
+        Err(error) => Line::error(format!(
+            "failed to install {host} on this Mac: {}",
+            schema::Report::new(error)
+        )),
     }
 }
 
