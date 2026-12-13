@@ -4,13 +4,11 @@
 # systemd-bless-boot from the service's PATH. Each file it creates is root's alone; its state
 # directory holds the kernel's declaration and store and each component's state.
 #
-# Its credential is systemd's credential `locket`, which the unit imports (`ImportCredential=`)
-# from systemd's credentials and credential stores. The image is generic; a machine's credential
-# reaches systemd by a credential store it already reads: a machine a provider makes, a cloud's
-# or a Mac's guest, on the small FAT volume labelled `locket` its provider attaches, mounted at
-# the store /run/credstore once it appears; a machine a person brings, the file
-# /etc/credstore/locket the person installs, which the host keeps. A unit that starts before its
-# credential arrives exits and is started again.
+# Its credential is systemd's credential `locket`, which the unit loads (`LoadCredential=`) from
+# the one place a host holds it: /loader/credentials/locket.cred on the ESP, mounted at /boot,
+# where systemd keeps credentials on the ESP. The image is generic; a provider writes the file
+# into the disk it makes, and a person who brings a machine installs the same file. A unit that
+# starts before its credential is there exits and is started again.
 #
 # A counted boot (disk.nix) is confirmed by the `nixos` component, which starts
 # locket-confirmed.service once the log has acknowledged the host running the system it booted.
@@ -94,10 +92,8 @@ in
         description = "locket kernel";
         wantedBy = [ "multi-user.target" ];
         wants = [ "network-online.target" ];
-        after = [
-          "network-online.target"
-          "run-credstore.mount"
-        ];
+        after = [ "network-online.target" ];
+        unitConfig.RequiresMountsFor = [ "/boot" ];
         # A switch that changes the unit restarts it in place.
         stopIfChanged = false;
         path = [
@@ -115,7 +111,7 @@ in
             "--state %S/locket"
             "--port ${toString config.locket.port}"
           ];
-          ImportCredential = "locket";
+          LoadCredential = [ "locket:/boot/loader/credentials/locket.cred" ];
           # A user's sshd reads the authorized key under the state directory, so every user passes
           # through it.
           StateDirectory = "locket";
@@ -190,19 +186,7 @@ in
       }
     ) readers;
 
-    # A cloud machine's credential store: the volume labelled `locket`, mounted once it appears.
-    systemd.mounts = [
-      {
-        what = "/dev/disk/by-label/locket";
-        where = "/run/credstore";
-        type = "vfat";
-        options = "ro,umask=0077";
-        wantedBy = [ "dev-disk-by\\x2dlabel-locket.device" ];
-      }
-    ];
-
     systemd.tmpfiles.settings.locket = {
-      "/run/credstore".d.mode = "0700";
       ${directory}.d = {
         mode = "0711";
         user = "root";

@@ -370,7 +370,7 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
         let shown = sim.run(Verb::Diff { locket: None }).await;
         assert_matches!(shown.exit, Ok(Exit::Converged));
         expect![[r#"
-            + host cloud: aarch64-linux, made by `google-cloud` in `acme` { machine-type = "c4a-standard-1", zone = "australia-southeast1-b" }
+            + host cloud: aarch64-linux, made by google-cloud in acme { machine-type = "c4a-standard-1", zone = "australia-southeast1-b" }
             + host guest: aarch64-linux
             + host laptop: aarch64-darwin
             + component hypervisor: on laptop
@@ -451,7 +451,14 @@ fn a_mac_running_deploy_is_brought_in() {
 fn a_macs_guest_is_made_by_the_deploy_that_brings_the_mac_in() {
     each_seed(async || {
         let sim = Sim::builder(GUESTED).undeclared().start().await;
-        sim.deploy().await;
+        let shown = sim.deploy().await;
+        let line =
+            "+ host vm: aarch64-linux, made by hypervisor on laptop, 4GiB memory, 20GiB disk";
+        assert!(
+            shown.text.lines().any(|shown| shown == line),
+            "{}",
+            shown.text
+        );
         let vm = Name::from_static("vm");
         let held = sim.host(&vm).declaration();
         assert_eq!(held.map(|declaration| declaration.serial), Some(1));

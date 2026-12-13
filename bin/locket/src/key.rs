@@ -50,7 +50,7 @@ pub(crate) fn ensure(machine: &Machine) -> Result<()> {
 /// Writes the credential of the host `host`, of the locket of the files `within` finds, which the
 /// key of `machine` derives, to a new file at `path` of its working directory, readable by its
 /// owner alone: on the locket's relay, as a provider writes it for a machine it makes. A person
-/// installs it at [`Credential::PATH`] of a NixOS host it brings.
+/// installs it at [`Credential::PATH`], on the ESP of a NixOS host it brings.
 ///
 /// # Errors
 ///

@@ -1120,8 +1120,8 @@ pub fn disk() -> Vec<u8> {
     disk
 }
 
-/// Returns the bytes of the credential at the root of the FAT volume `volume`, where a provider
-/// writes it ([`provider::disk::CREDENTIAL`]).
+/// Returns the bytes of the credential of the FAT volume `volume`, an ESP, where a provider writes
+/// it ([`provider::disk::CREDENTIAL`]).
 ///
 /// # Panics
 ///
@@ -1153,21 +1153,20 @@ pub fn esp(disk: Vec<u8>) -> Vec<u8> {
     disk[start..start + esp.bytes_len(sector).expect("its length") as usize].to_vec()
 }
 
-/// Returns the volume of `archive`, the gzipped tar a provider stages a disk in for Compute
-/// Engine to import: the first [`provider::disk::VOLUME`] bytes of its one file, as a credential's
-/// volume is padded to whole GiB there.
+/// Returns the first `size` bytes of the disk of `archive`, the gzipped tar a provider stages a
+/// disk in for Compute Engine to import, which pads it to whole GiB.
 ///
 /// # Panics
 ///
 /// Panics where `archive` is no gzipped tar of one file.
 #[must_use]
-pub fn volume(archive: &[u8]) -> Vec<u8> {
+pub fn staged(archive: &[u8], size: usize) -> Vec<u8> {
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(archive));
     let mut entries = archive.entries().expect("a tar");
     let disk = entries.next().expect("the disk").expect("a tar's entry");
-    let mut volume = Vec::new();
-    disk.take(provider::disk::VOLUME)
-        .read_to_end(&mut volume)
-        .expect("the volume's bytes");
-    volume
+    let mut staged = Vec::new();
+    disk.take(size as u64)
+        .read_to_end(&mut staged)
+        .expect("the disk's bytes");
+    staged
 }

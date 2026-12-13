@@ -3,8 +3,8 @@
 # at /persist. /nix and /etc/machine-id bind from the same paths under /persist, and impermanence
 # binds each path of `environment.persistence."/persist"`, which a module states: here, what a
 # tmpfs root needs kept (users' and groups' ids, systemd's state, the journal), /tmp, emptied at
-# each boot, the kernel's state and cache directories, the credential store /etc/credstore, and
-# hjem's manifest where the host has a user, and so hjem (lib.nix).
+# each boot, the kernel's state and cache directories, and hjem's manifest where the host has a
+# user, and so hjem (lib.nix). A host's credential is on the ESP (nixos.nix).
 #
 # A switch is refused while /persist holds data no kept path holds, as a system that stops
 # keeping a path leaves it there (`system.preSwitchChecks.locket-persistence`).
@@ -83,11 +83,6 @@ in
       "/var/log"
       "/var/lib/${config.systemd.services.locket.serviceConfig.StateDirectory}"
       "/var/cache/${config.systemd.services.locket.serviceConfig.CacheDirectory}"
-      # The credential store of a machine a person brings, which holds its credential.
-      {
-        directory = "/etc/credstore";
-        mode = "0700";
-      }
       # What a program writes to /tmp, as nix writes each NAR it exports, is not held in memory.
       {
         directory = "/tmp";

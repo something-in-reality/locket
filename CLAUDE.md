@@ -300,8 +300,9 @@ person consented to and answers its outcome. `locket:machine`'s `apply` carries 
 image as a stream. A provider is granted what reaches its vendor, an API host and its token or
 a directory of the host it runs on, and nothing else; records itself as *owner* of what it
 makes; and changes nothing it does not own. A guest of a Mac is a machine, and its provider
-runs on that Mac: `{ host, memory, disk }` and no other key, its home shared and sound offered. A bucket's access is federated where the vendor allows: the vendor exchanges
-the host's own token, whose issuer is the locket's relay, and no vendor key is stored.
+runs on that Mac: `{ host, memory, disk }` and no other key, its home shared and sound offered.
+A bucket's access is federated where the vendor allows: the vendor exchanges the host's own
+token, whose issuer is the locket's relay, and no vendor key is stored.
 
 ## The command
 
@@ -324,9 +325,9 @@ did.
 - A failed build fails the deploy and changes no host. A deploy ends converged, or unfinished
   when nothing has moved for twenty minutes, twice what a switch waits for its confirmation.
 - A machine's image is built by nix when a plan makes the machine, and sent with the change
-  that makes it. The image is generic. A host's credential is a systemd credential in its
-  credential store: on a volume its provider attaches, or a file the person who brings the
-  machine installs.
+  that makes it. The image is generic. A host's credential is a systemd credential in one
+  place, `/loader/credentials/locket.cred` on its ESP: its provider writes it into the disk it
+  makes, and a person who brings the machine installs the same file.
 
 ## The tree
 

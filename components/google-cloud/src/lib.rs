@@ -17,11 +17,9 @@
 //! the instance, attached to its boot disk, changed in place, and deleted after the instance. A
 //! machine whose zone or platform changes is replaced: its instance is deleted, then made again
 //! with the address of its region. Its boot disk is made from its image, imported as the image
-//! `<locket>-<host>-boot`. Its credential is on a second disk, a FAT volume labelled `locket`,
-//! which the host mounts at systemd's credential store, `/run/credstore`, where its unit imports
-//! it. Each image is imported through a staging bucket, `<project>-<locket>-<host>`; the images
-//! and the bucket are deleted once the instance is made, with each other image the locket
-//! labelled. Its
+//! `<locket>-<host>-boot`, with its credential written on its ESP ([`provider::disk::Stamp`]).
+//! The image is imported through a staging bucket, `<project>-<locket>-<host>`; the image and the
+//! bucket are deleted once the instance is made, with each other image the locket labelled. Its
 //! ports are admitted from anywhere by its firewall rule, `<locket>-<host>`. A host's bucket is a
 //! Cloud Storage bucket, `<project>-<locket>-<host>-<name>`. What the provider makes is labelled
 //! `locket` with the locket's id in z-base-32, its setting `locket-id`, or names the locket as its

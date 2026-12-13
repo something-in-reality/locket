@@ -10,12 +10,11 @@
 //! whose disk exists.
 //!
 //! A guest is made from the image its request carries: its directory, with the locket's
-//! [owner](provider::owner) text, of its id, the setting `locket-id`, and its credential on the
-//! volume every provider attaches ([`provider::disk::volume`]); its file, which lists the volume
-//! as a read-only USB disk; and its disk, the image decompressed. A change of its memory or disk
-//! replaces its file, which the hypervisor applies while the guest runs or at its next start; a
-//! change of its platform makes it again. A guest is deleted with its file and its directory. A
-//! guest has no address.
+//! [owner](provider::owner) text, of its id, the setting `locket-id`; its file; and its disk,
+//! the image decompressed with its credential written on its ESP ([`provider::disk::Stamp`]). A
+//! change of its memory or disk replaces its file, which the hypervisor applies while the guest
+//! runs or at its next start; a change of its platform makes it again. A guest is deleted with
+//! its file and its directory. A guest has no address.
 
 use bindings::exports::locket::machine::provider::Guest;
 use locket::component::types;

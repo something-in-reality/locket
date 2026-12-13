@@ -4569,6 +4569,7 @@ version = "1.0.0"
 dependencies = [
  "bytes",
  "fatfs",
+ "gpt",
  "http",
  "locket",
  "ruzstd",

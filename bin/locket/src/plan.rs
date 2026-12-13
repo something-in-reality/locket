@@ -22,6 +22,7 @@ use schema::interface::{ACCOUNT, BUCKET, MACHINE};
 use schema::native::Request;
 use schema::provider::{self as providers, Change, Outcome, Stated, Update, bucket, dns, machine};
 use schema::{Hostname, Name, Retention};
+use serde::Deserialize as _;
 
 use crate::operator::{ASK, ask, send};
 use crate::{Line, Mark, counted};
@@ -853,17 +854,26 @@ fn component_changes(old: &Component, new: &Component) -> Vec<&'static str> {
 }
 
 /// Returns what a new host is: its platform, and what makes its machine with the settings the
-/// file states for it.
+/// file states for it: a guest's on the host it runs on, with its memory and disk, and any other
+/// machine's in its account.
 fn host_summary(host: &Host) -> String {
-    match &host.machine {
-        Some(machine) => format!(
-            "{}, made by `{}` in `{}` {}",
-            host.platform.as_str(),
-            machine.provider,
-            machine.account,
-            machine.settings
+    let platform = host.platform.as_str();
+    let Some(machine) = &host.machine else {
+        return platform.to_owned();
+    };
+    let provider = &machine.provider;
+    let guest = toml::de::ValueDeserializer::parse(&machine.settings)
+        .ok()
+        .and_then(|settings| machine::Guest::deserialize(settings).ok());
+    match guest {
+        Some(guest) => format!(
+            "{platform}, made by {provider} on {}, {guest}",
+            machine.account
         ),
-        None => host.platform.as_str().to_owned(),
+        None => format!(
+            "{platform}, made by {provider} in {} {}",
+            machine.account, machine.settings
+        ),
     }
 }
 

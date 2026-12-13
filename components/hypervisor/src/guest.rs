@@ -1,10 +1,10 @@
 //! A Mac's guest as the hypervisor's own files state it: its file, `<host>.toml` in the guests'
-//! directory, and its directory, `<host>/`, which holds its disk ([`DISK`]), the volume of its
-//! credential ([`VOLUME`]) and the locket's owner text ([`OWNER`]).
+//! directory, and its directory, `<host>/`, which holds its disk ([`DISK`]), its credential on its
+//! ESP, and the locket's owner text ([`OWNER`]).
 //!
 //! A guest's file is written from the [`Guest`] its machine states, in the hypervisor's grammar:
-//! its name, the host; its directory; its memory and its disk's size; the Mac's home shared and
-//! sound out and in, which every guest has; and the credential's volume as a read-only USB disk.
+//! its name, the host; its directory; its memory and its disk's size; and the Mac's home shared
+//! and sound out and in, which every guest has.
 //! A guest as held is the [`Guest`] its file states, so a guest stated and the file written of it
 //! are one state.
 
@@ -14,16 +14,13 @@ use bytesize::ByteSize;
 use locket::schema::Name;
 use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::Resource;
-use locket::schema::provider::machine::{Guest, KIND, Machine, Platform, Ports};
+use locket::schema::provider::machine::{Guest, KIND, Machine, Platform, Ports, Size as Bytes};
 use locket::schema::{Error, Result};
 use provider::Held;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The file of a guest's disk in its directory, which the Mac's hypervisor boots.
 pub(crate) const DISK: &str = "disk.raw";
-
-/// The file of the volume of a guest's credential in its directory.
-pub(crate) const VOLUME: &str = "credential.img";
 
 /// The file of the locket's owner text in a guest's directory.
 pub(crate) const OWNER: &str = "owner";
@@ -60,8 +57,6 @@ struct File {
     home: bool,
     /// Its sound.
     sound: Sound,
-    /// Its USB disks: the credential's volume.
-    usb: Vec<Usb>,
 }
 
 /// A guest's sound, in the hypervisor's grammar.
@@ -74,40 +69,14 @@ struct Sound {
     input: bool,
 }
 
-/// A guest's USB disk, in the hypervisor's grammar.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Usb {
-    /// The disk's image.
-    image: String,
-    /// Whether the guest only reads it.
-    read_only: bool,
-}
-
-/// A size in bytes, in the hypervisor's grammar: a whole number and the largest binary unit that
-/// divides it, `16GiB`.
+/// A size in bytes, in the hypervisor's grammar: written as schema's [`Bytes`], `16GiB`, and read
+/// by bytesize.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Size(u64);
 
-impl std::fmt::Display for Size {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        const UNITS: [(&str, u64); 5] = [
-            ("TiB", 1 << 40),
-            ("GiB", 1 << 30),
-            ("MiB", 1 << 20),
-            ("KiB", 1 << 10),
-            ("B", 1),
-        ];
-        let (name, unit) = (UNITS.iter())
-            .find(|(_, unit)| self.0 != 0 && self.0.is_multiple_of(*unit))
-            .unwrap_or(&("B", 1));
-        write!(f, "{}{name}", self.0 / unit)
-    }
-}
-
 impl Serialize for Size {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
+        serializer.collect_str(&Bytes(self.0))
     }
 }
 
@@ -145,7 +114,7 @@ fn guest(machine: &Machine) -> Result<Guest> {
 }
 
 /// Returns `machine`'s guest file, in the guests' directory `guests`: its name, its directory,
-/// its memory and disk, the home shared, sound out and in, and its credential's volume.
+/// its memory and disk, the home shared, and sound out and in.
 ///
 /// # Errors
 ///
@@ -161,7 +130,6 @@ pub(crate) fn file(machine: &Machine, guests: &str) -> Result<String> {
         return refused("is not `aarch64-linux`, the one platform of a Mac's guests");
     }
     let guest = guest(machine)?;
-    let directory = format!("{guests}/{host}");
     let file = File {
         name: host.clone(),
         memory: Size(guest.memory),
@@ -171,11 +139,7 @@ pub(crate) fn file(machine: &Machine, guests: &str) -> Result<String> {
             output: true,
             input: true,
         },
-        usb: vec![Usb {
-            image: format!("{directory}/{VOLUME}"),
-            read_only: true,
-        }],
-        directory,
+        directory: format!("{guests}/{host}"),
     };
     Ok(toml::to_string(&file).expect("a guest's file writes as TOML"))
 }
@@ -231,12 +195,7 @@ pub(crate) fn held(found: &[Found], locket: &Id<Locket>) -> Vec<Held<Machine>> {
 /// and disk; its settings as they are where they are no [`Guest`].
 pub(crate) fn resource(machine: &Machine) -> Resource {
     let state = match guest(machine) {
-        Ok(guest) => format!(
-            "{}, {} memory, {} disk",
-            machine.platform,
-            Size(guest.memory),
-            Size(guest.disk)
-        ),
+        Ok(guest) => format!("{}, {guest}", machine.platform),
         Err(_) => format!("{} {}", machine.platform, machine.settings),
     };
     Resource {
@@ -280,7 +239,7 @@ mod tests {
     }
 
     #[test]
-    fn a_guests_file_is_the_hypervisors_own_with_home_sound_and_its_credentials_volume() {
+    fn a_guests_file_is_the_hypervisors_own_with_home_and_sound() {
         let written: Table = file(&vm(), GUESTS).expect("a file").parse().expect("TOML");
         let expected: Table = r#"
             name = "vm"
@@ -289,9 +248,6 @@ mod tests {
             disk_size = "100GiB"
             home = true
             sound = { output = true, input = true }
-            usb = [
-                { image = "/Library/Application Support/locket/guests/vm/credential.img", read_only = true },
-            ]
         "#
         .parse()
         .expect("TOML");

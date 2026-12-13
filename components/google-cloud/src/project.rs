@@ -8,6 +8,7 @@ use http::Method;
 use locket::schema::provider::Resource;
 use locket::schema::provider::machine::{self as machines, Machine};
 use locket::schema::{Error, Result};
+use provider::disk::Stamp;
 use provider::image::Image;
 use provider::{Held, Kind};
 use serde::de::IgnoredAny;
@@ -17,7 +18,7 @@ use wasip3::wit_bindgen::StreamReader;
 use crate::archive::Archive;
 use crate::bucket::Stored;
 use crate::client::{Client, STORAGE, Upload};
-use crate::machine::{HOST, LOCKET, Locket, Step};
+use crate::machine::{LOCKET, Locket, Step};
 use crate::wire::Key;
 use crate::{bucket, machine, wire};
 
@@ -26,9 +27,6 @@ const CHUNK: usize = 32 * Upload::QUANTUM;
 
 /// The object of a staging bucket that holds the archive of a boot image.
 const BOOT: &str = "disk.tar.gz";
-
-/// The object of a staging bucket that holds the archive of a credential's volume.
-const VOLUME: &str = "volume.tar.gz";
 
 /// The project, for one request: its client and the locket.
 #[derive(Debug)]
@@ -47,16 +45,29 @@ fn archiving(error: std::io::Error) -> Error {
 struct Staged {
     upload: Upload,
     archive: Archive,
+    /// The disk's bytes written.
+    written: u64,
 }
 
 impl Staged {
     /// Writes the disk's next `bytes`, and uploads each whole chunk of the archive.
     async fn write(&mut self, bytes: &[u8]) -> Result<()> {
         self.archive.write(bytes).map_err(archiving)?;
+        self.written += bytes.len() as u64;
         while self.archive.pending() > CHUNK {
             self.upload.put(self.archive.take(CHUNK), false).await?;
         }
         Ok(())
+    }
+
+    /// Writes the disk's bytes `bytes` at `at`, after zeros from the end of those written.
+    async fn write_at(&mut self, at: u64, bytes: &[u8]) -> Result<()> {
+        static ZEROS: [u8; 1 << 16] = [0; 1 << 16];
+        while self.written < at {
+            let length = (at - self.written).min(ZEROS.len() as u64) as usize;
+            self.write(&ZEROS[..length]).await?;
+        }
+        self.write(bytes).await
     }
 
     /// Ends the archive, and uploads its rest.
@@ -111,7 +122,11 @@ impl Project {
             .client
             .upload(bucket, object, crate::archive::MEDIA_TYPE)
             .await?;
-        Ok(Staged { upload, archive })
+        Ok(Staged {
+            upload,
+            archive,
+            written: 0,
+        })
     }
 
     /// Imports the archive `object` of the bucket `bucket` as the image `name`, labelled
@@ -256,28 +271,23 @@ impl Project {
                 })?;
                 let mut disk = Image::new(image).await?;
                 let mut staged = self.stage(bucket, BOOT, disk.size()).await?;
+                let mut stamp = Stamp::new(&stated().credential);
                 while let Some(bytes) = disk.next().await? {
-                    staged.write(bytes).await?;
+                    for (at, run) in stamp.take(bytes).map_err(archiving)? {
+                        staged.write_at(at, &run).await?;
+                    }
                 }
+                stamp.finish().map_err(archiving)?;
+                staged.write_at(disk.size(), &[]).await?;
                 staged.finish().await?;
                 let labels = json!({ LOCKET: self.locket.label() });
                 self.import(name, bucket, BOOT, labels, Some(architecture))
                     .await
             }
-            Step::ImportVolume { name, bucket } => {
-                let machine = stated();
-                let disk = provider::disk::volume(&machine.credential).map_err(archiving)?;
-                let mut staged = self.stage(bucket, VOLUME, disk.len() as u64).await?;
-                staged.write(&disk).await?;
-                staged.finish().await?;
-                let labels = json!({ LOCKET: self.locket.label(), HOST: machine.host });
-                self.import(name, bucket, VOLUME, labels, None).await
-            }
             Step::Insert {
                 name,
                 settings,
                 boot,
-                volume,
             } => {
                 let zone = &settings.zone;
                 let url = compute(&format!("regions/{}/addresses/{name}", zone.region()));
@@ -291,7 +301,6 @@ impl Project {
                     &self.locket,
                     client.project(),
                     boot,
-                    volume,
                     &address,
                 );
                 let instances = compute(&format!("zones/{zone}/instances"));
@@ -358,10 +367,8 @@ impl Project {
             }
             Step::DeleteSchedule(policy) => client.delete(&compute(policy)).await,
             Step::Unstage { bucket } => {
-                for object in [BOOT, VOLUME] {
-                    let object = format!("{STORAGE}b/{bucket}/o/{object}");
-                    client.remove(&object).await?;
-                }
+                let object = format!("{STORAGE}b/{bucket}/o/{BOOT}");
+                client.remove(&object).await?;
                 client.remove(&format!("{STORAGE}b/{bucket}")).await
             }
             Step::DeleteImage(name) => self.delete_image(name).await,

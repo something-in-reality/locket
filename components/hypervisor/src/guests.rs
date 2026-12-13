@@ -9,6 +9,7 @@ use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::Resource;
 use locket::schema::provider::machine::Machine;
 use locket::schema::{Error, Result};
+use provider::disk::Stamp;
 use provider::image::Image;
 use provider::{Held, Kind};
 use wasip3::filesystem::types::{
@@ -16,7 +17,7 @@ use wasip3::filesystem::types::{
 };
 use wasip3::wit_bindgen::StreamReader;
 
-use crate::guest::{self, DISK, Found, OWNER, PART, VOLUME};
+use crate::guest::{self, DISK, Found, OWNER, PART};
 
 /// The Mac, for one request: its guests' directory, at its path, and the locket's id.
 #[derive(Debug)]
@@ -90,10 +91,10 @@ impl Mac {
         Ok(guest::machine(machine.host.clone(), guest::settings(&file)))
     }
 
-    /// Makes the guest `machine` from `image`: its directory, with the locket's owner text and
-    /// its credential's volume; its file; and then its disk, the image decompressed, written
-    /// beside its place and renamed there once whole, so the hypervisor never boots part of one.
-    /// Returns the guest as the Mac then holds it.
+    /// Makes the guest `machine` from `image`: its directory, with the locket's owner text; its
+    /// file; and then its disk, the image decompressed with its credential on its ESP
+    /// ([`Stamp`]), written beside its place and renamed there once whole, so the hypervisor never
+    /// boots part of one. Returns the guest as the Mac then holds it.
     async fn make(&self, machine: &Machine, image: StreamReader<u8>) -> Result<Machine> {
         let host = &machine.host;
         let mut image = Image::new(image).await?;
@@ -103,20 +104,23 @@ impl Mac {
         }
         let owner = provider::owner(&self.locket).into_bytes();
         self.replace(&format!("{host}/{OWNER}"), owner).await?;
-        let volume = provider::disk::volume(&machine.credential).map_err(|error| {
-            Error::Reject(format!("failed to write the volume of `{host}`: {error}"))
-        })?;
-        self.replace(&format!("{host}/{VOLUME}"), volume).await?;
         let made = self.place(machine).await?;
         let (part, disk) = (format!("{host}/{DISK}{PART}"), format!("{host}/{DISK}"));
         let file = create(&self.guests, &part).await?;
-        let mut at = 0;
+        let stamping = |error: std::io::Error| {
+            Error::Reject(format!(
+                "failed to write the credential of `{host}`: {error}"
+            ))
+        };
+        let mut stamp = Stamp::new(&machine.credential);
         while let Some(bytes) = image.next().await? {
-            if bytes.iter().any(|&byte| byte != 0) {
-                write(&file, at, bytes.to_vec()).await?;
+            for (at, run) in stamp.take(bytes).map_err(stamping)? {
+                if run.iter().any(|&byte| byte != 0) {
+                    write(&file, at, run).await?;
+                }
             }
-            at += bytes.len() as u64;
         }
+        stamp.finish().map_err(stamping)?;
         let writing = |code| failed(&format!("write the disk of guest `{host}`"), code);
         file.set_size(image.size()).await.map_err(writing)?;
         file.sync_data().await.map_err(writing)?;

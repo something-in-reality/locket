@@ -183,6 +183,35 @@ pub mod machine {
         pub disk: u64,
     }
 
+    impl std::fmt::Display for Guest {
+        /// Writes its memory and disk, each in the largest binary unit that divides it:
+        /// `12GiB memory, 100GiB disk`.
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{} memory, {} disk", Size(self.memory), Size(self.disk))
+        }
+    }
+
+    /// A size in bytes, written as a whole number and the largest binary unit that divides it,
+    /// `16GiB`, as a hypervisor's file writes one.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Size(pub u64);
+
+    impl std::fmt::Display for Size {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            const UNITS: [(&str, u64); 5] = [
+                ("TiB", 1 << 40),
+                ("GiB", 1 << 30),
+                ("MiB", 1 << 20),
+                ("KiB", 1 << 10),
+                ("B", 1),
+            ];
+            let (name, unit) = (UNITS.iter())
+                .find(|(_, unit)| self.0 != 0 && self.0.is_multiple_of(*unit))
+                .unwrap_or(&("B", 1));
+            write!(f, "{}{name}", self.0 / unit)
+        }
+    }
+
     include!(concat!(env!("OUT_DIR"), "/machine.rs"));
 }
 

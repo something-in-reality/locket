@@ -216,10 +216,11 @@ fn a_machine_is_made_with_a_reserved_address_and_its_credential() {
         assert_eq!(reserved.collect::<Vec<_>>(), [address]);
         let staged = google.uploaded[uploaded..]
             .iter()
-            .find(|(object, _)| object.ends_with("volume.tar.gz"));
-        let (_, archive) = staged.expect("the credential's volume is staged");
-        let volume = vendors::volume(archive);
-        assert_eq!(vendors::credential(Cursor::new(volume)), b"credential");
+            .find(|(object, _)| object.ends_with("disk.tar.gz"));
+        let (_, archive) = staged.expect("the boot disk is staged");
+        let disk = vendors::staged(archive, vendors::disk().len());
+        let esp = vendors::esp(disk);
+        assert_eq!(vendors::credential(Cursor::new(esp)), b"credential");
     });
 }
 
@@ -285,7 +286,7 @@ fn a_machine_whose_zone_changes_is_replaced_keeping_its_address() {
 }
 
 #[test]
-fn a_guest_is_the_hypervisors_file_with_home_and_sound_its_disk_and_its_credentials_volume() {
+fn a_guest_is_the_hypervisors_file_with_home_and_sound_and_its_disk_holding_its_credential() {
     each_seed(async || {
         let sim = providers().await;
         let operator = sim.operator();
@@ -321,15 +322,13 @@ fn a_guest_is_the_hypervisors_file_with_home_and_sound_its_disk_and_its_credenti
             disk_size = "20GiB"
             home = true
             sound = { output = true, input = true }
-            usb = [{ image = "/Library/Application Support/locket/guests/vm/credential.img", read_only = true }]
         "#
         .parse()
         .expect("TOML");
         assert_eq!(file.parse::<toml::Table>().expect("TOML"), stated);
         let disk = std::fs::read(guests.join("vm/disk.raw")).expect("the guest's disk");
-        assert_eq!(disk, image);
-        let volume = std::fs::read(guests.join("vm/credential.img")).expect("the volume");
-        assert_eq!(vendors::credential(Cursor::new(volume)), b"credential");
+        let esp = vendors::esp(disk);
+        assert_eq!(vendors::credential(Cursor::new(esp)), b"credential");
     });
 }
 
@@ -388,7 +387,6 @@ fn a_guests_changed_memory_replaces_its_file_and_keeps_its_disk() {
             disk_size = "20GiB"
             home = true
             sound = { output = true, input = true }
-            usb = [{ image = "/Library/Application Support/locket/guests/vm/credential.img", read_only = true }]
         "#
         .parse()
         .expect("TOML");

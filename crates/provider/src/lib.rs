@@ -18,7 +18,7 @@
 //! A provider sends a vendor's API its requests through [`http`]: a bearer token and JSON, and
 //! the vendor's answer of an error read as a failure that may pass or not. [`image`] reads a
 //! machine's image, decompressed, from the stream of the request that makes it, and [`disk`]
-//! writes a host's credential on the volume its machine mounts. [`account`] holds an account to
+//! writes a host's credential on the ESP of that disk as its bytes pass. [`account`] holds an account to
 //! its file: the things the file states, each a state in JSON compared as the file states it.
 
 use locket::schema::identity::{Id, Locket};

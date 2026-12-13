@@ -5,7 +5,7 @@
 # systemd's credential `locket` (nixos.nix) and waits for its declaration.
 #
 # The ESP holds systemd-boot at the fallback path, one entry booting the system, and its Linux
-# and initrd. No machine's credential is in it: systemd reads one by its own channels (nixos.nix).
+# and initrd. No machine's credential is in it: a provider writes one on the ESP (nixos.nix).
 # The partition `persist` holds the system's closure, nix's database of it, and the system profile
 # with the system as its first generation, so the first boot is an ordinary boot. The first switch
 # writes systemd-boot-builder.py's own entries, and its garbage collection removes the image's
