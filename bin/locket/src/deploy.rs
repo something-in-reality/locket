@@ -12,7 +12,8 @@
 //!    status: whether this Mac is brought in, and the addresses of a host no provider lists; and
 //!    whether an attempt of the running declaration's serial was rejected. The declaration is
 //!    stated at the serial after the one running.
-//! 3. [`Plan::ask`]: each provider is asked its plan. The [`Plan`] is shown.
+//! 3. [`Plan::ask`]: each provider is asked its plan, but a machine provider whose host holds no
+//!    declaration, which is asked once the host is handed one. The [`Plan`] is shown.
 //! 4. [`step::steps`]: what the deploy does is decided from the plan, what was observed and the
 //!    person's consent, each [`Step`] with the steps it needs made before it; `diff` takes none.
 //!    [`step::next`] gives the step taken next, and [`Deploy::take`] takes it, writing what a
@@ -143,6 +144,7 @@ pub(crate) async fn deploy(
         manifest: &manifest,
         held: observed.addresses(),
         bring_in: observed.bring_in(&declaring.opened.locket, operator.machine())?,
+        holding: observed.holding(),
     };
     let providers = Providers {
         kernel: &kernel,
@@ -316,6 +318,12 @@ impl Observed {
             .map_or(1, |declaration| declaration.serial + 1)
     }
 
+    /// Returns the hosts that answered that they hold a declaration.
+    fn holding(&self) -> BTreeSet<Name> {
+        let holding = self.serials.iter().filter(|(_, serial)| serial.is_some());
+        holding.map(|(host, _)| host.clone()).collect()
+    }
+
     /// Returns the addresses of each host as its kernel's status holds them.
     fn addresses(&self) -> BTreeMap<Name, Vec<String>> {
         let held = self.statuses.iter().map(|(host, status)| {
@@ -404,6 +412,7 @@ impl Deploy<'_> {
                 let streams = || vec![read(image.map(PathBuf::as_path))];
                 providers.apply(planned, change, streams, out).await
             }
+            Step::Machines(asked) => self.machines(asked, out).await,
             Step::Bucket(asked, change) => {
                 let planned = plan::of(&self.plan.buckets, asked);
                 providers.apply(planned, change, Vec::new, out).await
@@ -491,6 +500,47 @@ impl Deploy<'_> {
         }
         self.plan.records = records;
         self.plan.pending.clear();
+        Ok(true)
+    }
+
+    /// Asks the provider of `asked`, an account that awaited its host, its plan of the machines
+    /// stated of it, writing the plan to `out`. Where it makes what was consented to, the plan's
+    /// machines hold it, and so its changes are steps; else writes why, and leaves the plan as it
+    /// was. Returns whether it was planned.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `out`.
+    async fn machines(
+        &mut self,
+        asked: &plan::Asked,
+        out: &mut (dyn Write + Send),
+    ) -> Result<bool> {
+        let awaiting = (self.plan.awaiting.iter())
+            .position(|awaiting| awaiting.asked == *asked)
+            .expect("a step's account awaits its host");
+        let stated = self.plan.awaiting[awaiting].stated.clone();
+        let planned = self.providers.plan(vec![(asked.clone(), stated)]).await;
+        let planned = planned
+            .into_iter()
+            .next()
+            .expect("a plan of each account asked");
+        for line in plan::planned(&planned) {
+            writeln!(out, "{line}")?;
+        }
+        let Ok(changes) = &planned.plan else {
+            return Ok(false);
+        };
+        if let Err(late) = step::consented(&planned.stated, changes) {
+            writeln!(
+                out,
+                "{}",
+                Line::new(Mark::Failed, format!("{asked}: {late}"))
+            )?;
+            return Ok(false);
+        }
+        self.plan.awaiting.remove(awaiting);
+        self.plan.machines.push(planned);
         Ok(true)
     }
 

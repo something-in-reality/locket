@@ -121,6 +121,25 @@ hosts = ["cloud"]
 hostnames = ["example.org"]
 "#;
 
+/// A locket of a Mac, `laptop`, and its guest, `vm`, which the Mac's hypervisor makes.
+const GUESTED: &str = r#"
+[locket]
+name = "test"
+
+[hosts.laptop]
+platform = "aarch64-darwin"
+roles = ["builder"]
+modules = ["base"]
+users = []
+
+[hosts.vm]
+platform = "aarch64-linux"
+machine = { hypervisor = { account = "laptop" } }
+roles = ["log", "object", "builder"]
+modules = ["base"]
+users = []
+"#;
+
 /// Returns `locket deploy`, with `--yes` where `yes` is true.
 fn deploy(yes: bool) -> Verb {
     Verb::Deploy { locket: None, yes }
@@ -425,6 +444,17 @@ fn a_mac_running_deploy_is_brought_in() {
         let system = system.expect("a system").path;
         let ops = [Op::Profile(system.clone()), Op::Activated(system)];
         assert_eq!(sim.host(&LAPTOP).machine().ops(), ops);
+    });
+}
+
+#[test]
+fn a_macs_guest_is_made_by_the_deploy_that_brings_the_mac_in() {
+    each_seed(async || {
+        let sim = Sim::builder(GUESTED).undeclared().start().await;
+        sim.deploy().await;
+        let vm = Name::from_static("vm");
+        let held = sim.host(&vm).declaration();
+        assert_eq!(held.map(|declaration| declaration.serial), Some(1));
     });
 }
 

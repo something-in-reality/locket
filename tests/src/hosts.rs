@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use identity::{Credential, EndpointId, Names, RelayUrl, Root, SecretKey, Seed};
 use kernel::{Directories, Kernel, Room};
@@ -15,6 +16,7 @@ use parking_lot::Mutex;
 use schema::Name;
 use schema::declaration::Declaration;
 use schema::kernel::Status;
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::clock::Paused;
 use crate::internet::Internet;
@@ -34,6 +36,9 @@ const IMAGE: [&str; 5] = [
 /// The directories a Mac's image holds besides [`IMAGE`]: the directory locket's nix-darwin
 /// module makes for the Mac's guests, which `hypervisor` is granted.
 const MAC: [&str; 1] = ["Library/Application Support/locket/guests"];
+
+/// How often a Mac's agent looks for a guest to run.
+const AGENT: Duration = Duration::from_secs(1);
 
 /// The file of a host that holds the id of the boot it runs.
 const BOOT_ID: &str = "proc/sys/kernel/random/boot_id";
@@ -64,6 +69,8 @@ pub(crate) struct Hosts {
     /// every read and write of it is ordered with the simulation's tasks.
     stores: Mutex<BTreeMap<Name, InMemory>>,
     running: Mutex<BTreeMap<Name, Kernel>>,
+    /// The agent of each Mac that runs, which runs its guests.
+    agents: Mutex<BTreeMap<Name, AbortOnDropHandle<()>>>,
     me: Weak<Hosts>,
 }
 
@@ -111,6 +118,7 @@ impl Hosts {
             machines: Mutex::default(),
             stores: Mutex::default(),
             running: Mutex::default(),
+            agents: Mutex::default(),
             me: me.clone(),
         })
     }
@@ -211,9 +219,10 @@ impl Hosts {
             .endpoint(seed.endpoint_key(), EndpointId::from(seed.id()), addresses)
             .await;
         let directories = self.directories(host);
+        let guests = directories.root.join(MAC[0]);
         let platform = self.nix.stated(host);
-        let mac = platform.is_some_and(|platform| Class::from(platform) == Class::Darwin);
-        let mac = MAC.iter().filter(|_| mac);
+        let darwin = platform.is_some_and(|platform| Class::from(platform) == Class::Darwin);
+        let mac = MAC.iter().filter(|_| darwin);
         for path in IMAGE.iter().chain(mac) {
             std::fs::create_dir_all(directories.root.join(path)).expect("the image's directory");
         }
@@ -237,10 +246,20 @@ impl Hosts {
             .await
             .unwrap_or_else(|error| panic!("`{host}` does not start: {error}"));
         self.running.lock().insert(host.clone(), kernel);
+        if darwin && !self.nix.guests(host).is_empty() {
+            self.agent(host, guests);
+        }
+    }
+
+    /// Starts the agent of the Mac `host`, whose guests' directory is `guests` ([`agent`]).
+    fn agent(&self, host: &Name, guests: PathBuf) {
+        let agent = AbortOnDropHandle::new(tokio::spawn(agent(self.me.clone(), guests)));
+        self.agents.lock().insert(host.clone(), agent);
     }
 
     /// Stops the kernel of `host`, as its machine powered off; returns whether it ran.
     pub(crate) async fn stop(&self, host: &Name) -> bool {
+        self.agents.lock().remove(host);
         let kernel = self.running.lock().remove(host);
         match kernel {
             Some(kernel) => {
@@ -282,6 +301,32 @@ impl Hosts {
         if self.nix.stated(host).is_some() && self.kernel(host).is_none() {
             self.start(host).await;
         }
+    }
+}
+
+/// Runs the guests of a Mac whose guests' directory is `guests`, as its one agent does, on a Mac
+/// the files state a guest of: each
+/// [`AGENT`], each guest whose file `<guest>.toml` and disk `<guest>/disk.raw` exist joins its
+/// host, as the hypervisor boots it. Ends once the hosts are dropped.
+async fn agent(hosts: Weak<Hosts>, guests: PathBuf) {
+    loop {
+        let Some(hosts) = hosts.upgrade() else {
+            return;
+        };
+        let entries = std::fs::read_dir(&guests).into_iter().flatten().flatten();
+        let made = entries.filter_map(|entry| {
+            let path = entry.path();
+            let guest = path.file_stem()?.to_str()?.parse::<Name>().ok()?;
+            let file = path
+                .extension()
+                .is_some_and(|extension| extension == "toml");
+            (file && guests.join(guest.as_str()).join("disk.raw").is_file()).then_some(guest)
+        });
+        for guest in made.collect::<Vec<_>>() {
+            hosts.join(&guest).await;
+        }
+        drop(hosts);
+        tokio::time::sleep(AGENT).await;
     }
 }
 

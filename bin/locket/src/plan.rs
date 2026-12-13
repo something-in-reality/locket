@@ -4,7 +4,9 @@
 //! A plan is the declaration's changes from the one the hosts run, every grant, each provider's
 //! plan of what the files state of its accounts, the hostnames whose records wait for a machine
 //! to be made or a host to be handed the declaration, each store path a builder makes, and the
-//! Mac brought in. Its [`Display`](fmt::Display) is what a person reads.
+//! Mac brought in. A machine provider whose host holds no declaration is not asked before
+//! consent: what the declaration states of its account is the consent, and it is
+//! [`Awaiting`] the hand of its host. Its [`Display`](fmt::Display) is what a person reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -275,6 +277,19 @@ impl Providers<'_> {
     }
 }
 
+/// A machine provider's account whose host holds no declaration, so its provider cannot answer
+/// until the host is handed one: the machines the declaration states of it, each of which the
+/// person consents to make.
+#[derive(Debug, Clone)]
+pub(crate) struct Awaiting {
+    /// The account.
+    pub(crate) asked: Asked,
+    /// The host its provider runs on.
+    pub(crate) host: Name,
+    /// The machines stated of it.
+    pub(crate) stated: Vec<machine::Machine>,
+}
+
 /// Returns the plan of the account `asked` of `plans`.
 ///
 /// # Panics
@@ -315,6 +330,8 @@ pub(crate) struct Stating<'a> {
     pub(crate) held: BTreeMap<Name, Vec<String>>,
     /// The Mac this deploy brings in.
     pub(crate) bring_in: Option<Name>,
+    /// The hosts that hold a declaration, as each answered.
+    pub(crate) holding: BTreeSet<Name>,
 }
 
 /// What a deploy changes, as a person reads it before consent.
@@ -328,6 +345,9 @@ pub(crate) struct Plan {
     pub(crate) declaration: Declaration,
     /// Each machine provider's plan.
     pub(crate) machines: Vec<Planned<Vec<machine::Machine>>>,
+    /// Each machine provider's account whose host holds no declaration, asked its plan once the
+    /// host is handed one.
+    pub(crate) awaiting: Vec<Awaiting>,
     /// Each bucket provider's plan.
     pub(crate) buckets: Vec<Planned<Vec<bucket::Bucket>>>,
     /// Each account whose buckets' access its provider did not answer, with why.
@@ -346,8 +366,9 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    /// Returns the plan of `stating`, each provider asked through `providers`. The hostnames of
-    /// an edge whose machine a plan makes, or of which no address is observed, are pending.
+    /// Returns the plan of `stating`, each provider asked through `providers`, but a machine
+    /// provider whose host holds no declaration, which is [`Awaiting`]. The hostnames of an edge
+    /// whose machine a plan makes, or of which no address is observed, are pending.
     ///
     /// # Errors
     ///
@@ -358,7 +379,20 @@ impl Plan {
         stating: &Stating<'_>,
     ) -> Result<Plan, manifest::Error> {
         let declared = stating.declared;
-        let machines = providers.plan(providers.machines(&declared.machines)).await;
+        let (asked, awaiting): (Vec<_>, Vec<_>) = (providers.machines(&declared.machines))
+            .into_iter()
+            .map(|(asked, stated)| match providers.host(&asked) {
+                Some(host) if !stating.holding.contains(&host) => Err(Awaiting {
+                    asked,
+                    host,
+                    stated,
+                }),
+                _ => Ok((asked, stated)),
+            })
+            .partition(Result::is_ok);
+        let asked = asked.into_iter().filter_map(Result::ok).collect();
+        let awaiting = awaiting.into_iter().filter_map(Result::err).collect();
+        let machines = providers.plan(asked).await;
         let (listed, unlisted) = providers
             .listed(machines.iter().map(|planned| &planned.asked))
             .await;
@@ -382,6 +416,7 @@ impl Plan {
             running: stating.running.cloned(),
             declaration,
             machines,
+            awaiting,
             buckets,
             unaccessed,
             records,
@@ -417,14 +452,28 @@ impl Plan {
             .is_some_and(|running| same(running, &self.declaration))
     }
 
+    /// Returns the account awaiting its host that states the machine of `host`.
+    #[must_use]
+    pub(crate) fn awaits(&self, host: &Name) -> Option<&Awaiting> {
+        let states = |awaiting: &&Awaiting| {
+            (awaiting.stated.iter()).any(|machine| machine.host == host.as_str())
+        };
+        self.awaiting.iter().find(states)
+    }
+
     /// Returns whether the plan changes something: the declaration, a provider's account, a
-    /// record that waits for a machine, or the Mac brought in.
+    /// machine awaiting its provider's host, a record that waits for a machine, or the Mac brought
+    /// in.
     #[must_use]
     pub(crate) fn changes(&self) -> bool {
         let planned =
             |plan: &schema::Result<Vec<Change>>| plan.as_ref().is_ok_and(|c| !c.is_empty());
         self.declares()
             || self.machines.iter().any(|planned_| planned(&planned_.plan))
+            || self
+                .awaiting
+                .iter()
+                .any(|awaiting| !awaiting.stated.is_empty())
             || self.buckets.iter().any(|planned_| planned(&planned_.plan))
             || self.records.iter().any(|planned_| planned(&planned_.plan))
             || self.accounts.iter().any(|planned_| planned(&planned_.plan))
@@ -472,7 +521,8 @@ impl Plan {
 
 impl fmt::Display for Plan {
     /// Writes the plan, a line each: the notes of the files; the declaration's changes and every
-    /// grant; each provider's changes, or why it answered none; each record that waits for its
+    /// grant; each provider's changes, or why it answered none; each machine awaiting its
+    /// provider's host; each record that waits for its
     /// edge; each store path a builder makes; and the Mac brought in.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut lines: Vec<Line> = self
@@ -487,6 +537,15 @@ impl fmt::Display for Plan {
                 .map(|(asked, error)| Line::new(Mark::Failed, format!("{asked}: {error}"))),
         );
         lines.extend(self.machines.iter().flat_map(planned));
+        lines.extend(self.awaiting.iter().flat_map(|awaiting| {
+            awaiting.stated.iter().map(|machine| {
+                let text = format!(
+                    "{}: machine {}, planned once {} is handed the declaration",
+                    awaiting.asked, machine.host, awaiting.host
+                );
+                Line::new(Mark::New, text)
+            })
+        }));
         lines.extend(self.buckets.iter().flat_map(planned));
         lines.extend(self.records.iter().flat_map(planned));
         lines.extend(self.accounts.iter().flat_map(planned));

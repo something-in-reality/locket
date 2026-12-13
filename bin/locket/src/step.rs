@@ -5,14 +5,15 @@
 //! [`steps`] states them; [`next`] gives the one taken next from what each step taken made; and
 //! [`exit`] gives how the deploy ends. A step whose need was not made is never taken, so a
 //! failure stops only what follows from it. Each change of a provider's plan is a step of its
-//! own. Taking [`Step::Records`] states the plan's records again, so the steps are stated again
-//! after each step taken.
+//! own. Taking [`Step::Records`] states the plan's records again, and taking [`Step::Machines`]
+//! the plan of an account that awaited its host, so the steps are stated again after each step
+//! taken. A late plan is made only where it makes what was consented to ([`consented`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use schema::Name;
 use schema::declaration::{Declaration, Platform};
-use schema::provider::Change;
+use schema::provider::{Change, machine};
 
 use crate::Exit;
 use crate::deploy::{Consent, Observed};
@@ -29,6 +30,10 @@ pub(crate) enum Step {
     Image(Platform),
     /// Has the account's provider make the change of its plan of the machines.
     Machine(Asked, Change),
+    /// Asks the provider of the account, which awaited its host, its plan of the machines once the
+    /// host is handed the declaration: the plan's machines of that account, where it makes what
+    /// was consented to.
+    Machines(Asked),
     /// Has the account's provider make the change of its plan of the buckets.
     Bucket(Asked, Change),
     /// States the hostnames' records from the addresses observed, and asks each zone's provider
@@ -60,7 +65,8 @@ pub(crate) enum Step {
 /// the declaration where it is behind its serial, or where a hostname of it is pending and no
 /// change makes its machine: its answer holds the addresses the records are stated from. Each
 /// change of the records needs [`Step::Records`] where it is a step, so no record changes while a
-/// hostname is pending.
+/// hostname is pending. An account awaiting its host is asked its plan once the host is handed
+/// the declaration, and a host whose machine it states is handed it only after.
 pub(crate) fn steps(
     plan: &Plan,
     observed: &Observed,
@@ -95,6 +101,10 @@ pub(crate) fn steps(
         let image = plan.image(made.1).map(Step::Image);
         steps.push((machine(made), image.into_iter().collect()));
     }
+    for awaiting in &plan.awaiting {
+        let needs = BTreeSet::from([Step::Hand(awaiting.host.clone())]);
+        steps.push((Step::Machines(awaiting.asked.clone()), needs));
+    }
     steps.extend(each(&plan.buckets, Step::Bucket, &BTreeSet::new()));
     if !plan.pending.is_empty() {
         let awaited = plan
@@ -120,7 +130,15 @@ pub(crate) fn steps(
         .collect();
     for host in handed {
         let made = makes.get(&host).map(|&made| machine(made));
-        let needs = [Some(Step::Sign), made, Some(Step::BringIn(host.clone()))];
+        let awaited = plan
+            .awaits(&host)
+            .map(|awaiting| Step::Machines(awaiting.asked.clone()));
+        let needs = [
+            Some(Step::Sign),
+            made,
+            awaited,
+            Some(Step::BringIn(host.clone())),
+        ];
         steps.push((Step::Hand(host), needs.into_iter().flatten().collect()));
     }
     let builders = (declaration.builders.iter())
@@ -146,6 +164,39 @@ pub(crate) fn steps(
         needs.retain(|need| stated.contains(need));
     }
     steps
+}
+
+/// Why the late plan of an account that awaited its host is not made: it changes what the person
+/// did not consent to.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum Late {
+    /// The plan holds a change other than the creation of a machine stated of the account.
+    #[error("its plan changes what was not consented to; run `locket deploy` again")]
+    Unconsented(Vec<Change>),
+}
+
+/// Returns whether `plan`, the late plan of an account that awaited its host, makes what was
+/// consented to: the machines `stated` of the account, each created, and nothing else.
+///
+/// # Errors
+///
+/// Returns [`Late::Unconsented`] with each change that is not the creation of a machine of
+/// `stated`.
+pub(crate) fn consented(stated: &[machine::Machine], plan: &[Change]) -> Result<(), Late> {
+    let consented = |change: &&Change| match change {
+        Change::Create(made) => stated.iter().any(|machine| machine.host == made.name),
+        Change::Update(_) | Change::Replace(_) | Change::Delete(_) => false,
+    };
+    let unconsented: Vec<Change> = plan
+        .iter()
+        .filter(|change| !consented(change))
+        .cloned()
+        .collect();
+    if unconsented.is_empty() {
+        Ok(())
+    } else {
+        Err(Late::Unconsented(unconsented))
+    }
 }
 
 /// Returns each change of each of `plans`, with its account, in the plans' order.
@@ -221,14 +272,14 @@ mod tests {
     use schema::test::{CLOUD, GUEST, HOSTNAME, LAPTOP, LOCKET};
 
     use super::Step::{
-        Account as Accounted, Ask, Bucket, Copy, Follow, Hand, Image, Machine, Publish, Record,
-        Records, Sign,
+        Account as Accounted, Ask, Bucket, Copy, Follow, Hand, Image, Machine, Machines, Publish,
+        Record, Records, Sign,
     };
-    use super::{Step, exit, next, steps};
+    use super::{Late, Step, consented, exit, next, steps};
     use crate::Exit;
     use crate::deploy::{Consent, Observed};
     use crate::operator::Running;
-    use crate::plan::{Asked, Plan, Planned};
+    use crate::plan::{Asked, Awaiting, Plan, Planned};
 
     /// The account of `provider` named `name`.
     fn asked(provider: &'static str, name: &str) -> Asked {
@@ -266,6 +317,7 @@ mod tests {
                 ..schema::test::declaration()
             },
             machines: Vec::new(),
+            awaiting: Vec::new(),
             buckets: Vec::new(),
             unaccessed: Vec::new(),
             records: Vec::new(),
@@ -321,6 +373,29 @@ mod tests {
             host: CLOUD,
             vendor: Name::from_static("cloudflare"),
             account: "example.org".to_owned(),
+        }
+    }
+
+    /// The machine of `host` as a provider is asked to hold it.
+    fn guest(host: &Name) -> machine::Machine {
+        machine::Machine {
+            host: host.to_string(),
+            platform: machine::Platform::Aarch64Linux,
+            settings: String::new(),
+            credential: Vec::new(),
+            ports: machine::Ports {
+                tcp: Vec::new(),
+                udp: Vec::new(),
+            },
+        }
+    }
+
+    /// The Mac `LAPTOP`'s hypervisor, which holds no declaration, stating the machine of `GUEST`.
+    fn awaiting() -> Awaiting {
+        Awaiting {
+            asked: asked("hypervisor", LAPTOP.as_str()),
+            host: LAPTOP,
+            stated: vec![guest(&GUEST)],
         }
     }
 
@@ -718,5 +793,76 @@ mod tests {
             Exit::Converged,
         ];
         assert_eq!(exits, expected);
+    }
+    #[test]
+    fn a_provider_whose_host_holds_no_declaration_is_planned_once_the_host_is_handed_one() {
+        let awaiting = awaiting();
+        let plan = Plan {
+            awaiting: vec![awaiting.clone()],
+            ..plan(None, 1)
+        };
+        let steps = needs(&steps(&plan, &first(), Consent::Yes));
+        let machines = Machines(awaiting.asked);
+        let expected = (
+            Some(set([Hand(LAPTOP)])),
+            Some(set([Sign, machines.clone()])),
+        );
+        assert_eq!(
+            (
+                steps.get(&machines).cloned(),
+                steps.get(&Hand(GUEST)).cloned()
+            ),
+            expected
+        );
+    }
+
+    #[test]
+    fn a_machine_awaiting_its_providers_host_is_asked_consent_for() {
+        let plan = Plan {
+            awaiting: vec![awaiting()],
+            ..plan(None, 1)
+        };
+        let steps = steps(&plan, &first(), Consent::Ask);
+        let asks = steps.iter().any(|(step, _)| matches!(step, Ask(_)));
+        assert!(asks);
+    }
+
+    #[test]
+    fn a_late_plan_makes_only_the_machines_consented_to() {
+        let stated = [guest(&GUEST)];
+        let made = create(&GUEST);
+        let other = create(&CLOUD);
+        let changed = Change::Delete(resource("machine", GUEST.as_str()));
+        let answers = [
+            consented(&stated, &[]),
+            consented(&stated, std::slice::from_ref(&made)),
+            consented(&stated, &[made.clone(), other.clone()]),
+            consented(&stated, std::slice::from_ref(&changed)),
+        ];
+        let expected = [
+            Ok(()),
+            Ok(()),
+            Err(Late::Unconsented(vec![other])),
+            Err(Late::Unconsented(vec![changed])),
+        ];
+        assert_eq!(answers, expected);
+    }
+
+    #[test]
+    fn a_late_plan_not_made_stops_its_machines_hosts_and_fails_the_deploy() {
+        let awaiting = awaiting();
+        let plan = Plan {
+            awaiting: vec![awaiting.clone()],
+            ..plan(None, 1)
+        };
+        let steps = steps(&plan, &first(), Consent::Yes);
+        let machines = Machines(awaiting.asked);
+        let made = taken(&steps, std::slice::from_ref(&machines));
+        let ended = (
+            made.get(&machines).copied(),
+            made.contains_key(&Hand(GUEST)),
+            exit(&steps, &made, &plan, Some(Exit::Converged)),
+        );
+        assert_eq!(ended, (Some(false), false, Exit::Failed));
     }
 }
