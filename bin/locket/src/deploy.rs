@@ -17,13 +17,9 @@
 //! 3. [`Plan::ask`]: each provider is asked for its plan, except a machine provider whose host
 //!    has no declaration; that provider is asked after the host receives one. The [`Plan`] is
 //!    shown.
-//! 4. [`step::steps`]: the deploy's actions are computed from the plan, the observed state and
-//!    the person's consent, each [`Step`] with the steps that must complete before it; `diff`
-//!    performs none. [`step::next`] returns the next step, and [`Deploy::take`] performs it and
-//!    writes its output. The steps are recomputed from the plan as the completed steps left it,
-//!    until no step remains whose dependencies have completed.
-//! 5. [`step::exit`]: computes how the deploy ends, from the result of each step and of
-//!    following the hosts.
+//! 4. [`Deploy::run`]: applies the plan in a fixed sequence, unless the command is `diff` or a
+//!    provider returned no plan. An action that fails stops only the actions that need it, and
+//!    the deploy then ends failed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -41,6 +37,7 @@ use schema::declaration::{Component, Declaration, Platform, Signed};
 use schema::kernel::Status;
 use schema::log::Log as _;
 use schema::nix::{COPY, Import, Missing, StorePath};
+use schema::provider::{Change, Stated};
 use schema::{Event as _, Name, Transient as _, native};
 use tokio::time::Instant;
 use tokio_util::io::ReaderStream;
@@ -49,8 +46,7 @@ use crate::line::{Line, elapsed};
 use crate::nix::Nix;
 use crate::operator::Running;
 use crate::operator::{self, ASK, BACKOFF, HANDED, Opened, ask, reached, retried};
-use crate::plan::{self, Plan, Providers, Stating};
-use crate::step::{self, Step};
+use crate::plan::{self, Awaiting, Plan, Planned, Providers, Stating};
 use crate::watch::{self, QUIET};
 use crate::{Address, Exit, Machine, Operator, Within, darwin, key};
 
@@ -183,11 +179,6 @@ pub(crate) async fn deploy(
         );
         writeln!(out, "{}", Line::note(text))?;
     }
-    let unmade =
-        (step::steps(&plan, &observed, consent).into_iter()).filter_map(|(step, _)| match step {
-            Step::Hand(host) => Some(host),
-            _ => None,
-        });
     let mut deploy = Deploy {
         kernel: &kernel,
         operator: &operator,
@@ -198,19 +189,14 @@ pub(crate) async fn deploy(
         directory: &declaring.opened.directory.path,
         images: BTreeMap::new(),
         answered: BTreeMap::new(),
-        unmade: unmade.collect(),
-        followed: None,
     };
-    let mut made = BTreeMap::new();
-    let steps = loop {
-        let steps = step::steps(&deploy.plan, &observed, consent);
-        let Some(step) = step::next(&steps, &made).cloned() else {
-            break steps;
-        };
-        let done = deploy.take(&step, out).await?;
-        made.insert(step, done);
+    let exit = if deploy.plan.failed() {
+        Exit::Failed
+    } else if consent == Consent::Diff {
+        Exit::Converged
+    } else {
+        deploy.run(&observed, consent, out).await?
     };
-    let exit = step::exit(&steps, &made, &deploy.plan, deploy.followed);
     if consent != Consent::Diff {
         let line = match exit {
             Exit::Converged => Line::status(
@@ -381,13 +367,13 @@ impl Observed {
     }
 }
 
-/// The state the steps of a deploy act on, and the results they record as they run.
+/// The state the actions of a deploy act on, and the results they record as they run.
 struct Deploy<'a> {
     /// The operator's kernel.
     kernel: &'a Kernel,
     /// The operator.
     operator: &'a Operator<'a>,
-    /// The plan shown, with its records as last updated by the step that recomputes them.
+    /// The plan shown, with its records as last planned again, and each late plan.
     plan: Plan,
     /// The inputs the plan was computed from.
     stating: &'a Stating<'a>,
@@ -397,108 +383,226 @@ struct Deploy<'a> {
     running: Option<Running>,
     /// The locket's directory, whose flake declares each platform's image.
     directory: &'a Path,
-    /// The image file of each platform built so far.
-    images: BTreeMap<Platform, PathBuf>,
+    /// The image file of each platform built so far, or `None` where the build failed.
+    images: BTreeMap<Platform, Option<PathBuf>>,
     /// Each host that accepted the declaration sent to it, with the addresses in its response.
     answered: BTreeMap<Name, Vec<String>>,
-    /// Each host that the declaration still has to be sent to.
-    unmade: BTreeSet<Name>,
-    /// How following the hosts ended.
-    followed: Option<Exit>,
 }
 
 impl Deploy<'_> {
-    /// Performs `step` and writes its output to `out`. Returns whether the step succeeded.
+    /// Applies the plan, given the `observed` state and the person's `consent`: asks the person,
+    /// installs this Mac, builds the images and creates the machines, applies the buckets'
+    /// changes, plans the records again once each pending hostname's edge has its machine or the
+    /// declaration, applies the records' and the accounts' changes, signs the declaration, sends
+    /// it to each host that is behind ([`hand_order`]), copies to each builder, publishes, and
+    /// follows the hosts. A host whose machine was not created is not sent the declaration, and
+    /// the publish waits for every copy. Returns [`Exit::Failed`] if an action failed or did not
+    /// run, and otherwise how following the hosts ended.
     ///
     /// # Errors
     ///
     /// Returns [`Refusal::Cancelled`] and [`Refusal::Unasked`] if the person does not consent,
     /// [`Refusal::Superseded`] if another deploy published first, and the errors of the
     /// kernel, the log and `out`.
-    async fn take(&mut self, step: &Step, out: &mut (dyn Write + Send)) -> Result<bool> {
-        let providers = self.providers;
-        match step {
-            Step::Ask(question) => {
-                let machine = self.operator.machine();
-                let prompt = format!("{question} [y/N] ");
-                let answer = machine.line(prompt, true).await;
-                let answer = answer.context("failed to read the answer")?;
-                let answer = answer.ok_or(Refusal::Unasked)?;
-                match answer.trim().to_ascii_lowercase().as_str() {
-                    "y" | "yes" => Ok(true),
-                    _ => Err(Refusal::Cancelled.into()),
+    async fn run(
+        &mut self,
+        observed: &Observed,
+        consent: Consent,
+        out: &mut (dyn Write + Send),
+    ) -> Result<Exit> {
+        let signs = signs(&self.plan, observed);
+        if consent == Consent::Ask && (self.plan.changes() || observed.rejected) {
+            self.ask().await?;
+        }
+        let mut failed = false;
+        let mut lost = BTreeSet::new();
+        if let Some(host) = self.plan.bring_in.clone()
+            && !self.bring_in(&host, out).await?
+        {
+            failed = true;
+            lost.insert(host);
+        }
+        failed |= !self.create(0, &mut lost, out).await?;
+        failed |= !applied(self.providers, &self.plan.buckets, out).await?;
+        let mut handed = BTreeSet::new();
+        let mut replanned = if self.plan.pending.is_empty() {
+            Some(applied(self.providers, &self.plan.records, out).await?)
+        } else {
+            self.replan(&lost, &handed, out).await?
+        };
+        failed |= !applied(self.providers, &self.plan.accounts, out).await?;
+        if signs {
+            let serial = self.plan.declaration.serial;
+            let line = Line::status("Signing", format!("declaration (serial {serial})"));
+            writeln!(out, "{line}")?;
+            self.sign()?;
+        }
+        let declaration = self.current().declaration.clone();
+        let makes = self.plan.makes();
+        let pending = (self.plan.pending.iter())
+            .map(|pending| pending.host.clone())
+            .filter(|host| !makes.contains_key(host));
+        let hosts: BTreeSet<Name> = behind(&declaration, &observed.serials)
+            .chain(pending)
+            .collect();
+        for host in hand_order(&hosts, &self.plan.awaiting) {
+            if lost.contains(&host) || self.plan.awaits(&host).is_some() {
+                continue;
+            }
+            let line = Line::status("Sending", format!("declaration to {host}"));
+            writeln!(out, "{line}")?;
+            self.hand(&host).await;
+            handed.insert(host.clone());
+            let late = self
+                .plan
+                .awaiting
+                .iter()
+                .filter(|awaiting| awaiting.host == host);
+            for asked in late
+                .map(|awaiting| awaiting.asked.clone())
+                .collect::<Vec<_>>()
+            {
+                if self.machines(&asked, out).await? {
+                    let from = self.plan.machines.len() - 1;
+                    failed |= !self.create(from, &mut lost, out).await?;
+                } else {
+                    failed = true;
                 }
             }
-            Step::BringIn(host) => self.bring_in(host, out).await,
-            Step::Image(platform) => {
-                writeln!(
-                    out,
-                    "{}",
-                    Line::status("Building", format!("image for {platform}"))
-                )?;
-                let machine = self.operator.machine();
-                let Some(image) = image(machine, self.directory, *platform, out).await? else {
-                    return Ok(false);
-                };
-                self.images.insert(*platform, image);
-                Ok(true)
-            }
-            Step::Machine(asked, change) => {
-                let image = self.plan.image(change).map(|platform| {
-                    (self.images.get(&platform))
-                        .expect("a change that makes a NixOS host is taken after its image")
-                });
-                let planned = plan::of(&self.plan.machines, asked);
-                let streams = || vec![read(image.map(PathBuf::as_path))];
-                providers.apply(planned, change, streams, out).await
-            }
-            Step::Machines(asked) => self.machines(asked, out).await,
-            Step::Bucket(asked, change) => {
-                let planned = plan::of(&self.plan.buckets, asked);
-                providers.apply(planned, change, Vec::new, out).await
-            }
-            Step::Records => self.records(out).await,
-            Step::Record(asked, change) => {
-                let planned = plan::of(&self.plan.records, asked);
-                providers.apply(planned, change, Vec::new, out).await
-            }
-            Step::Account(asked, change) => {
-                let planned = plan::of(&self.plan.accounts, asked);
-                providers.apply(planned, change, Vec::new, out).await
-            }
-            Step::Sign => {
-                let serial = self.plan.declaration.serial;
-                let line = Line::status("Signing", format!("declaration (serial {serial})"));
-                writeln!(out, "{line}")?;
-                self.sign().map(|()| true)
-            }
-            Step::Hand(host) => {
-                writeln!(
-                    out,
-                    "{}",
-                    Line::status("Sending", format!("declaration to {host}"))
-                )?;
-                self.hand(host).await;
-                Ok(true)
-            }
-            Step::Copy(builder) => {
-                let line = Line::status("Copying", format!("derivations to {builder}"));
-                writeln!(out, "{line}")?;
-                self.copy(builder, out).await
-            }
-            Step::Publish => {
-                let serial = self.current().declaration.serial;
-                let line = Line::status("Publishing", format!("declaration (serial {serial})"));
-                writeln!(out, "{line}")?;
-                (publish(self.operator, self.kernel, self.current()).await).map(|()| true)
-            }
-            Step::Follow => {
-                let declaration = &self.current().declaration;
-                let followed = watch::follow(self.kernel, declaration, &self.unmade, out).await?;
-                self.followed = Some(followed);
-                Ok(true)
+            if replanned.is_none() {
+                replanned = self.replan(&lost, &handed, out).await?;
             }
         }
+        failed |= replanned != Some(true) || handed.len() < hosts.len();
+        let builders = (declaration.builders.iter())
+            .filter(|builder| declaration.builds(builder).next().is_some());
+        let mut copied = true;
+        for builder in builders {
+            if hosts.contains(builder) && !handed.contains(builder) {
+                copied = false;
+                continue;
+            }
+            let line = Line::status("Copying", format!("derivations to {builder}"));
+            writeln!(out, "{line}")?;
+            copied &= self.copy(builder, out).await?;
+        }
+        if !copied {
+            return Ok(Exit::Failed);
+        }
+        let published = (observed.running.as_ref()).is_some_and(|running| running.published);
+        if signs || !published {
+            let serial = self.current().declaration.serial;
+            let line = Line::status("Publishing", format!("declaration (serial {serial})"));
+            writeln!(out, "{line}")?;
+            publish(self.operator, self.kernel, self.current()).await?;
+        }
+        let unhanded: BTreeSet<Name> = hosts.difference(&handed).cloned().collect();
+        let followed = watch::follow(self.kernel, &declaration, &unhanded, out).await?;
+        Ok(if failed { Exit::Failed } else { followed })
+    }
+
+    /// Asks the person the plan's question at the terminal.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refusal::Unasked`] if there is no terminal, and [`Refusal::Cancelled`] unless
+    /// the person answers yes.
+    async fn ask(&self) -> Result<()> {
+        let machine = self.operator.machine();
+        let prompt = format!("{} [y/N] ", self.plan.question());
+        let answer = machine.line(prompt, true).await;
+        let answer = answer.context("failed to read the answer")?;
+        let answer = answer.ok_or(Refusal::Unasked)?;
+        match answer.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => Ok(()),
+            _ => Err(Refusal::Cancelled.into()),
+        }
+    }
+
+    /// Builds the image of each platform that a change in the plan's machines, from the account
+    /// at `from` on, creates a NixOS host from, then has each change applied. Adds to `lost` each
+    /// host whose machine was not created. Writes each outcome to `out`. Returns whether every
+    /// image was built and every change applied.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `out`.
+    async fn create(
+        &mut self,
+        from: usize,
+        lost: &mut BTreeSet<Name>,
+        out: &mut (dyn Write + Send),
+    ) -> Result<bool> {
+        let changes: Vec<(usize, Change)> = (self.plan.machines.iter().enumerate().skip(from))
+            .flat_map(|(index, planned)| {
+                let changes = planned.plan.as_deref().unwrap_or_default();
+                changes.iter().map(move |change| (index, change.clone()))
+            })
+            .collect();
+        let platforms: BTreeSet<Platform> = (changes.iter())
+            .filter_map(|(_, change)| self.plan.image(change))
+            .collect();
+        let mut all = true;
+        for platform in platforms {
+            if self.images.contains_key(&platform) {
+                continue;
+            }
+            let line = Line::status("Building", format!("image for {platform}"));
+            writeln!(out, "{line}")?;
+            let machine = self.operator.machine();
+            let image = image(machine, self.directory, platform, out).await?;
+            all &= image.is_some();
+            self.images.insert(platform, image);
+        }
+        for (index, change) in changes {
+            let image = match self.plan.image(&change) {
+                Some(platform) => match &self.images[&platform] {
+                    Some(image) => Some(image.clone()),
+                    None => {
+                        all = false;
+                        lost.extend(plan::made(&change));
+                        continue;
+                    }
+                },
+                None => None,
+            };
+            let streams = || vec![read(image.as_deref())];
+            let planned = &self.plan.machines[index];
+            if !self.providers.apply(planned, &change, streams, out).await? {
+                all = false;
+                lost.extend(plan::made(&change));
+            }
+        }
+        Ok(all)
+    }
+
+    /// Plans the records again and applies their changes, once the host of each pending
+    /// hostname has its machine created or has been sent the declaration: in `handed`, or with
+    /// its machine created by the plan and not in `lost`. Returns `None` until then, and
+    /// otherwise whether the records were planned again and every change applied.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `out`.
+    async fn replan(
+        &mut self,
+        lost: &BTreeSet<Name>,
+        handed: &BTreeSet<Name>,
+        out: &mut (dyn Write + Send),
+    ) -> Result<Option<bool>> {
+        let makes = self.plan.makes();
+        let ready = |host: &Name| {
+            handed.contains(host) || (makes.contains_key(host) && !lost.contains(host))
+        };
+        if !self.plan.pending.iter().all(|pending| ready(&pending.host)) {
+            return Ok(None);
+        }
+        if !self.records(out).await? {
+            return Ok(Some(false));
+        }
+        Ok(Some(
+            applied(self.providers, &self.plan.records, out).await?,
+        ))
     }
 
     /// Returns the declaration the hosts are moved to.
@@ -580,8 +684,8 @@ impl Deploy<'_> {
 
     /// Asks the provider of `asked`, an account that was waiting for its host, for its plan of
     /// the machines configured for it, and writes the plan to `out`. If the plan performs only
-    /// what was consented to, it is added to the plan's machines, so its changes become steps.
-    /// Otherwise writes the reason and leaves the plan unchanged. Returns whether it was planned.
+    /// what was consented to, it is added to the plan's machines. Otherwise writes the reason and
+    /// leaves the plan unchanged. Returns whether it was planned.
     ///
     /// # Errors
     ///
@@ -611,7 +715,7 @@ impl Deploy<'_> {
         let Ok(changes) = &planned.plan else {
             return Ok(false);
         };
-        if let Err(late) = step::consented(&planned.stated, changes) {
+        if let Err(late) = plan::consented(&planned.stated, changes) {
             let line = Line::error(format!("failed to plan machines in {asked}: {late}"));
             writeln!(out, "{line}")?;
             return Ok(false);
@@ -659,7 +763,6 @@ impl Deploy<'_> {
         let signed = &self.current().signed;
         let answered = operator::hand(self.kernel, hosts, signed, |_| within).await;
         self.answered.extend(answered);
-        self.unmade.remove(host);
     }
 
     /// Copies to `builder`, from this machine's store, the derivations it builds for the
@@ -683,6 +786,72 @@ impl Deploy<'_> {
         }
         Ok(true)
     }
+}
+
+/// Applies each change of each of `plans` through `providers`, writing each outcome to `out`.
+/// Returns whether every change was applied.
+///
+/// # Errors
+///
+/// Returns the error of `out`.
+async fn applied<S: Stated>(
+    providers: Providers<'_>,
+    plans: &[Planned<S>],
+    out: &mut (dyn Write + Send),
+) -> Result<bool> {
+    let mut all = true;
+    for planned in plans {
+        for change in planned.plan.as_deref().unwrap_or_default() {
+            all &= providers.apply(planned, change, Vec::new, out).await?;
+        }
+    }
+    Ok(all)
+}
+
+/// Returns whether a deploy signs the plan's declaration: it differs from the running one, or the
+/// log records a rejected attempt at the running one.
+fn signs(plan: &Plan, observed: &Observed) -> bool {
+    plan.declares() || observed.rejected
+}
+
+/// Returns the hosts of `declaration` that have not reported in `kept` a stored serial that the
+/// declaration does not supersede.
+fn behind<'d>(
+    declaration: &'d Declaration,
+    kept: &'d BTreeMap<Name, Option<u64>>,
+) -> impl Iterator<Item = Name> + 'd {
+    let current = |host: &Name| !declaration.supersedes(kept.get(host).copied().flatten());
+    let hosts = declaration.hosts.keys();
+    hosts.filter(move |host| !current(host)).cloned()
+}
+
+/// Returns the order in which `hosts` are sent the declaration: by name, except that a host whose
+/// machine an account in `awaiting` plans follows that account's host, which must have the
+/// declaration before its provider can plan.
+fn hand_order(hosts: &BTreeSet<Name>, awaiting: &[Awaiting]) -> Vec<Name> {
+    let provider = |host: &Name| {
+        let planning = (awaiting.iter())
+            .find(|awaiting| (awaiting.stated.iter()).any(|machine| machine.host == host.as_str()));
+        planning
+            .map(|awaiting| &awaiting.host)
+            .filter(|provider| hosts.contains(*provider))
+    };
+    let mut order: Vec<Name> = Vec::new();
+    let mut deferred: Vec<&Name> = Vec::new();
+    for host in hosts {
+        if provider(host).is_some_and(|provider| !order.contains(provider)) {
+            deferred.push(host);
+            continue;
+        }
+        order.push(host.clone());
+        let (ready, waiting): (Vec<&Name>, Vec<&Name>) = deferred
+            .into_iter()
+            .partition(|guest| provider(guest) == Some(host));
+        order.extend(ready.into_iter().cloned());
+        deferred = waiting;
+    }
+    order.extend(deferred.into_iter().cloned());
+    order
 }
 
 /// Returns each host's credential for `locket`, derived from the root key `root`, on the
@@ -840,12 +1009,148 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::net::IpAddr;
 
+    use manifest::{Account, At};
     use schema::Name;
+    use schema::declaration::{Declaration, Signed};
     use schema::kernel::Status;
-    use schema::test::{CLOUD, GUEST, LAPTOP};
+    use schema::provider::{Change, Resource, machine};
+    use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET};
 
-    use super::Observed;
-    use crate::plan;
+    use super::{Observed, behind, hand_order, signs};
+    use crate::operator::Running;
+    use crate::plan::{self, Awaiting, Late, Plan, consented};
+
+    /// The plan of the canonical declaration at `serial`, replacing `running`, with no account
+    /// changes.
+    fn plan(running: Option<&Declaration>, serial: u64) -> Plan {
+        Plan {
+            notes: Vec::new(),
+            running: running.cloned(),
+            declaration: Declaration {
+                serial,
+                ..schema::test::declaration()
+            },
+            machines: Vec::new(),
+            awaiting: Vec::new(),
+            buckets: Vec::new(),
+            unaccessed: Vec::new(),
+            records: Vec::new(),
+            accounts: Vec::new(),
+            unlisted: Vec::new(),
+            pending: Vec::new(),
+            bring_in: None,
+        }
+    }
+
+    /// The state a deploy observes if the canonical declaration is running and published at
+    /// serial 1, and every host has it stored.
+    fn observed() -> Observed {
+        let declaration = schema::test::declaration();
+        let signed = Signed::sign(&declaration, &schema::test::root(0).child(&LOCKET));
+        let serials = declaration.hosts.keys().map(|host| (host.clone(), Some(1)));
+        Observed {
+            serials: serials.collect(),
+            running: Some(Running {
+                signed,
+                declaration,
+                logged: None,
+                published: true,
+            }),
+            statuses: BTreeMap::new(),
+            rejected: false,
+        }
+    }
+
+    /// The machine of `host`, as declared to a provider.
+    fn guest(host: &Name) -> machine::Machine {
+        machine::Machine {
+            host: host.to_string(),
+            platform: machine::Platform::Aarch64Linux,
+            settings: String::new(),
+            credential: Vec::new(),
+            ports: machine::Ports {
+                tcp: Vec::new(),
+                udp: Vec::new(),
+            },
+        }
+    }
+
+    /// The change that creates the machine of `host`.
+    fn create(host: &Name) -> Change {
+        Change::Create(Resource {
+            kind: machine::KIND.to_owned(),
+            name: host.to_string(),
+            state: String::new(),
+        })
+    }
+
+    #[test]
+    fn a_declaration_is_signed_where_it_changed_or_an_attempt_was_rejected() {
+        let current = observed();
+        let running = (current.running.as_ref()).map(|running| &running.declaration);
+        let rejected = Observed {
+            rejected: true,
+            ..observed()
+        };
+        let signed = [
+            signs(&plan(running, 2), &current),
+            signs(&plan(None, 2), &current),
+            signs(&plan(running, 2), &rejected),
+        ];
+        assert_eq!(signed, [false, true, true]);
+    }
+
+    #[test]
+    fn a_host_is_behind_until_it_stores_a_declaration_not_superseded() {
+        let declaration = Declaration {
+            serial: 2,
+            ..schema::test::declaration()
+        };
+        let kept = BTreeMap::from([(CLOUD, Some(2)), (GUEST, Some(1)), (LAPTOP, None)]);
+        let behind: Vec<Name> = behind(&declaration, &kept).collect();
+        assert_eq!(behind, [GUEST, LAPTOP]);
+    }
+
+    #[test]
+    fn a_guest_is_handed_after_the_mac_that_plans_its_machine() {
+        let awaiting = Awaiting {
+            asked: Account {
+                vendor: Name::from_static("hypervisor"),
+                name: LAPTOP.to_string(),
+                at: At::Host(LAPTOP),
+            },
+            host: LAPTOP,
+            stated: vec![guest(&GUEST)],
+        };
+        let hosts = BTreeSet::from([CLOUD, GUEST, LAPTOP]);
+        assert_eq!(hand_order(&hosts, &[]), [CLOUD, GUEST, LAPTOP]);
+        assert_eq!(hand_order(&hosts, &[awaiting]), [CLOUD, LAPTOP, GUEST]);
+    }
+
+    #[test]
+    fn a_late_plan_makes_only_the_machines_consented_to() {
+        let stated = [guest(&GUEST)];
+        let made = create(&GUEST);
+        let other = create(&CLOUD);
+        let changed = Change::Delete(Resource {
+            kind: machine::KIND.to_owned(),
+            name: GUEST.to_string(),
+            state: String::new(),
+        });
+        let answers = [
+            consented(&stated, &[]),
+            consented(&stated, std::slice::from_ref(&made)),
+            consented(&stated, &[made.clone(), other.clone()]),
+            consented(&stated, std::slice::from_ref(&changed)),
+        ];
+        let expected = [
+            Ok(()),
+            Ok(()),
+            Err(Late::Unconsented(vec![other])),
+            Err(Late::Unconsented(vec![changed])),
+        ];
+        assert_eq!(answers, expected);
+    }
 
     #[test]
     fn a_hosts_addresses_are_its_providers_listing_over_its_hands_answer_over_its_status() {

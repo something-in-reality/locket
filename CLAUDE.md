@@ -335,9 +335,10 @@ and 130 when interrupted; `ssh` exits with the remote command's status.
 
 - The declaration is computed before the operator's kernel starts, so an error at that stage
   changes nothing.
-- A deploy is a plan of steps, computed by a pure function of the declaration, what was observed
-  and what was approved. A step runs once the steps it depends on have succeeded, and a failed
-  step stops only the steps that depend on it.
+- A deploy applies its plan in a fixed sequence: machines, buckets, records and accounts; then
+  the declaration is signed, sent to each host, copied to the builders, published and followed.
+  A failed action stops only the actions that need it: a host whose machine was not created is
+  not sent the declaration.
 - A declaration is sent to each host before it is published, because on a first deploy no host
   has a log until it has a declaration. Each host responds with its addresses, which is how the
   command learns the address of an edge that a person installed.

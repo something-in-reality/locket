@@ -32,7 +32,6 @@ mod operator;
 mod plan;
 mod release;
 mod ssh;
-mod step;
 mod update;
 mod watch;
 

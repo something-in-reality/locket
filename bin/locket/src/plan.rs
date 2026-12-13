@@ -203,16 +203,37 @@ pub(crate) struct Awaiting {
     pub(crate) stated: Vec<machine::Machine>,
 }
 
-/// Returns the plan in `plans` for the account `asked`.
+/// The reason the late plan of an account that was waiting for its host is not applied: it
+/// changes something the person did not consent to.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum Late {
+    /// The plan contains a change other than creating a machine declared for the account.
+    #[error("plan includes changes that were not approved; run `locket deploy` again")]
+    Unconsented(Vec<Change>),
+}
+
+/// Checks that `plan`, the late plan of an account that was waiting for its host, performs only
+/// what was consented to: creating machines in `stated`, the machines declared for the account,
+/// and no other change.
 ///
-/// # Panics
+/// # Errors
 ///
-/// Panics if `plans` contains no plan for `asked`.
-pub(crate) fn of<'p, S>(plans: &'p [Planned<S>], asked: &Account) -> &'p Planned<S> {
-    plans
+/// Returns [`Late::Unconsented`] with each change that does not create a machine in `stated`.
+pub(crate) fn consented(stated: &[machine::Machine], plan: &[Change]) -> Result<(), Late> {
+    let consented = |change: &&Change| match change {
+        Change::Create(made) => stated.iter().any(|machine| machine.host == made.name),
+        Change::Update(_) | Change::Replace(_) | Change::Delete(_) => false,
+    };
+    let unconsented: Vec<Change> = plan
         .iter()
-        .find(|planned| planned.asked == *asked)
-        .expect("a step's account is one of the plan's")
+        .filter(|change| !consented(change))
+        .cloned()
+        .collect();
+    if unconsented.is_empty() {
+        Ok(())
+    } else {
+        Err(Late::Unconsented(unconsented))
+    }
 }
 
 /// Returns each host's known addresses. Addresses from its machine's provider in `listed` take
@@ -571,7 +592,7 @@ fn makes(machines: &[Planned<Vec<machine::Machine>>]) -> BTreeMap<Name, (&Accoun
 }
 
 /// Returns the host whose machine `change` creates or replaces.
-fn made(change: &Change) -> Option<Name> {
+pub(crate) fn made(change: &Change) -> Option<Name> {
     match change {
         Change::Create(made) | Change::Replace(Update { to: made, .. }) => made.name.parse().ok(),
         Change::Update(_) | Change::Delete(_) => None,
