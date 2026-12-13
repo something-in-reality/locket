@@ -214,7 +214,7 @@ mod tests {
     use super::{Found, file, held, machine, resource, settings};
 
     /// The guests' directory configured in `component.toml`.
-    const GUESTS: &str = "/Library/Application Support/locket/guests";
+    const GUESTS: &str = "/Library/Application Support/hypervisor";
 
     /// Returns the guest of `host` with the settings `settings`.
     fn guest(host: &str, settings: &str) -> Machine {
@@ -240,7 +240,7 @@ mod tests {
         let written: Table = file(&vm(), GUESTS).expect("a file").parse().expect("TOML");
         let expected: Table = r#"
             name = "vm"
-            directory = "/Library/Application Support/locket/guests/vm"
+            directory = "/Library/Application Support/hypervisor/vm"
             memory = "12GiB"
             disk_size = "100GiB"
             home = true

@@ -24,14 +24,6 @@
 # outside a graphical session. A permission names its program by path and by the hash of its code,
 # and the launcher changes with neither locket nor the locket's nixpkgs, so the permission is
 # granted once.
-#
-# The `hypervisor` component writes the Mac's guests in `guests` below the support directory:
-# each host whose machine is a guest of this Mac, `locket.guests`, is its hypervisor's file
-# `<host>.toml` and its directory `<host>/`. Each activation makes the directory, root's; where the
-# Mac has guests, its one inherited entry gives `system.primaryUser`, who runs the hypervisor, what
-# the hypervisor needs of each file and directory the kernel writes there. Each guest is the
-# primary user's launchd agent `hypervisor-<host>`, which runs `hypervisor run <host>.toml` from
-# the app in the user's ~/Applications once the guest's disk exists, and again whenever it exits.
 { self }:
 {
   config,
@@ -45,11 +37,6 @@ let
   support = "/Library/Application Support/locket";
   secrets = config.locket.secretsDirectory;
   output = "/var/log/locket";
-
-  # The guests' directory, as `components/hypervisor/component.toml` states it, and the
-  # hypervisor the primary user installs.
-  guests = "${support}/guests";
-  hypervisor = "${config.system.primaryUserHome}/Applications/Hypervisor.app/Contents/MacOS/hypervisor";
 
   paths = config.locket.secretPaths;
   owners = config.locket.secretOwners;
@@ -76,12 +63,6 @@ let
 in
 {
   imports = [ ./common.nix ];
-
-  options.locket.guests = lib.mkOption {
-    type = lib.types.listOf lib.types.str;
-    default = [ ];
-    description = "The hosts whose machine is a guest of this Mac, as the locket's file states them: `machine = { hypervisor = { host = \"<this host>\"; ... } }`.";
-  };
 
   config = {
     # Each reader's restart, started each time a file it reads is written.
@@ -111,36 +92,7 @@ in
     system.activationScripts.preActivation.text = ''
       install -d -m 0711 "${support}" "${support}/state"
       install -d -m 0700 "${output}"
-      install -d -o root -g wheel -m 0700 "${guests}"
-    ''
-    + lib.optionalString (config.locket.guests != [ ]) ''
-      /bin/chmod -N "${guests}"
-      /bin/chmod +a "user:${config.system.primaryUser} allow list,search,add_file,add_subdirectory,delete_child,read,write,append,delete,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit" "${guests}"
     '';
-
-    # Each guest's agent, in the primary user's session.
-    launchd.user.agents = lib.listToAttrs (
-      map (
-        guest:
-        lib.nameValuePair "hypervisor-${guest}" {
-          serviceConfig = {
-            ProgramArguments = [
-              hypervisor
-              "run"
-              "${guests}/${guest}.toml"
-            ];
-            RunAtLoad = true;
-            # launchd starts the agent once the guest's disk exists, and again whenever it exits.
-            KeepAlive.PathState."${guests}/${guest}/disk.raw" = true;
-            # launchd's longest wait from SIGTERM to SIGKILL; the hypervisor stops within 50 s.
-            ExitTimeOut = 60;
-            # Without a process type launchd throttles the agent's CPU and I/O.
-            ProcessType = "Interactive";
-            StandardErrorPath = "${guests}/${guest}/hypervisor.log";
-          };
-        }
-      ) config.locket.guests
-    );
 
     launchd.daemons.locket = {
       script = lib.mkMerge [

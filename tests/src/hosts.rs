@@ -33,9 +33,9 @@ const IMAGE: [&str; 5] = [
     "var/log/locket",
 ];
 
-/// The directories a Mac's image contains in addition to [`IMAGE`]: the directory that locket's
-/// nix-darwin module creates for the Mac's guests, which `hypervisor` is granted.
-const MAC: [&str; 1] = ["Library/Application Support/locket/guests"];
+/// The directories a Mac's image contains in addition to [`IMAGE`]: the guests' directory that
+/// the hypervisor's nix-darwin module creates, which `hypervisor` is granted.
+const MAC: [&str; 1] = ["Library/Application Support/hypervisor"];
 
 /// How often a Mac's agent looks for a guest to run.
 const AGENT: Duration = Duration::from_secs(1);

@@ -60,7 +60,7 @@ static MAC: Name = Name::from_static("laptop");
 
 /// The directory of the Mac's guests under its root, as configured in
 /// `components/hypervisor/component.toml`.
-const GUESTS: &str = "Library/Application Support/locket/guests";
+const GUESTS: &str = "Library/Application Support/hypervisor";
 
 /// The project number of the Google stand-in's project, which IAM uses to name it.
 const NUMBER: &str = "123456789";
@@ -319,7 +319,7 @@ fn a_guest_is_the_hypervisors_file_with_home_and_sound_and_its_disk_holding_its_
         let file = std::fs::read_to_string(guests.join("vm.toml")).expect("the guest's file");
         let stated: toml::Table = r#"
             name = "vm"
-            directory = "/Library/Application Support/locket/guests/vm"
+            directory = "/Library/Application Support/hypervisor/vm"
             memory = "4GiB"
             disk_size = "20GiB"
             home = true
@@ -384,7 +384,7 @@ fn a_guests_changed_memory_replaces_its_file_and_keeps_its_disk() {
         let file = std::fs::read_to_string(guests.join("vm.toml")).expect("the guest's file");
         let stated: toml::Table = r#"
             name = "vm"
-            directory = "/Library/Application Support/locket/guests/vm"
+            directory = "/Library/Application Support/hypervisor/vm"
             memory = "8GiB"
             disk_size = "20GiB"
             home = true

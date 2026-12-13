@@ -2,7 +2,7 @@ memory = "512 MiB"
 runs = ["darwin"]
 
 [settings]
-guests = "/Library/Application Support/locket/guests"
+guests = "/Library/Application Support/hypervisor"
 
 [grants]
 filesystem = { "guests" = "write" }

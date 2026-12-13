@@ -394,7 +394,7 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + topic locket:order@2: kept 90 days
             + topic locket:status@4: compacted to the newest event per key
             + topic locket:switch@3: kept 30 days
-            + grants hypervisor: filesystem /Library/Application Support/locket/guests write
+            + grants hypervisor: filesystem /Library/Application Support/hypervisor write
             + grants nix: filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@2 write, locket:declaration@3 read
             + grants nix-darwin: filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@3 read, locket:switch@3 write
             + grants nixos: filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, journalctl, systemd-bless-boot; topics locket:declaration@3 read, locket:switch@3 write
