@@ -1,5 +1,5 @@
-//! [`Server`], the log on a `log` host: a Raft node over the host's store, which answers the
-//! log on every host, and serves each subscription it leads ([`subscription`]).
+//! [`Server`], the log on a `log` host: a Raft node over the host's store, which responds to the
+//! log on every host and serves each subscription while it is the leader ([`subscription`]).
 
 mod subscription;
 
@@ -42,78 +42,82 @@ use schema::{Name, Placement, Principal, Retention, TopicName};
 /// The interval of the leader's heartbeats, in milliseconds.
 const HEARTBEAT: u64 = 250;
 
-/// The least and most a follower waits for the leader before it stands, in milliseconds.
+/// The minimum and maximum time a follower waits for the leader before it becomes a candidate,
+/// in milliseconds.
 const ELECTION: (u64, u64) = (1_000, 2_000);
 
-/// The most a request of a snapshot's transfer takes, in milliseconds.
+/// The maximum time a request of a snapshot's transfer takes, in milliseconds.
 const SNAPSHOT_TRANSFER: u64 = 60_000;
 
-/// How many entries a store applies before it builds a snapshot and purges the entries before it.
+/// The number of entries a store applies before it builds a snapshot and purges the entries the
+/// snapshot covers.
 const SNAPSHOT_AFTER: u64 = 10_000;
 
-/// The most a store waits for a leader, for a quorum to commit an entry or confirm a read, and
-/// a `log` host's `log` for its store to open.
+/// The maximum time a store waits for a leader, or for a quorum to commit an entry or confirm a
+/// read, and that the `log` of a `log` host waits for its store to open.
 pub(crate) const DEADLINE: Duration = Duration::from_secs(5);
 
-/// The waits before a store brings the log toward its configuration again while a declared host
-/// does not answer, after each attempt in a row: from a second, doubled, up to ten seconds,
-/// without end.
+/// The delays before a store again moves the log toward its configuration while a declared host
+/// does not respond, after each consecutive attempt. They start at one second and double up to
+/// ten seconds, with no limit on retries.
 const WAITS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_secs(1))
     .with_max_delay(Duration::from_secs(10))
     .without_max_times();
 
-/// The least time between two expiries of the events older than their topic's period.
+/// The minimum time between two expiries of the events older than their topic's period.
 const EXPIRY: Duration = Duration::from_secs(60);
 
-/// How often a store builds a snapshot whatever it applied since: a file under its directory's
-/// `snapshots`, written whole and then renamed, which a backup of the host's persistent root
-/// copies consistently where it copies the store's database not.
+/// How often a store builds a snapshot, regardless of what it has applied since the last one.
+/// The snapshot is a file under the directory's `snapshots`, written in full and then renamed,
+/// so a backup of the host's persistent root copies it consistently even if it does not copy the
+/// store's database consistently.
 const SNAPSHOT_EVERY: Duration = Duration::from_hours(1);
 
-/// The most bytes of an event's value: each passes whole through a subscriber's memory.
-/// Content past it is an object.
+/// The maximum size in bytes of an event's value, since each value passes whole through a
+/// subscriber's memory. Larger content is stored as an object.
 const MAX_VALUE: usize = 1 << 20;
 
-/// The most bytes of the encoding of a batch: one entry, synced to a majority.
+/// The maximum size in bytes of the encoding of a batch, which is one entry synced to a majority.
 const MAX_BATCH: usize = 16 << 20;
 
 /// The log on a `log` host.
 ///
-/// It is one node of the log's Raft, whose members are the stores of the `log` hosts. Every
-/// request goes to the leader, which proposes each append as one entry and confirms each read
-/// with a quorum.
+/// It is one node of the log's Raft group, whose members are the stores of the `log` hosts.
+/// Every request goes to the leader, which proposes each append as one entry and confirms each
+/// read with a quorum.
 pub(crate) struct Server {
     inner: Arc<Inner>,
-    /// The task that brings the log toward its configuration, aborted once the server is
+    /// The task that moves the log toward its configuration, aborted when the server is
     /// dropped.
     _converging: AbortOnDropHandle<()>,
 }
 
-/// What a [`Server`] holds, and its clients reach where they are on its host.
+/// The state of a [`Server`], which clients on its host reach directly.
 pub(crate) struct Inner {
     member: Member,
     raft: Raft,
     machine: Machine,
     /// The other hosts, and the declaration that lists them and grants each author its topics.
     hosts: Hosts,
-    /// The clock a server stamps events by.
+    /// The clock the server stamps events with.
     clock: Arc<dyn HostWallClock + Send + Sync>,
     configuration: watch::Sender<Configuration>,
-    /// The stores Raft sends to whose last RPC had no answer, as the [`Network`] tells.
+    /// The stores Raft sends to that did not respond to their last RPC, as reported by the
+    /// [`Network`].
     unreached: watch::Sender<BTreeSet<Member>>,
 }
 
 impl Server {
-    /// Opens the log of `host` in `dir`, created where absent, reaching the other `log` hosts on
-    /// `endpoint` at the ids `declaration` lists, admitting each append and read by the author's
-    /// grant in it, and stamping events with `clock`'s time, in milliseconds since the Unix
-    /// epoch.
+    /// Opens the log of `host` in `dir`, creating it if absent. The server reaches the other
+    /// `log` hosts on `endpoint` at the ids `declaration` lists, admits each append and read by
+    /// the author's grant in that declaration, and stamps events with the time of `clock`, in
+    /// milliseconds since the Unix epoch.
     ///
-    /// A store created in `dir` takes a new id, of `seed`, the host and the clock's time, so a store
-    /// whose directory is lost returns as another member; its Raft node draws its randomness from
-    /// `seed` and the store. The server takes part in the log once [`Server::configure`] names its
-    /// members.
+    /// A store created in `dir` gets a new id derived from `seed`, the host and the clock's time,
+    /// so if its directory is lost, the store that replaces it is a different member. Its Raft
+    /// node draws its randomness from `seed` and the store. The server participates in the log
+    /// once [`Server::configure`] sets its members.
     ///
     /// # Errors
     ///
@@ -130,7 +134,8 @@ impl Server {
         Server::start(dir, host, hosts, clock, seed, config()).await
     }
 
-    /// Opens the log of `host` in `dir` with Raft's `config`, as [`Server::open`] does.
+    /// Opens the log of `host` in `dir` like [`Server::open`], with the Raft configuration
+    /// `config`.
     async fn start(
         dir: &Path,
         host: &str,
@@ -188,29 +193,30 @@ impl Server {
 
     /// Applies the declaration's members and topics.
     ///
-    /// Where no member's store holds a log, the first member initialises a new log of the members
-    /// once each answers with its store's id. The leader brings the members to `members`, a member
-    /// that answers with a new id becoming a new node, and brings the topics to what they keep.
+    /// If no member's store has a log, the first member initialises a new log of the members
+    /// once each responds with its store's id. The leader changes the members to `members`, adding
+    /// a member that responds with a new id as a new node, and applies each topic's retention.
     ///
     /// # Errors
     ///
-    /// [`Error::Unavailable`] if the leader could not change the log in time; the server tries
-    /// again. [`Error::Store`] if the store failed.
+    /// [`Error::Unavailable`] if the leader could not change the log in time; the server retries.
+    /// [`Error::Store`] if the store failed.
     pub(crate) async fn configure(&self, configuration: Configuration) -> Result<()> {
         self.inner.configuration.send_replace(configuration.clone());
         let converged = self.inner.converge(&configuration).await;
         converged.map(drop).map_err(|failure| failure.read(None))
     }
 
-    /// Stops the server's part in the log: Raft shuts down, and the store closes once the
-    /// server and what its clients hold of it are dropped.
+    /// Stops the server's participation in the log. Raft shuts down, and the store closes once
+    /// the server and its clients' references to it are dropped.
     pub(crate) async fn close(&self) {
         if let Err(error) = self.inner.raft.shutdown().await {
             tracing::warn!(host = %self.inner.member.host, error = %error, "Raft did not shut down");
         }
     }
 
-    /// Returns what the server holds, which its host's clients reach it by.
+    /// Returns a weak reference to the server's state, through which clients on its host reach
+    /// it.
     pub(crate) fn downgrade(&self) -> Weak<Inner> {
         Arc::downgrade(&self.inner)
     }
@@ -224,7 +230,7 @@ impl fmt::Debug for Server {
     }
 }
 
-/// Returns the configuration of the log's Raft.
+/// Returns the configuration of the log's Raft group.
 fn config() -> Config {
     Config {
         cluster_name: String::from("locket-log"),
@@ -238,18 +244,19 @@ fn config() -> Config {
     }
 }
 
-/// Returns the leader `metrics` name: another store, or this one once it takes writes, a quorum
-/// having acknowledged it.
+/// Returns the leader named by `metrics`: another store, or this one once it accepts writes,
+/// after a quorum has acknowledged it.
 fn leader(metrics: &RaftMetrics<Types>) -> Option<Member> {
     let leader = metrics.current_leader.as_ref()?;
     let leads = metrics.state == ServerState::Leader && metrics.last_quorum_acked.is_some();
     (*leader != metrics.id || leads).then(|| leader.clone())
 }
 
-/// Brings the log toward its configuration while the server is open: once, and again whenever
-/// the configuration, Raft's state or members, or the stores that answer Raft change; when an
-/// event of a period's topic next expires; and, while the members are not settled or the round
-/// fails, after the next of [`WAITS`]. Builds a snapshot every [`SNAPSHOT_EVERY`].
+/// Moves the log toward its configuration while the server is open. Runs once, then again
+/// whenever the configuration, Raft's state or members, or the set of stores responding to Raft
+/// change; when an event of a topic with a period next expires; and, while the members are not
+/// settled or the round fails, after the next delay of [`WAITS`]. Builds a snapshot every
+/// [`SNAPSHOT_EVERY`].
 async fn converge(inner: Weak<Inner>) {
     let Some(held) = inner.upgrade() else {
         return;
@@ -312,16 +319,16 @@ impl Inner {
         u64::try_from(self.clock.now().as_millis()).unwrap_or(u64::MAX)
     }
 
-    /// Begins the log where no member holds one, then, where this store leads, brings the
-    /// members and what the topics keep to `configuration`, and expires the events older than
-    /// their topic's period.
+    /// Initialises the log if no member has one. Then, if this store is the leader, changes the
+    /// members and the topics' retention to match `configuration`, and expires the events older
+    /// than their topic's period.
     ///
-    /// The round identifies each declared host once, then makes the change [`next`] returns and
-    /// reads Raft's members again, until none is to change.
+    /// The round identifies each declared host once, then repeatedly applies the change [`next`]
+    /// returns and rereads Raft's members, until there is nothing left to change.
     ///
-    /// Returns whether the members are settled, every declared host having answered or the
-    /// members being another store's to change, and the time until an event next expires, as
-    /// [`retain`](Inner::retain) returns it.
+    /// Returns whether the members are settled, meaning every declared host responded or another
+    /// store is responsible for changing the members, and the time until an event next expires,
+    /// as returned by [`retain`](Inner::retain).
     async fn converge(
         &self,
         configuration: &Configuration,
@@ -346,8 +353,8 @@ impl Inner {
         Ok((settled, self.retain(&configuration.topics).await?))
     }
 
-    /// Returns the members this store's Raft holds, with the store each host of `declared`
-    /// answers.
+    /// Returns the members known to this store's Raft node, with the store each host of
+    /// `declared` responded with.
     fn members(&self, declared: BTreeMap<String, Option<(Member, bool)>>) -> Members {
         let threshold = self.raft.config().replication_lag_threshold;
         let metrics = self.raft.metrics();
@@ -371,7 +378,7 @@ impl Inner {
         }
     }
 
-    /// Makes `change` to the log's members.
+    /// Applies `change` to the log's members.
     async fn change(&self, change: Change) -> Result<(), Failure> {
         let unavailable = |error: &dyn fmt::Display| Failure::Unavailable(error.to_string());
         match change {
@@ -407,13 +414,14 @@ impl Inner {
         }
     }
 
-    /// Returns whether this store holds a log: it was initialised, or a leader added it.
+    /// Returns whether this store has a log, because it was initialised or a leader added it.
     async fn logged(&self) -> Result<bool, Failure> {
         let initialized = self.raft.is_initialized().await;
         initialized.map_err(|error| Failure::store(&error))
     }
 
-    /// Returns the store on `host`, by the id it answers, and whether it holds a log.
+    /// Returns the store on `host`, identified by the id it responds with, and whether it has a
+    /// log.
     async fn identify(&self, host: &str) -> Result<(Member, bool), Failure> {
         if host == self.member.host {
             return Ok((self.member.clone(), self.logged().await?));
@@ -433,12 +441,12 @@ impl Inner {
         Ok((member, identity.logged))
     }
 
-    /// Proposes, where this store leads, what each topic keeps where the log holds otherwise, and
-    /// the expiry of each topic of a period that holds older events.
+    /// If this store is the leader, proposes each topic's retention where the log's differs, and
+    /// an expiry for each topic with a period that contains older events.
     ///
-    /// Returns the time until an event of a period's topic next expires, [`EXPIRY`] at the least:
-    /// a period, for a topic that holds no event. `None` where this store does not lead or no
-    /// topic keeps a period.
+    /// Returns the time until an event of a topic with a period next expires, at least
+    /// [`EXPIRY`]; for a topic with no events, this is its period. Returns `None` if this store is
+    /// not the leader or no topic has a period.
     async fn retain(
         &self,
         topics: &BTreeMap<TopicName, Retention>,
@@ -482,12 +490,12 @@ impl Inner {
         Ok(next.map(|next| Duration::from_millis(next).max(EXPIRY)))
     }
 
-    /// Proposes `command` as one entry, and returns its outcome once this store applied it.
+    /// Proposes `command` as one entry, and returns its outcome once this store has applied it.
     ///
     /// # Errors
     ///
-    /// [`Failure::NotLeader`] if this store does not lead; [`Failure::Unavailable`] if the entry
-    /// was not committed in time, which it may still be.
+    /// [`Failure::NotLeader`] if this store is not the leader; [`Failure::Unavailable`] if the
+    /// entry was not committed in time, though it may still be committed.
     async fn propose(&self, command: Command) -> Result<Outcome, Failure> {
         match within(self.raft.client_write(command)).await? {
             Ok(response) => Ok(response.data),
@@ -501,8 +509,8 @@ impl Inner {
         }
     }
 
-    /// Returns once a quorum confirms this store leads and it has applied every entry committed
-    /// before.
+    /// Returns once a quorum confirms that this store is the leader and it has applied every
+    /// previously committed entry.
     async fn linearize(&self) -> Result<(), Failure> {
         match within(self.raft.ensure_linearizable(ReadPolicy::ReadIndex)).await? {
             Ok(_) => Ok(()),
@@ -516,10 +524,10 @@ impl Inner {
         }
     }
 
-    /// Answers the one request `stream` carries, which `from` opened: reads its frame, and
-    /// writes the answer, or each page of the subscription it asks for until the stream ends. A
-    /// request past the limit is answered refused; a stream that fails before its frame is left
-    /// unanswered.
+    /// Serves the single request carried by `stream`, which `from` opened. Reads its frame and
+    /// writes the response, or each page of the requested subscription until the stream ends. A
+    /// request over the size limit receives a rejection; a stream that fails before its frame
+    /// receives no response.
     pub(crate) async fn serve(self: &Arc<Self>, from: &Principal, stream: net::BiStream) {
         let (mut answers, mut requests) = framed(stream);
         let answer = match requests.next().await {
@@ -543,12 +551,12 @@ impl Inner {
         }
     }
 
-    /// Answers `request`, which `from` sent: the `log` of a host, or the operator.
+    /// Returns the response to `request`, sent by `from`, the `log` of a host or the operator.
     pub(crate) async fn handle(&self, from: &Principal, request: &[u8]) -> Vec<u8> {
         self.answer(from, decode::<Request>(request)).await
     }
 
-    /// Answers `request`, which `from` sent, as it was decoded.
+    /// Returns the response to the decoded `request`, sent by `from`.
     async fn answer(&self, from: &Principal, request: io::Result<Request>) -> Vec<u8> {
         match request {
             Err(error) => {
@@ -585,13 +593,14 @@ impl Inner {
         }
     }
 
-    /// Returns whether `from` is a `log` host's: a member configured, or the host of a store Raft
-    /// holds.
+    /// Returns `Ok` if `from` is on a `log` host: a configured member, or the host of a store
+    /// known to Raft.
     ///
     /// # Errors
     ///
-    /// [`Failure::Unavailable`] while this store has no members configured, as `from` may yet be
-    /// one's; [`Failure::Rejected`] if the members configured and those Raft holds exclude it.
+    /// [`Failure::Unavailable`] while this store has no configured members, since `from` may
+    /// still be on one; [`Failure::Rejected`] if neither the configured members nor the members
+    /// known to Raft include it.
     fn store_host(&self, from: &Principal) -> Result<(), Failure> {
         let Some(host) = from.placement().map(|placement| placement.host.as_str()) else {
             return Err(Failure::Rejected(format!("{from} is no store host")));
@@ -612,7 +621,8 @@ impl Inner {
         Err(Failure::Rejected(format!("`{host}` is not a store host")))
     }
 
-    /// Answers a Raft RPC to the store `to` from the `log` host `from` is of.
+    /// Returns the response to a Raft RPC addressed to the store `to` from the `log` host of
+    /// `from`.
     async fn rpc(&self, from: &Principal, to: &Member, rpc: Rpc) -> Vec<u8> {
         if let Err(refused) = self.store_host(from) {
             return encode(&Err::<(), _>(refused));
@@ -667,11 +677,12 @@ impl Inner {
         installed.map_err(|error| Failure::store(&error))
     }
 
-    /// Answers the append of `puts`, which `author` asked: as the leader, or, where `forward`
-    /// and another store leads, with the leader's answer.
+    /// Returns the response to the append of `puts` requested by `author`: performed as the
+    /// leader, or, if `forward` is set and another store is the leader, the leader's response.
     ///
-    /// A store that knows no leader first waits for one, for at most [`DEADLINE`]: a store
-    /// configured a moment before has not yet elected one, and one not yet configured may be.
+    /// A store that knows no leader first waits up to [`DEADLINE`] for one, because a store
+    /// configured a moment ago has not yet elected one, and a store not yet configured may be
+    /// about to be.
     async fn operate(&self, author: &Principal, puts: Vec<Put>, forward: bool) -> Vec<u8> {
         let leader = self.leader().await;
         if forward
@@ -683,8 +694,8 @@ impl Inner {
         encode(&self.append(author, puts).await)
     }
 
-    /// Appends `puts` as `author`'s, stamped with this leader's time, and returns the offset of
-    /// the first; or the conflict of the first put whose condition does not hold.
+    /// Appends `puts` with `author` as their author, stamped with this leader's time, and returns
+    /// the offset of the first, or the conflict of the first put whose condition does not hold.
     async fn append(
         &self,
         author: &Principal,
@@ -722,8 +733,8 @@ impl Inner {
         }
     }
 
-    /// Sends the append of `puts`, which `author` asked, to the leader on `leader`, and returns
-    /// its answer.
+    /// Sends the append of `puts` requested by `author` to the leader on `leader`, and returns
+    /// its response.
     async fn forward(&self, leader: &str, author: &Principal, puts: Vec<Put>) -> Vec<u8> {
         let request = Request::Forward {
             author: author.clone(),
@@ -738,7 +749,7 @@ impl Inner {
         }
     }
 
-    /// Returns this host's `log`, whom the events the log itself appends are of.
+    /// Returns this host's `log`, the author of the events the log itself appends.
     fn own(&self) -> Result<Principal, Failure> {
         let host = self.member.host.parse::<Name>();
         let host = host.map_err(|error| Failure::store(&error))?;
@@ -746,25 +757,27 @@ impl Inner {
         Ok(Principal::Component(Placement { component, host }))
     }
 
-    /// Returns the failure of an operation this store was to lead and does not.
+    /// Returns the failure for an operation that requires this store to be the leader when it is
+    /// not.
     fn not_leading(&self) -> Failure {
         Failure::Leaderless(format!("`{}` does not lead", self.member.host))
     }
 
-    /// Returns the leader this store knows once it knows one, or `None` once [`DEADLINE`] has
-    /// passed without one.
+    /// Returns the leader this store knows, once it knows one, or `None` if [`DEADLINE`] passes
+    /// without one.
     ///
-    /// The store is the leader only once it takes writes: the store that initialises the log
-    /// holds a committed vote for itself before any election, and a leader newly elected takes
-    /// none until a quorum acknowledges it.
+    /// The store counts as the leader only once it accepts writes. The store that initialises
+    /// the log has a committed vote for itself before any election, and a newly elected leader
+    /// accepts no writes until a quorum acknowledges it.
     async fn leader(&self) -> Option<Member> {
         let wait = self.raft.wait(Some(DEADLINE));
         let metrics = wait.metrics(|metrics| leader(metrics).is_some(), "a leader");
         leader(&metrics.await.ok()?)
     }
 
-    /// Returns [`Failure::PermissionDenied`], with the serial of the declaration it judged by,
-    /// unless the declaration grants `author` to reach `topic` so; no declaration grants nothing.
+    /// Returns [`Failure::PermissionDenied`], with the serial of the declaration checked, unless
+    /// the declaration grants `author` access `how` to `topic`. Without a declaration, nothing is
+    /// granted.
     fn granted(&self, author: &Principal, topic: &TopicName, how: Mode) -> Result<(), Failure> {
         let declaration = self.hosts.declaration();
         if let Some(declaration) = &declaration
@@ -780,9 +793,9 @@ impl Inner {
         })
     }
 
-    /// Returns [`Failure::KeyDenied`], with the serial of the declaration it judged by, unless
-    /// the declaration lets `author` write `put`: its key, and its value as the key's event; no
-    /// declaration lets nobody.
+    /// Returns [`Failure::KeyDenied`], with the serial of the declaration checked, unless the
+    /// declaration allows `author` to write `put`, both its key and its value as the key's event.
+    /// Without a declaration, no author may write.
     fn writes(&self, author: &Principal, put: &Put) -> Result<(), Failure> {
         let declaration = self.hosts.declaration();
         if let Some(declaration) = &declaration
@@ -799,8 +812,8 @@ impl Inner {
     }
 }
 
-/// Returns whether a request from `from` may act as `author`: a component's for any component of
-/// its own host, the operator's for the operator.
+/// Returns whether a request from `from` may act as `author`: a component may act as any
+/// component on its own host, and the operator as the operator.
 fn vouches(from: &Principal, author: &Principal) -> bool {
     match (from, author) {
         (Principal::Component(from), Principal::Component(author)) => from.host == author.host,
@@ -809,7 +822,7 @@ fn vouches(from: &Principal, author: &Principal) -> bool {
     }
 }
 
-/// Returns what `future` returns, or [`Failure::Unavailable`] where it takes longer than
+/// Returns the output of `future`, or [`Failure::Unavailable`] if it takes longer than
 /// [`DEADLINE`].
 async fn within<T>(future: impl Future<Output = T>) -> Result<T, Failure> {
     tokio::time::timeout(DEADLINE, future)
@@ -817,19 +830,19 @@ async fn within<T>(future: impl Future<Output = T>) -> Result<T, Failure> {
         .map_err(|_| Failure::Unavailable(format!("no quorum answered within {DEADLINE:?}")))
 }
 
-/// The log's members as its leader holds them, and the store each declared host answers.
+/// The log's members as known to its leader, and the store each declared host responded with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Members {
-    /// The stores a majority counts.
+    /// The stores counted for a majority.
     voters: BTreeSet<Member>,
-    /// The stores that replicate and are not counted.
+    /// The stores that replicate but are not counted.
     learners: BTreeSet<Member>,
-    /// The learners whose replication lags past Raft's threshold.
+    /// The learners whose replication lag exceeds Raft's threshold.
     lagging: BTreeSet<Member>,
-    /// Whether two configurations are in effect, of a change cut short.
+    /// Whether two configurations are in effect, from an interrupted change.
     joint: bool,
-    /// Each declared `log` host, with the store it answers and whether that store holds a log;
-    /// `None` where it does not answer.
+    /// Each declared `log` host, with the store it responded with and whether that store has a
+    /// log; `None` if it did not respond.
     declared: BTreeMap<String, Option<(Member, bool)>>,
 }
 
@@ -842,21 +855,23 @@ enum Change {
     Learn(Member),
     /// Waits for the learner to catch up.
     Await(Member),
-    /// Makes the stores the voters.
+    /// Sets the stores as the voters.
     Vote(BTreeSet<Member>),
     /// Removes the learners.
     Remove(BTreeSet<Member>),
 }
 
-/// Returns the next change that brings the members `held` to the stores of its declared hosts,
-/// as the store `member` decides it: `leads` where it leads, `logged` where it holds a log.
-/// `None` where nothing is to change, or the change is not this store's to make.
+/// Returns the next change that moves the members `held` toward the stores of the declared hosts,
+/// as decided by the store `member`, where `leads` is whether it is the leader and `logged` is
+/// whether it has a log. Returns `None` if there is nothing to change, or if the change is not
+/// this store's to make.
 ///
-/// The first declared host begins a log of every declared host's store once each answers and
-/// none holds a log. The leader brings the voters to the store each declared host answers, a
-/// host that does not answer keeping the stores the log holds of it: it adds each such store as
-/// a learner and waits for it to catch up, then makes the stores the voters where the voters
-/// differ or the membership is joint, then removes the learners outside them.
+/// The first declared host initialises a log of every declared host's store once each responds
+/// and none has a log. The leader changes the voters to the store each declared host responded
+/// with; for a host that does not respond, the log keeps that host's existing stores. The leader
+/// adds each such store as a learner and waits for it to catch up, then sets the stores as the
+/// voters if the voters differ or the membership is joint, then removes the learners that are not
+/// among them.
 fn next(member: &Member, logged: bool, leads: bool, held: &Members) -> Option<Change> {
     let first = held.declared.keys().next()?;
     if !logged {
@@ -907,7 +922,7 @@ fn next(member: &Member, logged: bool, leads: bool, held: &Members) -> Option<Ch
 mod tests {
     use super::*;
 
-    /// Returns the store of `host` whose id is `id`.
+    /// Returns the store of `host` with id `id`.
     fn store(host: &str, id: u128) -> Member {
         Member {
             host: host.to_owned(),

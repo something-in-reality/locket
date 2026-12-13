@@ -1,12 +1,13 @@
-//! [`Directory`]: the locket's directory, its files as [`manifest::Files`], and its sealed files.
+//! [`Directory`], the locket's directory, with its files as [`manifest::Files`] and its sealed
+//! files.
 //!
-//! A sealed file ([`SecretFile`]) holds its value sealed under the key with the file's path in the
-//! directory as associated data; [`write`] writes it, and [`Directory::open`] opens it. A chain's
-//! lockets share `modules/`, `users/` and `accounts/`, so a sealed file is the key's, not one
-//! locket's. Each deploy opens each sealed file a host reads and seals it to that host alone as
-//! the setting of the component that places it ([`Directory::sealed`]); a host's kernel opens it
-//! as [`Setting::seal`] sealed it. Sealing is deterministic, so a secret unchanged is sealed the
-//! same.
+//! A sealed file ([`SecretFile`]) contains its value sealed under the key, with the file's path in
+//! the directory as associated data. [`write`] writes a sealed file, and [`Directory::open`] opens
+//! it. The lockets of a chain share `modules/`, `users/` and `accounts/`, so a sealed file belongs
+//! to the key, not to one locket. Each deploy opens every sealed file that a host reads and
+//! reseals it to that host only, as the setting of the component that uses it
+//! ([`Directory::sealed`]). The host's kernel opens it in the way [`Setting::seal`] sealed it.
+//! Sealing is deterministic, so an unchanged secret produces the same sealed bytes.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -26,18 +27,19 @@ use crate::{Exit, Machine, Refusal, key};
 /// The locket's directory, and its files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Directory {
-    /// The directory.
+    /// The path of the directory.
     pub(crate) path: PathBuf,
-    /// Its files.
+    /// The files in the directory.
     pub(crate) files: Files,
 }
 
-/// The sealed settings of a declaration: by component and setting, the bytes sealed to each host.
+/// The sealed settings of a declaration: for each component and setting, the bytes sealed to
+/// each host.
 pub(crate) type SealedSettings = BTreeMap<(Name, String), BTreeMap<Name, Vec<u8>>>;
 
 impl Directory {
-    /// Returns the nearest of `path` and the directories above it that holds a locket's files,
-    /// `locket.toml` or `chain/`; `None` where none does.
+    /// Returns the nearest of `path` and its ancestors that contains a locket's files
+    /// (`locket.toml` or `chain/`), or `None` if none does.
     #[must_use]
     pub(crate) fn nearest(path: &Path) -> Option<&Path> {
         path.ancestors().find(|directory| {
@@ -45,14 +47,14 @@ impl Directory {
         })
     }
 
-    /// Reads the locket in `path`, whose lockets' files nix read as `lockets`: the text of each
-    /// `accounts/<vendor>/<account>.toml`, and the path of each sealed file under `modules/`,
-    /// `users/` and `accounts/`.
+    /// Reads the locket in `path`, given the lockets' files that nix read as `lockets`. Reads the
+    /// text of each `accounts/<vendor>/<account>.toml` and the path of each sealed file under
+    /// `modules/`, `users/` and `accounts/`.
     ///
     /// # Errors
     ///
-    /// Returns an error where a file or a directory does not read, and [`Refusal::Manifest`]
-    /// where `manifest` refuses the files.
+    /// Returns an error if a file or directory cannot be read, and [`Refusal::Manifest`] if
+    /// `manifest` rejects the files.
     pub(crate) fn read(path: &Path, lockets: &BTreeMap<String, Read>) -> Result<Directory> {
         let mut toml = Vec::new();
         let mut sealed = Vec::new();
@@ -96,8 +98,8 @@ impl Directory {
     ///
     /// # Errors
     ///
-    /// Returns an error where the file does not read, does not open under the key, or holds no
-    /// text.
+    /// Returns an error if the file cannot be read, does not open under the key, or does not
+    /// contain UTF-8 text.
     pub(crate) fn open(&self, root: &Seed<Root>, file: &SecretFile) -> Result<Zeroizing<String>> {
         let path = PathBuf::from(file.to_string());
         let opened = unseal(root, &self.path, &path)?
@@ -106,8 +108,8 @@ impl Directory {
         value.with_context(|| format!("secret `{file}` is not valid UTF-8"))
     }
 
-    /// Returns each vendor's token, opened under `root`: `accounts/<vendor>/token.secret` of
-    /// each vendor whose accounts the files state.
+    /// Returns each vendor's token, opened under `root`, from `accounts/<vendor>/token.secret`
+    /// for each vendor whose accounts the files configure.
     ///
     /// # Errors
     ///
@@ -125,8 +127,9 @@ impl Directory {
         Ok(tokens)
     }
 
-    /// Returns `secrets`, each sealed file a host reads, opened under `root` and sealed to its
-    /// host of the locket whose seed is `locket`, as the setting of the component that places it.
+    /// Returns `secrets`, the sealed files that hosts read, each opened under `root` and resealed
+    /// to its host in the locket whose seed is `locket`, as the setting of the component that
+    /// uses it.
     ///
     /// # Errors
     ///
@@ -157,8 +160,8 @@ fn text(path: &Path) -> Result<String> {
     std::fs::read_to_string(path).with_context(|| format!("failed to read `{}`", path.display()))
 }
 
-/// Returns each entry of the directory at `path` by its name, in order; none where there is no
-/// directory.
+/// Returns each entry of the directory at `path` with its name, sorted. Returns no entries if
+/// there is no directory.
 fn entries(path: &Path) -> Result<Vec<(String, PathBuf)>> {
     let listed = match std::fs::read_dir(path) {
         Ok(listed) => listed,
@@ -184,14 +187,14 @@ fn entries(path: &Path) -> Result<Vec<(String, PathBuf)>> {
     Ok(entries)
 }
 
-/// Returns the value sealed in the file at `path` of the locket's directory `directory`, opened
-/// under `root` with `path`, `/`-separated, as its associated data; `None` where there is no
-/// such file.
+/// Returns the value sealed in the file at `path` in the locket's directory `directory`, opened
+/// under `root` with `path` (`/`-separated) as the associated data. Returns `None` if there is
+/// no such file.
 ///
 /// # Errors
 ///
-/// Returns an error where `path` is not a relative path inside the directory, or the file does
-/// not read, holds no sealed value or does not open under the key.
+/// Returns an error if `path` is not a relative path inside the directory, or if the file cannot
+/// be read, does not contain a sealed value, or does not open under the key.
 fn unseal(root: &Seed<Root>, directory: &Path, path: &Path) -> Result<Option<Zeroizing<Vec<u8>>>> {
     let file = directory.join(path);
     let bytes = match std::fs::read(&file) {
@@ -209,12 +212,12 @@ fn unseal(root: &Seed<Root>, directory: &Path, path: &Path) -> Result<Option<Zer
     Ok(Some(opened))
 }
 
-/// Returns the associated data a file of the locket's directory at `path` is sealed with: its
-/// path, `/`-separated.
+/// Returns the associated data that the file at `path` in the locket's directory is sealed with,
+/// which is its path, `/`-separated.
 ///
 /// # Errors
 ///
-/// Returns an error where `path` is not a relative path of plain names.
+/// Returns an error if `path` is not a relative path made of plain names.
 fn associated(path: &Path) -> Result<String> {
     let names: Option<Vec<&str>> = path
         .components()
@@ -232,12 +235,12 @@ fn associated(path: &Path) -> Result<String> {
     }
 }
 
-/// Seals `value` under `root` as the sealed file `file` of the locket's directory `directory`:
-/// writes the file, in place of one there.
+/// Seals `value` under `root` and writes it as the sealed file `file` in the locket's directory
+/// `directory`, replacing any existing file.
 ///
 /// # Errors
 ///
-/// Returns an error where `value` is no text, or the file does not write.
+/// Returns an error if `value` is not UTF-8 text, or if the file cannot be written.
 pub(crate) fn write(
     root: &Seed<Root>,
     directory: &Path,
@@ -265,13 +268,14 @@ pub(crate) fn write(
     Ok(())
 }
 
-/// Seals the secret `file` in the directory `within` names, under the key of `machine`: the value
-/// sealed at `from`, which is removed, or else the value typed at its terminal without echo, or
-/// else its standard input to its end. Writes what was sealed to its terminal.
+/// Seals the secret `file` in the directory named by `within`, under the key of `machine`. The
+/// value is the one sealed at `from` (which is then removed); otherwise the value typed at the
+/// terminal without echo; otherwise all of standard input. Writes the sealed file's name to the
+/// terminal.
 ///
 /// # Errors
 ///
-/// Returns the errors of the key, of reading the value, and of [`write`] and [`moved`].
+/// Returns an error if reading the key or the value fails, or if [`write`] or [`moved`] fails.
 pub(crate) async fn seal(
     machine: &Machine,
     within: &Within,
@@ -301,14 +305,15 @@ pub(crate) async fn seal(
     Ok(Exit::Converged)
 }
 
-/// Seals the value sealed at `from`, a path of the locket's directory `directory`, as the sealed
-/// file `file`, under `root`, and removes `from`'s file: a secret's path is its associated data,
-/// so a secret that moves is sealed again.
+/// Reseals the value sealed at `from`, a path in the locket's directory `directory`, as the
+/// sealed file `file` under `root`, and removes the file at `from`. A secret's path is its
+/// associated data, so a secret must be resealed when it moves.
 ///
 /// # Errors
 ///
-/// Returns an error where `from` is `file`'s own path or no path inside the directory, its file
-/// is absent or does not open under the key, or a file does not write or remove.
+/// Returns an error if `from` is the path of `file` or is not a path inside the directory, if
+/// the file at `from` is missing or does not open under the key, or if a file cannot be written
+/// or removed.
 fn moved(root: &Seed<Root>, directory: &Path, from: &Path, file: &SecretFile) -> Result<()> {
     if associated(from)? == file.to_string() {
         bail!("`--from` is the same file as `{file}`");

@@ -1,6 +1,6 @@
-//! A machine's image, as the request that makes the machine carries it: a raw disk compressed as
-//! one zstd frame (RFC 8878) that states the disk's size, read and decompressed in order
-//! ([`Image`]) from the request's stream, or any other [`Source`].
+//! A machine's image, as carried by the request that creates the machine. The image is a raw
+//! disk compressed as a single zstd frame (RFC 8878) that specifies the disk's size. [`Image`]
+//! reads and decompresses it in order from the request's stream, or from any other [`Source`].
 
 use std::io::Read;
 
@@ -8,32 +8,33 @@ use locket::schema::{Error, Result};
 use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 use wasip3::wit_bindgen::{StreamReader, StreamResult};
 
-/// The most bytes read, and decompressed, at a time.
+/// The maximum number of bytes read, and decompressed, at a time.
 const CHUNK: usize = 1 << 20;
 
-/// The longest header of a zstd frame.
+/// The maximum size of a zstd frame header.
 const HEADER: usize = 18;
 
-/// The longest block of a zstd frame with its header, and the checksum after a frame's last.
+/// The maximum size of a zstd block with its header, plus the checksum that follows a frame's
+/// last block.
 const BLOCK: usize = 3 + (128 << 10) + 4;
 
-/// Where an image's compressed bytes come from, in order.
+/// A source of an image's compressed bytes, in order.
 #[allow(
     async_fn_in_trait,
     reason = "a component's futures stay on its one thread"
 )]
 pub trait Source {
-    /// Returns the next compressed bytes, or `None` at their end.
+    /// Returns the next compressed bytes, or `None` at the end.
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] where the bytes cannot be read, and [`Error::Retry`] where they cannot
-    /// be read now.
+    /// [`Error::Reject`] if the bytes cannot be read, and [`Error::Retry`] if they cannot be
+    /// read now.
     async fn read(&mut self) -> Result<Option<Vec<u8>>>;
 }
 
 impl Source for StreamReader<u8> {
-    /// Returns the stream's next bytes, or `None` once its writer has dropped it.
+    /// Returns the next bytes of the stream, or `None` once the writer has dropped it.
     async fn read(&mut self) -> Result<Option<Vec<u8>>> {
         loop {
             let (result, chunk) = StreamReader::read(self, Vec::with_capacity(CHUNK)).await;
@@ -47,10 +48,11 @@ impl Source for StreamReader<u8> {
     }
 }
 
-/// An image being read: its disk's bytes in order, as [`Image::next`] decompresses them.
+/// An image being read. [`Image::next`] returns the disk's bytes in order as it decompresses
+/// them.
 pub struct Image<S> {
     source: S,
-    /// The bytes read, of which those from `at` are not yet decompressed.
+    /// The bytes read so far. The bytes from `at` onward are not yet decompressed.
     input: Vec<u8>,
     at: usize,
     decoder: FrameDecoder,
@@ -68,12 +70,12 @@ impl<S> std::fmt::Debug for Image<S> {
 }
 
 impl<S: Source> Image<S> {
-    /// Opens the image whose compressed bytes `source` reads, and reads its frame's header.
+    /// Opens the image whose compressed bytes are read from `source`, and reads the frame header.
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] where `source` holds no bytes, is no zstd frame or states no size of its
-    /// disk, and the errors of `source`.
+    /// [`Error::Reject`] if `source` is empty, is not a zstd frame, or does not specify the disk
+    /// size; also the errors of `source`.
     pub async fn new(source: S) -> Result<Image<S>> {
         let mut image = Image {
             source,
@@ -98,18 +100,18 @@ impl<S: Source> Image<S> {
         Ok(image)
     }
 
-    /// Returns the size of the disk in bytes, as the image's frame states it.
+    /// Returns the size of the disk in bytes, as specified by the image's frame.
     pub fn size(&self) -> u64 {
         self.decoder.content_size()
     }
 
-    /// Returns the disk's next bytes, or `None` at its end. One block is decompressed at a time,
-    /// so the decoder holds the frame's window and a block.
+    /// Returns the next bytes of the disk, or `None` at its end. One block is decompressed at a
+    /// time, so the decoder stores only the frame's window and one block.
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] where the image is no zstd frame, ends inside it, or holds other than
-    /// the bytes its frame states; and the errors of its source.
+    /// [`Error::Reject`] if the image is not a zstd frame, is truncated, or does not contain
+    /// exactly the number of bytes its frame specifies; also the errors of its source.
     pub async fn next(&mut self) -> Result<Option<&[u8]>> {
         loop {
             let written = match self.decoder.read(&mut self.output) {
@@ -144,8 +146,8 @@ impl<S: Source> Image<S> {
         }
     }
 
-    /// Reads the source's next bytes into the input, after those not yet decompressed; returns
-    /// whether there were any.
+    /// Appends the source's next bytes to the input, after the bytes not yet decompressed, and
+    /// returns whether there were any.
     async fn fill(&mut self) -> Result<bool> {
         self.input.drain(..self.at);
         self.at = 0;
@@ -158,7 +160,7 @@ impl<S: Source> Image<S> {
         }
     }
 
-    /// Returns the error of an image that holds other than the bytes its frame states.
+    /// Returns the error for an image whose size differs from the size its frame specifies.
     fn sized(&self) -> Error {
         Error::Reject(format!(
             "image size does not match the {} bytes in its header",
@@ -167,7 +169,7 @@ impl<S: Source> Image<S> {
     }
 }
 
-/// Returns the error of an image whose frame is invalid.
+/// Returns the error for an image whose frame is invalid.
 fn invalid(error: impl std::fmt::Display) -> Error {
     Error::Reject(format!("invalid image: {error}"))
 }

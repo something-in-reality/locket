@@ -1,4 +1,4 @@
-//! [`Server`]: the native component `ssh`, one `sshd -i` per session.
+//! [`Server`]: the native component `ssh`, which runs one `sshd -i` per session.
 
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
@@ -9,30 +9,30 @@ use crate::error::Result;
 use crate::keys::ServerKeys;
 use crate::{OPENSSH, write};
 
-/// The host key's file in the server's directory.
+/// The name of the host key file in the server's directory.
 const HOST_KEY: &str = "ssh_host_ed25519_key";
 
-/// The file of the user key sshd authorizes, in the server's directory.
+/// The name of the file in the server's directory that contains the user key sshd authorizes.
 const AUTHORIZED_KEYS: &str = "authorized_keys";
 
-/// sshd's configuration file in the server's directory.
+/// The name of sshd's configuration file in the server's directory.
 const CONFIG: &str = "sshd_config";
 
-/// The files of the native component `ssh`, which answers each session with one `sshd -i`
-/// ([`sshd`] with [`Server::arguments`]), whose standard input is the request's stream and whose
-/// standard output is the response's.
+/// The files of the native component `ssh`, which serves each session with one `sshd -i`
+/// ([`sshd`] with [`Server::arguments`]) whose standard input is the request's stream and whose
+/// standard output is the response's stream.
 ///
 /// [`Server::new`] writes the host key, the authorized user key and `sshd_config` into one
-/// directory; sshd reads nothing under `/etc/ssh` and authenticates by the user key alone.
+/// directory. sshd reads nothing under `/etc/ssh` and authenticates only by the user key.
 ///
-/// Run as root, as on NixOS, sshd logs in root and the host's users, each session a login shell
-/// through PAM; the host's system declares the `sshd` PAM service with a logind session. Run as a
-/// user, as on a Mac, it logs in that user alone, without PAM. The kernel admits a session before
-/// it reaches the server.
+/// When run as root, as on NixOS, sshd logs in root and the host's users, with each session a
+/// login shell opened through PAM; the host's system declares the `sshd` PAM service with a logind
+/// session. When run as a user, as on a Mac, it logs in only that user, without PAM. The kernel
+/// admits a session before the session reaches the server.
 ///
 /// # Examples
 ///
-/// A host's server, and the command of one session:
+/// Creating a host's server and the command for one session:
 ///
 /// ```no_run
 /// use identity::{Credential, Host};
@@ -57,7 +57,7 @@ impl Server {
     /// Writes the host key, the authorized user key and `sshd_config` into `directory`, mode
     /// 0755, and returns the server that reads them.
     ///
-    /// sshd admits each user by the user key, and root where this process runs as root.
+    /// sshd admits each user by the user key, and also admits root if this process runs as root.
     ///
     /// # Errors
     ///
@@ -88,8 +88,8 @@ impl Server {
         })
     }
 
-    /// Returns the arguments of the `sshd -i` that serves one connection on its standard streams
-    /// with this server's configuration, logging to standard error; the program is [`sshd`].
+    /// Returns the arguments for an `sshd -i` that serves one connection on its standard streams
+    /// with this server's configuration and logs to standard error. The program is [`sshd`].
     ///
     /// [`sshd`]: crate::sshd
     pub fn arguments(&self) -> Vec<String> {
@@ -104,9 +104,9 @@ impl Server {
 
 /// Returns the `sshd_config` of a server in `directory`.
 ///
-/// It admits each user by the authorized user key alone and accepts `COLORTERM`; with `root` it
-/// also admits root and opens each session through PAM. Paths are quoted, as they may hold a
-/// space.
+/// The configuration admits each user only by the authorized user key and accepts `COLORTERM`.
+/// If `root` is true, it also admits root and opens each session through PAM. Paths are quoted
+/// because they may contain spaces.
 fn sshd_config(directory: &Path, root: bool) -> String {
     let root_login = if root { "prohibit-password" } else { "no" };
     let quoted = |path: &Path| format!("\"{}\"", path.display());

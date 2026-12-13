@@ -1,4 +1,4 @@
-//! Exports `wasi:http/handler`: answers each request with its path.
+//! Exports `wasi:http/handler`, which responds to each request with its path.
 
 use wasip3::http::types::{ErrorCode, Fields, Request, Response};
 use wasip3::{wit_bindgen, wit_future, wit_stream};

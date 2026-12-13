@@ -1,5 +1,5 @@
-//! A component reaches nothing outside its world: each import the kernel serves reaches only what
-//! the component's grant names.
+//! A component cannot reach anything outside its world: each import the kernel serves reaches
+//! only what the component's grant names.
 
 use std::assert_matches;
 use std::collections::BTreeMap;
@@ -22,39 +22,40 @@ use tests::guests::wasi::sockets::ip_name_lookup::ErrorCode as LookupError;
 use tests::guests::wasi::sockets::types::ErrorCode as SocketError;
 use tests::{LOCKET, Sim, each_seed};
 
-/// A directory the probe is granted to write, as a test states it.
+/// A directory a test grants the probe write access to.
 const DATA: &str = "/data";
 
-/// A directory the probe is granted to read, as a test states it.
+/// A directory a test grants the probe read access to.
 const CONFIG: &str = "/config";
 
-/// The host of GitHub's API, whose stand-in answers it.
+/// The host of GitHub's API, which the GitHub stand-in serves.
 const GITHUB: &str = "api.github.com";
 
-/// The host of Cloudflare's API, whose stand-in answers it.
+/// The host of Cloudflare's API, which the Cloudflare stand-in serves.
 const CLOUDFLARE: &str = "api.cloudflare.com";
 
-/// A program of the host the probe is granted, which the stand-in machine answers.
+/// A host program the probe is granted, which the stand-in machine runs.
 const PROGRAM: &str = "readlink";
 
-/// The audience the probe is granted tokens for, as a test states it.
+/// The audience a test grants the probe tokens for.
 const AUDIENCE: &str = "https://sts.example.org";
 
-/// The hostname of the relay a locket states to issue its tokens.
+/// The hostname of the relay a locket configures to issue its tokens.
 const RELAY: &str = "relay.example.org";
 
 /// The flake of the guest `probe`.
 const PROBE: &str = "github:test/probe";
 
-/// An address of TEST-NET-1 (RFC 5737), which no host holds.
+/// An address in TEST-NET-1 (RFC 5737), which no host has.
 const UNHELD: &str = "192.0.2.1";
 
-/// Returns `locket.toml` of the locket `locket` with the app `probe` on `hosts`, as TOML.
+/// Returns the `locket.toml` of the locket `locket` with the app `probe` on `hosts`, given as
+/// TOML.
 fn probing(locket: &str, hosts: &str) -> String {
     format!("{locket}\n[apps.probe]\nsource = \"{PROBE}\"\nhosts = {hosts}\nhostnames = []\n")
 }
 
-/// Returns the probe's `component.toml`, its `[grants]` table's lines `grants`.
+/// Returns the probe's `component.toml`, with `grants` as the lines of its `[grants]` table.
 fn granted(grants: &str) -> String {
     format!("memory = \"64 MiB\"\n\n[grants]\n{grants}\n")
 }
@@ -67,14 +68,14 @@ fn probe(host: Name) -> Placement {
     }
 }
 
-/// Starts the canonical locket with the app `probe` on `guest`, granted `grants`, the lines of
+/// Starts the canonical locket with the app `probe` on `guest`, with `grants` as the lines of
 /// its `[grants]` table.
 async fn started(grants: &str) -> (Sim, Placement) {
     placed(LOCKET, grants).await
 }
 
-/// Starts the locket `locket` states with the app `probe` on `guest`, granted `grants`, the
-/// lines of its `[grants]` table.
+/// Starts the locket configured by `locket` with the app `probe` on `guest`, with `grants` as
+/// the lines of its `[grants]` table.
 async fn placed(locket: &str, grants: &str) -> (Sim, Placement) {
     let sim = Sim::builder(&probing(locket, r#"["guest"]"#))
         .app(PROBE, "probe", &granted(grants))
@@ -117,7 +118,7 @@ fn a_filesystem_import_sees_only_granted_directories() {
     });
 }
 
-/// The `[grants]` line of the probe granted GitHub's API.
+/// The `[grants]` line that grants the probe GitHub's API.
 fn github() -> String {
     format!("http = [\"{GITHUB}\"]")
 }
@@ -148,7 +149,7 @@ fn ip(text: &str) -> IpAddr {
     text.parse().expect("an address")
 }
 
-/// Returns the address each request to `host` the simulation's kernels sent was sent to.
+/// Returns the address that each request the simulation's kernels sent to `host` went to.
 fn sent_to(sim: &Sim, host: &str) -> Vec<SocketAddr> {
     let sent = sim.dns().sent.clone().into_iter();
     sent.filter(|(to, _)| to == host)
@@ -329,7 +330,7 @@ fn a_program_runs_only_where_the_grant_names_it() {
     });
 }
 
-/// The `[grants]` line of the probe granted tokens for [`AUDIENCE`].
+/// The `[grants]` line that grants the probe tokens for [`AUDIENCE`].
 fn audiences() -> String {
     format!("audiences = [\"{AUDIENCE}\"]")
 }
@@ -384,7 +385,7 @@ fn a_locket_that_states_no_relay_issues_no_token() {
     });
 }
 
-/// Returns the probe's seed on `host` of the canonical locket under `sim`'s root.
+/// Returns the seed of the probe on `host` in the canonical locket, derived from `sim`'s root.
 fn probes_seed(sim: &Sim, probe: &Placement, host: Name) -> Seed<identity::Component> {
     let names = Names {
         locket: schema::test::LOCKET,
@@ -396,7 +397,7 @@ fn probes_seed(sim: &Sim, probe: &Placement, host: Name) -> Seed<identity::Compo
         .component(&probe.component)
 }
 
-/// Returns whether the JWK `key` verifies `signature`, ES256's `r` and `s`, of `data`.
+/// Returns whether the JWK `key` verifies `signature` (the ES256 `r` and `s`) over `data`.
 fn verifies(key: &str, data: &[u8], signature: &[u8]) -> bool {
     let jwk: serde_json::Value = serde_json::from_str(key).expect("a JWK");
     let coordinate = |name: &str| {
@@ -409,7 +410,7 @@ fn verifies(key: &str, data: &[u8], signature: &[u8]) -> bool {
         .is_ok()
 }
 
-/// Returns the probe's `sign` of `data` by the key named `name`.
+/// Returns the probe's `sign` call that signs `data` with the key named `name`.
 fn sign(name: &str, data: &[u8]) -> Sign {
     Sign {
         name: name.to_owned(),
@@ -417,7 +418,7 @@ fn sign(name: &str, data: &[u8]) -> Sign {
     }
 }
 
-/// Returns the probe's `key` named `name`.
+/// Returns the probe's `key` call for the key named `name`.
 fn key(name: &str) -> Key {
     Key {
         name: name.to_owned(),

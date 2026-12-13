@@ -1,10 +1,10 @@
-//! [`Inner`]: a kernel's state, and the one operation it performs: delivering a request from a
-//! principal to a component's export, where the declaration admits it.
+//! [`Inner`]: a kernel's state, and the kernel's single operation: delivering a request from a
+//! principal to a component's export if the declaration admits it.
 //!
-//! What a kernel runs is a set of components and the principal they act as ([`Identity`]): a
-//! host's kernel derives the set from the declaration it applies and its host's name, and its
-//! components act as themselves on the host; the operator's kernel runs the components it was
-//! built with, routed among themselves and the natives, and they act as the operator.
+//! A kernel runs a set of components, which act as a principal ([`Identity`]). A host's kernel
+//! derives the set from the declaration it applies and its host's name, and its components act
+//! as themselves on the host. The operator's kernel runs the components it was built with, routed
+//! among themselves and the native components, and they act as the operator.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -31,30 +31,30 @@ use crate::signer::{Objects, Signer};
 use crate::wire::{self, Head};
 use crate::{Builder, Directories, Message, Room, web};
 
-/// A message whose value is the postcard of its values' tuple.
+/// A message whose value is the postcard encoding of the tuple of its values.
 type Raw = Message<Vec<u8>>;
 
-/// The diagnostics a kernel holds while it publishes them: a line more is lost, and counted in
-/// the next diagnostic of its component.
+/// The maximum number of diagnostics a kernel buffers while publishing them. Any further line is
+/// lost and counted in the component's next diagnostic.
 const DIAGNOSTICS: usize = 256;
 
-/// Who a kernel is: a host's, or the operator's.
+/// The identity of a kernel: a host's kernel or the operator's kernel.
 pub(crate) enum Identity {
-    /// The kernel of the host whose credential this is.
+    /// The kernel of the host with this credential.
     Host(Credential<Host>),
-    /// The operator's kernel of the locket `locket`, under the locket's key.
+    /// The operator's kernel of the locket `locket`, using the locket's key.
     Operator {
-        /// The locket's seed, which the signer of each of its components shares.
+        /// The locket's seed, shared by the signers of all its components.
         seed: Arc<Seed<Locket>>,
-        /// The components it runs and the natives, as a declaration of no host: what its imports
-        /// are routed by.
+        /// The components the kernel runs and the native components, as a declaration with no
+        /// hosts. The kernel routes its components' imports by this declaration.
         own: Arc<Declaration>,
     },
 }
 
 impl Identity {
-    /// Returns the operator's identity of the locket `locket`, running `components` beside the
-    /// natives but `ssh`, which a host alone runs.
+    /// Returns the operator's identity for the locket `locket`, running `components` alongside
+    /// every native component except `ssh`, which only a host runs.
     pub(crate) fn operator(
         locket: Name,
         seed: Seed<Locket>,
@@ -102,8 +102,9 @@ impl Identity {
         }
     }
 
-    /// Returns the P-256 key of the component `component` of this kernel: its seed's on a host,
-    /// and the locket's on the operator's, whose components act as the operator.
+    /// Returns the P-256 key of the component `component` of this kernel: derived from the
+    /// component's seed on a host, and the locket's key on the operator's kernel, whose
+    /// components act as the operator.
     pub(crate) fn p256_key(&self, component: &Name) -> p256::ecdsa::SigningKey {
         match self {
             Identity::Host(credential) => credential.seed().component(component).p256_key(),
@@ -111,7 +112,7 @@ impl Identity {
         }
     }
 
-    /// Returns the locket's id, under which a declaration is signed.
+    /// Returns the locket's id, whose key signs declarations.
     pub(crate) fn locket(&self) -> Id<Locket> {
         match self {
             Identity::Host(credential) => credential.locket(),
@@ -119,8 +120,8 @@ impl Identity {
         }
     }
 
-    /// Returns the name the kernel's status bears: its host's, or the locket's for the
-    /// operator's.
+    /// Returns the name in the kernel's status: the host's name, or the locket's name for the
+    /// operator's kernel.
     pub(crate) fn name(&self) -> Name {
         match self {
             Identity::Host(credential) => credential.names().host.clone(),
@@ -128,7 +129,7 @@ impl Identity {
         }
     }
 
-    /// Returns the host the kernel is of; `None` for the operator's.
+    /// Returns the kernel's host, or `None` for the operator's kernel.
     pub(crate) fn host(&self) -> Option<&Name> {
         match self {
             Identity::Host(credential) => Some(&credential.names().host),
@@ -136,8 +137,8 @@ impl Identity {
         }
     }
 
-    /// Returns the declaration the kernel's components are placed and routed by, where it has
-    /// one: the one applied on a host, its own on the operator's.
+    /// Returns the declaration that assigns and routes the kernel's components, if there is one:
+    /// `applied` on a host, and the kernel's own declaration on the operator's kernel.
     pub(crate) fn ruling(&self, applied: Option<Arc<Declaration>>) -> Option<Arc<Declaration>> {
         match self {
             Identity::Host(_) => applied,
@@ -145,8 +146,9 @@ impl Identity {
         }
     }
 
-    /// Returns the endpoint of the kernel of `host`: on a host's kernel, the key `applied` lists
-    /// for it; on the operator's, the key the locket's seed derives for its name.
+    /// Returns the endpoint of the kernel of `host`. On a host's kernel, this is the key `applied`
+    /// lists for `host`. On the operator's kernel, it is the key derived from the locket's seed
+    /// and the host's name.
     pub(crate) fn peer(&self, applied: Option<&Declaration>, host: &Name) -> Option<EndpointId> {
         match self {
             Identity::Host(_) => applied?.hosts.get(host).map(|listed| listed.id.into()),
@@ -154,7 +156,7 @@ impl Identity {
         }
     }
 
-    /// Returns whether `component`, as the ruling declaration states it, runs on this kernel.
+    /// Returns whether `component`, as declared by the ruling declaration, runs on this kernel.
     pub(crate) fn runs(&self, component: &Component) -> bool {
         match self {
             Identity::Host(credential) => component.runs_on(&credential.names().host),
@@ -162,8 +164,8 @@ impl Identity {
         }
     }
 
-    /// Returns the host the request to `target` is delivered on: `None` for this kernel, or the
-    /// host the ruling declaration chooses.
+    /// Returns the host on which a request to `target` is delivered: `None` for this kernel,
+    /// otherwise the host chosen by the ruling declaration.
     pub(crate) fn place<'a>(&self, ruling: &'a Declaration, target: &str) -> Option<&'a Name> {
         match self {
             Identity::Host(credential) => {
@@ -181,41 +183,42 @@ impl Identity {
 pub(crate) struct Inner {
     me: Weak<Inner>,
     pub(crate) identity: Identity,
-    /// The name its status bears.
+    /// The name in the kernel's status.
     pub(crate) host: Name,
-    /// The endpoint it reaches the other kernels on, and accepts on.
+    /// The endpoint the kernel uses to reach the other kernels and to accept connections.
     pub(crate) endpoint: net::Endpoint,
-    /// The directory of the release's components, where it has one.
+    /// The directory of the release's components, if there is one.
     pub(crate) release: Option<PathBuf>,
-    /// The kernel's one clock, which its instances, `log`, `object` and its tokens read.
+    /// The kernel's single clock, read by its instances, `log`, `object` and its tokens.
     pub(crate) clock: Clock,
-    /// The kernel's seed, which every random value it and its components draw derives from.
+    /// The kernel's seed, from which every random value of the kernel and its components is
+    /// derived.
     pub(crate) seed: [u8; 32],
     pub(crate) directories: Directories,
     pub(crate) natives: Natives,
-    /// The log, as the kernel's principal reaches it.
+    /// The log, as accessed by the kernel's principal.
     pub(crate) log: log::Log,
-    /// The declaration applied.
+    /// The applied declaration.
     applied: watch::Sender<Option<Arc<Declaration>>>,
-    /// The declaration kept, signed: the newest declared, whose serial a declaration handed after
-    /// it is compared with.
+    /// The stored signed declaration: the newest one received, whose serial is compared with any
+    /// declaration received later.
     kept: Mutex<Option<(Signed, Arc<Declaration>)>>,
-    /// Held while a declaration is compared with the one applied, kept and applied.
+    /// Locked while a declaration is compared with the applied one, stored and applied.
     declaring: Mutex<()>,
     slots: Mutex<BTreeMap<Name, Placed>>,
-    /// What sends each request to the internet: a component's `wasi:http/client` request its
-    /// grant admits, and `object`'s.
+    /// The sender for each request to the internet: a component's `wasi:http/client` request
+    /// admitted by its grant, and `object`'s requests.
     pub(crate) internet: Arc<dyn web::Internet>,
-    /// Notified at each change of what the kernel runs.
+    /// Notified at each change to what the kernel runs.
     pub(crate) changed: Arc<Notify>,
-    /// Takes each line its components write to standard error, and why their instances end, while
-    /// it holds fewer than [`DIAGNOSTICS`].
+    /// Receives each line the components write to standard error, and the reason each of their
+    /// instances ends, while it buffers fewer than [`DIAGNOSTICS`].
     diagnostics: mpsc::Sender<Diagnostic>,
-    /// The lines of each component not taken since the last of its lines taken.
+    /// For each component, the number of lines lost since its last accepted line.
     lost: Mutex<BTreeMap<Name, u64>>,
     /// Whether each diagnostic is also written to this process's standard error.
     echoed: bool,
-    /// Whether the kernel has stopped: it runs and delivers nothing.
+    /// Whether the kernel has stopped, after which it runs and delivers nothing.
     stopped: AtomicBool,
 }
 
@@ -229,13 +232,13 @@ impl fmt::Debug for Inner {
 }
 
 impl Inner {
-    /// Starts the kernel `builder` states: opens its native components, applies the
-    /// declaration it keeps, and runs what it places here. Returns it, and the receiver of each
-    /// diagnostic it takes.
+    /// Starts the kernel configured by `builder`: opens its native components, applies its stored
+    /// declaration, and runs the components that declaration assigns to it. Returns the kernel and
+    /// the receiver of its diagnostics.
     ///
     /// # Errors
     ///
-    /// Returns the error of a native component or a state directory that is not made.
+    /// Returns an error if a native component or a state directory cannot be created.
     pub(crate) async fn start(
         builder: Builder,
     ) -> std::result::Result<(Arc<Inner>, mpsc::Receiver<Diagnostic>), crate::Error> {
@@ -325,9 +328,10 @@ impl Inner {
         Ok((inner, published))
     }
 
-    /// Takes `line`, which the component `component` wrote to standard error or which tells why
-    /// its instance ended, as a diagnostic that counts the component's lines lost before it; where
-    /// the kernel holds [`DIAGNOSTICS`] already, loses it and counts it.
+    /// Records `line`, which the component `component` wrote to standard error or which describes
+    /// why its instance ended, as a diagnostic that includes the number of the component's lines
+    /// lost before it. If the kernel already buffers [`DIAGNOSTICS`], the line is lost and
+    /// counted.
     pub(crate) fn diagnostic(&self, component: &Name, line: &str) {
         if self.echoed {
             eprintln!("{}/{component}: {line}", self.host);
@@ -345,7 +349,7 @@ impl Inner {
         }
     }
 
-    /// Returns the file the kernel keeps its declaration in.
+    /// Returns the file in which the kernel stores its declaration.
     fn kept_file(&self) -> PathBuf {
         self.directories
             .state
@@ -353,8 +357,8 @@ impl Inner {
             .join("declaration")
     }
 
-    /// Stops the kernel: each instance it runs ends, its requests in flight answered `retry`, and
-    /// it starts and delivers nothing again.
+    /// Stops the kernel. Each running instance ends, its requests in flight fail with `retry`,
+    /// and the kernel never starts or delivers anything again.
     pub(crate) fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
         let slots = std::mem::take(&mut *self.slots.lock());
@@ -367,34 +371,34 @@ impl Inner {
         self.stopped.load(Ordering::SeqCst)
     }
 
-    /// Returns the declaration applied.
+    /// Returns the applied declaration.
     pub(crate) fn declaration(&self) -> Option<Arc<Declaration>> {
         self.applied.borrow().clone()
     }
 
-    /// Returns the receiver of each declaration applied.
+    /// Returns a receiver of each applied declaration.
     pub(crate) fn declarations(&self) -> watch::Receiver<Option<Arc<Declaration>>> {
         self.applied.subscribe()
     }
 
-    /// Returns the declaration the kernel's components are placed and routed by.
+    /// Returns the declaration that assigns and routes the kernel's components.
     fn ruling(&self) -> Option<Arc<Declaration>> {
         self.identity.ruling(self.declaration())
     }
 
-    /// Returns the signed declaration kept.
+    /// Returns the stored signed declaration.
     pub(crate) fn kept(&self) -> Option<Signed> {
         self.kept.lock().as_ref().map(|(signed, _)| signed.clone())
     }
 
-    /// Applies `signed` where the locket's key signed it and its serial is above the one kept,
-    /// keeps it on disk, and runs what it places here. The declaration kept, handed again,
-    /// changes nothing.
+    /// Applies `signed` if it is signed with the locket's key and its serial is greater than the
+    /// stored serial, stores it on disk, and runs the components it assigns to this kernel.
+    /// Passing the stored declaration again has no effect.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] where the locket's key did not sign a declaration, or its
-    /// serial is not above the one kept.
+    /// Returns [`Error::Reject`] if `signed` is not a declaration signed with the locket's key,
+    /// or its serial is not greater than the stored serial.
     pub(crate) fn declare(&self, signed: Signed) -> Result<()> {
         let declaration = self.open(&signed)?;
         let _declaring = self.declaring.lock();
@@ -415,19 +419,19 @@ impl Inner {
         *self.kept.lock() = Some((signed, declaration.clone()));
         self.natives.log.apply(&declaration);
         self.natives.object.apply(&declaration);
-        // The slots are the declaration's before a request is admitted by it.
+        // The slots match the declaration before any request is admitted by it.
         self.run(self.identity.ruling(Some(declaration.clone())));
         self.applied.send_replace(Some(declaration));
         Ok(())
     }
 
-    /// Returns the declaration `signed` holds, where the locket's key signed it.
+    /// Returns the declaration contained in `signed`, if it is signed with the locket's key.
     fn open(&self, signed: &Signed) -> Result<Declaration> {
         let declaration = signed.open(&self.identity.locket());
         declaration.map_err(|error| Error::Reject(format!("invalid declaration: {error}")))
     }
 
-    /// Returns what the kernel runs, and the addresses its endpoint holds.
+    /// Returns the kernel's status: what it runs, and its endpoint's addresses.
     pub(crate) fn status(&self) -> Status {
         let declaration = self.declaration();
         let ruling = self.ruling();
@@ -453,7 +457,7 @@ impl Inner {
         }
     }
 
-    /// Returns each component `ruling`, the ruling declaration, places on this kernel.
+    /// Returns each component that `ruling`, the ruling declaration, assigns to this kernel.
     fn placed<'a>(
         &'a self,
         ruling: &'a Declaration,
@@ -462,8 +466,9 @@ impl Inner {
         components.filter(|(_, component)| self.identity.runs(component))
     }
 
-    /// Runs what `ruling`, the ruling declaration, places here: makes each of [`changes`] to the
-    /// components of WebAssembly it places against those the kernel runs.
+    /// Runs the components that `ruling`, the ruling declaration, assigns to this kernel: applies
+    /// each of the [`changes`] between the WebAssembly components it assigns and those the kernel
+    /// runs.
     ///
     /// [`changes`]: instance::changes
     fn run(&self, ruling: Option<Arc<Declaration>>) {
@@ -506,8 +511,8 @@ impl Inner {
         self.changed.notify_one();
     }
 
-    /// Shows the instance of the slot of `name` whose state `shown` holds running, and makes
-    /// that slot the one that serves `name`'s requests where it is the next one.
+    /// Reports as running the instance of the slot of `name` whose state is `shown`, and, if that
+    /// slot is the next slot, makes it the slot that handles `name`'s requests.
     pub(crate) fn loaded(&self, name: &Name, shown: &Shown) {
         let mut slots = self.slots.lock();
         shown.set(State::Running);
@@ -524,18 +529,19 @@ impl Inner {
         Some(host.clone())
     }
 
-    /// Returns whether `peer`'s key is the locket's: the operator's endpoint.
+    /// Returns whether `peer`'s key is the locket's key, which identifies the operator's
+    /// endpoint.
     fn operator(&self, peer: EndpointId) -> bool {
         peer == EndpointId::from(self.identity.locket())
     }
 
-    /// Answers `request` from the endpoint `peer`, a member: its sender on the host the
-    /// declaration lists with the peer's key, or the operator where the peer's key is the
-    /// locket's.
+    /// Handles `request` from the endpoint `peer`, a member, and returns the response. The
+    /// request's principal is its sender on the host the declaration lists with the peer's key,
+    /// or the operator if the peer's key is the locket's key.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] where the peer is no longer a member.
+    /// Returns [`Error::Retry`] if the peer is no longer a member.
     pub(crate) async fn inbound(
         &self,
         peer: EndpointId,
@@ -548,10 +554,10 @@ impl Inner {
         self.deliver(principal, request, message).await
     }
 
-    /// Returns who `component` of the endpoint `peer` is, where the peer is a member: the
-    /// component on the host the declaration lists with the peer's key, or the operator where the
-    /// peer's key is the locket's. A kernel that holds no declaration has the operator alone as
-    /// a member.
+    /// Returns the principal of `component` at the endpoint `peer`, if the peer is a member: the
+    /// component on the host the declaration lists with the peer's key, or the operator if the
+    /// peer's key is the locket's key. The only member of a kernel that has no declaration is the
+    /// operator.
     pub(crate) fn principal(&self, peer: EndpointId, component: &Name) -> Option<Principal> {
         match self.host_of(peer) {
             Some(host) => Some(Principal::Component(Placement {
@@ -562,13 +568,14 @@ impl Inner {
         }
     }
 
-    /// Admits `request` from `principal`: the operator's, where the declaration admits it, or, on
-    /// the operator's kernel, where its own declaration routes it.
+    /// Admits `request` from `principal` if the principal is the operator, if the applied
+    /// declaration admits it, or, on the operator's kernel, if the kernel's own declaration
+    /// routes it.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] where the kernel holds no declaration to admit it by, and
-    /// [`Error::Reject`] where it is not admitted.
+    /// Returns [`Error::Retry`] if the kernel has no declaration to admit the request by, and
+    /// [`Error::Reject`] if the request is not admitted.
     fn admit(&self, principal: &Principal, request: &Head) -> Result<()> {
         let (target, interface) = (request.target.as_str(), request.interface.as_str());
         let admits = |declaration: Option<Arc<Declaration>>| {
@@ -586,25 +593,25 @@ impl Inner {
         )))
     }
 
-    /// Returns the component the ruling declaration routes the import `interface` of `sender`
-    /// to.
+    /// Returns the component to which the ruling declaration routes the import `interface` of
+    /// `sender`.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] where the kernel holds no declaration, and [`Error::Reject`]
-    /// where no one component serves the import.
+    /// Returns [`Error::Retry`] if the kernel has no declaration, and [`Error::Reject`] if no
+    /// single component serves the import.
     pub(crate) fn target(&self, sender: &str, interface: &str) -> Result<String> {
         let ruling = self.ruling().ok_or_else(undeclared)?;
         let target = ruling.route(sender, interface).map(str::to_owned);
         target.ok_or_else(|| Error::Reject(format!("no route for `{interface}` from `{sender}`")))
     }
 
-    /// Returns the host a request to `target` is delivered on: `None` for this kernel.
+    /// Returns the host on which a request to `target` is delivered, or `None` for this kernel.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] where the kernel holds no declaration, and [`Error::Reject`]
-    /// where no host runs `target`.
+    /// Returns [`Error::Retry`] if the kernel has no declaration, and [`Error::Reject`] if no
+    /// host runs `target`.
     fn place(&self, target: &str) -> Result<Option<Name>> {
         let ruling = self.ruling().ok_or_else(undeclared)?;
         if !ruling.components.contains_key(target) {
@@ -622,8 +629,9 @@ impl Inner {
         Ok(Some(host.clone()))
     }
 
-    /// Sends `message` as `request` from its sender, a component of this kernel: on this kernel
-    /// where `host` is `None` or this kernel's, or on the kernel of `host`.
+    /// Sends `message` as `request` from its sender, a component of this kernel. The request is
+    /// delivered on this kernel if `host` is `None` or this kernel's host, otherwise on the kernel
+    /// of `host`.
     pub(crate) async fn send(
         &self,
         request: Head,
@@ -644,8 +652,8 @@ impl Inner {
         wire::call(&self.endpoint, peer, request, message).await
     }
 
-    /// Delivers `message` from `principal` as `request` to its target on this kernel, where the
-    /// declaration admits it: a native component's handler, or an instance's export.
+    /// Delivers `message` from `principal` as `request` to its target on this kernel, a native
+    /// component's handler or an instance's export, if the declaration admits it.
     async fn deliver(&self, principal: Principal, request: Head, message: Raw) -> Result<Raw> {
         if self.stopped.load(Ordering::SeqCst) {
             return Err(Error::Retry("kernel stopped".into()));
@@ -669,7 +677,7 @@ impl Inner {
     }
 
     /// Returns whether `target` is a native component: one of the kernel's own, or a component
-    /// the ruling declaration states native.
+    /// the ruling declaration declares as native.
     fn native(&self, target: &str) -> bool {
         let own = [
             native::KERNEL,
@@ -689,8 +697,8 @@ impl Inner {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] where the kernel holds no declaration, and [`Error::Reject`]
-    /// where the ruling declaration does not place `target` here.
+    /// Returns [`Error::Retry`] if the kernel has no declaration, and [`Error::Reject`] if the
+    /// ruling declaration does not assign `target` to this kernel.
     fn jobs(&self, target: &str) -> Result<Jobs> {
         self.ruling().ok_or_else(undeclared)?;
         let slots = self.slots.lock();
@@ -701,7 +709,7 @@ impl Inner {
     }
 
     /// Returns the target of the import `interface` of the component `sender` of this kernel:
-    /// whichever component the ruling declaration routes it to, where that runs.
+    /// the component to which the ruling declaration routes it, wherever that component runs.
     pub(crate) fn route(&self, sender: &Name, interface: &str) -> Arc<dyn Target> {
         Arc::new(Routed {
             inner: self.me.clone(),
@@ -710,8 +718,8 @@ impl Inner {
         })
     }
 
-    /// Answers the `wasi:http` request `request` from the component `component` of this kernel,
-    /// routed by its authority to the component that serves the name.
+    /// Sends the `wasi:http` request `request` from the component `component` of this kernel to
+    /// the component that serves the name in its authority, and returns the response.
     pub(crate) async fn route_http(
         &self,
         component: &Name,
@@ -741,8 +749,8 @@ impl Inner {
     }
 }
 
-/// The target of an import: whichever component the ruling declaration routes it to, reached
-/// from a component of this kernel.
+/// The target of an import of a component of this kernel: the component to which the ruling
+/// declaration routes the import.
 struct Routed {
     inner: Weak<Inner>,
     sender: Name,
@@ -774,7 +782,8 @@ impl Target for Routed {
     }
 }
 
-/// Writes `bytes`, the signed declaration's, whole to `path`, readable by its owner alone.
+/// Atomically writes `bytes`, the encoded signed declaration, to `path`, readable only by its
+/// owner.
 fn keep(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
@@ -785,7 +794,7 @@ fn keep(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
     file.commit()
 }
 
-/// Returns the error of a request a kernel cannot route before it holds a declaration.
+/// Returns the error for a request a kernel cannot route because it has no declaration yet.
 fn undeclared() -> Error {
     Error::Retry("no declaration".into())
 }

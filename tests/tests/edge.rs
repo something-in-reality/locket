@@ -1,7 +1,7 @@
-//! The edge: `reverse-proxy` terminates TLS for an app's hostname under a certificate it orders
-//! by ACME, one order of a name in flight across the edges, redirects HTTP to HTTPS, carries a
-//! module's hostname to its port behind a PROXY header built from the connection alone, and
-//! passes the relay's hostname to the relay.
+//! The edge: `reverse-proxy` terminates TLS for an app's hostname with a certificate it orders
+//! from ACME, with at most one order per name pending across all edges. It redirects HTTP to
+//! HTTPS, forwards a module's hostname to the module's port behind a PROXY header built only
+//! from the connection, and passes the relay's hostname to the relay.
 
 use std::assert_matches;
 use std::collections::BTreeMap;
@@ -54,10 +54,10 @@ hosts = ["cloud"]
 hostnames = ["example.org"]
 "#;
 
-/// The relay's hostname, as [`RELAYED`] states it.
+/// The relay's hostname, as configured in [`RELAYED`].
 const RELAY: Hostname = Hostname::from_static("relay.example.org");
 
-/// The canonical locket with `guest` a second edge.
+/// The canonical locket with `guest` as a second edge.
 const EDGES: &str = r#"
 [locket]
 name = "test"
@@ -89,13 +89,13 @@ hostnames = ["example.org"]
 /// The component that serves the edge.
 const REVERSE_PROXY: Name = Name::from_static("reverse-proxy");
 
-/// A module's hostname, as `mail/server` states its own.
+/// A module's hostname, as `mail/server` declares it.
 const MAIL: &str = "mail.example.org";
 
 /// A second hostname of the module, on the public port of [`MAIL`].
 const IMAP: &str = "imap.example.org";
 
-/// The header the relay names the endpoint it asks to admit by.
+/// The header in which the relay names the endpoint it asks to admit.
 const ENDPOINT_ID: &str = "x-iroh-endpoint-id";
 
 /// Returns `locket deploy --yes`.
@@ -106,8 +106,9 @@ fn deploy() -> Verb {
     }
 }
 
-/// Starts the locket `locket`, each of `modules` stated by the modules of its host: the host,
-/// the hostname, its public port and the port of its host it reaches.
+/// Starts the locket `locket` with each entry of `modules` declared by the modules of its host.
+/// Each entry is the host, the hostname, its public port, and the port on the host it forwards
+/// to.
 async fn edge(locket: &str, modules: &[(Name, &'static str, u16, u16)]) -> Sim {
     let mut builder = Sim::builder(locket);
     for (host, name, public, port) in modules.iter().cloned() {
@@ -131,8 +132,8 @@ const CLOUDS: Key = Key {
     name: HOSTNAME,
 };
 
-/// Returns the edge's TLS for [`HOSTNAME`], once it presents a certificate the ACME directory's CA
-/// issued.
+/// Returns the edge's TLS connection for [`HOSTNAME`], once it presents a certificate issued by
+/// the ACME directory's CA.
 async fn terminated(sim: &Sim) -> Tcp {
     let tls = async || sim.tcp(443).await.tls(HOSTNAME.as_str()).await.ok();
     sim.until(tls).await
@@ -144,8 +145,8 @@ async fn certified(sim: &Sim, key: &Key) -> Certificate {
         .await
 }
 
-/// Returns the PROXY header a module's service on `public` reads before the bytes of the
-/// connection `client`, for the name `name`, followed by `bytes`.
+/// Returns the PROXY header that a module's service on `public` reads for the connection
+/// `client` to the name `name`, followed by `bytes`.
 fn proxied(client: &Tcp, name: &str, bytes: &[u8]) -> Vec<u8> {
     let address = ProxiedAddress::stream(client.local_addr(), client.peer_addr());
     let mut sent = Vec::new();
@@ -285,9 +286,9 @@ fn a_modules_hostname_on_another_host_is_carried_by_connect() {
     });
 }
 
-/// Connects to `public`, the public port of a module's hostname whose port does not listen, and
-/// returns each line `reverse-proxy` wrote to standard error once the log holds that
-/// connection's: it and every line written before it.
+/// Connects to `public`, the public port of a module's hostname whose port does not listen.
+/// Once the log contains the diagnostic for that connection, returns each line `reverse-proxy`
+/// wrote to standard error up to and including it.
 async fn diagnosed(sim: &Sim, public: u16) -> Vec<String> {
     let _client = sim.tcp(public).await;
     let failed = format!("connection on port {public} failed");
@@ -352,7 +353,7 @@ fn a_validation_that_closes_after_its_handshake_writes_no_diagnostic() {
     });
 }
 
-/// Returns the value of `reverse-proxy`'s setting `setting` the running declaration states.
+/// Returns the value of the `reverse-proxy` setting `setting` in the running declaration.
 fn setting(sim: &Sim, setting: &str) -> String {
     let declaration = sim.declaration();
     let settings = &declaration.components[&REVERSE_PROXY].settings;
@@ -411,7 +412,7 @@ fn the_relay_admits_the_locket_and_each_declared_host() {
     });
 }
 
-/// Returns the digest of the challenge of the order of [`HOSTNAME`] in flight, where one is.
+/// Returns the challenge digest of the pending order for [`HOSTNAME`], if there is one.
 async fn challenged(sim: &Sim) -> Option<[u8; 32]> {
     match sim.table::<Order>().await.remove(&HOSTNAME)?.stage {
         OrderStage::Challenged { digest } => Some(digest),
@@ -468,7 +469,8 @@ fn a_second_edge_does_not_order_a_name_in_flight() {
     });
 }
 
-/// Returns the `CONNECT` of `name:port` a client sends, stating `forwarded` as its `Forwarded`.
+/// Returns a client's `CONNECT` request for `name:port`, with `forwarded` as its `Forwarded`
+/// header.
 fn connect(name: &str, port: u16, forwarded: &str) -> Request<Bytes> {
     let request = Request::builder()
         .method(Method::CONNECT)
@@ -478,7 +480,7 @@ fn connect(name: &str, port: u16, forwarded: &str) -> Request<Bytes> {
     request.expect("a request")
 }
 
-/// A `Forwarded` a client states of addresses it does not hold.
+/// A `Forwarded` header in which a client claims addresses that are not its own.
 const FORGED: &str = "for=\"192.0.2.1:1\";by=\"192.0.2.2:2\"";
 
 #[test]

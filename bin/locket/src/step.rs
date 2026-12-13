@@ -1,13 +1,14 @@
-//! What a deploy does once its plan is shown: each [`Step`], a pure function of the [`Plan`],
-//! what the deploy [`Observed`] and the person's [`Consent`], with the steps it needs made before
-//! it.
+//! The actions a deploy performs after showing its plan. Each [`Step`] is a pure function of the
+//! [`Plan`], the state the deploy [`Observed`] and the person's [`Consent`], and lists the steps
+//! that must succeed before it runs.
 //!
-//! [`steps`] states them; [`next`] gives the one taken next from what each step taken made; and
-//! [`exit`] gives how the deploy ends. A step whose need was not made is never taken, so a
-//! failure stops only what follows from it. Each change of a provider's plan is a step of its
-//! own. Taking [`Step::Records`] states the plan's records again, and taking [`Step::Machines`]
-//! the plan of an account that awaited its host, so the steps are stated again after each step
-//! taken. A late plan is made only where it makes what was consented to ([`consented`]).
+//! [`steps`] computes the steps; [`next`] returns the next step to run, given the result of each
+//! step already run; and [`exit`] returns how the deploy ends. A step runs only if every step it
+//! needs succeeded, so a failure stops only the steps that depend on it. Each change in a
+//! provider's plan is a separate step. Running [`Step::Records`] recomputes the plan's records,
+//! and running [`Step::Machines`] computes the plan of an account that was waiting for its host,
+//! so the steps are recomputed after each step runs. A late plan is applied only if it performs
+//! exactly what was consented to ([`consented`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,54 +20,55 @@ use crate::Exit;
 use crate::deploy::{Consent, Observed};
 use crate::plan::{Asked, Plan, Planned};
 
-/// One thing a deploy does once its plan is shown.
+/// One action a deploy performs after showing its plan.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Step {
     /// Asks the person the question at the terminal.
     Ask(String),
-    /// Brings this Mac in as the host.
+    /// Installs the host on this Mac.
     BringIn(Name),
-    /// Realises the locket's image of the platform: the file a provider makes machines from.
+    /// Builds the locket's image for the platform, the file a provider creates machines from.
     Image(Platform),
-    /// Has the account's provider make the change of its plan of the machines.
+    /// Has the account's provider apply the change from its plan of the machines.
     Machine(Asked, Change),
-    /// Asks the provider of the account, which awaited its host, its plan of the machines once the
-    /// host is handed the declaration: the plan's machines of that account, where it makes what
-    /// was consented to.
+    /// Requests the machine plan from the provider of an account that was waiting for its host,
+    /// after the host receives the declaration. The result becomes the plan's machines for that
+    /// account, if it performs only what was consented to.
     Machines(Asked),
-    /// Has the account's provider make the change of its plan of the buckets.
+    /// Has the account's provider apply the change from its plan of the buckets.
     Bucket(Asked, Change),
-    /// States the hostnames' records from the addresses observed, and asks each zone's provider
-    /// its plan of them: the plan's records, none pending.
+    /// Computes the hostnames' records from the observed addresses, and requests each zone's
+    /// provider's plan for them. The result becomes the plan's records, with none pending.
     Records,
-    /// Has the zone's provider make the change of its plan of the records, once no hostname is
-    /// pending.
+    /// Has the zone's provider apply the change from its plan of the records, after no hostname
+    /// is pending.
     Record(Asked, Change),
-    /// Has the account's provider make the change of its plan of the account.
+    /// Has the account's provider apply the change from its plan of the account.
     Account(Asked, Change),
-    /// Signs the declaration, which the operator's kernel keeps.
+    /// Signs the declaration and stores it in the operator's kernel.
     Sign,
-    /// Hands the host the signed declaration.
+    /// Sends the signed declaration to the host.
     Hand(Name),
-    /// Copies the builder the derivations it builds that its store lacks.
+    /// Copies to the builder the derivations it builds that are missing from its store.
     Copy(Name),
     /// Publishes the declaration on the log.
     Publish,
-    /// Follows the hosts to the declaration.
+    /// Follows the hosts until they run the declaration.
     Follow,
 }
 
-/// Returns the steps of the deploy of `plan`, given what was `observed` and the person's
-/// `consent`, in the order it prefers them, each with the steps it needs made before it.
+/// Returns the steps of the deploy of `plan`, given the `observed` state and the person's
+/// `consent`, in preferred order. Each step comes with the steps that must succeed before it.
 ///
-/// The deploy signs the plan's declaration where it states something the one running does not,
-/// or an attempt of the one running was rejected; it brings the hosts to that declaration, or
-/// else to the one running. Each change of each provider's plan is one step. A host is handed
-/// the declaration where it is behind its serial, or where a hostname of it is pending and no
-/// change makes its machine: its answer holds the addresses the records are stated from. Each
-/// change of the records needs [`Step::Records`] where it is a step, so no record changes while a
-/// hostname is pending. An account awaiting its host is asked its plan once the host is handed
-/// the declaration, and a host whose machine it states is handed it only after.
+/// The deploy signs the plan's declaration if it differs from the running declaration, or if an
+/// attempt at the running declaration was rejected. It brings the hosts to that declaration,
+/// otherwise to the running one. Each change in each provider's plan is one step. A host
+/// receives the declaration if its serial is behind, or if one of its hostnames is pending and no
+/// change creates its machine; the host's response contains the addresses the records are
+/// computed from. Each record change needs [`Step::Records`] if that step exists, so no record
+/// changes while a hostname is pending. An account waiting for its host is asked for its plan
+/// after the host receives the declaration, and a host whose machine that account declares
+/// receives the declaration only after that.
 pub(crate) fn steps(
     plan: &Plan,
     observed: &Observed,
@@ -166,22 +168,22 @@ pub(crate) fn steps(
     steps
 }
 
-/// Why the late plan of an account that awaited its host is not made: it changes what the person
-/// did not consent to.
+/// The reason the late plan of an account that was waiting for its host is not applied: it
+/// changes something the person did not consent to.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Late {
-    /// The plan holds a change other than the creation of a machine stated of the account.
+    /// The plan contains a change other than creating a machine declared for the account.
     #[error("plan includes changes that were not approved; run `locket deploy` again")]
     Unconsented(Vec<Change>),
 }
 
-/// Returns whether `plan`, the late plan of an account that awaited its host, makes what was
-/// consented to: the machines `stated` of the account, each created, and nothing else.
+/// Checks that `plan`, the late plan of an account that was waiting for its host, performs only
+/// what was consented to: creating machines in `stated`, the machines declared for the account,
+/// and no other change.
 ///
 /// # Errors
 ///
-/// Returns [`Late::Unconsented`] with each change that is not the creation of a machine of
-/// `stated`.
+/// Returns [`Late::Unconsented`] with each change that does not create a machine in `stated`.
 pub(crate) fn consented(stated: &[machine::Machine], plan: &[Change]) -> Result<(), Late> {
     let consented = |change: &&Change| match change {
         Change::Create(made) => stated.iter().any(|machine| machine.host == made.name),
@@ -199,7 +201,7 @@ pub(crate) fn consented(stated: &[machine::Machine], plan: &[Change]) -> Result<
     }
 }
 
-/// Returns each change of each of `plans`, with its account, in the plans' order.
+/// Returns each change in each of `plans`, with its account, in the order of the plans.
 fn changes<S>(plans: &[Planned<S>]) -> impl Iterator<Item = (&Asked, &Change)> {
     plans.iter().flat_map(|planned| {
         let changes = planned.plan.as_deref().unwrap_or_default();
@@ -207,7 +209,7 @@ fn changes<S>(plans: &[Planned<S>]) -> impl Iterator<Item = (&Asked, &Change)> {
     })
 }
 
-/// Returns the step `step` makes of each change of each of `plans`, each needing `needs`.
+/// Returns the step built by `step` for each change in each of `plans`, each needing `needs`.
 fn each<S>(
     plans: &[Planned<S>],
     step: fn(Asked, Change) -> Step,
@@ -217,8 +219,8 @@ fn each<S>(
     changes(plans).map(move |change| (step(change), needs.clone()))
 }
 
-/// Returns the hosts of `declaration` that have not answered, in `kept`, that they keep one it
-/// does not supersede.
+/// Returns the hosts of `declaration` that have not reported in `kept` a stored serial that the
+/// declaration does not supersede.
 fn behind<'d>(
     declaration: &'d Declaration,
     kept: &'d BTreeMap<Name, Option<u64>>,
@@ -228,9 +230,9 @@ fn behind<'d>(
     hosts.filter(move |host| !current(host)).cloned()
 }
 
-/// Returns the step taken next of `steps`, given whether each step taken was `made`: the first
-/// not taken whose every need was made. `None` once each step is taken or follows from one that
-/// was not made.
+/// Returns the next step to run from `steps`, given in `made` whether each step already run
+/// succeeded. This is the first step not yet run whose needs all succeeded. Returns `None` once
+/// every step has run or depends on a step that failed.
 pub(crate) fn next<'s>(
     steps: &'s [(Step, BTreeSet<Step>)],
     made: &BTreeMap<Step, bool>,
@@ -242,10 +244,11 @@ pub(crate) fn next<'s>(
     taken.map(|(step, _)| step)
 }
 
-/// Returns how the deploy of `plan` ends, given the `steps` last stated, whether each step taken
-/// was `made`, and how following the hosts ended: failed where a provider answered no plan, a
-/// step taken was not made, or a step of `steps` was not taken; else as following ended;
-/// converged where nothing was followed.
+/// Returns how the deploy of `plan` ends, given the most recently computed `steps`, whether each
+/// step run succeeded (`made`), and how following the hosts ended. Returns [`Exit::Failed`] if a
+/// provider returned no plan, a step that ran failed, or a step in `steps` did not run.
+/// Otherwise returns the result of following the hosts, or [`Exit::Converged`] if nothing was
+/// followed.
 pub(crate) fn exit(
     steps: &[(Step, BTreeSet<Step>)],
     made: &BTreeMap<Step, bool>,
@@ -292,7 +295,7 @@ mod tests {
         }
     }
 
-    /// The thing of `kind` named `name`, in no state.
+    /// The resource of `kind` named `name`, with an empty state.
     fn resource(kind: &str, name: &str) -> Resource {
         Resource {
             kind: kind.to_owned(),
@@ -301,13 +304,13 @@ mod tests {
         }
     }
 
-    /// The change that makes the machine of `host`.
+    /// The change that creates the machine of `host`.
     fn create(host: &Name) -> Change {
         Change::Create(resource("machine", host))
     }
 
-    /// The plan of the canonical declaration at `serial`, over the one `running`, that changes
-    /// no account.
+    /// The plan of the canonical declaration at `serial`, replacing `running`, with no account
+    /// changes.
     fn plan(running: Option<&Declaration>, serial: u64) -> Plan {
         Plan {
             notes: Vec::new(),
@@ -328,8 +331,8 @@ mod tests {
         }
     }
 
-    /// What a deploy observes where the canonical declaration runs at serial 1, published, and
-    /// each host keeps it.
+    /// The state a deploy observes if the canonical declaration is running and published at
+    /// serial 1, and every host has it stored.
     fn observed() -> Observed {
         let declaration = schema::test::declaration();
         let signed = Signed::sign(&declaration, &schema::test::root(0).child(&LOCKET));
@@ -347,7 +350,7 @@ mod tests {
         }
     }
 
-    /// What a deploy observes before the locket's first.
+    /// The state a deploy observes before the locket's first deploy.
     fn first() -> Observed {
         Observed {
             running: None,
@@ -357,7 +360,7 @@ mod tests {
         }
     }
 
-    /// The plan of the account `asked` that makes `changes`.
+    /// The plan of the account `asked` that applies `changes`.
     fn planned<S: Default>(asked: &Asked, changes: Vec<Change>) -> Planned<S> {
         Planned {
             asked: asked.clone(),
@@ -376,7 +379,7 @@ mod tests {
         }
     }
 
-    /// The machine of `host` as a provider is asked to hold it.
+    /// The machine of `host`, as declared to a provider.
     fn guest(host: &Name) -> machine::Machine {
         machine::Machine {
             host: host.to_string(),
@@ -390,7 +393,8 @@ mod tests {
         }
     }
 
-    /// The Mac `LAPTOP`'s hypervisor, which holds no declaration, stating the machine of `GUEST`.
+    /// The hypervisor account on the Mac `LAPTOP`, which has no declaration yet, declaring the
+    /// machine of `GUEST`.
     fn awaiting() -> Awaiting {
         Awaiting {
             asked: asked("hypervisor", LAPTOP.as_str()),
@@ -404,7 +408,8 @@ mod tests {
         steps.iter().cloned().collect()
     }
 
-    /// Returns the steps taken of `steps`, in order, each made unless `fails` holds it.
+    /// Runs `steps` in order and returns the result of each step run: each succeeds unless it is
+    /// in `fails`.
     fn taken(steps: &[(Step, BTreeSet<Step>)], fails: &[Step]) -> BTreeMap<Step, bool> {
         let mut made = BTreeMap::new();
         while let Some(step) = next(steps, &made) {
@@ -413,7 +418,7 @@ mod tests {
         made
     }
 
-    /// Returns the steps taken of `steps`, in order, each made.
+    /// Returns the steps of `steps` in the order they run, if every step succeeds.
     fn order(steps: &[(Step, BTreeSet<Step>)]) -> Vec<Step> {
         let mut made = BTreeMap::new();
         let mut order = Vec::new();

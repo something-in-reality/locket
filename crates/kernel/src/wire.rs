@@ -1,16 +1,18 @@
-//! A request between kernels on `net`, and what the kernel's endpoint accepts.
+//! Requests between kernels over `net`, and the traffic the kernel's endpoint accepts.
 //!
-//! A request is one message: its value the postcard of a [`Request`], its [`Head`] and its
-//! values, and its streams the request's. Its answer is the postcard of an [`Answer`], the values
-//! or the target's error, and the response's streams. Both are `schema`'s ([`schema::wire`]).
-//! Beside requests, the endpoint accepts the streams of the log's protocol: a stream of the log's
-//! is from `log` of the host the declaration lists with the peer's key, or from the operator.
+//! A request is one message. Its value is the postcard encoding of a [`Request`], which contains
+//! the [`Head`] and the values, and its streams are the request's streams. The response's value
+//! is the postcard encoding of an [`Answer`], which contains the values or the target's error, and
+//! its streams are the response's streams. Both types are defined in `schema` ([`schema::wire`]).
+//! In addition to requests, the endpoint accepts streams of the log's protocol. A log stream
+//! comes either from `log` on the host that the declaration lists with the peer's key, or from
+//! the operator.
 //!
-//! The endpoint accepts a connection from a member alone ([`Members`]): an endpoint whose key the
-//! declaration the kernel applies lists, or the locket's key, which alone is a member of a kernel
-//! that holds no declaration. A request is handled until it is answered or its sender stops
-//! waiting, so the requests a member has the kernel handle are the streams its connection
-//! holds.
+//! The endpoint accepts connections only from members ([`Members`]): an endpoint whose key is
+//! listed in the declaration the kernel applies, or the locket's key, which is the only member of
+//! a kernel that has no declaration. A request is handled until it is answered or its sender
+//! stops waiting, so the number of requests a member can make the kernel handle is bounded by the
+//! streams its connection has open.
 
 use std::sync::Weak;
 
@@ -24,13 +26,13 @@ use tokio::task::JoinSet;
 use crate::Message;
 use crate::inner::Inner;
 
-/// Sends `head` with `message`, its values and streams, to the kernel `peer` on `endpoint`, and
-/// returns the response.
+/// Sends `head` with `message`, which contains the values and streams, to the kernel `peer` on
+/// `endpoint`, and returns the response.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Retry`] where the peer is unreachable or the connection is cut, and the
-/// peer's error otherwise.
+/// Returns [`Error::Retry`] if the peer is unreachable or the connection is cut, and the peer's
+/// error otherwise.
 pub(crate) async fn call(
     endpoint: &net::Endpoint,
     peer: EndpointId,
@@ -53,8 +55,8 @@ pub(crate) async fn call(
     })
 }
 
-/// The members of a kernel's locket, as the declaration it applies lists them: what its endpoint
-/// accepts connections from.
+/// The members of a kernel's locket, as listed by the declaration the kernel applies. The
+/// kernel's endpoint accepts connections only from them.
 pub(crate) struct Members(pub(crate) Weak<Inner>);
 
 impl net::Members for Members {
@@ -65,10 +67,10 @@ impl net::Members for Members {
     }
 }
 
-/// Hands each request that arrives at `endpoint` to the kernel `inner`, with the peer's
-/// principal, and each stream of the log's protocol to its `log`. Returns once the endpoint is
-/// closed or the kernel dropped, and ends each request and stream it handed on then: what the
-/// kernel holds for them is released as it stops.
+/// Passes each request that arrives at `endpoint` to the kernel `inner`, with the peer's
+/// principal, and each stream of the log's protocol to the kernel's `log`. Returns once the
+/// endpoint is closed or the kernel is dropped, and then ends each request and stream it passed
+/// on, so the kernel releases the resources it kept for them as it stops.
 pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
     let mut handed = JoinSet::new();
     while let Some(incoming) = endpoint.accept().await {
@@ -103,7 +105,7 @@ pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
     }
 }
 
-/// Returns the answer of `inner` to the request `message` holds, from `peer`.
+/// Returns the response of `inner` to the request in `message`, sent by `peer`.
 async fn answered(inner: &Inner, peer: EndpointId, message: Message) -> Message {
     let answered = match schema::decode::<Request>(&message.value) {
         Ok(Request { head, values }) => {

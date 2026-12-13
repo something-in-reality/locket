@@ -1,6 +1,6 @@
-//! What a connection carried to a module's port says of where it came from: the PROXY protocol
-//! version 2 header the module reads, and the `Forwarded` field (RFC 7239) of the `CONNECT`
-//! that carries it from the edge to the module's host.
+//! The origin information sent with a connection forwarded to a module's port: the PROXY
+//! protocol version 2 header that the module reads, and the `Forwarded` field (RFC 7239) of the
+//! `CONNECT` that forwards the connection from the edge to the module's host.
 
 use std::net::SocketAddr;
 
@@ -13,7 +13,7 @@ use crate::Error;
 ///
 /// # Errors
 ///
-/// Returns [`Error::Connection`] where the two addresses are of two families.
+/// Returns [`Error::Connection`] if the two addresses are of different families.
 pub(crate) fn header(peer: SocketAddr, reached: SocketAddr, name: &str) -> Result<Vec<u8>, Error> {
     let address = ProxiedAddress::stream(peer, reached);
     let header = ProxyHeader::with_tlvs(Some(address), [Tlv::Authority(name.into())]);
@@ -28,8 +28,8 @@ pub(crate) fn forwarded(peer: SocketAddr, reached: SocketAddr) -> String {
     format!("for=\"{peer}\";by=\"{reached}\"")
 }
 
-/// Returns the addresses the `Forwarded` field `value` names as `for` and `by`, each an address
-/// and a port; `None` where it names either otherwise.
+/// Returns the `for` and `by` addresses of the `Forwarded` field `value`, each an IP address and
+/// a port, or `None` if either is missing or in another form.
 pub(crate) fn addresses(value: &str) -> Option<(SocketAddr, SocketAddr)> {
     let element = value.split(',').next()?;
     let (mut peer, mut reached) = (None, None);

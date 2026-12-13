@@ -1,5 +1,6 @@
-//! The five ideas, end to end: a deploy brings every host to the one declaration, a request reads
-//! the same wherever its handler runs, and a host made again converges at the next deploy.
+//! The five ideas, end to end: a deploy converges every host on the same declaration, a request
+//! returns the same result wherever its handler runs, and a recreated host converges at the next
+//! deploy.
 
 use std::assert_matches;
 use std::cell::RefCell;
@@ -116,22 +117,22 @@ fn a_host_made_again_converges_at_the_next_deploy() {
     });
 }
 
-/// The time a run of [`a_run_replays_identically_from_its_seed`] runs under faults at least.
+/// The minimum time that a run of [`a_run_replays_identically_from_its_seed`] runs under faults.
 const FAULTED: Duration = Duration::from_secs(60);
 
-/// What a run of [`a_run_replays_identically_from_its_seed`] did.
+/// The recorded outcome of a run of [`a_run_replays_identically_from_its_seed`].
 #[derive(Debug, PartialEq)]
 struct Recorded {
     seed: u64,
     faults: Vec<Fault>,
     /// How its deploy ended.
     exit: Exit,
-    /// Every record of every topic the declaration states, by topic.
+    /// Every record of every topic in the declaration, by topic.
     topics: Vec<(TopicName, Vec<Record>)>,
 }
 
 /// Runs the canonical locket through a deploy of a changed system under faults drawn from the
-/// seed for at least [`FAULTED`], then heals it; returns what it did.
+/// seed for at least [`FAULTED`], then heals it. Returns the recorded outcome.
 async fn recorded() -> Recorded {
     let sim = Sim::new(LOCKET).await;
     let faults = sim.faults(&[GUEST, CLOUD]);

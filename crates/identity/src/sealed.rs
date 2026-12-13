@@ -15,9 +15,9 @@ use crate::error::{Error, Result};
 /// Bytes sealed under a seed: AES-256-SIV (RFC 5297) ciphertext bound to a list of associated
 /// data parts.
 ///
-/// Created by [`Seed::seal`](crate::Seed::seal). Its [`Format`] is the version, then the RFC 5297
-/// output: the 16-byte synthetic IV and the ciphertext. A human-readable serde format, such as
-/// TOML, holds the `Format`'s bytes in standard base64.
+/// Created by [`Seed::seal`](crate::Seed::seal). Its [`Format`] is the version followed by the
+/// RFC 5297 output, which is the 16-byte synthetic IV and the ciphertext. A human-readable serde
+/// format, such as TOML, stores the `Format` bytes in standard base64.
 ///
 /// # Examples
 ///
@@ -40,7 +40,7 @@ impl Format for Sealed {
 }
 
 impl Sealed {
-    /// Seals `plaintext` under `key`, each part of `aad` one S2V header.
+    /// Seals `plaintext` under `key`, with each part of `aad` as a separate S2V header.
     pub(crate) fn seal(key: &[u8; 64], aad: &[&[u8]], plaintext: &[u8]) -> Self {
         let ciphertext = Aes256Siv::new(key.into())
             .encrypt(aad, plaintext)
@@ -61,7 +61,7 @@ impl Sealed {
 }
 
 impl Serialize for Sealed {
-    /// Writes the RFC 5297 output, or in a human-readable format the [`Format`]'s bytes in
+    /// Writes the RFC 5297 output, or, in a human-readable format, the [`Format`] bytes in
     /// standard base64.
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if serializer.is_human_readable() {
@@ -73,7 +73,7 @@ impl Serialize for Sealed {
 }
 
 impl<'de> Deserialize<'de> for Sealed {
-    /// Reads what [`Sealed::serialize`] writes.
+    /// Reads the output of [`Sealed::serialize`].
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         if !deserializer.is_human_readable() {
             return Vec::deserialize(deserializer).map(Sealed);
@@ -87,7 +87,7 @@ impl<'de> Deserialize<'de> for Sealed {
 }
 
 impl fmt::Debug for Sealed {
-    /// Writes the ciphertext's length and elides its bytes: `Sealed { len: 52, .. }`.
+    /// Writes the length of the ciphertext and omits its bytes: `Sealed { len: 52, .. }`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Sealed(ciphertext) = self;
         f.debug_struct("Sealed")
@@ -119,19 +119,19 @@ mod tests {
             .child(&"dev-3".parse().expect("a DNS label"))
     }
 
-    // Returns `aad` as the parts `seal` and `open` take.
+    // Returns `aad` as the slice of parts that `seal` and `open` take.
     fn parts(aad: &[Vec<u8>]) -> Vec<&[u8]> {
         aad.iter().map(Vec::as_slice).collect()
     }
 
-    // Reads `bytes` as sealed bytes and opens them under `seed` with `aad`.
+    // Decodes `bytes` as sealed bytes and opens them under `seed` with `aad`.
     fn open(seed: &Seed<Root>, aad: &[Vec<u8>], bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         seed.open(&parts(aad), &Sealed::decode(bytes)?)
     }
 
-    // The bytes are computed by Python's `blake3` and `cryptography` and framed by hand: the
-    // version, the length, the RFC 5297 output. They pin the host's sealing key context, so no
-    // edit makes a sealed file unreadable.
+    // The expected bytes were computed with Python's `blake3` and `cryptography` and framed by
+    // hand as the version, the length and the RFC 5297 output. They pin the host's sealing key
+    // context, so that no change can make an existing sealed file unreadable.
     #[test]
     fn sealed_bytes_are_the_known_answer() {
         const DESTINATION: &[u8] = b"/home/dyl/.netrc";
@@ -231,8 +231,8 @@ mod tests {
             prop_assert!(matches!(seed.open(&parts(&other), &sealed), Err(Error::Open)));
         }
 
-        // Each part is its own header: the same bytes split at another point, or joined into one
-        // part, bind other data.
+        // Each part is a separate header, so the same bytes split at another point, or joined
+        // into one part, are different associated data.
         #[test]
         fn associated_data_parts_are_framed(
             root in any::<[u8; 32]>(),

@@ -1,30 +1,31 @@
-//! The remote shell: SSH into a host through its kernel, the client `locket ssh` runs and the
-//! server every host's kernel serves.
+//! The remote shell: SSH to a host through its kernel. This crate contains the client that
+//! `locket ssh` runs and the server that every host's kernel runs.
 //!
-//! The operator sends a host's native component `ssh` a request to open a session with a stream
-//! each way, and [`Session`] speaks SSH over those streams as one of the host's users: russh's
-//! client, built into the binary, so nothing runs OpenSSH's `ssh` and no `~/.ssh` file, agent or
-//! client configuration is read or written. [`Server`] holds the files of the native component
-//! `ssh`: each session is one `sshd -i` ([`sshd`] with [`Server::arguments`]), whose standard
-//! input is the request's stream and whose standard output is the response's, so sshd listens on
-//! no port. `sshd` is the OpenSSH in locket's closure (`LOCKET_OPENSSH` at build time), run by
-//! its path there; it reads its configuration from the server's directory and the closure,
-//! nothing under `/etc/ssh`.
+//! The operator sends a request to the host's native component `ssh` to open a session with one
+//! stream in each direction, and [`Session`] speaks SSH over those streams as one of the host's
+//! users. The client is russh, built into the binary, so OpenSSH's `ssh` is never run and no
+//! `~/.ssh` file, agent or client configuration is read or written. [`Server`] manages the files
+//! of the native component `ssh`. Each session is one `sshd -i` process ([`sshd`] with
+//! [`Server::arguments`]) whose standard input is the request's stream and whose standard output
+//! is the response's stream, so sshd does not listen on any port. `sshd` is the OpenSSH in
+//! locket's closure (`LOCKET_OPENSSH` at build time), run by its path there. It reads its
+//! configuration from the server's directory and the closure, and nothing under `/etc/ssh`.
 //!
 //! # Authentication
 //!
-//! Each key is a principal's ([`ServerKeys`], [`ClientKeys`]): the host key the key of the host's
-//! component `ssh`, the user key the operator's. The client accepts that host key and no other,
-//! before a user authenticates, so no `known_hosts` exists; it authenticates with the operator's
-//! key, which the host's sshd accepts for each of the host's users.
+//! Each key belongs to a principal ([`ServerKeys`], [`ClientKeys`]): the host key is the key of
+//! the host's component `ssh`, and the user key is the operator's key. The client accepts only
+//! that host key, checked before a user authenticates, so no `known_hosts` file exists. It
+//! authenticates with the operator's key, which the host's sshd accepts for each of the host's
+//! users.
 //!
 //! # Shells and commands
 //!
-//! With no command and a terminal on standard input, the session is a PTY: the local terminal is
-//! raw until the session ends, on every path, its size is followed, and SIGINT, SIGTERM, SIGHUP
-//! and SIGQUIT are sent to the remote process. A command's words reach the host's shell quoted,
-//! and its standard streams carry bytes as they are. [`Exit::code`] is the remote exit status, or
-//! 128 plus the number of the signal that ended the command.
+//! With no command and a terminal on standard input, the session uses a PTY. The local terminal
+//! stays in raw mode until the session ends, on every exit path, its size changes are forwarded,
+//! and SIGINT, SIGTERM, SIGHUP and SIGQUIT are sent to the remote process. A command's words are
+//! quoted for the host's shell, and its standard streams carry bytes unchanged. [`Exit::code`] is
+//! the remote exit status, or 128 plus the number of the signal that terminated the command.
 
 mod error;
 mod keys;
@@ -53,13 +54,13 @@ fn program(name: &str) -> PathBuf {
     Path::new(OPENSSH).join("bin").join(name)
 }
 
-/// Writes `contents` to `path` with `mode` atomically, unless the file already holds them with
-/// that mode.
+/// Atomically writes `contents` to `path` with `mode`, unless the file already contains them
+/// with that mode.
 fn write(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
 
-    // A file that fails to read is written.
+    // If the file cannot be read, it is written.
     if !holds(path, contents, mode).unwrap_or(false) {
         let mut file = atomic_write_file::AtomicWriteFile::open(path)?;
         file.set_permissions(std::fs::Permissions::from_mode(mode))?;
@@ -69,7 +70,7 @@ fn write(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
     Ok(())
 }
 
-/// Returns whether the file at `path` holds `contents` with `mode`.
+/// Returns whether the file at `path` contains `contents` and has `mode`.
 fn holds(path: &Path, contents: &[u8], mode: u32) -> io::Result<bool> {
     use std::io::Read as _;
     use std::os::unix::fs::PermissionsExt as _;
@@ -80,7 +81,8 @@ fn holds(path: &Path, contents: &[u8], mode: u32) -> io::Result<bool> {
     if metadata.permissions().mode() & 0o7777 != mode || metadata.len() != length {
         return Ok(false);
     }
-    // The file may hold a private key: read at most `contents.len()` bytes, zeroized on drop.
+    // The file may contain a private key, so read at most `contents.len()` bytes into a buffer
+    // that is zeroized on drop.
     let mut held = zeroize::Zeroizing::new(Vec::with_capacity(contents.len()));
     file.take(length).read_to_end(&mut held)?;
     Ok(*held == contents)

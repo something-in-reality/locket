@@ -1,33 +1,34 @@
-//! `reverse-proxy`: TLS, certificates, routing by hostname, and the forwarding of a module's
-//! hostname.
+//! `reverse-proxy`: TLS, certificates, routing by hostname, and forwarding of module hostnames.
 //!
-//! On an edge, a host the declaration lists among its `edges`, it listens on the ports of its
-//! settings [`HTTPS`] and [`HTTP`], and on each public port a host's `hostnames` state, on every
-//! address of both families, and serves each connection where the declaration's hostnames send
-//! it ([`routes`]): an app's hostname is terminated and each request handed to the imported
-//! `wasi:http/handler`, which the kernel links to the component the hostname belongs to; a
-//! module's hostname is carried, behind a PROXY protocol header, to the port of its host it
-//! reaches, through the `reverse-proxy` of that host where it is another; the relay's hostname is
-//! passed to the relay. The HTTP port redirects to HTTPS. On every host, its exported
-//! `wasi:http/handler` answers the edge's `CONNECT` of a hostname of its own host ([`connect`]).
+//! On an edge (a host listed in the declaration's `edges`), the component listens on the ports
+//! configured by the settings [`HTTPS`] and [`HTTP`], and on each public port listed in a host's
+//! `hostnames`, on every IPv4 and IPv6 address. It routes each connection by the declaration's
+//! hostnames ([`routes`]). For an app's hostname, TLS is terminated and each request is sent to
+//! the imported `wasi:http/handler`, which the kernel links to the component that owns the
+//! hostname. For a module's hostname, the connection is forwarded behind a PROXY protocol header
+//! to the module's port on its host, through the `reverse-proxy` of that host if it is a
+//! different host. For the relay's hostname, the connection is passed to the relay. The HTTP port
+//! redirects to HTTPS. On every host, the exported `wasi:http/handler` responds to an edge's
+//! `CONNECT` for a hostname of that host ([`connect`]).
 //!
-//! `run` subscribes to `locket:declaration@3`, and once the declaration lists the host among the
-//! edges, follows `locket:certificate@3` and `locket:order@2`. At each change of a topic, and
-//! when the plan's next decision falls due, it decides by [`plan::plan`] over the tables as they
-//! stand, each past every event it appended, and acts: it serves its own certificate of each name
-//! it terminates and the relay's, answers the challenge of every edge's order of a name it
-//! serves, writes the relay's certificate, removes its certificates no name needs, and takes the
-//! order of each name it needs a certificate of by an append conditional on the name's newest
-//! order. An order taken is run by ACME, from the directory of its setting [`ACME`], within
-//! [`ORDERING`](plan::ORDERING): its TLS-ALPN-01 challenge is published, and set ready once this
-//! edge answers it; the certificate issued is published, and the order's end recorded. Each
-//! certificate's key is the component's key named by the certificate's name, which signs
-//! through `locket:identity`; the ACME account's and the relay certificate's are settings
-//! ([`key`]).
+//! `run` subscribes to `locket:declaration@3`, and once the declaration lists the host as an
+//! edge, follows `locket:certificate@3` and `locket:order@2`. On each change of a topic, and when
+//! the plan's next decision is due, it computes [`plan::plan`] over the current tables, each
+//! including every event this edge appended, and applies the result. It serves its own
+//! certificate for each name it terminates and for the relay's name, responds to the challenge of
+//! every edge's order for a name it serves, writes the relay's certificate, removes its
+//! certificates that no name needs, and takes the order for each name that needs a certificate,
+//! by an append conditional on that name's newest order. A taken order is run over ACME, against
+//! the directory configured by the setting [`ACME`], within [`ORDERING`](plan::ORDERING). Its
+//! TLS-ALPN-01 challenge is published and marked ready once this edge responds to it; the issued
+//! certificate is published and the end of the order is recorded. The key of each certificate is
+//! the component's key named by the certificate's name, which signs through `locket:identity`;
+//! the keys of the ACME account and of the relay certificate are settings ([`key`]).
 //!
-//! Where the locket states a relay, the setting [`RELAY`](locket::schema::setting::RELAY), the
-//! edge writes the relay's certificate into its own state directory and answers the relay's
-//! admission on the loopback port of its setting [`RELAY_ACCESS`] ([`relay`]).
+//! If the locket configures a relay, with the setting
+//! [`RELAY`](locket::schema::setting::RELAY), the edge writes the relay's certificate into its
+//! state directory and responds to the relay's admission requests on the loopback port configured
+//! by the setting [`RELAY_ACCESS`] ([`relay`]).
 
 mod acme;
 mod connect;
@@ -73,35 +74,37 @@ use rustls::pki_types::PrivatePkcs8KeyDer;
 use timer::within;
 use tls::Certificates;
 
-/// The setting that holds the URL of the ACME directory certificates are ordered from.
+/// The setting that contains the URL of the ACME directory to order certificates from.
 const ACME: &str = "acme";
 
-/// The setting that holds the port HTTPS is served on: `443`.
+/// The setting that contains the port HTTPS is served on: `443`.
 const HTTPS: &str = "https";
 
-/// The setting that holds the port that redirects to HTTPS: `80`.
+/// The setting that contains the port that redirects to HTTPS: `80`.
 const HTTP: &str = "http";
 
-/// The setting that holds the loopback address the relay serves HTTPS on, to which a connection
-/// for the relay's name is passed: `127.0.0.1:7843`.
+/// The setting that contains the loopback address the relay serves HTTPS on, to which a
+/// connection for the relay's name is passed: `127.0.0.1:7843`.
 const RELAY_HTTPS: &str = "relay-https";
 
-/// The setting that holds the loopback port the relay's admission is answered on: `7844`.
+/// The setting that contains the loopback port on which the relay's admission requests are
+/// answered: `7844`.
 const RELAY_ACCESS: &str = "relay-access";
 
-/// The file of the relay's certificate chain, in the component's state directory.
+/// The file that contains the relay's certificate chain, in the component's state directory.
 const RELAY_CHAIN: &str = "relay-chain.pem";
 
-/// The file of the relay's certificate's private key, in the component's state directory.
+/// The file that contains the private key of the relay's certificate, in the component's state
+/// directory.
 const RELAY_KEY: &str = "relay-key.pem";
 
-/// Why `reverse-proxy` stopped, a connection ended, or an order failed.
+/// The reason `reverse-proxy` stopped, a connection ended, or an order failed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
     /// The host is no longer an edge.
     #[error("host is no longer an edge")]
     Unedged,
-    /// A request of locket failed: a setting, the log, or the declaration.
+    /// A request to locket failed: a setting, the log, or the declaration.
     #[error(transparent)]
     Locket(#[from] locket::schema::Error),
     /// A port cannot be listened on.
@@ -113,14 +116,15 @@ pub(crate) enum Error {
         #[source]
         source: wasip3::sockets::types::ErrorCode,
     },
-    /// A client ended its own connection: it ended or reset it, sent what is no ClientHello, TLS
-    /// or HTTP, presented a name the edge does not serve, or let a deadline pass; or a connection
-    /// carried to a module's port ended, at either end, once both were connected.
+    /// The client ended the connection. It closed or reset it, sent something that is not a
+    /// ClientHello, TLS or HTTP, presented a name the edge does not serve, or missed a deadline;
+    /// or a connection forwarded to a module's port was closed at either end after both sides
+    /// were connected.
     #[error("client closed the connection")]
     Client(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// A connection failed by the edge or its upstream: a module's port or another host
-    /// unreachable or refusing, the handler's response, a key that does not sign in a handshake,
-    /// a PROXY header, or a listener that ended.
+    /// A connection failed on the edge or upstream: a module's port or another host was
+    /// unreachable or rejected it, the handler's response failed, a key failed to sign in a
+    /// handshake, a PROXY header failed, or a listener ended.
     #[error("connection failed")]
     Connection(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The server's TLS cannot be configured, or a certificate chain is not PEM.
@@ -129,7 +133,7 @@ pub(crate) enum Error {
     /// A key does not sign for a certificate.
     #[error("certificate rejected")]
     Unsigned(#[source] rustls::Error),
-    /// A step of an order failed: the directory, the challenge, the request, its deadline.
+    /// A step of an order failed: the directory, the challenge, the request, or its deadline.
     #[error("{step} failed")]
     Order {
         /// The step.
@@ -138,14 +142,14 @@ pub(crate) enum Error {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// Another edge took the name of an order of this edge's, whose lease ended.
+    /// Another edge took over the name of an order of this edge after the order's lease ended.
     #[error("another edge took the order for {0}")]
     Taken(Hostname),
 }
 
 impl Error {
-    /// Returns whether what failed may succeed if done again as it is: a request of locket that
-    /// may, or a port another socket holds.
+    /// Returns whether the operation may succeed if retried unchanged: a transient request to
+    /// locket, or a port in use by another socket.
     pub(crate) fn is_transient(&self) -> bool {
         use wasip3::sockets::types::ErrorCode;
         match self {
@@ -166,7 +170,7 @@ impl Error {
     }
 }
 
-/// Returns the closure that makes an [`Error::Order`] of `step` from its cause.
+/// Returns a closure that creates an [`Error::Order`] for `step` from its cause.
 pub(crate) fn order<E>(step: &'static str) -> impl Fn(E) -> Error
 where
     E: std::error::Error + Send + Sync + 'static,
@@ -186,7 +190,7 @@ struct Settings {
     locket: Id<Locket>,
     acme: String,
     ports: Ports,
-    /// The locket's relay, where it states one.
+    /// The locket's relay, if one is configured.
     relay: Option<Relay>,
 }
 
@@ -214,7 +218,7 @@ impl Settings {
     }
 }
 
-/// Returns the wall clock's time, in milliseconds since the Unix epoch, as the log's times are.
+/// Returns the wall-clock time in milliseconds since the Unix epoch, the unit of the log's times.
 fn now() -> u64 {
     let now = system_clock::now();
     let seconds = u64::try_from(now.seconds).unwrap_or(0);
@@ -236,8 +240,8 @@ impl run::Guest for ReverseProxy {
 }
 
 impl handler::Guest for ReverseProxy {
-    /// Answers the edge's `CONNECT` of a name of this host ([`connect::answer`]), as the newest
-    /// declaration `run` read states it.
+    /// Responds to an edge's `CONNECT` for a name of this host ([`connect::answer`]), according
+    /// to the newest declaration read by `run`.
     async fn handle(request: Request) -> Result<Response, ErrorCode> {
         let host: Name = setting(locket::schema::setting::HOST)
             .map_err(|error| ErrorCode::InternalError(Some(error.to_string())))?;
@@ -245,9 +249,9 @@ impl handler::Guest for ReverseProxy {
     }
 }
 
-/// Subscribes to the declaration and waits until it lists this host among the edges, then
-/// follows the certificates and the orders, serves the edge's ports and converges until a
-/// listener ends, a subscription ends, or the host is no longer an edge.
+/// Subscribes to the declaration and waits until it lists this host as an edge, then follows the
+/// certificates and orders, serves the edge's ports, and reconciles until a listener ends, a
+/// subscription ends, or the host is no longer an edge.
 async fn serve() -> Result<Infallible, Error> {
     let settings = Settings::read()?;
     let mut declarations = locket::declarations().await?;
@@ -302,9 +306,9 @@ fn edges(declaration: &Declaration, host: &Name) -> bool {
     declaration.edges.contains(host)
 }
 
-/// The edge's controller: it converges the edge's routes, its TLS, the relay's certificate and
-/// admission, and its certificates on the declaration and the topics, as [`plan::plan`]
-/// decides. What it holds besides is what it made, not what it decides from.
+/// The edge's controller. It reconciles the edge's routes, its TLS, the relay's certificate and
+/// admission, and its certificates with the declaration and the topics, as [`plan::plan`]
+/// decides. Its other fields record what it has created; they are not inputs to the plan.
 #[derive(Debug)]
 struct Controller {
     /// The host the edge runs on, whose certificates it serves and orders.
@@ -318,24 +322,24 @@ struct Controller {
     written: RefCell<Option<String>>,
     edge: Rc<Edge>,
     certificates: Arc<Certificates>,
-    /// The account at the directory, once made.
+    /// The account at the directory, once created.
     account: RefCell<Option<Rc<Acme>>>,
-    /// The newest offset of the certificates' topic this edge appended or was refused at.
+    /// The newest offset in the certificates topic at which this edge appended or was rejected.
     certified: Cell<Option<Offset>>,
-    /// The newest offset of the orders' topic this edge appended or was refused at.
+    /// The newest offset in the orders topic at which this edge appended or was rejected.
     ordered: Cell<Option<Offset>>,
-    /// The end of the orders' table whose challenges the edge answers.
+    /// The end of the orders table whose challenges the edge responds to.
     answered: watch::Sender<Offset>,
 }
 
 impl Controller {
-    /// Converges at each declaration of `declarations`, at each change of `certified` and
-    /// `ordered`, and when the plan's next decision falls due; each time over tables that hold
+    /// Reconciles on each declaration from `declarations`, on each change of `certified` and
+    /// `ordered`, and when the plan's next decision is due; each time over tables that contain
     /// every offset this edge appended to them.
     ///
     /// # Errors
     ///
-    /// Returns the error that ended a subscription, an append refused, and [`Error::Unedged`]
+    /// Returns the error that ended a subscription, a rejected append, or [`Error::Unedged`]
     /// once the host is no longer an edge.
     async fn reconcile(
         self: Rc<Self>,
@@ -367,15 +371,15 @@ impl Controller {
         }
     }
 
-    /// Routes the edge's ports by the newest declaration, serves its certificates and answers
-    /// the challenges [`plan::plan`] names, writes the relay's certificate, removes the
-    /// certificates no name needs, and takes each order due, running each taken as a task of its
-    /// own. Returns when the plan's next decision falls due.
+    /// Routes the edge's ports by the newest declaration, serves the certificates and responds to
+    /// the challenges listed by [`plan::plan`], writes the relay's certificate, removes the
+    /// certificates that no name needs, and takes each due order, running each taken order as a
+    /// separate task. Returns the time at which the plan's next decision is due.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unedged`] where the declaration no longer lists the host among the
-    /// edges, and an append the log refuses.
+    /// Returns [`Error::Unedged`] if the declaration no longer lists the host as an edge, and an
+    /// error if the log rejects an append.
     async fn round(
         self: &Rc<Self>,
         certificates: &locket::schema::log::Table<Certificate>,
@@ -432,13 +436,13 @@ impl Controller {
         Ok(plan.wake)
     }
 
-    /// Appends by `put`, again after each failure that may pass, and records the offset it was
-    /// appended at, or the offset of the newest event of its key where its condition did not
-    /// hold, in `appended`: the next round is over a table that holds it.
+    /// Appends by calling `put`, retrying after each transient failure, and records in
+    /// `appended` the offset of the append, or the offset of the newest event of its key if its
+    /// condition did not hold, so the next round reads a table that contains it.
     ///
     /// # Errors
     ///
-    /// Returns the failure that does not pass.
+    /// Returns the first failure that is not transient.
     async fn append<F, A>(
         &self,
         appended: &Cell<Option<Offset>>,
@@ -459,7 +463,7 @@ impl Controller {
         Ok(put)
     }
 
-    /// Writes the relay's certificate `chain` where it is not the one last written.
+    /// Writes the relay's certificate `chain` if it differs from the one last written.
     async fn write(&self, chain: String) -> Result<(), Error> {
         if self.written.borrow().as_ref() == Some(&chain) {
             return Ok(());
@@ -470,8 +474,8 @@ impl Controller {
     }
 
     /// Runs `taken`, the order this edge took at `offset`, within
-    /// [`ORDERING`](plan::ORDERING); publishes the certificate issued, and records how the
-    /// order ended while the name's newest order is this one's.
+    /// [`ORDERING`](plan::ORDERING). Publishes the issued certificate, and records how the order
+    /// ended if it is still the name's newest order.
     async fn obtain(self: Rc<Self>, taken: Order, offset: Offset) {
         let name = taken.name.clone();
         let mut held = offset;
@@ -500,14 +504,14 @@ impl Controller {
         }
     }
 
-    /// Orders the certificate of `taken`'s name, the order of this edge's whose newest event is
-    /// at `held`: begins it at the directory, publishes its challenge, and once this edge answers
-    /// it, finishes it. Returns the chain issued.
+    /// Orders the certificate for the name of `taken`, an order of this edge whose newest event
+    /// is at `held`. Begins the order at the directory, publishes its challenge, and finishes the
+    /// order once this edge responds to the challenge. Returns the issued chain.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Taken`] where the name's newest order is another's, and the error of a
-    /// step that failed.
+    /// Returns [`Error::Taken`] if the name's newest order belongs to another edge, and the error
+    /// of any step that failed.
     async fn order(&self, taken: &Order, held: &mut Offset) -> Result<String, Error> {
         let name = &taken.name;
         let pending = self.account().await?.order(name).await?;
@@ -534,11 +538,11 @@ impl Controller {
         }
     }
 
-    /// Publishes this edge's certificate `chain` of `name`.
+    /// Publishes this edge's certificate `chain` for `name`.
     ///
     /// # Errors
     ///
-    /// Returns an append the log refuses.
+    /// Returns an error if the log rejects the append.
     async fn publish(&self, name: &Hostname, chain: String) -> Result<(), Error> {
         let certificate = Certificate {
             host: self.host.clone(),
@@ -552,12 +556,12 @@ impl Controller {
         published.await.map(drop)
     }
 
-    /// Returns whether `name` is the relay's, whose certificate's key is held as a setting.
+    /// Returns whether `name` is the relay's name, whose certificate key is stored in a setting.
     fn relays(&self, name: &str) -> bool {
         (self.relay.as_ref()).is_some_and(|relay| relay.name.eq_ignore_ascii_case(name))
     }
 
-    /// Returns the account at the ACME directory, made the first time.
+    /// Returns the account at the ACME directory, creating it on the first call.
     async fn account(&self) -> Result<Rc<Acme>, Error> {
         if let Some(account) = self.account.borrow().clone() {
             return Ok(account);
@@ -593,7 +597,7 @@ mod bindings {
             "locket:identity/identity@1.0.0": generate,
         },
         // rustls and rcgen sign synchronously, within the async tasks of `wasi:cli/run` and
-        // `wasi:http/handler`: the call blocks the task until the kernel answers. `locket`'s
+        // `wasi:http/handler`: the call blocks the task until the kernel responds. `locket`'s
         // binding of `locket:identity` is async, so the component binds `key` and `sign` itself.
         sync: [
             "import:locket:identity/identity@1.0.0#key",

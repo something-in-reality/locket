@@ -1,8 +1,8 @@
-//! Requests through `wasi:http/client`, to the hosts the component is granted.
+//! Requests through `wasi:http/client` to the hosts that the component has grants for.
 //!
-//! [`send`] sends a request with [`USER_AGENT`] and returns its response with the whole body. A
-//! request `wasi:http` does not send is refused where its host is not granted, and is to be sent
-//! again otherwise.
+//! [`send`] sends a request with [`USER_AGENT`] and returns its response with the whole body. If
+//! `wasi:http` does not send a request, the request is rejected if the component has no grant for
+//! its host, and should be sent again otherwise.
 
 use ::http::{HeaderValue, Request, Response, header};
 use bytes::Bytes;
@@ -19,8 +19,8 @@ pub const USER_AGENT: &str = concat!("locket/", env!("CARGO_PKG_VERSION"));
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] where its host is not granted or it cannot be sent as it is, and
-/// [`Error::Retry`] where the host does not answer.
+/// Returns [`Error::Reject`] if the component has no grant for the request's host or the request
+/// is invalid, and [`Error::Retry`] if the host does not respond.
 pub async fn send(mut request: Request<Bytes>) -> Result<Response<Bytes>> {
     let host = request.uri().host().unwrap_or_default().to_owned();
     request
@@ -36,8 +36,9 @@ pub async fn send(mut request: Request<Bytes>) -> Result<Response<Bytes>> {
     Ok(Response::from_parts(parts, body))
 }
 
-/// Returns the error of a request to `host` that `wasi:http` did not send, or whose response did
-/// not arrive whole: refused where the host is not granted, and to be sent again otherwise.
+/// Returns the error for a request to `host` that `wasi:http` did not send, or whose response
+/// did not arrive complete: [`Error::Reject`] if the component has no grant for the host, and
+/// [`Error::Retry`] otherwise.
 fn unsent(host: &str, code: &ErrorCode) -> Error {
     match code {
         ErrorCode::HttpRequestDenied => {

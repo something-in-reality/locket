@@ -1,10 +1,11 @@
-//! `github`: holds each GitHub owner the locket states to its file.
+//! `github`: keeps each GitHub owner the locket configures in line with its file.
 //!
-//! It exports `locket:account/provider`. An account is an owner, a user or an organization,
-//! `accounts/github/<login>.toml`, which states the organization's settings, its members, and its
-//! repositories. It reaches GitHub's REST API through `wasi:http/client`, granted the hosts `component.toml` states,
-//! with its setting [`TOKEN`], a personal access token that reaches every owner the locket
-//! states. A rate limit is answered `retry`.
+//! The component exports `locket:account/provider`. An account is an owner, either a user or an
+//! organization, with the file `accounts/github/<login>.toml`, which configures the
+//! organization's settings, its members, and its repositories. The component calls GitHub's REST
+//! API through `wasi:http/client`, which is granted the hosts listed in `component.toml`. It
+//! authenticates with the setting [`TOKEN`], a personal access token with access to every owner
+//! the locket declares. A rate limit results in `retry`.
 
 use bindings::exports::locket::account::provider::Guest;
 use locket::component::types;
@@ -19,10 +20,10 @@ mod file;
 mod owner;
 mod wire;
 
-/// The setting that holds the token.
+/// The setting that contains the token.
 pub(crate) const TOKEN: &str = "token";
 
-/// The component: it exports `locket:account/provider`.
+/// The component, which exports `locket:account/provider`.
 struct Component;
 
 impl Guest for Component {
@@ -41,7 +42,7 @@ impl Guest for Component {
     }
 }
 
-/// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Component`].
+/// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Component`].
 mod bindings {
     #![allow(unsafe_code)]
 

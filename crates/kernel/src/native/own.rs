@@ -1,7 +1,7 @@
-//! The native component `kernel`: the requests it handles, [`Declare`] and [`Declared`]; and
-//! its own work with the log: each newer declaration published on `locket:declaration` applied,
-//! and, on a host, the kernel's status, with the addresses its endpoint holds, and its
-//! components' diagnostics published.
+//! The native component `kernel`: the requests it handles, [`Declare`] and [`Declared`], and its
+//! own work with the log. It applies each newer declaration published on `locket:declaration`,
+//! and on a host it publishes the kernel's status, including its endpoint's addresses, and its
+//! components' diagnostics.
 
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -22,23 +22,24 @@ use crate::inner::Inner;
 use crate::wire::Head;
 use crate::{Message, message};
 
-/// How often a host's kernel publishes its status while nothing changes.
+/// The interval at which a host's kernel publishes its status while nothing changes.
 const STATUS: Duration = Duration::from_secs(60);
 
-/// The waits after each failure in a row: from a second, doubled, up to a minute, without end.
+/// The waits after consecutive failures: starting at one second, doubling up to one minute, with
+/// no limit on the number of retries.
 const WAITS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_secs(1))
     .with_max_delay(Duration::from_secs(60))
     .without_max_times();
 
-/// Answers `message`, the values of `request` to `kernel`: applies the declaration [`Declare`]
-/// hands it and answers the IP addresses its endpoint holds, or answers [`Declared`] with the
-/// one it keeps.
+/// Handles `message`, the values of `request` to `kernel`. For [`Declare`], applies the
+/// declaration it contains and responds with the IP addresses of the kernel's endpoint. For
+/// [`Declared`], responds with the declaration the kernel has stored.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] where the request is neither, its values are not its type's, or the
-/// declaration does not apply.
+/// Returns [`Error::Reject`] if the request is neither, if its values do not decode as the
+/// request's type, or if the declaration cannot be applied.
 pub(crate) fn handle(inner: &Inner, request: &Head, message: Message) -> Result<Message> {
     if request.interface != Declare::INTERFACE {
         return Err(Error::Reject(format!(
@@ -61,10 +62,10 @@ pub(crate) fn handle(inner: &Inner, request: &Head, message: Message) -> Result<
     }
 }
 
-/// Applies each newer declaration published on `locket:declaration` to `inner`, as `log`, the
-/// kernel's, reads it: the newest, then each as it is published. Subscribes again where the log
-/// refuses the reading, with backoff, or once the kernel applies another declaration, as
-/// `declarations` tells. Returns once the kernel is dropped.
+/// Applies to `inner` each newer declaration published on `locket:declaration`, as read from
+/// `log`, the kernel's log: first the newest, then each one as it is published. Subscribes again,
+/// with backoff, if the log rejects the subscription, or once the kernel applies another
+/// declaration, as reported by `declarations`. Returns once the kernel is dropped.
 pub(crate) async fn read(
     inner: Weak<Inner>,
     log: Log,
@@ -118,7 +119,7 @@ pub(crate) async fn read(
     }
 }
 
-/// Hands `inner` the declaration `event` holds, where it holds one.
+/// Applies the declaration in `event` to `inner`, if the event contains one.
 fn apply(inner: &Weak<Inner>, event: Record) {
     let signed = event.value;
     if let Some(Ok(signed)) = signed.as_deref().map(schema::decode::<Signed>)
@@ -129,13 +130,12 @@ fn apply(inner: &Weak<Inner>, event: Record) {
     }
 }
 
-/// Publishes the status of `inner` on `locket:status` as `log`'s author wherever the log's
-/// newest status of its host is not what it runs: at its start, at each change of what it runs,
-/// which `changed` is notified of, at each change of the addresses its endpoint holds or of the
-/// state of `log`'s store, and at
-/// each event of its host's the log holds after, which it reads as a subscription to its host's
-/// key; again with backoff while publishing fails; and every [`STATUS`]. Returns once the kernel
-/// stops or is dropped.
+/// Publishes the status of `inner` on `locket:status`, as `log`'s author, whenever the log's
+/// latest status for the host differs from the kernel's current status. It checks at start, at
+/// each change to what the kernel runs (signaled through `changed`), at each change to the
+/// endpoint's addresses or to the state of `log`'s store, and at each later event for the host in
+/// the log, which it reads by subscribing to the host's key. While publishing fails, it retries
+/// with backoff. It also publishes every [`STATUS`]. Returns once the kernel stops or is dropped.
 pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, log: Log) {
     let Some((mut readdressed, mut store)) = inner.upgrade().map(|inner| {
         let readdressed = inner.endpoint.watch_addresses();
@@ -195,15 +195,15 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, log
     }
 }
 
-/// Returns the status of the kernel `inner`, while it runs.
+/// Returns the status of the kernel `inner`, or `None` if it has stopped or been dropped.
 fn running(inner: &Weak<Inner>) -> Option<Status> {
     let inner = inner.upgrade().filter(|inner| !inner.is_stopped())?;
     Some(inner.status())
 }
 
-/// Folds `host`'s statuses on `statuses` into `logged` to the next bookmark: from the topic as
-/// it stands where `logged` holds none. Cancel safe: a subscription dropped before it is folded
-/// is made again.
+/// Folds `host`'s statuses on `statuses` into `logged` up to the next bookmark. If `logged` is
+/// `None`, starts from the topic's current state. Cancel safe: a subscription dropped before it
+/// is folded is created again.
 async fn follow(
     statuses: &Topic<Status, Log>,
     host: &Name,
@@ -218,8 +218,8 @@ async fn follow(
     }
 }
 
-/// Returns whether the newest status of `status`'s host the log holds is `status`: the newer of
-/// its event `logged` folds and the one `published` appended, with its offset.
+/// Returns whether the log's latest status for `status`'s host equals `status`. The latest is the
+/// newer, by offset, of the host's event folded in `logged` and the status `published` appended.
 fn holds(
     logged: Option<&Table<Status>>,
     published: Option<&(Offset, Status)>,
@@ -235,7 +235,7 @@ fn holds(
     newest.is_some_and(|(_, newest)| newest == status)
 }
 
-/// Publishes each diagnostic `lines` carries on `locket:diagnostic` as `log`'s author.
+/// Publishes each diagnostic received from `lines` on `locket:diagnostic`, as `log`'s author.
 pub(crate) async fn publish_diagnostics(mut lines: mpsc::Receiver<Diagnostic>, log: Log) {
     let diagnostics = log.topic::<Diagnostic>();
     while let Some(diagnostic) = lines.recv().await {

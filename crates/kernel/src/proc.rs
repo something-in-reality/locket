@@ -1,10 +1,10 @@
-//! [`Proc`]: the host's programs; and the native component `proc`, which serves
-//! `locket:proc/proc` to a component, running the programs its grant names.
+//! [`Proc`]: the host's programs. Also the native component `proc`, which provides
+//! `locket:proc/proc` to a component and runs the programs listed in its grant.
 //!
-//! A program runs with the environment the command states and the kernel's `PATH`, its standard
-//! input fed from the component's stream, and its standard output, standard error and exit
-//! status handed back as two streams and a future. Native code pipes a program the same way
-//! ([`Process::output`]).
+//! A program runs with the environment specified by the command and the kernel's `PATH`. Its
+//! standard input is read from the component's stream, and its standard output, standard error
+//! and exit status are returned as two streams and a future. Native code connects a program the
+//! same way ([`Process::output`]).
 
 use std::fmt;
 use std::io;
@@ -35,7 +35,8 @@ pub trait Proc: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returns the error of a program that does not start: one not found, or not executable.
+    /// Returns an error if the program fails to start, for example because it is not found or
+    /// not executable.
     fn spawn(&self, command: Command) -> io::Result<Process>;
 }
 
@@ -45,24 +46,24 @@ impl<P: Proc + ?Sized> Proc for Arc<P> {
     }
 }
 
-/// A program started.
+/// A started program.
 pub struct Process {
-    /// Its standard input, closed when dropped.
+    /// The standard input, closed when dropped.
     pub stdin: Pin<Box<dyn AsyncWrite + Send>>,
-    /// Its standard output.
+    /// The standard output.
     pub stdout: Pin<Box<dyn AsyncRead + Send>>,
-    /// Its standard error.
+    /// The standard error.
     pub stderr: Pin<Box<dyn AsyncRead + Send>>,
-    /// Its exit status, once it exits: its code, or 128 and the number of the signal that ended
-    /// it.
+    /// The exit status, once the program exits: its exit code, or 128 plus the number of the
+    /// signal that terminated it.
     pub status: BoxFuture<'static, io::Result<i32>>,
 }
 
 impl Process {
-    /// Feeds the program `input` and returns its standard output, which ends with an error where
-    /// the program exits other than with status 0. Each line of its standard error is logged at
-    /// debug level, in the current span. The program is ended where the output is dropped
-    /// unread, as its status is.
+    /// Writes `input` to the program and returns its standard output, which ends with an error
+    /// if the program exits with a status other than 0. Each line of its standard error is logged
+    /// at debug level in the current span. If the output is dropped unread, the program is
+    /// terminated, because its status is dropped with it.
     pub fn output(
         self,
         input: BoxStream<'static, schema::Result<Bytes>>,
@@ -74,7 +75,7 @@ impl Process {
             status,
         } = self;
         let fed = async move {
-            // An input that ends with an error closes standard input as its end does.
+            // If the input ends with an error, standard input is closed as if the input ended.
             let mut input = tokio_util::io::StreamReader::new(input.map_err(io::Error::other));
             if let Err(error) = tokio::io::copy(&mut input, &mut stdin).await {
                 tracing::debug!(%error, "input ended");
@@ -93,8 +94,8 @@ impl Process {
     }
 }
 
-/// Returns the error a program's output ends with after its last byte, from its exit status:
-/// none for status 0.
+/// Returns the error that a program's output ends with after its last byte, based on its exit
+/// status, or `None` for status 0.
 fn exited(status: io::Result<i32>) -> Option<Error> {
     match status {
         Ok(0) => None,
@@ -105,7 +106,7 @@ fn exited(status: io::Result<i32>) -> Option<Error> {
     }
 }
 
-/// Returns the bytes `read` reads, to its end or its first error.
+/// Returns the bytes read from `read`, up to its end or its first error.
 fn chunks(read: Pin<Box<dyn AsyncRead + Send>>) -> BoxStream<'static, schema::Result<Bytes>> {
     let chunks = ReaderStream::new(read).map_err(|error| Error::Retry(error.to_string()));
     Box::pin(chunks)
@@ -117,7 +118,7 @@ impl fmt::Debug for Process {
     }
 }
 
-/// The host's programs, through `tokio::process`. A program is killed once its status is
+/// The host's programs, run through `tokio::process`. A program is killed once its status is
 /// dropped.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemProc;
@@ -152,8 +153,8 @@ impl Proc for SystemProc {
     }
 }
 
-/// Returns the exit status of `status` as a shell reports it: its code, or 128 and the signal
-/// that ended it.
+/// Returns `status` as a shell reports it: the exit code, or 128 plus the number of the signal
+/// that terminated the process.
 fn exit_code(status: std::process::ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt as _;
     status
@@ -162,10 +163,11 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
         .expect("a process ends by a code or a signal")
 }
 
-/// What `run` returns.
+/// The return type of `run`.
 type Ran = Result<(StreamReader<u8>, StreamReader<u8>, FutureReader<i32>), Failed>;
 
-/// What `proc` holds for one importer: the programs its grant names, and the host's programs.
+/// The state `proc` keeps for one importer: the programs listed in its grant, and the host's
+/// programs.
 #[derive(Clone)]
 pub(crate) struct Granted {
     programs: Arc<[String]>,
@@ -173,7 +175,7 @@ pub(crate) struct Granted {
 }
 
 impl Granted {
-    /// Returns what `proc` holds for an importer granted `programs`, run through `proc`.
+    /// Returns the state for an importer granted `programs`, which are run through `proc`.
     pub(crate) fn new(programs: &[String], proc: Arc<dyn Proc>) -> Granted {
         Granted {
             programs: programs.into(),
@@ -182,16 +184,16 @@ impl Granted {
     }
 }
 
-/// Defines `locket:proc/proc` in `linker`, over what `proc` holds for each importer.
+/// Defines `locket:proc/proc` in `linker`, backed by the [`Granted`] state of each importer.
 ///
 /// # Errors
 ///
-/// Returns wasmtime's error where `linker` defines the interface already.
+/// Returns wasmtime's error if `linker` already defines the interface.
 pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> {
     bindings::proc::proc::add_to_linker::<State, Programs>(linker, |state: &mut State| &state.proc)
 }
 
-/// `locket:proc/proc` as bindgen links it: over what `proc` holds for the importer.
+/// `locket:proc/proc` as linked by bindgen, backed by the importer's [`Granted`] state.
 struct Programs;
 
 impl HasData for Programs {
@@ -211,12 +213,12 @@ impl<T> bindings::proc::proc::HostWithStore<T> for Programs {
     }
 }
 
-/// Runs `command` through `proc` where `granted` names its program, its standard input written
-/// from `stdin` as the guest writes it.
+/// Runs `command` through `proc` if `granted` lists its program, writing to its standard input
+/// what the guest writes to `stdin`.
 ///
 /// # Errors
 ///
-/// Returns an error where the streams cannot be made in the store.
+/// Returns an error if the streams cannot be created in the store.
 fn run<T>(
     accessor: &Accessor<T, Programs>,
     granted: &Granted,
@@ -248,7 +250,8 @@ fn run<T>(
     })
 }
 
-/// Returns a stream of `store` of the bytes `read` reads, to its end or its first error.
+/// Returns a stream of `store` that yields the bytes read from `read`, up to its end or its
+/// first error.
 fn reader(
     mut store: impl AsContextMut,
     read: Pin<Box<dyn AsyncRead + Send>>,

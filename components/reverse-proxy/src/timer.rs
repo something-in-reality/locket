@@ -1,5 +1,5 @@
-//! Time on `wasi:clocks`: hyper's [`Timer`] of a connection's deadlines, and [`within`], a
-//! future's deadline.
+//! Timers on `wasi:clocks`: a hyper [`Timer`] for connection deadlines, and [`within`], which
+//! applies a deadline to a future.
 
 use std::future::Future;
 use std::pin::{Pin, pin};
@@ -24,8 +24,8 @@ impl Timer for Clock {
     }
 }
 
-/// A wait of `wasi:clocks`, as a task of the component's: hyper asks for a `Send` and `Sync`
-/// future, which a wait of the component's is not. Dropped, it ends its task.
+/// A `wasi:clocks` sleep that runs as a task of the component, because hyper requires a `Send`
+/// and `Sync` future and the component's sleep is neither. Dropping it aborts the task.
 #[derive(Debug)]
 struct Alarm {
     rung: oneshot::Receiver<()>,
@@ -33,7 +33,7 @@ struct Alarm {
 }
 
 impl Alarm {
-    /// Returns the wait of `duration`.
+    /// Creates a sleep of `duration`.
     fn new(duration: Duration) -> Alarm {
         let (ring, rung) = oneshot::channel();
         let (task, registration) = AbortHandle::new_pair();
@@ -70,11 +70,11 @@ impl Drop for Alarm {
 #[error("timed out after {0:?}")]
 pub(crate) struct Elapsed(pub(crate) Duration);
 
-/// Returns what `future` returns, where it returns within `duration`.
+/// Returns the output of `future` if it completes within `duration`.
 ///
 /// # Errors
 ///
-/// Returns [`Elapsed`] where `duration` passes first; `future` is dropped.
+/// Returns [`Elapsed`] if `duration` passes first, and drops `future`.
 pub(crate) async fn within<F: Future>(duration: Duration, future: F) -> Result<F::Output, Elapsed> {
     let (future, passed) = (pin!(future), pin!(locket::sleep(duration)));
     match futures::future::select(future, passed).await {

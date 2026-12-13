@@ -1,4 +1,4 @@
-//! [`TopicName`], the name an event is published under, and [`Retention`], what a topic keeps.
+//! [`TopicName`], the name an event is published under, and [`Retention`], a topic's retention.
 
 use std::borrow::{Borrow, Cow};
 use std::fmt;
@@ -13,16 +13,16 @@ use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::ParseError;
 
-/// The longest topic, in bytes: with the prefix of its keyspace in the log's store,
-/// `<generation>.topic.`, fjall's 255.
+/// The maximum length of a topic, in bytes, so that the topic with its keyspace prefix in the
+/// log's store, `<generation>.topic.`, fits within fjall's limit of 255.
 const MAX_TOPIC: usize = 228;
 
-/// A topic: a WIT package's name, `namespace:name`, with its major version where it has one, as
+/// A topic: a WIT package name, `namespace:name`, with its major version if it has one, such as
 /// `locket:status` or `locket:build@1`, at most 228 bytes. A container is a topic.
 ///
-/// Each of the namespace and the name is a WIT label: words of lowercase letters and digits, each
-/// beginning with a letter, joined by `-`. It is written and read as its text, and its postcard is
-/// a string's. Deserializing parses.
+/// The namespace and the name are each a WIT label: words of lowercase letters and digits, each
+/// starting with a letter, joined by `-`. A topic is written and read as its text, and encoded in
+/// postcard as a string. Deserializing parses the text.
 ///
 /// # Examples
 ///
@@ -47,21 +47,21 @@ impl TopicName {
     ///
     /// # Panics
     ///
-    /// Panics where `name` is not a topic: at compile time in a constant.
+    /// Panics if `name` is not a topic. In a constant, this is a compile-time error.
     #[must_use]
     pub const fn from_static(name: &'static str) -> TopicName {
         assert!(is_topic(name.as_bytes()), "a topic is a package's name");
         TopicName(Cow::Borrowed(name))
     }
 
-    /// Returns the topic's text.
+    /// Returns the text of the topic.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-/// Returns whether `bytes` are `namespace:name`, with `@` and a major version where it has one,
+/// Returns whether `bytes` are `namespace:name`, optionally followed by `@` and a major version,
 /// in at most [`MAX_TOPIC`] bytes.
 const fn is_topic(bytes: &[u8]) -> bool {
     if bytes.len() > MAX_TOPIC {
@@ -79,7 +79,7 @@ const fn is_topic(bytes: &[u8]) -> bool {
         && (end == bytes.len() || is_major(bytes, end + 1))
 }
 
-/// Returns the position of the first `byte` of `bytes` from `from`.
+/// Returns the position of the first `byte` in `bytes`, starting at `from`.
 const fn position(bytes: &[u8], byte: u8, from: usize) -> Option<usize> {
     let mut at = from;
     while at < bytes.len() {
@@ -92,7 +92,7 @@ const fn position(bytes: &[u8], byte: u8, from: usize) -> Option<usize> {
 }
 
 /// Returns whether `bytes` from `start` to `end` are a WIT label: words of lowercase letters and
-/// digits, each beginning with a letter, joined by `-`.
+/// digits, each starting with a letter, joined by `-`.
 const fn is_label(bytes: &[u8], start: usize, end: usize) -> bool {
     let (mut at, mut word) = (start, false);
     while at < end {
@@ -108,7 +108,7 @@ const fn is_label(bytes: &[u8], start: usize, end: usize) -> bool {
     word
 }
 
-/// Returns whether `bytes` from `start` are a major version: digits, with no leading zero.
+/// Returns whether `bytes` from `start` are a major version: digits without a leading zero.
 const fn is_major(bytes: &[u8], start: usize) -> bool {
     if start >= bytes.len() || (bytes[start] == b'0' && start + 1 < bytes.len()) {
         return false;
@@ -130,7 +130,7 @@ impl FromStr for TopicName {
     ///
     /// # Errors
     ///
-    /// Returns [`ParseError`] where the text is not a package's name at most 228 bytes long.
+    /// Returns [`ParseError`] if the text is not a package name of at most 228 bytes.
     fn from_str(text: &str) -> Result<TopicName, ParseError> {
         if is_topic(text.as_bytes()) {
             Ok(TopicName(Cow::Owned(text.to_owned())))
@@ -154,8 +154,8 @@ impl AsRef<str> for TopicName {
     }
 }
 
-/// Indexes a `BTreeMap<TopicName, _>` by `&str`. `Eq`, `Ord` and `Hash` agree with `str`'s, as
-/// `Borrow` requires.
+/// Allows indexing a `BTreeMap<TopicName, _>` by `&str`. `Eq`, `Ord` and `Hash` agree with those
+/// of `str`, as `Borrow` requires.
 impl Borrow<str> for TopicName {
     fn borrow(&self) -> &str {
         &self.0
@@ -163,33 +163,33 @@ impl Borrow<str> for TopicName {
 }
 
 impl fmt::Display for TopicName {
-    /// Writes the topic's text.
+    /// Writes the text of the topic.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
 
 impl Schema for TopicName {
-    /// A string's: a topic is written as its text.
+    /// The schema of a string, because a topic is written as its text.
     const SCHEMA: &'static NamedType = String::SCHEMA;
 }
 
-/// How long a topic keeps its events, in Kafka's terms: forever, the events of a retention
-/// period, or, compacted, the newest event of each key. `component.toml` states it as
-/// `retention`, a period or `forever`, or as `compact = true`.
+/// How long a topic keeps its events, in Kafka's terms: forever, for a retention period, or,
+/// with compaction, the latest event of each key. `component.toml` configures it as
+/// `retention`, set to a period or `forever`, or as `compact = true`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Retention {
-    /// Every event, forever.
+    /// Every event is kept forever.
     Forever,
-    /// The newest event of each key, and every event of the empty key: an event of a key is
-    /// removed as a newer event of its key is published.
+    /// The latest event of each key, and every event of the empty key, is kept: an event is
+    /// removed when a newer event with the same key is published.
     Compact,
-    /// The events of the period, in seconds, before the log's time.
+    /// The events within the period, in seconds, before the log's current time are kept.
     Period(u64),
 }
 
 impl fmt::Display for Retention {
-    /// Writes `forever`, `compact`, or the period in seconds, as `2592000s`.
+    /// Writes `forever`, `compact`, or the period in seconds, such as `2592000s`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Retention::Forever => f.write_str("forever"),
@@ -202,8 +202,8 @@ impl fmt::Display for Retention {
 impl FromStr for Retention {
     type Err = ParseError;
 
-    /// Parses the value of `retention`: `forever`, or a period as jiff writes a span:
-    /// `30 days`, `720h`.
+    /// Parses the value of `retention`: `forever`, or a period in jiff's span format, such as
+    /// `30 days` or `720h`.
     ///
     /// # Errors
     ///

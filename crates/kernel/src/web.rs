@@ -1,13 +1,15 @@
-//! `wasi:http` beside a component's exported handler: its imported `wasi:http/handler`, routed
-//! by authority to the component that serves the name ([`Router`]), and `wasi:http/client`, sent
-//! only to the hosts its grant names ([`Client`]).
+//! The parts of `wasi:http` other than a component's exported handler: the imported
+//! `wasi:http/handler`, routed by authority to the component that serves the name ([`Router`]),
+//! and `wasi:http/client`, which sends only to the hosts listed in the grant ([`Client`]).
 //!
-//! Both imports are `wasmtime-wasi-http`'s own `send`, each through its own [`WasiHttpHooks`]:
-//! `send_request` is where a request leaves the component. A request routed by name is a request
-//! like any other: its head is the values of a [`Message`], and its body the message's stream.
+//! Both imports use `wasmtime-wasi-http`'s own `send`, each with its own [`WasiHttpHooks`].
+//! `send_request` is where a request leaves the component. A request routed by name is handled
+//! like any other request: its head is the values of a [`Message`], and its body is the message's
+//! stream.
 //!
-//! A request to the internet, a component's or `object`'s, goes through the kernel's
-//! [`Internet`]: its host is resolved once, and it is sent to an address the host [`reaches`].
+//! A request to the internet, from a component or from `object`, goes through the kernel's
+//! [`Internet`]. Its host is resolved once, and the request is sent to an address that the host
+//! [`reaches`].
 
 use std::future::Future;
 use std::io;
@@ -34,13 +36,13 @@ use crate::inner::Inner;
 use crate::instance::Jobs;
 use crate::state::State;
 
-/// A `wasi:http` request as the kernel hands it on.
+/// A `wasi:http` request as the kernel forwards it.
 pub type HttpRequest = http::Request<WasiBody>;
 
-/// A `wasi:http` response as the kernel hands it back.
+/// A `wasi:http` response as the kernel returns it.
 pub type HttpResponse = http::Response<WasiBody>;
 
-/// What `send_request` answers: the response, and the future of its I/O.
+/// The return type of `send_request`: the response and the future of its I/O.
 type Sent = Box<
     dyn Future<
             Output = Result<
@@ -53,7 +55,7 @@ type Sent = Box<
         > + Send,
 >;
 
-/// The head of a request, as its message's values.
+/// The head of a request, sent as its message's values.
 #[derive(Debug, Serialize, Deserialize)]
 struct Head {
     method: String,
@@ -61,14 +63,14 @@ struct Head {
     headers: Vec<(String, Vec<u8>)>,
 }
 
-/// The head of a response, as its message's values.
+/// The head of a response, sent as its message's values.
 #[derive(Debug, Serialize, Deserialize)]
 struct Status {
     status: u16,
     headers: Vec<(String, Vec<u8>)>,
 }
 
-/// Returns `request` as a message: its head as the values, its body as the stream.
+/// Returns `request` as a message, with its head as the values and its body as the stream.
 pub(crate) fn message_of(request: HttpRequest) -> Message<Vec<u8>> {
     let (parts, body) = request.into_parts();
     let head = Head {
@@ -82,11 +84,11 @@ pub(crate) fn message_of(request: HttpRequest) -> Message<Vec<u8>> {
     }
 }
 
-/// Returns the response `message` carries.
+/// Returns the response contained in `message`.
 ///
 /// # Errors
 ///
-/// Returns [`Error::InternalError`] where it carries none.
+/// Returns [`Error::InternalError`] if `message` does not contain a response.
 pub(crate) fn response_of(message: Message<Vec<u8>>) -> Result<HttpResponse, Error> {
     let invalid = |error: postcard::Error| Error::InternalError(Some(error.to_string()));
     let status: Status = schema::decode(&message.value).map_err(invalid)?;
@@ -96,13 +98,14 @@ pub(crate) fn response_of(message: Message<Vec<u8>>) -> Result<HttpResponse, Err
     Ok(response)
 }
 
-/// Answers the request `message` carries with the exported `wasi:http/handler` of the instance
-/// of `jobs`, where `admits` admits the name its authority states.
+/// Handles the request contained in `message` with the exported `wasi:http/handler` of the
+/// instance of `jobs`, if `admits` returns true for the name in its authority, and returns the
+/// response.
 ///
 /// # Errors
 ///
-/// Returns [`schema::Error::Reject`] where `message` carries no request, or one for a name
-/// `admits` refuses.
+/// Returns [`schema::Error::Reject`] if `message` does not contain a request, or contains one for
+/// a name that `admits` rejects.
 pub(crate) async fn serve(
     jobs: &Jobs,
     message: Message<Vec<u8>>,
@@ -151,13 +154,13 @@ pub(crate) async fn serve(
     })
 }
 
-/// Returns the bytes of `body` as a pipe, which ends with the body's error where it has one.
+/// Returns the bytes of `body` as a pipe, which ends with the body's error if there is one.
 fn pipe(body: WasiBody) -> BoxStream<'static, schema::Result<Bytes>> {
     let chunks = body.into_data_stream();
     Box::pin(chunks.map(|chunk| chunk.map_err(|error| schema::Error::Retry(error.to_string()))))
 }
 
-/// Returns the body of the first of `streams`, empty where there is none.
+/// Returns a body made from the first of `streams`, or an empty body if there is none.
 fn body(streams: Vec<BoxStream<'static, schema::Result<Bytes>>>) -> WasiBody {
     let Some(pipe) = streams.into_iter().next() else {
         return empty();
@@ -178,7 +181,7 @@ fn fields(headers: &HeaderMap) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-/// Returns the headers of `fields`, without those that are no header.
+/// Returns the headers in `fields`, skipping any field that is not a valid header.
 fn header_map(fields: Vec<(String, Vec<u8>)>) -> HeaderMap {
     let header = |(name, value): (String, Vec<u8>)| {
         Some((
@@ -196,8 +199,8 @@ pub(crate) fn status(status: StatusCode) -> HttpResponse {
     response
 }
 
-/// Returns the response to a request a component's handler failed: its status where the error
-/// names one, and `502 Bad Gateway` otherwise.
+/// Returns the response to a request on which a component's handler failed: the status in the
+/// error if it has one, and `502 Bad Gateway` otherwise.
 pub(crate) fn failed(error: &wasmtime::Error) -> HttpResponse {
     match error.downcast_ref::<wasmtime_wasi_http::ErrorResponse>() {
         Some(response) => status(response.status()),
@@ -212,7 +215,7 @@ fn empty() -> WasiBody {
         .boxed_unsync()
 }
 
-/// Returns the `wasi:http` error of a request the kernel could not deliver.
+/// Returns the `wasi:http` error for a request the kernel could not deliver.
 pub(crate) fn unreachable(error: schema::Error) -> Error {
     match error {
         schema::Error::Retry(reason) => {
@@ -226,11 +229,11 @@ pub(crate) fn unreachable(error: schema::Error) -> Error {
     }
 }
 
-/// The hooks of a component's imported `wasi:http/handler`: a request goes to the component
-/// that serves the name its authority states.
+/// The hooks of a component's imported `wasi:http/handler`, which send a request to the
+/// component that serves the name in the request's authority.
 pub(crate) struct Router {
     pub(crate) inner: Weak<Inner>,
-    /// The component that sends.
+    /// The sending component.
     pub(crate) component: Name,
 }
 
@@ -251,22 +254,23 @@ impl WasiHttpHooks for Router {
     }
 }
 
-/// The future of a request's I/O, which ends with the error its connection failed with, if any.
+/// The future of a request's I/O, which completes with the connection's error, if any.
 pub type Io = BoxFuture<'static, Result<(), Error>>;
 
-/// The internet as a kernel reaches it: the addresses a name resolves to, and a request sent over
-/// a connection to an address. Between the two the kernel decides which address a request's host
-/// reaches ([`reaches`]), so a request is sent only to an address the kernel checked.
+/// The kernel's access to the internet: resolving a name to addresses, and sending a request over
+/// a connection to an address. Between these two steps the kernel decides which addresses a
+/// request's host may reach ([`reaches`]), so a request is sent only to an address the kernel
+/// checked.
 pub trait Internet: Send + Sync + 'static {
     /// Returns the addresses the DNS name `name` resolves to.
     ///
     /// # Errors
     ///
-    /// Returns the resolver's error where the name does not resolve.
+    /// Returns the resolver's error if the name does not resolve.
     fn resolve(&self, name: &str) -> BoxFuture<'static, io::Result<Vec<IpAddr>>>;
 
-    /// Sends `request` with `options` over a connection to `address`, verifying TLS by the
-    /// request's host; returns the response and its I/O.
+    /// Sends `request` with `options` over a connection to `address`, verifying TLS against the
+    /// request's host. Returns the response and its I/O.
     ///
     /// # Errors
     ///
@@ -279,9 +283,9 @@ pub trait Internet: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<(HttpResponse, Io), Error>>;
 }
 
-/// Returns whether a connection to `host`, an address or a DNS name a grant states, may be made
-/// to `address`, one `host` resolved to: where `address` is not [`local`], or `host` is `address`
-/// itself.
+/// Returns whether a connection to `host`, an address or a DNS name listed in a grant, may be
+/// made to `address`, an address `host` resolved to. Returns true if `address` is not [`local`],
+/// or if `host` is `address` itself.
 pub(crate) fn reaches(host: &str, address: IpAddr) -> bool {
     let named = host.trim_start_matches('[').trim_end_matches(']');
     let named = named.parse::<IpAddr>().map(|named| named.to_canonical());
@@ -289,15 +293,15 @@ pub(crate) fn reaches(host: &str, address: IpAddr) -> bool {
 }
 
 /// Returns whether `address` is local: an address of the host itself, of the networks it is on,
-/// or of no one host.
+/// or of no single host.
 ///
-/// An IPv4 address is local where it is loopback (`127.0.0.0/8`), private (RFC 1918), link-local
-/// (`169.254.0.0/16`), shared (`100.64.0.0/10`, RFC 6598), of "this network" (`0.0.0.0/8`, the
-/// unspecified address among them), multicast or the broadcast address. An IPv6 address is local
-/// where it is loopback, unspecified, unique local (`fc00::/7`), link-local, multicast, or of
-/// NAT64's local-use prefix (`64:ff9b:1::/48`, RFC 8215); one that embeds an IPv4 address,
-/// IPv4-mapped (`::ffff:0:0/96`), IPv4-compatible (`::/96`) or of NAT64's well-known prefix
-/// (`64:ff9b::/96`, RFC 6052), is local where that address is.
+/// An IPv4 address is local if it is loopback (`127.0.0.0/8`), private (RFC 1918), link-local
+/// (`169.254.0.0/16`), shared (`100.64.0.0/10`, RFC 6598), in "this network" (`0.0.0.0/8`,
+/// which includes the unspecified address), multicast, or the broadcast address. An IPv6 address
+/// is local if it is loopback, unspecified, unique local (`fc00::/7`), link-local, multicast, or
+/// in NAT64's local-use prefix (`64:ff9b:1::/48`, RFC 8215). An IPv6 address that embeds an IPv4
+/// address, as IPv4-mapped (`::ffff:0:0/96`), IPv4-compatible (`::/96`) or in NAT64's well-known
+/// prefix (`64:ff9b::/96`, RFC 6052), is local if the embedded address is.
 pub(crate) fn local(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => local_v4(address),
@@ -326,8 +330,8 @@ fn local_v4(address: Ipv4Addr) -> bool {
         || address.is_broadcast()
 }
 
-/// Returns the IPv4 address `address` embeds, where it is IPv4-mapped, IPv4-compatible (the
-/// loopback and unspecified addresses among them) or of NAT64's well-known prefix.
+/// Returns the IPv4 address embedded in `address`, if `address` is IPv4-mapped, IPv4-compatible
+/// (including the loopback and unspecified addresses) or in NAT64's well-known prefix.
 fn embedded(address: Ipv6Addr) -> Option<Ipv4Addr> {
     const NAT64: [u16; 6] = [0x64, 0xff9b, 0, 0, 0, 0];
     let segments = address.segments();
@@ -338,9 +342,9 @@ fn embedded(address: Ipv6Addr) -> Option<Ipv4Addr> {
     address.to_ipv4()
 }
 
-/// Returns whether `granted`, the authorities an `http` grant states, grant a request to `uri`:
-/// its scheme is `https`, and its host and port are one authority's, either's port 443 where it
-/// states none.
+/// Returns whether `granted`, the authorities listed in an `http` grant, allow a request to
+/// `uri`: its scheme must be `https`, and its host and port must match one of the authorities,
+/// with port 443 used for either side that specifies no port.
 pub(crate) fn grants(granted: &[Authority], uri: &Uri) -> bool {
     let port = |authority: &Authority| authority.port_u16().unwrap_or(443);
     let Some(requested) = uri.authority() else {
@@ -353,15 +357,15 @@ pub(crate) fn grants(granted: &[Authority], uri: &Uri) -> bool {
         })
 }
 
-/// Sends `request` with `options` through `internet`: resolves its host once, where it is a
-/// name, and connects to the first address the host [`reaches`], at the request's port or its
-/// scheme's. Returns the response and its I/O.
+/// Sends `request` with `options` through `internet`. Resolves the host once if it is a name,
+/// and connects to the first address the host [`reaches`], at the request's port or the default
+/// port of its scheme. Returns the response and its I/O.
 ///
 /// # Errors
 ///
-/// Returns [`Error::HttpRequestUriInvalid`] where the request names no host,
-/// [`Error::DnsError`] where its host does not resolve, [`Error::DestinationIpProhibited`] where
-/// it reaches none of the addresses it resolves to, and the internet's error otherwise.
+/// Returns [`Error::HttpRequestUriInvalid`] if the request has no host, [`Error::DnsError`] if
+/// the host does not resolve, [`Error::DestinationIpProhibited`] if the host reaches none of the
+/// addresses it resolves to, and the internet's error otherwise.
 pub(crate) async fn send(
     internet: Arc<dyn Internet>,
     request: HttpRequest,
@@ -391,12 +395,12 @@ pub(crate) async fn send(
         .await
 }
 
-/// Sends `request` through `internet` ([`send`]), and returns the response; the request's I/O is
-/// driven by a task of its own until it ends.
+/// Sends `request` through `internet` ([`send`]) and returns the response. The request's I/O is
+/// driven by a separate task until it ends.
 ///
 /// # Errors
 ///
-/// Returns [`send`]'s error where the request is not answered.
+/// Returns [`send`]'s error if no response is received.
 pub(crate) async fn fetch(
     internet: Arc<dyn Internet>,
     request: HttpRequest,
@@ -410,12 +414,12 @@ pub(crate) async fn fetch(
     Ok(response)
 }
 
-/// The hooks of a component's `wasi:http/client`: a request goes where its grant [`grants`] it,
-/// through the kernel's [`Internet`] ([`send`]), and is denied otherwise.
+/// The hooks of a component's `wasi:http/client`. A request is sent through the kernel's
+/// [`Internet`] ([`send`]) if the component's grant allows it ([`grants`]), and denied otherwise.
 pub(crate) struct Client {
-    /// The authorities the component's `http` grant states.
+    /// The authorities listed in the component's `http` grant.
     pub(crate) granted: Vec<Authority>,
-    /// What a request is sent through.
+    /// The internet that requests are sent through.
     pub(crate) internet: Arc<dyn Internet>,
 }
 
@@ -438,8 +442,8 @@ impl WasiHttpHooks for Client {
     }
 }
 
-/// Defines `handle` of the import `import`, a version of `wasi:http/handler`, in `linker`:
-/// `wasmtime-wasi-http`'s client `send`, through [`State::routed`], whose hooks are the
+/// Defines `handle` of the import `import`, a version of `wasi:http/handler`, in `linker`. It
+/// calls `wasmtime-wasi-http`'s client `send` through [`State::routed`], whose hooks are the
 /// [`Router`].
 pub(crate) fn add_handler_to_linker(
     linker: &mut Linker<State>,

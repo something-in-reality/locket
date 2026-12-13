@@ -1,7 +1,7 @@
-//! What the hosts publish on the log, as a person reads it: each host's [`Standing`] toward the
-//! declaration, from its kernel's status, its switch and its builder's builds; `status`, which
-//! shows it once or as it changes; a deploy's [`follow`], which shows each change until every
-//! host stands; and `logs`, the lines a host's components wrote to standard error.
+//! Displays what the hosts publish on the log. [`Standing`] is a host's progress toward the
+//! declaration, computed from its kernel's status, its switch and its builder's builds. `status`
+//! shows it once or on every change. A deploy's [`follow`] shows each change until every host
+//! has finished. `logs` prints the lines a host's components wrote to standard error.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -25,35 +25,35 @@ use crate::line::Line;
 use crate::operator::{Within, reached};
 use crate::{Exit, Machine, Operator, key};
 
-/// How long a deploy follows the hosts while none of them moves: twice what a switch waits for
-/// its confirmation, ten minutes, so that a switch that reverts, by a second boot where it was
-/// booted into, is seen to fail.
+/// How long a deploy follows the hosts while none of them changes state. This is twice the
+/// ten minutes a switch waits for confirmation, so that a switch that reverts, through a second
+/// boot if it rebooted, is reported as failed.
 pub(crate) const QUIET: Duration = Duration::from_secs(1200);
 
-/// How a host stands toward a declaration: what its switch, its builder's builds and its
-/// kernel's status show of it.
+/// A host's progress toward a declaration, computed from its switch, its builder's builds and
+/// its kernel's status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Standing {
-    /// The build of a store path it holds failed, for the declaration's serial.
+    /// The build of one of its store paths failed at the declaration's serial.
     Unbuilt {
         /// The store path.
         path: StorePath,
-        /// Why.
+        /// The error.
         reason: BuildError,
     },
     /// Its switch to the declaration failed.
     Reverted(SwitchError),
-    /// A store path it holds is being built.
+    /// One of its store paths is being built.
     Building(StorePath),
-    /// It waits to fetch what it holds.
+    /// It is waiting to fetch its store paths.
     Fetching,
-    /// Its switch is at a stage.
+    /// Its switch is at the given stage.
     Switching(Stage),
-    /// Its kernel has published no status.
+    /// Its kernel has not published a status.
     Silent,
-    /// Its kernel applies another declaration's serial, or none.
+    /// Its kernel is at a different serial, or has no declaration.
     Applying(Option<u64>),
-    /// A component it runs does not serve requests yet, and why.
+    /// A component it runs is not serving requests yet, with its state.
     Waiting {
         /// The component.
         component: Name,
@@ -65,8 +65,8 @@ pub(crate) enum Standing {
 }
 
 impl Standing {
-    /// Returns how the host `name` of `declaration` stands, by its kernel's `status`, its newest
-    /// `switch`, and `builds`, the newest build of each derivation.
+    /// Returns the standing of the host `name` of `declaration`, from its kernel's `status`, its
+    /// newest `switch`, and `builds`, the newest build of each derivation.
     #[must_use]
     pub(crate) fn of(
         declaration: &Declaration,
@@ -137,7 +137,7 @@ impl Standing {
         Standing::Runs
     }
 
-    /// Returns whether the host is done, failed, or still on its way.
+    /// Returns whether the host is done, has failed, or is still pending.
     #[must_use]
     pub(crate) fn progress(&self) -> Progress {
         match self {
@@ -204,7 +204,7 @@ impl Standing {
 }
 
 impl fmt::Display for Standing {
-    /// Writes the standing as the `status` table shows it.
+    /// Writes the standing as shown in the `status` table.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Standing::Unbuilt { path, reason } => write!(f, "build of `{path}` failed: {reason}"),
@@ -227,7 +227,7 @@ impl fmt::Display for Standing {
     }
 }
 
-/// A component's state as the `status` table shows it.
+/// A component's state as shown in the `status` table.
 struct Said<'a>(&'a State);
 
 impl fmt::Display for Said<'_> {
@@ -243,19 +243,19 @@ impl fmt::Display for Said<'_> {
     }
 }
 
-/// Whether a host is done, failed, or still on its way to a declaration.
+/// Whether a host is done, has failed, or is still moving to a declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Progress {
     /// It runs the declaration.
     Done,
-    /// It is still on its way.
+    /// It is still moving to the declaration.
     Pending,
     /// A build, its switch or a component failed.
     Failed,
 }
 
-/// Returns how following ends from the progress of each host: failed if one failed, else
-/// converged; `None` while one is pending.
+/// Returns how following ends, given each host's progress: failed if any host failed, otherwise
+/// converged. Returns `None` while any host is pending.
 pub(crate) fn verdict(progress: impl IntoIterator<Item = Progress>) -> Option<Exit> {
     let progress: Vec<Progress> = progress.into_iter().collect();
     if progress.contains(&Progress::Pending) {
@@ -268,17 +268,17 @@ pub(crate) fn verdict(progress: impl IntoIterator<Item = Progress>) -> Option<Ex
     })
 }
 
-/// What following a deploy has shown of each host.
+/// The last standing shown for each host while following a deploy.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Following {
     shown: BTreeMap<Name, Standing>,
 }
 
 impl Following {
-    /// Folds in `standings`, read `quiet` after a host last moved: returns the line of each
-    /// host whose standing changed, and how following ends, `None` while a host is on its way.
-    /// A host of `unmade` is failed, and has no line. Following ends unfinished once [`QUIET`]
-    /// passes with no host moving.
+    /// Folds in `standings`, read `quiet` after any host last changed. Returns a line for each
+    /// host whose standing changed, and how following ends, or `None` while a host is pending.
+    /// A host in `unmade` counts as failed and gets no line. Following ends unfinished once
+    /// [`QUIET`] passes with no host changing.
     pub(crate) fn fold(
         &mut self,
         standings: &BTreeMap<Name, Standing>,
@@ -303,7 +303,7 @@ impl Following {
     }
 }
 
-/// The tables of what the hosts publish on the log, kept current: each host's status and newest
+/// Tables of what the hosts publish on the log, kept up to date: each host's status and newest
 /// switch, and each derivation's newest build.
 #[derive(Debug)]
 struct Tables {
@@ -313,8 +313,8 @@ struct Tables {
 }
 
 impl Tables {
-    /// Subscribes to the topics of `log`, and folds each to its first bookmark: the tables as
-    /// the topics stand.
+    /// Subscribes to the topics of `log` and folds each up to its first bookmark, which gives
+    /// the tables at the topics' current state.
     async fn read(log: &log::Log) -> Result<Tables, log::Error> {
         let topics = (log.topic(), log.topic(), log.topic());
         let (statuses, switches, builds) =
@@ -346,8 +346,8 @@ impl Tables {
             .collect()
     }
 
-    /// Returns whether an attempt of the declaration of `serial` was rejected: a build of a store
-    /// path a host holds, or a host's switch.
+    /// Returns whether an attempt at `declaration`'s serial was rejected: a build of a store path
+    /// that a host has, or a host's switch.
     fn rejected(&self, declaration: &Declaration) -> bool {
         let standings = self.standings(declaration);
         standings.values().any(|(standing, _)| {
@@ -355,8 +355,8 @@ impl Tables {
         })
     }
 
-    /// Returns once a table is folded to its subscription's next bookmark; `false` where a
-    /// subscription has ended. A table whose fold is cut short keeps the items it read.
+    /// Returns once a table is folded up to its subscription's next bookmark, or `false` if a
+    /// subscription has ended. A table whose fold is interrupted keeps the items it has read.
     async fn changed(&mut self) -> bool {
         tokio::select! {
             biased;
@@ -367,7 +367,7 @@ impl Tables {
     }
 }
 
-/// Returns each host's newest status that `log` holds.
+/// Returns each host's newest status in `log`.
 ///
 /// # Errors
 ///
@@ -381,12 +381,11 @@ pub(crate) async fn statuses(log: &log::Log) -> Result<BTreeMap<Name, Status>, l
     Ok(statuses.collect())
 }
 
-/// Returns whether an attempt of `declaration`'s serial was rejected, as the log of `kernel`
-/// holds it.
+/// Returns whether the log of `kernel` records a rejected attempt at `declaration`'s serial.
 ///
 /// # Errors
 ///
-/// Returns [`Refusal::Unreachable`] where the log does not answer.
+/// Returns [`Refusal::Unreachable`] if the log does not respond.
 pub(crate) async fn rejected(kernel: &Kernel, declaration: &Declaration) -> Result<bool> {
     let tables = reached(Tables::read(kernel.log()))
         .await
@@ -394,13 +393,14 @@ pub(crate) async fn rejected(kernel: &Kernel, declaration: &Declaration) -> Resu
     Ok(tables.rejected(declaration))
 }
 
-/// Follows the hosts of `declaration` on the log of `kernel`, each of `unmade` failed, writing
-/// each line [`Following::fold`] returns to `out`, until it returns how following ends. Where
-/// the tables are not read by [`QUIET`] after a host last moved, following ends unfinished.
+/// Follows the hosts of `declaration` on the log of `kernel`, counting each host in `unmade` as
+/// failed. Writes each line [`Following::fold`] returns to `out`, until it returns how following
+/// ends. If the tables cannot be read within [`QUIET`] after a host last changed, following ends
+/// unfinished.
 ///
 /// # Errors
 ///
-/// Returns the error of `out`, and [`Refusal::Unreachable`] where the log refuses the read.
+/// Returns the error of `out`, and [`Refusal::Unreachable`] if the log rejects the read.
 pub(crate) async fn follow(
     kernel: &Kernel,
     declaration: &Declaration,
@@ -439,17 +439,17 @@ pub(crate) async fn follow(
     }
 }
 
-/// How `status` shows what the hosts run.
+/// Options for how `status` shows what the hosts run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Shown {
-    /// Adds each host's system beneath it.
+    /// Adds a column with each host's system.
     pub(crate) long: bool,
-    /// Shows the hosts again as what the log holds changes, until interrupted.
+    /// Shows the hosts again whenever the log changes, until interrupted.
     pub(crate) watch: bool,
 }
 
-/// Returns the table `status` prints of `standings`: a row per host with its version, serial,
-/// running components and standing, and with `long`, its system. A second table lists each
+/// Returns the table `status` prints for `standings`: a row per host with its version, serial,
+/// running components and standing, and its system if `long` is set. A second table lists each
 /// component that is not running.
 fn status_table(
     declaration: &Declaration,
@@ -512,7 +512,7 @@ fn status_table(
 }
 
 /// Returns `rows` as lines of columns separated by two spaces, each column as wide as its widest
-/// cell, the last unpadded.
+/// cell, with no padding after the last.
 fn table(rows: &[Vec<String>]) -> String {
     let columns = rows.iter().map(Vec::len).max().unwrap_or_default();
     let widths: Vec<usize> = (0..columns)
@@ -536,15 +536,15 @@ fn table(rows: &[Vec<String>]) -> String {
     text
 }
 
-/// Writes to `out` what each host of the declaration running the locket `locket` that `within`
-/// reaches from `machine` runs, beside its standing; with [`Shown::watch`], again each time it
-/// changes. Exits converged where each runs it, failed where one failed, and unfinished
-/// otherwise.
+/// Writes to `out` what each host of the running declaration runs, with its standing, for the
+/// locket `locket` that `within` finds from `machine`. With [`Shown::watch`], writes it again
+/// on every change. Exits converged if every host runs the declaration, failed if one failed,
+/// and unfinished otherwise.
 ///
 /// # Errors
 ///
-/// Returns [`Refusal::Undeclared`] where no declaration is published,
-/// [`Refusal::Unreachable`] where the log does not answer, and the errors of the key, of
+/// Returns [`Refusal::Undeclared`] if no declaration has been published,
+/// [`Refusal::Unreachable`] if the log does not respond, and the errors of the key, of
 /// reaching the locket, of the kernel and of `out`.
 pub(crate) async fn status(
     machine: &Machine,
@@ -583,11 +583,11 @@ pub(crate) async fn status(
     }
 }
 
-/// Starts the operator's kernel with no component, and returns it with the declaration running.
+/// Starts the operator's kernel with no components, and returns it with the running declaration.
 ///
 /// # Errors
 ///
-/// Returns [`Refusal::Undeclared`] where no declaration is published, and the errors of the
+/// Returns [`Refusal::Undeclared`] if no declaration has been published, and the errors of the
 /// kernel and of reading the declaration.
 async fn published(operator: &Operator<'_>) -> Result<(Kernel, Declaration)> {
     let kernel = operator.kernel(BTreeMap::new()).await?;
@@ -596,17 +596,17 @@ async fn published(operator: &Operator<'_>) -> Result<(Kernel, Declaration)> {
     Ok((kernel, running.declaration))
 }
 
-/// A time `--since` or `--until` names: a timestamp, or a span before now.
+/// A time given to `--since` or `--until`: a timestamp, or a span before now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Moment {
-    /// A timestamp, as RFC 3339 writes it.
+    /// An RFC 3339 timestamp.
     At(Timestamp),
-    /// A span before now, as `1h` or `30m`.
+    /// A span before now, such as `1h` or `30m`.
     Ago(SignedDuration),
 }
 
 impl Moment {
-    /// Returns the time the moment names, `now` being now.
+    /// Returns the time this moment refers to, given the current time `now`.
     fn at(self, now: Timestamp) -> Timestamp {
         match self {
             Moment::At(time) => time,
@@ -632,24 +632,25 @@ impl FromStr for Moment {
     }
 }
 
-/// Which lines `logs` prints: a host's, of one component or every component, between two times.
+/// The lines `logs` prints: a host's lines, from one component or every component, between two
+/// times.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Query {
     /// The host.
     pub(crate) host: Name,
-    /// The component; every component where `None`.
+    /// The component; every component if `None`.
     pub(crate) component: Option<Name>,
     /// The earliest line's time.
     pub(crate) since: Option<Moment>,
     /// The latest line's time.
     pub(crate) until: Option<Moment>,
-    /// Whether to keep printing lines as the log takes them, until interrupted.
+    /// Whether to keep printing lines as the log appends them, until interrupted.
     pub(crate) follow: bool,
 }
 
 impl Query {
-    /// Returns whether the line `diagnostic`, which the kernel of `host` published and the log
-    /// took at `time`, is one the query selects, `now` being now.
+    /// Returns whether the query selects the line `diagnostic`, published by the kernel of
+    /// `host` and appended to the log at `time`, given the current time `now`.
     fn selects(
         &self,
         host: &Name,
@@ -664,9 +665,9 @@ impl Query {
     }
 }
 
-/// Returns the line of `event` of `locket:diagnostic` where `query` selects it, `now` being now:
-/// its time to the second, its component and the line, after the count of the component's lines
-/// lost before it where there are any. Its host is its author's.
+/// Returns the line for `event` of `locket:diagnostic` if `query` selects it, given the current
+/// time `now`. The line contains its time to the second, its component, the count of the
+/// component's lines dropped before it (if any), and the text. The event's host is its author's.
 fn line(query: &Query, event: &log::Record, now: Timestamp) -> Option<String> {
     let host = &event.author.placement()?.host;
     let diagnostic = schema::decode::<Diagnostic>(event.value.as_deref()?).ok()?;
@@ -685,9 +686,9 @@ fn line(query: &Query, event: &log::Record, now: Timestamp) -> Option<String> {
     })
 }
 
-/// Writes to `out` each line the log of the locket `locket` that `within` reaches from
-/// `machine` holds that `query` selects; with [`Query::follow`], then each as the log takes it,
-/// until interrupted.
+/// Writes to `out` each line selected by `query` from the log of the locket `locket` that
+/// `within` finds from `machine`. With [`Query::follow`], then writes each new line as the log
+/// appends it, until interrupted.
 ///
 /// # Errors
 ///

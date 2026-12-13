@@ -1,9 +1,10 @@
-//! What the outside verifies of a principal: its P-256 key as a JWK (RFC 7517), its OIDC ID
-//! tokens (RFC 7519, ES256), and its ES256 signatures (RFC 7518 §3.4).
+//! The values that external services verify for a principal: its P-256 key as a JWK (RFC 7517),
+//! its OIDC ID tokens (RFC 7519, ES256), and its ES256 signatures (RFC 7518 §3.4).
 //!
-//! A principal's P-256 key is its seed's ([`Seed::p256_key`](crate::Seed::p256_key)): a
-//! component's on its host, or the locket's for the operator. The kernel signs with it for the
-//! component that asks; the command computes the public half of any principal's from the key.
+//! A principal's P-256 key is the P-256 key of its seed
+//! ([`Seed::p256_key`](crate::Seed::p256_key)): the component's seed on its host, or the locket's
+//! seed for the operator. The kernel signs with it on behalf of the component that requests it;
+//! the command computes the public half for any principal from the root key.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -12,11 +13,12 @@ use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 use serde::Serialize;
 
-/// How long a token is valid, in seconds: an hour.
+/// The validity period of a token, in seconds: one hour.
 pub(crate) const LIFETIME: u64 = 60 * 60;
 
-/// Returns the issuer of the tokens of a locket whose relay is `relay`: the relay's origin, an
-/// HTTPS URL with no path, as OIDC's `iss` and an identity provider's issuer state it.
+/// Returns the issuer of the tokens of a locket whose relay is `relay`: the origin of the relay,
+/// an HTTPS URL with no path, in the form used by OIDC's `iss` and by an identity provider's
+/// issuer.
 ///
 /// # Examples
 ///
@@ -33,26 +35,26 @@ pub fn issuer(relay: &RelayUrl) -> String {
 /// The claims of an OIDC ID token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Claims {
-    /// Who issued it: the locket's relay, as [`issuer`] states it.
+    /// The issuer: the locket's relay, as returned by [`issuer`].
     #[serde(rename = "iss")]
     pub issuer: String,
-    /// Whom it names: the principal, as `component:<component>@<host>` or `operator`.
+    /// The subject: the principal, as `component:<component>@<host>` or `operator`.
     #[serde(rename = "sub")]
     pub subject: String,
-    /// Whom it is for.
+    /// The intended audience.
     #[serde(rename = "aud")]
     pub audience: String,
     /// When it was issued, in seconds since the Unix epoch.
     #[serde(rename = "iat")]
     pub issued: u64,
-    /// When it expires: an hour after it was issued.
+    /// When it expires, one hour after it was issued.
     #[serde(rename = "exp")]
     pub expires: u64,
 }
 
 impl Claims {
-    /// Returns the claims of a token `issuer` issues of `subject` for `audience` at `issued`,
-    /// valid for an hour.
+    /// Returns the claims of a token issued by `issuer` for `subject` and `audience` at
+    /// `issued`, valid for one hour.
     #[must_use]
     pub fn new(issuer: String, subject: String, audience: String, issued: u64) -> Claims {
         Claims {
@@ -65,7 +67,7 @@ impl Claims {
     }
 }
 
-/// The public half of a P-256 key as a JWK, its members in RFC 7638's order.
+/// The public half of a P-256 key as a JWK, with its members in the order RFC 7638 requires.
 #[derive(Serialize)]
 struct Jwk {
     crv: &'static str,
@@ -87,14 +89,15 @@ impl Jwk {
         }
     }
 
-    /// Returns its thumbprint (RFC 7638): the SHA-256 of its required members, base64url.
+    /// Returns the RFC 7638 thumbprint: the SHA-256 of the required members, in base64url.
     fn thumbprint(&self) -> String {
         let canonical = serde_json::to_vec(self).expect("a JWK encodes as JSON");
         URL_SAFE_NO_PAD.encode(<sha2::Sha256 as sha2::Digest>::digest(canonical))
     }
 }
 
-/// Returns the JWK (RFC 7517) of `key`'s public half, its `kid` its thumbprint (RFC 7638).
+/// Returns the JWK (RFC 7517) of the public half of `key`, with its thumbprint (RFC 7638) as the
+/// `kid`.
 ///
 /// # Examples
 ///
@@ -121,15 +124,15 @@ pub fn jwk(key: &SigningKey) -> String {
     value.to_string()
 }
 
-/// Returns `data`'s ES256 signature by `key`: its `r` and `s`, 64 bytes.
+/// Returns the ES256 signature of `data` by `key`: `r` and `s`, 64 bytes in total.
 #[must_use]
 pub fn sign(key: &SigningKey, data: &[u8]) -> [u8; 64] {
     let signature: Signature = key.sign(data);
     signature.to_bytes().into()
 }
 
-/// Returns the OIDC ID token of `claims`, signed by `key` with ES256, its `kid` the key's JWK
-/// thumbprint.
+/// Returns the OIDC ID token of `claims`, signed by `key` with ES256, with the key's JWK
+/// thumbprint as the `kid`.
 ///
 /// # Examples
 ///
@@ -170,7 +173,7 @@ mod tests {
     const RFC_7515_KEY: &str = "jpsQnnGQmL-YBIffH1136cspYG6-0iY7X1fCE9-E9LI";
 
     /// The RFC 7638 thumbprint of the public half of [`RFC_7515_KEY`]: the SHA-256 of its
-    /// required members, computed apart from this crate.
+    /// required members, computed independently of this crate.
     const RFC_7515_THUMBPRINT: &str = "oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U";
 
     #[test]

@@ -1,14 +1,16 @@
-//! An account held to its file: each thing the file states is a [`Resource`], its kind, its name
-//! and its state in JSON, which a provider's [`Kind`](crate::Kind) of the file's things plans.
+//! An account kept in the state its file configures. Each thing in the file is a [`Resource`]
+//! with a kind, a name and a JSON state, and a provider's [`Kind`](crate::Kind) for those things
+//! plans them.
 //!
-//! A held state is compared as the file states it ([`as_stated`], [`read`]): an object by the
-//! fields the file states, a field the vendor's answer lacks as stated, and a number by its value.
+//! An existing state is compared in the form the file uses ([`as_stated`], [`read`]): an object
+//! by the fields the file configures, a field missing from the vendor's response as configured,
+//! and a number by its value.
 
 use locket::schema::provider::Resource;
 use locket::schema::{Error, Result};
 use serde_json::Value;
 
-/// Returns the thing of `kind` and `name` whose state is `value`.
+/// Returns the thing with kind `kind`, name `name` and state `value`.
 pub fn resource(kind: &str, name: &str, value: &Value) -> Resource {
     Resource {
         kind: kind.to_owned(),
@@ -21,7 +23,7 @@ pub fn resource(kind: &str, name: &str, value: &Value) -> Resource {
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] where its state is no JSON.
+/// [`Error::Reject`] if its state is not valid JSON.
 pub fn state(resource: &Resource) -> Result<Value> {
     serde_json::from_str(&resource.state).map_err(|_| {
         Error::Reject(format!(
@@ -31,9 +33,12 @@ pub fn state(resource: &Resource) -> Result<Value> {
     })
 }
 
-/// Returns `held` as `stated` reads it: of an object, each field `stated` states, as `held` holds
-/// it, or as stated where `held` lacks it; of an array of as many elements, each element so; a
-/// number of the stated one's value, as stated; any other value as held.
+/// Returns `held` in the form used by `stated`.
+///
+/// For an object, the result has each field of `stated`, with its value from `held`, or from
+/// `stated` if `held` lacks the field. For arrays of equal length, each element is converted the
+/// same way. A number equal in value to the number in `stated` is returned as in `stated`. Any
+/// other value is returned as in `held`.
 pub fn as_stated(held: &Value, stated: &Value) -> Value {
     match (held, stated) {
         (Value::Object(held), Value::Object(stated)) => Value::Object(
@@ -62,9 +67,9 @@ pub fn as_stated(held: &Value, stated: &Value) -> Value {
     }
 }
 
-/// Returns the thing `held` as the thing `stated` of its name reads it ([`as_stated`]), its
-/// state written as JSON is: compact, its fields in order. A thing whose state is no JSON is as
-/// held.
+/// Returns the existing thing `held` in the form used by `stated`, the configured thing of the
+/// same name ([`as_stated`]), with its state serialized as compact JSON with fields in order. If
+/// either state is not valid JSON, returns `held` unchanged.
 pub fn read(held: &Resource, stated: &Resource) -> Resource {
     match (state(held), state(stated)) {
         (Ok(held_state), Ok(stated_state)) => resource(

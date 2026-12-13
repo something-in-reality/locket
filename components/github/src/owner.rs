@@ -1,5 +1,5 @@
-//! An owner as an account: its organization, its members and its repositories, as one request
-//! reaches them.
+//! An owner as an account, accessed for the duration of one request: its organization, its
+//! members and its repositories.
 
 use http::Method;
 use locket::schema::provider::Resource;
@@ -12,7 +12,7 @@ use crate::client::Client;
 use crate::file::{self, ARCHIVED, File, MEMBER, ORGANIZATION, REPOSITORY, VISIBILITY};
 use crate::wire;
 
-/// The owner, for one request: its client, its login, and its file.
+/// An owner for the duration of one request: the client, the owner's login, and its file.
 #[derive(Debug)]
 pub(crate) struct Owner {
     client: Client,
@@ -32,7 +32,7 @@ fn changed(from: &Value, to: &Value) -> Map<String, Value> {
 }
 
 impl Owner {
-    /// Returns the owner `login` the token `token` reaches, held to `file`.
+    /// Creates the owner `login`, accessed with the token `token` and configured by `file`.
     pub(crate) fn new(token: String, login: &str, file: File) -> Owner {
         Owner {
             client: Client::new(token),
@@ -41,19 +41,20 @@ impl Owner {
         }
     }
 
-    /// Returns the owner as GitHub holds it.
+    /// Returns the owner as GitHub stores it.
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] where GitHub holds no owner of the login.
+    /// [`Error::Reject`] if GitHub has no owner with the login.
     async fn owner(&self) -> Result<wire::User> {
         let login = &self.login;
         let owner = self.client.find(&format!("users/{login}")).await?;
         owner.ok_or_else(|| Error::Reject(format!("no GitHub owner `{login}`")))
     }
 
-    /// Returns the members of the organization, listed by role, and each of `stated` the lists
-    /// lack whose invitation GitHub holds, as the role it was sent with.
+    /// Returns the members of the organization, listed by role. Each member in `stated` that is
+    /// missing from those lists but has a pending invitation is included with the role of the
+    /// invitation.
     async fn members(&self, stated: &[Resource]) -> Result<Vec<(String, file::Role)>> {
         let login = &self.login;
         let mut members = Vec::new();
@@ -76,12 +77,12 @@ impl Owner {
         Ok(members)
     }
 
-    /// Returns the repositories of the owner `owner`: the organization's, or the token's
-    /// user's own.
+    /// Returns the repositories of the owner `owner`: those of the organization, or those owned
+    /// by the token's user.
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] where the owner is a user the token is not.
+    /// [`Error::Reject`] if the owner is a user other than the token's user.
     async fn repositories(&self, owner: &wire::User) -> Result<Vec<wire::Repository>> {
         let login = &self.login;
         if owner.is_organization() {
@@ -100,11 +101,11 @@ impl Owner {
         self.client.list("user/repos?affiliation=owner").await
     }
 
-    /// Returns what the owner holds of the tables its file states.
+    /// Returns the owner's current contents of the tables that its file declares.
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] where the file states an organization's tables of a user.
+    /// [`Error::Reject`] if the file declares organization tables for a user.
     async fn read(&self, stated: &[Resource]) -> Result<file::Held> {
         let owner = self.owner().await?;
         if self.file.is_organization() && !owner.is_organization() {
@@ -133,8 +134,8 @@ impl Owner {
         Ok(held)
     }
 
-    /// Sets `fields` of the repository `name`, in the order GitHub takes them: an unarchive,
-    /// its own fields, its visibility, and last an archive.
+    /// Sets `fields` of the repository `name`, in the order GitHub requires: an unarchive, the
+    /// other fields, the visibility, and finally an archive.
     async fn edit(&self, name: &str, mut fields: Map<String, Value>) -> Result<()> {
         let route = format!("repos/{}/{name}", self.login);
         let archived = fields.remove(ARCHIVED);
@@ -163,8 +164,8 @@ impl Owner {
         Ok(())
     }
 
-    /// Makes the thing `to`, held as `from` where it is held, and returns its state as GitHub
-    /// then holds it.
+    /// Creates or updates the thing `to`, whose current state is `from` if it exists, and
+    /// returns its state as GitHub stores it afterwards.
     async fn make(&self, from: Option<&Resource>, to: &Resource) -> Result<Value> {
         let login = &self.login;
         let stated = state(to)?;
@@ -211,8 +212,9 @@ impl Owner {
     }
 }
 
-/// The things an owner's file states: its organization, which exists with its owner, each
-/// member and each repository; a member or a repository a stated table does not list is deleted.
+/// The things an owner's file declares: the organization, which exists as long as the owner does,
+/// each member and each repository. A member or repository missing from a declared table is
+/// deleted.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Things;
 

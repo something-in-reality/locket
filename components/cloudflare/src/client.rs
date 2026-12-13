@@ -14,10 +14,11 @@ use crate::wire::{self, DnsRecord, Envelope, Setting, WriteRecord, Zone};
 /// Cloudflare's API.
 const API: &str = "https://api.cloudflare.com/client/v4/";
 
-/// The most objects one page of a list holds: the most Cloudflare lists of zones.
+/// The number of objects requested per page of a list, which is the maximum Cloudflare allows
+/// for a list of zones.
 const PER_PAGE: &str = "50";
 
-/// The account's API, reached with its token.
+/// A client for Cloudflare's API, authenticated with the account's token.
 pub(crate) struct Client {
     token: String,
 }
@@ -29,13 +30,13 @@ impl fmt::Debug for Client {
 }
 
 impl Client {
-    /// Returns the client of the account whose API token is `token`.
+    /// Creates a client that authenticates with the API token `token`.
     pub(crate) fn new(token: String) -> Client {
         Client { token }
     }
 
-    /// Sends `method` to `path` with `query` and `body`, and returns the answer, whatever its
-    /// status.
+    /// Sends `method` to `path` with `query` and `body`, and returns the response regardless of
+    /// its status.
     async fn send(
         &self,
         method: Method,
@@ -54,7 +55,7 @@ impl Client {
         provider::http::send(request).await
     }
 
-    /// Sends `method` to `path` with `query` and `body`, and returns the answer.
+    /// Sends `method` to `path` with `query` and `body`, and returns the decoded response.
     async fn call<T: DeserializeOwned>(
         &self,
         method: Method,
@@ -87,11 +88,11 @@ impl Client {
         }
     }
 
-    /// Returns the zone named `name` the token reaches.
+    /// Returns the zone named `name` that the token has access to.
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] where it reaches none of that name.
+    /// [`Error::Reject`] if the token has no access to a zone of that name.
     pub(crate) async fn zone(&self, name: &str) -> Result<Zone> {
         let query = [("name", name)];
         let answer: Envelope<Vec<Zone>> = self
@@ -105,7 +106,7 @@ impl Client {
             .ok_or_else(|| Error::Reject(format!("token has no access to zone `{name}`")))
     }
 
-    /// Returns the settings of the zone `zone`, by its id, as its list of them holds them.
+    /// Returns the settings of the zone with id `zone`, as listed by Cloudflare.
     pub(crate) async fn settings(&self, zone: &str) -> Result<Vec<Setting>> {
         let path = format!("zones/{zone}/settings");
         Ok(self
@@ -114,7 +115,7 @@ impl Client {
             .result)
     }
 
-    /// Returns the setting `id` of the zone `zone`, or `None` where the zone holds none.
+    /// Returns the setting `id` of the zone `zone`, or `None` if the zone has no such setting.
     pub(crate) async fn setting(&self, zone: &str, id: &str) -> Result<Option<Setting>> {
         let path = format!("zones/{zone}/settings/{id}");
         let answer = self.send(Method::GET, &path, &[], Bytes::new()).await?;
@@ -125,15 +126,15 @@ impl Client {
         Ok(Some(answer.result))
     }
 
-    /// Sets the setting `id` of the zone `zone` to `value`, and returns it as Cloudflare holds
-    /// it.
+    /// Sets the setting `id` of the zone `zone` to `value`, and returns the setting as Cloudflare
+    /// stores it.
     pub(crate) async fn set_setting(&self, zone: &str, id: &str, value: &Value) -> Result<Setting> {
         let path = format!("zones/{zone}/settings/{id}");
         let body = provider::http::json(&serde_json::json!({ "value": value }));
         Ok(self.call(Method::PATCH, &path, &[], body).await?.result)
     }
 
-    /// Returns the bot management of the zone `zone`: its fields, as Cloudflare holds them.
+    /// Returns the bot management fields of the zone `zone`, as Cloudflare stores them.
     pub(crate) async fn bot_management(&self, zone: &str) -> Result<Value> {
         let path = format!("zones/{zone}/bot_management");
         Ok(self
@@ -142,20 +143,20 @@ impl Client {
             .result)
     }
 
-    /// Puts `fields` to the bot management of the zone `zone`, and returns its fields as
-    /// Cloudflare then holds them.
+    /// Writes `fields` to the bot management of the zone `zone`, and returns the fields as
+    /// Cloudflare stores them afterwards.
     pub(crate) async fn put_bot_management(&self, zone: &str, fields: &Value) -> Result<Value> {
         let path = format!("zones/{zone}/bot_management");
         let body = provider::http::json(fields);
         Ok(self.call(Method::PUT, &path, &[], body).await?.result)
     }
 
-    /// Returns the DNS records of the zone `zone`, by its id.
+    /// Returns the DNS records of the zone with id `zone`.
     pub(crate) async fn records(&self, zone: &str) -> Result<Vec<DnsRecord>> {
         self.pages(&format!("zones/{zone}/dns_records")).await
     }
 
-    /// Creates `record` in the zone `zone`, and returns it as Cloudflare holds it.
+    /// Creates `record` in the zone `zone`, and returns the record as Cloudflare stores it.
     pub(crate) async fn create_record(
         &self,
         zone: &str,
@@ -166,8 +167,8 @@ impl Client {
         Ok(self.call(Method::POST, &path, &[], body).await?.result)
     }
 
-    /// Changes the record `id` of the zone `zone` to `record`, and returns it as Cloudflare
-    /// holds it.
+    /// Changes the record `id` of the zone `zone` to `record`, and returns the record as
+    /// Cloudflare stores it.
     pub(crate) async fn change_record(
         &self,
         zone: &str,

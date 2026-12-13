@@ -1,8 +1,9 @@
 //! TCP through `wasi:sockets`: a [`Listener`] on an address of either family, and a connection
-//! ([`Tcp`]) as tokio's `AsyncRead` and `AsyncWrite`, whose bytes read may be put back.
+//! ([`Tcp`]) that implements tokio's `AsyncRead` and `AsyncWrite`, and to which bytes already read
+//! can be returned.
 //!
-//! The component's grant `sockets` names the ports it listens on and the addresses it connects
-//! to; the kernel refuses any other.
+//! The component's `sockets` grant names the ports it listens on and the addresses it connects
+//! to; the kernel rejects any other.
 
 use std::fmt;
 use std::future::Future;
@@ -18,10 +19,10 @@ use wasip3::sockets::types::{
 use wasip3::wit_stream;
 use wit_bindgen::{FutureReader, StreamReader, StreamResult, StreamWriter};
 
-/// The bytes one read from a socket asks for.
+/// The number of bytes requested by one read from a socket.
 const READ: usize = 64 * 1024;
 
-/// A socket listening on one address: the connections it accepts.
+/// A socket listening on one address, which yields the connections it accepts.
 pub struct Listener {
     accepted: StreamReader<TcpSocket>,
 }
@@ -37,8 +38,8 @@ impl Listener {
     ///
     /// # Errors
     ///
-    /// Returns `wasi:sockets`' [`ErrorCode`] where the address cannot be listened on: the component's grant
-    /// does not name its port, or another socket holds it.
+    /// Returns the [`ErrorCode`] of `wasi:sockets` if the component cannot listen on the address:
+    /// its grant does not name the port, or another socket is bound to it.
     pub fn bind(address: SocketAddr) -> Result<Listener, ErrorCode> {
         let address = socket_address(address);
         let listen = || -> Result<StreamReader<TcpSocket>, ErrorCode> {
@@ -51,13 +52,13 @@ impl Listener {
         })
     }
 
-    /// Returns the next connection accepted; `None` once the listener ends.
+    /// Returns the next accepted connection, or `None` once the listener has ended.
     pub async fn accept(&mut self) -> Option<Tcp> {
         self.accepted.next().await.map(Tcp::new)
     }
 }
 
-/// Returns `address` as `wasi:sockets` names it.
+/// Converts `address` to the `wasi:sockets` type.
 fn socket_address(address: SocketAddr) -> IpSocketAddress {
     match address {
         SocketAddr::V4(address) => {
@@ -79,7 +80,7 @@ fn socket_address(address: SocketAddr) -> IpSocketAddress {
     }
 }
 
-/// Returns `address`, as `wasi:sockets` names it, as std's.
+/// Converts `address` from the `wasi:sockets` type to the std type.
 fn socket_addr(address: IpSocketAddress) -> SocketAddr {
     match address {
         IpSocketAddress::Ipv4(address) => {
@@ -104,10 +105,10 @@ fn family(address: &IpSocketAddress) -> IpAddressFamily {
     }
 }
 
-/// A read of the received stream in flight; its output is the stream and what it read.
+/// A pending read of the received stream, whose output is the stream and the bytes read.
 type Reading = Pin<Box<dyn Future<Output = (StreamReader<u8>, StreamResult, Vec<u8>)>>>;
 
-/// A write of the sent stream in flight; its output is the stream and what the peer did not take.
+/// A pending write of the sent stream, whose output is the stream and the bytes not accepted.
 type Writing = Pin<Box<dyn Future<Output = (StreamWriter<u8>, Vec<u8>)>>>;
 
 /// The received stream of a connection.
@@ -124,14 +125,14 @@ enum Write {
     Closed,
 }
 
-/// A connected socket: its received stream read a buffer at a time, and the stream it sends
+/// A connected socket. The received stream is read one buffer at a time, and the sent stream is
 /// written one buffer behind the caller.
 pub struct Tcp {
     read: Read,
     buffer: Vec<u8>,
     position: usize,
     write: Write,
-    // The socket and the futures of its two directions live as long as the connection.
+    // The socket and the futures of both directions are kept for the lifetime of the connection.
     socket: TcpSocket,
     _received: FutureReader<Result<(), ErrorCode>>,
     _sent: FutureReader<Result<(), ErrorCode>>,
@@ -144,11 +145,11 @@ impl fmt::Debug for Tcp {
 }
 
 impl Tcp {
-    /// Returns the connection to `address`.
+    /// Connects to `address`.
     ///
     /// # Errors
     ///
-    /// Returns `wasi:sockets`' [`ErrorCode`] where the address cannot be connected to.
+    /// Returns the [`ErrorCode`] of `wasi:sockets` if the connection fails.
     pub async fn connect(address: SocketAddr) -> Result<Tcp, ErrorCode> {
         let address = socket_address(address);
         let socket = TcpSocket::create(family(&address))?;
@@ -160,26 +161,28 @@ impl Tcp {
     ///
     /// # Errors
     ///
-    /// Returns `wasi:sockets`' [`ErrorCode`] where the socket is no longer connected.
+    /// Returns the [`ErrorCode`] of `wasi:sockets` if the socket is no longer connected.
     pub fn peer(&self) -> Result<SocketAddr, ErrorCode> {
         let address = self.socket.get_remote_address()?;
         Ok(socket_addr(address))
     }
 
-    /// Returns the address of this end of the connection: the address the peer reached.
+    /// Returns the address of this end of the connection, which is the address the peer
+    /// connected to.
     ///
     /// # Errors
     ///
-    /// Returns `wasi:sockets`' [`ErrorCode`] where the socket is no longer bound.
+    /// Returns the [`ErrorCode`] of `wasi:sockets` if the socket is no longer bound.
     pub fn local(&self) -> Result<SocketAddr, ErrorCode> {
         let address = self.socket.get_local_address()?;
         Ok(socket_addr(address))
     }
 
-    /// Puts `bytes` back before what is yet to be read: the next reads return them first.
+    /// Inserts `bytes` before the unread data, so the next reads return them first.
     ///
-    /// A server that reads a protocol's first message to decide how to serve the connection, as
-    /// a ClientHello's name, puts the message back for whatever serves it.
+    /// A server that reads the first message of a protocol to decide how to serve the
+    /// connection, such as the server name in a ClientHello, returns the message so that the
+    /// handler that serves the connection reads it.
     pub fn unread(&mut self, bytes: &[u8]) {
         let mut buffer = Vec::with_capacity(bytes.len() + self.buffer.len() - self.position);
         buffer.extend_from_slice(bytes);
@@ -188,7 +191,7 @@ impl Tcp {
         self.position = 0;
     }
 
-    /// Returns the connection of `socket`, connected or accepted.
+    /// Returns the connection for `socket`, which is connected or accepted.
     fn new(socket: TcpSocket) -> Tcp {
         let (received, receiving) = socket.receive();
         let (writer, reader) = wit_stream::new::<u8>();
@@ -204,7 +207,7 @@ impl Tcp {
         }
     }
 
-    /// Drives the write in flight to its end.
+    /// Drives the pending write to completion.
     fn poll_written(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         if let Write::Writing(writing) = &mut self.write {
             let (writer, unwritten) = ready!(writing.as_mut().poll(cx));
@@ -289,7 +292,7 @@ impl AsyncWrite for Tcp {
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         ready!(this.poll_written(cx))?;
-        // Dropping the writer ends the stream the socket sends, which sends its FIN.
+        // Dropping the writer ends the stream that the socket sends, which sends a FIN.
         this.write = Write::Closed;
         Poll::Ready(Ok(()))
     }

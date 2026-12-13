@@ -1,4 +1,4 @@
-//! [`Terminal`]: the terminal the command runs at, as a person at it types.
+//! [`Terminal`]: the terminal the command runs in, with the input a person types.
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
@@ -7,10 +7,12 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use zeroize::Zeroizing;
 
-/// The terminal of one run of the command: the lines a person types, shared by each run of a
-/// simulation, each read once by the question it answers, and where none is typed, standard
-/// input that is no terminal; the run's standard input; and what it shows on standard output.
-/// What it writes to standard error is discarded.
+/// The terminal of one run of the command.
+///
+/// It contains the lines a person types, which are shared by every run of a simulation and each
+/// read once by the prompt they respond to; if no line is typed, standard input is not a
+/// terminal. It also contains the run's standard input and the bytes written to standard output.
+/// Output written to standard error is discarded.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Terminal {
     /// The lines typed and not yet read.
@@ -43,7 +45,7 @@ impl cli::Terminal for Terminal {
     }
 }
 
-/// A writer of what a terminal shows on standard output.
+/// A writer that records a terminal's standard output.
 struct Shown(Arc<Mutex<Vec<u8>>>);
 
 impl Write for Shown {

@@ -19,53 +19,53 @@ use locket::schema::{Error, Result};
 use provider::Held;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// The file of a guest's disk in its directory, which the Mac's hypervisor boots.
+/// The name of the guest's disk file in its directory, which the Mac's hypervisor boots.
 pub(crate) const DISK: &str = "disk.raw";
 
 /// The file of the locket's owner text in a guest's directory.
 pub(crate) const OWNER: &str = "owner";
 
-/// The suffix of a file written beside its place, renamed there once whole.
+/// The suffix of a temporary file written next to its final path and renamed once complete.
 pub(crate) const PART: &str = ".part";
 
-/// A guest's files in the guests' directory, as they were read.
+/// A guest's files in the guests' directory, as read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Found {
     /// The guest's host.
     pub(crate) host: String,
-    /// What its file holds, where it is there.
+    /// The content of its file, if it exists.
     pub(crate) file: Option<String>,
-    /// What its directory's [`OWNER`] holds, where it is there.
+    /// The content of the [`OWNER`] file in its directory, if it exists.
     pub(crate) owner: Option<String>,
-    /// Whether its directory holds a [`DISK`].
+    /// Whether its directory contains a [`DISK`].
     pub(crate) disk: bool,
 }
 
-/// A guest's file, in the hypervisor's grammar: each key the locket writes.
+/// A guest's file in the hypervisor's format, with each key the locket writes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
-    /// The guest's name: its host.
+    /// The guest's name, which is its host.
     name: String,
     /// Its directory, in the guests' directory.
     directory: String,
     /// Its memory.
     memory: Size,
-    /// Its disk's size.
+    /// The size of its disk.
     disk_size: Size,
-    /// Whether the Mac's home is shared with it.
+    /// Whether the Mac's home directory is shared with it.
     home: bool,
     /// Its sound.
     sound: Sound,
 }
 
-/// A guest's sound, in the hypervisor's grammar.
+/// A guest's sound configuration, in the hypervisor's format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Sound {
     /// Whether it plays to the Mac's output.
     output: bool,
-    /// Whether it hears the Mac's input.
+    /// Whether it receives the Mac's input.
     input: bool,
 }
 
@@ -93,8 +93,8 @@ pub(crate) fn file_name(host: &str) -> String {
     format!("{host}.toml")
 }
 
-/// Returns the host whose guest file or directory is the entry `entry` of the guests' directory:
-/// `<host>.toml` or `<host>`, where `host` is a host's name.
+/// Returns the host whose guest file or directory is the entry `entry` in the guests' directory.
+/// The entry is `<host>.toml` or `<host>`, where `host` is a valid host name.
 pub(crate) fn host_of(entry: &str, directory: bool) -> Option<String> {
     let host = if directory {
         entry
@@ -104,11 +104,11 @@ pub(crate) fn host_of(entry: &str, directory: bool) -> Option<String> {
     host.parse::<Name>().is_ok().then(|| host.to_owned())
 }
 
-/// Returns the guest `machine` states.
+/// Returns the guest configured by `machine`.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] where its settings are no [`Guest`].
+/// [`Error::Reject`] if its settings are not a valid [`Guest`].
 fn guest(machine: &Machine) -> Result<Guest> {
     provider::table(&format!("guest `{}`", machine.host), &machine.settings)
 }
@@ -118,8 +118,8 @@ fn guest(machine: &Machine) -> Result<Guest> {
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] where its host is no host's name, its platform is other than
-/// `aarch64-linux`, or its settings are no [`Guest`].
+/// [`Error::Reject`] if its host is not a valid host name, its platform is not `aarch64-linux`,
+/// or its settings are not a valid [`Guest`].
 pub(crate) fn file(machine: &Machine, guests: &str) -> Result<String> {
     let host = &machine.host;
     let refused = |why: &str| Err(Error::Reject(format!("guest `{host}` {why}")));
@@ -144,8 +144,8 @@ pub(crate) fn file(machine: &Machine, guests: &str) -> Result<String> {
     Ok(toml::to_string(&file).expect("a guest's file writes as TOML"))
 }
 
-/// Returns the settings of the guest the file `text` states: its [`Guest`], as a machine's
-/// settings hold it; the text as it is where it is no file the locket writes.
+/// Returns the settings of the guest described by the file `text`: its [`Guest`], in the form a
+/// machine's settings use. If `text` is not a file the locket writes, returns it unchanged.
 pub(crate) fn settings(text: &str) -> String {
     match toml::from_str::<File>(text) {
         Ok(file) => provider::written(&Guest {
@@ -156,7 +156,7 @@ pub(crate) fn settings(text: &str) -> String {
     }
 }
 
-/// Returns the guest of `host` whose settings are `settings`, as the Mac holds it.
+/// Returns the guest of `host` with the settings `settings`, as it exists on the Mac.
 pub(crate) fn machine(host: String, settings: String) -> Machine {
     Machine {
         host,
@@ -170,10 +170,11 @@ pub(crate) fn machine(host: String, settings: String) -> Machine {
     }
 }
 
-/// Returns the guests of `found`, each with whether the locket `locket` made it: each whose owner
-/// text is the locket's and whose directory holds a disk, as its file states it; and each whose
-/// owner text is not, which no guest of the locket's may take. A guest of the locket's with no
-/// disk is not held, and is made again.
+/// Returns the guests in `found`, each with whether the locket `locket` created it. The result
+/// includes each guest whose owner text belongs to the locket and whose directory contains a disk,
+/// as configured by its file, and each guest whose owner text does not belong to the locket, so
+/// that no guest of the locket can take its place. A guest of the locket without a disk is left
+/// out, so that it is created again.
 pub(crate) fn held(found: &[Found], locket: &Id<Locket>) -> Vec<Held<Machine>> {
     let held = found.iter().filter_map(|found| {
         let ours = (found.owner.as_deref()).is_some_and(|owner| provider::is_owner(owner, locket));
@@ -192,7 +193,7 @@ pub(crate) fn held(found: &[Found], locket: &Id<Locket>) -> Vec<Held<Machine>> {
 }
 
 /// Returns `machine` as a plan shows it: the kind `machine`, its host, and its platform, memory
-/// and disk; its settings as they are where they are no [`Guest`].
+/// and disk. If its settings are not a valid [`Guest`], shows them unchanged.
 pub(crate) fn resource(machine: &Machine) -> Resource {
     let state = match guest(machine) {
         Ok(guest) => format!("{}, {guest}", machine.platform),
@@ -216,10 +217,10 @@ mod tests {
 
     use super::{Found, file, held, machine, resource, settings};
 
-    /// The guests' directory of `component.toml`.
+    /// The guests' directory configured in `component.toml`.
     const GUESTS: &str = "/Library/Application Support/locket/guests";
 
-    /// The guest of `host` of the settings `settings`.
+    /// Returns the guest of `host` with the settings `settings`.
     fn guest(host: &str, settings: &str) -> Machine {
         Machine {
             host: host.into(),
@@ -233,7 +234,7 @@ mod tests {
         }
     }
 
-    /// The guest `vm` of 12 GiB of memory and a disk of 100 GiB.
+    /// Returns the guest `vm` with 12 GiB of memory and a 100 GiB disk.
     fn vm() -> Machine {
         guest("vm", "{ memory = 12884901888, disk = 107374182400 }")
     }

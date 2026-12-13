@@ -1,6 +1,6 @@
-//! `locket update [<INPUT>...]`: the locket's flake locked again, every input or the inputs
-//! named, and each input whose revision moved, shown. No host changes; `diff` and `deploy` read
-//! the new `flake.lock`.
+//! `locket update [<INPUT>...]` relocks the locket's flake, either every input or the named
+//! inputs, and prints each input whose revision changed. No host changes; `diff` and `deploy`
+//! read the new `flake.lock`.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -16,12 +16,12 @@ use crate::{Exit, Machine};
 /// The flake's lock file in the locket's directory.
 const LOCK: &str = "flake.lock";
 
-/// Locks again the inputs `inputs` of the flake in the directory `within` names, every input
-/// where it is empty, with nix on `machine`, and writes to `out` a line for each input that moved.
+/// Relocks `inputs` of the flake in the directory named by `within` (every input if `inputs` is
+/// empty) using nix on `machine`, and writes to `out` a line for each input that changed.
 ///
 /// # Errors
 ///
-/// Returns an error where nix fails, or `flake.lock` does not read as JSON.
+/// Returns an error if nix fails, or if `flake.lock` is not valid JSON.
 pub(crate) async fn update(
     machine: &Machine,
     within: &Within,
@@ -41,7 +41,8 @@ pub(crate) async fn update(
     Ok(Exit::Converged)
 }
 
-/// Returns the revision of each node of the flake's lock file: its commit, or its NAR's hash.
+/// Returns the revision of each node in the flake's lock file, which is the node's commit or the
+/// hash of its NAR.
 fn locked(directory: &Path) -> Result<BTreeMap<String, String>> {
     let path = directory.join(LOCK);
     let text = match std::fs::read_to_string(&path) {
@@ -72,7 +73,8 @@ fn locked(directory: &Path) -> Result<BTreeMap<String, String>> {
         .collect())
 }
 
-/// Returns a line for each input whose revision `after` differs from `before`'s, with both.
+/// Returns a line for each input whose revision in `after` differs from its revision in
+/// `before`, showing both revisions.
 fn moved(before: &BTreeMap<String, String>, after: &BTreeMap<String, String>) -> Vec<Line> {
     let moved = after
         .iter()
@@ -88,8 +90,8 @@ fn moved(before: &BTreeMap<String, String>, after: &BTreeMap<String, String>) ->
         .collect()
 }
 
-/// Returns the first seven characters of `revision`, a commit or a NAR hash without its
-/// algorithm.
+/// Returns the first seven characters of `revision`, which is a commit or a NAR hash with its
+/// algorithm prefix removed.
 fn short(revision: &str) -> &str {
     let revision = revision.strip_prefix("sha256-").unwrap_or(revision);
     revision.get(..7).unwrap_or(revision)

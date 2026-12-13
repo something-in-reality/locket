@@ -1,10 +1,10 @@
-//! The DNS records of a zone: a record's canonical form, how Cloudflare holds and writes it, and
-//! how a plan shows it.
+//! The DNS records of a zone: the canonical form of a record, the form in which Cloudflare stores
+//! and writes it, and how a plan displays it.
 //!
-//! A record is compared in its canonical form: its name and any host name in its data in
-//! Punycode, lower case, without a trailing dot; an address in its standard notation; a TXT
-//! record as its text, whatever its quoting; CAA data with its value quoted; TLSA data in lower
-//! case hexadecimal.
+//! Records are compared in canonical form. The name and any host name in the data are in
+//! Punycode, lower case, without a trailing dot. An address is in its standard notation. A TXT
+//! record is its text, regardless of quoting. CAA data has its value quoted. TLSA data is in
+//! lower case hexadecimal.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -17,7 +17,7 @@ use locket::schema::{Error, Result};
 
 use crate::wire::{Data, DnsRecord, WriteRecord};
 
-/// A record's data, by its type.
+/// The data of a record, with one variant per record type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Value {
     A(Ipv4Addr),
@@ -49,7 +49,7 @@ enum Value {
 }
 
 impl fmt::Display for Value {
-    /// Writes the data in its type's presentation format.
+    /// Writes the data in the presentation format of its type.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Value::A(address) => write!(f, "{address}"),
@@ -81,7 +81,7 @@ impl fmt::Display for Value {
 }
 
 impl Value {
-    /// Reads `text`, the data of a record of `kind` in its presentation format.
+    /// Parses `text`, the data of a record of type `kind` in presentation format.
     fn parse(kind: Kind, text: &str) -> Result<Value> {
         let invalid = || Error::Reject(format!("invalid {kind} record data `{text}`"));
         let words: Vec<&str> = text.split_whitespace().collect();
@@ -128,7 +128,7 @@ impl Value {
         })
     }
 
-    /// Reads the data of `held`, a record of `kind` as Cloudflare holds it.
+    /// Reads the data of `held`, a record of type `kind` as Cloudflare stores it.
     fn held(kind: Kind, held: &DnsRecord) -> Option<Value> {
         let data = held.data.as_ref();
         Some(match kind {
@@ -186,7 +186,7 @@ impl Value {
         })
     }
 
-    /// Returns the data's fields as Cloudflare writes them: content, priority and data.
+    /// Returns the content, priority and data fields that Cloudflare expects for this data.
     fn fields(&self) -> (Option<String>, Option<u16>, Option<Data>) {
         match self {
             Value::Mx {
@@ -239,8 +239,8 @@ impl Value {
     }
 }
 
-/// Returns a DNS name as records are compared: in Punycode, lower case, without a trailing
-/// dot; the root as `.`.
+/// Returns a DNS name in the form used to compare records: Punycode, lower case, without a
+/// trailing dot. The root is returned as `.`.
 fn normal(name: &str) -> String {
     let name = name.trim_end_matches('.');
     if name.is_empty() {
@@ -250,8 +250,8 @@ fn normal(name: &str) -> String {
         .map_or_else(|_| name.to_ascii_lowercase(), Cow::into_owned)
 }
 
-/// Returns the text of quoted character strings, `"a" "b"` as `ab`, or `None` where `content`
-/// is not a sequence of quoted strings.
+/// Returns the text of quoted character strings, `"a" "b"` as `ab`, or `None` if `content` is
+/// not a sequence of quoted strings.
 fn unquoted(content: &str) -> Option<String> {
     let mut chars = content.trim().chars().peekable();
     if chars.peek() != Some(&'"') {
@@ -274,16 +274,16 @@ fn unquoted(content: &str) -> Option<String> {
     Some(text)
 }
 
-/// Returns a TXT record's text: its quoted strings joined, or its content where unquoted.
+/// Returns the text of a TXT record: its quoted strings joined, or its content if unquoted.
 fn text(content: &str) -> String {
     unquoted(content).unwrap_or_else(|| content.to_owned())
 }
 
-/// Returns `record` in its canonical form.
+/// Returns `record` in canonical form.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] where its data is not of its type.
+/// [`Error::Reject`] if the record's data does not match its type.
 pub(crate) fn canonical(record: &Record) -> Result<Record> {
     let value = Value::parse(record.kind, &record.value)?;
     Ok(Record {
@@ -293,7 +293,7 @@ pub(crate) fn canonical(record: &Record) -> Result<Record> {
     })
 }
 
-/// Returns `held` as a record, where it is of a type locket states.
+/// Returns `held` as a record, or `None` if its type is not one that locket can declare.
 pub(crate) fn held(held: &DnsRecord) -> Option<Record> {
     let kind = held.kind.parse().ok()?;
     let value = Value::held(kind, held)?;
@@ -304,22 +304,23 @@ pub(crate) fn held(held: &DnsRecord) -> Option<Record> {
     })
 }
 
-/// Returns whether the locket `locket` made `held`: its comment is the locket's owner text.
+/// Returns whether the locket `locket` created `held`, that is, whether its comment is the
+/// locket's owner text.
 pub(crate) fn owned(held: &DnsRecord, locket: &Id<Locket>) -> bool {
     (held.comment.as_deref()).is_some_and(|comment| provider::is_owner(comment, locket))
 }
 
-/// Returns whether Cloudflare holds `held` as `record`, in its canonical form, owned by the
-/// locket `locket`.
+/// Returns whether `held` is owned by the locket `locket` and equals `record` in canonical form.
 pub(crate) fn is(held: &DnsRecord, record: &Record, locket: &Id<Locket>) -> bool {
     owned(held, locket) && self::held(held).as_ref() == Some(record)
 }
 
-/// Returns `record`, in its canonical form, as a creation or change writes it, owned `mark`.
+/// Returns `record` in canonical form, as written by a create or a change, with `mark` as its
+/// owner comment.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] where its data is not of its type.
+/// [`Error::Reject`] if the record's data does not match its type.
 pub(crate) fn write(record: &Record, mark: &str) -> Result<WriteRecord> {
     let value = Value::parse(record.kind, &record.value)?;
     let (content, priority, data) = value.fields();
@@ -334,8 +335,8 @@ pub(crate) fn write(record: &Record, mark: &str) -> Result<WriteRecord> {
     })
 }
 
-/// Returns whether the zone `zone` holds `name`: it is the zone's name, or ends with it after a
-/// dot.
+/// Returns whether `name` is in the zone `zone`, that is, whether it equals the zone's name or
+/// ends with it after a dot.
 pub(crate) fn within(zone: &str, name: &str) -> bool {
     let zone = normal(zone);
     name == zone
@@ -344,7 +345,8 @@ pub(crate) fn within(zone: &str, name: &str) -> bool {
             .is_some_and(|label| label.ends_with('.'))
 }
 
-/// Returns `record` as a plan shows it: the kind `record`, its name and type, and its data.
+/// Returns `record` as a plan displays it: the kind `record`, the record's name and type, and
+/// its data.
 pub(crate) fn resource(record: &Record) -> Resource {
     Resource {
         kind: KIND.to_owned(),

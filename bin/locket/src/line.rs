@@ -58,8 +58,8 @@ impl Level {
     }
 }
 
-/// One line of command output. `anstream` writes the styles, and strips them where the stream
-/// is not a terminal or `NO_COLOR` is set.
+/// One line of command output. `anstream` writes the styles, and strips them if the stream is
+/// not a terminal or `NO_COLOR` is set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Line {
     /// Progress: a verb right-aligned in bold green, then its subject:
@@ -117,7 +117,7 @@ impl fmt::Display for Line {
     }
 }
 
-/// Returns `<count> <noun>`, the noun plural unless the count is 1.
+/// Returns `<count> <noun>`, with the noun in the plural unless the count is 1.
 #[must_use]
 pub(crate) fn counted(count: usize, noun: &str) -> String {
     match count {
@@ -126,7 +126,7 @@ pub(crate) fn counted(count: usize, noun: &str) -> String {
     }
 }
 
-/// Returns `duration` as cargo prints an elapsed time: `4.12s` under a minute, else `4m 12s`.
+/// Returns `duration` as cargo prints an elapsed time: `4.12s` under a minute, otherwise `4m 12s`.
 #[must_use]
 pub(crate) fn elapsed(duration: Duration) -> String {
     let seconds = duration.as_secs();

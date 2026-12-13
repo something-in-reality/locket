@@ -1,5 +1,5 @@
-//! The tree's layering: each crate depends, as a library or to build, only on the crates of the
-//! tree its row of `nix/tree.toml` names, as cargo's metadata states its dependencies.
+//! The tree's layering: each crate depends, as a library or a build dependency, only on the crates
+//! of the trees listed in its row of `nix/tree.toml`, as reported by cargo's metadata.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ use std::process::Command;
 use glob::Pattern;
 use serde::Deserialize;
 
-/// What `cargo metadata --format-version 1 --no-deps` prints that the test reads.
+/// The part of the output of `cargo metadata --format-version 1 --no-deps` that the test reads.
 #[derive(Deserialize)]
 struct Metadata {
     packages: Vec<Package>,
@@ -21,7 +21,8 @@ struct Package {
     dependencies: Vec<Dependency>,
 }
 
-/// A dependency of a package: its directory where it is a path, and its kind, none for a library.
+/// A dependency of a package: its directory if it is a path dependency, and its kind, which is
+/// `None` for a library.
 #[derive(Deserialize)]
 struct Dependency {
     path: Option<PathBuf>,

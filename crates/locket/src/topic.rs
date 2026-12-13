@@ -1,6 +1,6 @@
-//! [`Log`], the log's two verbs through `locket:log`, and over it [`Topic`], [`Subscription`]
-//! and [`Followed`]: a topic of the log as its event's type, as `schema` writes them over any
-//! [`schema::log::Log`].
+//! [`Log`], the log's two operations through `locket:log`, and on top of it [`Topic`],
+//! [`Subscription`] and [`Followed`]: a topic of the log typed by its event, as `schema` defines
+//! them for any [`schema::log::Log`].
 
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
@@ -14,20 +14,21 @@ use wit_bindgen::{FutureReader, StreamReader};
 use crate::component::types::Error as Refusal;
 use crate::log::log as wit;
 
-/// `E`'s topic, as the component reaches it through `locket:log`.
+/// The topic of `E`, accessed by the component through `locket:log`.
 pub type Topic<E> = schema::log::Topic<E, Log>;
 
-/// A subscription to `E`'s topic through `locket:log`.
+/// A subscription to the topic of `E` through `locket:log`.
 pub type Subscription<E> = schema::log::Subscription<E, Log>;
 
-/// A subscription to `E`'s topic through `locket:log`, and the table it folds.
+/// A subscription to the topic of `E` through `locket:log`, and the table it folds.
 pub type Followed<E> = schema::log::Followed<E, Log>;
 
-/// The log as the component reaches it: `locket:log`'s `append` and `subscribe`.
+/// The log as accessed by the component: the `append` and `subscribe` of `locket:log`.
 ///
-/// The component's grant names each topic and whether it writes it; the `log` host refuses what
-/// the grant does not state. A subscription returns once a `log` host admits it; across the
-/// loss of one the kernel resumes it, with no item repeated.
+/// The component's grant names each topic and whether the component may write it; the `log`
+/// host rejects any operation that the grant does not allow. A subscription returns once a `log`
+/// host admits it; if that host is lost, the kernel resumes the subscription without repeating
+/// any item.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Log;
 
@@ -39,10 +40,11 @@ impl schema::log::Log for Log {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] where the component is not granted to write a put's topic, may
-    /// not write a put's key, or a put is past the log's limits; and [`Error::Retry`] where no
-    /// `log` host that leads answered, and the puts may still have been appended, or where the
-    /// leader refused them by an older declaration than the one the component's host holds.
+    /// Returns [`Error::Reject`] if the component has no grant to write a put's topic, may not
+    /// write a put's key, or a put exceeds the log's limits. Returns [`Error::Retry`] if no
+    /// leading `log` host responded, in which case the puts may still have been appended, or if
+    /// the leader rejected them based on an older declaration than the one stored on the
+    /// component's host.
     async fn append(&self, puts: Vec<Put>) -> Result<std::result::Result<Offset, Conflict>> {
         let puts = puts.into_iter().map(|put| wit::Put {
             topic: put.topic.to_string(),
@@ -64,8 +66,8 @@ impl schema::log::Log for Log {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] where the component is not granted to read the topic by a
-    /// declaration as new as the one its host holds.
+    /// Returns [`Error::Reject`] if the component has no grant to read the topic in a
+    /// declaration at least as new as the one stored on its host.
     async fn subscribe(&self, topic: &TopicName, key: Option<&str>, start: Start) -> Result<Items> {
         let start = match start {
             Start::All => wit::Start::All,
@@ -80,28 +82,29 @@ impl schema::log::Log for Log {
         })
     }
 
-    /// Writes the event's report to standard error.
+    /// Writes a report of the event to standard error.
     fn undecodable(topic: &TopicName, end: Offset, error: &postcard::Error) {
         eprintln!("an event of `{topic}` before {end} is not its type: {error}");
     }
 }
 
-/// The items of a subscription through `locket:log`: each [`Item`], then the refusal that ended
-/// it, where one did.
+/// The items of a subscription through `locket:log`: each [`Item`], then the error that ended
+/// the subscription, if there was one.
 ///
-/// The read of an item is held across calls, so a read dropped before it returns loses no item.
+/// The read of an item is kept across calls, so a read dropped before it returns loses no item.
 pub struct Items {
     topic: TopicName,
-    /// The read of the next item; `None` once the items have ended.
+    /// The read of the next item, or `None` once the items have ended.
     read: Option<Read>,
-    /// How the subscription ended, read once its items end.
+    /// How the subscription ended, read once its items have ended.
     end: Option<Pin<Box<<FutureReader<End> as IntoFuture>::IntoFuture>>>,
 }
 
-/// How a subscription ended, as its future resolves.
+/// How a subscription ended, as returned by its future.
 type End = std::result::Result<(), Refusal>;
 
-/// The read of a stream's next item: the stream again, and the item, `None` at its end.
+/// The read of a stream's next item, which returns the stream and the item, or `None` at the end
+/// of the stream.
 type Read = Pin<Box<dyn Future<Output = (StreamReader<wit::Item>, Option<wit::Item>)> + Send>>;
 
 /// Returns the read of the next item of `items`.
@@ -144,12 +147,12 @@ impl Stream for Items {
     }
 }
 
-/// Returns `item` of `topic` as the log's own type.
+/// Converts `item` of `topic` to the log's own type.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] for an event whose author names no component and host of
-/// locket's, or whose time is before the Unix epoch.
+/// Returns [`Error::Reject`] for an event whose author is not a valid component and host name,
+/// or whose time is before the Unix epoch or out of range.
 fn item_of(topic: &TopicName, item: wit::Item) -> Result<Item> {
     let event = match item {
         wit::Item::Bookmark(offset) => return Ok(Item::Bookmark(offset.into())),
@@ -188,7 +191,7 @@ mod tests {
 
     use super::*;
 
-    /// Returns an event of `author` at `time`, as `locket:log` yields it.
+    /// Returns an event by `author` at `seconds`, as yielded by `locket:log`.
     fn event(author: wit::Principal, seconds: i64) -> wit::Item {
         wit::Item::Event(wit::Event {
             offset: 3,

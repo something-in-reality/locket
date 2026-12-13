@@ -9,11 +9,12 @@ use crate::error::{Error, Result};
 
 /// A persisted locket format: the version, then the value's postcard encoding.
 ///
-/// An implementation names itself and states its [`Format::VERSION`] once its encoding changes.
-/// The version is written as postcard writes an enum's variant index: version 1 is the byte `0`.
+/// An implementation declares its [`Format::NAME`], and overrides [`Format::VERSION`] when its
+/// encoding changes. The version is written the way postcard writes an enum variant index:
+/// version 1 is the byte `0`.
 ///
-/// The encoding is canonical: a value has one encoding, and [`Format::decode`] accepts only that.
-/// A build reads each format at its own version alone.
+/// The encoding is canonical: each value has exactly one encoding, and [`Format::decode`] accepts
+/// only that encoding. A build reads each format only at its own version.
 ///
 /// # Examples
 ///
@@ -37,15 +38,15 @@ use crate::error::{Error, Result};
 /// # Ok::<(), identity::Error>(())
 /// ```
 pub trait Format: Serialize + DeserializeOwned {
-    /// The format as an error names it: `"a credential"`.
+    /// The name of the format in error messages, such as `"a credential"`.
     const NAME: &'static str;
 
     /// The version this build writes and reads.
     const VERSION: u32 = 1;
 
-    /// Returns the encoding of `self`, in one buffer of its exact size.
+    /// Returns the encoding of `self` in a single buffer of exactly the encoded size.
     ///
-    /// The single allocation keeps a credential's seed in one buffer, which the caller zeroizes.
+    /// Allocating once keeps a credential's seed in a single buffer, which the caller zeroizes.
     fn encode(&self) -> Vec<u8> {
         let versioned = (Self::VERSION - 1, self);
         let size = postcard::serialize_with_flavor(&versioned, Size::default())
@@ -60,8 +61,8 @@ pub trait Format: Serialize + DeserializeOwned {
     ///
     /// # Errors
     ///
-    /// [`Error::Version`] if the bytes are of another version, and [`Error::Decode`] if they are
-    /// not the encoding of a value.
+    /// Returns [`Error::Version`] if the bytes have another version, and [`Error::Decode`] if they
+    /// are not the encoding of a value.
     fn decode(bytes: &[u8]) -> Result<Self> {
         let refused = |source| Error::Decode {
             format: Self::NAME,

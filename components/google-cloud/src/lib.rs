@@ -1,12 +1,13 @@
-//! `google-cloud`: makes machines and buckets in a Google Cloud project, and reads what it cost.
+//! `google-cloud`: creates machines and buckets in a Google Cloud project, and reads their cost.
 //!
 //! It exports `locket:machine/provider`, `locket:bucket/provider` and `locket:cost/provider`. Its
-//! account is a project, `accounts/google-cloud/<project>.toml`, whose file names the export to
-//! BigQuery its cost is read from and where its buckets are made ([`File`](cost::File)). It
-//! reaches Google's APIs through `wasi:http/client`, granted the hosts `component.toml` states, as the service
-//! account whose JSON key its setting [`TOKEN`] holds, with Compute Admin and Storage Admin in
-//! each project; it takes the service account's access token for each request. A machine's image
-//! is the stream of the request that makes it.
+//! account is a project, `accounts/google-cloud/<project>.toml`, whose file names the BigQuery
+//! export that cost is read from and the location where buckets are created
+//! ([`File`](cost::File)). It calls Google's APIs through `wasi:http/client`, granted the hosts
+//! listed in `component.toml`, as the service account whose JSON key is stored in the setting
+//! [`TOKEN`]; the service account needs Compute Admin and Storage Admin in each project. It
+//! obtains the service account's access token for each request. A machine's image is the stream
+//! of the request that creates it.
 //!
 //! A machine is a Compute Engine instance, `<locket>-<host>`, on the locket's network,
 //! `<locket>`, in auto mode with an MTU of 1500, made before the locket's first machine and
@@ -55,10 +56,10 @@ mod project;
 mod settings;
 mod wire;
 
-/// The setting that holds the service account's key.
+/// The setting that contains the service account's key.
 pub(crate) const TOKEN: &str = "token";
 
-/// The component: it exports `locket:machine/provider`, `locket:bucket/provider` and
+/// The component, which exports `locket:machine/provider`, `locket:bucket/provider` and
 /// `locket:cost/provider`.
 struct Component;
 
@@ -145,7 +146,7 @@ impl Buckets for Component {
     }
 }
 
-/// Returns the locket the settings name.
+/// Returns the locket named by the settings.
 fn locket() -> Result<Locket> {
     Ok(Locket {
         name: setting(locket::schema::setting::LOCKET)?,
@@ -153,17 +154,18 @@ fn locket() -> Result<Locket> {
     })
 }
 
-/// Returns the project `account`, reached as the service account the settings hold.
+/// Returns the project `account`, accessed as the service account whose key is in the settings.
 fn project(account: &Account) -> Result<Project> {
     let key = auth::key(&setting::<String>(TOKEN)?)?;
     Ok(Project::new(account.name.clone(), key, locket()?))
 }
 
-/// Returns the project `account`, and the Cloud Storage bucket each of `buckets` is in it.
+/// Returns the project `account`, and the Cloud Storage bucket in that project for each of
+/// `buckets`.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] where its file is out of its grammar, or states no `buckets` and `buckets`
+/// [`Error::Reject`] if the account's file is malformed, or if it has no `buckets` and `buckets`
 /// is not empty.
 fn stored(account: &Account, buckets: &[Bucket]) -> Result<(Project, Vec<Stored>)> {
     let file: File = account.file.parse()?;
@@ -174,7 +176,7 @@ fn stored(account: &Account, buckets: &[Bucket]) -> Result<(Project, Vec<Stored>
     Ok((project(account)?, stored.collect::<Result<_>>()?))
 }
 
-/// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Component`].
+/// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Component`].
 mod bindings {
     #![allow(unsafe_code)]
 

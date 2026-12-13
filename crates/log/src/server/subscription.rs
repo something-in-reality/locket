@@ -1,16 +1,16 @@
 //! A subscription as the leader serves it: the pages of one topic, read from the store.
 //!
-//! A subscription is admitted where its author reads the topic and this store leads, once a
-//! quorum confirms that it does. It is then read in batches. A batch is the events of one
-//! [`Cut`] from where the batch before ended, a page at a time, and ends with the bookmark of the
-//! cut's end. The first batch of a subscription from [`Start::Newest`] is each key's newest
-//! event, by the topic's index of keys; every other batch is a range of the topic, less, from
-//! [`Start::Newest`], each event a newer one of its key in the cut replaces. Between batches it
-//! waits for an append to its topic.
+//! A subscription is admitted if its author may read the topic and this store is the leader, once
+//! a quorum confirms that it is. It is then read in batches. A batch is the events of one [`Cut`]
+//! from where the previous batch ended, read a page at a time, and ends with the bookmark of the
+//! cut's end. The first batch of a subscription from [`Start::Newest`] is the newest event of each
+//! key, read by the topic's index of keys. Every other batch is a range of the topic; for
+//! [`Start::Newest`] it omits each event that a newer event of the same key in the cut replaces.
+//! Between batches the subscription waits for an append to its topic.
 //!
-//! Each page is read only once it is asked for, so a subscriber that stops reading holds one
-//! page and one snapshot of the store. The subscription ends, with the failure as its last
-//! page, once its author no longer reads the topic or this store no longer leads.
+//! Each page is read only when it is requested, so a subscriber that stops reading keeps only one
+//! page and one snapshot of the store. The subscription ends, with the failure as its last page,
+//! once its author may no longer read the topic or this store is no longer the leader.
 
 use std::sync::Arc;
 
@@ -29,8 +29,8 @@ use crate::error::Failure;
 use crate::machine::{Cursor, Cut, MAX_KEY, blocking};
 use crate::wire::{Hosts, Page, Reader, Subscribe, Writer};
 
-/// The pages of a subscription admitted, each read as it is asked for; the last is the failure
-/// that ends it.
+/// The pages of an admitted subscription, each read on demand; the last is the failure that ends
+/// it.
 pub(crate) type Pages = BoxStream<'static, Page>;
 
 impl Inner {
@@ -38,9 +38,9 @@ impl Inner {
     ///
     /// # Errors
     ///
-    /// [`Failure::Rejected`] where `from` may not ask as its author, or its key is too long;
-    /// [`Failure::PermissionDenied`] where its author does not read the topic;
-    /// [`Failure::Leaderless`] where this store does not lead.
+    /// [`Failure::Rejected`] if `from` may not act as its author, or its key is too long;
+    /// [`Failure::PermissionDenied`] if its author may not read the topic;
+    /// [`Failure::Leaderless`] if this store is not the leader.
     pub(crate) async fn subscribe(
         self: &Arc<Self>,
         from: &Principal,
@@ -79,9 +79,9 @@ impl Inner {
         Ok(pages.boxed())
     }
 
-    /// Serves the subscription `asked`, which `from` sent, on its stream: writes its admission
-    /// to `answers`, then each page as the peer takes it, until the subscription ends or the
-    /// peer ends `requests`, its half.
+    /// Serves the subscription `asked`, which `from` sent, on its stream. Writes its admission
+    /// to `answers`, then each page as the peer reads it, until the subscription ends or the
+    /// peer ends `requests`, its half of the stream.
     pub(super) async fn stream(
         self: &Arc<Self>,
         from: &Principal,
@@ -113,19 +113,19 @@ struct Reading {
     asked: Subscribe,
     /// The offset the next batch begins at.
     from: Offset,
-    /// The batch being read: its cut, and where its next page begins.
+    /// The batch being read: its cut, and the position where its next page begins.
     batch: Option<(Cut, Cursor)>,
-    /// Whether no batch is read yet.
+    /// Whether no batch has been read yet.
     first: bool,
-    /// The topic's end, which changes as an apply appends to it.
+    /// The topic's end, which changes when an apply appends to the topic.
     appended: watch::Receiver<Offset>,
-    /// The declaration that grants the author the topic, as it changes.
+    /// The declaration that grants the author the topic, following its changes.
     hosts: Hosts,
 }
 
 impl Reading {
-    /// Returns the next page: the next of the batch being read, or the first of the next batch
-    /// once the topic has changed.
+    /// Returns the next page: the next page of the current batch, or the first page of the next
+    /// batch once the topic has changed.
     async fn page(&mut self) -> Page {
         loop {
             self.admitted()?;
@@ -150,8 +150,8 @@ impl Reading {
         }
     }
 
-    /// Returns the next batch: at once where none is read yet, and otherwise once an apply
-    /// appends to the topic, while the subscription stays admitted.
+    /// Returns the next batch: immediately if no batch has been read yet, and otherwise once an
+    /// apply appends to the topic, as long as the subscription remains admitted.
     async fn next(&mut self) -> Result<(Cut, Cursor), Failure> {
         let mut state = self.inner.raft.server_metrics();
         while !self.first {
@@ -181,8 +181,8 @@ impl Reading {
         Ok(batch.await?)
     }
 
-    /// Returns whether the subscription stays admitted: this store leads, and the author reads
-    /// the topic by the declaration as it stands.
+    /// Returns whether the subscription remains admitted: this store is the leader, and the
+    /// author may read the topic under the current declaration.
     fn admitted(&self) -> Result<(), Failure> {
         let state = self.inner.raft.server_metrics();
         if state.borrow_watched().state != ServerState::Leader {

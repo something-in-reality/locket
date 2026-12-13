@@ -1,26 +1,29 @@
-//! The deploy: the locket's files stated as one declaration, shown, and on consent made so.
+//! The deploy: computes one declaration from the locket's files, shows the plan, and applies it
+//! if the person consents.
 //!
-//! [`deploy()`] observes, decides, then acts:
+//! [`deploy()`] reads state, decides, then acts:
 //!
 //! 1. [`Declaring::read`]: nix evaluates the files once
-//!    ([`Nix::evaluate`](crate::nix::Nix::evaluate)), and each app's flake; the declaration is
-//!    stated from them, the release and what the key derives. Each host's system and each app is
-//!    a store path and the derivation that makes it: nothing need be built for it to be stated.
-//!    A refusal here changes nothing, as the operator's kernel has not started.
-//! 2. [`Observed::read`]: the operator's kernel learns the declaration running from the hosts and
-//!    the log, handing it to each host that missed it ([`Operator::running`]); each host's
-//!    status: whether this Mac is brought in, and the addresses of a host no provider lists; and
-//!    whether an attempt of the running declaration's serial was rejected. The declaration is
-//!    stated at the serial after the one running.
-//! 3. [`Plan::ask`]: each provider is asked its plan, but a machine provider whose host holds no
-//!    declaration, which is asked once the host is handed one. The [`Plan`] is shown.
-//! 4. [`step::steps`]: what the deploy does is decided from the plan, what was observed and the
-//!    person's consent, each [`Step`] with the steps it needs made before it; `diff` takes none.
-//!    [`step::next`] gives the step taken next, and [`Deploy::take`] takes it, writing what a
-//!    person reads; the steps are stated again from the plan as the steps taken left it, until
-//!    no step is left whose needs were made.
-//! 5. [`step::exit`]: how the deploy ends, from what each step made and how following the hosts
-//!    ended.
+//!    ([`Nix::evaluate`](crate::nix::Nix::evaluate)), and each app's flake. The declaration is
+//!    computed from them, the release, and the keys derived from the root key. Each host's system
+//!    and each app is a store path with the derivation that builds it, so nothing needs to be
+//!    built to compute the declaration. An error here changes nothing, because the operator's
+//!    kernel has not started.
+//! 2. [`Observed::read`]: the operator's kernel finds the running declaration from the hosts and
+//!    the log, and sends it to each host that does not have it ([`Operator::running`]). It also
+//!    reads each host's status, which shows whether this Mac is installed and the addresses of
+//!    hosts that no provider lists, and whether an attempt at the running declaration's serial
+//!    was rejected. The new declaration gets the serial after the running one.
+//! 3. [`Plan::ask`]: each provider is asked for its plan, except a machine provider whose host
+//!    has no declaration; that provider is asked after the host receives one. The [`Plan`] is
+//!    shown.
+//! 4. [`step::steps`]: the deploy's actions are computed from the plan, the observed state and
+//!    the person's consent, each [`Step`] with the steps that must complete before it; `diff`
+//!    performs none. [`step::next`] returns the next step, and [`Deploy::take`] performs it and
+//!    writes its output. The steps are recomputed from the plan as the completed steps left it,
+//!    until no step remains whose dependencies have completed.
+//! 5. [`step::exit`]: computes how the deploy ends, from the result of each step and of
+//!    following the hosts.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -58,26 +61,27 @@ pub(crate) enum Consent {
     Diff,
     /// Asks at the terminal before anything changes.
     Ask,
-    /// Consents to the changes as shown: `--yes`.
+    /// Applies the changes as shown without asking: `--yes`.
     Yes,
 }
 
-/// Why the command refuses.
+/// An error that stops the command.
 #[derive(Debug, thiserror::Error)]
 pub enum Refusal {
-    /// The files state no declaration.
+    /// The files do not produce a valid declaration.
     #[error(transparent)]
     Manifest(manifest::Error),
-    /// Nix does not evaluate the files, or an app's flake.
+    /// Nix fails to evaluate the files, or an app's flake.
     #[error("failed to evaluate the locket with nix")]
     Nix(#[source] crate::nix::Error),
-    /// The log does not answer where nothing else tells what runs, or a declaration is published.
+    /// The log does not respond, and no other source shows what is running, or a declaration
+    /// is being published.
     #[error("the log is unreachable")]
     Unreachable(#[source] log::Error),
-    /// No host keeps a declaration, and the operator's kernel keeps none.
+    /// Neither any host nor the operator's kernel has a declaration.
     #[error("no declaration has been published")]
     Undeclared,
-    /// The deploy changes something, and standard input is no terminal to ask at.
+    /// The deploy would change something, and standard input is not a terminal to ask at.
     #[error("cannot ask for confirmation: standard input is not a terminal")]
     Unasked,
     /// The person did not consent.
@@ -86,18 +90,18 @@ pub enum Refusal {
     /// Another deploy published a declaration after the one this deploy read.
     #[error("another deploy published a newer declaration")]
     Superseded,
-    /// This machine is named as a Mac the files state, to be brought in, and is of another
-    /// platform.
+    /// This machine has the name of a Mac in the files that is to be installed, but has a
+    /// different platform.
     #[error("this machine is `{host}`, configured as {stated}, but its system is {machine}")]
     Platform {
         /// The host.
         host: Name,
-        /// The host's platform, as the files state it.
+        /// The host's platform, as configured in the files.
         stated: Platform,
-        /// Nix's system of this machine.
+        /// This machine's nix system.
         machine: String,
     },
-    /// This machine is no host of a locket, and `-C` names no locket's files.
+    /// This machine is not a host of any locket, and `-C` was not given.
     #[error("this machine is not a host of any locket")]
     Unfound,
     /// The command names a locket other than the one this machine is a host of.
@@ -108,13 +112,13 @@ pub enum Refusal {
         /// The locket this machine is a host of.
         member: Name,
     },
-    /// Another deploy of the locket runs on this machine.
+    /// Another deploy of the locket is running on this machine.
     #[error("another deploy of `{0}` is running on this machine")]
     Locked(Name),
 }
 
 impl Refusal {
-    /// Returns what the person can do about the refusal, printed after it as `help:`.
+    /// Returns a suggestion for fixing the error, printed after it as `help:`.
     #[must_use]
     pub fn help(&self) -> Option<String> {
         match self {
@@ -127,10 +131,10 @@ impl Refusal {
     }
 }
 
-/// Deploys the locket `locket` of the files `within` finds, or the one they state, under the key
-/// of `machine`, from it: states the declaration, shows the plan, and as `consent` allows makes
-/// it so and follows every host to it, writing what a person reads to `out` and asking at its
-/// terminal.
+/// Deploys the locket `locket` from the files `within` finds, or the only locket they declare,
+/// from `machine` using its root key. Computes the declaration and shows the plan. If `consent`
+/// allows, applies the plan and follows every host until it runs the declaration. Writes output
+/// to `out` and asks for confirmation at `machine`'s terminal.
 ///
 /// # Errors
 ///
@@ -224,9 +228,9 @@ pub(crate) async fn deploy(
     Ok(exit)
 }
 
-/// What the files state, read before the operator's kernel starts: the locket's files as nix
-/// evaluated them, the release, the components of the operator's kernel, what the key derives for
-/// the hosts, and the declaration at no serial.
+/// The contents of the files, read before the operator's kernel starts: the locket's files as
+/// evaluated by nix, the release, the components of the operator's kernel, the keys derived for
+/// the hosts, and the declaration without a serial.
 #[derive(Debug)]
 struct Declaring {
     opened: Opened,
@@ -238,13 +242,13 @@ struct Declaring {
 }
 
 impl Declaring {
-    /// Returns what the files of the locket `locket` that `within` finds, or the one they state,
-    /// state under the key `root`, as `machine` evaluates them.
+    /// Reads the files that `within` finds for the locket `locket`, or the only locket they
+    /// declare, with the root key `root`, evaluated by nix on `machine`.
     ///
     /// # Errors
     ///
-    /// Returns [`Refusal::Nix`] and [`Refusal::Manifest`] where nix or the files refuse, and the
-    /// errors of the release and of opening the sealed files.
+    /// Returns [`Refusal::Nix`] if nix fails and [`Refusal::Manifest`] if the files are invalid,
+    /// and the errors of the release and of opening the sealed files.
     async fn read(
         root: &Seed<Root>,
         within: &Within,
@@ -290,31 +294,31 @@ impl Declaring {
     }
 }
 
-/// What the deploy observes of the locket before it plans: the declaration running, the serial
-/// of the one each host that answered keeps, each host's newest status, and whether an attempt
-/// of the running declaration's serial was rejected.
+/// The state of the locket that a deploy reads before planning: the running declaration, the
+/// serial each responding host has stored, each host's latest status, and whether an attempt at
+/// the running serial was rejected.
 #[derive(Debug)]
 pub(crate) struct Observed {
-    /// The declaration running; `None` before the locket's first deploy.
+    /// The running declaration; `None` before the locket's first deploy.
     pub(crate) running: Option<Running>,
-    /// The serial of the declaration each host that answered keeps, or none.
+    /// The serial of the declaration each responding host has stored, if any.
     pub(crate) serials: BTreeMap<Name, Option<u64>>,
-    /// Each host's newest status the log holds.
+    /// Each host's latest status in the log.
     pub(crate) statuses: BTreeMap<Name, Status>,
-    /// Whether an attempt of the running declaration's serial was rejected, as the log holds it:
-    /// a build of a store path a host holds, or a host's switch.
+    /// Whether the log records a rejected attempt at the running declaration's serial: a build
+    /// of a store path that a host has, or a host's switch.
     pub(crate) rejected: bool,
 }
 
 impl Observed {
-    /// Returns what the operator `operator`'s kernel `kernel` observes: the hosts and the log,
-    /// and each status and rejected attempt the log holds where a declaration runs and the log
-    /// answered. Before the locket's first, there is no log to read.
+    /// Reads the state through `operator`'s kernel `kernel`: the hosts and the log, and, if a
+    /// declaration is running and the log responded, each status and rejected attempt in the
+    /// log. Before the locket's first deploy there is no log to read.
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`Operator::running`], and [`Refusal::Unreachable`] where the log
-    /// does not answer.
+    /// Returns the errors of [`Operator::running`], and [`Refusal::Unreachable`] if the log
+    /// does not respond.
     async fn read(operator: &Operator<'_>, kernel: &Kernel) -> Result<Observed> {
         let (running, serials) = operator.running(kernel).await?;
         let logged = running.as_ref().filter(|running| running.logged.is_some());
@@ -338,24 +342,24 @@ impl Observed {
         })
     }
 
-    /// Returns the declaration running.
+    /// Returns the running declaration.
     fn declaration(&self) -> Option<&Declaration> {
         self.running.as_ref().map(|running| &running.declaration)
     }
 
-    /// Returns the serial the deploy states: the one after the declaration running, or 1.
+    /// Returns the serial of the new declaration: one more than the running declaration's, or 1.
     fn serial(&self) -> u64 {
         self.declaration()
             .map_or(1, |declaration| declaration.serial + 1)
     }
 
-    /// Returns the hosts that answered that they hold a declaration.
+    /// Returns the hosts that responded with a stored declaration.
     fn holding(&self) -> BTreeSet<Name> {
         let holding = self.serials.iter().filter(|(_, serial)| serial.is_some());
         holding.map(|(host, _)| host.clone()).collect()
     }
 
-    /// Returns the addresses of each host as its kernel's status holds them.
+    /// Returns each host's addresses from its kernel's status.
     fn addresses(&self) -> BTreeMap<Name, Vec<String>> {
         let held = self.statuses.iter().map(|(host, status)| {
             let addresses = status.addresses.iter().map(ToString::to_string);
@@ -364,12 +368,12 @@ impl Observed {
         held.collect()
     }
 
-    /// Returns the host of `locket` that `machine` is brought in as: a Mac a person brings, of
-    /// its name, whose kernel has published no status.
+    /// Returns the host of `locket` to install on `machine`: a person's Mac with `machine`'s
+    /// name, whose kernel has not published a status.
     ///
     /// # Errors
     ///
-    /// Returns [`Refusal::Platform`] where `machine` is not of that host's platform.
+    /// Returns [`Refusal::Platform`] if `machine` does not have that host's platform.
     fn bring_in(&self, locket: &manifest::Locket, machine: &Machine) -> Result<Option<Name>> {
         let reported: BTreeSet<Name> = self.statuses.keys().cloned().collect();
         let brought = darwin::brought_in(locket, &machine.name, &machine.system, &reported)?;
@@ -377,39 +381,39 @@ impl Observed {
     }
 }
 
-/// What the steps of a deploy act on, and what they observe as they are taken.
+/// The state the steps of a deploy act on, and the results they record as they run.
 struct Deploy<'a> {
     /// The operator's kernel.
     kernel: &'a Kernel,
     /// The operator.
     operator: &'a Operator<'a>,
-    /// The plan shown, its records as the step that states them again left them.
+    /// The plan shown, with its records as last updated by the step that recomputes them.
     plan: Plan,
-    /// What the plan was stated from.
+    /// The inputs the plan was computed from.
     stating: &'a Stating<'a>,
     /// The providers the operator's kernel asks.
     providers: Providers<'a>,
-    /// The declaration the hosts are brought to: the one running, until the plan's is signed.
+    /// The declaration the hosts are moved to: the running one, until the plan's is signed.
     running: Option<Running>,
-    /// The locket's directory, whose flake states each platform's image.
+    /// The locket's directory, whose flake declares each platform's image.
     directory: &'a Path,
-    /// The file of the image of each platform realised.
+    /// The image file of each platform built so far.
     images: BTreeMap<Platform, PathBuf>,
-    /// Each host that took the declaration handed to it, with the addresses it answered.
+    /// Each host that accepted the declaration sent to it, with the addresses in its response.
     answered: BTreeMap<Name, Vec<String>>,
-    /// Each host the declaration is to be handed to whose hand has not been taken.
+    /// Each host that the declaration still has to be sent to.
     unmade: BTreeSet<Name>,
     /// How following the hosts ended.
     followed: Option<Exit>,
 }
 
 impl Deploy<'_> {
-    /// Takes `step`, writing what a person reads of it to `out`; returns whether it was made.
+    /// Performs `step` and writes its output to `out`. Returns whether the step succeeded.
     ///
     /// # Errors
     ///
-    /// Returns [`Refusal::Cancelled`] and [`Refusal::Unasked`] where the person does not consent,
-    /// [`Refusal::Superseded`] where another deploy published first, and the errors of the
+    /// Returns [`Refusal::Cancelled`] and [`Refusal::Unasked`] if the person does not consent,
+    /// [`Refusal::Superseded`] if another deploy published first, and the errors of the
     /// kernel, the log and `out`.
     async fn take(&mut self, step: &Step, out: &mut (dyn Write + Send)) -> Result<bool> {
         let providers = self.providers;
@@ -497,19 +501,19 @@ impl Deploy<'_> {
         }
     }
 
-    /// Returns the declaration the hosts are brought to.
+    /// Returns the declaration the hosts are moved to.
     fn current(&self) -> &Running {
         self.running
             .as_ref()
             .expect("a declaration runs, or is signed before a step that brings the hosts to it")
     }
 
-    /// Brings this Mac in as `host`, on the system and under the credential the files state of
-    /// it. Writes the outcome to `out`; returns whether it was brought in.
+    /// Installs `host` on this Mac, with the system and credential configured for it in the
+    /// files. Writes the outcome to `out` and returns whether the install succeeded.
     ///
     /// # Errors
     ///
-    /// Returns the error of `out`, and an error where the files state no system of `host`.
+    /// Returns the error of `out`, and an error if the files configure no system for `host`.
     async fn bring_in(&self, host: &Name, out: &mut (dyn Write + Send)) -> Result<bool> {
         writeln!(
             out,
@@ -536,11 +540,12 @@ impl Deploy<'_> {
         Ok(installed.is_ok())
     }
 
-    /// States the records of the hostnames again from every address observed now, a provider's
-    /// listing over a host's answer to its hand over its status, and asks each zone's provider its
-    /// plan of them, writing each plan to `out`: the plan's records, none pending. Where the files
-    /// refuse the records or a provider answers no plan, writes why and leaves the plan as it
-    /// was. Returns whether the records were planned again.
+    /// Recomputes the hostnames' records from every address now known, preferring a provider's
+    /// listing over a host's response to the declaration it was sent, and that over its status.
+    /// Asks each zone's provider for its plan of them and writes each plan to `out`. On success
+    /// the plan's records are replaced and none remain pending. If the files reject the records
+    /// or a provider returns no plan, writes the reason and leaves the plan unchanged. Returns
+    /// whether the records were planned again.
     ///
     /// # Errors
     ///
@@ -571,10 +576,10 @@ impl Deploy<'_> {
         Ok(true)
     }
 
-    /// Asks the provider of `asked`, an account that awaited its host, its plan of the machines
-    /// stated of it, writing the plan to `out`. Where it makes what was consented to, the plan's
-    /// machines hold it, and so its changes are steps; else writes why, and leaves the plan as it
-    /// was. Returns whether it was planned.
+    /// Asks the provider of `asked`, an account that was waiting for its host, for its plan of
+    /// the machines configured for it, and writes the plan to `out`. If the plan performs only
+    /// what was consented to, it is added to the plan's machines, so its changes become steps.
+    /// Otherwise writes the reason and leaves the plan unchanged. Returns whether it was planned.
     ///
     /// # Errors
     ///
@@ -614,12 +619,13 @@ impl Deploy<'_> {
         Ok(true)
     }
 
-    /// Signs the plan's declaration under the locket's key, after the one running, and has the
-    /// operator's kernel keep it, unpublished: the declaration the hosts are brought to.
+    /// Signs the plan's declaration with the locket's key and declares it to the operator's
+    /// kernel, unpublished. It succeeds the running declaration and becomes the declaration the
+    /// hosts are moved to.
     ///
     /// # Errors
     ///
-    /// Returns the error of the kernel that refuses it.
+    /// Returns the kernel's error if it rejects the declaration.
     fn sign(&mut self) -> Result<()> {
         let logged = self
             .running
@@ -639,8 +645,8 @@ impl Deploy<'_> {
         Ok(())
     }
 
-    /// Hands `host` the declaration the hosts are brought to, within [`QUIET`] where a plan makes
-    /// its machine, else [`HANDED`], and keeps the addresses it answers with.
+    /// Sends `host` the declaration the hosts are moved to, within [`QUIET`] if the plan creates
+    /// its machine, otherwise [`HANDED`], and stores the addresses in its response.
     async fn hand(&mut self, host: &Name) {
         let within = if self.plan.makes().contains_key(host) {
             QUIET
@@ -654,9 +660,9 @@ impl Deploy<'_> {
         self.unmade.remove(host);
     }
 
-    /// Copies `builder` the derivations it builds of the declaration the hosts are brought to
-    /// that its store lacks, from this machine's store. Writes a line where it is not copied;
-    /// returns whether it was.
+    /// Copies to `builder`, from this machine's store, the derivations it builds for the
+    /// declaration the hosts are moved to that are missing from its store. Writes a line if the
+    /// copy fails. Returns whether it succeeded.
     ///
     /// # Errors
     ///
@@ -677,7 +683,8 @@ impl Deploy<'_> {
     }
 }
 
-/// Returns each host's credential of `locket`, which the key `root` derives on its relay.
+/// Returns each host's credential for `locket`, derived from the root key `root`, on the
+/// locket's relay.
 fn credentials(
     root: &Seed<Root>,
     locket: &manifest::Locket,
@@ -693,15 +700,15 @@ fn credentials(
     hosts.map(|host| (host.clone(), credential(host))).collect()
 }
 
-/// Publishes the declaration of `current` on the log, conditional on the log as it was observed,
-/// or as it is read now where it did not answer then ([`operator::after`]); a declaration the log
-/// holds is not published again. Where the log has moved since it was read, it is read again: it
-/// holds the declaration where an append landed and its answer was lost.
+/// Publishes the declaration of `current` to the log, conditional on the log's state when it was
+/// read, or on its current state if it did not respond then ([`operator::after`]). A declaration
+/// already in the log is not published again. If the log has changed since it was read, it is
+/// read again, because an append may have succeeded and its response been lost.
 ///
 /// # Errors
 ///
-/// Returns [`Refusal::Superseded`] where another declaration was published after it,
-/// [`Refusal::Unreachable`] where the log does not answer, and the errors of the log.
+/// Returns [`Refusal::Superseded`] if another declaration was published after it,
+/// [`Refusal::Unreachable`] if the log does not respond, and the errors of the log.
 async fn publish(operator: &Operator<'_>, kernel: &Kernel, current: &Running) -> Result<()> {
     let read = || async { operator::logged(kernel).await.map_err(Refusal::Unreachable) };
     let mut logged = match &current.logged {
@@ -730,13 +737,13 @@ async fn publish(operator: &Operator<'_>, kernel: &Kernel, current: &Running) ->
     }
 }
 
-/// Copies `builder` of `declaration` the closure of `derivations` its store lacks; asks again
-/// what it lacks and sends it again with [`BACKOFF`] while it answers `retry`, until [`ASK`] has
-/// passed.
+/// Copies to `builder` of `declaration` the part of the closure of `derivations` missing from
+/// its store. While the builder responds `retry`, asks again for the missing paths and sends
+/// them again with [`BACKOFF`], until [`ASK`] has passed.
 ///
 /// # Errors
 ///
-/// Returns nix's error, the request's, or an error where no component of `builder` exports
+/// Returns nix's error, the request's error, or an error if no component of `builder` exports
 /// `locket:nix/copy`.
 async fn copy_to(
     kernel: &Kernel,
@@ -782,8 +789,8 @@ async fn copy_to(
         .await
 }
 
-/// Realises the image of `platform` the locket's flake in `directory` states through nix on
-/// `machine`, and returns its file; writes a line where it fails to, and returns `None`.
+/// Builds the image of `platform` declared by the locket's flake in `directory`, with nix on
+/// `machine`, and returns its file. If the build fails, writes a line and returns `None`.
 ///
 /// # Errors
 ///
@@ -809,8 +816,8 @@ async fn image(
     }
 }
 
-/// Returns the stream of the bytes of the file `image`, opened as the stream is first read, or
-/// an empty stream where there is none.
+/// Returns a stream of the bytes of the file `image`, which is opened on the first read, or an
+/// empty stream if `image` is `None`.
 fn read(image: Option<&Path>) -> BoxStream<'static, schema::Result<Bytes>> {
     let Some(image) = image else {
         return stream::empty().boxed();
@@ -821,7 +828,7 @@ fn read(image: Option<&Path>) -> BoxStream<'static, schema::Result<Bytes>> {
     content.boxed()
 }
 
-/// Returns the absolute path `path` under `root`.
+/// Returns the absolute path `path` resolved under `root`.
 fn under(root: &Path, path: &Path) -> PathBuf {
     root.join(path.strip_prefix("/").unwrap_or(path))
 }

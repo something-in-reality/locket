@@ -1,4 +1,4 @@
-//! [`Error`]: why `object` refuses or fails a request.
+//! [`Error`], the reason `object` rejects or fails a request.
 
 use std::io;
 
@@ -6,18 +6,18 @@ use schema::declaration::Mode;
 use schema::object::Hash;
 use schema::{Name, TopicName, Transient};
 
-/// Why `object` refuses or fails a request.
+/// The reason `object` rejects or fails a request.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The component's grant does not let it use the container as `mode`.
+    /// The component's grant does not allow it to use the container with `mode`.
     #[error("permission denied: cannot {mode} `{container}`")]
     PermissionDenied {
-        /// The container, as the component named it.
+        /// The container, as named by the component.
         container: String,
-        /// How the container was to be used.
+        /// The requested use of the container.
         mode: Mode,
     },
-    /// The container binds no such object.
+    /// The container has no object with the name.
     #[error("no object `{name}` in `{container}`")]
     NotFound {
         /// The container.
@@ -25,7 +25,7 @@ pub enum Error {
         /// The object's name.
         name: String,
     },
-    /// An object moved changed since it was read; nothing moved.
+    /// An object being moved changed after it was read. No object was moved.
     #[error("object `{name}` in `{container}` changed during the move")]
     Precondition {
         /// The container.
@@ -33,44 +33,44 @@ pub enum Error {
         /// The object's name.
         name: String,
     },
-    /// A written value ended before it was whole.
+    /// A written value ended before it was complete.
     #[error("content ended early")]
     Incomplete(#[source] io::Error),
-    /// Content read is not the content its hash names.
+    /// The content that was read does not match its hash.
     #[error("content {0} does not match its hash")]
     Corrupt(Hash),
-    /// No host of the role `object` holds the content; why each did not.
+    /// No host with the role `object` has the content. Contains the reason from each host.
     #[error("content {hash} unavailable{}", Tried(tried))]
     Unavailable {
         /// The content's hash.
         hash: Hash,
-        /// Each host tried and why it did not serve the content.
+        /// Each host that was tried, and why it did not serve the content.
         tried: Vec<(Name, schema::Error)>,
     },
-    /// A request to another host's `object` failed, or was refused.
+    /// A request to `object` on another host failed or was rejected.
     #[error("object store on `{host}` failed")]
     Remote {
         /// The host.
         host: Name,
-        /// Why.
+        /// The reason.
         #[source]
         source: schema::Error,
     },
     /// The store failed.
     #[error("object store error")]
     Store(#[source] object_store::Error),
-    /// The log failed, or refused.
+    /// The log failed or rejected the request.
     #[error("log error")]
     Log(#[source] log::Error),
-    /// An event of a container holds no object.
+    /// An event in a container does not contain an object.
     #[error("failed to decode object event")]
     Decode(#[source] postcard::Error),
-    /// The kernel holds no declaration, or none that states a host of the role `object`.
+    /// The kernel has no declaration, or its declaration lists no host with the role `object`.
     #[error("no declaration")]
     Undeclared,
 }
 
-/// Writes each host tried and its error: `: host: error; host: error`.
+/// Formats each host that was tried with its error, as `: host: error; host: error`.
 struct Tried<'a>(&'a [(Name, schema::Error)]);
 
 impl std::fmt::Display for Tried<'_> {

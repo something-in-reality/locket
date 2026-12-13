@@ -1,5 +1,5 @@
-//! Switching: `nixos` and `nix-darwin` bring a host to the system the declaration states, each
-//! stage published on `locket:switch`, a switch in place tried under the rollback timer.
+//! Switching: `nixos` and `nix-darwin` switch a host to the system the declaration specifies and
+//! publish each stage on `locket:switch`. A switch in place runs under the rollback timer.
 
 use std::assert_matches;
 use std::time::Duration;
@@ -11,10 +11,11 @@ use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
 use schema::{Event as _, Name};
 use tests::{Exit, LOCKET, Op, Refusal, Sim, Verb, each_seed};
 
-/// The confirm timeout `nixos`'s `component.toml` states.
+/// The confirm timeout configured in `nixos`'s `component.toml`.
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// A Linux other than the one the stand-in's systems boot, so a switch to a system of it boots.
+/// A Linux kernel other than the one the stand-in's systems boot, so a switch to a system with it
+/// reboots.
 const NEW_LINUX: &str = "c-linux-7.3.7";
 
 /// Returns `locket deploy --yes`.
@@ -25,8 +26,8 @@ fn deploy() -> Verb {
     }
 }
 
-/// Changes a module of `host` and deploys; returns how the deploy ended and `host`'s switch of
-/// the declaration it signed, once ended.
+/// Changes a module of `host` and deploys. Returns how the deploy ended and, once it has ended,
+/// `host`'s switch to the signed declaration.
 async fn switch(sim: &Sim, host: &Name) -> (Result<Exit, Refusal>, Switch) {
     sim.nix().change(host);
     let deployed = sim.run(deploy()).await;
@@ -34,7 +35,7 @@ async fn switch(sim: &Sim, host: &Name) -> (Result<Exit, Refusal>, Switch) {
     (deployed.exit, switch)
 }
 
-/// Returns each stage `host`'s switch of `serial` was published at, in order.
+/// Returns each stage published for `host`'s switch to `serial`, in order.
 async fn stages(sim: &Sim, host: &Name, serial: u64) -> Vec<Stage> {
     let records = sim.records(&Switch::TOPIC).await.into_iter();
     let switches = records.filter_map(|record| record.decode::<Switch>().ok()?.value);

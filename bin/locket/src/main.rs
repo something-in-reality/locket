@@ -1,6 +1,6 @@
-//! `locket`: [`cli::run`] on this machine. An interrupt ends the command with
-//! [`Exit::Interrupted`]. A failure prints `error:` and its chain of causes on one line, then
-//! `help:` where the error has a suggestion.
+//! The `locket` binary, which calls [`cli::run`] on this machine. An interrupt ends the command
+//! with [`Exit::Interrupted`]. On failure, it prints `error:` and the chain of causes on one line,
+//! then a `help:` line if the error has a suggestion.
 
 use std::process::ExitCode;
 
@@ -16,8 +16,8 @@ const ERROR: Style = AnsiColor::Red.on_default().bold();
 const HELP: Style = AnsiColor::Cyan.on_default().bold();
 
 fn main() -> ExitCode {
-    // `COMPLETE=<shell> locket` prints the shell's completion script; a shell that sources it
-    // asks the command for each completion.
+    // `COMPLETE=<shell> locket` prints the completion script for the shell; a shell that sources
+    // it calls the command for each completion.
     clap_complete::CompleteEnv::with_factory(Arguments::command).complete();
     let arguments = Arguments::parse();
     let ran = tokio::runtime::Runtime::new()
@@ -33,7 +33,7 @@ fn main() -> ExitCode {
                     }
                 }
             });
-            // A read of the terminal in flight is not waited for.
+            // Does not wait for a pending read of the terminal.
             runtime.shutdown_background();
             ran
         });

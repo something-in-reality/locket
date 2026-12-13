@@ -1,8 +1,9 @@
-//! A connection for a module's name carried between two hosts: the edge sends one request,
-//! `CONNECT <name>:<port>` (RFC 9110 §9.3.6), through its imported `wasi:http/handler`, whose
-//! body is the connection's bytes in and whose response's body is its bytes out; the
-//! `reverse-proxy` of the host that serves the name answers it through its exported handler,
-//! behind a PROXY header, to the port of its own host the name's public port reaches.
+//! Forwarding a connection for a module's name between two hosts. The edge sends one request,
+//! `CONNECT <name>:<port>` (RFC 9110 §9.3.6), through its imported `wasi:http/handler`. The
+//! request body carries the connection's incoming bytes and the response body carries its
+//! outgoing bytes. The `reverse-proxy` of the host that serves the name responds through its
+//! exported handler, and forwards the connection behind a PROXY header to the port on its host
+//! that the name's public port maps to.
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -27,18 +28,18 @@ use crate::Error;
 use crate::bindings::wasi::http::handler;
 use crate::proxy;
 
-/// The bytes one read of a connection carried asks for.
+/// The buffer size of each read from a forwarded connection.
 const READ: usize = 64 * 1024;
 
-/// Carries `tcp`, a connection from `peer` that reached the edge at `reached`, for the module's
-/// name `name` on the public port `port` of another host: sends its `CONNECT`, and copies the
-/// bytes both ways until both directions end.
+/// Forwards `tcp`, a connection from `peer` that reached the edge at `reached`, for the module's
+/// name `name` on the public port `port` of another host. Sends the `CONNECT` and copies bytes in
+/// both directions until both directions end.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Connection`] where the request is not answered or is answered with another
-/// status than `200`, and [`Error::Client`] where either end fails once it is answered: what a
-/// client sends can end the module's end as it ends its own.
+/// Returns [`Error::Connection`] if the request receives no response or a status other than
+/// `200`, and [`Error::Client`] if either end fails after the response, because data sent by a
+/// client can close the module's end as well as its own.
 pub(crate) async fn carry(
     tcp: Tcp,
     name: &str,
@@ -73,15 +74,15 @@ pub(crate) async fn carry(
     write.shutdown().await.map_err(Error::client)
 }
 
-/// Answers `request`, a `CONNECT` the edge sent for a hostname of this host, `host`, as
-/// `declaration` states its `hostnames`: connects to the port of the loopback address the
-/// hostname's public port reaches, sends the PROXY header of the peer and the address it reached
-/// its `Forwarded` names, and carries the request's body to it and its bytes back as the
-/// response's body.
+/// Responds to `request`, a `CONNECT` sent by the edge for a hostname of this host, `host`,
+/// according to the `hostnames` configured in `declaration`. Connects to the loopback port that
+/// the hostname's public port maps to, sends a PROXY header with the peer and reached addresses
+/// from the request's `Forwarded` field, then copies the request body to the port and the bytes
+/// it returns into the response body.
 ///
-/// Answers `405` for any other method, `400` for a request that names no hostname, port or
-/// addresses, `404` for a hostname and port this host does not serve, and `502` where the port
-/// refuses the connection.
+/// Responds with `405` for any other method, `400` for a request without a hostname, port or
+/// addresses, `404` for a hostname and port this host does not serve, and `502` if the port
+/// rejects the connection.
 pub(crate) async fn answer(
     request: WasiRequest,
     host: &Name,
@@ -148,7 +149,7 @@ fn status(status: StatusCode) -> Result<WasiResponse, ErrorCode> {
     http_into_wasi_response(response)
 }
 
-/// Returns the bytes `read` reads, as a body's frames, until it ends.
+/// Returns the bytes read from `read`, as body frames, until it ends.
 fn frames<R>(read: R) -> impl Stream<Item = Result<Frame<Bytes>, io::Error>> + 'static
 where
     R: AsyncRead + Unpin + 'static,
@@ -167,7 +168,8 @@ where
     })
 }
 
-/// Returns the [`Error::Connection`] of `code`, a failure of the request carrying a connection.
+/// Returns an [`Error::Connection`] for `code`, a failure of the request that forwards a
+/// connection.
 fn carried(code: impl std::fmt::Debug) -> Error {
     Error::connection(format!("carrying failed: {code:?}"))
 }

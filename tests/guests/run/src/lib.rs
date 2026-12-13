@@ -1,5 +1,6 @@
-//! Exports `wasi:cli/run`: each run appends a line to `/data/runs`, then ends as `/data/exit`
-//! says: `err` returns an error, `trap` traps, and anything else, or no file, returns `ok`.
+//! Exports `wasi:cli/run`. Each run appends a line to `/data/runs`, then exits according to
+//! `/data/exit`: `err` returns an error, `trap` traps, and any other content, or a missing file,
+//! returns `ok`.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;

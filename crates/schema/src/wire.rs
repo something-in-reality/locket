@@ -1,16 +1,17 @@
-//! What two kernels send each other on their endpoints: a message's head, the request it carries,
-//! its answer, and how each stream it carries ended.
+//! The messages that two kernels exchange on their endpoints: a message's head, the request it
+//! carries, its answer, and the way each of its streams ended.
 //!
-//! A message is one bidirectional QUIC stream on [`ALPN`]. Its sender writes the length of a
-//! [`MessageHead`], little-endian in four bytes, then its postcard. Each stream the message carries
-//! is a unidirectional QUIC stream whose first twelve bytes name its message's stream id and its
-//! index, little-endian; then come its chunks, each after its length in four bytes, then a length
-//! of zero and the postcard of its [`End`]. A request is a message whose value is the postcard of
-//! a [`Request`]; its answer's is the postcard of an [`Answer`].
+//! A message is one bidirectional QUIC stream on [`ALPN`]. The sender writes the length of a
+//! [`MessageHead`] as four little-endian bytes, then its postcard encoding. Each stream that the
+//! message carries is a unidirectional QUIC stream whose first twelve bytes are the message's
+//! stream id and the stream's index, little-endian. Its chunks follow, each preceded by its length
+//! in four bytes, then a length of zero and the postcard encoding of its [`End`]. A request is a
+//! message whose value is the postcard encoding of a [`Request`]; the value of its answer is the
+//! postcard encoding of an [`Answer`].
 //!
-//! Two kernels of different versions meet during a deploy. A change of any of these shapes is a
-//! new [`ALPN`], which a kernel of the old version does not accept: the request is retried until
-//! both run the new one.
+//! Kernels of different versions communicate during a deploy. A change to any of these shapes
+//! requires a new [`ALPN`], which a kernel of the old version does not accept, so the request is
+//! retried until both kernels run the new version.
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
@@ -29,33 +30,33 @@ pub struct MessageHead {
     pub streams: u32,
 }
 
-/// How a stream a message carries ended: clean, or with its writer's error.
+/// The way a stream carried by a message ended: cleanly, or with the writer's error.
 pub type End = Result<(), Error>;
 
-/// The head of a request: who sends it, and what of the target it reaches.
+/// The head of a request: its sender, and the function of the target that it calls.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Head {
-    /// The component that sends it, of the sending kernel.
+    /// The sending component, on the sending kernel.
     pub sender: Name,
-    /// The component it is for.
+    /// The target component.
     pub target: Name,
-    /// The interface of the target's it calls, as a world names it.
+    /// The interface of the target that the request calls, as a world names it.
     pub interface: String,
-    /// The function of the interface it calls.
+    /// The function of the interface that the request calls.
     pub function: String,
 }
 
-/// A request, a message's value: its head, and the postcard of its values.
+/// A request, the value of a message: its head, and the postcard encoding of its values.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Request {
-    /// What it reaches.
+    /// The target and function that the request calls.
     pub head: Head,
-    /// The postcard of the values.
+    /// The postcard encoding of the values.
     pub values: Vec<u8>,
 }
 
-/// The answer to a request, its message's value: the postcard of the values, or the target's
-/// error.
+/// The answer to a request, the value of its message: the postcard encoding of the values, or
+/// the target's error.
 pub type Answer = Result<Vec<u8>, Error>;
 
 #[cfg(test)]

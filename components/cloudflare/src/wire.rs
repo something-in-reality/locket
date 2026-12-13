@@ -1,9 +1,9 @@
-//! Cloudflare's API v4, as far as zones, their settings and DNS records.
+//! The parts of Cloudflare's API v4 used for zones, zone settings and DNS records.
 
 use provider::http::Reason;
 use serde::{Deserialize, Serialize};
 
-/// An answer: its result, and a list's paging.
+/// A response: its result, and the paging information of a list.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Envelope<T> {
     pub(crate) result: T,
@@ -11,13 +11,13 @@ pub(crate) struct Envelope<T> {
     pub(crate) result_info: Option<ResultInfo>,
 }
 
-/// A list's paging.
+/// The paging information of a list.
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct ResultInfo {
     pub(crate) total_pages: Option<u32>,
 }
 
-/// An error answer's errors.
+/// The errors in an error response.
 #[derive(Debug, Deserialize)]
 struct Errors {
     errors: Vec<Message>,
@@ -30,8 +30,8 @@ struct Message {
     message: String,
 }
 
-/// Returns the reason of an error answer's `body`: each error's `<code>: <message>`. Its status
-/// alone tells whether it is transient.
+/// Returns the reason in the body `body` of an error response, as `<code>: <message>` for each
+/// error. Only the response status determines whether the error is transient.
 pub(crate) fn reason(body: &[u8]) -> Option<Reason> {
     let errors: Errors = serde_json::from_slice(body).ok()?;
     let errors: Vec<String> = errors
@@ -52,16 +52,16 @@ pub(crate) struct Zone {
     pub(crate) name: String,
 }
 
-/// A zone's setting, as Cloudflare holds it.
+/// A zone setting, as Cloudflare stores it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Setting {
     pub(crate) id: String,
-    /// Its value; a setting that holds none is answered without one.
+    /// The value, absent from the response if the setting has no value.
     #[serde(default)]
     pub(crate) value: Option<serde_json::Value>,
 }
 
-/// A DNS record, as Cloudflare holds it.
+/// A DNS record, as Cloudflare stores it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct DnsRecord {
     pub(crate) id: String,
@@ -75,7 +75,7 @@ pub(crate) struct DnsRecord {
     pub(crate) comment: Option<String>,
 }
 
-/// The components of an SRV, CAA or TLSA record, by Cloudflare's names.
+/// The fields of an SRV, CAA or TLSA record, with Cloudflare's field names.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Data {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -102,8 +102,8 @@ pub(crate) struct Data {
     pub(crate) certificate: Option<String>,
 }
 
-/// A DNS record as a creation or a change writes it. Its TTL is automatic, and Cloudflare does
-/// not proxy it.
+/// A DNS record as sent by a create or a change. Its TTL is automatic, and Cloudflare does not
+/// proxy it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct WriteRecord {
     #[serde(rename = "type")]

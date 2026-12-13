@@ -1,8 +1,9 @@
-//! The locket's root of trust: the [`Name`]s keys derive by, the seed hierarchy, sealing,
-//! signatures, OIDC tokens, the [`Credential`] a principal starts from, and the persisted
+//! The locket's root of trust: the [`Name`]s used in key derivation, the seed hierarchy, sealing,
+//! signatures, OIDC tokens, the [`Credential`] that a principal starts from, and the persisted
 //! [`Format`].
 //!
-//! One root [`Seed`] derives every persistent key, level by level, each child by [`Name`]:
+//! Every persistent key is derived from one root [`Seed`], level by level, each child by its
+//! [`Name`]:
 //!
 //! ```text
 //! Seed<Root>                the key
@@ -12,33 +13,33 @@
 //! ```
 //!
 //! Every seed has an ed25519 endpoint key, whose public half is its [`Id`], a P-256 key, which
-//! the outside verifies ([`Seed::p256_key`], [`token()`]), and an AES-256-SIV sealing key.
-//! Whoever derives a seed opens what is sealed to it, so authority flows down the hierarchy. The
-//! locket seed's endpoint key signs bytes ([`Seed::sign`]), and the locket's id verifies them
-//! ([`Id::verify`]).
+//! external services verify ([`Seed::p256_key`], [`token()`]), and an AES-256-SIV sealing key.
+//! Anyone who can derive a seed can open what is sealed to it, so authority flows down the
+//! hierarchy. The endpoint key of the locket seed signs bytes ([`Seed::sign`]), and the locket's
+//! id verifies them ([`Id::verify`]).
 //!
-//! No key is generated on a host and none is copied between hosts. A host holds one
-//! [`Credential`]: its seed, the names of its locket and host, the locket's id, and the relay. It
-//! derives each of its components' seeds from it ([`Seed::component`]).
+//! No key is generated on a host and no key is copied between hosts. A host stores one
+//! [`Credential`]: its seed, the names of its locket and host, the locket's id, and the relay. The
+//! host derives the seed of each of its components from it ([`Seed::component`]).
 //!
 //! # Derivation
 //!
-//! Each derivation is BLAKE3 `derive_key`, by name, under a fixed context string that says
-//! `locket`, a date and its purpose. A seed's id is the public half of its endpoint key, so a
-//! renamed host, component or locket is another one, created anew.
+//! Each derivation is BLAKE3 `derive_key` of a name, under a fixed context string that contains
+//! `locket`, a date and the purpose. A seed's id is the public half of its endpoint key, so
+//! renaming a host, component or locket creates a new one.
 //!
 //! # The credential
 //!
-//! | Principal | Holds |
+//! | Principal | Stores |
 //! |---|---|
-//! | NixOS host | A `Credential<Host>`, systemd's credential `locket`: the file [`Credential::PATH`] on its ESP, which its provider writes or a person who brings it installs |
+//! | NixOS host | A `Credential<Host>`, as the systemd credential `locket`: the file [`Credential::PATH`] on its ESP, written by its provider or installed by the person who sets up the machine |
 //! | Mac | A `Credential<Host>` at [`Credential::DARWIN_PATH`] |
-//! | Component | Nothing: its host's kernel derives its seed, signs with it, and hands it over as the setting `key` where the component's grants name it |
+//! | Component | Nothing: the host's kernel derives the component's seed, signs with it, and passes it as the setting `key` if the component's grants name it |
 //!
 //! # Examples
 //!
-//! A locket seals a secret for one of its hosts, and the host opens it with the seed its
-//! credential carries:
+//! A locket seals a secret for one of its hosts, and the host opens it with the seed in its
+//! credential:
 //!
 //! ```
 //! use identity::{Credential, Names, Root, Seed};
@@ -77,5 +78,5 @@ pub use sealed::Sealed;
 pub use seed::Seed;
 pub use token::{Claims, issuer, jwk, sign, token};
 
-/// The release version: the workspace's.
+/// The release version, which is the workspace version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

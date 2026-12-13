@@ -14,11 +14,12 @@ use crate::level::{Component, Host, Level, Locket};
 
 /// The public half of a [`Seed<L>`](crate::Seed): its endpoint id, typed by level.
 ///
-/// Created by [`Seed::id`](crate::Seed::id). `Display`, `FromStr` and serde use the endpoint id's
-/// forms, so an `Id<L>` and an [`EndpointId`] encode alike: its postcard is the key's 32 bytes,
-/// and decoding refuses bytes that are no ed25519 public key. A host's, a component's and a
-/// locket's ids convert into an [`EndpointId`]: the locket's is the operator's endpoint. The root
-/// binds no endpoint. A locket's id verifies what its seed signs ([`Id::verify`]).
+/// Created by [`Seed::id`](crate::Seed::id). `Display`, `FromStr` and serde use the formats of
+/// the endpoint id, so an `Id<L>` and an [`EndpointId`] have the same encoding: the postcard
+/// encoding is the 32 bytes of the key, and decoding rejects bytes that are not an ed25519 public
+/// key. The id of a host, a component or a locket converts into an [`EndpointId`]; the locket's
+/// id is the operator's endpoint. The root does not bind an endpoint. A locket's id verifies
+/// signatures made by the locket's seed ([`Id::verify`]).
 ///
 /// # Examples
 ///
@@ -50,15 +51,15 @@ impl<L: Level> Id<L> {
         }
     }
 
-    /// Returns the ed25519 public key's 32 bytes.
+    /// Returns the 32 bytes of the ed25519 public key.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8; 32] {
         self.endpoint_id.as_bytes()
     }
 
-    /// Returns the id in z-base-32, the form iroh and pkarr name a key in a domain name: 52
-    /// lowercase letters and digits, short enough for a cloud label's value where the hex form
-    /// is not.
+    /// Returns the id in z-base-32, the form iroh and pkarr use for a key in a domain name: 52
+    /// lowercase letters and digits. Unlike the hex form, it is short enough for the value of a
+    /// cloud label.
     ///
     /// # Examples
     ///
@@ -76,11 +77,11 @@ impl<L: Level> Id<L> {
         self.endpoint_id.to_z32()
     }
 
-    /// Parses an id from its z-base-32 form, as [`Id::to_z32`] writes it.
+    /// Parses an id from the z-base-32 form returned by [`Id::to_z32`].
     ///
     /// # Errors
     ///
-    /// [`Error::Value`] if the text is not an endpoint id in z-base-32.
+    /// Returns [`Error::Value`] if the text is not an endpoint id in z-base-32.
     pub fn from_z32(text: &str) -> Result<Self> {
         EndpointId::from_z32(text)
             .map(Id::new)
@@ -110,7 +111,8 @@ impl Id<Locket> {
     ///
     /// # Errors
     ///
-    /// [`Error::Signature`] where the signature is not the locket's seed's over `message`.
+    /// Returns [`Error::Signature`] if `signature` is not a signature of `message` by the locket's
+    /// seed.
     pub fn verify(&self, message: &[u8], signature: &Signature) -> Result<()> {
         self.endpoint_id
             .verify(message, signature)
@@ -118,21 +120,21 @@ impl Id<Locket> {
     }
 }
 
-/// Returns the endpoint id the host binds.
+/// Returns the endpoint id that the host binds.
 impl From<Id<Host>> for EndpointId {
     fn from(id: Id<Host>) -> Self {
         id.endpoint_id
     }
 }
 
-/// Returns the endpoint id the operator binds, under the locket's key.
+/// Returns the endpoint id that the operator binds with the locket's key.
 impl From<Id<Locket>> for EndpointId {
     fn from(id: Id<Locket>) -> Self {
         id.endpoint_id
     }
 }
 
-/// Returns the endpoint id the component binds.
+/// Returns the endpoint id that the component binds.
 impl From<Id<Component>> for EndpointId {
     fn from(id: Id<Component>) -> Self {
         id.endpoint_id
@@ -153,7 +155,7 @@ impl<L: Level> FromStr for Id<L> {
     ///
     /// # Errors
     ///
-    /// [`Error::Value`] if the text is not an endpoint id.
+    /// Returns [`Error::Value`] if the text is not an endpoint id.
     fn from_str(text: &str) -> Result<Self> {
         text.parse().map(Id::new).map_err(|source| Error::Value {
             expected: "an endpoint id, 64 hex or 52 base32 characters",
@@ -164,12 +166,12 @@ impl<L: Level> FromStr for Id<L> {
 }
 
 impl<L> Schema for Id<L> {
-    /// 32 bytes': the endpoint key's.
+    /// The schema of 32 bytes, the endpoint key.
     const SCHEMA: &'static NamedType = <[u8; 32]>::SCHEMA;
 }
 
 impl<L: Level> fmt::Debug for Id<L> {
-    /// Writes the level and the endpoint id's hex, as `Id<Host>(…)`.
+    /// Writes the level and the endpoint id in hex, as `Id<Host>(…)`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Id<{}>({})", L::NAME, self.endpoint_id)
     }
@@ -188,8 +190,8 @@ mod tests {
         assert_eq!(format!("{id:?}"), format!("Id<Host>({id})"));
     }
 
-    // An id's z-base-32 form is its key's bytes in z-base-32's alphabet: RFC 8032's first public
-    // key, encoded by hand.
+    // The z-base-32 form of an id is the bytes of its key in the z-base-32 alphabet. The expected
+    // value is the first public key from RFC 8032, encoded by hand.
     #[test]
     fn z_base_32_writes_the_known_answer() {
         let id: Id<Locket> = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
@@ -201,7 +203,7 @@ mod tests {
     }
 
     proptest! {
-        // An id reads back from its z-base-32 form, of 52 of z-base-32's letters and digits.
+        // An id round-trips through its z-base-32 form, which is 52 z-base-32 letters and digits.
         #[test]
         fn id_round_trips_as_z32(id in fixture::id::<Host>()) {
             let z32 = id.to_z32();
@@ -210,7 +212,7 @@ mod tests {
             prop_assert_eq!(Id::<Host>::from_z32(&z32).expect("an id"), id);
         }
 
-        // An id reads back from its text, and encodes as its bare endpoint id.
+        // An id round-trips through its text, and has the same encoding as its endpoint id.
         #[test]
         fn id_round_trips_as_its_endpoint_id(id in fixture::id::<Host>()) {
             let endpoint_id = EndpointId::from(id);

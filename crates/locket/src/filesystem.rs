@@ -1,16 +1,16 @@
-//! The directories a component's grant `filesystem` names, and the failures of
-//! `wasi:filesystem` as [`Error`]s.
+//! The directories named in a component's `filesystem` grant, and the conversion of
+//! `wasi:filesystem` failures to [`Error`]s.
 
 use wasip3::filesystem::preopens;
 use wasip3::filesystem::types::{Descriptor, DescriptorFlags, ErrorCode, OpenFlags, PathFlags};
 
 use schema::{Error, Result};
 
-/// Returns the directory at `path` the component is granted.
+/// Returns the directory at `path` that the component has a grant for.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] where no directory is granted at `path`.
+/// Returns [`Error::Reject`] if the component has no grant for a directory at `path`.
 pub fn directory(path: &str) -> Result<Descriptor> {
     preopens::get_directories()
         .into_iter()
@@ -18,13 +18,13 @@ pub fn directory(path: &str) -> Result<Descriptor> {
         .ok_or_else(|| Error::Reject(format!("permission denied: `{path}` is not granted")))
 }
 
-/// Returns the bytes of the file `path` of the granted directory `granted`, `path` relative to
-/// it and with no link; `None` where there is no such file.
+/// Returns the contents of the file `path` in the granted directory `granted`, or `None` if
+/// there is no such file. `path` is relative to `granted`, and symbolic links are not followed.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] where `granted` is not granted, and the error [`failed`] gives
-/// where the file does not read.
+/// Returns [`Error::Reject`] if the component has no grant for `granted`, and the error from
+/// [`failed`] if the file cannot be read.
 pub async fn read(granted: &str, path: &str) -> Result<Option<Vec<u8>>> {
     let unread = |code| failed(&format!("read `{granted}/{path}`"), code);
     let (flags, read) = (PathFlags::empty(), DescriptorFlags::READ);
@@ -42,9 +42,9 @@ pub async fn read(granted: &str, path: &str) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-/// Returns the error of `action`, a filesystem operation that failed with `code`:
-/// [`Error::Retry`] where the failure may pass (the device is busy, full or failing, or the call
-/// was interrupted), and [`Error::Reject`] otherwise, the grant's refusal among them.
+/// Returns the error for `action`, a filesystem operation that failed with `code`:
+/// [`Error::Retry`] if the failure is transient (the device is busy, full or failing, or the call
+/// was interrupted), and [`Error::Reject`] otherwise, including when the grant denies access.
 pub fn failed(action: &str, code: ErrorCode) -> Error {
     let message = format!("{action}: {code}");
     match code {

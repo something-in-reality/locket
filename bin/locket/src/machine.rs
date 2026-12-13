@@ -1,5 +1,5 @@
-//! [`Machine`]: the machine the command runs on, everything outside its process; and its
-//! [`Terminal`], the one part of it a person acts through.
+//! [`Machine`], the machine the command runs on (everything outside the process), and its
+//! [`Terminal`], the part of the machine a person interacts with.
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead as _, IsTerminal as _, Read as _, Write};
@@ -20,9 +20,9 @@ use crate::Release;
 use crate::deploy::Refusal;
 use crate::nix::Nix;
 
-/// Returns the builder of the operator's kernel of the locket named, whose key is the seed given,
-/// running the components given, in the directories given, its endpoint bound on the locket's
-/// relay where it states one.
+/// Returns the builder of the operator's kernel for the named locket, with the given seed as its
+/// key, running the given components in the given directories. The kernel's endpoint is bound
+/// on the locket's relay if the locket configures one.
 pub type Kernels = Arc<
     dyn Fn(
             Name,
@@ -35,59 +35,61 @@ pub type Kernels = Arc<
         + Sync,
 >;
 
-/// The machine the command runs on: everything outside its process. [`Machine::this`] is the one
-/// this process runs on; a test states each part.
+/// The machine the command runs on: everything outside the process. [`Machine::this`] returns
+/// the machine this process runs on; a test sets each field itself.
 #[derive(Clone)]
 pub struct Machine {
-    /// Its name: the first label of its node name, in lower case.
+    /// The machine's name: the first label of its node name, in lower case.
     pub name: String,
-    /// Nix's system of it: `aarch64-darwin`.
+    /// The machine's nix system, such as `aarch64-darwin`.
     pub system: String,
     /// The directory the command runs in.
     pub working: PathBuf,
-    /// The key's file.
+    /// The path of the key file.
     pub key: Result<PathBuf, Unset>,
-    /// The user a shell is opened as where the target names none.
+    /// The user a shell is opened as if the target names no user.
     pub user: Result<String, Unset>,
-    /// Runs its programs: `nix`, `nix-store`, `sudo`.
+    /// Runs the machine's programs, such as `nix`, `nix-store` and `sudo`.
     pub proc: Arc<dyn Proc>,
-    /// The directory its paths are under: a path a grant names, a store path nix prints, the
-    /// host file.
+    /// The directory that the machine's paths are under: paths named by grants, store paths
+    /// printed by nix, and the host file.
     pub root: PathBuf,
-    /// The directory of the operator's kernels' state: each locket's is `<state>/<locket>`.
+    /// The state directory of the operator's kernels; each locket's state is in
+    /// `<state>/<locket>`.
     pub state: Result<PathBuf, Unset>,
     /// The release the command is installed with.
     pub release: Result<Release, Unset>,
-    /// Makes the operator's kernel: its endpoint, wall clock, seed and internet.
+    /// Creates the operator's kernel, which provides its endpoint, wall clock, seed and internet.
     pub kernels: Kernels,
-    /// The terminal a person runs the command at.
+    /// The terminal a person runs the command from.
     pub terminal: Arc<dyn Terminal>,
 }
 
-/// The terminal a person runs the command at: its standard output, error and input.
+/// The terminal a person runs the command from: its standard output, error and input.
 pub trait Terminal: Send + Sync {
-    /// Returns a writer of standard output, which shows what a command shows.
+    /// Returns a writer for standard output, where the command prints its output.
     fn out(&self) -> Box<dyn Write + Send>;
-    /// Returns a writer of standard error, which shows notes and questions.
+    /// Returns a writer for standard error, where notes and prompts are printed.
     fn err(&self) -> Box<dyn Write + Send>;
-    /// Returns the line typed after `prompt`, without its newline, shown as it is typed where
-    /// `echo`; `None` where standard input is no terminal.
+    /// Returns the line typed after `prompt`, without the newline, echoing it as it is typed if
+    /// `echo` is true. Returns `None` if standard input is not a terminal.
     ///
     /// # Errors
     ///
-    /// Returns the error of reading standard input or writing the prompt.
+    /// Returns an error if reading standard input or writing the prompt fails.
     fn line(&self, prompt: &str, echo: bool) -> io::Result<Option<Zeroizing<String>>>;
-    /// Returns standard input to its end.
+    /// Reads standard input to the end and returns it.
     ///
     /// # Errors
     ///
-    /// Returns the error of reading standard input.
+    /// Returns an error if reading standard input fails.
     fn input(&self) -> io::Result<Zeroizing<Vec<u8>>>;
     /// Returns whether standard output is a terminal.
     fn is_terminal(&self) -> bool;
 }
 
-/// A part of the machine its environment does not state, which a command that uses it refuses.
+/// A part of the machine that the environment does not configure. A command that needs it
+/// returns this error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Unset {
     /// Neither `$LOCKET_KEY_FILE` nor the home directory is known.
@@ -109,9 +111,9 @@ pub enum Unset {
 impl Machine {
     /// Returns the machine this process runs on: its node name and system, the working
     /// directory, `$LOCKET_KEY_FILE` or `~/.config/locket/key`, `$USER`, `/`, `$XDG_STATE_HOME`
-    /// or `~/.local/state`, the release `LOCKET_COMPONENTS` names, the system's programs, a
-    /// kernel on iroh, and standard input, output and error. A part the environment does not
-    /// state is [`Unset`].
+    /// or `~/.local/state`, the release named by `LOCKET_COMPONENTS`, the system's programs, a
+    /// kernel on iroh, and standard input, output and error. A part that the environment does not
+    /// configure is [`Unset`].
     #[must_use]
     pub fn this() -> Machine {
         let uname = rustix::system::uname();
@@ -153,7 +155,7 @@ impl Machine {
         }
     }
 
-    /// Returns nix, as the machine runs it.
+    /// Returns nix, run through the machine's programs.
     pub(crate) fn nix(&self) -> Nix<'_> {
         Nix {
             proc: &*self.proc,
@@ -161,12 +163,12 @@ impl Machine {
         }
     }
 
-    /// Returns the line the terminal reads after `prompt`, as [`Terminal::line`], read off the
-    /// runtime's threads.
+    /// Returns the line read from the terminal after `prompt`, as [`Terminal::line`] does,
+    /// reading on a blocking thread outside the runtime.
     ///
     /// # Errors
     ///
-    /// Returns the error of reading it.
+    /// Returns an error if reading the line fails.
     pub(crate) async fn line(
         &self,
         prompt: String,
@@ -177,23 +179,24 @@ impl Machine {
         Ok(read.await??)
     }
 
-    /// Returns standard input to its end, as [`Terminal::input`], read off the runtime's threads.
+    /// Reads standard input to the end, as [`Terminal::input`] does, on a blocking thread outside
+    /// the runtime.
     ///
     /// # Errors
     ///
-    /// Returns the error of reading it.
+    /// Returns an error if reading standard input fails.
     pub(crate) async fn input(&self) -> Result<Zeroizing<Vec<u8>>> {
         let terminal = Arc::clone(&self.terminal);
         Ok(tokio::task::spawn_blocking(move || terminal.input()).await??)
     }
 
-    /// Returns this machine's host file, which its system installs at
-    /// [`HostFile::PATH`] under the kernel's root; `None` where the machine is no host.
+    /// Returns this machine's host file, which the machine's system installs at
+    /// [`HostFile::PATH`] under the kernel's root. Returns `None` if the machine is not a host.
     ///
     /// # Errors
     ///
-    /// Returns [`Refusal::Manifest`] where the host file does not parse, and an error where it
-    /// does not read.
+    /// Returns [`Refusal::Manifest`] if the host file does not parse, and an error if it cannot
+    /// be read.
     pub(crate) fn host_file(&self) -> Result<Option<HostFile>> {
         let relative = Path::new(HostFile::PATH)
             .strip_prefix("/")
@@ -222,7 +225,7 @@ impl std::fmt::Debug for Machine {
     }
 }
 
-/// Returns the path of the key's file: `$LOCKET_KEY_FILE`, or `~/.config/locket/key`.
+/// Returns the path of the key file: `$LOCKET_KEY_FILE`, or `~/.config/locket/key`.
 fn key() -> Result<PathBuf, Unset> {
     if let Some(path) = std::env::var_os("LOCKET_KEY_FILE") {
         return Ok(path.into());
@@ -231,7 +234,7 @@ fn key() -> Result<PathBuf, Unset> {
     Ok(home.join(".config/locket/key"))
 }
 
-/// Returns the directory of the operator's kernels' state: `locket` in `$XDG_STATE_HOME`, or in
+/// Returns the state directory of the operator's kernels: `locket` in `$XDG_STATE_HOME`, or in
 /// `~/.local/state`.
 fn state() -> Result<PathBuf, Unset> {
     let base = std::env::var_os("XDG_STATE_HOME")
@@ -242,8 +245,9 @@ fn state() -> Result<PathBuf, Unset> {
     Ok(base.join("locket"))
 }
 
-/// Returns the release this build of `locket` is installed with: the components of the
-/// directory `LOCKET_COMPONENTS` names, as built or else as set.
+/// Returns the release this build of `locket` is installed with: the components in the directory
+/// named by `LOCKET_COMPONENTS`, taken from the build environment, otherwise from the runtime
+/// environment.
 fn release() -> Result<Release, Unset> {
     let components = option_env!("LOCKET_COMPONENTS")
         .map(PathBuf::from)
@@ -252,8 +256,8 @@ fn release() -> Result<Release, Unset> {
     Ok(Release { components })
 }
 
-/// The process's standard input, output and error. Output and error are written in colour where
-/// each is a terminal; a line typed without echo is read as `rpassword` reads it.
+/// The process's standard input, output and error. Output and error are written in colour if
+/// each is a terminal; a line typed without echo is read with `rpassword`.
 struct Stdio;
 
 impl Terminal for Stdio {

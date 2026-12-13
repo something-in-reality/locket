@@ -1,8 +1,8 @@
-//! ACME (RFC 8555) by instant-acme, its requests sent through `wasi:http/client`
-//! (`locket::http`), its authorizations answered by TLS-ALPN-01 (RFC 8737).
+//! ACME (RFC 8555) using instant-acme, with requests sent through `wasi:http/client`
+//! (`locket::http`) and authorizations completed by TLS-ALPN-01 (RFC 8737).
 //!
-//! An order is begun ([`Acme::order`]), its challenge's digest published for every edge to
-//! answer, and then finished ([`Pending::finish`]).
+//! An order is begun ([`Acme::order`]), its challenge digest is published so that every edge can
+//! respond to the challenge, and then the order is finished ([`Pending::finish`]).
 
 use std::fmt;
 use std::future::Future;
@@ -24,10 +24,10 @@ use crate::{Error, order as failed};
 /// How long to wait between two polls of an order.
 const POLL: Duration = Duration::from_secs(1);
 
-/// instant-acme's transport: `wasi:http/client`.
+/// The transport for instant-acme, over `wasi:http/client`.
 ///
-/// instant-acme asks for a `Send` future, which a request of a component is not: the request is
-/// a task of the component's own, and the future waits for its response.
+/// instant-acme requires a `Send` future, and a component's request is not `Send`, so the request
+/// runs as a separate task of the component and the future waits for its response.
 #[derive(Debug)]
 struct Transport;
 
@@ -47,7 +47,7 @@ impl HttpClient for Transport {
     }
 }
 
-/// Sends `request` through `wasi:http/client`, and returns its response with its whole body.
+/// Sends `request` through `wasi:http/client`, and returns the response with its entire body.
 async fn send(
     request: http::Request<BodyWrapper<Bytes>>,
 ) -> Result<BytesResponse, instant_acme::Error> {
@@ -72,13 +72,13 @@ impl fmt::Debug for Acme {
 }
 
 impl Acme {
-    /// Returns the account of `key` at the directory `directory`, created where it has none.
-    /// instant-acme signs the account's requests with `key` in memory alone: it is the setting
-    /// [`ACCOUNT`](crate::key::ACCOUNT).
+    /// Returns the account of `key` at the directory `directory`, creating it if it does not
+    /// exist. instant-acme signs the account's requests only with `key` in memory, so `key` is
+    /// stored in the setting [`ACCOUNT`](crate::key::ACCOUNT).
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Order`] where the directory cannot be reached or refuses the account.
+    /// Returns [`Error::Order`] if the directory cannot be reached or rejects the account.
     pub(crate) async fn new(
         directory: &str,
         key: PrivatePkcs8KeyDer<'static>,
@@ -92,13 +92,13 @@ impl Acme {
         Ok(Acme { account })
     }
 
-    /// Begins the order of the certificate of `name`: returns it with the SHA-256 digest of its
-    /// TLS-ALPN-01 challenge's key authorization.
+    /// Begins an order for the certificate of `name`, and returns it with the SHA-256 digest of
+    /// the key authorization of its TLS-ALPN-01 challenge.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Order`] where the directory refuses the order or
-    /// where it offers no TLS-ALPN-01 challenge.
+    /// Returns [`Error::Order`] if the directory rejects the order or does not offer a
+    /// TLS-ALPN-01 challenge.
     pub(crate) async fn order(&self, name: &str) -> Result<Pending, Error> {
         let identifiers = [Identifier::Dns(name.into())];
         let mut order = self
@@ -124,7 +124,7 @@ impl Acme {
     }
 }
 
-/// An order begun, and the digest its challenge is answered with.
+/// A begun order, and the digest that answers its challenge.
 pub(crate) struct Pending {
     order: Order,
     digest: [u8; 32],
@@ -144,13 +144,14 @@ impl Pending {
         self.digest
     }
 
-    /// Sets the order's challenge ready, which the answer must be served by then, and returns the
-    /// chain of the certificate of `name` for `key`, as PEM, once issued.
+    /// Marks the order's challenge as ready, so the response to the challenge must already be
+    /// served, and returns the PEM chain of the certificate of `name` for `key` once it is issued.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Order`] where a request of the order fails, or the directory finds the
-    /// order invalid. It polls the order until it is issued: its caller bounds how long.
+    /// Returns [`Error::Order`] if a request for the order fails, or the directory marks the
+    /// order invalid. It polls the order until the certificate is issued; the caller sets a time
+    /// limit.
     pub(crate) async fn finish(
         mut self,
         name: &str,
@@ -205,7 +206,7 @@ impl Pending {
     }
 }
 
-/// Returns the [`Error::Order`] of `step` that ended for `reason`.
+/// Returns an [`Error::Order`] for `step`, which failed for `reason`.
 fn stopped(step: &'static str, reason: &str) -> Error {
     failed(step)(std::io::Error::other(reason.to_owned()))
 }

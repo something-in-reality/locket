@@ -1,5 +1,5 @@
-//! The log's Raft: its [`Types`], the [`Member`] a node is, the [`Command`] an entry carries,
-//! and its [`Outcome`].
+//! The log's Raft group: its [`Types`], the [`Member`] that identifies a node, the [`Command`] an
+//! entry carries, and the [`Outcome`] of applying it.
 
 use std::fmt;
 use std::io;
@@ -20,8 +20,8 @@ use crate::event::{Offset, Put};
 use crate::machine::{Machine, SnapshotFile};
 
 openraft::declare_raft_types!(
-    /// The types the log's Raft runs with: a node is a store, its id a [`Member`]; its runtime is
-    /// [`Runtime`].
+    /// The types of the log's Raft group. A node is a store and its id is a [`Member`]. The
+    /// runtime is [`Runtime`].
     pub(crate) Types:
         D = Command,
         R = Outcome,
@@ -30,28 +30,30 @@ openraft::declare_raft_types!(
         AsyncRuntime = Runtime,
 );
 
-/// The runtime of the log's Raft: tokio's, its randomness drawn from the seed its node is made
-/// in (`Runtime::scope`), and from that of the task that spawns each other.
+/// The runtime of the log's Raft group: tokio, with randomness drawn from the seed the node is
+/// created with (`Runtime::scope`), and for every other task from the seed of the task that
+/// spawns it.
 pub(crate) type Runtime = DeterministicRng<TokioRuntime>;
 
 /// A `log` host's Raft node.
 pub(crate) type Raft = openraft::Raft<Types, Machine>;
 /// An entry of the Raft log.
 pub(crate) type Entry = EntryOf<Types>;
-/// An entry's id: its leader's term and its index.
+/// The id of an entry: the term of its leader and its index.
 pub(crate) type LogId = LogIdOf<Types>;
 /// A node's vote.
 pub(crate) type Vote = VoteOf<Types>;
 /// The membership as of an entry.
 pub(crate) type Membership = StoredMembershipOf<Types>;
-/// What a snapshot covers.
+/// The metadata of a snapshot, describing what it covers.
 pub(crate) type SnapshotMeta = SnapshotMetaOf<Types>;
 /// A snapshot and its file.
 pub(crate) type Snapshot = SnapshotOf<Types, SnapshotFile>;
 
-/// A store: its host, and the id made when its directory was created.
+/// A store, identified by its host and the id created with its directory.
 ///
-/// A store whose directory is lost returns under its host as another member.
+/// If a store's directory is lost, the store that replaces it on the same host is a different
+/// member.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub(crate) struct Member {
     /// The host's name.
@@ -66,37 +68,37 @@ impl fmt::Display for Member {
     }
 }
 
-/// What an entry asks of the state machine.
+/// The operation an entry applies to the state machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Command {
-    /// Appends `puts`, every one or none, at consecutive offsets, each stamped with `time` or the
-    /// log's time where that is later.
+    /// Appends either all of `puts` or none, at consecutive offsets, each stamped with `time`, or
+    /// with the log's time if that is later.
     Append {
-        /// Who appended, as the kernel names them.
+        /// The author of the append, as the kernel identifies them.
         author: Principal,
-        /// The time the leader chose as it proposed the entry.
+        /// The time the leader chose when it proposed the entry.
         time: u64,
         /// The events.
         puts: Vec<Put>,
     },
-    /// Makes `keep` what `topic` keeps, and brings the topic to it.
+    /// Sets the retention of `topic` to `keep`, and applies it to the topic.
     Retention {
         /// The topic.
         topic: TopicName,
-        /// What it keeps.
+        /// The retention.
         keep: Retention,
     },
-    /// Removes the events of `topic` stamped before `before`, and appends the removal of each
-    /// key whose newest event is among them and holds a value, stamped as an append is.
+    /// Removes the events of `topic` stamped before `before`, and appends a removal for each key
+    /// whose newest event is among them and has a value, stamped as an append is.
     Expire {
         /// The topic.
         topic: TopicName,
-        /// The time, in milliseconds since the Unix epoch, the events kept are stamped at or
-        /// after.
+        /// The cutoff, in milliseconds since the Unix epoch. The events kept are those stamped at
+        /// or after it.
         before: u64,
-        /// Whom the removals are of: the `log` of the leader that proposed the entry.
+        /// The author of the removals: the `log` of the leader that proposed the entry.
         author: Principal,
-        /// The time the leader chose as it proposed the entry.
+        /// The time the leader chose when it proposed the entry.
         time: u64,
     },
 }
@@ -115,14 +117,14 @@ impl fmt::Display for Command {
     }
 }
 
-/// What applying an entry did.
+/// The result of applying an entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Outcome {
-    /// An append's events are at these offsets.
+    /// The events of an append are at these offsets.
     Appended(Range<Offset>),
-    /// A put of an append found its key's newest event otherwise; nothing was appended.
+    /// The newest event of a put's key did not match the put's condition; nothing was appended.
     Conflict(Conflict),
-    /// The entry holds no append.
+    /// The entry contains no append.
     Applied,
 }
 
@@ -131,7 +133,7 @@ pub(crate) fn encode(value: &impl Serialize) -> Vec<u8> {
     postcard::to_allocvec(value).expect("the log's types encode to postcard in memory")
 }
 
-/// Returns the value `bytes` encodes.
+/// Returns the value encoded in `bytes`.
 ///
 /// # Errors
 ///
@@ -140,8 +142,8 @@ pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> io::Result<T> {
     postcard::from_bytes(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-/// Returns a new random id from the operating system's random source: the name of a snapshot's
-/// file or of its transfer, which nothing orders by.
+/// Returns a new random id from the operating system's random source. It names a snapshot's file
+/// or its transfer, and is not used for ordering.
 pub(crate) fn minted() -> u128 {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).expect("the operating system's random source fills 16 bytes");
@@ -154,21 +156,21 @@ const STORE: &str = "locket 2026-12-11 log store id";
 /// The BLAKE3 `derive_key` context of the seed of a store's Raft node.
 const RAFT: &str = "locket 2026-12-11 log raft seed";
 
-/// Returns the id of the store made on `host` at `time`, the kernel's wall time, by the kernel of
-/// seed `seed`: a store made again takes another.
+/// Returns the id of the store created on `host` at `time`, the kernel's wall time, by the kernel
+/// with seed `seed`. A store created again gets a different id.
 pub(crate) fn store_id(seed: u64, host: &str, time: std::time::Duration) -> u128 {
     let time = time.as_nanos().to_le_bytes();
     let derived = derived(STORE, &[&seed.to_le_bytes(), host.as_bytes(), &time]);
     u128::from_le_bytes(derived[..16].try_into().expect("16 bytes"))
 }
 
-/// Returns the seed of the Raft node of `store`, made by the kernel of seed `seed`.
+/// Returns the seed of the Raft node of `store`, created by the kernel with seed `seed`.
 pub(crate) fn raft_seed(seed: u64, store: u128) -> u64 {
     let derived = derived(RAFT, &[&seed.to_le_bytes(), &store.to_le_bytes()]);
     u64::from_le_bytes(derived[..8].try_into().expect("8 bytes"))
 }
 
-/// Returns BLAKE3's `derive_key` under `context` of `parts`, each after its length.
+/// Returns BLAKE3's `derive_key` of `parts` under `context`, each part prefixed by its length.
 fn derived(context: &str, parts: &[&[u8]]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new_derive_key(context);
     for part in parts {

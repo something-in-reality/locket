@@ -1,12 +1,13 @@
-//! Google's APIs, as far as OAuth 2.0's token, Compute Engine's instances, addresses, networks,
-//! firewall rules, images and operations, Cloud Storage's buckets, and BigQuery's queries.
+//! The wire types of Google's APIs used here: the OAuth 2.0 token; Compute Engine's instances,
+//! addresses, networks, firewall rules, images and operations; Cloud Storage's buckets; and
+//! BigQuery's queries.
 
 use std::collections::BTreeMap;
 
 use provider::http::Reason;
 use serde::Deserialize;
 
-/// A service account's key, as Google writes it as JSON.
+/// A service account's key, in the JSON format Google writes.
 #[derive(Deserialize)]
 pub(crate) struct Key {
     pub(crate) client_email: String,
@@ -14,13 +15,13 @@ pub(crate) struct Key {
     pub(crate) token_uri: String,
 }
 
-/// An access token, as OAuth 2.0's token endpoint answers it.
+/// An access token, as returned by the OAuth 2.0 token endpoint.
 #[derive(Deserialize)]
 pub(crate) struct Token {
     pub(crate) access_token: String,
 }
 
-/// An error answer: of Google's APIs, or of OAuth 2.0's token endpoint.
+/// An error response from Google's APIs or from the OAuth 2.0 token endpoint.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum Refusal {
@@ -33,31 +34,31 @@ enum Refusal {
     },
 }
 
-/// The error of an API's error answer.
+/// The error in an API's error response.
 #[derive(Debug, Deserialize)]
 struct ApiError {
     message: String,
-    /// Its canonical status: `RESOURCE_EXHAUSTED`.
+    /// The canonical status, such as `RESOURCE_EXHAUSTED`.
     status: Option<String>,
     #[serde(default)]
     errors: Vec<ErrorReason>,
 }
 
-/// One reason of an API's error answer.
+/// One reason in an API's error response.
 #[derive(Debug, Deserialize)]
 struct ErrorReason {
     reason: Option<String>,
 }
 
-/// The canonical statuses of an error Google says to send again later.
+/// The canonical statuses of errors that Google says to retry later.
 const TRANSIENT_STATUSES: [&str; 2] = ["RESOURCE_EXHAUSTED", "UNAVAILABLE"];
 
-/// The reasons of an error Google says to send again later: its rate limits, which it may
-/// answer 403.
+/// The reasons of errors that Google says to retry later. These are its rate limits, which it
+/// may report with status 403.
 const TRANSIENT_REASONS: [&str; 2] = ["rateLimitExceeded", "userRateLimitExceeded"];
 
-/// Returns the reason of an error answer's `body`: transient where Google's status or reason is
-/// one it says to send again later.
+/// Returns the reason in the `body` of an error response. The reason is transient if Google's
+/// status or reason is one that it says to retry later.
 pub(crate) fn reason(body: &[u8]) -> Option<Reason> {
     Some(match serde_json::from_slice(body).ok()? {
         Refusal::Api { error } => {
@@ -97,13 +98,13 @@ pub(crate) struct Operation {
     pub(crate) error: Option<OperationErrors>,
 }
 
-/// The errors an operation ended with.
+/// The errors reported by a finished operation.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct OperationErrors {
     pub(crate) errors: Vec<OperationError>,
 }
 
-/// One error an operation ended with.
+/// One error reported by a finished operation.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct OperationError {
     pub(crate) code: String,
@@ -111,11 +112,11 @@ pub(crate) struct OperationError {
 }
 
 impl Operation {
-    /// The status of an operation that has ended.
+    /// The status of a finished operation.
     pub(crate) const DONE: &'static str = "DONE";
 
-    /// Returns the message of the errors the operation ended with, if any: each
-    /// `<code>: <message>`.
+    /// Returns a message listing the errors reported by the finished operation, each as
+    /// `<code>: <message>`, or `None` if there are none.
     pub(crate) fn failure(&self) -> Option<String> {
         let errors = &self.error.as_ref()?.errors;
         let errors: Vec<String> = errors
@@ -126,7 +127,7 @@ impl Operation {
     }
 }
 
-/// A page of a list of Compute Engine's objects of every zone, by zone.
+/// A page of a list of Compute Engine instances in every zone, grouped by zone.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AggregatedInstances {
@@ -147,9 +148,9 @@ pub(crate) struct ScopedInstances {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Instance {
     pub(crate) name: String,
-    /// The link of its zone.
+    /// The link of the instance's zone.
     pub(crate) zone: String,
-    /// The link of its machine type.
+    /// The link of the instance's machine type.
     pub(crate) machine_type: String,
     #[serde(default)]
     pub(crate) labels: BTreeMap<String, String>,
@@ -167,7 +168,7 @@ pub(crate) struct AttachedDisk {
     pub(crate) boot: bool,
     /// The link of the disk.
     pub(crate) source: Option<String>,
-    /// Its size in GiB, as a decimal string.
+    /// The disk's size in GiB, as a decimal string.
     pub(crate) disk_size_gb: Option<String>,
 }
 
@@ -192,7 +193,7 @@ pub(crate) struct AccessConfig {
     pub(crate) external_ipv6: Option<String>,
 }
 
-/// A page of a list of Compute Engine's disks of every zone, by zone.
+/// A page of a list of Compute Engine disks in every zone, grouped by zone.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AggregatedDisks {
@@ -208,19 +209,19 @@ pub(crate) struct ScopedDisks {
     pub(crate) disks: Vec<Disk>,
 }
 
-/// A Compute Engine disk, as far as the resource policies attached to it.
+/// A Compute Engine disk, with only the fields needed to read its attached resource policies.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Disk {
     pub(crate) name: String,
-    /// The link of its zone.
+    /// The link of the disk's zone.
     pub(crate) zone: String,
     /// The links of the resource policies attached to it.
     #[serde(default)]
     pub(crate) resource_policies: Vec<String>,
 }
 
-/// A page of a list of Compute Engine's resource policies of every region, by region.
+/// A page of a list of Compute Engine resource policies in every region, grouped by region.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AggregatedPolicies {
@@ -237,19 +238,19 @@ pub(crate) struct ScopedPolicies {
     pub(crate) resource_policies: Vec<ResourcePolicy>,
 }
 
-/// A Compute Engine resource policy, as far as its snapshot schedule.
+/// A Compute Engine resource policy, with only the fields needed to read its snapshot schedule.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ResourcePolicy {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
-    /// The link of its region.
+    /// The link of the policy's region.
     pub(crate) region: String,
     pub(crate) self_link: String,
     pub(crate) snapshot_schedule_policy: Option<SnapshotSchedulePolicy>,
 }
 
-/// A resource policy's snapshot schedule: when it snapshots, and how long it keeps each.
+/// A resource policy's snapshot schedule: when it takes snapshots, and how long it keeps each.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SnapshotSchedulePolicy {
@@ -257,7 +258,7 @@ pub(crate) struct SnapshotSchedulePolicy {
     pub(crate) retention_policy: Option<Retention>,
 }
 
-/// When a snapshot schedule snapshots: every some hours, or every some days.
+/// When a snapshot schedule takes snapshots: every given number of hours or of days.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Cycle {
@@ -286,7 +287,7 @@ pub(crate) struct Retention {
     pub(crate) max_retention_days: Option<i64>,
 }
 
-/// A page of a list of Compute Engine's addresses of every region, by region.
+/// A page of a list of Compute Engine addresses in every region, grouped by region.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AggregatedAddresses {
@@ -307,13 +308,13 @@ pub(crate) struct ScopedAddresses {
 pub(crate) struct Address {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
-    /// The IP address reserved, once it is.
+    /// The reserved IP address, once it is reserved.
     pub(crate) address: Option<String>,
-    /// The link of its region; none for a global address.
+    /// The link of the address's region, or `None` for a global address.
     pub(crate) region: Option<String>,
 }
 
-/// A BigQuery query's answer, or a page of its results.
+/// The response to a BigQuery query, or a page of its results.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct QueryResults {
@@ -326,7 +327,7 @@ pub(crate) struct QueryResults {
     pub(crate) page_token: Option<String>,
 }
 
-/// The job a BigQuery query runs as.
+/// The job in which a BigQuery query runs.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct JobReference {
@@ -334,19 +335,19 @@ pub(crate) struct JobReference {
     pub(crate) location: Option<String>,
 }
 
-/// A row of a BigQuery query's results: its cells in the order the query selects them.
+/// A row of a BigQuery query's results, with its cells in the order the query selects them.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Row {
     pub(crate) f: Vec<Cell>,
 }
 
-/// A cell of a row: its value as text, `None` for null.
+/// A cell of a row: its value as text, or `None` for null.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Cell {
     pub(crate) v: Option<String>,
 }
 
-/// A page of a list of Compute Engine's images.
+/// A page of a list of Compute Engine images.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Images {
@@ -366,7 +367,7 @@ pub(crate) struct Image {
     pub(crate) labels: BTreeMap<String, String>,
 }
 
-/// A page of a list of Compute Engine's firewall rules.
+/// A page of a list of Compute Engine firewall rules.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Firewalls {
@@ -375,7 +376,7 @@ pub(crate) struct Firewalls {
     pub(crate) next_page_token: Option<String>,
 }
 
-/// A Compute Engine firewall rule, as far as what it admits.
+/// A Compute Engine firewall rule, with only the fields needed to read what it admits.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Firewall {
     pub(crate) name: String,
@@ -384,7 +385,7 @@ pub(crate) struct Firewall {
     pub(crate) allowed: Vec<Allowed>,
 }
 
-/// What a firewall rule admits of one protocol.
+/// The traffic of one protocol that a firewall rule admits.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Allowed {
     #[serde(rename = "IPProtocol")]
@@ -393,7 +394,7 @@ pub(crate) struct Allowed {
     pub(crate) ports: Vec<String>,
 }
 
-/// A page of a list of Compute Engine's networks.
+/// A page of a list of Compute Engine networks.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Networks {
@@ -402,14 +403,14 @@ pub(crate) struct Networks {
     pub(crate) next_page_token: Option<String>,
 }
 
-/// A Compute Engine network, as far as whose it is.
+/// A Compute Engine network, with only the fields needed to read its owner.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Network {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
 }
 
-/// A page of a list of Cloud Storage's buckets.
+/// A page of a list of Cloud Storage buckets.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Buckets {

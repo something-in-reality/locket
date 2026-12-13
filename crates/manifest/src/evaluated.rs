@@ -1,9 +1,9 @@
-//! What nix states of the locket's files: the attribute `locket` of the locket's flake, as
+//! The output of nix for the locket's files: the attribute `locket` of the locket's flake, as
 //! `lib.outputs` returns it, and each app's flake.
 //!
-//! `nix eval --json <directory>#locket` prints [`Printed`]: each locket's file as nix read it
-//! ([`Read`]), which [`Files::parse`](crate::Files::parse) reads the rules of, and each host as
-//! its configuration evaluates ([`Evaluation`]). An app's flake is evaluated on its own
+//! `nix eval --json <directory>#locket` prints [`Printed`]. It contains each locket's file as nix
+//! read it ([`Read`]), from which [`Files::parse`](crate::Files::parse) reads the rules, and each
+//! host as its configuration evaluates ([`Evaluation`]). An app's flake is evaluated separately
 //! ([`Flake`]).
 
 use std::collections::BTreeMap;
@@ -24,7 +24,7 @@ use crate::{Error, SecretName, UserName};
 pub struct Printed {
     /// Each locket's file as nix read it, by the locket's name.
     pub lockets: BTreeMap<String, Read>,
-    /// Each host as its configuration evaluates, by the locket's name and then the host's.
+    /// Each host as its configuration evaluates, keyed by the locket's name and then the host's.
     pub hosts: BTreeMap<String, BTreeMap<String, Evaluation>>,
 }
 
@@ -32,7 +32,7 @@ pub struct Printed {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Read {
-    /// Its path in the locket's directory: `locket.toml`, or `chain/<name>.toml`.
+    /// The file's path in the locket's directory, either `locket.toml` or `chain/<name>.toml`.
     pub file: String,
     /// The file as `builtins.fromTOML` read it.
     pub stated: serde_json::Value,
@@ -46,23 +46,24 @@ pub struct Evaluation {
     /// The name of its configuration in the flake's `nixosConfigurations` or
     /// `darwinConfigurations`.
     pub configuration: String,
-    /// Its system: the toplevel's store path and derivation.
+    /// The host's system, with the toplevel's store path and derivation.
     pub system: System,
-    /// Nix's system of its platform.
+    /// The nix system string of the host's platform.
     #[serde_as(as = "DisplayFromStr")]
     pub platform: Platform,
-    /// Its `locket.hostnames`, by hostname.
+    /// The host's `locket.hostnames`, keyed by hostname.
     pub hostnames: BTreeMap<Hostname, HostnameOption>,
-    /// The sealed files it reads, by name, each with the user who owns it, or `None` for a part's.
+    /// The sealed files the host reads, keyed by name, each with the user who owns it, or `None`
+    /// for a part's file.
     pub secrets: BTreeMap<SecretName, Option<UserName>>,
-    /// Its `locket.buckets`, by name.
+    /// The host's `locket.buckets`, keyed by name.
     pub buckets: BTreeMap<String, Bucket>,
-    /// The ports its own firewall admits from anywhere.
+    /// The ports the host's own firewall admits from any address.
     pub firewall: Ports,
 }
 
-/// A bucket of `locket.buckets`: the vendor whose provider makes it, the account it is made in,
-/// and the directory the host's services read its access from.
+/// A bucket in `locket.buckets`: the vendor whose provider creates it, the account it is created
+/// in, and the directory from which the host's services read its access.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bucket {
@@ -70,11 +71,11 @@ pub struct Bucket {
     pub vendor: Name,
     /// The account of the vendor.
     pub account: String,
-    /// The directory `secrets` places its access in.
+    /// The directory in which `secrets` places the bucket's access.
     pub directory: String,
 }
 
-/// A system's toplevel: its store path, and the derivation that makes it.
+/// A system's toplevel: its store path and the derivation that builds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct System {
@@ -84,34 +85,34 @@ pub struct System {
     pub derivation: StorePath,
 }
 
-/// The value of the option `locket.hostnames.<hostname>`: each port the edge serves the hostname
-/// on, forwarded to a port of the host, and the records it carries.
+/// The value of the option `locket.hostnames.<hostname>`: each port on which the edge serves the
+/// hostname, forwarded to a port of the host, and the hostname's records.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostnameOption {
-    /// Each port of the host, by the port the edge serves the hostname on.
+    /// Each port of the host, keyed by the port on which the edge serves the hostname.
     #[serde_as(as = "BTreeMap<DisplayFromStr, _>")]
     pub ports: BTreeMap<u16, u16>,
-    /// The records it carries.
+    /// The hostname's records.
     pub records: Vec<Stated>,
 }
 
-/// A record a module states of a hostname.
+/// A record that a module declares for a hostname.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stated {
-    /// Its type.
+    /// The record's type.
     #[serde(rename = "type")]
     #[serde_as(as = "DisplayFromStr")]
     pub kind: Kind,
-    /// Its data, in its type's presentation format.
+    /// The record's data, in the presentation format of its type.
     pub value: String,
 }
 
 impl Evaluation {
-    /// Returns its system as the declaration states it.
+    /// Returns the host's system in the form the declaration contains.
     #[must_use]
     pub fn built(&self) -> Built {
         Built {
@@ -123,7 +124,7 @@ impl Evaluation {
         }
     }
 
-    /// Returns each record its modules state, of each of its hostnames, with the hostname.
+    /// Returns each record that the host's modules declare for its hostnames, with the hostname.
     pub fn records(&self) -> impl Iterator<Item = (&Hostname, Record)> {
         self.hostnames.iter().flat_map(|(name, hostname)| {
             hostname.records.iter().map(move |stated| {
@@ -137,8 +138,8 @@ impl Evaluation {
         })
     }
 
-    /// Returns each hostname it serves on a port, with each port the edge serves it on and the
-    /// port of the host that reaches.
+    /// Returns each hostname the host serves on a port, with each port on which the edge serves
+    /// it and the port of the host it forwards to.
     pub fn served(&self) -> impl Iterator<Item = (&Hostname, &BTreeMap<u16, u16>)> {
         let served = self.hostnames.iter();
         served
@@ -150,33 +151,33 @@ impl Evaluation {
 /// An app's flake, as nix evaluates it on the platform it is built on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Flake {
-    /// Its flake reference, locked to the revision evaluated.
+    /// The app's flake reference, locked to the evaluated revision.
     pub locked: String,
-    /// Its build's output, whose `component.wasm` is its WebAssembly, and the derivation that
-    /// makes it.
+    /// The output of the app's build, whose `component.wasm` is its WebAssembly, and the
+    /// derivation that builds it.
     pub built: Built,
-    /// The world its `world.wit` states.
+    /// The world declared by the app's `world.wit`.
     pub world: World,
-    /// The text of its `component.toml`; `None` where its flake has none.
+    /// The text of the app's `component.toml`, or `None` if its flake has none.
     pub component: Option<String>,
 }
 
-/// What nix states of the files: each host as it evaluates, by its locket and then its name, and
-/// each app of the locket deployed.
+/// The output of nix for the files: each host as it evaluates, keyed by its locket and then its
+/// name, and each app of the deployed locket.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Evaluated {
-    /// Each host, by its locket's name and then its own.
+    /// Each host, keyed by its locket's name and then its own.
     pub hosts: BTreeMap<Name, BTreeMap<Name, Evaluation>>,
-    /// Each app of the locket deployed, by name.
+    /// Each app of the deployed locket, keyed by name.
     pub apps: BTreeMap<Name, Flake>,
 }
 
 impl Evaluated {
-    /// Returns the hosts of `printed`, with no app.
+    /// Returns the hosts of `printed`, with no apps.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Grammar`] for a locket or a host whose name is no [`Name`].
+    /// Returns [`Error::Grammar`] for a locket or a host whose name is not a valid [`Name`].
     pub fn hosts(printed: &Printed) -> Result<Evaluated, Error> {
         let named = |text: &str| {
             text.parse::<Name>()
@@ -196,8 +197,8 @@ impl Evaluated {
         })
     }
 
-    /// Returns the host `host` of the locket `locket` as it evaluates; `None` where nix stated
-    /// none.
+    /// Returns the host `host` of the locket `locket` as it evaluates, or `None` if nix did not
+    /// output it.
     #[must_use]
     pub fn host(&self, locket: &Name, host: &Name) -> Option<&Evaluation> {
         self.hosts.get(locket)?.get(host)

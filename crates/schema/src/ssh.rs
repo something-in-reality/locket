@@ -1,7 +1,7 @@
 //! The remote shell.
 //!
 //! The native component [`native::SSH`](crate::native::SSH) runs on every host and handles
-//! [`Open`]; the operator sends it.
+//! [`Open`], which the operator sends.
 
 include!(concat!(env!("OUT_DIR"), "/ssh.rs"));
 

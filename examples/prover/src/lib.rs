@@ -1,9 +1,10 @@
 //! `prover`: proves a workload.
 //!
-//! A request names a workload and the steps of its hash chain. The prover checks it ([`check`]), writes the chain's transcript ([`verify::transcript`]) as the
-//! object [`object`] of `verify:transcripts@1`, then publishes the proof ([`proof`]) on
-//! `verify:proofs@1`. A proof proved again replaces the first, and its object the first
-//! transcript.
+//! A request names a workload and the number of steps in its hash chain. The prover checks the
+//! request ([`check`]), writes the chain's transcript ([`verify::transcript`]) as the object
+//! [`object`] in `verify:transcripts@1`, then publishes the proof ([`proof`]) on
+//! `verify:proofs@1`. Proving a workload again replaces the earlier proof, and its object
+//! replaces the earlier transcript.
 
 use bindings::exports::verify::prover::prover::{Guest, Proved};
 use locket::component::types::Error as Failed;
@@ -11,18 +12,18 @@ use locket::schema::{Error, Result};
 use locket::{Container, Topic};
 use verify::{Proof, TRANSCRIPTS};
 
-/// The most steps a request may ask for.
+/// The maximum number of steps a request may ask for.
 pub const STEPS: u32 = 1 << 20;
 
-/// The longest workload name, in bytes.
+/// The maximum length of a workload name, in bytes.
 pub const NAME: usize = 256;
 
-/// Checks that a request names a workload and a number of steps the prover takes.
+/// Checks that a request names a workload and a number of steps that the prover accepts.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] for an empty or long workload name, and for no steps or more than
-/// [`STEPS`].
+/// Returns [`Error::Reject`] if the workload name is empty or longer than [`NAME`], or the
+/// number of steps is 0 or more than [`STEPS`].
 pub fn check(workload: &str, steps: u32) -> Result<()> {
     if workload.is_empty() || workload.len() > NAME {
         return Err(Error::Reject(format!(
@@ -37,8 +38,8 @@ pub fn check(workload: &str, steps: u32) -> Result<()> {
     Ok(())
 }
 
-/// Returns the name of `workload`'s transcript in `verify:transcripts@1`: the workload's name,
-/// as bytes.
+/// Returns the name of `workload`'s transcript in `verify:transcripts@1`: the workload's name
+/// with the extension `.bin`.
 pub fn object(workload: &str) -> String {
     format!("{workload}.bin")
 }
@@ -52,7 +53,7 @@ pub fn proof(workload: String, steps: u32) -> Proof {
     }
 }
 
-/// The component: it exports `verify:prover/prover`.
+/// The component, which exports `verify:prover/prover`.
 struct Prover;
 
 impl Guest for Prover {
@@ -61,7 +62,7 @@ impl Guest for Prover {
     }
 }
 
-/// Proves `workload` in `steps` steps: writes its transcript, then publishes its proof.
+/// Proves `workload` in `steps` steps by writing its transcript and then publishing its proof.
 async fn prove(workload: String, steps: u32) -> Result<Proved> {
     check(&workload, steps)?;
     let proof = proof(workload, steps);
@@ -76,7 +77,7 @@ async fn prove(workload: String, steps: u32) -> Result<Proved> {
     })
 }
 
-/// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Prover`].
+/// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Prover`].
 mod bindings {
     #![allow(unsafe_code)]
 

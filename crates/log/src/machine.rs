@@ -1,24 +1,26 @@
-//! [`Machine`], the log's events in fjall: the state machine of its Raft.
+//! [`Machine`], the log's events in fjall, which is the state machine of its Raft group.
 //!
-//! The events are in the keyspaces of a generation: `<generation>.topic.<topic>` holds a topic's
-//! events, each at its offset's big-endian bytes, and `<generation>.key.<topic>` each key's
-//! newest offset. The `state` keyspace holds the generation, the id of the last entry applied,
-//! the membership, the log's counters, what each topic keeps, and the newest snapshot. A snapshot
-//! is installed into the next generation, which one batch of `state` then makes current.
+//! The events are stored in the keyspaces of a generation. `<generation>.topic.<topic>` contains
+//! a topic's events, each keyed by its offset's big-endian bytes, and `<generation>.key.<topic>`
+//! contains each key's newest offset. The `state` keyspace stores the generation, the id of the
+//! last applied entry, the membership, the log's counters, each topic's retention, and the newest
+//! snapshot. A snapshot is installed into the next generation, which one batch of `state` then
+//! makes current.
 //!
-//! An append is applied in one batch with its entry's id. Keeping a topic's newest events and
-//! expiring its oldest are passes over the topic, committed in bounded batches before the batch
-//! with the entry's id; a crash repeats a pass, which leaves what it left. The journal is synced
-//! once per call of `apply`, before its entries are answered. `apply` reads no clock: an entry
-//! carries the time its leader chose.
+//! An append is applied in one batch together with its entry's id. Compacting a topic to its
+//! newest events and expiring its oldest events are passes over the topic, committed in bounded
+//! batches before the batch with the entry's id; after a crash the pass is repeated, and produces
+//! the same result. The journal is synced once per call of `apply`, before the responses to its
+//! entries are sent. `apply` reads no clock, because each entry carries the time its leader
+//! chose.
 //!
-//! A topic that keeps its newest events holds one event of each key, the empty key's too. A topic
-//! that keeps a period holds each key's removal for a period after the key's newest event
-//! expires: the expiry appends it, so a fold of the topic that began before the expiry and one
-//! that begins after hold the same keys.
+//! A compacted topic contains one event for each key, including the empty key. A topic with a
+//! period keeps each key's removal for one period after the key's newest event expires. The
+//! expiry appends the removal, so a fold of the topic that began before the expiry and one that
+//! begins after it contain the same keys.
 //!
-//! A subscription reads a topic through a [`Cut`], the topic as one snapshot of the store holds
-//! it, a page at a time, and is woken by the topic's end ([`Machine::follow`]).
+//! A subscription reads a topic through a [`Cut`], the topic as of one snapshot of the store, a
+//! page at a time, and is woken when the topic's end changes ([`Machine::follow`]).
 //!
 //! A snapshot is a file of length-prefixed frames, written, sent and read one event at a time.
 
@@ -57,22 +59,22 @@ const KEYS: &str = "key";
 /// The key in `state` of the current generation, as eight big-endian bytes.
 const GENERATION: &str = "generation";
 
-/// The key in `state` of the id of the last entry applied.
+/// The key in `state` of the id of the last applied entry.
 const APPLIED: &str = "applied";
 
 /// The key in `state` of the membership.
 const MEMBERSHIP: &str = "membership";
 
-/// The key in `state` of the offset the next event takes.
+/// The key in `state` of the offset of the next event.
 const NEXT: &str = "next";
 
-/// The key in `state` of the log's time: the newest event's.
+/// The key in `state` of the log's time, the time of the newest event.
 const CLOCK: &str = "clock";
 
-/// The key in `state` of the newest snapshot: what it covers, and its file's name.
+/// The key in `state` of the newest snapshot's metadata and file name.
 const SNAPSHOT: &str = "snapshot";
 
-/// The prefix of the keys in `state` of what each topic keeps.
+/// The prefix of the keys in `state` of each topic's retention.
 const KEEP: &str = "keep.";
 
 /// The directory of the snapshots built and installed.
@@ -81,23 +83,23 @@ const SNAPSHOTS: &str = "snapshots";
 /// The directory of the snapshots being received.
 const INCOMING: &str = "incoming";
 
-/// The suffix of a snapshot's file while it is written.
+/// The suffix of a snapshot's file while it is being written.
 const PARTIAL: &str = ".partial";
 
-/// The most bytes a batch of a pass or an install holds before it is committed.
+/// The maximum size in bytes of a batch of a pass or an install before it is committed.
 const BATCH: usize = 4 << 20;
 
-/// The most events of one page of a [`Cut`].
+/// The maximum number of events in one page of a [`Cut`].
 const PAGE_EVENTS: usize = 256;
 
-/// The most bytes of events one page of a [`Cut`] reads.
+/// The maximum number of bytes of events that one page of a [`Cut`] reads.
 const PAGE_BYTES: usize = 4 << 20;
 
-/// The longest key of an event, in bytes: fjall's longest key, less the prefix of
-/// [`index_key`].
+/// The maximum length of an event's key, in bytes: fjall's maximum key length, minus the prefix
+/// of [`index_key`].
 pub(crate) const MAX_KEY: usize = u16::MAX as usize - 1;
 
-/// An event as its topic's keyspace holds it, beside its offset.
+/// An event as stored in its topic's keyspace, under its offset.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Stored {
     key: String,
@@ -107,7 +109,7 @@ struct Stored {
 }
 
 impl Stored {
-    /// Returns the event of `topic` at `offset` this is.
+    /// Returns this as the event of `topic` at `offset`.
     fn event(self, topic: &TopicName, offset: Offset) -> Record {
         Record {
             topic: topic.clone(),
@@ -120,16 +122,16 @@ impl Stored {
     }
 }
 
-/// The log's two counters: the offset the next event takes, and the log's time, the newest
-/// event's.
+/// The log's two counters: the offset of the next event, and the log's time, which is the time
+/// of the newest event.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 struct Counters {
     next: Offset,
     clock: u64,
 }
 
-/// One frame of a snapshot's file: the counters, then what each topic keeps, then every event
-/// in order of topic and offset, then the end.
+/// One frame of a snapshot's file. The file contains the counters, then each topic's retention,
+/// then every event in order of topic and offset, then the end.
 #[derive(Debug, Serialize, Deserialize)]
 enum Frame {
     Counters(Counters),
@@ -141,36 +143,37 @@ enum Frame {
 /// A snapshot's file, open at its start, and its path.
 #[derive(Debug)]
 pub(crate) struct SnapshotFile {
-    /// Where the file is.
+    /// The file's path.
     pub(crate) path: PathBuf,
     /// The file.
     pub(crate) file: File,
 }
 
-/// The log's events in fjall, and its snapshots in files. Every clone shares the store.
+/// The log's events in fjall, and its snapshots in files. All clones share the store.
 #[derive(Clone)]
 pub(crate) struct Machine {
     db: Database,
     state: Keyspace,
-    /// The log's directory, which holds [`SNAPSHOTS`] and [`INCOMING`].
+    /// The log's directory, which contains [`SNAPSHOTS`] and [`INCOMING`].
     dir: PathBuf,
     /// The generation of the keyspaces of events.
     generation: Arc<AtomicU64>,
-    /// Held for reading while the current generation's keyspaces are read outside `apply`, and
+    /// Locked for reading while the current generation's keyspaces are read outside `apply`, and
     /// for writing while an install changes the generation and drops the previous one.
     switch: Arc<RwLock<()>>,
-    /// The offset the next event takes, published once the events before it are durable.
+    /// The offset of the next event, published once the events before it are durable.
     end: Arc<watch::Sender<Offset>>,
-    /// The same offset, published for each topic a receiver follows as an apply appends to the
-    /// topic.
+    /// The same offset, published for each topic that a receiver follows when an apply appends
+    /// to the topic.
     ends: Arc<Mutex<BTreeMap<TopicName, watch::Sender<Offset>>>>,
-    /// Held while the newest snapshot is chosen, its file retired, or opened.
+    /// Locked while the newest snapshot is chosen, while its file is retired, or while it is
+    /// opened.
     saving: Arc<Mutex<()>>,
 }
 
 impl Machine {
-    /// Returns the state machine in `db`, with its snapshots under `dir`; removes what a crash
-    /// left of a snapshot being written, received or installed.
+    /// Returns the state machine in `db`, with its snapshots under `dir`. Removes any partial
+    /// snapshot that a crash left while it was being written, received or installed.
     pub(crate) fn open(db: Database, dir: &Path) -> io::Result<Machine> {
         let incoming = dir.join(INCOMING);
         if incoming.exists() {
@@ -205,8 +208,8 @@ impl Machine {
         Ok(machine)
     }
 
-    /// Returns the offset the next event takes, as each apply that appends to `topic` moves
-    /// it.
+    /// Returns a receiver of the offset of the next event, updated by each apply that appends to
+    /// `topic`.
     pub(crate) fn follow(&self, topic: &TopicName) -> watch::Receiver<Offset> {
         let mut ends = self.ends.lock();
         let end = ends
@@ -215,9 +218,9 @@ impl Machine {
         end.subscribe()
     }
 
-    /// Publishes `next`, the offset the next event takes, for all to see, and to the followers
-    /// of each topic `appended` names, or of every topic where it is `None`; forgets each topic
-    /// no receiver follows.
+    /// Publishes `next`, the offset of the next event, globally and to the followers of each
+    /// topic in `appended`, or of every topic if it is `None`. Forgets each topic that no
+    /// receiver follows.
     fn publish(&self, next: Offset, appended: Option<&BTreeSet<TopicName>>) {
         self.end.send_replace(next);
         let mut ends = self.ends.lock();
@@ -229,7 +232,7 @@ impl Machine {
         });
     }
 
-    /// Returns `topic` as the store holds it now.
+    /// Returns `topic` as currently stored.
     pub(crate) fn cut(&self, topic: &TopicName) -> io::Result<Cut> {
         let _reading = self.reading();
         let view = self.db.snapshot();
@@ -244,7 +247,7 @@ impl Machine {
         })
     }
 
-    /// Returns the name of `topic`'s keyspace of `kind` in the current generation.
+    /// Returns the name of the keyspace of `kind` for `topic` in the current generation.
     fn name(&self, kind: &str, topic: &TopicName) -> String {
         named(self.generation.load(Ordering::SeqCst), kind, topic)
     }
@@ -254,14 +257,14 @@ impl Machine {
         self.switch.read()
     }
 
-    /// Returns the keyspace `name`, created where absent.
+    /// Returns the keyspace `name`, creating it if absent.
     fn keyspace(&self, name: &str) -> io::Result<Keyspace> {
         self.db
             .keyspace(name, KeyspaceCreateOptions::default)
             .map_err(io::Error::other)
     }
 
-    /// Returns the keyspace `name`, or `None` where nothing created it.
+    /// Returns the keyspace `name`, or `None` if it does not exist.
     fn existing(&self, name: &str) -> io::Result<Option<Keyspace>> {
         if !self.db.keyspace_exists(name) {
             return Ok(None);
@@ -269,7 +272,7 @@ impl Machine {
         self.keyspace(name).map(Some)
     }
 
-    /// Deletes the keyspaces of each generation `drop` names.
+    /// Deletes the keyspaces of each generation for which `drop` returns true.
     fn drop_generations(&self, drop: impl Fn(u64) -> bool) -> io::Result<()> {
         for name in self.db.list_keyspace_names() {
             let generation = name
@@ -285,7 +288,7 @@ impl Machine {
         Ok(())
     }
 
-    /// Returns the time of the oldest event of `topic`, or `None` where it holds none.
+    /// Returns the time of the oldest event of `topic`, or `None` if it has no events.
     pub(crate) fn oldest(&self, topic: &TopicName) -> io::Result<Option<u64>> {
         let _reading = self.reading();
         let Some(events) = self.existing(&self.name(EVENTS, topic))? else {
@@ -298,13 +301,13 @@ impl Machine {
         Ok(Some(decode::<Stored>(&value)?.time))
     }
 
-    /// Returns what each topic keeps, of those that keep other than every event.
+    /// Returns the retention of each topic that does not keep every event.
     pub(crate) fn keeps(&self) -> io::Result<BTreeMap<TopicName, Retention>> {
         keeps_in(&self.db.snapshot(), &self.state)
     }
 
-    /// Returns the newest event of `key` on `topic` and its offset, or `None` where the key
-    /// holds none.
+    /// Returns the newest event of `key` on `topic` and its offset, or `None` if the key has no
+    /// events.
     fn newest(&self, topic: &TopicName, key: &str) -> io::Result<Option<(Offset, Stored)>> {
         let (Some(index), Some(events)) = (
             self.existing(&self.name(KEYS, topic))?,
@@ -338,8 +341,9 @@ impl Machine {
         Ok(answers)
     }
 
-    /// Applies `entry`, committing its id and the `counters` it leaves in the batch of its last
-    /// effects, and returns its outcome; adds each topic it appends to to `appended`.
+    /// Applies `entry` and returns its outcome. Commits the entry's id and the resulting
+    /// `counters` in the batch of its last effects, and adds each topic it appends to to
+    /// `appended`.
     fn apply(
         &self,
         entry: Entry,
@@ -393,12 +397,12 @@ impl Machine {
         Ok(outcome)
     }
 
-    /// Adds `puts` to `batch` at consecutive offsets from the next, stamped with `time` or the
-    /// log's time where that is later, unless a put's condition does not hold of the log as it
-    /// stood before the batch; then adds nothing.
+    /// Adds `puts` to `batch` at consecutive offsets starting from the next offset, stamped with
+    /// `time`, or with the log's time if that is later. If a put's condition does not hold for
+    /// the log as it was before the batch, adds nothing.
     ///
-    /// Of a topic that keeps the newest events, the event a put supersedes is removed, and an
-    /// event a later put of the batch supersedes is not stored.
+    /// In a compacted topic, the event a put supersedes is removed, and an event that a later put
+    /// of the batch supersedes is not stored.
     fn append(
         &self,
         batch: &mut OwnedWriteBatch,
@@ -461,7 +465,7 @@ impl Machine {
         Ok(Outcome::Appended(first..counters.next))
     }
 
-    /// Returns what `topic` keeps, read once into `keeps`.
+    /// Returns the retention of `topic`, caching it in `keeps` after the first read.
     fn kept(
         &self,
         keeps: &mut BTreeMap<TopicName, Retention>,
@@ -476,7 +480,7 @@ impl Machine {
         Ok(keep)
     }
 
-    /// Removes each event of `topic` that is not its key's newest.
+    /// Removes each event of `topic` that is not the newest event of its key.
     fn supersede(&self, topic: &TopicName) -> io::Result<()> {
         let (Some(index), Some(events)) = (
             self.existing(&self.name(KEYS, topic))?,
@@ -495,14 +499,14 @@ impl Machine {
         pass.flush()
     }
 
-    /// Removes the events of `topic` stamped before `before`: from its oldest, up to the first
-    /// stamped at or after, as times rise with offsets. Where one is its key's newest and holds
-    /// a value, appends the key's removal as `author`'s, at the next offset, stamped with `time`
-    /// or the log's time where that is later; where it is the key's removal, the key holds no
-    /// event after.
+    /// Removes the events of `topic` stamped before `before`, from the oldest up to the first
+    /// stamped at or after it, since times increase with offsets. If a removed event is its key's
+    /// newest and has a value, appends a removal of the key with `author` as its author, at the
+    /// next offset, stamped with `time`, or with the log's time if that is later. If the removed
+    /// event is the key's removal, the key has no events afterwards.
     ///
-    /// Each batch of the pass commits the `counters` it leaves, so a pass repeated after a crash
-    /// appends each removal once, at the offset it would have taken.
+    /// Each batch of the pass commits the resulting `counters`, so a pass repeated after a crash
+    /// appends each removal once, at the offset it would have had.
     fn expire(
         &self,
         counters: &mut Counters,
@@ -564,7 +568,7 @@ impl Machine {
             .collect()
     }
 
-    /// Returns what a snapshot of `view` covers: the last entry applied and the membership.
+    /// Returns the metadata of a snapshot of `view`: the last applied entry and the membership.
     fn meta(&self, view: &impl Readable) -> io::Result<SnapshotMeta> {
         Ok(SnapshotMeta {
             last_log_id: read(view, &self.state, APPLIED)?,
@@ -572,11 +576,11 @@ impl Machine {
         })
     }
 
-    /// Writes the snapshot of `view`, whose events are of `generation`, to a file, and makes it
-    /// the newest unless a newer one is.
+    /// Writes the snapshot of `view`, whose events belong to `generation`, to a file, and makes it
+    /// the newest snapshot unless a newer one exists.
     ///
-    /// Where an install has moved the generation since the view was taken, the installed
-    /// snapshot covers more, and it is returned.
+    /// If an install has changed the generation since the view was taken, the installed
+    /// snapshot covers more, so it is returned instead.
     fn build(&self, view: &fjall::Snapshot, generation: u64) -> io::Result<Snapshot> {
         let meta = self.meta(view)?;
         let snapshots = self.dir.join(SNAPSHOTS);
@@ -605,7 +609,7 @@ impl Machine {
         out.into_inner()
             .map_err(io::IntoInnerError::into_error)?
             .sync_all()?;
-        // `saving` is taken before `switch` wherever both are held.
+        // `saving` is locked before `switch` whenever both are locked.
         drop(reading);
         let path = snapshots.join(&name);
         fs::rename(&partial, &path)?;
@@ -631,9 +635,9 @@ impl Machine {
     /// Replaces every event with those of `snapshot`, which covers `meta`, and makes it the
     /// newest snapshot.
     ///
-    /// The events are written to the next generation in bounded batches, one event read at a
-    /// time; one batch of `state` then makes the generation, the snapshot's counters and what
-    /// its topics keep current.
+    /// The events are written to the next generation in bounded batches, reading one event at a
+    /// time. One batch of `state` then makes the generation, the snapshot's counters and its
+    /// topics' retention current.
     fn install(&self, meta: &SnapshotMeta, snapshot: SnapshotFile) -> io::Result<()> {
         let generation = self.generation.load(Ordering::SeqCst) + 1;
         self.drop_generations(|other| other == generation)?;
@@ -692,7 +696,7 @@ impl Machine {
         self.retire(&name)
     }
 
-    /// Returns the newest snapshot, its file open.
+    /// Returns the newest snapshot, with its file open.
     fn current(&self) -> io::Result<Option<Snapshot>> {
         let _saving = self.saving.lock();
         let stored: Option<(SnapshotMeta, String)> =
@@ -708,7 +712,7 @@ impl Machine {
         }))
     }
 
-    /// Removes every snapshot's file but `name`'s and those being written.
+    /// Removes every snapshot file except `name` and those being written.
     fn retire(&self, name: &str) -> io::Result<()> {
         for entry in fs::read_dir(self.dir.join(SNAPSHOTS))? {
             let path = entry?.path();
@@ -735,7 +739,8 @@ impl Machine {
         file.write_all(bytes)
     }
 
-    /// Returns the snapshot received as `transfer`, once it is `length` bytes and durable.
+    /// Returns the snapshot received as `transfer`, after making it durable and checking that it
+    /// is `length` bytes.
     pub(crate) fn received(&self, transfer: u128, length: u64) -> io::Result<SnapshotFile> {
         let path = self.incoming(transfer);
         let file = File::open(&path)?;
@@ -749,7 +754,7 @@ impl Machine {
         Ok(SnapshotFile { path, file })
     }
 
-    /// Removes what is left of the snapshot received as `transfer`.
+    /// Removes any remaining file of the snapshot received as `transfer`.
     pub(crate) fn discard(&self, transfer: u128) -> io::Result<()> {
         match fs::remove_file(self.incoming(transfer)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -786,7 +791,7 @@ impl RaftStateMachine<Types> for Machine {
     }
 
     async fn get_snapshot_builder(&mut self) -> Builder {
-        // `&mut self` keeps `apply` out: the view holds exactly what is applied.
+        // `&mut self` excludes `apply`, so the view contains exactly what has been applied.
         Builder {
             machine: self.clone(),
             view: self.db.snapshot(),
@@ -810,7 +815,7 @@ impl RaftStateMachine<Types> for Machine {
     }
 }
 
-/// Builds a snapshot from a view of a [`Machine`] taken as the builder was made.
+/// Builds a snapshot from a view of a [`Machine`] taken when the builder was created.
 pub(crate) struct Builder {
     machine: Machine,
     view: fjall::Snapshot,
@@ -827,32 +832,32 @@ impl RaftSnapshotBuilder<Types> for Builder {
     }
 }
 
-/// A topic as one snapshot of the store holds it: its events before [`Cut::end`], read a page
-/// at a time.
+/// A topic as of one snapshot of the store: its events before [`Cut::end`], read a page at a
+/// time.
 pub(crate) struct Cut {
     machine: Machine,
     view: fjall::Snapshot,
-    /// The generation the snapshot is of.
+    /// The generation of the snapshot.
     generation: u64,
     topic: TopicName,
     events: Option<Keyspace>,
     index: Option<Keyspace>,
-    /// The offset the log's next event takes: every event the cut holds is before it.
+    /// The offset of the log's next event; every event in the cut is before it.
     pub(crate) end: Offset,
 }
 
-/// Where the next page of a [`Cut`] begins.
+/// The position where the next page of a [`Cut`] begins.
 #[derive(Debug)]
 pub(crate) enum Cursor {
     /// At the first event at or after this offset.
     From(Offset),
-    /// At the event at the first of these offsets, which ascend; each after is read in turn.
+    /// At the event at the first of these ascending offsets; the rest are read in turn.
     Each(VecDeque<Offset>),
 }
 
 impl Cut {
-    /// Returns the cursor of the newest event of each key, or of `key` alone, that is at or
-    /// after `from`.
+    /// Returns the cursor over the newest event of each key, or of `key` only, at or after
+    /// `from`.
     pub(crate) fn newest(&self, key: Option<&str>, from: Offset) -> io::Result<Cursor> {
         let _reading = self.current()?;
         let Some(index) = &self.index else {
@@ -877,14 +882,14 @@ impl Cut {
         Ok(Cursor::Each(offsets.into()))
     }
 
-    /// Returns the next page of the events at `cursor`, in order, and the cursor of the page
-    /// after, or `None` once every event of the cut is read: of the events of `key` alone where
-    /// given, and of each key's newest alone where `newest`.
+    /// Returns the next page of events at `cursor`, in order, and the cursor of the following
+    /// page, or `None` once every event of the cut has been read. If `key` is given, only its
+    /// events are included; if `newest` is set, only each key's newest event is included.
     ///
     /// # Errors
     ///
-    /// The store's error, and [`io::ErrorKind::NotFound`] once a snapshot installed has replaced
-    /// the store the cut is of.
+    /// The store's error, and [`io::ErrorKind::NotFound`] once an installed snapshot has replaced
+    /// the store the cut was taken from.
     pub(crate) fn page(
         &self,
         cursor: Cursor,
@@ -933,7 +938,7 @@ impl Cut {
         Ok((page, None))
     }
 
-    /// Returns whether the newest event of `key` the cut holds is at `offset`.
+    /// Returns whether the newest event of `key` in the cut is at `offset`.
     fn is_newest(&self, key: &str, offset: Offset) -> io::Result<bool> {
         let Some(index) = &self.index else {
             return Ok(false);
@@ -942,7 +947,7 @@ impl Cut {
         Ok(newest.map_err(io::Error::other)?.as_deref() == Some(&to_key(offset)[..]))
     }
 
-    /// Returns a guard that keeps the store the cut is of until it is dropped.
+    /// Returns a guard that keeps the store the cut was taken from until it is dropped.
     fn current(&self) -> io::Result<RwLockReadGuard<'_, ()>> {
         let reading = self.machine.reading();
         if self.machine.generation.load(Ordering::SeqCst) != self.generation {
@@ -953,14 +958,14 @@ impl Cut {
     }
 }
 
-/// Each entry's responder, and the outcome it answers.
+/// Each entry's responder, and the outcome it sends.
 type Answers = Vec<(ApplyResponder<Types>, Outcome)>;
 
 /// The last value a pass writes at each key of a keyspace, by the keyspace's name and the key.
 type Latest = BTreeMap<(String, Vec<u8>), (Keyspace, Vec<u8>)>;
 
 /// Writes to the store in batches of at most [`BATCH`] bytes. A key written by [`Pass::set`]
-/// takes its last value of the batch.
+/// gets the last value set in the batch.
 struct Pass<'a> {
     db: &'a Database,
     batch: OwnedWriteBatch,
@@ -979,21 +984,21 @@ impl<'a> Pass<'a> {
         }
     }
 
-    /// Writes `value` at `key` of `keyspace`, a key the batch writes once.
+    /// Writes `value` at `key` of `keyspace`, a key that the batch writes only once.
     fn insert(&mut self, keyspace: &Keyspace, key: Vec<u8>, value: Vec<u8>) -> io::Result<()> {
         self.bytes += key.len() + value.len();
         self.batch.insert(keyspace, key, value);
         self.bound()
     }
 
-    /// Removes `key` of `keyspace`, a key the batch writes once.
+    /// Removes `key` of `keyspace`, a key that the batch writes only once.
     fn remove(&mut self, keyspace: &Keyspace, key: Vec<u8>) -> io::Result<()> {
         self.bytes += key.len();
         self.batch.remove(keyspace, key);
         self.bound()
     }
 
-    /// Writes `value` at `key` of `keyspace`, replacing what the batch writes there.
+    /// Writes `value` at `key` of `keyspace`, replacing any value the batch already writes there.
     fn set(&mut self, keyspace: &Keyspace, key: Vec<u8>, value: Vec<u8>) -> io::Result<()> {
         self.bytes += key.len() + value.len();
         let name = keyspace.name().to_string();
@@ -1001,7 +1006,7 @@ impl<'a> Pass<'a> {
         self.bound()
     }
 
-    /// Commits the batch once it holds [`BATCH`] bytes.
+    /// Commits the batch once it contains [`BATCH`] bytes.
     fn bound(&mut self) -> io::Result<()> {
         if self.bytes < BATCH {
             return Ok(());
@@ -1020,14 +1025,14 @@ impl<'a> Pass<'a> {
     }
 }
 
-/// Runs `f`, which blocks, on the thread of the task that awaits it, and returns its result: a
-/// multi-threaded runtime first hands the thread's other tasks to another worker
-/// ([`tokio::task::block_in_place`]); a runtime of one thread, as a simulation's, runs it in the
-/// order it polls, so what `f` does is ordered with every other task.
+/// Runs the blocking function `f` on the thread of the task that awaits it, and returns its
+/// result. A multi-threaded runtime first moves the thread's other tasks to another worker
+/// ([`tokio::task::block_in_place`]). A single-threaded runtime, such as a simulation's, runs `f`
+/// in poll order, so its effects are ordered with every other task.
 ///
 /// # Errors
 ///
-/// `f`'s error.
+/// The error returned by `f`.
 pub(crate) async fn blocking<T>(f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     use tokio::runtime::{Handle, RuntimeFlavor};
 
@@ -1037,23 +1042,23 @@ pub(crate) async fn blocking<T>(f: impl FnOnce() -> io::Result<T>) -> io::Result
     }
 }
 
-/// Returns the name of `topic`'s keyspace of `kind` in `generation`.
+/// Returns the name of the keyspace of `kind` for `topic` in `generation`.
 fn named(generation: u64, kind: &str, topic: &TopicName) -> String {
     format!("{generation}.{kind}.{topic}")
 }
 
-/// Returns the key in `state` of what `topic` keeps.
+/// Returns the key in `state` of the retention of `topic`.
 fn keep_key(topic: &TopicName) -> String {
     format!("{KEEP}{topic}")
 }
 
-/// Returns the key of the index of `key`: a zero byte, then `key`, which fjall would refuse
-/// where it is empty.
+/// Returns the index key of `key`: a zero byte followed by `key`, since fjall rejects an empty
+/// key.
 fn index_key(key: &str) -> Vec<u8> {
     [&[0], key.as_bytes()].concat()
 }
 
-/// Returns the value at `key` of `keyspace`, as `view` holds it.
+/// Returns the value at `key` of `keyspace` in `view`.
 fn read<T: DeserializeOwned>(
     view: &impl Readable,
     keyspace: &Keyspace,
@@ -1063,7 +1068,7 @@ fn read<T: DeserializeOwned>(
     bytes.map(|bytes| decode(&bytes)).transpose()
 }
 
-/// Returns the generation `state` holds, as `view` holds it.
+/// Returns the generation stored in `state` in `view`.
 fn generation_in(view: &impl Readable, state: &Keyspace) -> io::Result<u64> {
     let Some(bytes) = view.get(state, GENERATION).map_err(io::Error::other)? else {
         return Ok(0);
@@ -1073,7 +1078,7 @@ fn generation_in(view: &impl Readable, state: &Keyspace) -> io::Result<u64> {
     Ok(u64::from_be_bytes(bytes))
 }
 
-/// Returns the counters `state` holds, as `view` holds it.
+/// Returns the counters stored in `state` in `view`.
 fn counters_in(view: &impl Readable, state: &Keyspace) -> io::Result<Counters> {
     Ok(Counters {
         next: read(view, state, NEXT)?.unwrap_or_default(),
@@ -1081,7 +1086,7 @@ fn counters_in(view: &impl Readable, state: &Keyspace) -> io::Result<Counters> {
     })
 }
 
-/// Returns what each topic keeps that `state` names, as `view` holds it.
+/// Returns the retention of each topic listed in `state` in `view`.
 fn keeps_in(view: &impl Readable, state: &Keyspace) -> io::Result<BTreeMap<TopicName, Retention>> {
     let mut keeps = BTreeMap::new();
     for item in view.prefix(state, KEEP) {
@@ -1095,13 +1100,13 @@ fn keeps_in(view: &impl Readable, state: &Keyspace) -> io::Result<BTreeMap<Topic
     Ok(keeps)
 }
 
-/// Returns the offset of the newest event of `key` the index holds.
+/// Returns the offset of the newest event of `key` in `index`.
 fn newest_in(index: &Keyspace, key: &str) -> io::Result<Option<Offset>> {
     let newest = index.get(index_key(key)).map_err(io::Error::other)?;
     newest.map(|newest| offset_of(&newest)).transpose()
 }
 
-/// Returns the event `events` holds at `offset`.
+/// Returns the event stored in `events` at `offset`.
 fn stored_at(events: &Keyspace, offset: Offset) -> io::Result<Stored> {
     let bytes = events
         .get(to_key(offset))
@@ -1114,7 +1119,7 @@ fn stored_at(events: &Keyspace, offset: Offset) -> io::Result<Stored> {
     decode(&bytes)
 }
 
-/// Writes `frame` to `out`, after its length as four big-endian bytes.
+/// Writes `frame` to `out`, prefixed by its length as four big-endian bytes.
 fn write_frame(out: &mut impl Write, frame: &Frame) -> io::Result<()> {
     let bytes = encode(frame);
     let length = u32::try_from(bytes.len())
@@ -1132,12 +1137,12 @@ fn read_frame(input: &mut impl Read) -> io::Result<Frame> {
     decode(&bytes)
 }
 
-/// Returns the offset `bytes` hold.
+/// Returns the offset encoded in `bytes`.
 fn offset_of(bytes: &[u8]) -> io::Result<Offset> {
     from_key(bytes).ok_or_else(|| invalid(format!("offset of {} bytes", bytes.len())))
 }
 
-/// Returns the error of stored data that is not what the store writes.
+/// Returns the error for stored data that does not match what the store writes.
 fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -1152,7 +1157,7 @@ mod tests {
     /// The topic the tests append to.
     const NOTES: TopicName = TopicName::from_static("test:notes@1");
 
-    /// Returns the machine of a new store, and the directory that holds it.
+    /// Returns the machine of a new store, and the directory that contains it.
     fn machine() -> (Machine, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("a directory");
         let db = Database::builder(dir.path().join("store")).open();
@@ -1173,7 +1178,8 @@ mod tests {
         machine.apply_all(entries.collect()).expect("applied");
     }
 
-    /// Returns the append of an event of each of `keys`, each key its own value, stamped `time`.
+    /// Returns an append of one event for each of `keys`, with the key as its value, stamped
+    /// `time`.
     fn append(time: u64, keys: &[&str]) -> Command {
         let put = |key: &&str| Put {
             topic: NOTES,
@@ -1188,7 +1194,7 @@ mod tests {
         }
     }
 
-    /// Returns each event `machine` holds of the topic, from `from`.
+    /// Returns each event of the topic stored in `machine`, starting at `from`.
     fn held(machine: &Machine, from: u64) -> Vec<Record> {
         let cut = machine.cut(&NOTES).expect("a cut");
         let page = cut.page(Cursor::From(Offset::from(from)), None, false);
@@ -1197,8 +1203,8 @@ mod tests {
         events
     }
 
-    /// Returns the event of the topic at `offset`: `key`'s, its value the key or none, as
-    /// `author`'s at `time`.
+    /// Returns the event of the topic at `offset` for `key`, with the key as its value if
+    /// `valued` and no value otherwise, by `author` at `time`.
     fn event(offset: u64, key: &str, valued: bool, author: &Principal, time: u64) -> Record {
         Record {
             topic: NOTES,

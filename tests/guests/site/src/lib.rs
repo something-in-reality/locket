@@ -1,4 +1,4 @@
-//! Exports `run`, each function answered through the imported `verify:prover/prover`.
+//! Exports `run`, implementing each function by calling the imported `verify:prover/prover`.
 
 use exports::link::site::run::{Guest, Tally};
 use locket::component::types::Error;
@@ -7,7 +7,7 @@ use wit_bindgen::StreamResult;
 
 wit_bindgen::generate!({ path: "wit", world: "link:site/site", generate_all });
 
-/// The bytes one write or read carries at most.
+/// The maximum number of bytes in one write or read.
 const CHUNK: usize = 64 * 1024;
 
 struct Site;
@@ -82,7 +82,7 @@ impl Guest for Site {
     }
 }
 
-/// Returns the end of a stream whose future was dropped unwritten.
+/// Returns the end result of a stream whose future was dropped without being written.
 fn dropped() -> Result<(), Error> {
     Err(Error::Retry("the stream's end was dropped".into()))
 }

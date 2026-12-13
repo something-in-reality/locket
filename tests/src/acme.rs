@@ -1,14 +1,15 @@
-//! The ACME directory's stand-in ([`Directory`]), and TLS as a client and a CA speak it to an
-//! edge.
+//! The stand-in for the ACME directory ([`Directory`]), and the TLS that a client and a CA use to
+//! connect to an edge.
 //!
-//! No established crate serves ACME in process: the stand-in is RFC 8555's resources for the
-//! requests instant-acme sends. It answers a POST only where its JWS is signed ES256 by the key it
-//! names, a new account's `jwk` or an account's `kid`, for the URL it is sent to, with a nonce the
-//! stand-in issued that no request used; a request of an order only from the account that placed
-//! it; and a finalization only where the CSR asks for the order's name alone. It validates
-//! TLS-ALPN-01 against the edges' HTTPS ports as a CA does, retrying for [`VALIDATING`], and issues
-//! from a CA whose Ed25519 key derives from the simulation's seed, so a chain is a function of
-//! the seed and the request, which a client trusts at the test locket's time ([`Trusted`]).
+//! No established crate serves ACME in process, so the stand-in implements the RFC 8555
+//! resources for the requests that instant-acme sends. It accepts a POST only if its JWS is
+//! signed with ES256 by the key it names (a new account's `jwk` or an account's `kid`), for the
+//! URL it is sent to, with a nonce the stand-in issued and no request has used. It accepts a
+//! request for an order only from the account that placed it, and a finalization only if the CSR
+//! requests the order's name and nothing else. It validates TLS-ALPN-01 against the edges' HTTPS
+//! ports as a CA does, retrying for [`VALIDATING`]. It issues certificates from a CA whose
+//! Ed25519 key is derived from the simulation's seed, so a chain depends only on the seed and the
+//! request, and a client trusts it at the test locket's time ([`Trusted`]).
 //!
 //! Each wait on a real socket runs with tokio's paused clock stopped ([`stopped`]).
 
@@ -47,15 +48,17 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
-/// A response: its status, its headers and its body.
+/// A response's status, headers and body.
 pub type Answer = (StatusCode, HeaderMap, Bytes);
 
-/// The longest real time a wait on a real socket keeps the paused clock stopped.
+/// The maximum real time for which a wait on a real socket keeps the paused clock stopped.
 const WIRE: Duration = Duration::from_secs(30);
 
-/// Runs `future`, which waits on a real socket, with tokio's paused clock stopped: a blocking task
-/// runs until `future` ends, or for [`WIRE`] of real time, and tokio advances no paused clock
-/// while a blocking task runs. Time passes in a simulation only while its tasks wait on it.
+/// Runs `future`, which waits on a real socket, with tokio's paused clock stopped.
+///
+/// A blocking task runs until `future` completes or [`WIRE`] of real time passes, and tokio does
+/// not advance a paused clock while a blocking task is running. Time passes in a simulation only
+/// while its tasks are waiting on the clock.
 pub(crate) async fn stopped<F: Future>(future: F) -> F::Output {
     let (ended, ending) = mpsc::channel::<()>();
     let holding = tokio::task::spawn_blocking(move || {
@@ -67,13 +70,13 @@ pub(crate) async fn stopped<F: Future>(future: F) -> F::Output {
     output
 }
 
-/// The host of the ACME directory's stand-in.
+/// The host of the ACME directory stand-in.
 pub const ACME: &str = "acme.example.org";
 
 /// The object identifier of the `acmeIdentifier` extension (RFC 8737).
 pub(crate) const ACME_IDENTIFIER: &str = "1.3.6.1.5.5.7.1.31";
 
-/// Returns the first certificate of `chain`, as PEM.
+/// Returns the first certificate of the PEM `chain`.
 pub fn leaf(chain: &str) -> CertificateDer<'static> {
     let first = CertificateDer::pem_slice_iter(chain.as_bytes()).next();
     first
@@ -81,12 +84,13 @@ pub fn leaf(chain: &str) -> CertificateDer<'static> {
         .expect("a chain is PEM")
 }
 
-/// Returns rustls's aws-lc-rs provider, which the edge's TLS takes.
+/// Returns rustls's aws-lc-rs provider, which the edge's TLS uses.
 pub(crate) fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
-/// Returns a client's TLS, offering `alpn` and trusting what `verifier` verifies.
+/// Returns a client TLS configuration that offers `alpn` and trusts the certificates `verifier`
+/// accepts.
 pub(crate) fn client(verifier: Arc<dyn ServerCertVerifier>, alpn: &[u8]) -> ClientConfig {
     let mut config = ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
@@ -98,8 +102,8 @@ pub(crate) fn client(verifier: Arc<dyn ServerCertVerifier>, alpn: &[u8]) -> Clie
     config
 }
 
-/// Opens TLS to `port` of loopback for `name`, offering `alpn` and trusting what `verifier`
-/// verifies, with the paused clock stopped.
+/// Opens a TLS connection to `port` on loopback for `name`, offering `alpn` and trusting the
+/// certificates `verifier` accepts, with the paused clock stopped.
 pub(crate) async fn tls(
     port: u16,
     name: &str,
@@ -115,7 +119,7 @@ pub(crate) async fn tls(
     .await
 }
 
-/// Returns the first certificate `tls`'s server presented.
+/// Returns the first certificate presented by the server of `tls`.
 pub(crate) fn presented(tls: &TlsStream<TcpStream>) -> CertificateDer<'static> {
     let presented = tls.get_ref().1.peer_certificates().and_then(<[_]>::first);
     presented
@@ -124,7 +128,8 @@ pub(crate) fn presented(tls: &TlsStream<TcpStream>) -> CertificateDer<'static> {
         .into_owned()
 }
 
-/// Sends `request` over `io`, HTTP/1.1, and returns the response, with the paused clock stopped.
+/// Sends `request` over `io` using HTTP/1.1 and returns the response, with the paused clock
+/// stopped.
 pub(crate) async fn exchange<T>(io: T, request: http::Request<Full<Bytes>>) -> io::Result<Answer>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -161,7 +166,7 @@ pub fn client_hello(name: &str) -> Vec<u8> {
 pub struct Trusted(Arc<WebPkiServerVerifier>);
 
 impl Trusted {
-    /// Returns the verifier that trusts `ca`.
+    /// Creates a verifier that trusts `ca`.
     pub fn new(ca: &CertificateDer<'static>) -> Trusted {
         let mut roots = RootCertStore::empty();
         roots.add(ca.clone()).expect("the CA is a root");
@@ -207,9 +212,9 @@ impl ServerCertVerifier for Trusted {
     }
 }
 
-/// A verifier that takes any certificate and handshake signature, as a CA does of a TLS-ALPN-01
-/// challenge's: webpki, which rustls's signature checks parse the certificate with, refuses the
-/// challenge certificate's critical `acmeIdentifier`.
+/// A verifier that accepts any certificate and handshake signature, as a CA does when validating
+/// a TLS-ALPN-01 challenge. rustls's signature checks parse the certificate with webpki, which
+/// rejects the critical `acmeIdentifier` extension of a challenge certificate.
 #[derive(Debug)]
 pub(crate) struct Any(Arc<CryptoProvider>);
 
@@ -248,19 +253,20 @@ impl ServerCertVerifier for Any {
     }
 }
 
-/// The validity of the first certificate the stand-in issues of each name.
+/// The validity period of the first certificate the stand-in issues for each name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum First {
-    /// From 2025-12-01 to 2026-03-01, as every later one: two thirds of it left at [`EPOCH`].
+    /// From 2025-12-01 to 2026-03-01, the same as every later certificate. Two thirds of the
+    /// period remain at [`EPOCH`].
     Lasting,
-    /// From 2025-11-01 to 2026-01-02: less than a third of it left at [`EPOCH`].
+    /// From 2025-11-01 to 2026-01-02. Less than a third of the period remains at [`EPOCH`].
     Ending,
 }
 
-/// An order at the stand-in.
+/// An order placed with the stand-in.
 #[derive(Debug)]
 pub(crate) struct Order {
-    /// The account that placed it, by its index.
+    /// The index of the account that placed the order.
     account: usize,
     name: String,
     token: String,
@@ -268,12 +274,12 @@ pub(crate) struct Order {
     authorization: &'static str,
     challenge: &'static str,
     chain: Option<String>,
-    /// The request of the certificate its finalization holds, while it is held.
+    /// The certificate request of the order's finalization, while the finalization is paused.
     held: Option<Vec<u8>>,
 }
 
-/// What the stand-in holds: its accounts' keys, as JWKs, its orders, the chains it issued, how
-/// many nonces it issued and those no request used, and whether finalizations are held.
+/// The stand-in's state: the accounts' keys as JWKs, the orders, the issued chains, the number of
+/// nonces issued and the ones not yet used, and whether finalizations are paused.
 #[derive(Debug, Default)]
 pub(crate) struct Held {
     nonces: u64,
@@ -285,7 +291,7 @@ pub(crate) struct Held {
 }
 
 impl Held {
-    /// Returns a nonce never issued before, which one request may use.
+    /// Returns a new nonce, which a single request may use.
     fn nonce(&mut self) -> String {
         self.nonces += 1;
         let nonce = format!("nonce-{}", self.nonces);
@@ -294,10 +300,10 @@ impl Held {
     }
 }
 
-/// An answer of the stand-in: its status, its location where it made a resource, and its body.
+/// A response from the stand-in: its status, its location if it created a resource, and its body.
 type Answered = (StatusCode, Option<String>, String);
 
-/// Returns the problem document (RFC 8555 section 6.7) of the error `kind`, of `status`.
+/// Returns the problem document (RFC 8555 section 6.7) for the error `kind` with `status`.
 fn problem(status: StatusCode, kind: &str, detail: &str) -> Answered {
     let problem = json!({
         "type": format!("urn:ietf:params:acme:error:{kind}"),
@@ -307,28 +313,29 @@ fn problem(status: StatusCode, kind: &str, detail: &str) -> Answered {
     (status, None, problem.to_string())
 }
 
-/// Returns the problem of a request that is malformed, for `detail`.
+/// Returns the problem for a malformed request, with `detail`.
 fn malformed(detail: &str) -> Answered {
     problem(StatusCode::BAD_REQUEST, "malformed", detail)
 }
 
-/// What signed a request: the key of an account it makes, or an account, by its index.
+/// The signer of a request: the key of the account the request creates, or the index of an
+/// existing account.
 enum Signer {
     Key(Value),
     Account(usize),
 }
 
-/// The ACME directory's stand-in at [`ACME`].
+/// The stand-in for the ACME directory at [`ACME`].
 #[derive(Debug)]
 pub struct Directory {
     ca: CertifiedIssuer<'static, KeyPair>,
     first: First,
-    /// The HTTPS ports of the edges a challenge is validated against.
+    /// The HTTPS ports of the edges that a challenge is validated against.
     validating: Mutex<Vec<u16>>,
     held: Mutex<Held>,
 }
 
-/// How long the stand-in tries to validate a challenge, as a CA retries.
+/// How long the stand-in retries validating a challenge, as a CA does.
 pub const VALIDATING: Duration = Duration::from_secs(10);
 
 /// Returns the URL of `path` at the stand-in.
@@ -336,8 +343,8 @@ pub(crate) fn url(path: &str) -> String {
     format!("https://{ACME}/{path}")
 }
 
-/// Returns the JSON `field` of a JWS holds, base64url-encoded; `null` where it is empty, and
-/// `None` where it is no base64url of JSON.
+/// Decodes the base64url-encoded JSON in the JWS part `field`. Returns `null` if `field` is
+/// empty, and `None` if it is not base64url-encoded JSON.
 fn decoded(field: &str) -> Option<Value> {
     if field.is_empty() {
         return Some(Value::Null);
@@ -345,7 +352,7 @@ fn decoded(field: &str) -> Option<Value> {
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(field).ok()?).ok()
 }
 
-/// Returns the uncompressed point of the P-256 key `jwk`, where it is one.
+/// Returns the uncompressed point of the key `jwk`, or `None` if it is not a P-256 key.
 fn point(jwk: &Value) -> Option<Vec<u8>> {
     if jwk["kty"] != "EC" || jwk["crv"] != "P-256" {
         return None;
@@ -354,8 +361,12 @@ fn point(jwk: &Value) -> Option<Vec<u8>> {
     Some([&[4][..], &coordinate("x")?, &coordinate("y")?].concat())
 }
 
-/// Returns the signer and the payload of the JWS `body` sent to `to`: where it is signed ES256 by
-/// the key it names, for `to`, with a nonce `held` issued that no request used, which it uses.
+/// Returns the signer and the payload of the JWS `body` sent to `to`.
+///
+/// # Errors
+///
+/// Returns a problem unless the JWS is signed with ES256 by the key it names, for the URL `to`,
+/// with an unused nonce issued by `held`. A verified request uses up its nonce.
 fn verified(held: &mut Held, body: &[u8], to: &str) -> Result<(Signer, Value), Answered> {
     let jws: Value = serde_json::from_slice(body).map_err(|_| malformed("the body is no JWS"))?;
     let part = |name: &str| {
@@ -412,7 +423,8 @@ fn verified(held: &mut Held, body: &[u8], to: &str) -> Result<(Signer, Value), A
     Ok((signer, payload))
 }
 
-/// Returns the DNS name of the identifiers `payload` orders, where it orders one alone.
+/// Returns the DNS name that `payload` orders, or `None` unless it orders exactly one DNS
+/// identifier.
 fn ordered(payload: &Value) -> Option<String> {
     let [identifier] = payload["identifiers"].as_array()?.as_slice() else {
         return None;
@@ -420,7 +432,8 @@ fn ordered(payload: &Value) -> Option<String> {
     (identifier["type"] == "dns").then(|| identifier["value"].as_str().map(str::to_owned))?
 }
 
-/// Returns the DNS names the certificate request `csr` asks for, where its signature verifies.
+/// Returns the DNS names requested by the certificate request `csr`, or `None` if its signature
+/// does not verify.
 fn requested(csr: &[u8]) -> Option<BTreeSet<String>> {
     let csr = CertificateSigningRequestDer::from(csr);
     let request = CertificateSigningRequestParams::from_der(&csr).ok()?;
@@ -435,9 +448,9 @@ fn requested(csr: &[u8]) -> Option<BTreeSet<String>> {
     names.collect()
 }
 
-/// Returns the CA's key: an Ed25519 key, whose signature of a certificate is a function of the
-/// key and the certificate, its seed the secret of the P-256 key the root of `seed` derives by
-/// the name `acme`.
+/// Returns the CA's key. It is an Ed25519 key, so its signature of a certificate depends only on
+/// the key and the certificate. Its seed is the secret of the P-256 key that the root key of
+/// `seed` derives under the name `acme`.
 fn ca_key(seed: u64) -> KeyPair {
     let secret = schema::test::root(seed).named_p256_key("acme").to_bytes();
     let pair = Ed25519KeyPair::from_seed_unchecked(&secret[..]).expect("an Ed25519 seed");
@@ -460,7 +473,7 @@ fn thumbprint(jwk: &Value) -> String {
 }
 
 impl Directory {
-    /// Returns the stand-in, its CA's key derived from `seed`, which validates challenges against
+    /// Creates the stand-in with a CA key derived from `seed`. It validates challenges against
     /// `ports`.
     pub fn new(first: First, ports: Vec<u16>, seed: u64) -> Directory {
         let mut params = CertificateParams::new(Vec::<String>::new()).expect("no names");
@@ -483,7 +496,7 @@ impl Directory {
         }
     }
 
-    /// Validates each challenge from now against `ports` alone.
+    /// Validates each challenge from now on against `ports` only.
     pub fn validate_at(&self, ports: Vec<u16>) {
         *self.validating.lock() = ports;
     }
@@ -498,7 +511,7 @@ impl Directory {
         self.held.lock().issued.clone()
     }
 
-    /// Answers `request` as RFC 8555's resources do, each answer with a new nonce.
+    /// Responds to `request` as the RFC 8555 resources do. Each response carries a new nonce.
     pub(crate) fn answer(self: Arc<Self>, request: &http::Request<Bytes>) -> http::Response<Bytes> {
         let path = request.uri().path().trim_start_matches('/').to_owned();
         let segments: Vec<&str> = path.split('/').collect();
@@ -531,9 +544,9 @@ impl Directory {
         response.body(Bytes::from(body)).expect("a response")
     }
 
-    /// Answers a POST of `signer`, verified, to the resource `segments` with `payload`: a new
-    /// account by its key; and by an account, a new order of one DNS name, and its order,
-    /// authorization, challenge, finalization and certificate.
+    /// Responds to a verified POST by `signer` to the resource `segments` with `payload`. A key
+    /// may create a new account. An account may create a new order for one DNS name, and request
+    /// that order's order, authorization, challenge, finalization and certificate resources.
     fn post(
         self: &Arc<Self>,
         held: &mut Held,
@@ -638,13 +651,13 @@ impl Directory {
         }
     }
 
-    /// Holds each order's finalization from now until [`Directory::release`]: the order is
-    /// processing, and issues no certificate.
+    /// Pauses the finalization of each order from now on until [`Directory::release`] is called.
+    /// A paused order stays `processing`, and no certificate is issued for it.
     pub fn hold(&self) {
         self.held.lock().holding = true;
     }
 
-    /// Finalizes each order held; finalizations after are not held.
+    /// Finalizes each paused order, and stops pausing later finalizations.
     pub fn release(&self) {
         let mut held = self.held.lock();
         held.holding = false;
@@ -655,8 +668,9 @@ impl Directory {
         }
     }
 
-    /// Finalizes the order `index` of `held`: issues the certificate the request `csr` asks for,
-    /// the first of its name near its end where the stand-in's first is [`First::Ending`].
+    /// Finalizes the order `index` of `held` by issuing the certificate requested by `csr`. If
+    /// the stand-in's `first` is [`First::Ending`], the first certificate for a name is issued
+    /// close to its expiry.
     fn finalize(&self, held: &mut Held, index: usize, csr: Vec<u8>) {
         let name = &held.orders[index].name;
         let issued = (held.orders.iter()).any(|order| order.name == *name && order.chain.is_some());
@@ -667,8 +681,9 @@ impl Directory {
         held.orders[index].status = "valid";
     }
 
-    /// Returns the chain of the certificate the request `csr`, verified, asks for, signed by the
-    /// CA and near its end where `ending`, and the CA's certificate.
+    /// Returns the chain of the certificate requested by the verified request `csr`, followed by
+    /// the CA's certificate. The certificate is signed by the CA, and is close to its expiry if
+    /// `ending` is true.
     fn issue(&self, csr: Vec<u8>, ending: bool) -> String {
         let csr = CertificateSigningRequestDer::from(csr);
         let mut request =
@@ -690,9 +705,9 @@ impl Directory {
         format!("{}{}", certificate.pem(), self.ca.pem())
     }
 
-    /// Validates the TLS-ALPN-01 challenge of the order `index` against the ports it validates
-    /// at, for [`VALIDATING`]: valid once one presents the digest of the key authorization in its
-    /// certificate's `acmeIdentifier`.
+    /// Validates the TLS-ALPN-01 challenge of the order `index` against the validation ports,
+    /// retrying for [`VALIDATING`]. The challenge is valid once a port presents a certificate
+    /// whose `acmeIdentifier` contains the digest of the key authorization.
     async fn validate(self: Arc<Self>, index: usize) {
         let (name, authorization) = {
             let held = self.held.lock();
@@ -727,7 +742,7 @@ impl Directory {
     }
 }
 
-/// Returns the JSON of `order`, at `index`.
+/// Returns the JSON of `order`, whose index is `index`.
 fn order_json(order: &Order, index: usize) -> Value {
     let mut json = json!({
         "status": order.status,
@@ -741,7 +756,7 @@ fn order_json(order: &Order, index: usize) -> Value {
     json
 }
 
-/// Returns the JSON of `order`'s challenge, at `index`.
+/// Returns the JSON of the challenge of `order`, whose index is `index`.
 fn challenge_json(order: &Order, index: usize) -> Value {
     json!({
         "type": "tls-alpn-01",
@@ -751,8 +766,8 @@ fn challenge_json(order: &Order, index: usize) -> Value {
     })
 }
 
-/// Returns the digest the certificate presented for `name` at `port`, offered `acme-tls/1`,
-/// carries in its `acmeIdentifier`, with the paused clock stopped.
+/// Returns the digest in the `acmeIdentifier` of the certificate that `port` presents for `name`
+/// when offered `acme-tls/1`, with the paused clock stopped.
 async fn answered(port: u16, name: &str) -> io::Result<Vec<u8>> {
     let tls = tls(port, name, b"acme-tls/1", Arc::new(Any(provider()))).await?;
     let presented = presented(&tls);

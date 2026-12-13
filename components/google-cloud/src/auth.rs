@@ -1,5 +1,5 @@
-//! A service account's access token: a JWT its key signs (RFC 7523), exchanged at OAuth 2.0's
-//! token endpoint.
+//! A service account's access token, obtained by exchanging a JWT signed with the service
+//! account's key (RFC 7523) at the OAuth 2.0 token endpoint.
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
@@ -15,28 +15,28 @@ use crate::wire::Key;
 /// The scope of the token: every API of the project the service account may use.
 const SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 
-/// How long an assertion is valid, in seconds: the longest Google takes.
+/// How long an assertion is valid, in seconds. This is the maximum Google accepts.
 const LIFETIME: u64 = 3600;
 
-/// The grant of a JWT assertion (RFC 7523 section 2.1).
+/// The grant type of a JWT assertion (RFC 7523 section 2.1).
 pub(crate) const GRANT: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 
-/// Returns the service account's key in `json`, as Google writes it.
+/// Parses the service account's key from `json`, in the format Google writes it.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] where `json` is not a service account's key.
+/// [`Error::Reject`] if `json` is not a service account's key.
 pub(crate) fn key(json: &str) -> Result<Key> {
     serde_json::from_str(json)
         .map_err(|_| Error::Reject("setting `service-account` is not a service account key".into()))
 }
 
-/// Returns the JWT by which `key` asserts its service account at `now`, in seconds since the
-/// Unix epoch: its header and claims, signed RS256.
+/// Returns a JWT that asserts the service account of `key` at `now`, in seconds since the Unix
+/// epoch. The JWT's header and claims are signed with RS256.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] where the key's private key is no RSA key in PKCS #8 PEM.
+/// [`Error::Reject`] if the private key in `key` is not an RSA key in PKCS #8 PEM.
 pub(crate) fn assertion(key: &Key, now: u64) -> Result<String> {
     let invalid = || Error::Reject("service account private key is not a PKCS #8 RSA key".into());
     let der =
@@ -56,7 +56,7 @@ pub(crate) fn assertion(key: &Key, now: u64) -> Result<String> {
     Ok(jwt)
 }
 
-/// Returns the JWT's header and claims, each as base64url of its JSON, joined by a dot.
+/// Returns the JWT's header and claims, each encoded as base64url of its JSON, joined by a dot.
 fn signing_input(key: &Key, now: u64) -> String {
     let header = json!({ "alg": "RS256", "typ": "JWT" });
     let claims = json!({

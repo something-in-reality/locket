@@ -1,5 +1,5 @@
-//! A machine's settings: the table `locket.toml` states under `google-cloud` ([`Settings`]), with
-//! its zone ([`Zone`]) and its boot disk's snapshot schedule ([`Schedule`]).
+//! A machine's settings: the table under `google-cloud` in `locket.toml` ([`Settings`]), with its
+//! zone ([`Zone`]) and the snapshot schedule of its boot disk ([`Schedule`]).
 //!
 //! ```toml
 //! machine = { google-cloud = { zone = "us-central1-a", machine-type = "c4a-standard-1", disk = "50GiB", snapshots = { every = "1d", keep = "14d" } } }
@@ -14,32 +14,32 @@ use locket::schema::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
-/// A machine's settings: its instance's `zone` and `machine-type`, the size of its boot `disk`,
-/// and its boot disk's `snapshots`. A field it does not know is refused.
+/// A machine's settings: the `zone` and `machine-type` of its instance, the size of its boot
+/// `disk`, and the `snapshots` of its boot disk. An unknown field is rejected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct Settings {
-    /// The zone its instance is in.
+    /// The zone of the instance.
     pub(crate) zone: Zone,
-    /// Its instance's machine type, in Compute Engine's name: `c4a-standard-1`.
+    /// The instance's machine type, as Compute Engine names it: `c4a-standard-1`.
     pub(crate) machine_type: String,
-    /// The size of its boot disk, a whole number of GiB; its image's where none is stated.
+    /// The size of the boot disk, a whole number of GiB. If `None`, the image's size is used.
     #[serde(default, with = "gib", skip_serializing_if = "Option::is_none")]
     pub(crate) disk: Option<ByteSize>,
-    /// Its boot disk's snapshot schedule; none where its disk is not snapshotted.
+    /// The snapshot schedule of the boot disk, or `None` if the disk is not snapshotted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) snapshots: Option<Schedule>,
 }
 
 impl Settings {
-    /// Returns the size of the boot disk in GiB, where one is stated.
+    /// Returns the size of the boot disk in GiB, if one is configured.
     pub(crate) fn disk_gib(&self) -> Option<u64> {
         self.disk.map(|disk| disk.as_u64() / gib::GIB)
     }
 }
 
-/// Reads a boot disk's size, a whole number of GiB as bytesize reads a size (`50GiB`), and
-/// writes it in GiB: `50 GiB`.
+/// Reads a boot disk's size as a whole number of GiB in bytesize's format (`50GiB`), and writes
+/// it in GiB: `50 GiB`.
 mod gib {
     use bytesize::ByteSize;
     use serde::de::Error as _;
@@ -96,12 +96,12 @@ impl Zone {
 impl FromStr for Zone {
     type Err = Error;
 
-    /// Parses `<region>-<letter>`, the region lower-case words and digits joined by `-` and
-    /// ending in a digit: `us-central1-a`.
+    /// Parses `<region>-<letter>`, where the region is lower-case words and digits joined by `-`
+    /// and ending in a digit: `us-central1-a`.
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] for other text.
+    /// [`Error::Reject`] for any other text.
     fn from_str(text: &str) -> Result<Zone> {
         let refused = || {
             Error::Reject(format!(
@@ -137,9 +137,9 @@ impl fmt::Display for Zone {
 /// A boot disk's snapshot schedule: a snapshot every `every` from midnight UTC, each kept for
 /// `keep`.
 ///
-/// A table states it as `{ every, keep }`, each a period as jiff reads a span: `every` a whole
-/// number of hours that divides a day, or a day (`4h`, `1d`); `keep` a whole number of days
-/// (`14d`).
+/// A table configures it as `{ every, keep }`, each a period in jiff's span format. `every` is a
+/// whole number of hours that divides a day, or a day (`4h`, `1d`); `keep` is a whole number of
+/// days (`14d`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Stated", into = "Stated")]
 pub(crate) struct Schedule {
@@ -147,7 +147,7 @@ pub(crate) struct Schedule {
     keep: SignedDuration,
 }
 
-/// A schedule as a table states it.
+/// A schedule as a table configures it.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stated {
@@ -155,7 +155,7 @@ struct Stated {
     keep: String,
 }
 
-/// The hours of a day.
+/// The number of hours in a day.
 const DAY: i64 = 24;
 
 impl Schedule {
@@ -163,8 +163,8 @@ impl Schedule {
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] where `every` is not a whole number of hours that divides a day, nor a
-    /// day, or `keep` is not a positive whole number of days.
+    /// [`Error::Reject`] if `every` is neither a whole number of hours that divides a day nor a
+    /// day, or if `keep` is not a positive whole number of days.
     pub(crate) fn new(every: SignedDuration, keep: SignedDuration) -> Result<Schedule> {
         let hours = every.as_hours();
         if !(hours > 0 && DAY % hours == 0 && every == SignedDuration::from_hours(hours)) {
@@ -188,17 +188,17 @@ impl Schedule {
         u32::try_from(self.every.as_hours()).expect("a schedule's hours divide a day")
     }
 
-    /// Returns the days each snapshot is kept.
+    /// Returns the number of days each snapshot is kept.
     pub(crate) fn days(self) -> u32 {
         u32::try_from(self.keep.as_hours() / DAY).expect("a schedule's days are a `u32`")
     }
 }
 
-/// Returns the period `text` states, a span as jiff reads one, its days 24 hours.
+/// Parses `text` as a period in jiff's span format, with days of 24 hours.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] for text that is no span, or a span of months or years.
+/// [`Error::Reject`] if `text` is not a span, or is a span of months or years.
 fn period(what: &str, text: &str) -> Result<SignedDuration> {
     let refused = || {
         Error::Reject(format!(
@@ -210,7 +210,7 @@ fn period(what: &str, text: &str) -> Result<SignedDuration> {
         .map_err(|_| refused())
 }
 
-/// Returns `period` as jiff writes a span in its largest units, days of 24 hours: `1d`, `4h`.
+/// Formats `period` as a jiff span in its largest units, with days of 24 hours: `1d`, `4h`.
 fn written(period: SignedDuration) -> String {
     let largest = SpanRound::new().largest(Unit::Day).days_are_24_hours();
     let span = Span::try_from(period).and_then(|span| span.round(largest));

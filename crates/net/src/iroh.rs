@@ -1,28 +1,29 @@
 //! [`Iroh`], an endpoint on iroh: messages and their streams framed on QUIC streams, and the
-//! streams of the other protocols.
+//! streams of other protocols.
 //!
-//! The endpoint accepts a connection only from a member ([`Admission`]): iroh's handshake hook
-//! closes any other with [`REFUSED`], and a connection whose peer is no longer a member is closed
-//! at its next stream.
+//! The endpoint accepts connections only from members ([`Admission`]). iroh's handshake hook
+//! closes any other connection with [`REFUSED`], and a connection whose peer is no longer a
+//! member is closed at its next stream.
 //!
-//! A message is one bidirectional QUIC stream on [`ALPN`], named by that stream's id: the caller
-//! writes its head (its value and the number of its streams) and finishes; the handler writes its
-//! answer, of the same shape, and finishes. A head is its length, then its postcard. Each stream a
-//! message carries is a unidirectional QUIC stream of its own, opened by the side that writes it,
-//! whose first bytes name the message's stream and the stream's index; then come its chunks, each
-//! after its length, then a length of zero and how it ended. A stream is held until its
-//! message's head is read, and then handed to the message's pipe or stopped. A cut connection
-//! ends every stream on it with [`Error::Cut`] as a [`schema::Error`], and every message awaiting
-//! its answer on it with [`Error::Cut`]. A stream of another protocol is a bidirectional QUIC
-//! stream on that protocol's ALPN. What arrives is handed to the endpoint's [`Inbox`]: a message
-//! unanswered there resets its stream.
+//! A message is one bidirectional QUIC stream on [`ALPN`], identified by that stream's id. The
+//! caller writes the message's head (its value and number of streams) and finishes the stream.
+//! The handler writes the response, which has the same shape, and finishes. A head is encoded as
+//! its length followed by its postcard encoding. Each stream a message carries is a separate
+//! unidirectional QUIC stream, opened by the side that writes it. Its first bytes identify the
+//! message's stream and the stream's index. Then come its chunks, each preceded by its length,
+//! then a length of zero and how the stream ended. A stream is kept until its message's head is
+//! read, and is then passed to the message's pipe or stopped. When a connection is cut, every
+//! stream on it ends with [`Error::Cut`] converted to a [`schema::Error`], and every message on
+//! it that is waiting for a response fails with [`Error::Cut`]. A stream of another protocol is a
+//! bidirectional QUIC stream on that protocol's ALPN. Arrivals are delivered to the endpoint's
+//! [`Inbox`]. If a message there is not answered, its stream is reset.
 //!
-//! A member holds at most [`CONNECTIONS`] connections to the endpoint for each protocol: one it
-//! opens past them closes its oldest of the protocol with [`EVICTED`] ([`Accepted`]). What a
-//! member makes the endpoint hold is then bounded by QUIC's own limits on each of them:
-//! [`STREAMS`] streams of each direction, and [`WINDOW`] bytes of its heads, read or unread. A
-//! message's head is held, and its handler runs, until it is answered or the caller stops
-//! waiting.
+//! A member can keep at most [`CONNECTIONS`] connections open to the endpoint for each protocol.
+//! Opening one more closes the member's oldest connection of that protocol with [`EVICTED`]
+//! ([`Accepted`]). The resources a member can make the endpoint keep are then bounded by QUIC's
+//! own limits on each connection: [`STREAMS`] streams in each direction, and [`WINDOW`] bytes of
+//! heads, read or unread. A message's head is kept, and its handler runs, until the message is
+//! answered or the caller stops waiting.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
@@ -53,49 +54,51 @@ use crate::{BiStream, Error, Message, Result};
 /// The ALPN of messages between endpoints.
 const ALPN: &[u8] = schema::wire::ALPN;
 
-/// The longest a connection to a peer waits.
+/// The maximum time to wait for a connection to a peer.
 const CONNECT: Duration = Duration::from_secs(30);
 
-/// The bytes a peer sends on a connection before it waits for the endpoint to read them, which
-/// is QUIC's receive window; the bytes of the heads read and not yet answered on a connection;
-/// and the bytes of a head or a chunk at most.
+/// The number of bytes a peer can send on a connection before it waits for the endpoint to read
+/// them, which is QUIC's receive window. Also the maximum number of bytes of heads read and not
+/// yet answered on a connection, and the maximum size of a head or a chunk.
 const WINDOW: u32 = 64 << 20;
 
-/// The most streams of each direction a peer holds open on one connection at a time: QUIC's
-/// concurrent stream limit, which iroh leaves at 100. A stream opened past it waits for one to
-/// end. A connection carries each subscription of the log between two hosts as a stream that
-/// stays open.
+/// The maximum number of streams in each direction a peer can have open on one connection at a
+/// time: QUIC's concurrent stream limit, which iroh sets to 100 by default. A stream opened
+/// beyond the limit waits for another to end. A connection carries each log subscription between
+/// two hosts as a stream that stays open.
 const STREAMS: u32 = 4096;
 
-/// The bytes that name a stream: its message's stream id and its index, little-endian.
+/// The number of bytes that identify a stream: its message's stream id and its index,
+/// little-endian.
 const NAME: usize = 12;
 
-/// The QUIC error code a connection from a peer that is no member is closed with.
+/// The QUIC error code used to close a connection from a peer that is not a member.
 const REFUSED: VarInt = VarInt::from_u32(1);
 
-/// The most connections of one protocol a member holds open to the endpoint at a time: a
-/// person's commands run at once under the locket's key, and a kernel's connection and the one
-/// that replaces it as it reconnects, are well inside it. What a member makes the endpoint hold
-/// is at most this many times what one connection holds.
+/// The maximum number of connections of one protocol a member can have open to the endpoint at a
+/// time. This leaves ample room for a person's concurrent commands under the locket's key, and
+/// for a kernel's connection together with the connection that replaces it when it reconnects.
+/// The resources a member can make the endpoint keep are at most this many times those of one
+/// connection.
 const CONNECTIONS: usize = 8;
 
-/// The QUIC error code a member's oldest connection of a protocol is closed with once the member
-/// opens one past [`CONNECTIONS`].
+/// The QUIC error code used to close a member's oldest connection of a protocol once the member
+/// opens one beyond [`CONNECTIONS`].
 const EVICTED: VarInt = VarInt::from_u32(2);
 
 /// An endpoint on iroh.
 pub(crate) struct Iroh {
     endpoint: iroh::Endpoint,
-    /// Accepts messages and the streams of the endpoint's protocols, until it is closed.
+    /// Accepts messages and the streams of the endpoint's protocols until the endpoint is closed.
     router: Mutex<Option<Router>>,
     inbox: Inbox,
-    /// The peers it accepts connections from.
+    /// The peers the endpoint accepts connections from.
     admission: Admission,
-    /// The connection of messages to each peer, or its connecting, which the messages to the
-    /// peer share.
+    /// The message connection to each peer, connected or in progress, shared by all messages to
+    /// that peer.
     peers: Mutex<HashMap<EndpointId, Connecting<Arc<Peer>>>>,
-    /// The connection of each other protocol to each peer, or its connecting, which the streams
-    /// to the peer share.
+    /// The connection of each other protocol to each peer, connected or in progress, shared by
+    /// all streams to that peer.
     opened: Mutex<HashMap<Peered, Connecting<Connection>>>,
 }
 
@@ -105,12 +108,13 @@ impl fmt::Debug for Iroh {
     }
 }
 
-/// A connection to a peer, as what is sent to the peer shares it: connecting, connected, or
+/// A connection to a peer, shared by everything sent to that peer: in progress, connected, or
 /// failed.
 type Connecting<T> = Shared<BoxFuture<'static, std::result::Result<T, Unconnected>>>;
 
-/// Returns the connection of `key` among `held`: the one connecting, or connected and `open`, or
-/// the one `connect` makes, which it holds.
+/// Returns the connection for `key` in `held`: the one in progress, or the one connected and for
+/// which `open` returns true. Otherwise returns the connection that `connect` creates, after
+/// storing it in `held`.
 fn sharing<K, T>(
     held: &Mutex<HashMap<K, Connecting<T>>>,
     key: K,
@@ -137,7 +141,7 @@ where
     connecting
 }
 
-/// Why a connection was not made.
+/// The reason a connection was not established.
 #[derive(Debug, Clone)]
 enum Unconnected {
     Connect(Arc<iroh::endpoint::ConnectError>),
@@ -145,7 +149,7 @@ enum Unconnected {
 }
 
 impl Unconnected {
-    /// Returns the error of a connection to `peer` not made.
+    /// Returns the error for a connection to `peer` that was not established.
     fn error(self, peer: EndpointId) -> Error {
         match self {
             Unconnected::Connect(source) if refused(&*source) => Error::Refused { peer },
@@ -158,16 +162,16 @@ impl Unconnected {
     }
 }
 
-/// A connection of messages to a peer, and the streams that arrive on it.
+/// A message connection to a peer, and the streams that arrive on it.
 struct Peer {
     connection: Connection,
     streams: Arc<Streams>,
-    /// The bytes of the answers being read on it.
+    /// Limits the bytes of the responses being read on the connection.
     window: Arc<Semaphore>,
 }
 
 impl Peer {
-    /// Returns the peer of `connection`, accepting the streams that arrive on it.
+    /// Returns the peer for `connection`, and starts accepting the streams that arrive on it.
     fn new(connection: Connection) -> Peer {
         Peer {
             streams: Streams::accept(connection.clone()),
@@ -176,7 +180,7 @@ impl Peer {
         }
     }
 
-    /// Sends `message` on the connection, and returns its answer.
+    /// Sends `message` on the connection and returns the response.
     async fn call(&self, message: Message) -> Result<Message> {
         let peer = self.connection.remote_id();
         let connection = &self.connection;
@@ -219,8 +223,8 @@ impl Peer {
     }
 }
 
-/// The hook that refuses a connection from a peer that is no member, once its handshake names
-/// the peer.
+/// The hook that rejects a connection from a peer that is not a member, once the handshake
+/// identifies the peer.
 #[derive(Debug)]
 struct Refuse(Admission);
 
@@ -243,11 +247,11 @@ impl EndpointHooks for Refuse {
 }
 
 impl Iroh {
-    /// Binds the endpoint `builder` states.
+    /// Binds the endpoint configured by `builder`.
     ///
     /// # Errors
     ///
-    /// [`Error::Bind`] where it cannot bind.
+    /// [`Error::Bind`] if the endpoint cannot bind.
     pub(crate) async fn bind(builder: Builder) -> Result<Iroh> {
         let Builder {
             key,
@@ -299,8 +303,8 @@ impl Iroh {
         Ok(Iroh::new(endpoint, alpns, admission))
     }
 
-    /// Returns the endpoint on `endpoint`, which accepts messages and the streams of `alpns` from
-    /// the members of `admission`.
+    /// Returns an endpoint on `endpoint` that accepts messages and streams of the protocols
+    /// `alpns` from the members of `admission`.
     fn new(
         endpoint: iroh::Endpoint,
         alpns: &'static [&'static [u8]],
@@ -338,25 +342,24 @@ impl Iroh {
         self.endpoint.id()
     }
 
-    /// Accepts connections from the peers `members` contains alone.
+    /// Accepts connections only from the peers in `members`.
     pub(crate) fn admit(&self, members: impl Members) {
         self.admission.set(members);
     }
 
-    /// Returns the IP addresses the endpoint holds: its interfaces', and those its relays observe
-    /// it at.
+    /// Returns the endpoint's IP addresses: the addresses of its interfaces, and the addresses its
+    /// relays observe it at.
     pub(crate) fn addresses(&self) -> BTreeSet<IpAddr> {
         ips(&self.endpoint.addr())
     }
 
-    /// Returns the IP addresses the endpoint holds as they change: those it holds, then each
-    /// change.
+    /// Returns a stream of the endpoint's IP addresses: the current addresses, then each change.
     pub(crate) fn watch_addresses(&self) -> BoxStream<'static, BTreeSet<IpAddr>> {
         let addresses = self.endpoint.watch_addr().stream();
         addresses.map(|addr| ips(&addr)).boxed()
     }
 
-    /// Closes the endpoint: its router stops accepting, and its connections close.
+    /// Closes the endpoint: its router stops accepting, and its connections are closed.
     pub(crate) async fn close(&self) {
         let router = self.router.lock().take();
         if let Some(router) = router {
@@ -365,19 +368,19 @@ impl Iroh {
         self.endpoint.close().await;
     }
 
-    /// Returns what arrives next; `None` once the endpoint is closed.
+    /// Returns the next arrival, or `None` once the endpoint is closed.
     pub(crate) async fn accept(&self) -> Option<Incoming> {
         self.inbox.next().await
     }
 
-    /// Sends `message` to `peer`, and returns its answer.
+    /// Sends `message` to `peer` and returns the response.
     pub(crate) async fn call(&self, peer: EndpointId, message: Message) -> Result<Message> {
         let connected = self.peer(peer).await.map_err(|error| error.error(peer))?;
         connected.call(message).await
     }
 
-    /// Opens a stream of the protocol `alpn` to `peer`, on the one connection of the protocol to
-    /// the peer, or on a new one where that one is closed.
+    /// Opens a stream of the protocol `alpn` to `peer` on the existing connection of that
+    /// protocol to the peer, or on a new connection if the existing one is closed.
     pub(crate) async fn open(&self, peer: EndpointId, alpn: &'static [u8]) -> Result<BiStream> {
         let held = self.opened(peer, alpn).await;
         let connection = held.map_err(|error| error.error(peer))?;
@@ -391,8 +394,8 @@ impl Iroh {
         Ok(stream(send, recv))
     }
 
-    /// Returns the connection of the protocol `alpn` to `id`: the one open or connecting, or a
-    /// new one where none is open and the last failed.
+    /// Returns the connection of the protocol `alpn` to `id`: the one that is open or in
+    /// progress, or a new one if none is open or the last attempt failed.
     fn opened(&self, id: EndpointId, alpn: &'static [u8]) -> Connecting<Connection> {
         let endpoint = self.endpoint.clone();
         let open = |connection: &Connection| connection.close_reason().is_none();
@@ -400,8 +403,8 @@ impl Iroh {
         sharing(&self.opened, (id, alpn), open, connect)
     }
 
-    /// Returns the connection of messages to `id`: the one open or connecting, or a new one
-    /// where none is open and the last failed.
+    /// Returns the message connection to `id`: the one that is open or in progress, or a new one
+    /// if none is open or the last attempt failed.
     fn peer(&self, id: EndpointId) -> Connecting<Arc<Peer>> {
         let endpoint = self.endpoint.clone();
         let open = |peer: &Arc<Peer>| peer.connection.close_reason().is_none();
@@ -413,7 +416,7 @@ impl Iroh {
     }
 }
 
-/// Connects `endpoint` to `peer` on `alpn`, waiting no longer than [`CONNECT`].
+/// Connects `endpoint` to `peer` on `alpn`, waiting at most [`CONNECT`].
 async fn connect(
     endpoint: &iroh::Endpoint,
     peer: EndpointId,
@@ -426,9 +429,9 @@ async fn connect(
     }
 }
 
-/// Returns the error of a stream of `connection`, to `peer`, that failed at `source`:
-/// [`Error::Refused`] where the peer closed the connection as from no member, and
-/// [`Error::Cut`] otherwise.
+/// Returns the error for a stream of `connection` to `peer` that failed with `source`:
+/// [`Error::Refused`] if the peer closed the connection because this endpoint is not a member,
+/// and [`Error::Cut`] otherwise.
 fn closed(
     connection: &Connection,
     peer: EndpointId,
@@ -440,8 +443,8 @@ fn closed(
     }
 }
 
-/// Returns whether `error`, or an error it is caused by, is a connection the peer closed as
-/// from no member.
+/// Returns whether `error`, or any error in its source chain, is a connection that the peer
+/// closed because this endpoint is not a member.
 fn refused(error: &(dyn std::error::Error + 'static)) -> bool {
     std::iter::successors(Some(error), |error| error.source()).any(|error| {
         matches!(
@@ -451,12 +454,12 @@ fn refused(error: &(dyn std::error::Error + 'static)) -> bool {
     })
 }
 
-/// Closes `connection` as from no member.
+/// Closes `connection` because its peer is not a member.
 fn refuse(connection: &Connection) {
     connection.close(REFUSED, b"no member");
 }
 
-/// Returns the bytes of the heads a connection holds: [`WINDOW`].
+/// Returns the semaphore that limits the bytes of heads a connection keeps to [`WINDOW`].
 fn window() -> Arc<Semaphore> {
     Arc::new(Semaphore::new(WINDOW as usize))
 }
@@ -464,15 +467,15 @@ fn window() -> Arc<Semaphore> {
 /// A member and a protocol of the endpoint.
 type Peered = (EndpointId, &'static [u8]);
 
-/// The connections each member holds open to the endpoint for each protocol, oldest first: at
-/// most [`CONNECTIONS`]. Clones share them.
+/// The connections each member has open to the endpoint for each protocol, oldest first, at
+/// most [`CONNECTIONS`] per member and protocol. Clones share the connections.
 #[derive(Debug, Clone, Default)]
 struct Accepted(Arc<Mutex<HashMap<Peered, VecDeque<Connection>>>>);
 
 impl Accepted {
-    /// Holds `connection`, of the protocol `alpn`, among its peer's connections of the protocol,
-    /// and closes the oldest with [`EVICTED`] where it holds more than [`CONNECTIONS`]. It is held
-    /// until the [`Held`] returned is dropped.
+    /// Adds `connection`, of the protocol `alpn`, to its peer's connections of that protocol, and
+    /// closes the oldest with [`EVICTED`] if there are more than [`CONNECTIONS`]. The connection
+    /// is kept until the returned [`Held`] is dropped.
     fn hold(&self, alpn: &'static [u8], connection: &Connection) -> Held {
         let key = (connection.remote_id(), alpn);
         let evicted = {
@@ -496,7 +499,7 @@ impl Accepted {
     }
 }
 
-/// A connection [`Accepted`] holds, let go of once dropped.
+/// A connection kept by [`Accepted`]. Dropping it removes the connection.
 struct Held {
     accepted: Accepted,
     key: Peered,
@@ -516,8 +519,8 @@ impl Drop for Held {
     }
 }
 
-/// The handler of [`ALPN`]: each message of a member's connection handed to the endpoint's
-/// inbox.
+/// The handler for [`ALPN`], which delivers each message on a member's connection to the
+/// endpoint's inbox.
 struct Messages {
     arrived: mpsc::Sender<Incoming>,
     admission: Admission,
@@ -556,7 +559,7 @@ impl ProtocolHandler for Messages {
     }
 }
 
-/// The handler of another protocol: each stream of a member's connection handed to the
+/// The handler for another protocol, which delivers each stream on a member's connection to the
 /// endpoint's inbox.
 struct Protocol {
     alpn: &'static [u8],
@@ -595,10 +598,11 @@ impl ProtocolHandler for Protocol {
     }
 }
 
-/// Hands `arrived` the message `recv` reads, and writes the answer it is given to `send`,
-/// opening its streams on `connection`. The message's head holds its bytes of `window` until it
-/// is answered. A head that is no frame is answered with none; a message not answered resets
-/// `send`; a message whose caller stops waiting is dropped unanswered.
+/// Sends the message read from `recv` to `arrived`, and writes the response it receives to
+/// `send`, opening the response's streams on `connection`. The message's head keeps its bytes of
+/// `window` until the message is answered. If the head is not a valid frame, no response is
+/// sent. If the message is not answered, `send` is reset. If the caller stops waiting, the
+/// message is dropped without a response.
 async fn answer(
     arrived: mpsc::Sender<Incoming>,
     connection: Connection,
@@ -653,19 +657,19 @@ async fn answer(
     }
 }
 
-/// Why a head was not read.
+/// The reason a head was not read.
 enum Read {
     /// The stream failed.
     Cut(io::Error),
-    /// Its bytes are past [`WINDOW`] or no frame.
+    /// The head's bytes exceed [`WINDOW`] or are not a valid frame.
     Frame(Error),
 }
 
-/// Returns the frame of `head`: its length, little-endian, then its postcard.
+/// Returns the frame of `head`: its length, little-endian, followed by its postcard encoding.
 ///
 /// # Errors
 ///
-/// [`Error::Limit`] where it is past [`WINDOW`].
+/// [`Error::Limit`] if the encoding exceeds [`WINDOW`].
 fn frame(head: &MessageHead) -> Result<Vec<u8>> {
     let encoded = schema::encode(head);
     let length = u32::try_from(encoded.len())
@@ -677,8 +681,8 @@ fn frame(head: &MessageHead) -> Result<Vec<u8>> {
     Ok([length.to_le_bytes().as_slice(), &encoded].concat())
 }
 
-/// Reads the head [`frame`] framed from `recv`, once `window` holds its bytes, and returns it with
-/// them.
+/// Reads a head framed by [`frame`] from `recv`, after acquiring its bytes from `window`, and
+/// returns it together with the acquired permit.
 async fn read_head(
     recv: &mut RecvStream,
     window: &Arc<Semaphore>,
@@ -713,9 +717,9 @@ fn count(streams: &[BoxStream<'static, schema::Result<Bytes>>]) -> Result<u32> {
     })
 }
 
-/// Opens a stream on `connection` named by the message's stream `id` and `index`, and writes
-/// `pipe` to it as frames: each chunk as its length and its bytes, then a length of zero and the
-/// postcard of how the pipe ended, to the stream's end.
+/// Opens a stream on `connection`, identified by the message's stream `id` and `index`, and
+/// writes `pipe` to it as frames: each chunk as its length followed by its bytes, then a length
+/// of zero and the postcard encoding of how the pipe ended, then the end of the stream.
 async fn send_stream(
     connection: Connection,
     id: StreamId,
@@ -763,8 +767,9 @@ async fn send_stream(
     }
 }
 
-/// Returns the pipe of the frames `recv` reads, which [`send_stream`] wrote: it ends with the
-/// error its writer ended it with, or with [`Error::Cut`] where the stream is cut before its end.
+/// Returns a pipe of the frames read from `recv`, as written by [`send_stream`]. The pipe ends
+/// with the error its writer ended it with, or with [`Error::Cut`] if the stream is cut before
+/// its end.
 fn frames(recv: RecvStream) -> BoxStream<'static, schema::Result<Bytes>> {
     let chunks = stream::unfold(Some(recv), |recv| async move {
         let mut recv = recv?;
@@ -794,33 +799,33 @@ fn frames(recv: RecvStream) -> BoxStream<'static, schema::Result<Bytes>> {
     Box::pin(chunks)
 }
 
-/// The streams that arrive on a connection, each held until its message's head is read.
+/// The streams that arrive on a connection, each kept until its message's head is read.
 struct Streams {
     /// `None` once the connection is closed.
     slots: Mutex<Option<Slots>>,
 }
 
-/// The streams of a connection, by their message's stream id and their index, and the messages
-/// whose head is unread.
+/// The streams of a connection, keyed by their message's stream id and their index, and the
+/// messages whose head has not been read.
 #[derive(Default)]
 struct Slots {
-    /// Each stream expected, or arrived before its message's head is read.
+    /// Each stream that is expected, or that arrived before its message's head was read.
     held: BTreeMap<(u64, u32), Slot>,
-    /// The messages opened whose head is unread.
+    /// The opened messages whose head has not been read.
     unread: BTreeSet<u64>,
-    /// The index of the next bidirectional stream each side opens, by [`Side`].
+    /// The index of the next bidirectional stream each side opens, indexed by [`Side`].
     next: [u64; 2],
 }
 
-/// A stream expected, or arrived.
+/// A stream that is expected or has arrived.
 enum Slot {
     Expected(oneshot::Sender<RecvStream>),
     Arrived(RecvStream),
 }
 
 impl Slots {
-    /// Returns whether a stream of the message `id` may arrive before its head is read: the
-    /// message is opened and its head unread, or it is not yet opened.
+    /// Returns whether a stream of the message `id` may arrive before the message's head is
+    /// read: true if the message is opened and its head is unread, or if it is not yet opened.
     fn unread(&self, id: StreamId) -> bool {
         let opened = id.index() < self.next[id.initiator() as usize];
         !opened || self.unread.contains(&u64::from(id))
@@ -829,7 +834,7 @@ impl Slots {
 
 impl Streams {
     /// Returns the streams of `connection`, accepting each as it arrives until the connection
-    /// closes, which ends each expected stream with an error.
+    /// closes. Closing ends each expected stream with an error.
     fn accept(connection: Connection) -> Arc<Streams> {
         let streams = Arc::new(Streams {
             slots: Mutex::new(Some(Slots::default())),
@@ -852,7 +857,7 @@ impl Streams {
         streams
     }
 
-    /// Records the message of the bidirectional stream `id` opened, its head unread.
+    /// Records that the message on the bidirectional stream `id` is open and its head is unread.
     fn open(&self, id: StreamId) {
         if let Some(slots) = self.slots.lock().as_mut() {
             let next = &mut slots.next[id.initiator() as usize];
@@ -861,8 +866,8 @@ impl Streams {
         }
     }
 
-    /// Hands `recv`, the stream `index` of the message `id`, to the pipe that expects it; holds
-    /// it where the message's head is unread; and stops it otherwise.
+    /// Sends `recv`, the stream `index` of the message `id`, to the pipe that expects it. If no
+    /// pipe expects it, keeps it if the message's head is unread, and stops it otherwise.
     fn arrive(&self, id: u64, index: u32, recv: RecvStream) {
         let mut slots = self.slots.lock();
         let Some(slots) = slots.as_mut() else {
@@ -882,9 +887,9 @@ impl Streams {
         }
     }
 
-    /// Records the head of the message `id` read, stating `count` streams, and returns the pipe
-    /// of each: it reads the stream once it arrives, and ends with an error where the connection
-    /// closes first. Each other stream of the message held is stopped.
+    /// Records that the head of the message `id` was read and declares `count` streams, and
+    /// returns a pipe for each. A pipe reads its stream once the stream arrives, and ends with an
+    /// error if the connection closes first. Every other kept stream of the message is stopped.
     fn read(&self, id: StreamId, count: u32) -> Vec<BoxStream<'static, schema::Result<Bytes>>> {
         let id = u64::from(id);
         let mut slots = self.slots.lock();
@@ -915,8 +920,8 @@ impl Streams {
     }
 }
 
-/// Returns the pipe of the stream `receiver` is handed, which reads it once it arrives, and ends
-/// with an error where the connection closes first.
+/// Returns a pipe of the stream that `receiver` receives. The pipe reads the stream once it
+/// arrives, and ends with an error if the connection closes first.
 fn pipe(receiver: oneshot::Receiver<RecvStream>) -> BoxStream<'static, schema::Result<Bytes>> {
     let chunks = stream::once(receiver).flat_map(|received| match received {
         Ok(recv) => frames(recv).left_stream(),
@@ -928,7 +933,7 @@ fn pipe(receiver: oneshot::Receiver<RecvStream>) -> BoxStream<'static, schema::R
     Box::pin(chunks)
 }
 
-/// Returns the stream of one QUIC stream's halves.
+/// Returns a [`BiStream`] made of the two halves of one QUIC stream.
 fn stream(send: SendStream, recv: RecvStream) -> BiStream {
     BiStream {
         send: Box::pin(send),
@@ -936,7 +941,7 @@ fn stream(send: SendStream, recv: RecvStream) -> BiStream {
     }
 }
 
-/// Returns iroh's relays, as its preset `N0` sets them, and `relay` beside them.
+/// Returns iroh's relays, as configured by its preset `N0`, plus `relay` if it is `Some`.
 fn relays(relay: Option<&RelayUrl>) -> RelayMap {
     let relays = iroh::endpoint::default_relay_mode().relay_map();
     if let Some(relay) = relay {
@@ -945,8 +950,9 @@ fn relays(relay: Option<&RelayUrl>) -> RelayMap {
     relays
 }
 
-/// The address lookup of an endpoint's relays: a peer homes on one of them, and iroh sends a
-/// connection's first packets through each of a peer's relays until one answers.
+/// The address lookup that uses an endpoint's relays. A peer uses one of them as its home relay,
+/// and iroh sends a connection's first packets through each of the peer's relays until one
+/// responds.
 #[derive(Debug)]
 struct RelayLookup(Vec<RelayUrl>);
 
@@ -963,8 +969,8 @@ impl AddressLookup for RelayLookup {
     }
 }
 
-/// Endpoints on loopback that find each other in process, with no relay. Clones are the same
-/// endpoints.
+/// Endpoints on loopback that discover each other within the process, with no relay. Clones
+/// refer to the same set of endpoints.
 #[cfg(feature = "test-utils")]
 #[derive(Debug, Clone)]
 pub struct Loopback {
@@ -993,7 +999,7 @@ mod tests {
 
     use super::*;
 
-    /// Returns an endpoint on `loopback` under the key of `byte`, which admits `members`.
+    /// Returns an endpoint on `loopback` with a key made of `byte`, which admits `members`.
     async fn bound(loopback: &Loopback, byte: u8, members: impl Members) -> Iroh {
         let key = SecretKey::from_bytes(&[byte; 32]);
         let builder = crate::Endpoint::builder(key).loopback(loopback);
@@ -1002,7 +1008,7 @@ mod tests {
         iroh
     }
 
-    /// Answers each message `iroh` takes with its own value.
+    /// Responds to each message `iroh` receives with the message's own value.
     fn echo(iroh: Arc<Iroh>) {
         tokio::spawn(async move {
             while let Some(incoming) = iroh.accept().await {
@@ -1050,8 +1056,8 @@ mod tests {
         assert_eq!(closed.await.ok(), Some(1));
     }
 
-    /// Returns `a`'s connection of messages to `b`, a member of `a`'s, which `b` echoes, once it
-    /// answered a message.
+    /// Returns `a`'s message connection to `b`, which admits `a` and echoes its messages, after
+    /// one message has been answered on it.
     async fn connected(a: &Iroh, b: EndpointId) -> Arc<Peer> {
         let called = a.call(b, Message::from(vec![1])).await;
         assert_matches!(called, Ok(_));
@@ -1061,7 +1067,8 @@ mod tests {
         peer
     }
 
-    /// Returns a new connection of messages from `a` to `b`, once it answered a message.
+    /// Returns a new message connection from `a` to `b`, after one message has been answered on
+    /// it.
     async fn another(a: &Iroh, b: EndpointId) -> Peer {
         let connection = connect(&a.endpoint, b, ALPN).await;
         let Ok(connection) = connection else {
@@ -1073,7 +1080,7 @@ mod tests {
         peer
     }
 
-    /// Returns two endpoints on `loopback`, the second admitting the first and echoing it.
+    /// Returns two endpoints on `loopback`. The second admits the first and echoes its messages.
     async fn pair(loopback: &Loopback) -> (Iroh, Arc<Iroh>) {
         let a = bound(loopback, 1, |_| false).await;
         let member = a.id();

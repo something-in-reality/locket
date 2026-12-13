@@ -1,5 +1,6 @@
-//! The log: one total order of events, held by a majority of the `log` hosts, each stamped with
-//! its author and the log's time, read as one subscription and kept as its topic's retention says.
+//! The log: a total order of events, stored by a majority of the `log` hosts. Each event is
+//! stamped with its author and the log's time, is read through a single subscription, and is
+//! kept according to its topic's retention.
 
 use std::assert_matches;
 use std::time::Duration;
@@ -47,31 +48,32 @@ const STORE: Name = Name::from_static("store");
 /// The kernel, a native component of every host.
 const KERNEL: Name = Name::from_static(native::KERNEL);
 
-/// A topic of the tests': the operator is granted every topic, and an app granted it states it.
+/// A topic used by the tests. The operator is granted every topic, and an app that is granted
+/// this topic declares it.
 const NOTES: TopicName = TopicName::from_static("test:notes@1");
 
-/// The `topics` table of a `component.toml` that states [`NOTES`], kept forever: a grant names a
-/// topic some component states.
+/// The `topics` table of a `component.toml` that declares [`NOTES`] with forever retention. A
+/// grant must name a topic that some component declares.
 const STATED: &str = "\n[topics.\"test:notes@1\"]\nretention = \"forever\"\n";
 
-/// A second topic as [`NOTES`].
+/// A second topic like [`NOTES`].
 const OTHER: TopicName = TopicName::from_static("test:other@1");
 
-/// The `component.toml` of an app that states its memory alone.
+/// The `component.toml` of an app that configures only its memory.
 const PLAIN: &str = "memory = \"64 MiB\"\n";
 
-/// The time a log's hosts take to converge on a declaration's membership and elect a leader: a
-/// bound well past openraft's election timeout.
+/// The time a log's hosts take to converge on a declaration's membership and elect a leader. It
+/// is well above openraft's election timeout.
 const ELECTED: Duration = Duration::from_secs(30);
 
-/// The most bytes of an event's value, as `locket:log` states it: 1 MiB.
+/// The maximum size of an event's value, as specified by `locket:log`: 1 MiB.
 const VALUE: usize = 1 << 20;
 
-/// The appends a fold is resumed among, one each [`BETWEEN`].
+/// The number of appends made while a fold is resumed, one every [`BETWEEN`].
 const APPENDS: u64 = 8;
 
-/// The time between two appends of a fold resumed: half the period of the topic that keeps one,
-/// so some expire before the fold resumes.
+/// The time between two appends while a fold is resumed. It is half the period of the topic that
+/// keeps one event, so some events expire before the fold resumes.
 const BETWEEN: Duration = Duration::from_secs(30);
 
 /// Returns the kernel of `host`.
@@ -90,8 +92,8 @@ fn placed(component: &str, host: Name) -> Placement {
     }
 }
 
-/// Returns `locket.toml` of the canonical locket with each of `apps`: its name, its flake
-/// `github:test/<source>`, and its hosts as TOML.
+/// Returns the `locket.toml` of the canonical locket with each of `apps`, given as its name, its
+/// flake `github:test/<source>`, and its hosts as TOML.
 fn with_apps(apps: &[(&str, &str, &str)]) -> String {
     let apps = apps.iter().map(|(name, source, hosts)| {
         format!(
@@ -102,8 +104,8 @@ fn with_apps(apps: &[(&str, &str, &str)]) -> String {
     format!("{LOCKET}{apps}")
 }
 
-/// Returns a `component.toml` granted `topics`, each with its mode, and stating `produced`,
-/// the TOML of its `topics` table, where given.
+/// Returns a `component.toml` granted `topics`, each with its mode, and declaring `produced`,
+/// the TOML of its `topics` table, if not empty.
 fn granted(topics: &[(&TopicName, Mode)], produced: &str) -> String {
     let topics: Vec<String> = topics
         .iter()
@@ -119,7 +121,7 @@ fn granted(topics: &[(&TopicName, Mode)], produced: &str) -> String {
     format!("memory = \"64 MiB\"\n\n[grants]\ntopics = {{ {topics} }}\n{produced}")
 }
 
-/// Returns a line of the kernel.
+/// Returns a diagnostic line from the kernel.
 fn line(text: &str) -> Diagnostic {
     Diagnostic {
         component: KERNEL,
@@ -128,7 +130,7 @@ fn line(text: &str) -> Diagnostic {
     }
 }
 
-/// Returns a put of `value` as the newest of `key` on [`NOTES`].
+/// Returns a put of `value` as the newest value of `key` on [`NOTES`].
 fn note(key: &str, value: Option<Vec<u8>>) -> Put {
     Put {
         topic: NOTES,
@@ -138,7 +140,7 @@ fn note(key: &str, value: Option<Vec<u8>>) -> Put {
     }
 }
 
-/// Returns each key of [`NOTES`] with its value, in order, as the log holds them.
+/// Returns each key of [`NOTES`] with its value, in log order.
 async fn notes(sim: &Sim) -> Vec<(String, Option<Vec<u8>>)> {
     let records = sim.records(&NOTES).await.into_iter();
     records.map(|record| (record.key, record.value)).collect()
@@ -592,8 +594,8 @@ fn a_value_past_its_limit_is_rejected() {
     });
 }
 
-/// Starts the canonical locket with an app on `cloud` that states what [`NOTES`] keeps: `keep`,
-/// its `retention` or `compact = true`.
+/// Starts the canonical locket with an app on `cloud` that configures how [`NOTES`] keeps its
+/// events with `keep`, either its `retention` or `compact = true`.
 async fn keeping(keep: &str) -> Sim {
     let produces = format!("{PLAIN}\n[topics.\"{NOTES}\"]\n{keep}\n");
     Sim::builder(&with_apps(&[("notes", "notes", r#"["cloud"]"#)]))
@@ -718,8 +720,8 @@ fn the_logs_protocol_is_admitted_from_members_alone() {
     });
 }
 
-/// Starts the canonical locket with a probe on `cloud`, the leader, and `guest`, granted to write
-/// `topics`, and returns it on each.
+/// Starts the canonical locket with a probe granted to write `topics` on `cloud`, the leader, and
+/// on `guest`, and returns the probe's placement on each.
 async fn writer(topics: &[TopicName]) -> (Sim, [Placement; 2]) {
     let topics: Vec<(&TopicName, Mode)> = topics.iter().map(|topic| (topic, Mode::Write)).collect();
     let sim = Sim::builder(&with_apps(&[("writer", "writer", r#"["cloud", "guest"]"#)]))
@@ -729,13 +731,13 @@ async fn writer(topics: &[TopicName]) -> (Sim, [Placement; 2]) {
     (sim, [placed("writer", CLOUD), placed("writer", GUEST)])
 }
 
-/// Asserts that the log appends `put` as `author`'s.
+/// Asserts that the log appends `put` with `author` as its author.
 async fn written(sim: &Sim, author: &Placement, put: Put) {
     let appended = sim.component(author).log().append(vec![put.clone()]).await;
     assert_matches!(appended, Ok(Ok(_)), "{author:?} writes `{}`", put.key);
 }
 
-/// Asserts that the log refuses `put` as `author`'s for its key.
+/// Asserts that the log rejects `put` from `author` because of its key.
 async fn denied(sim: &Sim, author: &Placement, put: Put) {
     let principal = schema::Principal::Component(author.clone());
     match sim.component(author).log().append(vec![put.clone()]).await {

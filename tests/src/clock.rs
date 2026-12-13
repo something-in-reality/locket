@@ -1,11 +1,12 @@
-//! [`Paused`]: the one clock of a simulation, of tokio's time.
+//! [`Paused`]: the clock shared by every kernel of a simulation, driven by tokio's time.
 
 use std::time::Duration;
 
 use wasmtime_wasi::{HostMonotonicClock, HostWallClock};
 
-/// A clock of tokio's time, which a test pauses: the wall clock is [`EPOCH`](crate::EPOCH) when
-/// the simulation starts. Every kernel of a simulation reads the one clock.
+/// A clock driven by tokio's time, which a test pauses. The wall clock reads
+/// [`EPOCH`](crate::EPOCH) when the simulation starts. Every kernel of a simulation reads the same
+/// clock.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Paused {
     epoch: Duration,
@@ -13,7 +14,7 @@ pub(crate) struct Paused {
 }
 
 impl Paused {
-    /// Returns the clock, its wall clock at `epoch` since the Unix epoch now.
+    /// Creates a clock whose wall clock currently reads `epoch` since the Unix epoch.
     pub(crate) fn new(epoch: Duration) -> Paused {
         Paused {
             epoch,

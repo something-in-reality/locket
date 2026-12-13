@@ -1,10 +1,11 @@
 //! [`ServerKeys`] and [`ClientKeys`]: the keys of a session between the operator and a host's
 //! sshd.
 //!
-//! Each is a principal's ed25519 key, as every key derives from the one key: the host key is the
-//! key of the component `ssh` on the host, and the user key the operator's, the locket's. The host
-//! derives its host key from its own seed and knows the operator's public key as its locket's id;
-//! the operator derives both from the locket's seed. None is generated or copied.
+//! Each is a principal's ed25519 key, since every key is derived from the root key. The host key
+//! is the key of the component `ssh` on the host, and the user key is the operator's key, which is
+//! the locket's key. The host derives its host key from its own seed and knows the operator's
+//! public key as its locket's id. The operator derives both from the locket's seed. No key is
+//! generated or copied.
 
 use std::fmt;
 
@@ -16,11 +17,11 @@ use zeroize::Zeroizing;
 
 use crate::error::Result;
 
-/// The name of the component whose key is a host's host key.
+/// The name of the component whose key is used as a host's host key.
 const SSH: Name = Name::from_static("ssh");
 
-/// A host's sshd's keys: its host key, and the operator's public key it authorizes for every
-/// user.
+/// The keys of a host's sshd: the host key, and the operator's public key that sshd authorizes
+/// for every user.
 ///
 /// # Examples
 ///
@@ -41,7 +42,7 @@ pub struct ServerKeys {
 }
 
 impl ServerKeys {
-    /// Returns the keys of the host of `seed`, of the locket whose id is `locket`.
+    /// Returns the keys of the host with seed `seed`, in the locket whose id is `locket`.
     #[must_use]
     pub fn new(seed: &Seed<Host>, locket: Id<Locket>) -> ServerKeys {
         ServerKeys {
@@ -62,7 +63,7 @@ impl ServerKeys {
 }
 
 impl fmt::Debug for ServerKeys {
-    /// Writes the public halves alone.
+    /// Writes only the public keys.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerKeys")
             .field("host", self.host.public_key())
@@ -71,15 +72,15 @@ impl fmt::Debug for ServerKeys {
     }
 }
 
-/// The operator's keys to a host's sshd: its own key, which it authenticates with, and the host
-/// key it accepts of the host alone.
+/// The operator's keys for a host's sshd: the operator's own key, used to authenticate, and the
+/// only host key it accepts from that host.
 pub struct ClientKeys {
     operator: PrivateKey,
     host: PublicKey,
 }
 
 impl ClientKeys {
-    /// Returns the operator's keys of the locket of `seed` to its host `host`.
+    /// Returns the operator's keys for the host `host` of the locket with seed `seed`.
     #[must_use]
     pub fn new(seed: &Seed<Locket>, host: &Name) -> ClientKeys {
         let host = seed.child(host).component(&SSH).endpoint_key().public();
@@ -94,14 +95,14 @@ impl ClientKeys {
         &self.host
     }
 
-    /// Returns the operator's key, which it authenticates with.
+    /// Returns the operator's key, used to authenticate.
     pub(crate) fn operator_key(&self) -> &PrivateKey {
         &self.operator
     }
 }
 
 impl fmt::Debug for ClientKeys {
-    /// Writes the public halves alone.
+    /// Writes only the public keys.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClientKeys")
             .field("operator", self.operator.public_key())

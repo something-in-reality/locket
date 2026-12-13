@@ -1,5 +1,5 @@
-//! [`Hosts`]: a simulation's hosts as machines, each running a kernel that stops, starts, is lost
-//! and is made; and [`Host`], one of them as a test acts on it.
+//! [`Hosts`]: the hosts of a simulation, each a machine running a kernel that can be stopped,
+//! started, lost and recreated; and [`Host`], the handle a test uses to act on one host.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr};
@@ -24,7 +24,7 @@ use crate::machine::Machine;
 use crate::nix::Nix;
 use crate::programs::Programs;
 
-/// The directories every host's image holds, which the release's grants name.
+/// The directories every host's image contains, which the release's grants refer to.
 const IMAGE: [&str; 5] = [
     "nix/store",
     "nix/var/nix/gcroots",
@@ -33,43 +33,43 @@ const IMAGE: [&str; 5] = [
     "var/log/locket",
 ];
 
-/// The directories a Mac's image holds besides [`IMAGE`]: the directory locket's nix-darwin
-/// module makes for the Mac's guests, which `hypervisor` is granted.
+/// The directories a Mac's image contains in addition to [`IMAGE`]: the directory that locket's
+/// nix-darwin module creates for the Mac's guests, which `hypervisor` is granted.
 const MAC: [&str; 1] = ["Library/Application Support/locket/guests"];
 
 /// How often a Mac's agent looks for a guest to run.
 const AGENT: Duration = Duration::from_secs(1);
 
-/// The file of a host that holds the id of the boot it runs.
+/// The file on a host that contains the id of the current boot.
 const BOOT_ID: &str = "proc/sys/kernel/random/boot_id";
 
-/// The network a machine a person brings is addressed in: 198.18.0.0/15, which RFC 2544
-/// reserves.
+/// The network that addresses machines installed by a person: 198.18.0.0/15, reserved by
+/// RFC 2544.
 const BROUGHT: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 0);
 
-/// The hosts of a simulation, and what each reaches.
+/// The hosts of a simulation, and the services each one connects to.
 pub(crate) struct Hosts {
-    /// The simulation's directory: each host's under `hosts/<host>`.
+    /// The simulation's directory. Each host's directory is `hosts/<host>` under it.
     pub(crate) directory: PathBuf,
     pub(crate) root: Seed<Root>,
     pub(crate) locket: Name,
-    /// The locket's relay, which each host's credential names.
+    /// The locket's relay, which each host's credential contains.
     pub(crate) relay: Option<RelayUrl>,
     pub(crate) network: Network,
-    /// The loopback the kernels' iroh endpoints bind on, in place of the network in memory.
+    /// The loopback that the kernels' iroh endpoints bind to instead of the in-memory network.
     pub(crate) loopback: Option<Loopback>,
-    /// The release every kernel loads its components from.
+    /// The release that every kernel loads its components from.
     pub(crate) release: PathBuf,
     pub(crate) seed: u64,
     pub(crate) clock: Paused,
     pub(crate) nix: Nix,
     pub(crate) internet: Internet,
     machines: Mutex<BTreeMap<Name, Machine>>,
-    /// The store each host's `object` keeps its objects in, as its disk does: in memory, so
-    /// every read and write of it is ordered with the simulation's tasks.
+    /// The store in which each host's `object` component keeps its objects, in place of its
+    /// disk. It is in memory, so every read and write is ordered with the simulation's tasks.
     stores: Mutex<BTreeMap<Name, InMemory>>,
     running: Mutex<BTreeMap<Name, Kernel>>,
-    /// The agent of each Mac that runs, which runs its guests.
+    /// The agent of each running Mac, which runs the Mac's guests.
     agents: Mutex<BTreeMap<Name, AbortOnDropHandle<()>>>,
     me: Weak<Hosts>,
 }
@@ -82,7 +82,7 @@ impl std::fmt::Debug for Hosts {
     }
 }
 
-/// What a simulation's hosts are made of.
+/// The parts that a simulation's hosts are created from.
 pub(crate) struct Made {
     pub(crate) directory: PathBuf,
     pub(crate) root: Seed<Root>,
@@ -98,7 +98,7 @@ pub(crate) struct Made {
 }
 
 impl Hosts {
-    /// Returns the hosts `made` states, none running.
+    /// Creates the hosts described by `made`, none of them running.
     pub(crate) fn new(made: Made) -> Arc<Hosts> {
         Arc::new_cyclic(|me: &Weak<Hosts>| Hosts {
             directory: made.directory,
@@ -123,7 +123,7 @@ impl Hosts {
         })
     }
 
-    /// Returns the directories of `host`, made.
+    /// Returns the directories of `host`, creating them if needed.
     pub(crate) fn directories(&self, host: &Name) -> Directories {
         let directory = self.directory.join("hosts").join(host.as_str());
         let directories = Directories {
@@ -136,7 +136,8 @@ impl Hosts {
         directories
     }
 
-    /// Returns the machine of `host`, made as it is first named, running the system of its image.
+    /// Returns the machine of `host`. The machine is created on first use, running the system of
+    /// its image.
     pub(crate) fn machine(&self, host: &Name) -> Machine {
         let mut machines = self.machines.lock();
         let machine = machines.entry(host.clone()).or_insert_with(|| {
@@ -146,24 +147,24 @@ impl Hosts {
         machine.clone()
     }
 
-    /// Returns the store of `host`'s objects, made as it is first named.
+    /// Returns the object store of `host`, creating it on first use.
     pub(crate) fn store(&self, host: &Name) -> InMemory {
         self.stores.lock().entry(host.clone()).or_default().clone()
     }
 
-    /// Returns the kernel of `host`, where it runs.
+    /// Returns the kernel of `host`, or `None` if it is not running.
     pub(crate) fn kernel(&self, host: &Name) -> Option<Kernel> {
         self.running.lock().get(host).cloned()
     }
 
-    /// Returns the kernels that run, by host.
+    /// Returns the running kernels, by host.
     pub(crate) fn running(&self) -> BTreeMap<Name, Kernel> {
         self.running.lock().clone()
     }
 
-    /// Returns the endpoint of a kernel of the key `key`'s seed `id`: on loopback by iroh, which
-    /// holds the addresses of loopback's interface, or on the network in memory, holding
-    /// `addresses`.
+    /// Returns the endpoint of a kernel with the key `key` and the id `id`. With a loopback, the
+    /// endpoint is bound on it by iroh and has the loopback interface's addresses; otherwise it
+    /// is on the in-memory network with `addresses`.
     pub(crate) async fn endpoint(
         &self,
         key: SecretKey,
@@ -180,9 +181,10 @@ impl Hosts {
         }
     }
 
-    /// Returns the IP addresses of the machine of `host`: the address the vendor's stand-in that
-    /// made it lists of it, or, for a machine a person brings, the address of [`BROUGHT`] whose
-    /// low 17 bits are the first of the endpoint id its credential derives.
+    /// Returns the IP addresses of the machine of `host`. For a machine created by a vendor's
+    /// stand-in, this is the address the stand-in lists for it. For a machine installed by a
+    /// person, it is the address in [`BROUGHT`] whose low 17 bits are taken from the first bytes
+    /// of the endpoint id derived from the host's credential.
     pub(crate) fn addresses(&self, host: &Name) -> BTreeSet<IpAddr> {
         let instance = format!("{}-{host}", self.locket);
         let listed = self.internet.vendors.google.lock().address(&instance);
@@ -195,7 +197,7 @@ impl Hosts {
         BTreeSet::from([address])
     }
 
-    /// Returns the credential of `host`, which the key derives on the locket's relay.
+    /// Returns the credential of `host`, derived from the root key, with the locket's relay.
     fn credential(&self, host: &Name) -> Credential<identity::Host> {
         let names = Names {
             locket: self.locket.clone(),
@@ -204,12 +206,12 @@ impl Hosts {
         Credential::new(&self.root, names, self.relay.clone())
     }
 
-    /// Starts the kernel of `host` from its directories, as at boot: it runs the declaration it
-    /// kept, under its credential.
+    /// Starts the kernel of `host` from its directories, as at boot. The kernel runs the
+    /// declaration it has stored, with the host's credential.
     ///
     /// # Panics
     ///
-    /// Panics where the host runs, or its kernel does not start.
+    /// Panics if the host is already running, or if its kernel fails to start.
     pub(crate) async fn start(&self, host: &Name) {
         assert!(self.kernel(host).is_none(), "`{host}` runs");
         let credential = self.credential(host);
@@ -251,13 +253,14 @@ impl Hosts {
         }
     }
 
-    /// Starts the agent of the Mac `host`, whose guests' directory is `guests` ([`agent`]).
+    /// Starts the agent ([`agent`]) of the Mac `host`, whose guest directory is `guests`.
     fn agent(&self, host: &Name, guests: PathBuf) {
         let agent = AbortOnDropHandle::new(tokio::spawn(agent(self.me.clone(), guests)));
         self.agents.lock().insert(host.clone(), agent);
     }
 
-    /// Stops the kernel of `host`, as its machine powered off; returns whether it ran.
+    /// Stops the kernel of `host`, as if its machine were powered off. Returns whether it was
+    /// running.
     pub(crate) async fn stop(&self, host: &Name) -> bool {
         self.agents.lock().remove(host);
         let kernel = self.running.lock().remove(host);
@@ -276,7 +279,7 @@ impl Hosts {
         self.start(host).await;
     }
 
-    /// Reboots `host` in a task of its own, as a machine reboots after it answers.
+    /// Reboots `host` in a separate task, as a machine reboots after it has responded.
     pub(crate) fn rebooted(&self, host: &Name) {
         if let Some(hosts) = self.me.upgrade() {
             let host = host.clone();
@@ -284,8 +287,8 @@ impl Hosts {
         }
     }
 
-    /// Stops `host`, empties its directories and its store of objects, makes its machine again,
-    /// and starts it: a machine made again, which waits for a declaration.
+    /// Stops `host`, empties its directories and its object store, recreates its machine, and
+    /// starts it. The host then behaves as a new machine waiting for a declaration.
     pub(crate) async fn lose(&self, host: &Name) {
         self.stop(host).await;
         let directory = self.directory.join("hosts").join(host.as_str());
@@ -296,7 +299,8 @@ impl Hosts {
         self.start(host).await;
     }
 
-    /// Starts `host`, a machine a provider made, where the files state it and it does not run.
+    /// Starts `host`, a machine created by a provider, if the files declare it and it is not
+    /// running.
     pub(crate) async fn join(&self, host: &Name) {
         if self.nix.stated(host).is_some() && self.kernel(host).is_none() {
             self.start(host).await;
@@ -304,10 +308,10 @@ impl Hosts {
     }
 }
 
-/// Runs the guests of a Mac whose guests' directory is `guests`, as its one agent does, on a Mac
-/// the files state a guest of: each
-/// [`AGENT`], each guest whose file `<guest>.toml` and disk `<guest>/disk.raw` exist joins its
-/// host, as the hypervisor boots it. Ends once the hosts are dropped.
+/// Runs the guests of a Mac whose guest directory is `guests`, as the Mac's agent does on a Mac
+/// for which the files declare a guest. Every [`AGENT`], each guest whose file `<guest>.toml`
+/// and disk `<guest>/disk.raw` exist joins as a host, as when the hypervisor boots it. Returns
+/// once the hosts are dropped.
 async fn agent(hosts: Weak<Hosts>, guests: PathBuf) {
     loop {
         let Some(hosts) = hosts.upgrade() else {
@@ -330,8 +334,8 @@ async fn agent(hosts: Weak<Hosts>, guests: PathBuf) {
     }
 }
 
-/// A host of a simulation, as its machine: its kernel stops, starts, reboots and is lost; its
-/// disk and its store of objects are read and written; and what its kernel runs is read.
+/// A host of a simulation. A test can stop, start, reboot and lose its kernel, read and write its
+/// disk and object store, and read the kernel's status.
 #[derive(Debug, Clone)]
 pub struct Host {
     hosts: Arc<Hosts>,
@@ -344,7 +348,7 @@ impl Host {
         Host { hosts, name }
     }
 
-    /// Stops the host's kernel, as its machine powered off; its directories stay.
+    /// Stops the host's kernel, as if its machine were powered off. Its directories are kept.
     pub async fn stop(&self) {
         self.hosts.stop(&self.name).await;
     }
@@ -353,7 +357,7 @@ impl Host {
     ///
     /// # Panics
     ///
-    /// Panics where it runs, or its kernel does not start.
+    /// Panics if the host is already running, or if its kernel fails to start.
     pub async fn start(&self) {
         self.hosts.start(&self.name).await;
     }
@@ -362,17 +366,17 @@ impl Host {
     ///
     /// # Panics
     ///
-    /// As [`Host::start`].
+    /// Panics in the same cases as [`Host::start`].
     pub async fn reboot(&self) {
         self.hosts.reboot(&self.name).await;
     }
 
-    /// Stops the host, empties its directories and its stores, and starts it again waiting for
-    /// a declaration, as a machine made again.
+    /// Stops the host, empties its directories and its stores, and starts it again as a new
+    /// machine waiting for a declaration.
     ///
     /// # Panics
     ///
-    /// Panics where a directory is not removed, or its kernel does not start.
+    /// Panics if a directory cannot be removed, or if the kernel fails to start.
     pub async fn lose(&self) {
         self.hosts.lose(&self.name).await;
     }
@@ -383,15 +387,16 @@ impl Host {
         self.hosts.machine(&self.name)
     }
 
-    /// Returns the directories the host's kernel keeps its files in, made: its root, which a path
-    /// of the host is under (`/run/secrets` is `root.join("run/secrets")`), and its state.
+    /// Returns the directories in which the host's kernel keeps its files, creating them if
+    /// needed: the root, under which each path on the host lives (`/run/secrets` is
+    /// `root.join("run/secrets")`), and the state directory.
     #[must_use]
     pub fn directories(&self) -> Directories {
         self.hosts.directories(&self.name)
     }
 
-    /// Returns each file under `path` of the host's root, by its path below `path`, with its
-    /// bytes.
+    /// Returns the contents of each file under `path` in the host's root, keyed by its path
+    /// relative to `path`.
     #[must_use]
     pub fn files(&self, path: &str) -> BTreeMap<PathBuf, Vec<u8>> {
         let mut files = BTreeMap::new();
@@ -407,8 +412,8 @@ impl Host {
         files
     }
 
-    /// Returns each symbolic link under `path` of the host's root, by its path below `path`, with
-    /// its target.
+    /// Returns the target of each symbolic link under `path` in the host's root, keyed by its
+    /// path relative to `path`.
     #[must_use]
     pub fn links(&self, path: &str) -> BTreeMap<PathBuf, PathBuf> {
         let mut links = BTreeMap::new();
@@ -422,8 +427,8 @@ impl Host {
         links
     }
 
-    /// Calls `each` with each entry under `path` of the host's root, by its path below `path`,
-    /// and walks below each for which it returns `true`.
+    /// Calls `each` with each entry under `path` in the host's root and its path relative to
+    /// `path`, and descends into each entry for which `each` returns `true`.
     fn walk(&self, path: &str, mut each: impl FnMut(PathBuf, &Path) -> bool) {
         let top = self.directories().root.join(path.trim_start_matches('/'));
         let mut directories = vec![top.clone()];
@@ -441,44 +446,46 @@ impl Host {
         }
     }
 
-    /// Returns the store the host's `object` keeps its objects in, as its disk holds it.
+    /// Returns the store in which the host's `object` component keeps its objects, as stored on
+    /// its disk.
     #[must_use]
     pub fn objects(&self) -> InMemory {
         self.hosts.store(&self.name)
     }
 
-    /// Returns what the host's kernel runs.
+    /// Returns the status of the host's kernel.
     ///
     /// # Panics
     ///
-    /// Panics where its kernel does not run.
+    /// Panics if the kernel is not running.
     #[must_use]
     pub fn status(&self) -> Status {
         self.kernel().status()
     }
 
-    /// Returns the declaration the host's kernel keeps, or `None` before it holds one.
+    /// Returns the declaration stored by the host's kernel, or `None` if it has not received one.
     ///
     /// # Panics
     ///
-    /// Panics where its kernel does not run.
+    /// Panics if the kernel is not running.
     #[must_use]
     pub fn declaration(&self) -> Option<Declaration> {
         let kept = self.kernel().declaration();
         kept.map(|declaration| (*declaration).clone())
     }
 
-    /// Returns the IP addresses the host's machine holds, which its kernel's endpoint holds.
+    /// Returns the IP addresses of the host's machine, which are also the addresses of its
+    /// kernel's endpoint.
     #[must_use]
     pub fn addresses(&self) -> BTreeSet<IpAddr> {
         self.hosts.addresses(&self.name)
     }
 
-    /// Returns the endpoint id the host's kernel is reached at.
+    /// Returns the endpoint id of the host's kernel.
     ///
     /// # Panics
     ///
-    /// Panics where its kernel does not run.
+    /// Panics if the kernel is not running.
     #[must_use]
     pub fn id(&self) -> EndpointId {
         self.kernel().id()

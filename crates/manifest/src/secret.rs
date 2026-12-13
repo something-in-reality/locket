@@ -1,4 +1,4 @@
-//! A sealed file of the locket's directory: its name, its user, and its path.
+//! A sealed file in the locket's directory: its name, its user, and its path.
 
 use std::fmt;
 use std::path::{Component as PathComponent, Path};
@@ -10,7 +10,8 @@ use serde_with::{DeserializeFromStr, SerializeDisplay};
 use crate::Error;
 
 /// A secret's name: lowercase letters, digits, dots, dashes and underscores, beginning with a
-/// letter or a digit. It is its file's stem and the name its host places it by.
+/// letter or a digit. It is the stem of the secret's file and the name under which its host
+/// places it.
 ///
 /// # Examples
 ///
@@ -43,7 +44,7 @@ impl FromStr for SecretName {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Grammar`] where the text is not a secret's name.
+    /// Returns [`Error::Grammar`] if the text is not a valid secret name.
     fn from_str(text: &str) -> Result<SecretName, Error> {
         let first = text
             .bytes()
@@ -69,8 +70,8 @@ impl fmt::Display for SecretName {
     }
 }
 
-/// A user of a host: lowercase letters, digits, underscores and dashes, beginning with a letter or
-/// an underscore, at most 32 characters, as `useradd` takes one.
+/// The name of a user of a host: lowercase letters, digits, underscores and dashes, beginning with
+/// a letter or an underscore, and at most 32 characters, as `useradd` accepts.
 ///
 /// # Examples
 ///
@@ -102,7 +103,7 @@ impl FromStr for UserName {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Grammar`] where the text is not a user's name.
+    /// Returns [`Error::Grammar`] if the text is not a valid user name.
     fn from_str(text: &str) -> Result<UserName, Error> {
         let first = text
             .bytes()
@@ -128,7 +129,7 @@ impl fmt::Display for UserName {
     }
 }
 
-/// A sealed file of the locket's directory, sealed under the locket's key with its path in the
+/// A sealed file in the locket's directory, sealed under the locket's key with its path in the
 /// directory as associated data.
 ///
 /// # Examples
@@ -145,25 +146,25 @@ impl fmt::Display for UserName {
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
 )]
 pub enum SecretFile {
-    /// `modules/<module>/<part>/secrets/<name>.secret`: a part's, which a host that is the part
-    /// reads.
+    /// `modules/<module>/<part>/secrets/<name>.secret`: a part's secret, read by each host that
+    /// is the part.
     Module {
         /// The module.
         module: Name,
-        /// The part that holds it.
+        /// The part that contains the file.
         part: Name,
         /// The secret.
         name: SecretName,
     },
-    /// `users/<user>/secrets/<name>.secret`: a user's, which a host of the user reads.
+    /// `users/<user>/secrets/<name>.secret`: a user's secret, read by each host of the user.
     User {
         /// The user.
         user: UserName,
         /// The secret.
         name: SecretName,
     },
-    /// `accounts/<vendor>/token.secret`: a vendor's token, which its provider reads in the
-    /// command alone.
+    /// `accounts/<vendor>/token.secret`: a vendor's token, read by its provider only in the
+    /// command.
     Token {
         /// The vendor.
         vendor: Name,
@@ -174,10 +175,10 @@ impl SecretFile {
     /// The suffix of a sealed file.
     pub const SUFFIX: &'static str = ".secret";
 
-    /// The directory of the secrets of a part and of a user.
+    /// The directory that contains the secrets of a part or a user.
     pub const SECRETS: &'static str = "secrets";
 
-    /// The stem of a vendor's token's file.
+    /// The stem of the file of a vendor's token.
     pub const TOKEN: &'static str = "token";
 }
 
@@ -188,7 +189,7 @@ impl TryFrom<&Path> for SecretFile {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Grammar`] where the path is none of a part's, a user's or a vendor's
+    /// Returns [`Error::Grammar`] if the path is not the path of a part's, a user's or a vendor's
     /// sealed file.
     fn try_from(path: &Path) -> Result<SecretFile, Error> {
         let refused = || {
@@ -238,8 +239,8 @@ impl FromStr for SecretFile {
 }
 
 impl fmt::Display for SecretFile {
-    /// Writes the file's path in the locket's directory, `/`-separated: the associated data it is
-    /// sealed with.
+    /// Writes the file's `/`-separated path in the locket's directory, which is the associated
+    /// data it is sealed with.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (secrets, suffix) = (SecretFile::SECRETS, SecretFile::SUFFIX);
         match self {

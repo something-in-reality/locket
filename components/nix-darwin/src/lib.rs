@@ -1,17 +1,18 @@
 //! `nix-darwin`: switches a Mac to the declaration, as `darwin-rebuild switch` does, with no
 //! rollback.
 //!
-//! Its `wasi:cli/run` subscribes to `locket:declaration@3` ([`nix_store::reconcile`]), and for
-//! each declaration that becomes the newest switches the Mac as [`system::switch`] does, on the
-//! platform [`Darwin`]. It observes the system the Mac runs and the activation's launchd job,
-//! takes the step [`switch::next`] returns through `proc`, and observes again, until there is
-//! none. It first fetches what the declaration places on the Mac: its system and each app, from
-//! nix's substituters and then the builder. The activation runs as the launchd job [`LABEL`],
-//! which the host's module loads, so it outlives a reload of the kernel's own job; `launchctl
-//! kickstart` starts it and `launchctl print` observes it, and a failed run's reason is the last
-//! lines of the output the job writes. A step that fails for good is the switch's failure,
-//! published with what the program wrote last. A fetch that may pass is taken again after a
-//! backoff, the switch still `Fetching`; a builder's refusal ends it.
+//! Its `wasi:cli/run` subscribes to `locket:declaration@3` ([`nix_store::reconcile`]). For each
+//! declaration that becomes the newest, it switches the Mac with [`system::switch`] on the
+//! platform [`Darwin`]. It observes the system the Mac is running and the activation's launchd
+//! job, performs the step returned by [`switch::next`] through `proc`, and observes again, until
+//! no step remains. It first fetches what the declaration installs on the Mac (its system and
+//! each app) from nix's substituters, then from the builder. The activation runs as the launchd
+//! job [`LABEL`], which the host's module loads, so it survives a reload of the kernel's own job.
+//! `launchctl kickstart` starts the job and `launchctl print` observes it; the reason for a failed
+//! run is the last lines of the output the job writes. A step that fails permanently fails the
+//! switch, which is published with the last output of the program. A fetch that fails transiently
+//! is retried after a backoff, with the switch still `Fetching`; a rejection from the builder ends
+//! the switch.
 
 mod switch;
 
@@ -29,13 +30,14 @@ use nix_store::system::{self, Acted, Links, Platform, Step, taken};
 
 use crate::switch::{Act, Job, LABEL, Observed};
 
-/// launchd's manager.
+/// The launchd control program.
 pub(crate) const LAUNCHCTL: &str = "launchctl";
 
-/// The directory the activation's job writes its output to, which the component's grant reads.
+/// The directory to which the activation's job writes its output; the component's grant allows
+/// reading it.
 pub(crate) const OUTPUT: &str = "/var/log/locket";
 
-/// The file of [`OUTPUT`] the activation's job writes its standard output and error to.
+/// The file in [`OUTPUT`] to which the activation's job writes its standard output and error.
 pub(crate) const ACTIVATION: &str = "activate.log";
 
 /// The component: it exports `wasi:cli/run`.
@@ -49,16 +51,16 @@ impl run::Guest for Component {
     }
 }
 
-/// Switches the Mac toward the system `declaration` states, until it has no step to take.
+/// Switches the Mac to the system configured in `declaration`, until no step remains.
 async fn round(declaration: Arc<Declaration>) -> Result<()> {
     system::switch(Darwin::default(), &declaration).await
 }
 
-/// macOS under nix-darwin, as a round switches a Mac: the serial of the switch whose activation
-/// the round started.
+/// The nix-darwin platform used by a round to switch a Mac. It records the serial of the switch
+/// whose activation the round started.
 #[derive(Debug, Default)]
 struct Darwin {
-    /// The serial of the switch whose activation the round started; `None` where it started none.
+    /// The serial of the switch whose activation the round started, or `None` if it started none.
     activated: Option<u64>,
 }
 
@@ -99,7 +101,7 @@ fn service() -> String {
     format!("system/{LABEL}")
 }
 
-/// Returns the command that starts the activation's job, where it does not run.
+/// Returns the command that starts the activation's job if it is not running.
 pub(crate) fn kickstart() -> Command {
     Command::new(LAUNCHCTL, ["kickstart".to_owned(), service()])
 }
@@ -119,7 +121,8 @@ async fn activate(target: &StorePath) -> Result<()> {
     Ok(())
 }
 
-/// Observes the activation's job, failed with the last lines of its output where it wrote any.
+/// Returns the state of the activation's job. A failed job carries the last lines of its output,
+/// if it wrote any.
 async fn job() -> Result<Job> {
     let printed = Process::start(print()).await?.output().await?;
     let status = match switch::job(&String::from_utf8_lossy(&printed)) {
@@ -138,7 +141,7 @@ async fn job() -> Result<Job> {
     Ok(Job::Failed(if last.is_empty() { status } else { last }))
 }
 
-/// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Component`].
+/// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Component`].
 mod bindings {
     #![allow(unsafe_code)]
 

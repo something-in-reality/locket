@@ -1,5 +1,5 @@
-//! The kernel's promises: every request has a principal that cannot be forged, a component that
-//! fails is restarted, and a host runs exactly what the newest signed declaration states.
+//! The kernel's guarantees: every request has a principal that cannot be forged, a component
+//! that fails is restarted, and a host runs exactly what the newest signed declaration specifies.
 
 use std::assert_matches;
 use std::time::Duration;
@@ -22,13 +22,13 @@ use tests::guests::test::probe::probe::{Fold, WriteStderr};
 use tests::guests::verify::prover::prover::{Check, Proof, Prove, Workload};
 use tests::{Exit, LOCKET, Sim, Verb, each_seed};
 
-/// The canonical locket's hosts, as `LOCKET` states them.
+/// The canonical locket's hosts, as `LOCKET` lists them.
 const HOSTS: [Name; 3] = [LAPTOP, GUEST, CLOUD];
 
 /// The kernel, a native component of every host.
 const KERNEL: Name = Name::from_static(native::KERNEL);
 
-/// The `component.toml` of an app that states its memory alone.
+/// The `component.toml` of an app that configures only its memory.
 const PLAIN: &str = "memory = \"64 MiB\"\n";
 
 /// The flake of the guest `prover`.
@@ -42,8 +42,8 @@ hosts = ["guest"]
 hostnames = []
 "#;
 
-/// The directory the guest `run` appends a line to at each run and reads how to end from, as
-/// `tests/guests/run` states, below a host's root.
+/// The directory, below a host's root, where the guest `run` appends a line on each run and
+/// reads how to exit, as defined in `tests/guests/run`.
 const DATA: &str = "data";
 
 /// The `component.toml` of the guest `run`, granted to write `/data`.
@@ -54,11 +54,11 @@ memory = "64 MiB"
 filesystem = { "/data" = "write" }
 "#;
 
-/// What the guest `prover`'s `check` writes to standard error as it traps on a proof of no
-/// digest: its assertion's message, as `tests/guests/prover` states it.
+/// The assertion message that the guest `prover`'s `check` writes to standard error when it traps
+/// on a proof with no digest, as defined in `tests/guests/prover`.
 const TRAPPED: &str = "a proof has a digest";
 
-/// The bytes a stream's chunk carries at most, as the guests read them.
+/// The maximum number of bytes in a stream chunk, as the guests read them.
 const CHUNK: usize = 64 << 10;
 
 /// Returns the component `component` on `host`.
@@ -85,7 +85,7 @@ fn deploy() -> Verb {
     }
 }
 
-/// Returns `check` of a proof of `digest`, which holds where `digest` is not empty.
+/// Returns a `check` of a proof with `digest`, which succeeds if `digest` is not empty.
 fn check(digest: &[u8]) -> Check {
     Check {
         proof: Proof {
@@ -95,7 +95,7 @@ fn check(digest: &[u8]) -> Check {
     }
 }
 
-/// Returns `prove` of a workload tagged `tags`, over `input`.
+/// Returns a `prove` of a workload tagged `tags`, over `input`.
 fn prove(tags: &[&str], input: Vec<schema::Result<Bytes>>) -> Message<Prove> {
     let workload = Workload {
         name: "workload".to_owned(),
@@ -109,15 +109,15 @@ fn prove(tags: &[&str], input: Vec<schema::Result<Bytes>>) -> Message<Prove> {
     }
 }
 
-/// Returns `prove` of a workload tagged `stall` over an input that never ends: held until the
-/// instance ends.
+/// Returns a `prove` of a workload tagged `stall` over an input that never ends, so the call is
+/// pending until the instance ends.
 fn stalled() -> Message<Prove> {
     let mut held = prove(&["stall"], Vec::new());
     held.streams = vec![Box::pin(stream::pending())];
     held
 }
 
-/// Returns the running declaration edited by `edit`, signed by a key the locket does not hold.
+/// Returns the running declaration edited by `edit`, signed by a key that is not the locket's.
 fn forged(sim: &Sim, edit: impl FnOnce(&mut Declaration)) -> Signed {
     let mut declaration = sim.declaration();
     edit(&mut declaration);
@@ -125,7 +125,7 @@ fn forged(sim: &Sim, edit: impl FnOnce(&mut Declaration)) -> Signed {
     Signed::sign(&declaration, &other)
 }
 
-/// Returns the state of `placement` in its host's status once `holds` is true of it.
+/// Returns the state of `placement` in its host's status once `holds` returns true for it.
 async fn state(sim: &Sim, placement: &Placement, holds: impl Fn(&State) -> bool) -> State {
     sim.until(async || {
         let status = sim.host(&placement.host).status();
@@ -135,7 +135,7 @@ async fn state(sim: &Sim, placement: &Placement, holds: impl Fn(&State) -> bool)
     .await
 }
 
-/// Returns each diagnostic the log holds, with the host whose kernel published it.
+/// Returns each diagnostic in the log, with the host whose kernel published it.
 async fn diagnostics(sim: &Sim) -> Vec<(Name, Diagnostic)> {
     let records = sim.records(&Diagnostic::TOPIC).await.into_iter();
     let decoded = records.map(|record| record.decode::<Diagnostic>().expect("a diagnostic"));
@@ -146,8 +146,8 @@ async fn diagnostics(sim: &Sim) -> Vec<(Name, Diagnostic)> {
     lines.collect()
 }
 
-/// Starts the canonical locket with the app `prover` on `guest`, and each of `apps` stated as a
-/// flake, by its source and guest; returns the simulation and `prover` on `guest`.
+/// Starts the canonical locket with the app `prover` on `guest`, and with each of `apps`, given
+/// by source and guest, declared as a flake. Returns the simulation and `prover` on `guest`.
 async fn started(apps: &[(&str, &str)]) -> (Sim, Placement) {
     let mut builder = Sim::builder(&format!("{LOCKET}{PROVING}")).app(PROVER, "prover", PLAIN);
     for (source, guest) in apps {
@@ -156,8 +156,8 @@ async fn started(apps: &[(&str, &str)]) -> (Sim, Placement) {
     (builder.start().await, placed("prover", GUEST))
 }
 
-/// Starts the canonical locket with the app `run` on `guest`, granted `/data`, which the host's
-/// disk holds.
+/// Starts the canonical locket with the app `run` on `guest`, granted `/data`, which exists on
+/// the host's disk.
 async fn running() -> Sim {
     let locket = format!(
         r#"{LOCKET}
@@ -175,7 +175,7 @@ hostnames = []
     sim
 }
 
-/// Returns the lines of `guest`'s `/data/runs`: one each run of the guest `run`.
+/// Returns the number of lines in `guest`'s `/data/runs`, one for each run of the guest `run`.
 fn runs(sim: &Sim) -> usize {
     let file = sim.host(&GUEST).directories().root.join(DATA).join("runs");
     std::fs::read_to_string(file)
@@ -225,7 +225,8 @@ fn a_peer_that_is_no_member_is_refused_at_the_connection() {
     });
 }
 
-/// Runs on real time: iroh's handshakes wait on real sockets the paused clock would race.
+/// Runs in real time, because iroh's handshakes wait on real sockets that the paused clock would
+/// race.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_peer_that_is_no_member_is_refused_at_the_connection_on_iroh() {
     let sim = Sim::builder(LOCKET).iroh().start().await;
@@ -691,7 +692,8 @@ fn a_stopped_kernel_answers_its_requests_in_flight_retry() {
     });
 }
 
-/// Runs on real time: iroh's handshakes wait on real sockets the paused clock would race.
+/// Runs in real time, because iroh's handshakes wait on real sockets that the paused clock would
+/// race.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_and_its_streams_cross_iroh_whole() {
     let sim = Sim::builder(&format!("{LOCKET}{PROVING}"))

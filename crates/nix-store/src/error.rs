@@ -1,35 +1,35 @@
-//! [`Error`], why running a program, or reading what nix wrote, failed.
+//! [`Error`], the error returned when running a program, or reading nix's output, fails.
 
 use locket::schema;
 use locket::schema::nix::{BuildError, Exited, SwitchError};
 
-/// Why running a program, or reading what nix wrote, failed.
+/// An error from running a program or reading nix's output.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// A request of locket failed: a program did not start, or the log, a container or another
-    /// host's store did not answer, or refused.
+    /// A request to locket failed: a program did not start, or the log, a container or another
+    /// host's store did not respond or rejected the request.
     #[error(transparent)]
     Locket(#[from] schema::Error),
     /// A program exited with a status other than 0.
     #[error(transparent)]
     Exited(#[from] Exited),
-    /// A value nix wrote, or a setting that names one, does not parse.
+    /// A value printed by nix, or a setting that names one, does not parse.
     #[error("invalid {what}: `{value}`")]
     Invalid {
-        /// What the value is.
+        /// A description of the value.
         what: &'static str,
         /// The value.
         value: String,
     },
-    /// The host's store did not take what it fetches: a substitution or an import failed. A
-    /// fetch changes nothing the host runs, so it is taken again.
+    /// The host's store failed to add a fetched path: a substitution or an import failed. A
+    /// fetch does not change anything the host runs, so it is retried.
     #[error("failed to fetch")]
     Fetch(#[source] Box<Error>),
 }
 
 impl schema::Transient for Error {
-    /// Returns whether what failed may succeed if done again: a request of locket that may be
-    /// sent again, and a fetch ([`Error::Fetch`]).
+    /// Returns whether the operation may succeed if retried: a transient request to locket, or
+    /// a fetch ([`Error::Fetch`]).
     fn is_transient(&self) -> bool {
         match self {
             Error::Locket(error) => error.is_transient(),
@@ -40,14 +40,14 @@ impl schema::Transient for Error {
 }
 
 impl From<postcard::Error> for Error {
-    /// Returns a value that does not decode as a refused request of locket.
+    /// Converts a decoding failure into a rejected request to locket.
     fn from(error: postcard::Error) -> Error {
         Error::Locket(error.into())
     }
 }
 
 impl From<Error> for SwitchError {
-    /// Returns the failure of a step of a switch that ended it.
+    /// Converts the error of a switch step into the failure that ended the switch.
     fn from(error: Error) -> SwitchError {
         match error {
             Error::Locket(error) => SwitchError::Rejected(error.to_string()),
@@ -62,7 +62,7 @@ impl From<Error> for SwitchError {
 }
 
 impl From<Error> for BuildError {
-    /// Returns the failure of a build that ended it.
+    /// Converts the error into the failure that ended a build.
     fn from(error: Error) -> BuildError {
         match error {
             Error::Locket(error) => BuildError::Rejected(error.to_string()),
@@ -76,5 +76,5 @@ impl From<Error> for BuildError {
     }
 }
 
-/// The result of running a program, or reading what nix wrote.
+/// The result of running a program or reading nix's output.
 pub type Result<T, E = Error> = std::result::Result<T, E>;

@@ -1,21 +1,27 @@
-//! `locket new [NAME]`: a locket, its directory written here; and `locket new app <name>`: an
-//! app, a component in a repository of its own, in a new directory of its name.
+//! `locket new [NAME]` writes a locket's directory in the current directory, and
+//! `locket new app <name>` creates an app, a component in its own repository, in a new directory
+//! with that name.
 //!
-//! A locket's directory is a standard flake whose outputs are locket's function of it, its
-//! `locket.toml` with its name and the shape of a host as a comment, and a module `base` whose
-//! part `state-version` states the release each class's first host is installed with. Starting a
-//! locket makes the key where there is none ([`key::ensure`]). In a chain, `locket new NAME` adds
-//! `chain/NAME.toml`; `locket new chain` makes the one locket here a chain, its file moved to
-//! `chain/<name>.toml` with its name taken out, for a chain's file is named by its stem.
+//! A locket's directory contains a standard flake whose outputs are computed by locket's library
+//! function, a `locket.toml` with the locket's name and an example host as a comment, and a
+//! module `base` whose part `state-version` specifies the release that each class's first host is
+//! installed with. Starting a locket creates the key if none exists ([`key::ensure`]). In a
+//! chain, `locket new NAME` adds `chain/NAME.toml`. `locket new chain` converts the single locket
+//! in the directory into a chain: its file is moved to `chain/<name>.toml` with the name removed,
+//! because a chain's file is named by its stem.
 //!
-//! The app is a `world.wit` that imports `wasi:config/store` and exports `wasi:http/handler`, a
-//! `component.toml` with the setting `greeting`, a crate whose `src/lib.rs` answers each request
-//! with that setting and which depends on the crate `locket` from locket's repository, the WIT of
-//! WASI's and locket's packages in `deps/`, taken from the release, and a flake whose outputs are
-//! locket's `lib.app` of it: `packages.<platform>.default`, the component built `--locked` as the
-//! release's are, and `devShells.<platform>.default`, cargo for wasm32-wasip3, whose first build
-//! writes the `Cargo.lock`. A locket's `locket.toml` places it as `[apps.<name>]`, its flake the
-//! `source`.
+//! An app consists of:
+//! - a `world.wit` that imports `wasi:config/store` and exports `wasi:http/handler`;
+//! - a `component.toml` with the setting `greeting`;
+//! - a crate whose `src/lib.rs` responds to each request with that setting, and which depends on
+//!   the crate `locket` from locket's repository;
+//! - the WIT of the WASI and locket packages in `deps/`, copied from the release;
+//! - a flake whose outputs are computed by locket's `lib.app`: `packages.<platform>.default`, the
+//!   component built with `--locked` like the release's components, and
+//!   `devShells.<platform>.default`, cargo for wasm32-wasip3, whose first build writes the
+//!   `Cargo.lock`.
+//!
+//! A locket's `locket.toml` places the app as `[apps.<name>]`, with its flake as the `source`.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -30,7 +36,7 @@ use crate::operator::Within;
 use crate::release::Release;
 use crate::{Exit, Machine, Refusal, key};
 
-/// The word `locket new` takes to make the locket here a chain.
+/// The argument to `locket new` that converts the locket in the directory into a chain.
 const CHAIN: &str = "chain";
 
 /// The `flake.nix` of a locket.
@@ -41,8 +47,9 @@ const LOCKET_FLAKE: &str = r#"{
 }
 "#;
 
-/// The part of the module `base` that states the release each class's first host is installed
-/// with: the state version of each class of the nixpkgs and nix-darwin locket is built with.
+/// The part of the module `base` that specifies the release each class's first host is
+/// installed with: the state version of each class, taken from the nixpkgs and nix-darwin that
+/// locket is built with.
 const STATE_VERSION: &str = concat!(
     "{\n  nixos.system.stateVersion = \"",
     env!("LOCKET_NIXOS_STATE_VERSION"),
@@ -51,8 +58,7 @@ const STATE_VERSION: &str = concat!(
     ";\n}\n",
 );
 
-/// Returns a locket's file: `[locket]`, with `name` where given, and the shape of a host as a
-/// comment.
+/// Returns a locket's file: `[locket]`, with `name` if given, and an example host as a comment.
 fn template(name: Option<&Name>) -> String {
     let name = name
         .map(|name| format!("name = \"{name}\"\n"))
@@ -65,44 +71,44 @@ fn template(name: Option<&Name>) -> String {
     )
 }
 
-/// What `locket new` changes, decided from the locket's directory.
+/// The change `locket new` applies, decided from the locket's directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum New {
-    /// Writes a locket of the name.
+    /// Writes a locket with the given name.
     Single(Name),
     /// Writes `chain/<name>.toml`.
     Chained(Name),
-    /// Moves the one locket's `locket.toml` into `chain/`.
+    /// Moves the single locket's `locket.toml` into `chain/`.
     Chain,
 }
 
-/// Why `locket new` writes nothing.
+/// The reason `locket new` writes nothing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Unwritten {
-    /// The directory holds one locket, and a name other than `chain` is given.
+    /// The directory contains a single locket, and a name other than `chain` is given.
     #[error("directory already holds a locket; run `locket new chain` to convert it to a chain")]
     Single,
-    /// The directory holds a chain already, and `chain` is given.
+    /// The directory already contains a chain, and `chain` is given.
     #[error("directory is already a chain")]
     Chained,
-    /// The directory holds a chain, and no name is given.
+    /// The directory contains a chain, and no name is given.
     #[error("missing name for the new locket in the chain")]
     Unnamed,
-    /// The directory holds no locket, and `chain` is given.
+    /// The directory contains no locket, and `chain` is given.
     #[error("no locket in this directory to convert; run `locket new` to create one")]
     Empty,
-    /// The directory's name is no locket's, and no name is given.
+    /// The directory's name is not a valid locket name, and no name is given.
     #[error("invalid locket name `{0}`")]
     Invalid(String),
 }
 
-/// Returns what `locket new [name]` does in the directory `directory`: where it holds no locket,
-/// starts one named `name` or after the directory; in a chain, adds `name`; given `chain` where
-/// it holds one locket, makes it a chain.
+/// Returns the change `locket new [name]` applies in `directory`. If the directory contains no
+/// locket, it starts one named `name`, or named after the directory. In a chain, it adds `name`.
+/// If the directory contains a single locket and `name` is `chain`, it converts it into a chain.
 ///
 /// # Errors
 ///
-/// Returns the [`Unwritten`] of each case it refuses.
+/// Returns the matching [`Unwritten`] for each case it rejects.
 pub(crate) fn decide(directory: &Path, name: Option<Name>) -> Result<New, Unwritten> {
     let chain = name.as_ref().is_some_and(|name| name.as_str() == CHAIN);
     let single = directory.join(Files::LOCKET).is_file();
@@ -124,13 +130,12 @@ pub(crate) fn decide(directory: &Path, name: Option<Name>) -> Result<New, Unwrit
     }
 }
 
-/// Does what `locket new [name]` does in the directory `within` names ([`decide`]), makes the key
-/// of `machine` where there is none for a locket started, and writes what was done to its
-/// terminal.
+/// Runs `locket new [name]` in the directory named by `within` ([`decide`]), creates the key of
+/// `machine` for a new locket if none exists, and writes the result to the terminal.
 ///
 /// # Errors
 ///
-/// Returns the [`Unwritten`] of a case [`decide`] refuses, and the errors of [`make`].
+/// Returns the [`Unwritten`] of a case that [`decide`] rejects, and the errors of [`make`].
 pub(crate) async fn locket(machine: &Machine, within: &Within, name: Option<Name>) -> Result<Exit> {
     let directory = &within.directory()?;
     let new = decide(directory, name)?;
@@ -139,14 +144,14 @@ pub(crate) async fn locket(machine: &Machine, within: &Within, name: Option<Name
     Ok(Exit::Converged)
 }
 
-/// Does what `new` is in the locket's directory `directory`, and makes the key where there is
-/// none for a locket started; returns what a person reads of it. Nix on `machine` reads the name
-/// of the locket made a chain.
+/// Applies `new` in the locket's directory `directory`, and creates the key for a new locket if
+/// none exists. Returns the line shown to the person. When converting a locket into a chain, nix
+/// on `machine` reads the locket's name.
 ///
 /// # Errors
 ///
-/// Returns an error where a file is there already, or does not read, write or move, and
-/// [`Refusal::Nix`] where nix does not read the locket made a chain.
+/// Returns an error if a file already exists or cannot be read, written or moved, and
+/// [`Refusal::Nix`] if nix fails to read the locket being converted into a chain.
 async fn make(directory: &Path, new: &New, machine: &Machine) -> Result<Line> {
     match new {
         New::Single(name) => {
@@ -186,7 +191,7 @@ async fn make(directory: &Path, new: &New, machine: &Machine) -> Result<Line> {
     }
 }
 
-/// Returns the text of `locket.toml` with the key `name` of its table `[locket]` taken out.
+/// Returns the text of `locket.toml` with the key `name` removed from its table `[locket]`.
 fn unnamed(text: &str) -> String {
     let mut table = String::new();
     let mut kept = String::new();
@@ -205,11 +210,11 @@ fn unnamed(text: &str) -> String {
     kept
 }
 
-/// Writes `contents` to the new file at `path`, making the directories above it.
+/// Writes `contents` to a new file at `path`, creating its parent directories.
 ///
 /// # Errors
 ///
-/// Returns an error where a file is at `path`, or it does not write.
+/// Returns an error if a file already exists at `path`, or if writing fails.
 fn write(path: &Path, contents: &str) -> Result<()> {
     if path.exists() {
         bail!("`{}` already exists", path.display());
@@ -311,14 +316,13 @@ const FLAKE: &str = r#"{
 }
 "#;
 
-/// Writes the app `name` in the new directory `name` of the working directory of `machine`, with
-/// the WIT of WASI's and locket's packages from its release, and writes what was done to its
-/// terminal.
+/// Writes the app `name` into a new directory `name` in `machine`'s working directory, with the
+/// WIT of the WASI and locket packages from its release, and writes the result to the terminal.
 ///
 /// # Errors
 ///
-/// Returns an error where `name` is no WIT identifier, the directory exists, or a file does not
-/// read or write.
+/// Returns an error if `name` is not a WIT identifier, the directory exists, or a file cannot be
+/// read or written.
 pub(crate) fn app(machine: &Machine, name: &Name) -> Result<Exit> {
     let app = machine.working.join(name.as_str());
     let mut files = files(name)?;
@@ -341,7 +345,7 @@ pub(crate) fn app(machine: &Machine, name: &Name) -> Result<Exit> {
     Ok(Exit::Converged)
 }
 
-/// Returns each file of the app `name`, by its path in the app.
+/// Returns each file of the app `name`, keyed by its path in the app.
 fn files(name: &Name) -> Result<Vec<(String, String)>> {
     let name = name.as_str();
     ensure!(
@@ -359,9 +363,9 @@ fn files(name: &Name) -> Result<Vec<(String, String)>> {
     ])
 }
 
-/// Returns each file of WASI's and locket's packages the release's components resolve against,
-/// by its path under `deps/`: each `deps/*.wit`, and each `*.wit` of a directory of `deps/`, whose
-/// package is of `wasi:` or `locket:`.
+/// Returns each file of the WASI and locket packages that the release's components resolve
+/// against, keyed by its path under `deps/`. These are each `deps/*.wit`, and each `*.wit` in a
+/// directory of `deps/`, whose package is in `wasi:` or `locket:`.
 fn packages(release: &Release) -> Result<BTreeMap<String, String>> {
     let mut packages = BTreeMap::new();
     let components = std::fs::read_dir(&release.components)
@@ -387,8 +391,8 @@ fn packages(release: &Release) -> Result<BTreeMap<String, String>> {
     Ok(packages)
 }
 
-/// Returns each WIT file of the package at `path` of `deps/`, by its path under `deps/`: the
-/// file itself, or each `*.wit` of the directory.
+/// Returns each WIT file of the package at `path` in `deps/`, keyed by its path under `deps/`:
+/// the file itself, or each `*.wit` in the directory.
 fn package(path: &Path) -> Result<Vec<(String, String)>> {
     let name = path
         .file_name()

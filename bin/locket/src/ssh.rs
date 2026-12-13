@@ -1,9 +1,10 @@
-//! `ssh`: a shell on a host, through the host's `ssh`, which runs `sshd -i` per session.
+//! `ssh` opens a shell on a host through the host's `ssh` component, which runs `sshd -i` for
+//! each session.
 //!
-//! The operator's kernel runs no component and keeps its blob store in memory; it reaches the
-//! host at the endpoint id the key derives for the host's name, and reads no log. The session's
-//! keys derive from the key, so no client file is written. The session attaches the process's
-//! own terminal.
+//! The operator's kernel runs no components and keeps its blob store in memory. It connects to
+//! the host at the endpoint id derived from the key for the host's name, and reads no log. The
+//! session's keys are derived from the key, so no client file is written. The session attaches
+//! to the terminal of the current process.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -20,18 +21,18 @@ use tokio_util::io::{ReaderStream, StreamReader};
 use crate::operator::{Operator, Within};
 use crate::{Exit, HostRef, Machine, key};
 
-/// The bytes the session's input holds before its writer waits.
+/// The number of bytes the session's input buffers before its writer waits.
 const BUFFER: usize = 64 * 1024;
 
-/// Opens a shell, or runs `argv`, on the host `target` names, `[USER@][LOCKET/]HOST`, of the
-/// locket `within` reaches from `machine`, as the user it names or else the machine's; returns
-/// the session's exit status. The operator's kernel sends the host's `ssh` the request [`Open`],
-/// and SSH is spoken over the stream it answers.
+/// Opens a shell, or runs `argv`, on the host named by `target` (`[USER@][LOCKET/]HOST`) in the
+/// locket that `within` reaches from `machine`. The session runs as the user named in `target`,
+/// otherwise as the machine's user. Returns the session's exit status. The operator's kernel
+/// sends the request [`Open`] to the host's `ssh`, and SSH runs over the stream in the response.
 ///
 /// # Errors
 ///
-/// Returns an error where `target` is no host, and the errors of the key, the kernel, the request
-/// and the session.
+/// Returns an error if `target` is not a host, or if reading the key, starting the kernel, the
+/// request or the session fails.
 pub(crate) async fn ssh(
     machine: &Machine,
     within: &Within,

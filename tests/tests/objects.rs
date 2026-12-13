@@ -1,5 +1,5 @@
-//! Objects: content kept by its hash on the hosts of the role `object`, named by an event of its
-//! container, read in ranges, and kept while the log names it.
+//! Objects: content stored by its hash on the hosts with the role `object`, named by an event in
+//! its container, read in ranges, and kept while the log references it.
 
 use std::assert_matches;
 use std::time::Duration;
@@ -18,8 +18,8 @@ use tests::guests::test::probe::probe::{
 };
 use tests::{Exit, LOCKET, Sim, Verb, each_seed};
 
-/// A locket of two hosts of the role `object`: `cloud`, which holds the log, and `guest`, which
-/// builds.
+/// A locket of two hosts with the role `object`: `cloud`, which stores the log, and `guest`,
+/// which builds.
 const OBJECTS: &str = r#"
 [locket]
 name = "test"
@@ -37,7 +37,7 @@ modules = ["base"]
 users = []
 "#;
 
-/// A locket of one host, `cloud`, which builds and is of the roles `log` and `object`.
+/// A locket of one host, `cloud`, which builds and has the roles `log` and `object`.
 const ALONE: &str = r#"
 [locket]
 name = "test"
@@ -49,8 +49,8 @@ modules = ["base"]
 users = []
 "#;
 
-/// The canonical locket whose `cloud` keeps its objects in the bucket `objects` of the stand-in
-/// Google Cloud's account `acme`, and whose relay issues `object`'s tokens.
+/// The canonical locket in which `cloud` stores its objects in the bucket `objects` of the
+/// account `acme` in the Google Cloud stand-in, and the relay issues the tokens for `object`.
 const BUCKETED: &str = r#"
 [locket]
 name = "test"
@@ -82,14 +82,14 @@ hosts = ["cloud"]
 hostnames = ["example.org"]
 "#;
 
-/// [`BUCKETED`]'s account `acme`: the project makes the buckets of hosts' services in
-/// `australia-southeast1`.
+/// The file of [`BUCKETED`]'s account `acme`: the project creates the buckets for hosts'
+/// services in `australia-southeast1`.
 const BUCKETS: &str = "[buckets]\nlocation = \"australia-southeast1\"\n";
 
 /// The native component that serves objects, `schema::native::OBJECT`.
 const OBJECT: Name = Name::from_static(schema::native::OBJECT);
 
-/// The container the probe is granted: a topic of the log.
+/// The container the probe is granted, which is a topic of the log.
 const FILES: TopicName = TopicName::from_static("test:files@1");
 
 /// A container no component is granted.
@@ -98,14 +98,15 @@ const OTHER: TopicName = TopicName::from_static("test:other@1");
 /// An object's content.
 const OLD: &[u8] = b"content";
 
-/// Another content, of [`OLD`]'s length.
+/// Different content with the same length as [`OLD`].
 const NEW: &[u8] = b"changed";
 
-/// How often an `object` host brings its store to what the log names: `object`'s `COLLECT`.
+/// How often an `object` host reconciles its store with the objects the log references:
+/// `object`'s `COLLECT`.
 const COLLECT: Duration = Duration::from_hours(1);
 
-/// Starts the locket `locket` states with the app `probe` on `host`, granted the container
-/// [`FILES`] as `mode`, which it states; returns the simulation and the probe.
+/// Starts the locket configured by `locket` with the app `probe` on `host`, which declares the
+/// container [`FILES`] and is granted it as `mode`. Returns the simulation and the probe.
 async fn probed(locket: &str, host: Name, mode: Mode) -> (Sim, Placement) {
     let mode = match mode {
         Mode::Read => "read",
@@ -137,14 +138,14 @@ fn object(host: Name) -> Placement {
     }
 }
 
-/// Returns whether the store of `host`'s objects holds the content of `hash`, by the store's own
-/// key of it.
+/// Returns whether `host`'s object store contains the content of `hash`, looked up by the
+/// store's key for it.
 async fn stored(sim: &Sim, host: &Name, hash: &Hash) -> bool {
     let key = object_store::path::Path::from(schema::object::key(hash));
     sim.host(host).objects().head(&key).await.is_ok()
 }
 
-/// Returns the id of the object `name` of [`FILES`].
+/// Returns the id of the object `name` in [`FILES`].
 fn id(name: &str) -> ObjectId {
     ObjectId {
         container: FILES.to_string(),
@@ -152,7 +153,8 @@ fn id(name: &str) -> ObjectId {
     }
 }
 
-/// Returns the probe's request to write `content` as the object `name` of [`FILES`], finished.
+/// Returns the probe's request to write `content` as the object `name` in [`FILES`], marked
+/// finished.
 fn write(name: &str, content: &[u8]) -> WriteObject {
     WriteObject {
         id: id(name),
@@ -161,7 +163,7 @@ fn write(name: &str, content: &[u8]) -> WriteObject {
     }
 }
 
-/// Returns the probe's request to read the object `name` of [`FILES`] whole.
+/// Returns the probe's request to read the whole object `name` in [`FILES`].
 fn read(name: &str) -> ReadObject {
     ReadObject {
         id: id(name),

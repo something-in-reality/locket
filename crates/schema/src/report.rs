@@ -3,8 +3,8 @@
 use std::error::Error;
 use std::fmt;
 
-/// An error and each of its sources, written on one line, each joined to the next by `: `, as
-/// `std::error::Report` writes them and anyhow's `{:#}` does: the form a log line or a record takes.
+/// An error and each of its sources, written on one line and separated by `: `, in the same form
+/// as `std::error::Report` and anyhow's `{:#}`. This is the form used in log lines and records.
 ///
 /// # Examples
 ///
@@ -43,7 +43,7 @@ impl<E: Error> fmt::Display for Report<E> {
 }
 
 impl<E: Error> fmt::Debug for Report<E> {
-    /// Writes what [`Display`](fmt::Display) writes, so `{:?}` shows the chain too.
+    /// Writes the same output as [`Display`](fmt::Display), so `{:?}` also shows the chain.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
     }

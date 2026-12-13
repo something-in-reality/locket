@@ -18,11 +18,12 @@ use tokio::task::JoinSet;
 use crate::error::{Error, Result};
 use crate::keys::ClientKeys;
 
-/// The interval of keepalives while the host sends nothing, OpenSSH's `ServerAliveInterval`:
-/// nothing else ends a session with a guest that was reset.
+/// The interval between keepalives while the host sends nothing, OpenSSH's
+/// `ServerAliveInterval`. Keepalives are the only way a session with a guest that was reset ends.
 const ALIVE: Duration = Duration::from_secs(15);
 
-/// The keepalives left unanswered that end a session, OpenSSH's `ServerAliveCountMax`.
+/// The number of unanswered keepalives after which a session ends, OpenSSH's
+/// `ServerAliveCountMax`.
 const ALIVE_MAX: usize = 3;
 
 /// The extended data type of standard error (RFC 4254, section 5.2).
@@ -34,12 +35,13 @@ const VDISABLE: u8 = if cfg!(target_os = "macos") { 0xff } else { 0 };
 /// The value of a disabled control character in SSH's terminal modes (RFC 4254, section 8).
 const SSH_VDISABLE: u32 = 255;
 
-/// An SSH connection to a host's sshd, as one of its users.
+/// An SSH connection to a host's sshd, authenticated as one of the host's users.
 ///
-/// [`Session::connect`] speaks SSH over any stream to the host's sshd: a session opened through
-/// the kernels, or a guest's channel from its hypervisor. It accepts the host key the host's seed
-/// derives and no other, and authenticates with the user key the seed derives, which the host's
-/// sshd authorizes for each user, so it reads no `known_hosts`, agent or key file.
+/// [`Session::connect`] speaks SSH over any stream to the host's sshd, such as a session opened
+/// through the kernels or a guest's channel from its hypervisor. It accepts only the host key
+/// derived from the host's seed, and authenticates with the user key derived from the seed, which
+/// the host's sshd authorizes for each user. It therefore reads no `known_hosts`, agent or key
+/// file.
 ///
 /// # Examples
 ///
@@ -99,11 +101,11 @@ impl Session {
         Ok(Session { handle })
     }
 
-    /// Runs `argv` on the host, or the user's login shell when it is empty, with `stdin`,
+    /// Runs `argv` on the host, or the user's login shell if `argv` is empty, with `stdin`,
     /// `stdout` and `stderr` as its standard streams, and returns how it exited.
     ///
     /// Each word of `argv` is quoted, so the user's shell on the host runs `argv` as given. The
-    /// end of `stdin` ends the command's input; the streams carry bytes as they are.
+    /// end of `stdin` closes the command's input. The streams carry bytes unchanged.
     ///
     /// # Errors
     ///
@@ -117,18 +119,18 @@ impl Session {
     ) -> Result<Exit> {
         let channel = self.channel().await?;
         start(&channel, argv).await?;
-        // No control is sent: the sender is dropped.
+        // No control is sent, so the sender is dropped.
         let (_, controls) = mpsc::unbounded_channel();
         relay(channel, stdin, stdout, stderr, controls).await
     }
 
-    /// Runs `argv` as [`Session::exec`] does with this process's standard streams, and returns
-    /// how it exited.
+    /// Runs `argv` like [`Session::exec`] with this process's standard streams, and returns how
+    /// it exited.
     ///
-    /// With an empty `argv` and standard input a terminal, the login shell runs in a terminal of
-    /// the host: the local terminal is in raw mode until the session ends, on every path, and
-    /// the host's follows its size. The session carries `COLORTERM`, and each SIGINT, SIGTERM,
-    /// SIGHUP and SIGQUIT this process receives is sent to the command.
+    /// If `argv` is empty and standard input is a terminal, the login shell runs in a terminal on
+    /// the host. The local terminal stays in raw mode until the session ends, on every exit path,
+    /// and the host's terminal is resized to match it. The session forwards `COLORTERM`, and each
+    /// SIGINT, SIGTERM, SIGHUP and SIGQUIT this process receives is sent to the command.
     ///
     /// # Errors
     ///
@@ -144,7 +146,7 @@ impl Session {
         let raw = if argv.is_empty() && termios::isatty(&stdin) {
             let size = termios::tcgetwinsize(&stdin).map_err(terminal)?;
             let held = termios::tcgetattr(&stdin).map_err(terminal)?;
-            // An unset `TERM` is sent empty, as OpenSSH sends it.
+            // If `TERM` is unset, it is sent empty, as OpenSSH does.
             let term = std::env::var("TERM").unwrap_or_default();
             channel
                 .request_pty(
@@ -162,7 +164,7 @@ impl Session {
             let resized = controls.clone();
             tasks.spawn(async move {
                 while changes.recv().await.is_some() {
-                    // A size that fails to read leaves the host's as it is.
+                    // If the size cannot be read, the host's terminal size is left unchanged.
                     if let Ok(size) = termios::tcgetwinsize(io::stdin())
                         && resized.send(Control::Resize(size)).is_err()
                     {
@@ -229,16 +231,17 @@ impl Session {
 /// How a command on a host exited.
 #[derive(Debug, Clone)]
 pub enum Exit {
-    /// It exited with this status.
+    /// The command exited with this status.
     Status(u32),
-    /// This signal ended it.
+    /// The command was terminated by this signal.
     Signal(Sig),
 }
 
 impl Exit {
-    /// Returns the exit code a shell reports of the command: its status, or 128 plus the
-    /// signal's number on this platform; 255, as OpenSSH's `ssh` exits without a status, for a
-    /// status beyond a byte or a signal this platform does not number.
+    /// Returns the exit code a shell reports for the command: its status, or 128 plus the
+    /// signal's number on this platform. Returns 255, the code OpenSSH's `ssh` exits with when
+    /// there is no status, for a status that does not fit in a byte or a signal that has no
+    /// number on this platform.
     pub fn code(&self) -> u8 {
         match self {
             Exit::Status(status) => u8::try_from(*status).unwrap_or(u8::MAX),
@@ -249,7 +252,7 @@ impl Exit {
     }
 }
 
-/// Returns this platform's signal of `sig`, named as RFC 4254 names it.
+/// Returns this platform's signal for `sig`, a signal named as in RFC 4254.
 fn number(sig: &Sig) -> Option<Signal> {
     Some(match sig {
         Sig::ABRT => Signal::ABORT,
@@ -269,7 +272,8 @@ fn number(sig: &Sig) -> Option<Signal> {
     })
 }
 
-/// Returns the configuration of a session: its keepalives, with russh's algorithms.
+/// Returns the configuration of a session: the keepalive settings, with russh's default
+/// algorithms.
 fn config() -> client::Config {
     client::Config {
         keepalive_interval: Some(ALIVE),
@@ -278,7 +282,7 @@ fn config() -> client::Config {
     }
 }
 
-/// The client's handler: it accepts the host key it holds and no other.
+/// The client's handler, which accepts only the host key it contains.
 struct HostKey(PublicKey);
 
 impl client::Handler for HostKey {
@@ -295,7 +299,7 @@ impl client::Handler for HostKey {
     }
 }
 
-/// What a session sends its command besides input.
+/// A message a session sends to its command, other than input.
 #[derive(Debug)]
 enum Control {
     /// A signal for the command.
@@ -304,8 +308,8 @@ enum Control {
     Resize(Winsize),
 }
 
-/// Asks the host to run `argv` on `channel`, or the login shell when it is empty, quoting each
-/// word for the user's shell.
+/// Requests that the host run `argv` on `channel`, or the login shell if `argv` is empty, with
+/// each word quoted for the user's shell.
 async fn start(channel: &Channel<Msg>, argv: &[String]) -> Result<()> {
     let started = if argv.is_empty() {
         channel.request_shell(true).await
@@ -316,11 +320,12 @@ async fn start(channel: &Channel<Msg>, argv: &[String]) -> Result<()> {
     started.map_err(Error::Session)
 }
 
-/// Carries `stdin` to the command on `channel`, its output to `stdout` and `stderr`, and each of
-/// `controls`, until the host closes the channel, and returns how the command exited.
+/// Copies `stdin` and each of `controls` to the command on `channel`, and the command's output to
+/// `stdout` and `stderr`, until the host closes the channel. Returns how the command exited.
 ///
-/// The end of `stdin` sends the command's end of input. An input that fails to read or to send
-/// ends the input as its end does, as when the command exits before reading it all.
+/// The end of `stdin` sends end of input to the command. If reading or sending the input fails,
+/// for example because the command exited before reading all of it, the input is closed as if it
+/// had ended.
 async fn relay(
     channel: Channel<Msg>,
     mut stdin: impl AsyncRead + Unpin,
@@ -340,7 +345,7 @@ async fn relay(
     loop {
         tokio::select! {
             biased;
-            // A failed input ends the input, as its end does.
+            // A failed input closes the input, as its end does.
             _ = &mut sent, if sending => sending = false,
             control = controls.recv(), if controlling => match control {
                 Some(Control::Signal(sig)) => write.signal(sig).await.map_err(Error::Session)?,
@@ -375,19 +380,19 @@ async fn relay(
     exit.ok_or(Error::Closed)
 }
 
-/// Writes `data` to `output` and flushes it, so a terminal shows it at once.
+/// Writes `data` to `output` and flushes it, so a terminal displays it immediately.
 async fn write_all(output: &mut (impl AsyncWrite + Unpin), data: &[u8]) -> Result<()> {
     output.write_all(data).await.map_err(Error::Terminal)?;
     output.flush().await.map_err(Error::Terminal)
 }
 
-/// Returns `error` of the local terminal as [`Error::Terminal`].
+/// Returns `error`, an error of the local terminal, as [`Error::Terminal`].
 fn terminal(error: impl Into<io::Error>) -> Error {
     Error::Terminal(error.into())
 }
 
-/// Returns the control characters of `held`, the local terminal's modes, as SSH's terminal modes,
-/// as OpenSSH sends them with a terminal's request.
+/// Returns the control characters of `held`, the local terminal's modes, encoded as SSH terminal
+/// modes, in the form OpenSSH sends them with a terminal request.
 fn modes(held: &Termios) -> Vec<(Pty, u32)> {
     [
         (Pty::VINTR, SpecialCodeIndex::VINTR),
@@ -419,13 +424,13 @@ fn control(code: u8) -> u32 {
     }
 }
 
-/// The local terminal in raw mode, restored to the modes it held when dropped.
+/// The local terminal in raw mode. Dropping it restores the terminal's previous modes.
 struct Raw {
     held: Termios,
 }
 
 impl Raw {
-    /// Puts standard input's terminal, which holds `held`, in raw mode.
+    /// Puts the terminal on standard input, whose current modes are `held`, in raw mode.
     fn enter(held: Termios) -> Result<Raw> {
         let mut raw = held.clone();
         raw.make_raw();
@@ -436,14 +441,14 @@ impl Raw {
 
 impl Drop for Raw {
     fn drop(&mut self) {
-        // A terminal that fails to restore has gone, and holds no mode to restore.
+        // If restoring fails, the terminal is gone and has no modes to restore.
         let _ = termios::tcsetattr(io::stdin(), OptionalActions::Drain, &self.held);
     }
 }
 
-/// Returns a stream of what `input` yields, read on a thread of its own and carried through a
-/// socket pair. A blocking read is never cancelled: the thread waits on `input`, and the process
-/// exits while `input` stays open. The stream ends with `input`.
+/// Returns a stream of the bytes read from `input`, which is read on a separate thread and copied
+/// through a socket pair. A blocking read is never cancelled: the thread waits on `input`, and the
+/// process can exit while `input` is still open. The stream ends when `input` ends.
 fn threaded(mut input: impl io::Read + Send + 'static) -> io::Result<UnixStream> {
     let (mut writer, reader) = std::os::unix::net::UnixStream::pair()?;
     std::thread::spawn(move || io::copy(&mut input, &mut writer));

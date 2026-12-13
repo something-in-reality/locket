@@ -1,8 +1,8 @@
-//! `api`: the proofs of `verify:proofs@1` over an axum [`Router`].
+//! `api`: serves the proofs of `verify:proofs@1` through an axum [`Router`].
 //!
 //! `run` folds the topic into the instance's table of proofs for as long as the instance runs.
-//! `/proof/{workload}` answers the steps of the workload's proof from the table: `404` where it
-//! has none, and `503` until the table holds the topic as it stood.
+//! `/proof/{workload}` responds with the number of steps in the workload's proof from the table,
+//! `404` if the workload has no proof, and `503` until the table has caught up with the topic.
 
 use std::convert::Infallible;
 use std::sync::LazyLock;
@@ -22,12 +22,12 @@ use verify::Proof;
 use wasip3::http::types::{ErrorCode, Request, Response};
 use wasip3::http_compat::{http_from_wasi_request, http_into_wasi_response};
 
-/// Returns the router of the component's paths.
+/// Returns the router for the component's paths.
 pub fn router() -> Router {
     Router::new().route("/proof/{workload}", get(steps))
 }
 
-/// Answers the steps of `workload`'s proof.
+/// Responds with the number of steps in `workload`'s proof.
 async fn steps(Path(workload): Path<String>) -> std::result::Result<String, StatusCode> {
     match proof(&workload) {
         Ok(Some(proof)) => Ok(format!("{}\n", proof.steps)),
@@ -39,11 +39,11 @@ async fn steps(Path(workload): Path<String>) -> std::result::Result<String, Stat
 /// The proofs of `verify:proofs@1`, as `run` last folded them.
 static PROOFS: LazyLock<Mutex<Table<Proof>>> = LazyLock::new(Mutex::default);
 
-/// Returns `workload`'s proof, where it has one.
+/// Returns `workload`'s proof, if it has one.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Retry`] until the table holds the topic as it stood.
+/// Returns [`Error::Retry`] until the table has caught up with the topic.
 fn proof(workload: &str) -> Result<Option<Proof>> {
     let proofs = PROOFS.lock();
     if !proofs.caught_up() {
@@ -65,7 +65,7 @@ async fn follow() -> Result<Infallible> {
     }
 }
 
-/// The component: it exports `wasi:cli/run` and `wasi:http/handler`.
+/// The component, which exports `wasi:cli/run` and `wasi:http/handler`.
 struct Api;
 
 impl run::Guest for Api {
@@ -83,7 +83,7 @@ impl handler::Guest for Api {
     }
 }
 
-/// wit-bindgen's bindings of the world in `world.wit`, and the exports of [`Api`].
+/// The wit-bindgen bindings for the world in `world.wit`, and the exports of [`Api`].
 mod bindings {
     #![allow(unsafe_code)]
 

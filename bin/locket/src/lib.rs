@@ -1,15 +1,15 @@
-//! The `locket` command: the operator, with a person in front of it.
+//! The `locket` command, the operator's interactive interface.
 //!
 //! [`run`] runs the command a person types, [`Arguments`], on a [`Machine`], and returns how it
-//! ended. Everything outside the process is the machine's: its programs (`nix`, `nix-store`,
-//! `sudo`), its directories and the key's file, the operator's kernel with the network and clock
-//! it reaches, and the [`Terminal`]. [`Machine::this`] is the machine this process runs on.
+//! ended. Everything outside the process belongs to the machine: its programs (`nix`,
+//! `nix-store`, `sudo`), its directories and the key file, the operator's kernel with its network
+//! and clock, and the [`Terminal`]. [`Machine::this`] returns the machine this process runs on.
 //!
-//! `status`, `logs` and `ssh` reach the locket this machine is a host of, by the host file its
-//! system installs. Every other command of a locket runs among its files: in the working
-//! directory or the nearest directory above it that holds them. `-C` names the files' directory,
-//! and every command then reads them, so a machine that is no host, or a locket of a chain other
-//! than this machine's, is reached by its files.
+//! `status`, `logs` and `ssh` connect to the locket that this machine is a host of, using the
+//! host file installed by its system. Every other command runs in a locket's files: in the
+//! working directory, or the nearest ancestor directory that contains them. `-C` sets the files'
+//! directory, and every command then reads those files. This is how to reach a locket from a
+//! machine that is not a host, or a locket in a chain other than the one this machine belongs to.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -177,13 +177,13 @@ pub enum KeyAction {
     },
 }
 
-/// Runs the command `arguments` states on `machine`, writing what a person reads to its
+/// Runs the command given by `arguments` on `machine`, writing its output to the machine's
 /// terminal.
 ///
 /// # Errors
 ///
-/// Returns a [`Refusal`] where the command refuses before anything outside the locket changes,
-/// and the errors of the key, the files, nix, the operator's kernel and the terminal.
+/// Returns a [`Refusal`] if the command is rejected before anything outside the locket changes,
+/// and an error if the key, the files, nix, the operator's kernel or the terminal fails.
 pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit> {
     let within = Within::new(arguments.directory, &machine.working);
     let mut out = machine.terminal.out();
@@ -241,11 +241,11 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
     }
 }
 
-/// A host as a command names it: `[LOCKET/]HOST`, its locket named where the directory is a
-/// chain whose lockets state hosts of that name.
+/// A host as named on the command line: `[LOCKET/]HOST`. The locket is needed if the directory
+/// is a chain in which several lockets declare a host with that name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostRef {
-    /// The locket; the one locket the directory states where `None`.
+    /// The locket, or `None` for the only locket the directory declares.
     pub locket: Option<Name>,
     /// The host.
     pub host: Name,
@@ -279,16 +279,16 @@ impl fmt::Display for HostRef {
     }
 }
 
-/// How a command ends, as its exit code states it.
+/// How a command ended, as reported by its exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
-    /// Every host runs the declaration; nothing failed.
+    /// Every host runs the declaration and nothing failed.
     Converged,
-    /// A refusal, a build, a switch or a change failed.
+    /// The command was rejected, or a build, switch or change failed.
     Failed,
-    /// The command line was refused.
+    /// The command line was rejected.
     Usage,
-    /// Hosts are still on their way.
+    /// Some hosts have not yet finished switching.
     Unfinished,
     /// An interrupt ended the command; the hosts continue.
     Interrupted,
@@ -316,8 +316,9 @@ impl From<Exit> for ExitCode {
 }
 
 impl From<&anyhow::Error> for Exit {
-    /// Returns the exit of a command that failed with `error`: usage where it had no terminal to
-    /// ask at, unfinished where the log does not answer, else failed.
+    /// Returns the exit of a command that failed with `error`: [`Exit::Usage`] if there was no
+    /// terminal to ask for confirmation, [`Exit::Unfinished`] if the log did not respond, and
+    /// [`Exit::Failed`] otherwise.
     fn from(error: &anyhow::Error) -> Exit {
         match error.downcast_ref::<Refusal>() {
             Some(Refusal::Unasked) => Exit::Usage,

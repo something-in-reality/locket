@@ -1,7 +1,7 @@
 //! [`Entries`], the Raft log in fjall.
 //!
-//! The `entries` keyspace holds each entry by its big-endian index; the `raft` keyspace holds the
-//! vote, the id of the last purged entry, and the store's own id.
+//! The `entries` keyspace stores each entry under its big-endian index. The `raft` keyspace stores
+//! the vote, the id of the last purged entry, and the store's own id.
 
 use std::fmt::Debug;
 use std::io;
@@ -28,8 +28,8 @@ const STORE: &str = "store";
 
 /// The Raft log of a `log` host, in fjall.
 ///
-/// Every clone shares the database, so the reader [`RaftLogStorage::get_log_reader`] returns reads
-/// every entry written through the store.
+/// All clones share the database, so the reader returned by [`RaftLogStorage::get_log_reader`]
+/// sees every entry written through the store.
 #[derive(Clone)]
 pub(crate) struct Entries {
     db: Database,
@@ -38,14 +38,14 @@ pub(crate) struct Entries {
 }
 
 impl Entries {
-    /// Returns the Raft log in `db`'s `raft` and `entries` keyspaces, created where absent.
+    /// Returns the Raft log in the `raft` and `entries` keyspaces of `db`, creating them if absent.
     pub(crate) fn new(db: Database) -> fjall::Result<Entries> {
         let meta = db.keyspace("raft", KeyspaceCreateOptions::default)?;
         let entries = db.keyspace("entries", KeyspaceCreateOptions::default)?;
         Ok(Entries { db, meta, entries })
     }
 
-    /// Returns the store's id: `fresh`, stored the first time the store is opened.
+    /// Returns the store's id. The first time the store is opened, stores `fresh` as the id.
     pub(crate) fn store(&self, fresh: u128) -> io::Result<u128> {
         if let Some(store) = self.get(STORE)? {
             return Ok(store);
@@ -76,7 +76,7 @@ impl RaftLogReader<Types> for Entries {
     {
         let start = range.start_bound().map(|index| index.to_be_bytes());
         let end = range.end_bound().map(|index| index.to_be_bytes());
-        // A snapshot of the database: the writes made during the scan are not seen.
+        // Reads a snapshot of the database, so writes made during the scan are not seen.
         let mut entries = Vec::<Entry>::new();
         for item in self.db.snapshot().range(&self.entries, (start, end)) {
             let (key, value) = item.into_inner().map_err(io::Error::other)?;
@@ -147,8 +147,8 @@ impl RaftLogStorage<Types> for Entries {
         }
         // The entries are readable when this returns.
         batch.commit().map_err(io::Error::other)?;
-        // Every keyspace shares one journal: syncing it makes the entries durable, with every
-        // earlier write, such as a truncation.
+        // All keyspaces share one journal, so syncing it makes the entries durable along with
+        // every earlier write, such as a truncation.
         let db = &self.db;
         let persisted = blocking(|| db.persist(PersistMode::SyncAll).map_err(io::Error::other));
         callback.io_completed(persisted.await);
@@ -157,18 +157,18 @@ impl RaftLogStorage<Types> for Entries {
 
     async fn truncate_after(&mut self, last_log_id: Option<LogId>) -> io::Result<()> {
         let start = last_log_id.map_or(0, |log_id| log_id.index() + 1);
-        // One batch: removing entries one by one would leave a hole on a crash.
+        // Uses one batch, because removing entries one by one could leave a gap after a crash.
         let mut batch = self.db.batch();
         for item in self.entries.range(start.to_be_bytes()..) {
             batch.remove(&self.entries, item.key().map_err(io::Error::other)?);
         }
-        // A crash may bring the removed entries back, and Raft truncates them again; the next
-        // append's sync persists the truncation before the entries that replace them.
+        // A crash may restore the removed entries, and Raft then truncates them again. The sync of
+        // the next append persists the truncation before the entries that replace them.
         batch.commit().map_err(io::Error::other)
     }
 
     async fn purge(&mut self, log_id: LogId) -> io::Result<()> {
-        // Every entry up to the previous purge is removed already.
+        // Every entry up to the previous purge is already removed.
         let start = self
             .get::<LogId>(PURGED)?
             .map_or(0, |purged| purged.index() + 1);
@@ -180,13 +180,13 @@ impl RaftLogStorage<Types> for Entries {
                 batch.remove(&self.entries, item.key().map_err(io::Error::other)?);
             }
         }
-        // A crash that loses the batch brings back the entries with the previous purge, and Raft
+        // If a crash loses the batch, the entries and the previous purge id are restored, and Raft
         // purges them again.
         batch.commit().map_err(io::Error::other)
     }
 }
 
-/// Returns the index a key of the `entries` keyspace holds.
+/// Returns the index encoded in a key of the `entries` keyspace.
 fn index(key: &[u8]) -> io::Result<u64> {
     let bytes = key
         .try_into()
@@ -194,7 +194,7 @@ fn index(key: &[u8]) -> io::Result<u64> {
     Ok(u64::from_be_bytes(bytes))
 }
 
-/// Returns the error of stored data that is not what the store writes.
+/// Returns the error for stored data that does not match what the store writes.
 fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }

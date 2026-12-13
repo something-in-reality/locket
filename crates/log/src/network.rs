@@ -1,6 +1,6 @@
-//! [`Network`], Raft's RPCs between stores, carried to each store's host on the log's protocol
-//! and refused by any store but the one they are for. A snapshot's file is sent in chunks. The
-//! network tells which stores did not answer the last RPC Raft sent them.
+//! [`Network`], which carries Raft's RPCs between stores to each store's host over the log's
+//! protocol. Every store except the addressed one rejects an RPC. A snapshot's file is sent in
+//! chunks. The network reports which stores did not respond to the last RPC Raft sent them.
 
 use std::collections::BTreeSet;
 use std::os::unix::fs::FileExt;
@@ -20,14 +20,14 @@ use crate::error::Failure;
 use crate::machine::{SnapshotFile, blocking};
 use crate::wire::{AppendReply, Hosts, Request, Rpc};
 
-/// The most bytes of a snapshot's file one request carries.
+/// The maximum number of bytes of a snapshot's file that one request carries.
 const CHUNK: usize = 1 << 20;
 
-/// Makes a [`Connection`] to each store Raft sends to.
+/// Creates a [`Connection`] to each store Raft sends to.
 pub(crate) struct Network {
     /// How this host reaches the others.
     pub(crate) hosts: Hosts,
-    /// The stores Raft sends to whose last RPC had no answer.
+    /// The stores Raft sends to that did not respond to their last RPC.
     pub(crate) unreached: watch::Sender<BTreeSet<Member>>,
 }
 
@@ -57,7 +57,7 @@ impl Drop for Connection {
 }
 
 impl Connection {
-    /// Holds the target among the stores unreached unless it `answered`.
+    /// Removes the target from the unreached stores if it `answered`, otherwise adds it.
     fn answered(&self, answered: bool) {
         self.unreached.send_if_modified(|unreached| {
             if answered {
@@ -68,12 +68,12 @@ impl Connection {
         });
     }
 
-    /// Sends `rpc` to the target, and returns its answer, a `T`, within `ttl`.
+    /// Sends `rpc` to the target and returns its response, a `T`, within `ttl`.
     ///
     /// # Errors
     ///
-    /// [`Unreachable`] if the target does not answer within `ttl`, or answers with a failure or
-    /// other than a `T`.
+    /// [`Unreachable`] if the target does not respond within `ttl`, or responds with a failure or
+    /// with something other than a `T`.
     async fn call<T: DeserializeOwned>(
         &self,
         rpc: Rpc,
@@ -84,7 +84,7 @@ impl Connection {
         answer
     }
 
-    /// Sends `rpc` to the target, as [`Connection::call`] does.
+    /// Sends `rpc` to the target like [`Connection::call`], without updating the unreached stores.
     async fn send<T: DeserializeOwned>(
         &self,
         rpc: Rpc,
@@ -103,8 +103,8 @@ impl Connection {
             .map_err(|failure| unreachable(&failure.read(None)))
     }
 
-    /// Sends the file of `snapshot` as chunks of `transfer`, each within `ttl`, then the snapshot,
-    /// and returns the target's answer.
+    /// Sends the file of `snapshot` in chunks tagged with `transfer`, each within `ttl`, then sends
+    /// the snapshot, and returns the target's response.
     async fn send_snapshot(
         &self,
         vote: Vote,
@@ -193,7 +193,7 @@ impl RaftNetworkV2<Types> for Connection {
     }
 }
 
-/// Returns the error of a store that did not answer, or answered with `error`.
+/// Returns the error for a store that did not respond, or responded with `error`.
 fn unreachable(error: &(dyn std::error::Error + 'static)) -> Unreachable<Types> {
     Unreachable::from_string(error)
 }

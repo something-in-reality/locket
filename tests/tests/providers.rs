@@ -1,5 +1,5 @@
-//! Providers: each vendor's account held to what the locket states, plan then apply, a provider
-//! changing nothing it does not own.
+//! Providers: each vendor's account is kept as the locket configures it by a plan followed by an
+//! apply, and a provider changes nothing it does not own.
 
 use std::assert_matches;
 use std::collections::BTreeMap;
@@ -26,7 +26,7 @@ static GOOGLE: Name = Name::from_static("google-cloud");
 /// The provider of the owner [`OWNER`].
 static GITHUB: Name = Name::from_static("github");
 
-/// The provider of the Mac [`MAC`]'s guests, on the Mac.
+/// The provider of the guests of the Mac [`MAC`], running on the Mac.
 static HYPERVISOR: Placement = Placement {
     component: Name::from_static("hypervisor"),
     host: Name::from_static("laptop"),
@@ -35,16 +35,17 @@ static HYPERVISOR: Placement = Placement {
 /// The canonical locket's zone, `accounts/cloudflare/example.org.toml`.
 const ZONE: &str = "example.org";
 
-/// The zone's file: its setting `ssl`.
+/// The zone's file, which configures its setting `ssl`.
 const ZONE_FILE: &str = r#"settings = { ssl = "strict" }"#;
 
-/// The project's file: the dataset its cost is read from, and where its buckets are made.
+/// The project's file, which configures the dataset its cost is read from and where its buckets
+/// are created.
 const PROJECT_FILE: &str = r#"
 billing-export = "acme.billing"
 buckets = { location = "us-central1" }
 "#;
 
-/// The owner's file: its one member and its one repository.
+/// The owner's file, which lists a single member and a single repository.
 const OWNER_FILE: &str = r#"
 [members.alice]
 role = "admin"
@@ -53,17 +54,18 @@ role = "admin"
 description = "the site"
 "#;
 
-/// The Mac whose hypervisor makes guests: the canonical locket's, an account with no file.
+/// The Mac whose hypervisor creates guests. It is the canonical locket's Mac, an account with no
+/// file.
 static MAC: Name = Name::from_static("laptop");
 
-/// The Mac's guests' directory under its root, as `components/hypervisor/component.toml` states
-/// it.
+/// The directory of the Mac's guests under its root, as configured in
+/// `components/hypervisor/component.toml`.
 const GUESTS: &str = "Library/Application Support/locket/guests";
 
-/// The number of the Google stand-in's project, by which IAM names it.
+/// The project number of the Google stand-in's project, which IAM uses to name it.
 const NUMBER: &str = "123456789";
 
-/// Starts the canonical locket with an account of each provider with a file, its file written:
+/// Starts the canonical locket with the file written for each provider account that has one:
 /// the zone, the project and the owner.
 async fn providers() -> Sim {
     Sim::builder(LOCKET)

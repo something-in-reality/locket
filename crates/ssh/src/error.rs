@@ -3,16 +3,16 @@
 /// The result of an `ssh` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// What `ssh` refuses.
+/// An error returned by an `ssh` operation.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// A file sshd reads failed to write, or a key failed to encode in OpenSSH's format.
+    /// Writing a file that sshd reads failed, or encoding a key in OpenSSH's format failed.
     #[error("failed to write sshd's files")]
     Files(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// The host presented a key other than the one its seed derives.
+    /// The host presented a key other than the one derived from its seed.
     #[error("host key differs from the derived key")]
     HostKey,
-    /// The host refused the user key for the user.
+    /// The host rejected the user key for the user.
     #[error("authentication rejected for user `{user}`")]
     Refused {
         /// The user.
@@ -21,13 +21,13 @@ pub enum Error {
     /// The SSH connection failed before or after the user authenticated.
     #[error("ssh session failed")]
     Session(#[source] russh::Error),
-    /// The host refused to run the command, or the connection closed before it exited.
+    /// The host rejected the command, or the connection closed before the command exited.
     #[error("connection closed before the command exited")]
     Closed,
-    /// The local terminal or the command's output failed to read, write or set.
+    /// Reading, writing or configuring the local terminal or the command's output failed.
     #[error("failed to read or write the terminal")]
     Terminal(#[source] std::io::Error),
-    /// A command word holds a NUL byte, which no shell word can.
+    /// A command word contains a NUL byte, which a shell word cannot contain.
     #[error("failed to quote command argument")]
     Quote(#[from] shlex::QuoteError),
 }

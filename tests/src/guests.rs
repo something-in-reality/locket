@@ -1,12 +1,15 @@
-//! The values and requests of the kernel's guests' interfaces, generated from their WIT by the
-//! crate's build: each function of an interface of a guest's own package is a request, a
-//! [`schema::native::Request`] of the function's parameters, and each record, variant and enum
-//! the functions carry is a serde type of the same shape, in the module of its interface.
-//! `test:probe/probe`'s `bind` is [`test::probe::probe::Bind`]; `wasi:sockets/types`'s
-//! `error-code` is [`wasi::sockets::types::ErrorCode`].
+//! Values and requests for the interfaces of the test guests, generated from their WIT by the
+//! crate's build script.
 //!
-//! The guests are `tests/guests/*`: `probe`, which tries each import a grant governs; `prover`
-//! and `site`, which link and stream; `run`, a `wasi:cli/run`; and `web`, a `wasi:http/handler`.
+//! Each function in an interface of a guest's own package becomes a request: a
+//! [`schema::native::Request`] whose fields are the function's parameters. Each record, variant
+//! and enum used by those functions becomes a serde type of the same shape, in the module for its
+//! interface. For example, `bind` in `test:probe/probe` is [`test::probe::probe::Bind`], and
+//! `error-code` in `wasi:sockets/types` is [`wasi::sockets::types::ErrorCode`].
+//!
+//! The guests are in `tests/guests/*`: `probe` tries each import that a grant controls; `prover`
+//! and `site` link and stream; `run` exports `wasi:cli/run`; and `web` exports
+//! `wasi:http/handler`.
 
 #![allow(
     clippy::all,

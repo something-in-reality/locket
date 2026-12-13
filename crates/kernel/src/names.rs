@@ -1,15 +1,16 @@
-//! The names of the interfaces of WASI a component imports and exports.
+//! Functions on the names of the WASI interfaces a component imports and exports.
 
-/// Returns whether `name` is the WASI interface `interface` at any version: whether
+/// Returns whether `name` is the WASI interface `interface` at any version. For example,
 /// `wasi:http/handler@0.3.0` is `wasi:http/handler`.
 pub(crate) fn is(name: &str, interface: &str) -> bool {
     name.strip_prefix(interface)
         .is_some_and(|version| version.starts_with('@'))
 }
 
-/// Returns whether `name` is an interface of a package of WASI the kernel serves to every
-/// component with no grant, at any version: `wasi:cli`, `wasi:clocks`, `wasi:random`. A
-/// component's language runtime imports them beside its world, and they reach nothing outside it.
+/// Returns whether `name` is an interface, at any version, of a WASI package that the kernel
+/// provides to every component without a grant: `wasi:cli`, `wasi:clocks` and `wasi:random`. A
+/// component's language runtime imports these in addition to its world, and they give no access
+/// to anything outside the component.
 pub(crate) fn ungranted(name: &str) -> bool {
     ["wasi:cli/", "wasi:clocks/", "wasi:random/"]
         .iter()

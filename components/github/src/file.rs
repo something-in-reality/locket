@@ -1,4 +1,4 @@
-//! An owner's file, `accounts/github/<login>.toml`, the things it states, and the plan.
+//! An owner's file, `accounts/github/<login>.toml`, the things it declares, and the plan.
 //!
 //! ```toml
 //! [organization]
@@ -17,19 +17,20 @@
 //! archived = true          # a repository's own table alone archives it
 //! ```
 //!
-//! Each thing's state is the fields the file states of it, by GitHub's names; a field the file
-//! leaves out is GitHub's.
+//! The state of each thing is the fields the file configures for it, with GitHub's field names.
+//! A field the file omits keeps GitHub's value.
 //!
-//! | Resource | Name | Where the file states its table and not the thing |
+//! | Resource | Name | If the file declares the table but not the thing |
 //! |---|---|---|
-//! | `organization` | the owner's login | exists with its owner: never made or deleted |
+//! | `organization` | the owner's login | exists with the owner: never created or deleted |
 //! | `member` | the user's login | deleted |
 //! | `repository` | the repository's name | deleted |
 //!
-//! A table the file leaves out is neither read nor changed. A login or a repository's name is the
-//! same in any case. A repository is archived where its own table states `archived = true`, and
-//! unarchived where it states `archived = false` or leaves the field out. An archived repository
-//! is read-only: one the file states archived is compared by its `archived` alone.
+//! A table the file omits is neither read nor changed. Logins and repository names are compared
+//! case-insensitively. A repository is archived if its own table sets `archived = true`, and
+//! unarchived if it sets `archived = false` or omits the field. An archived repository is
+//! read-only, so a repository the file declares archived is compared by its `archived` field
+//! only.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -52,7 +53,7 @@ pub(crate) const REPOSITORY: &str = "repository";
 /// The field of a repository that archives it.
 pub(crate) const ARCHIVED: &str = "archived";
 
-/// The field of a repository that states who can see it.
+/// The field of a repository that specifies who can see it.
 pub(crate) const VISIBILITY: &str = "visibility";
 
 /// An owner's file.
@@ -77,7 +78,7 @@ impl FromStr for File {
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] naming what the grammar refuses.
+    /// [`Error::Reject`] naming the part of the text that the grammar rejects.
     fn from_str(text: &str) -> Result<File> {
         let file: File = toml::from_str(text)
             .map_err(|error| Error::Reject(format!("invalid owner file: {error}")))?;
@@ -92,18 +93,19 @@ impl FromStr for File {
     }
 }
 
-/// The tables an owner's file states whole: what it does not list of one is not the locket's.
+/// The tables an owner's file declares in full. An entry missing from such a table does not
+/// belong to the locket.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Tables {
-    /// Whether the file states the organization's members.
+    /// Whether the file declares the organization's members.
     pub(crate) members: bool,
-    /// Whether the file states the owner's repositories.
+    /// Whether the file declares the owner's repositories.
     pub(crate) repositories: bool,
 }
 
 impl File {
-    /// Returns the things the file states of the owner `login`: its organization, each member,
-    /// and each repository with its own settings over the shared ones.
+    /// Returns the things the file declares for the owner `login`: its organization, each member,
+    /// and each repository with its own settings overriding the shared ones.
     pub(crate) fn stated(&self, login: &str) -> Vec<Resource> {
         let organization = (self.organization.iter())
             .map(|organization| resource(ORGANIZATION, login, &fields(organization)));
@@ -116,7 +118,7 @@ impl File {
         organization.chain(members).chain(repositories).collect()
     }
 
-    /// Returns the tables the file states.
+    /// Returns the tables the file declares.
     pub(crate) fn tables(&self) -> Tables {
         Tables {
             members: self.members.is_some(),
@@ -124,18 +126,18 @@ impl File {
         }
     }
 
-    /// Returns whether the file states what an organization alone holds.
+    /// Returns whether the file configures anything that only an organization has.
     pub(crate) fn is_organization(&self) -> bool {
         self.organization.is_some() || self.members.is_some()
     }
 }
 
-/// Returns the fields of a thing as the file states them, as the JSON of its state.
+/// Returns the fields of a thing, as the file configures them, as the JSON of its state.
 fn fields<T: Serialize>(fields: &T) -> Value {
     serde_json::to_value(fields).expect("a thing's fields serialize")
 }
 
-/// `[organization]`: the fields of an organization locket sets, by GitHub's names.
+/// `[organization]`: the fields of an organization that locket sets, with GitHub's names.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Organization {
@@ -172,7 +174,7 @@ pub(crate) enum Role {
 }
 
 impl Role {
-    /// Returns the role's name, as GitHub names it: `member`, `admin`.
+    /// Returns GitHub's name for the role: `member` or `admin`.
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Role::Member => "member",
@@ -201,7 +203,7 @@ pub(crate) enum Visibility {
     Internal,
 }
 
-/// The fields of a repository locket sets, by GitHub's names.
+/// The fields of a repository that locket sets, with GitHub's names.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Repository {
@@ -220,8 +222,8 @@ pub(crate) struct Repository {
 }
 
 impl Repository {
-    /// Returns these settings over `shared`: each field this holds, else the field `shared`
-    /// holds; and `archived` as this states it, `false` where it does not.
+    /// Returns these settings overlaid on `shared`: each field set here, otherwise the field from
+    /// `shared`. `archived` is taken from these settings only, and is `false` if not set.
     fn over(&self, shared: &Repository) -> Repository {
         Repository {
             description: self
@@ -237,32 +239,33 @@ impl Repository {
     }
 }
 
-/// What an owner holds of the tables its file states.
+/// The owner's current contents of the tables its file declares.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Held {
-    /// The organization's settings, where the file states them.
+    /// The organization's settings, if the file configures them.
     pub(crate) organization: Option<Value>,
-    /// Each member and its role, where the file states the members.
+    /// Each member and its role, if the file declares the members.
     pub(crate) members: Vec<(String, Role)>,
-    /// Each repository and its settings, where the file states the repositories.
+    /// Each repository and its settings, if the file declares the repositories.
     pub(crate) repositories: Vec<(String, Value)>,
 }
 
-/// Returns whether `stated` lists the thing of `kind` named `name` in any case.
+/// Returns whether `stated` lists the thing of `kind` named `name`, ignoring case.
 fn listed(stated: &[Resource], kind: &str, name: &str) -> bool {
     stated
         .iter()
         .any(|thing| thing.kind == kind && thing.name.eq_ignore_ascii_case(name))
 }
 
-/// Returns whether `value` states its repository archived.
+/// Returns whether `value` marks its repository as archived.
 fn archived(value: &Value) -> bool {
     value[ARCHIVED] == json!(true)
 }
 
-/// Returns what an owner holding `held` holds of `stated`, the things its file states, whose
-/// tables are `tables`: each stated thing it holds, by the name the file states it in, and each
-/// member or repository a stated table does not list.
+/// Returns the things that currently exist for an owner whose current contents are `held`, given
+/// `stated`, the things its file declares, and `tables`, the tables it declares. The result
+/// contains each declared thing that exists, under the name the file uses, and each member or
+/// repository missing from a declared table.
 pub(crate) fn holds(stated: &[Resource], tables: Tables, held: &Held) -> Vec<Resource> {
     let mut holds = Vec::new();
     for thing in stated {
@@ -294,9 +297,10 @@ pub(crate) fn holds(stated: &[Resource], tables: Tables, held: &Held) -> Vec<Res
     holds
 }
 
-/// Returns `held` as `stated`, the thing the file states of its name, reads it: a repository held
-/// archived that the file states archived by its `archived` alone, so as stated; any other thing
-/// by the fields the file states ([`read`]).
+/// Returns `held` as read through `stated`, the thing the file declares under the same name. A
+/// repository that is archived and that the file declares archived is compared by its `archived`
+/// field only, so `stated` is returned. Any other thing is read by the fields the file configures
+/// ([`read`]).
 pub(crate) fn as_stated(held: &Resource, stated: &Resource) -> Resource {
     let stated_archived = |thing: &Resource| state(thing).is_ok_and(|value| archived(&value));
     if held.kind == REPOSITORY && stated_archived(held) && stated_archived(stated) {

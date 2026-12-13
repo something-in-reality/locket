@@ -1,17 +1,18 @@
-//! What locket signs, logs and sends.
+//! The types that locket signs, logs and sends.
 //!
-//! The [`Declaration`](declaration::Declaration) and the routes it derives; the [`TopicName`]s of the
-//! log and what each [`Retention`]s; the [`Principal`] of a request; the [`Event`]s of locket's topics
-//! ([`certificate`], [`kernel`], [`log`], [`nix`], [`object`]); the requests native components send
-//! each other ([`native`], [`ssh`]), and what two kernels send to carry them ([`wire`]); and the
-//! values of the providers' interfaces ([`provider`]).
-//! Each is postcard on the wire and at rest, and a test beside each pins its [`schema_hash`].
+//! This crate defines the [`Declaration`](declaration::Declaration) and the routes derived from it;
+//! the [`TopicName`]s of the log and the [`Retention`] of each; the [`Principal`] of a request; the
+//! [`Event`]s of locket's topics ([`certificate`], [`kernel`], [`log`], [`nix`], [`object`]); the
+//! requests that native components send each other ([`native`], [`ssh`]), and the messages two
+//! kernels exchange to carry them ([`wire`]); and the values of the provider interfaces
+//! ([`provider`]). Each is encoded as postcard on the wire and at rest, and a test next to each
+//! pins its [`schema_hash`].
 //!
-//! The [`Name`]s of lockets, hosts and components, and the ids and seeds the declaration is
-//! signed with and its settings sealed to, are [`identity`]'s.
+//! The [`Name`]s of lockets, hosts and components, and the ids and seeds that sign the
+//! declaration and seal its settings, are defined in [`identity`].
 //!
-//! A request's [`Error`] is `retry` or `reject`, its text an error's sources written on one line
-//! by [`Report`].
+//! A request's [`Error`] is `retry` or `reject`, and its text is the chain of an error's sources
+//! written on one line by [`Report`].
 
 use std::fmt;
 use std::str::FromStr;
@@ -27,7 +28,7 @@ pub use topic::{Retention, TopicName};
 
 use declaration::{Declaration, Signed};
 
-/// Returns each type's name and [`schema_hash`], one line each, for a test to pin.
+/// Returns the name and [`schema_hash`] of each type, one per line, for a test to pin.
 #[cfg(test)]
 macro_rules! schemas {
     ($($ty:ty),* $(,)?) => {{
@@ -56,22 +57,22 @@ pub mod test;
 mod topic;
 pub mod wire;
 
-/// The interfaces locket names, each as a world names it, with its version.
+/// The interfaces that locket uses, each as a world names it, with its version.
 pub mod interface {
-    /// `wasi:http/handler`: a component that imports it is at the edge, and one that exports it
-    /// serves names.
+    /// `wasi:http/handler`: a component that imports it is at the edge, and a component that
+    /// exports it serves names.
     pub const HTTP_HANDLER: &str = "wasi:http/handler@0.3.2";
-    /// `locket:log/log`: the log's two verbs, `append` and `subscribe`. Its exporter is the log.
+    /// `locket:log/log`: the log's two operations, `append` and `subscribe`. The log exports it.
     pub const LOG: &str = "locket:log/log@1.0.0";
-    /// `locket:blobstore/types`: the blobstore interfaces' types.
+    /// `locket:blobstore/types`: the types of the blobstore interfaces.
     pub const BLOBSTORE_TYPES: &str = "locket:blobstore/types@0.2.0";
-    /// `locket:blobstore/container`: a container's objects.
+    /// `locket:blobstore/container`: the objects of a container.
     pub const BLOBSTORE_CONTAINER: &str = "locket:blobstore/container@0.2.0";
     /// `locket:blobstore/blobstore`: containers, by name.
     pub const BLOBSTORE: &str = "locket:blobstore/blobstore@0.2.0";
-    /// `locket:component/types`: the `error` every request may answer.
+    /// `locket:component/types`: the `error` that any request may return.
     pub const COMPONENT_TYPES: &str = "locket:component/types@1.0.0";
-    /// `locket:proc/proc`: runs a program of the host.
+    /// `locket:proc/proc`: runs a program on the host.
     pub const PROC: &str = "locket:proc/proc@1.0.0";
     /// `locket:machine/provider`: a provider of machines.
     pub const MACHINE: &str = "locket:machine/provider@1.0.0";
@@ -79,35 +80,35 @@ pub mod interface {
     pub const DNS: &str = "locket:dns/provider@1.0.0";
     /// `locket:bucket/provider`: a provider of buckets.
     pub const BUCKET: &str = "locket:bucket/provider@1.0.0";
-    /// `locket:account/provider`: a provider that holds an account to its file.
+    /// `locket:account/provider`: a provider that keeps an account in line with its file.
     pub const ACCOUNT: &str = "locket:account/provider@1.0.0";
-    /// `locket:cost/provider`: a provider that answers what an account cost.
+    /// `locket:cost/provider`: a provider that returns the cost of an account.
     pub const COST: &str = "locket:cost/provider@1.0.0";
-    /// `locket:identity/identity`: the calling component's key, its tokens and its signatures,
-    /// which the kernel serves.
+    /// `locket:identity/identity`: the calling component's key, tokens and signatures, served by
+    /// the kernel.
     pub const IDENTITY: &str = "locket:identity/identity@1.0.0";
-    /// `locket:object/object`: the store of a host of the role `object`.
+    /// `locket:object/object`: the store of a host with the role `object`.
     pub const OBJECT: &str = crate::object::INTERFACE;
     /// `locket:nix/store`: a nix store, read in nix's export format.
     pub const NIX_STORE: &str = crate::nix::STORE;
     /// `locket:nix/copy`: a nix store that takes store objects in nix's export format.
     pub const NIX_COPY: &str = crate::nix::COPY;
-    /// `locket:secrets/opener`: exported by the component that places its host's secrets, which
-    /// are its settings.
+    /// `locket:secrets/opener`: exported by the component that installs its host's secrets,
+    /// which it receives as its settings.
     pub const OPENER: &str = "locket:secrets/opener@1.0.0";
 }
 
-/// Who makes a request, as the kernel that delivers it has verified.
+/// The sender of a request, as verified by the kernel that delivers it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 pub enum Principal {
-    /// A component, on the host named.
+    /// A component on the named host.
     Component(Placement),
-    /// The operator: whoever holds the locket's key.
+    /// The operator: anyone who has the locket's key.
     Operator,
 }
 
 impl Principal {
-    /// Returns the component the principal is, on its host, where it is one.
+    /// Returns the component and its host if the principal is a component, otherwise `None`.
     pub fn placement(&self) -> Option<&Placement> {
         match self {
             Principal::Component(placement) => Some(placement),
@@ -117,7 +118,7 @@ impl Principal {
 }
 
 impl fmt::Display for Principal {
-    /// Writes the principal: `component:log@exeter`, `operator`.
+    /// Writes the principal, as `component:log@exeter` or `operator`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Principal::Component(placement) => {
@@ -131,11 +132,11 @@ impl fmt::Display for Principal {
 impl FromStr for Principal {
     type Err = ParseError;
 
-    /// Parses the principal as [`Display`](fmt::Display) writes it.
+    /// Parses a principal in the form written by [`Display`](fmt::Display).
     ///
     /// # Errors
     ///
-    /// Returns [`ParseError`] for text that is no principal.
+    /// Returns [`ParseError`] if the text is not a principal.
     fn from_str(s: &str) -> Result<Principal, ParseError> {
         let invalid =
             || ParseError::new("principal: `component:<component>@<host>` or `operator`", s);
@@ -154,19 +155,20 @@ impl FromStr for Principal {
     }
 }
 
-/// The settings the kernel gives every component beside its own, through `wasi:config`.
+/// The settings that the kernel passes to every component in addition to its own, through
+/// `wasi:config`.
 pub mod setting {
-    /// The name of the host the component runs on.
+    /// The name of the host that the component runs on.
     pub const HOST: &str = "host";
     /// The locket's name.
     pub const LOCKET: &str = "locket";
-    /// The locket's id, as its 64 hexadecimal digits: the public key its declarations are
-    /// signed with.
+    /// The locket's id as 64 hexadecimal digits: the public key that verifies its declarations.
     pub const LOCKET_ID: &str = "locket-id";
-    /// The DNS name the locket's relay is served at: set on a host of a locket that states one.
+    /// The DNS name at which the locket's relay is served. Set only on the hosts of a locket that
+    /// configures a relay.
     pub const RELAY: &str = "relay";
 
-    /// Returns whether `name` is a setting the kernel gives, which no file states.
+    /// Returns whether `name` is a setting that the kernel provides, which no file configures.
     pub fn is_kernels(name: &str) -> bool {
         matches!(name, HOST | LOCKET | LOCKET_ID | RELAY)
     }
@@ -181,37 +183,38 @@ pub struct Placement {
     pub host: Name,
 }
 
-/// Why a request has no response: `locket:component/types`'s `error`.
+/// The reason a request has no response: the `error` of `locket:component/types`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
 pub enum Error {
     /// The request may be sent again later: its handler is restarting, unreachable or busy.
     #[error("{0}")]
     Retry(String),
-    /// The request is refused for good: no route allows it, or its handler refuses it.
+    /// The request is rejected permanently: no route allows it, or its handler rejects it.
     #[error("{0}")]
     Reject(String),
 }
 
 impl Error {
-    /// Returns whether the request may succeed if sent again: it is [`Error::Retry`].
+    /// Returns whether the request may succeed if sent again, which is the case for
+    /// [`Error::Retry`].
     #[must_use]
     pub fn is_transient(&self) -> bool {
         matches!(self, Error::Retry(_))
     }
 }
 
-/// An error classed once, where its cause is seen: whether what failed may succeed if done
-/// again as it is.
+/// An error that is classified once, where its cause is detected, by whether the failed
+/// operation may succeed if repeated unchanged.
 ///
-/// A request answers such an error as its [`Report`]: [`Error::Retry`] where it is transient,
-/// and [`Error::Reject`] otherwise.
+/// A request returns such an error as its [`Report`]: [`Error::Retry`] if it is transient, and
+/// [`Error::Reject`] otherwise.
 pub trait Transient: std::error::Error + 'static {
-    /// Returns whether what failed may succeed if done again as it is.
+    /// Returns whether the failed operation may succeed if repeated unchanged.
     fn is_transient(&self) -> bool;
 }
 
 impl<E: Transient> From<E> for Error {
-    /// Returns `error` as a request answers it: its report, as [`Error::Retry`] where it is
+    /// Returns `error` as a request returns it: its report, as [`Error::Retry`] if it is
     /// transient, and as [`Error::Reject`] otherwise.
     fn from(error: E) -> Error {
         let report = Report::new(&error).to_string();
@@ -224,21 +227,21 @@ impl<E: Transient> From<E> for Error {
 }
 
 impl Transient for postcard::Error {
-    /// A value that does not decode is refused for good.
+    /// A value that does not decode is rejected permanently.
     fn is_transient(&self) -> bool {
         false
     }
 }
 
 impl Transient for identity::Error {
-    /// A name, an id or a seal `identity` refuses is refused for good.
+    /// A name, an id or a seal that `identity` rejects is rejected permanently.
     fn is_transient(&self) -> bool {
         false
     }
 }
 
-/// Text that does not parse as the value it is read as: the error of each `FromStr` of this
-/// crate.
+/// An error returned when text does not parse as the expected value. Every `FromStr`
+/// implementation in this crate returns it.
 #[derive(Debug, thiserror::Error)]
 #[error("invalid {expected}: `{found}`")]
 pub struct ParseError {
@@ -249,8 +252,8 @@ pub struct ParseError {
 }
 
 impl ParseError {
-    /// Returns the error of `found`, which is not `expected`: the type, and its grammar where it
-    /// has one.
+    /// Returns the error for `found`, which is not a valid `expected`. `expected` names the type,
+    /// and its grammar if it has one.
     pub fn new(expected: &'static str, found: impl Into<String>) -> ParseError {
         ParseError {
             expected,
@@ -259,7 +262,7 @@ impl ParseError {
         }
     }
 
-    /// Returns the error with `source`, the refusal of a part of the text.
+    /// Returns the error with `source`, the error for a part of the text.
     #[must_use]
     pub fn with_source(self, source: impl std::error::Error + Send + Sync + 'static) -> ParseError {
         ParseError {
@@ -268,62 +271,62 @@ impl ParseError {
         }
     }
 
-    /// Returns what the text was read as.
+    /// Returns the description of the expected value.
     pub fn expected(&self) -> &'static str {
         self.expected
     }
 }
 
 impl Transient for ParseError {
-    /// Text that does not parse is refused for good.
+    /// Text that does not parse is rejected permanently.
     fn is_transient(&self) -> bool {
         false
     }
 }
 
-/// A response, or why there is none.
+/// A response, or the reason there is none.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// An event of one of locket's topics, and the type of its key.
 ///
-/// An event's value in the log is its postcard. A topic's name carries its major version, so an
-/// event of a changed shape is published on a new topic; a test beside each event pins its
-/// [`schema_hash`].
+/// The value of an event in the log is its postcard encoding. A topic's name includes its major
+/// version, so an event with a changed shape is published on a new topic. A test next to each
+/// event pins its [`schema_hash`].
 pub trait Event: Serialize + DeserializeOwned + Schema {
-    /// The topic, by name and major version: `locket:build@2`.
+    /// The topic, by name and major version, such as `locket:build@2`.
     const TOPIC: TopicName;
 
-    /// The key the topic holds its newest event by: a type written and parsed as a string,
-    /// through `Display` and `FromStr`, or `()` where the topic's events have no key.
+    /// The key under which the topic keeps its latest event: a type written and parsed as a
+    /// string through `Display` and `FromStr`, or `()` if the topic's events have no key.
     type Key;
 
     /// Returns the event's key.
     fn key(&self) -> Self::Key;
 
-    /// Returns whether a component on `host` may write `key`, as `declaration` states: of one of
-    /// locket's own topics, the log appends a component's put only where it does. By default
-    /// any host may, and the grant of the topic alone decides.
+    /// Returns whether `declaration` allows a component on `host` to write `key`. For locket's
+    /// own topics, the log appends a component's put only if this returns `true`. By default any
+    /// host may write, and only the grant of the topic decides.
     fn writes(declaration: &Declaration, host: &Name, key: &Self::Key) -> bool {
         let _ = (declaration, host, key);
         true
     }
 }
 
-/// The period a topic that keeps a period keeps its events for, in seconds: thirty days.
+/// The retention period, in seconds, of a topic with a periodic retention: thirty days.
 const PERIOD: u64 = 30 * 24 * 60 * 60;
 
-/// The lifetime of a certificate an ACME CA issues, in seconds: ninety days.
-/// `locket:certificate` and `locket:order` keep an event for it.
+/// The lifetime, in seconds, of a certificate issued by an ACME CA: ninety days.
+/// `locket:certificate` and `locket:order` keep an event for this long.
 const LIFETIME: u64 = 90 * 24 * 60 * 60;
 
-/// Returns whether a put of the key and the value, or the key's removal where there is no value,
-/// may be written by a component on the host, or by the operator where there is none, as the
-/// declaration states. A value must be postcard of the topic's event, and the key the event's
-/// own. A component's key must parse as the event's key, and [`Event::writes`] admit it; the
-/// operator writes any key.
+/// Returns whether the declaration allows a put of the key and the value, or the removal of the
+/// key if there is no value, by a component on the host, or by the operator if there is no host.
+/// A value must be the postcard encoding of the topic's event, and the key must be that event's
+/// key. A component's key must parse as the event's key and be allowed by [`Event::writes`]; the
+/// operator may write any key.
 type Writes = fn(&Declaration, Option<&Name>, &str, Option<&[u8]>) -> bool;
 
-/// One of locket's own topics: what it keeps, and who may write each key.
+/// One of locket's own topics: its retention, and who may write each key.
 struct Own {
     topic: TopicName,
     retention: Retention,
@@ -331,7 +334,7 @@ struct Own {
 }
 
 impl Own {
-    /// Returns `E`'s topic, which keeps `retention`, its keys `E::Key`s.
+    /// Returns the topic of `E`, with `retention` and keys of type `E::Key`.
     fn keyed<E: Event>(retention: Retention) -> Own
     where
         E::Key: FromStr + fmt::Display,
@@ -350,7 +353,7 @@ impl Own {
         }
     }
 
-    /// Returns `E`'s topic, which keeps `retention`, its one key the empty key.
+    /// Returns the topic of `E`, with `retention` and the empty key as its only key.
     fn keyless<E: Event<Key = ()>>(retention: Retention) -> Own {
         Own {
             topic: E::TOPIC,
@@ -377,31 +380,31 @@ fn own() -> [Own; 7] {
     ]
 }
 
-/// Returns each of locket's own topics, and what it keeps.
+/// Returns each of locket's own topics with its retention.
 pub fn retention() -> [(TopicName, Retention); 7] {
     own().map(|own| (own.topic, own.retention))
 }
 
-/// Returns whether `put` may be written by a component on `host`, or by the operator where it
-/// is `None`, as `declaration` states: as its topic's [`Own::writes`] admits it where the topic
-/// is one of locket's own, and any put of another.
+/// Returns whether `declaration` allows `put` by a component on `host`, or by the operator if
+/// `host` is `None`. For one of locket's own topics, the topic's [`Own::writes`] decides; a put
+/// to any other topic is allowed.
 fn writes(declaration: &Declaration, host: Option<&Name>, put: &log::Put) -> bool {
     let mut own = own().into_iter();
     own.find(|own| own.topic == put.topic)
         .is_none_or(|own| (own.writes)(declaration, host, &put.key, put.value.as_deref()))
 }
 
-/// Returns `value`'s postcard.
+/// Returns the postcard encoding of `value`.
 pub fn encode<T: Serialize + ?Sized>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("postcard encodes to a vector")
 }
 
-/// Returns the value `bytes` are postcard of.
+/// Decodes a value from its postcard encoding in `bytes`.
 ///
 /// # Errors
 ///
-/// Returns postcard's error where they are not postcard of a `T`, and
-/// [`postcard::Error::DeserializeBadEncoding`] where they hold bytes after it.
+/// Returns postcard's error if `bytes` is not the postcard encoding of a `T`, and
+/// [`postcard::Error::DeserializeBadEncoding`] if bytes follow the encoded value.
 pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, postcard::Error> {
     let (value, rest) = postcard::take_from_bytes(bytes)?;
     if !rest.is_empty() {
@@ -410,10 +413,10 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, postcard::Error> {
     Ok(value)
 }
 
-/// Returns the structural hash of `T`: of its fields' names and types, in order.
+/// Returns the structural hash of `T`, computed from the names and types of its fields, in order.
 ///
-/// A test beside each event and each native request pins its hash, so a change of shape fails a
-/// test until the topic's or the interface's major version changes with it.
+/// A test next to each event and each native request pins its hash, so a change of shape fails a
+/// test until the major version of the topic or the interface is also changed.
 pub const fn schema_hash<T: Schema + ?Sized>() -> [u8; 8] {
     postcard_schema::key::Key::for_path::<T>("").to_bytes()
 }
@@ -470,7 +473,7 @@ mod tests {
         assert_eq!(read, Err(postcard::Error::DeserializeBadEncoding));
     }
 
-    /// wit-bindgen's types of the interfaces whose types the crate's build takes as its own.
+    /// The wit-bindgen types of the interfaces whose types the crate's build script reuses.
     #[allow(
         missing_docs,
         missing_debug_implementations,
@@ -499,8 +502,8 @@ mod tests {
         });
     }
 
-    // The build carries `signed` and `store-path` as `Signed` and `StorePath`: each encodes as
-    // wit-bindgen's type of the WIT does.
+    // The build script provides `signed` and `store-path` as `Signed` and `StorePath`, and each
+    // has the same encoding as the wit-bindgen type generated from the WIT.
     #[test]
     fn signed_and_a_store_path_encode_as_their_wit() {
         let signed = Signed {

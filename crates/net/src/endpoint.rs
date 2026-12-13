@@ -1,5 +1,5 @@
-//! [`Endpoint`], on iroh or in memory, the [`Builder`] of one on iroh, the [`Members`] it
-//! accepts connections from, and what arrives at one ([`Incoming`]).
+//! [`Endpoint`] on iroh or in memory, the [`Builder`] for an endpoint on iroh, the [`Members`]
+//! an endpoint accepts connections from, and the traffic that arrives at it ([`Incoming`]).
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -19,21 +19,21 @@ use crate::iroh::Loopback;
 use crate::memory::Port;
 use crate::{BiStream, Message, Result};
 
-/// An endpoint between kernels: on iroh, under a key, or on a [`Network`](crate::Network) in
-/// memory. Clones share the endpoint.
+/// An endpoint for communication between kernels: either on iroh with a secret key, or on a
+/// [`Network`](crate::Network) in memory. Clones share the endpoint.
 ///
-/// On iroh, a message is one bidirectional QUIC stream, and each stream it carries a
-/// unidirectional QUIC stream of its own; a stream of another protocol is a bidirectional QUIC
-/// stream on that protocol's ALPN. A connection to a peer waits no longer than 30 seconds. The
-/// endpoint homes on the fastest of its relays, iroh's and the locket's, and resolves a peer's id
-/// to each of them; no address is published.
+/// On iroh, a message is one bidirectional QUIC stream, and each stream the message carries is a
+/// separate unidirectional QUIC stream. A stream of another protocol is a bidirectional QUIC
+/// stream on that protocol's ALPN. Connecting to a peer times out after 30 seconds. The endpoint
+/// uses the fastest of its relays, iroh's and the locket's, as its home relay, and resolves a
+/// peer's id through each of them. No address is published.
 ///
-/// It accepts a connection only from a member ([`Endpoint::admit`]): from none until it is told
-/// its members.
+/// It accepts connections only from members ([`Endpoint::admit`]), and from no peer until its
+/// members are set.
 #[derive(Clone)]
 pub struct Endpoint(Kind);
 
-/// What an endpoint is on.
+/// The transport an endpoint runs on.
 #[derive(Clone)]
 enum Kind {
     Iroh(Arc<Iroh>),
@@ -47,21 +47,21 @@ impl fmt::Debug for Endpoint {
     }
 }
 
-/// What arrives at an endpoint, from the peer it names.
+/// A message or stream that arrived at an endpoint, with the peer that sent it.
 pub enum Incoming {
-    /// A message, whose answer is sent on `answer`. Dropping `answer` ends the peer's call with
-    /// an error.
+    /// A message, whose response is sent on `answer`. Dropping `answer` ends the peer's call
+    /// with an error.
     Message {
-        /// The peer it is from.
+        /// The peer that sent the message.
         peer: EndpointId,
         /// The message.
         message: Message,
-        /// Takes the answer.
+        /// Receives the response.
         answer: oneshot::Sender<Message>,
     },
     /// A stream of the protocol `alpn`, which the peer opened.
     BiStream {
-        /// The peer it is from.
+        /// The peer that opened the stream.
         peer: EndpointId,
         /// The protocol's ALPN.
         alpn: &'static [u8],
@@ -102,8 +102,8 @@ where
     }
 }
 
-/// The members an endpoint accepts connections from: none until they are set. Clones share
-/// them.
+/// The members an endpoint accepts connections from. It contains no members until they are set.
+/// Clones share the members.
 #[derive(Clone, Default)]
 pub(crate) struct Admission(Arc<RwLock<Option<Box<dyn Members>>>>);
 
@@ -128,26 +128,27 @@ impl Admission {
     }
 }
 
-/// What an endpoint hands over as it arrives, in order, one at a time: what arrives while one
-/// waits to be taken waits with it. Clones share the queue.
+/// The queue of arrivals that an endpoint returns, in order and one at a time. While one arrival
+/// waits to be taken, later arrivals wait behind it. Clones share the queue.
 #[derive(Debug, Clone)]
 pub(crate) struct Inbox(Arc<Mutex<mpsc::Receiver<Incoming>>>);
 
 impl Inbox {
-    /// Returns the inbox, and what hands it what arrives.
+    /// Returns the inbox and the sender that delivers arrivals to it.
     pub(crate) fn new() -> (mpsc::Sender<Incoming>, Inbox) {
         let (sender, receiver) = mpsc::channel(1);
         (sender, Inbox(Arc::new(Mutex::new(receiver))))
     }
 
-    /// Returns what arrives next; `None` once the endpoint is closed and what arrived is taken.
+    /// Returns the next arrival, or `None` once the endpoint is closed and every arrival has been
+    /// taken.
     pub(crate) async fn next(&self) -> Option<Incoming> {
         self.0.lock().await.recv().await
     }
 }
 
 impl Endpoint {
-    /// Returns the builder of an endpoint on iroh under `key`.
+    /// Returns a builder for an endpoint on iroh with the secret key `key`.
     pub fn builder(key: SecretKey) -> Builder {
         Builder {
             key,
@@ -159,14 +160,14 @@ impl Endpoint {
         }
     }
 
-    /// Returns the endpoint on `port` of a network in memory.
+    /// Returns the endpoint on `port` of an in-memory network.
     #[cfg(feature = "test-utils")]
     pub(crate) fn memory(port: Port) -> Endpoint {
         Endpoint(Kind::Memory(port))
     }
 
-    /// Closes the endpoint, as a machine powered off: it leaves the network, and what is in
-    /// flight to it or from it ends with an error. A clone is closed with it.
+    /// Closes the endpoint, like a machine that is powered off: it leaves the network, and every
+    /// message or stream in flight to or from it ends with an error. Its clones are closed too.
     pub async fn close(&self) {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.close().await,
@@ -185,9 +186,8 @@ impl Endpoint {
         }
     }
 
-    /// Accepts connections from the peers `members` contains alone, in place of the members it
-    /// accepted before. A connection of a peer that is no longer a member is closed at its next
-    /// message or stream.
+    /// Accepts connections only from the peers in `members`, replacing the previous members. A
+    /// connection from a peer that is no longer a member is closed at its next message or stream.
     pub fn admit(&self, members: impl Members) {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.admit(members),
@@ -196,9 +196,9 @@ impl Endpoint {
         }
     }
 
-    /// Returns the IP addresses the endpoint holds: on iroh, its interfaces', and those its relays
-    /// observe it at, public where it is reached from the internet; in memory, those it joined the
-    /// network with.
+    /// Returns the endpoint's IP addresses. On iroh, these are the addresses of its interfaces and
+    /// the addresses its relays observe it at, which are public if it is reachable from the
+    /// internet. In memory, these are the addresses it joined the network with.
     #[must_use]
     pub fn addresses(&self) -> BTreeSet<IpAddr> {
         match &self.0 {
@@ -208,8 +208,8 @@ impl Endpoint {
         }
     }
 
-    /// Returns [`Endpoint::addresses`] as they change: those the endpoint holds, then each change.
-    /// It ends once the last clone of the endpoint is dropped.
+    /// Returns a stream of [`Endpoint::addresses`]: the current addresses, then each change. The
+    /// stream ends once the last clone of the endpoint is dropped.
     pub fn watch_addresses(&self) -> BoxStream<'static, BTreeSet<IpAddr>> {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.watch_addresses(),
@@ -222,16 +222,17 @@ impl Endpoint {
         }
     }
 
-    /// Sends `message` to `peer`, and returns its answer.
+    /// Sends `message` to `peer` and returns the response.
     ///
     /// # Errors
     ///
     /// - [`Error::Connect`](crate::Error::Connect), [`Error::TimedOut`](crate::Error::TimedOut)
-    ///   and [`Error::Unreachable`](crate::Error::Unreachable) where the peer is not reached.
-    /// - [`Error::Refused`](crate::Error::Refused) where the peer holds this endpoint no member.
-    /// - [`Error::Cut`](crate::Error::Cut) where the connection is cut before the answer.
-    /// - [`Error::Limit`](crate::Error::Limit) and [`Error::Decode`](crate::Error::Decode) where
-    ///   the message or its answer is past its limit or no frame.
+    ///   and [`Error::Unreachable`](crate::Error::Unreachable) if the peer is not reached.
+    /// - [`Error::Refused`](crate::Error::Refused) if this endpoint is not one of the peer's
+    ///   members.
+    /// - [`Error::Cut`](crate::Error::Cut) if the connection is cut before the response.
+    /// - [`Error::Limit`](crate::Error::Limit) and [`Error::Decode`](crate::Error::Decode) if
+    ///   the message or its response exceeds a limit or is not a valid frame.
     pub async fn call(&self, peer: EndpointId, message: Message) -> Result<Message> {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.call(peer, message).await,
@@ -240,12 +241,12 @@ impl Endpoint {
         }
     }
 
-    /// Opens a stream of the protocol `alpn` to `peer`. A peer that does not accept the
-    /// protocol ends the stream unanswered.
+    /// Opens a stream of the protocol `alpn` to `peer`. If the peer does not accept the
+    /// protocol, it ends the stream without a response.
     ///
     /// # Errors
     ///
-    /// As [`Endpoint::call`], where the peer is not reached or the connection is cut.
+    /// The same errors as [`Endpoint::call`] if the peer is not reached or the connection is cut.
     pub async fn open(&self, peer: EndpointId, alpn: &'static [u8]) -> Result<BiStream> {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.open(peer, alpn).await,
@@ -254,9 +255,9 @@ impl Endpoint {
         }
     }
 
-    /// Returns what arrives next from a member: a message, or a stream of a protocol the endpoint
-    /// accepts. Returns `None` once the endpoint is closed. Concurrent callers each take a
-    /// different arrival; while none takes one, what arrives waits.
+    /// Returns the next message, or stream of a protocol the endpoint accepts, that arrives from a
+    /// member. Returns `None` once the endpoint is closed. Concurrent callers each receive a
+    /// different arrival. Arrivals wait until a caller takes them.
     pub async fn accept(&self) -> Option<Incoming> {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.accept().await,
@@ -266,7 +267,7 @@ impl Endpoint {
     }
 }
 
-/// The builder of an [`Endpoint`] on iroh.
+/// A builder for an [`Endpoint`] on iroh.
 #[must_use]
 pub struct Builder {
     pub(crate) key: SecretKey,
@@ -289,24 +290,25 @@ impl fmt::Debug for Builder {
 }
 
 impl Builder {
-    /// Homes the endpoint on `relay` beside iroh's relays, where it is one.
+    /// Adds `relay`, if it is `Some`, to iroh's relays as a candidate home relay.
     pub fn relay(self, relay: Option<RelayUrl>) -> Builder {
         Builder { relay, ..self }
     }
 
-    /// Binds UDP port `port` on IPv4, where it is one, as a host's endpoint binds the port its
-    /// firewall opens; any port the system picks where it is `None`.
+    /// Binds UDP port `port` on IPv4 if it is `Some`, as a host's endpoint binds the port its
+    /// firewall opens. If it is `None`, binds any port the system picks.
     pub fn port(self, port: Option<u16>) -> Builder {
         Builder { port, ..self }
     }
 
-    /// Accepts the streams of the protocols `alpns` beside messages; none where unset.
+    /// Accepts streams of the protocols `alpns` in addition to messages. If unset, no other
+    /// protocol is accepted.
     pub fn alpns(self, alpns: &'static [&'static [u8]]) -> Builder {
         Builder { alpns, ..self }
     }
 
-    /// Binds on loopback alone, finding and found by the other endpoints of `loopback`, with no
-    /// relay.
+    /// Binds only on loopback, with no relay, and discovers the other endpoints of `loopback`
+    /// and is discovered by them.
     #[cfg(feature = "test-utils")]
     pub fn loopback(self, loopback: &Loopback) -> Builder {
         Builder {
@@ -319,8 +321,8 @@ impl Builder {
     ///
     /// # Errors
     ///
-    /// [`Error::Bind`](crate::Error::Bind) where it cannot bind, as while another socket holds
-    /// its port.
+    /// [`Error::Bind`](crate::Error::Bind) if the endpoint cannot bind, for example because
+    /// another socket is bound to its port.
     pub async fn bind(self) -> Result<Endpoint> {
         let iroh = Iroh::bind(self).await?;
         Ok(Endpoint(Kind::Iroh(Arc::new(iroh))))

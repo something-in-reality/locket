@@ -1,9 +1,10 @@
 //! The canonical locket as values, for unit tests of pure logic.
 //!
-//! The canonical locket is `laptop`, a Mac that builds; `guest`, a Linux machine that builds; and
-//! `cloud`, the host of the log and the objects and the edge; with the app `site` on `cloud` at
-//! `example.org`. [`declaration`] is what its files declare with no component of the release,
-//! under the root seed of the simulation of seed 0, as the crate `tests` pins.
+//! The canonical locket has three hosts: `laptop`, a Mac builder; `guest`, a Linux builder; and
+//! `cloud`, which runs the log and the objects and is the edge. The app `site` runs on `cloud` at
+//! `example.org`. [`declaration`] is the declaration computed from its files without the
+//! components of the release, under the root seed of the simulation with seed 0, as pinned by the
+//! crate `tests`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,32 +19,32 @@ use crate::{Hostname, Name, native};
 /// The canonical locket's name.
 pub const LOCKET: Name = Name::from_static("test");
 
-/// The canonical locket's `locket.toml`, as a person writes it.
+/// The canonical locket's `locket.toml`, as a person would write it.
 pub const FILE: &str = include_str!("test/locket.toml");
 
-/// The Mac, a builder of its own platform.
+/// The Mac, a builder for its own platform.
 pub const LAPTOP: Name = Name::from_static("laptop");
 
 /// The Linux builder.
 pub const GUEST: Name = Name::from_static("guest");
 
-/// The host of the log and the objects, and the edge.
+/// The host that runs the log and the objects, and the edge.
 pub const CLOUD: Name = Name::from_static("cloud");
 
 /// The app.
 pub const SITE: Name = Name::from_static("site");
 
-/// The hostname the app serves.
+/// The hostname that the app serves.
 pub const HOSTNAME: Hostname = Hostname::from_static("example.org");
 
-/// The memory a component whose `component.toml` states none holds: 64 MiB.
+/// The memory of a component whose `component.toml` does not configure any: 64 MiB.
 const MEMORY: u64 = 64 << 20;
 
-/// Returns the root seed of the simulation of `seed`.
+/// Returns the root seed of the simulation with `seed`.
 ///
 /// # Panics
 ///
-/// Panics never: 32 bytes are a seed.
+/// Never panics: any 32 bytes are a valid seed.
 #[must_use]
 pub fn root(seed: u64) -> Seed<Root> {
     let bytes = blake3::derive_key("locket 2026-12-08 test root seed", &seed.to_le_bytes());
@@ -51,8 +52,8 @@ pub fn root(seed: u64) -> Seed<Root> {
     Seed::from_hex(&hex).expect("64 hex characters are a seed")
 }
 
-/// Returns the store path of `name`: `/nix/store/<digest>-<name>`, its digest 32 characters of
-/// nix's base-32 alphabet that `name` derives.
+/// Returns the store path of `name`: `/nix/store/<digest>-<name>`, where the digest is 32
+/// characters of nix's base-32 alphabet derived from `name`.
 #[must_use]
 pub fn path(name: &str) -> StorePath {
     const ALPHABET: &[u8; 32] = b"0123456789abcdfghijklmnpqrsvwxyz";
@@ -63,7 +64,8 @@ pub fn path(name: &str) -> StorePath {
     StorePath(format!("/nix/store/{digest}-{name}"))
 }
 
-/// Returns [`path`] of `name`, made by the derivation [`path`] of `{name}.drv` on `platform`.
+/// Returns the [`path`] of `name`, built by the derivation at the [`path`] of `{name}.drv` on
+/// `platform`.
 #[must_use]
 pub fn built(name: &str, platform: Platform) -> Built {
     Built {
@@ -75,8 +77,8 @@ pub fn built(name: &str, platform: Platform) -> Built {
     }
 }
 
-/// Returns what the canonical locket's files declare at serial 1 with no component of the
-/// release, under [`root`] of seed 0.
+/// Returns the declaration of the canonical locket's files at serial 1, without the components
+/// of the release, under the [`root`] of seed 0.
 #[must_use]
 pub fn declaration() -> Declaration {
     let locket = root(0).child(&LOCKET);
@@ -137,7 +139,7 @@ pub fn declaration() -> Declaration {
     }
 }
 
-/// Returns the status of `host` running each component `declaration` places on it.
+/// Returns the status of `host` running each component that `declaration` assigns to it.
 #[must_use]
 pub fn status(declaration: &Declaration, host: &Name) -> Status {
     let placed = declaration.components.iter();

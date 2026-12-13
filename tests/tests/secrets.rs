@@ -1,5 +1,5 @@
-//! Secrets: the kernel opens what is sealed to its host, and `secrets` places each of its
-//! settings as a file in `/run/secrets`, keeping each bucket's token file fresh.
+//! Secrets: the kernel opens the secrets sealed to its host, and `secrets` writes each of its
+//! settings as a file in `/run/secrets` and keeps each bucket's token file up to date.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -13,29 +13,30 @@ use schema::test::{CLOUD, GUEST};
 use tests::vendors::PROJECT;
 use tests::{Builder, LOCKET, Sim, each_seed};
 
-/// The directory `secrets` is granted, as its `component.toml` states.
+/// The directory `secrets` is granted, as configured in its `component.toml`.
 const RUN_SECRETS: &str = "run/secrets";
 
-/// The module's secret `cloud` reads, a file of the part `base/host`.
+/// The module secret that `cloud` reads, a file in the part `base/host`.
 const RESEND_KEY: &str = "modules/base/host/secrets/resend-key.secret";
 
 /// Alice's secret `token`.
 const ALICE_TOKEN: &str = "users/alice/secrets/token.secret";
 
-/// How often `secrets` writes each token again, as its `REFRESH` states: twice in its hour.
+/// How often `secrets` rewrites each token, as set by its `REFRESH`: twice per token lifetime of
+/// one hour.
 const REFRESH: Duration = Duration::from_secs(30 * 60);
 
-/// The file of a bucket's token, as `manifest` names it for the bucket `backups`.
+/// The path of a bucket's token file, as `manifest` names it for the bucket `backups`.
 const TOKEN: &str = "buckets/backups/token";
 
-/// The canonical project's file, stating where it makes a host's buckets.
+/// The canonical project's file, which configures where the project creates a host's buckets.
 const BUCKETS: &str = "[buckets]\nlocation = \"australia-southeast1\"\n";
 
-/// The number of the Google stand-in's project, by which IAM names it.
+/// The project number of the Google stand-in's project, which IAM uses to name it.
 const NUMBER: &str = "123456789";
 
-/// Returns the builder of [`LOCKET`], whose `cloud` reads the module's secret `resend-key`,
-/// sealed as `re_1`, and alice's `token`, sealed as `alice_1`.
+/// Returns a builder of [`LOCKET`] in which `cloud` reads the module secret `resend-key`, sealed
+/// as `re_1`, and alice's `token`, sealed as `alice_1`.
 fn secrets() -> Builder {
     Sim::builder(LOCKET)
         .write(RESEND_KEY, "re_1")
@@ -47,7 +48,7 @@ fn secrets() -> Builder {
         })
 }
 
-/// Returns the files under `/run/secrets` of `host` once `holds` is true of them.
+/// Returns the files under `host`'s `/run/secrets` once `holds` returns true for them.
 async fn placed(
     sim: &Sim,
     host: &Name,

@@ -1,18 +1,18 @@
-//! Exports `verify:prover/prover`. A proof's digest is its workload's bytes; its transcript
-//! echoes the input as it arrives, each byte plus one, and ends as the input ended. A workload
-//! tagged `stall` reads its input to the end before it answers, with an empty transcript; one
-//! tagged `reject` drops its input and ends its transcript with `err(reject(..))`. `check` traps
-//! on an empty digest.
+//! Exports `verify:prover/prover`. A proof's digest is the bytes of its workload. Its transcript
+//! echoes the input as it arrives, with one added to each byte, and ends the same way the input
+//! ended. A workload tagged `stall` reads its input to the end before it returns, with an empty
+//! transcript. A workload tagged `reject` drops its input and ends its transcript with
+//! `err(reject(..))`. `check` traps on an empty digest.
 
 use exports::verify::prover::prover::{Error, Guest, Proof, Workload};
 use wit_bindgen::{FutureReader, FutureWriter, StreamReader, StreamResult, StreamWriter};
 
 wit_bindgen::generate!({ path: "wit", world: "link:prover/prover", generate_all });
 
-/// The bytes one read asks for.
+/// The number of bytes each read requests.
 const CHUNK: usize = 64 * 1024;
 
-/// A stream and the future of how it ended.
+/// A stream and the future that reports how it ended.
 type Bytes = (StreamReader<u8>, FutureReader<Result<(), Error>>);
 
 struct Prover;
@@ -57,7 +57,8 @@ impl Guest for Prover {
     }
 }
 
-/// Writes each byte of `input` plus one to `writer`, then ends `end` as `input_ended` resolves.
+/// Writes each byte of `input` plus one to `writer`, then writes the result `input_ended`
+/// resolves to into `end`.
 async fn echo(
     mut input: StreamReader<u8>,
     input_ended: FutureReader<Result<(), Error>>,
@@ -82,13 +83,13 @@ async fn echo(
     drop(end.write(input_end).await);
 }
 
-/// Returns the end of a stream whose future was dropped unwritten.
+/// Returns the end result of a stream whose future was dropped without being written.
 fn dropped() -> Result<(), Error> {
     Err(Error::Retry("the stream's end was dropped".into()))
 }
 
-/// Returns the bytes of `workload`'s name, then of each tag, then of its seed in little-endian
-/// order where it has one.
+/// Returns the bytes of `workload`'s name, followed by those of each tag, followed by its seed
+/// in little-endian order if it has one.
 fn digest(workload: &Workload) -> Vec<u8> {
     let mut digest = workload.name.as_bytes().to_vec();
     for tag in &workload.tags {

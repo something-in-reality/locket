@@ -1,5 +1,5 @@
-//! A zone as an account: its DNS records ([`Records`]), and its settings and its bot management
-//! as its file states them ([`Things`]), as one request reaches them.
+//! A zone as an account, accessed for the duration of one request: its DNS records
+//! ([`Records`]), and the settings and bot management configured by its file ([`Things`]).
 
 use std::cell::RefCell;
 
@@ -16,20 +16,20 @@ use crate::dns;
 use crate::file::{self, BOT_MANAGEMENT, SETTING};
 use crate::wire::{DnsRecord, Setting};
 
-/// The zone, for one request: its client, its name, the locket's id, its id, looked up once, and
-/// its records as a plan read them.
+/// A zone for the duration of one request: the client, the zone's name, the locket's id, the
+/// zone's id (looked up once), and the records read by a plan.
 #[derive(Debug)]
 pub(crate) struct Zone {
     client: Client,
     name: String,
     locket: Id<Locket>,
     id: RefCell<Option<String>>,
-    /// The records read, less those a change has taken.
+    /// The records read, minus those already taken by a change.
     records: RefCell<Vec<DnsRecord>>,
 }
 
 impl Zone {
-    /// Returns the zone `name` the API token `token` reaches, for the locket `locket`.
+    /// Creates the zone `name`, accessed with the API token `token`, for the locket `locket`.
     pub(crate) fn new(token: String, name: &str, locket: Id<Locket>) -> Zone {
         Zone {
             client: Client::new(token),
@@ -55,7 +55,7 @@ impl Zone {
         Ok(id)
     }
 
-    /// Takes the id of the locket's record `record`, which the records read hold.
+    /// Removes the locket's record `record` from the records read, and returns its id.
     fn take(&self, record: &Record) -> Result<String> {
         let mut records = self.records.borrow_mut();
         let found = records
@@ -67,8 +67,8 @@ impl Zone {
         Ok(records.remove(found).id)
     }
 
-    /// Returns the value of each setting of `stated` the zone holds: those its list holds, and
-    /// each other read by its id.
+    /// Returns the zone's value of each setting in `stated`. Settings missing from the zone's
+    /// list of settings are read individually by id.
     async fn settings(&self, id: &str, stated: &[Resource]) -> Result<Vec<Setting>> {
         let wanted: Vec<&str> = (stated.iter())
             .filter(|thing| thing.kind == SETTING)
@@ -86,8 +86,8 @@ impl Zone {
         Ok(settings)
     }
 
-    /// Sets the thing `to`, held as `from` where it is held, and returns it as Cloudflare then
-    /// holds it.
+    /// Sets the thing `to`, whose current value is `from` if it exists, and returns it as
+    /// Cloudflare stores it afterwards.
     async fn set(&self, from: Option<&Resource>, to: &Resource) -> Result<Resource> {
         let id = self.id().await?;
         let stated = state(to)?;
@@ -115,7 +115,8 @@ impl Zone {
     }
 }
 
-/// The zone's DNS records: those whose comment is the locket's owner text are the locket's.
+/// The zone's DNS records. A record belongs to the locket if its comment is the locket's owner
+/// text.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Records;
 
@@ -172,7 +173,7 @@ impl Kind for Records {
     }
 }
 
-/// Returns the record Cloudflare answers it holds.
+/// Returns the record that Cloudflare's response reports as stored.
 fn made(record: &DnsRecord) -> Result<Record> {
     dns::held(record).ok_or_else(|| {
         Error::Reject(format!(
@@ -182,8 +183,8 @@ fn made(record: &DnsRecord) -> Result<Record> {
     })
 }
 
-/// The things a zone's file states: each setting and the bot management, each of which exists
-/// with its zone, is read only where the file states it, and is never deleted.
+/// The things a zone's file configures: each setting and the bot management. Each exists as long
+/// as the zone does, is read only if the file configures it, and is never deleted.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Things;
 

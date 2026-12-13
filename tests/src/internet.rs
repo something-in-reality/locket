@@ -1,4 +1,4 @@
-//! [`Internet`]: DNS, the vendors' APIs and the ACME directory, as a kernel reaches them in a
+//! [`Internet`]: DNS, the vendors' APIs and the ACME directory, as a kernel sees them in a
 //! simulation.
 
 use std::collections::BTreeMap;
@@ -19,11 +19,11 @@ use crate::acme::{ACME, Directory};
 use crate::hosts::Hosts;
 use crate::vendors::{Cloudflare, Github, Google};
 
-/// The address each name a stand-in answers resolves to where a test states none: one of
-/// TEST-NET-1 (RFC 5737), which is no local address.
+/// The address that a name served by a stand-in resolves to if the test configures none. It is in
+/// TEST-NET-1 (RFC 5737) and is not a local address.
 pub const STANDING: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
 
-/// The stand-ins of what a kernel reaches on the internet.
+/// The stand-ins for the services a kernel connects to on the internet.
 #[derive(Debug)]
 pub(crate) struct Vendors {
     pub(crate) dns: Mutex<Dns>,
@@ -33,14 +33,14 @@ pub(crate) struct Vendors {
     pub(crate) acme: Arc<Directory>,
 }
 
-/// The stand-in of DNS, and of the connections a kernel makes: the addresses a name resolves to,
-/// and each address a request was sent to.
+/// The stand-in for DNS and for the connections a kernel opens. It records the addresses each
+/// name resolves to and the address each request was sent to.
 #[derive(Debug, Default)]
 pub struct Dns {
-    /// The addresses each name a test states resolves to. A name it does not state resolves to
-    /// [`STANDING`] where a stand-in answers it, and to nothing otherwise.
+    /// The addresses of each name configured by the test. A name the test does not configure
+    /// resolves to [`STANDING`] if a stand-in serves it, and to nothing otherwise.
     pub names: BTreeMap<String, Vec<IpAddr>>,
-    /// Each request a kernel sent, in order: its host, and the address it was sent to.
+    /// Each request a kernel sent, in order, as its host and the address it was sent to.
     pub sent: Vec<(String, SocketAddr)>,
 }
 
@@ -60,7 +60,7 @@ impl Dns {
     }
 }
 
-/// The stand-in that answers a host.
+/// The stand-in that serves a host.
 enum Vendor {
     Acme,
     Cloudflare,
@@ -69,7 +69,7 @@ enum Vendor {
 }
 
 impl Vendor {
-    /// Returns the stand-in that answers `host`, where one does.
+    /// Returns the stand-in that serves `host`, or `None` if no stand-in does.
     fn of(host: &str) -> Option<Vendor> {
         match host {
             ACME => Some(Vendor::Acme),
@@ -81,9 +81,10 @@ impl Vendor {
     }
 }
 
-/// What a kernel resolves names and sends requests through: the stand-in of DNS, and the
-/// stand-in of a request's host, refused where there is none. An instance Google's stand-in
-/// makes joins its host, as the machine boots.
+/// The network a kernel uses to resolve names and send requests. Names are resolved by the DNS
+/// stand-in, and each request goes to the stand-in for its host; a request to a host with no
+/// stand-in is rejected. An instance created by the Google stand-in joins its host, as the
+/// machine would when it boots.
 #[derive(Clone)]
 pub(crate) struct Internet {
     pub(crate) vendors: Arc<Vendors>,
@@ -91,7 +92,8 @@ pub(crate) struct Internet {
 }
 
 impl Internet {
-    /// Answers `request` as the stand-in of its host does.
+    /// Returns the response of the stand-in for the host of `request`, or `None` if there is
+    /// none.
     fn answer(&self, request: &http::Request<Bytes>) -> Option<http::Response<Bytes>> {
         let vendors = &self.vendors;
         match Vendor::of(request.uri().host()?)? {

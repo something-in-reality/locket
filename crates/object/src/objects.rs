@@ -1,5 +1,5 @@
-//! [`Objects`]: the containers one component is granted, each a topic of the log whose events
-//! name content a host of the role `object` keeps.
+//! [`Objects`], the containers granted to one component. Each container is a topic of the log
+//! whose events name content that a host with the role `object` keeps.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -18,15 +18,16 @@ use tokio::sync::oneshot;
 
 use crate::{Error, Shared};
 
-/// How long a request's read of the log waits for it before the request answers `retry`.
+/// How long a request waits for its read of the log before it returns `retry`.
 const READ: Duration = Duration::from_secs(10);
 
-/// Returns what `read`, a read of the log for a request, returns within [`READ`].
+/// Returns the result of `read`, a read of the log for a request, if it completes within
+/// [`READ`].
 ///
 /// # Errors
 ///
-/// Returns the error of `read`, or [`log::Error::Unavailable`] whose source is
-/// [`Elapsed`](tokio::time::error::Elapsed) once [`READ`] has passed.
+/// Returns the error of `read`, or [`log::Error::Unavailable`] with the source
+/// [`Elapsed`](tokio::time::error::Elapsed) if [`READ`] has passed.
 async fn within<T>(read: impl Future<Output = log::Result<T>>) -> Result<T, Error> {
     match tokio::time::timeout(READ, read).await {
         Ok(read) => read.map_err(Error::Log),
@@ -34,20 +35,21 @@ async fn within<T>(read: impl Future<Output = log::Result<T>>) -> Result<T, Erro
     }
 }
 
-/// What one component reaches through `locket:blobstore`: the containers its grant states, read
-/// and written as that component's principal.
+/// The objects one component can access through `locket:blobstore`: the containers listed in
+/// its grant, read and written as that component's principal.
 #[derive(Debug, Clone)]
 pub(crate) struct Objects {
     pub(crate) shared: Arc<Shared>,
-    /// The log as the component reaches it: the author of what it appends, and the reader of
-    /// what it reads.
+    /// The log as accessed by the component, which is the author of its appends and the reader of
+    /// its reads.
     pub(crate) log: Log,
-    /// The containers it is granted, and how.
+    /// The containers granted to the component, and the mode of each grant.
     pub(crate) grants: Arc<BTreeMap<TopicName, Mode>>,
 }
 
 impl Objects {
-    /// Returns the topic of `container`, where the grant lets the component use it so.
+    /// Returns the topic of `container`, if the grant allows the component to use it with
+    /// `need`.
     pub(crate) fn granted(&self, container: &str, need: Mode) -> Result<TopicName, Error> {
         granted(&self.grants, container, need)
     }
@@ -67,9 +69,9 @@ impl Objects {
             .await
     }
 
-    /// Keeps `content` as it arrives and, where it ends whole, binds the object `name` of
-    /// `container` to it. Where `incomplete` receives why the content is incomplete first,
-    /// nothing is kept and nothing bound.
+    /// Stores `content` as it arrives and, if it ends complete, binds the object `name` of
+    /// `container` to it. If `incomplete` first receives a reason the content is incomplete,
+    /// nothing is stored and nothing is bound.
     pub(crate) async fn write(
         &self,
         container: &str,
@@ -102,7 +104,7 @@ impl Objects {
         self.delete(container, names).await
     }
 
-    /// Returns whether `container` holds the object `name`.
+    /// Returns whether `container` contains the object `name`.
     pub(crate) async fn has(&self, container: &str, name: &str) -> Result<bool, Error> {
         let topic = self.granted(container, Mode::Read)?;
         Ok(self.newest(&topic, name).await?.is_some())
@@ -116,7 +118,7 @@ impl Objects {
         Ok((event.time / 1000, object.size))
     }
 
-    /// Binds the object `to` to the content of the object `from`, each a container and a name.
+    /// Binds the object `to` to the content of the object `from`. Each is a container and a name.
     pub(crate) async fn copy(&self, from: (&str, &str), to: (&str, String)) -> Result<(), Error> {
         let source = self.granted(from.0, Mode::Read)?;
         let target = self.granted(to.0, Mode::Write)?;
@@ -124,8 +126,8 @@ impl Objects {
         self.append(vec![put(target, to.1, Some(&object))]).await
     }
 
-    /// Binds the object `to` to the content of the object `from`, and removes `from`, where
-    /// `from` has not changed since it was read.
+    /// Binds the object `to` to the content of the object `from`, and removes `from`, if `from`
+    /// has not changed since it was read.
     pub(crate) async fn rename(&self, from: (&str, &str), to: (&str, String)) -> Result<(), Error> {
         let source = self.granted(from.0, Mode::Write)?;
         let target = self.granted(to.0, Mode::Write)?;
@@ -150,7 +152,8 @@ impl Objects {
         })
     }
 
-    /// Returns the event that binds the object `name` of `topic`, and its object, where one does.
+    /// Returns the event that binds the object `name` of `topic`, and its object, or `None` if no
+    /// event binds it.
     async fn newest(
         &self,
         topic: &TopicName,
@@ -168,8 +171,8 @@ impl Objects {
         Ok(Some((event, object)))
     }
 
-    /// Returns the keys of `topic` that name an object, in order: the fold of the topic as it
-    /// stands.
+    /// Returns the keys of `topic` that name an object, in order, from the current fold of the
+    /// topic.
     async fn keys(&self, topic: &TopicName) -> Result<Vec<String>, Error> {
         let newest = Subscription::<Object, Log>::new(&self.log, topic, None, Start::Newest);
         let stood = within(async { Followed::new(newest.await?).await }).await?;
@@ -180,7 +183,8 @@ impl Objects {
             .collect())
     }
 
-    /// Appends `puts`, which state no condition, as the component's, every one or none.
+    /// Appends `puts`, which specify no condition, as the component. Either all are appended or
+    /// none are.
     async fn append(&self, puts: Vec<Put>) -> Result<(), Error> {
         if puts.is_empty() {
             return Ok(());
@@ -189,8 +193,8 @@ impl Objects {
     }
 }
 
-/// Returns the topic of `container`, where `grants` let it be used as `need` states: a container
-/// granted `Write` is also read.
+/// Returns the topic of `container`, if `grants` allow it to be used with `need`. A container
+/// granted `Write` can also be read.
 pub(crate) fn granted(
     grants: &BTreeMap<TopicName, Mode>,
     container: &str,
@@ -207,14 +211,15 @@ pub(crate) fn granted(
     }
 }
 
-/// Returns the offset and the length of the bytes from `start` to `end` inclusive of `size`
+/// Returns the offset and length of the bytes from `start` to `end` inclusive, within `size`
 /// bytes.
 pub(crate) fn span(start: u64, end: u64, size: u64) -> (u64, u64) {
     let start = start.min(size);
     (start, end.saturating_add(1).min(size).saturating_sub(start))
 }
 
-/// Returns the event that binds the object `name` of `topic` to `object`, or removes it.
+/// Returns the event that binds the object `name` of `topic` to `object`, or that removes the
+/// object if `object` is `None`.
 fn put(topic: TopicName, name: String, object: Option<&Object>) -> Put {
     Put {
         topic,

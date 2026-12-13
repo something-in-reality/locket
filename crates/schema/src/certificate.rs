@@ -1,16 +1,17 @@
-//! `locket:certificate@3`: each edge's certificate of each name it serves; and `locket:order@2`:
-//! the ACME order of a name's next certificate, of which one is in flight at a time across the
-//! edges. `reverse-proxy` publishes both.
+//! `locket:certificate@3` contains each edge's certificate for each name it serves, and
+//! `locket:order@2` contains the ACME order for a name's next certificate. Across all edges, only
+//! one order per name is in progress at a time. `reverse-proxy` publishes both topics.
 //!
-//! Both topics keep an event for a certificate's lifetime: an edge orders and renews each name it
-//! serves within it, and the certificate and order of a name no edge serves any more expire.
+//! Both topics keep an event for the lifetime of a certificate: an edge orders and renews the
+//! certificate of each name it serves within that time, and the certificate and order of a name
+//! that no edge serves any more expire.
 //!
-//! A certificate's private key derives on its host, from `reverse-proxy`'s key there and the
-//! name, so a certificate is its edge's alone, and every edge orders its own. The CA may connect
-//! to any edge a name points at, so every edge answers the challenge of the order in flight for
-//! the name, and the edges take a name's order in turn: an edge takes it by an append conditional
-//! on the name's newest order, and each event of the order holds the name for a while from its
-//! log time.
+//! A certificate's private key is derived on its host, from the key of `reverse-proxy` on that
+//! host and the name, so each certificate belongs to one edge, and every edge orders its own. The
+//! CA may connect to any edge that a name points to, so every edge responds to the challenge of
+//! the order in progress for the name, and the edges take turns ordering a name: an edge claims
+//! the order with an append conditional on the name's latest order, and each event of the order
+//! reserves the name for a period starting at its log time.
 
 use std::fmt;
 use std::str::FromStr;
@@ -22,18 +23,18 @@ use crate::declaration::Declaration;
 use crate::nix::Attempt;
 use crate::{Event, Hostname, Name, ParseError, TopicName};
 
-/// An edge's certificate of a name.
+/// An edge's certificate for a name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Certificate {
-    /// The host of the edge whose certificate it is.
+    /// The host of the edge that owns the certificate.
     pub host: Name,
-    /// The name it is for.
+    /// The name that the certificate is for.
     pub name: Hostname,
     /// The certificate and its issuers, as PEM.
     pub chain: String,
 }
 
-/// The key of a [`Certificate`]: its host and its name, written `host name`.
+/// The key of a [`Certificate`]: its host and its name, written as `host name`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Key {
     /// The host of the edge.
@@ -43,7 +44,7 @@ pub struct Key {
 }
 
 impl fmt::Display for Key {
-    /// Writes the key as `host name`: `cloud example.org`.
+    /// Writes the key as `host name`, such as `cloud example.org`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {}", self.host, self.name)
     }
@@ -52,7 +53,7 @@ impl fmt::Display for Key {
 impl FromStr for Key {
     type Err = ParseError;
 
-    /// Parses the key as [`Display`](fmt::Display) writes it.
+    /// Parses a key in the form written by [`Display`](fmt::Display).
     fn from_str(s: &str) -> Result<Key, ParseError> {
         let invalid = || ParseError::new("certificate key (`host name`)", s);
         let (host, name) = s.split_once(' ').ok_or_else(invalid)?;
@@ -74,29 +75,31 @@ impl Event for Certificate {
         }
     }
 
-    /// Returns whether `host` is the host `key` names, and an edge: a certificate is its edge's
-    /// own.
+    /// Returns whether `host` is the host named by `key` and is an edge: an edge may only write
+    /// its own certificates.
     fn writes(declaration: &Declaration, host: &Name, key: &Key) -> bool {
         key.host == *host && declaration.edges.contains(host)
     }
 }
 
-/// An edge's ACME order of the certificate of a name, at one stage. Its author is the edge that
-/// orders, and the certificate it orders is that edge's.
+/// An edge's ACME order for the certificate of a name, at one stage. The event's author is the
+/// edge that places the order, and the ordered certificate belongs to that edge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Order {
-    /// The name ordered.
+    /// The ordered name.
     pub name: Hostname,
-    /// Its ordinal among the name's orders since the last that ended with a certificate: 1 where
-    /// none is before it or the one before ended with a certificate, and else one more than the
-    /// one before, which failed or was not ended within its lease.
+    /// The number of this order among the name's orders since the last one that ended with a
+    /// certificate: 1 if there is no previous order or the previous order ended with a
+    /// certificate, otherwise one more than the previous order, which failed or did not end
+    /// within its lease.
     pub attempt: u64,
-    /// How far it is.
+    /// The stage of the order.
     pub stage: OrderStage,
 }
 
 impl Order {
-    /// Returns it as an attempt of its ordinal, as [`due`](crate::nix::due) reads it.
+    /// Returns the order as an [`Attempt`] with its number, in the form read by
+    /// [`due`](crate::nix::due).
     pub fn attempt(&self) -> Attempt {
         Attempt {
             serial: self.attempt,
@@ -104,7 +107,7 @@ impl Order {
         }
     }
 
-    /// Returns the ordinal of the order that follows it.
+    /// Returns the number of the next order.
     pub fn next(&self) -> u64 {
         match self.stage {
             OrderStage::Done(Ok(())) => 1,
@@ -113,21 +116,22 @@ impl Order {
     }
 }
 
-/// How far an order is.
+/// The stage of an order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum OrderStage {
-    /// The edge has taken the name, and begins the order at the ACME directory.
+    /// The edge has claimed the name and is starting the order at the ACME directory.
     Ordering,
-    /// The directory's TLS-ALPN-01 challenge (RFC 8737) is to be answered: every edge serves it.
+    /// The directory's TLS-ALPN-01 challenge (RFC 8737) is pending, and every edge serves it.
     Challenged {
         /// The SHA-256 digest of the challenge's key authorization.
         digest: [u8; 32],
     },
-    /// The order ended: `Ok` where the edge published the certificate, or why it did not.
+    /// The order ended: `Ok` if the edge published the certificate, otherwise the reason it did
+    /// not.
     Done(Result<(), OrderError>),
 }
 
-/// Why an order ended without a certificate: the edge's report of what failed.
+/// The reason an order ended without a certificate, as reported by the edge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
 #[error("{0}")]
 pub struct OrderError(pub String);
@@ -140,7 +144,7 @@ impl Event for Order {
         self.name.clone()
     }
 
-    /// Returns whether `host` is an edge: every edge serves each name an edge orders.
+    /// Returns whether `host` is an edge: every edge serves each name that an edge orders.
     fn writes(declaration: &Declaration, host: &Name, _: &Hostname) -> bool {
         declaration.edges.contains(host)
     }

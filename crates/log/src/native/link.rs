@@ -1,5 +1,5 @@
-//! `locket:log` as bindgen links it for one importer: `append` and `subscribe`, over the log as
-//! the importer reaches it. The `log` host admits each by the importer's grant.
+//! The bindgen implementation of `locket:log` for one importer: `append` and `subscribe`, over
+//! the log as the importer reaches it. The `log` host admits each call by the importer's grant.
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -41,10 +41,12 @@ use bindings::locket::component::types::Error as Refusal;
 use bindings::locket::log::log as wit;
 use wasmtime_wasi::p3::bindings::clocks::system_clock::Instant;
 
-/// How a subscription ends, as its future resolves: `ok` once the importer drops its stream.
+/// The value a subscription's future resolves to when it ends: `ok` once the importer drops its
+/// stream.
 type End = Result<(), Refusal>;
 
-/// Defines `locket:log/log` in `linker`, over the [`View`] `get` returns of an importer's store.
+/// Defines `locket:log/log` in `linker`, over the [`View`] that `get` returns for an importer's
+/// store.
 pub(super) fn add_to_linker<T: Send + 'static>(
     linker: &mut Linker<T>,
     get: fn(&mut T) -> View<'_>,
@@ -103,11 +105,12 @@ impl<T: Send + 'static> wit::HostWithStore<T> for Served {
     }
 }
 
-/// A subscription as the `stream<item>` an importer reads: one item a read, and the error that
-/// ends it sent to the stream's future.
+/// A subscription as the `stream<item>` an importer reads, one item per read. The error that ends
+/// it is sent to the stream's future.
 struct Items {
     subscription: crate::Items,
-    /// The next item, read before the importer takes it: one a read of no item waits for.
+    /// The next item, read before the importer takes it, such as one that a zero-length read
+    /// waits for.
     ready: Option<wit::Item>,
     ended: Option<oneshot::Sender<End>>,
 }
@@ -145,8 +148,8 @@ impl<D> StreamProducer<D> for Items {
     }
 }
 
-/// Returns `error` as `locket:component`'s `error`: `retry` where it is transient, with its
-/// causes as text.
+/// Returns `error` as the `error` of `locket:component`, with its causes as text: `retry` if it
+/// is transient, otherwise `reject`.
 fn refused(error: &Error) -> Refusal {
     let reason = schema::Report::new(error).to_string();
     if error.is_transient() {

@@ -1,12 +1,13 @@
-//! The DNS records of the locket's hostnames, and the zone each goes to.
+//! The DNS records of the locket's hostnames, and the zone each record belongs to.
 //!
-//! Each hostname the locket serves, an app's or one a module serves by its ports, points at each
-//! edge: an `A` record to each of the host's public IPv4 addresses and an `AAAA` record to each
-//! public IPv6 one, as observed of it. A host whose addresses are awaited, as one this deploy
-//! makes, has none yet: its hostnames are [`Pending`], and their records are derived again once
-//! its addresses are observed. Each record a module states is published beside them. A record
-//! goes to the zone whose name is its name's longest suffix: an account of a vendor whose
-//! provider publishes records.
+//! Each hostname the locket serves, either an app's or one that a module serves on its ports,
+//! points at each edge, with an `A` record for each of the edge's observed public IPv4 addresses
+//! and an `AAAA` record for each observed public IPv6 address. A host whose addresses are
+//! awaited, such as one this deploy creates, has no addresses yet. Its hostnames are
+//! [`Pending`], and their records are derived again once its addresses are observed. Each record
+//! that a module declares is published alongside them. A record belongs to the zone whose name is
+//! the longest suffix of the record's name; a zone is an account of a vendor whose provider
+//! publishes records.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -24,34 +25,34 @@ pub struct Pending {
     pub name: Hostname,
     /// The host.
     pub host: Name,
-    /// The vendor whose zone holds the name, which publishes its records once the host's
+    /// The vendor whose zone contains the name. It publishes the name's records once the host's
     /// addresses are observed.
     pub vendor: Name,
-    /// The zone: the account of the vendor's that holds the name.
+    /// The zone, which is the vendor's account that contains the name.
     pub account: String,
 }
 
-/// The records of the locket's hostnames, by the vendor and the zone that holds each, and the
-/// hostnames that wait for a host's addresses.
+/// The records of the locket's hostnames, keyed by the vendor and the zone that contains each,
+/// and the hostnames that are waiting for a host's addresses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Addressed {
-    /// Each record, by the vendor that publishes it and then its zone, in order: each zone of a
-    /// vendor that publishes names, with none where it holds no record.
+    /// Each record, keyed by the vendor that publishes it and then by its zone, in order. Every
+    /// zone of a vendor that publishes names is present, with no records if it contains none.
     pub records: BTreeMap<Name, BTreeMap<String, Vec<Record>>>,
-    /// Each name that points at a host `awaited` holds.
+    /// Each name that points at a host in `awaited`.
     pub pending: Vec<Pending>,
 }
 
-/// Returns the records of the hostnames of the locket `locket` of `files`, as `evaluated` states
-/// its hosts', each hostname an app or a module serves and the relay's pointing at each edge from
-/// the addresses `addresses` holds of it; an edge `awaited` holds, whose addresses are not yet
-/// observed, is pending. `release` holds what each component of locket's release states, whose
-/// worlds name the vendors that publish records.
+/// Returns the records of the hostnames of the locket `locket` of `files`, with its hosts as
+/// `evaluated` computes them. Each hostname that an app or a module serves, and the relay's
+/// hostname, points at each edge's addresses in `addresses`. A record for an edge in `awaited`,
+/// whose addresses are not yet observed, is pending. `release` contains the settings of each
+/// component of locket's release; their worlds name the vendors that publish records.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Unaddressed`] for a name no edge has a public address of or is awaited, and
-/// [`Error::Unzoned`] for a record, or a pending name, no zone holds.
+/// Returns [`Error::Unaddressed`] for a name with no edge that has a public address or is
+/// awaited, and [`Error::Unzoned`] for a record, or a pending name, that no zone contains.
 pub(crate) fn records(
     files: &Files,
     locket: &Locket,
@@ -138,9 +139,9 @@ pub(crate) fn records(
     Ok(Addressed { records, pending })
 }
 
-/// Returns the type of the record of `address` where it is a public address: `A` for IPv4,
-/// `AAAA` for IPv6; `None` for a private, loopback, link-local or unspecified one, or text that is
-/// no address.
+/// Returns the record type for `address` if it is a public address: `A` for IPv4 and `AAAA` for
+/// IPv6. Returns `None` for a private, loopback, link-local or unspecified address, or for text
+/// that is not an address.
 fn public(address: &str) -> Option<Kind> {
     match address.parse::<IpAddr>().ok()? {
         IpAddr::V4(v4) => {

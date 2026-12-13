@@ -1,8 +1,8 @@
-//! The Google Cloud project, as one request reaches it: its machines and its buckets.
+//! The Google Cloud project, as accessed by one request: its machines and its buckets.
 //!
-//! A machine is held to what is stated in three parts: [`Project::listed`] reads what the project
-//! holds, [`machine::steps`] decides the steps that make it hold the machine, and
-//! [`Project::take`] sends each step.
+//! A machine is brought to its declared state in three parts: [`Project::listed`] reads the
+//! project's resources, [`machine::steps`] computes the steps that create or change the machine,
+//! and [`Project::take`] performs each step.
 
 use http::Method;
 use locket::schema::provider::Resource;
@@ -25,7 +25,7 @@ use crate::{bucket, machine, wire};
 /// The size of an upload's chunk.
 const CHUNK: usize = 32 * Upload::QUANTUM;
 
-/// The object of a staging bucket that holds the archive of a boot image.
+/// The object in a staging bucket that contains the archive of a boot image.
 const BOOT: &str = "disk.tar.gz";
 
 /// The project, for one request: its client and the locket.
@@ -50,7 +50,7 @@ struct Staged {
 }
 
 impl Staged {
-    /// Writes the disk's next `bytes`, and uploads each whole chunk of the archive.
+    /// Writes the disk's next `bytes`, and uploads each complete chunk of the archive.
     async fn write(&mut self, bytes: &[u8]) -> Result<()> {
         self.archive.write(bytes).map_err(archiving)?;
         self.written += bytes.len() as u64;
@@ -78,21 +78,21 @@ impl Staged {
 }
 
 impl Project {
-    /// Returns the project's APIs.
+    /// Returns the client of the project's APIs.
     pub(crate) fn client(&self) -> &Client {
         &self.client
     }
 
-    /// Returns the locket the project's things are made for.
+    /// Returns the locket for which the project's resources are created.
     pub(crate) fn locket(&self) -> &Locket {
         &self.locket
     }
 
-    /// Returns the project's number, by which the IAM of workload identity names it.
+    /// Returns the project's number, which workload identity's IAM uses to name the project.
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] where Resource Manager answers no project.
+    /// [`Error::Reject`] if Resource Manager returns no project.
     pub(crate) async fn number(&self) -> Result<String> {
         let url = format!(
             "https://cloudresourcemanager.googleapis.com/v3/projects/{}",
@@ -106,7 +106,7 @@ impl Project {
         })
     }
 
-    /// Returns the project `project`, reached as the service account of `key`, for `locket`.
+    /// Creates the project `project` for `locket`, accessed as the service account of `key`.
     pub(crate) fn new(project: String, key: Key, locket: Locket) -> Project {
         Project {
             client: Client::new(project, key),
@@ -114,8 +114,7 @@ impl Project {
         }
     }
 
-    /// Begins the upload of the archive of a disk of `size` bytes as `object` of the bucket
-    /// `bucket`.
+    /// Begins uploading the archive of a disk of `size` bytes as `object` in the bucket `bucket`.
     async fn stage(&self, bucket: &str, object: &str, size: u64) -> Result<Staged> {
         let archive = Archive::new(size).map_err(archiving)?;
         let upload = self
@@ -129,8 +128,8 @@ impl Project {
         })
     }
 
-    /// Imports the archive `object` of the bucket `bucket` as the image `name`, labelled
-    /// `labels`, booting `architecture` where one is given.
+    /// Imports the archive `object` in the bucket `bucket` as the image `name`, labelled
+    /// `labels`. If `architecture` is given, the image is bootable on that architecture.
     async fn import(
         &self,
         name: &str,
@@ -157,13 +156,13 @@ impl Project {
             .await
     }
 
-    /// Deletes the image `name`, which is deleted already where it is absent.
+    /// Deletes the image `name`. Succeeds if it does not exist.
     async fn delete_image(&self, name: &str) -> Result<()> {
         let url = self.client.compute(&format!("global/images/{name}"));
         self.client.delete(&url).await
     }
 
-    /// Returns what the project holds that makes the locket's machines.
+    /// Returns the project's resources that make up the locket's machines.
     async fn listed(&self) -> Result<machine::Listed> {
         Ok(machine::Listed {
             project: self.client.project().to_owned(),
@@ -178,30 +177,30 @@ impl Project {
         })
     }
 
-    /// Returns the machine of `host`, as the project holds it.
+    /// Returns the machine of `host` as it exists in the project.
     ///
     /// # Errors
     ///
-    /// [`Error::Retry`] where the project lists none yet.
+    /// [`Error::Retry`] if the project does not list the machine yet.
     async fn machine(&self, host: &str) -> Result<Machine> {
         let held = machine::machines(&self.listed().await?, &self.locket);
         let held = held.into_iter().find(|machine| machine.host == host);
         held.ok_or_else(|| Error::Retry(format!("the project lists no machine `{host}` yet")))
     }
 
-    /// Returns each machine the locket made, with the addresses the project assigned it.
+    /// Returns each machine the locket created, with the addresses the project assigned to it.
     ///
     /// # Errors
     ///
-    /// [`Error::Retry`] where the project cannot answer now, and [`Error::Reject`] where it
-    /// refuses the read.
+    /// [`Error::Retry`] if the project cannot respond now, and [`Error::Reject`] if it rejects
+    /// the read.
     pub(crate) async fn machines(&self) -> Result<Vec<machines::Held>> {
         Ok(machine::addressed(&self.listed().await?, &self.locket))
     }
 
-    /// Makes the machine of `host` what `stated` states, from `image` where it makes its instance,
-    /// or deletes it where `stated` is `None`: lists the project and takes each of
-    /// [`machine::steps`] in order.
+    /// Brings the machine of `host` to the state declared by `stated`, using `image` if its
+    /// instance is created, or deletes the machine if `stated` is `None`. Lists the project and
+    /// performs each of [`machine::steps`] in order.
     async fn converge(
         &self,
         host: &str,
@@ -215,25 +214,25 @@ impl Project {
         Ok(())
     }
 
-    /// Makes `machine` what it states, from `image` where it makes its instance, and returns it as
-    /// the project then holds it.
+    /// Brings `machine` to its declared state, using `image` if its instance is created, and
+    /// returns the machine as it then exists in the project.
     async fn hold(&self, machine: &Machine, image: Option<StreamReader<u8>>) -> Result<Machine> {
         self.converge(&machine.host, Some(machine), image).await?;
         self.machine(&machine.host).await
     }
 
-    /// Sends `step`, a step toward what `machine` states, or toward its deletion where it is
-    /// `None`. [`Step::ImportBoot`] alone reads `image`, and takes it.
+    /// Performs `step`, a step toward the state declared by `machine`, or toward the machine's
+    /// deletion if `machine` is `None`. Only [`Step::ImportBoot`] reads `image`, and it takes it.
     ///
     /// # Errors
     ///
-    /// [`Error::Retry`] where the step imports a boot image and `image` is `None`: the change
-    /// was planned as no making of an instance, and a new plan makes it.
+    /// [`Error::Retry`] if the step imports a boot image and `image` is `None`. In that case the
+    /// change was planned without creating an instance, and a new plan creates it.
     ///
     /// # Panics
     ///
-    /// Panics where `step` uploads or makes an instance and `machine` is `None`, which
-    /// [`machine::steps`] never yields.
+    /// Panics if `step` uploads or creates an instance and `machine` is `None`. [`machine::steps`]
+    /// never yields such a step.
     pub(crate) async fn take(
         &self,
         step: &Step,
@@ -377,8 +376,8 @@ impl Project {
     }
 }
 
-/// The project's machines: each a Compute Engine instance with its network, its address, its
-/// firewall rule and its snapshot schedule.
+/// The project's machines. Each is a Compute Engine instance with its network, address, firewall
+/// rule and snapshot schedule.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Instances;
 
@@ -432,7 +431,7 @@ impl Kind for Instances {
     }
 }
 
-/// The project's buckets of hosts' services: each a Cloud Storage bucket.
+/// The project's buckets for hosts' services. Each is a Cloud Storage bucket.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Buckets;
 

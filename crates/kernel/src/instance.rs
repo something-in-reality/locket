@@ -1,17 +1,19 @@
-//! [`changes`]: what a kernel does to the components it runs, to run what the declaration places
-//! on it; [`Placed`]: a component placed on this kernel, as one [`Slot`] whose instance serves its
-//! requests and, while the declaration's newer statement of it loads, the slot of that one; and
-//! the task of a slot, which runs its one instance at a time.
+//! [`changes`] computes the changes a kernel applies to its components to run the components the
+//! declaration assigns to it. [`Placed`] is a component assigned to this kernel: one [`Slot`]
+//! whose instance handles its requests and, while a newer declaration of the component loads, the
+//! slot of that declaration. Each slot has a task, which runs one instance at a time.
 //!
-//! The task reads the component's WebAssembly from the file its source names, compiles and links
-//! it, and runs an instance in one `run_concurrent` loop that runs each job it is handed concurrently with
-//! the others: a call of an export, a request of its `wasi:http/handler`, or native code's call
-//! of an export with its own bindings. A trap ends the instance; the jobs in flight are
-//! dropped, so their requests are answered [`Error::Retry`], and a new instance starts after
-//! the next of [`WAITS`]. A load that fails is tried again after the next of them too.
+//! The task reads the component's WebAssembly from the file named by its source, compiles and
+//! links it, and runs an instance in a single `run_concurrent` loop that runs each job it
+//! receives concurrently with the others. A job is a call of an export, a request to its
+//! `wasi:http/handler`, or a call of an export by native code with its own bindings. A trap ends
+//! the instance. The jobs in flight are dropped, so their requests fail with [`Error::Retry`],
+//! and a new instance starts after the next wait from [`WAITS`]. A failed load is also retried
+//! after the next wait.
 //!
-//! A newer statement's slot loads beside the serving one, which serves every request until the
-//! newer one's instance runs; then the newer one serves, and the older one's task ends.
+//! The slot of a newer declaration loads alongside the serving slot, which handles every request
+//! until the newer slot's instance is running. Then the newer slot serves, and the older slot's
+//! task ends.
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
@@ -46,33 +48,37 @@ use crate::state::State;
 use crate::web::{self, HttpRequest, HttpResponse};
 use crate::{engine, link, names, state};
 
-/// The longest wait between two instances; an instance that ran longer starts [`WAITS`] again.
+/// The longest wait between two instances. If an instance ran longer than this, [`WAITS`]
+/// starts over.
 const LONGEST: Duration = Duration::from_secs(60);
 
-/// The waits after each failure in a row: from a second, doubled, up to [`LONGEST`], without end.
+/// The waits after consecutive failures: starting at one second, doubling up to [`LONGEST`],
+/// with no limit on the number of retries.
 const WAITS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_secs(1))
     .with_max_delay(LONGEST)
     .without_max_times();
 
-/// What a kernel does to a component, to run what the declaration places on it.
+/// A change a kernel applies to a component to run the components the declaration assigns to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Change {
-    /// Starts it: the kernel runs none of its name.
+    /// Starts the component, because the kernel runs no component of that name.
     Start(Name),
-    /// Starts it as stated beside its serving instance, in place of any that loads.
+    /// Starts the component as declared alongside its serving instance, replacing any instance
+    /// that is loading.
     Replace(Name),
-    /// Drops its instance that loads: the declaration states the serving one's statement again.
+    /// Drops the component's loading instance, because the declaration again matches the
+    /// serving instance.
     Cancel(Name),
-    /// Stops it: the declaration no longer places it here.
+    /// Stops the component, because the declaration no longer assigns it to this kernel.
     Stop(Name),
 }
 
-/// Returns the changes that make a kernel that runs `running` run `stated`: each component of
-/// WebAssembly the declaration places on it, against each it runs, by its serving instance's
-/// statement and that of the one loading beside it.
+/// Returns the changes that make a kernel running `running` run `stated`, the WebAssembly
+/// components the declaration assigns to it. Each running component is compared by the
+/// declaration of its serving instance and of the instance loading alongside it.
 ///
-/// The stops come first, then the rest in the order of the names.
+/// Stops come first, then the other changes in name order.
 pub(crate) fn changes(
     stated: &BTreeMap<&Name, &Component>,
     running: &BTreeMap<&Name, (&Component, Option<&Component>)>,
@@ -95,7 +101,7 @@ pub(crate) fn changes(
     stops.chain(rest).collect()
 }
 
-/// Returns `ended` as a component's state shows it.
+/// Returns `ended` in the form a component's state reports it.
 fn shown(ended: &Ended) -> kernel::Ended {
     let report = |error: &dyn std::error::Error| schema::Report::new(error).to_string();
     match ended {
@@ -115,7 +121,7 @@ fn shown(ended: &Ended) -> kernel::Ended {
     }
 }
 
-/// Returns a short text of why `state` does not serve.
+/// Returns a short description of why a component in `state` is not serving.
 fn why(state: &kernel::State) -> String {
     match state {
         kernel::State::Running => String::from("its instance ended"),
@@ -128,40 +134,40 @@ fn why(state: &kernel::State) -> String {
     }
 }
 
-/// Why an instance does not start, or ends.
+/// The reason an instance failed to start or ended.
 #[derive(Debug, thiserror::Error)]
 enum Ended {
     /// The kernel stopped.
     #[error("kernel stopped")]
     Stopped,
-    /// The component is native, and is not loaded.
+    /// The component is native and is not loaded.
     #[error("native component not loaded")]
     Native,
-    /// The component is of the release, and the kernel has none.
+    /// The component comes from the release, and the kernel has no release.
     #[error("kernel has no release")]
     Unreleased,
-    /// Its WebAssembly's file does not read.
+    /// The component's WebAssembly file cannot be read.
     #[error("failed to read `{}`", file.display())]
     Read {
         /// The file.
         file: PathBuf,
-        /// Why it does not read.
+        /// The cause of the failure.
         #[source]
         source: io::Error,
     },
-    /// Its WebAssembly is no component.
+    /// The component's WebAssembly is not a component.
     #[error("failed to compile")]
     Compile(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// An import is not linked.
+    /// An import cannot be linked.
     #[error("failed to link")]
     Link(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// Its state is not made.
+    /// The instance's state cannot be created.
     #[error("failed to create state")]
     State(#[from] state::Error),
-    /// The instance does not start.
+    /// The instance fails to start.
     #[error("failed to instantiate")]
     Instantiate(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// An export does not resolve.
+    /// An export cannot be resolved.
     #[error("failed to resolve exports")]
     Exports(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The instance trapped, or its `wasi:cli/run` returned an error.
@@ -172,7 +178,7 @@ enum Ended {
 /// A call in an instance's loop.
 type Call<'a> = BoxFuture<'a, ()>;
 
-/// A job handed to an instance: it runs in the instance's loop, and answers whoever handed it.
+/// A job sent to an instance. It runs in the instance's loop and replies to its sender.
 type Job = Box<dyn for<'a> FnOnce(&'a Accessor<State>, &'a Exports) -> Call<'a> + Send>;
 
 /// The sending side of a component's jobs.
@@ -184,14 +190,14 @@ pub(crate) struct Jobs {
 }
 
 impl Jobs {
-    /// Runs `job` in the instance's loop, concurrently with the others, and returns what it
-    /// returns: a trap, or its own answer. A job handed while the component loads waits for its
+    /// Runs `job` in the instance's loop, concurrently with other jobs, and returns its result:
+    /// a trap, or the job's own result. A job sent while the component is loading waits for the
     /// instance.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] where the component failed to load or the instance ended before
-    /// `job` did, with why, or the instance traps in it.
+    /// Returns [`Error::Retry`], with the reason, if the component failed to load, the instance
+    /// ended before `job` finished, or the instance trapped during `job`.
     async fn call<R, F>(&self, job: F) -> Result<R>
     where
         R: Send + 'static,
@@ -233,7 +239,7 @@ impl Jobs {
         .await?
     }
 
-    /// Hands `request` to the exported `wasi:http/handler`.
+    /// Sends `request` to the exported `wasi:http/handler` and returns the response.
     pub(crate) async fn http(&self, request: HttpRequest) -> HttpResponse {
         let answered = self.call(move |accessor, exports| {
             Box::pin(async move { Ok(answer(accessor, exports.http.clone(), request).await) })
@@ -244,8 +250,8 @@ impl Jobs {
     }
 }
 
-/// A component placed on this kernel, as the declaration states it, and its task, aborted once
-/// the slot is dropped.
+/// A component assigned to this kernel, as declared, and its task, which is aborted once the
+/// slot is dropped.
 pub(crate) struct Slot {
     pub(crate) component: Component,
     jobs: Jobs,
@@ -254,7 +260,7 @@ pub(crate) struct Slot {
 }
 
 impl Slot {
-    /// Starts the task of the component `name`, which `component` states in `declaration`.
+    /// Starts the task of the component `name`, declared as `component` in `declaration`.
     pub(crate) fn start(
         inner: &Arc<Inner>,
         declaration: Arc<Declaration>,
@@ -286,17 +292,17 @@ impl Slot {
         }
     }
 
-    /// Returns the sending side of its jobs.
+    /// Returns the sending side of the slot's jobs.
     pub(crate) fn jobs(&self) -> Jobs {
         self.jobs.clone()
     }
 
-    /// Returns whether it runs.
+    /// Returns the slot's state.
     fn state(&self) -> kernel::State {
         self.shown.state.lock().clone()
     }
 
-    /// Returns why its instance ended, where it restarts.
+    /// Returns why the slot's instance ended, if it is restarting.
     fn ended(&self) -> Option<kernel::Ended> {
         match self.state() {
             kernel::State::Restarting(ended) => Some(ended),
@@ -305,15 +311,15 @@ impl Slot {
     }
 }
 
-/// A component placed on this kernel: the slot whose instance serves its requests, and the slot
-/// of the declaration's newer statement of it while that one loads.
+/// A component assigned to this kernel: the slot whose instance handles its requests, and, while
+/// it loads, the slot of a newer declaration of the component.
 pub(crate) struct Placed {
     serving: Slot,
     next: Option<Slot>,
 }
 
 impl Placed {
-    /// Returns the component placed as `slot` states it, which serves its requests.
+    /// Returns the assigned component with `slot` as its serving slot.
     pub(crate) fn new(slot: Slot) -> Placed {
         Placed {
             serving: slot,
@@ -321,24 +327,24 @@ impl Placed {
         }
     }
 
-    /// Returns the serving slot's statement, and the next slot's where one loads.
+    /// Returns the serving slot's declaration, and the next slot's declaration if one is loading.
     pub(crate) fn statements(&self) -> (&Component, Option<&Component>) {
         let next = self.next.as_ref().map(|next| &next.component);
         (&self.serving.component, next)
     }
 
-    /// Makes `slot` the next one, in place of any next one held.
+    /// Sets `slot` as the next slot, replacing any existing next slot.
     pub(crate) fn replace(&mut self, slot: Slot) {
         self.next = Some(slot);
     }
 
-    /// Drops the next slot, where one is held.
+    /// Drops the next slot, if there is one.
     pub(crate) fn cancel(&mut self) {
         self.next = None;
     }
 
-    /// Makes the next slot the serving one where it is the slot whose state `shown` holds; the
-    /// serving slot's task ends.
+    /// Makes the next slot the serving slot if it is the slot whose state is `shown`. The
+    /// previous serving slot's task then ends.
     pub(crate) fn loaded(&mut self, shown: &Shown) {
         let loaded = |next: &mut Slot| Arc::ptr_eq(&next.shown.state, &shown.state);
         if let Some(next) = self.next.take_if(loaded) {
@@ -351,8 +357,9 @@ impl Placed {
         self.serving.jobs()
     }
 
-    /// Returns whether it runs as the declaration states it: [`kernel::State::Replacing`] while
-    /// the serving slot runs and the next one does not, the next one's state where neither runs.
+    /// Returns whether the component runs as declared. Returns [`kernel::State::Replacing`] while
+    /// the serving slot runs and the next slot does not, and the next slot's state if neither
+    /// runs.
     pub(crate) fn state(&self) -> kernel::State {
         let serving = self.serving.state();
         match &self.next {
@@ -365,7 +372,7 @@ impl Placed {
     }
 }
 
-/// The state a component shows, and what is notified at each change of it.
+/// The state a component reports, and the notifier signaled at each change.
 #[derive(Clone)]
 pub(crate) struct Shown {
     state: Arc<Mutex<kernel::State>>,
@@ -373,21 +380,21 @@ pub(crate) struct Shown {
 }
 
 impl Shown {
-    /// Shows `state`.
+    /// Sets the reported state to `state`.
     pub(crate) fn set(&self, state: kernel::State) {
         *self.state.lock() = state;
         self.changed.notify_one();
     }
 }
 
-/// An instance's exports: each function of an exported interface, by the interface's and the
-/// function's names, and its `wasi:http/handler`.
+/// An instance's exports: each function of an exported interface, keyed by the interface and
+/// function names, and its `wasi:http/handler`.
 pub(crate) struct Exports {
     funcs: HashMap<(String, String), Func>,
     http: Option<Arc<Proxy>>,
 }
 
-/// A component linked, from which each instance starts.
+/// A linked component, from which each instance is started.
 struct Loaded {
     pre: InstancePre<State>,
     component: Arc<wasmtime::component::Component>,
@@ -404,9 +411,9 @@ struct Task {
 }
 
 impl Task {
-    /// Loads the component and runs one instance at a time, each until it traps. Jobs handed
-    /// while it loads wait for the instance; those handed while it waits to restart are answered
-    /// with why it failed.
+    /// Loads the component and runs one instance at a time, each until it traps. Jobs sent while
+    /// it loads wait for the instance. Jobs sent while it waits to restart fail with the reason
+    /// for the failure.
     async fn supervise(mut self) {
         let mut waits = WAITS.build();
         let mut generation = 0;
@@ -437,8 +444,8 @@ impl Task {
         }
     }
 
-    /// Shows the component waiting where its file is not on the host yet; otherwise shows it
-    /// restarting for `ended`, and takes that after `what` as its diagnostic.
+    /// Reports the component as waiting if its file is not on the host yet. Otherwise reports it
+    /// as restarting because of `ended`, and records `what` followed by `ended` as a diagnostic.
     fn ended(&self, what: &str, ended: &Ended) {
         let state = match ended {
             Ended::Read { file, source } if source.kind() == io::ErrorKind::NotFound => {
@@ -457,8 +464,8 @@ impl Task {
         self.shown.set(state);
     }
 
-    /// Runs `future`, dropping each job that arrives meanwhile, which answers it
-    /// [`Error::Retry`].
+    /// Runs `future`, dropping each job that arrives in the meantime, which makes the job fail
+    /// with [`Error::Retry`].
     async fn refusing<T>(&mut self, future: impl Future<Output = T>) -> T {
         let mut future = pin!(future);
         loop {
@@ -530,9 +537,9 @@ impl Task {
     }
 }
 
-/// Returns the file of the WebAssembly of the component `name` of `inner`, whose source is
-/// `source`: `<release>/<name>/component.wasm` of the release, or `<path>/component.wasm` of a
-/// store path under the kernel's root.
+/// Returns the WebAssembly file of the component `name` of `inner`, whose source is `source`:
+/// `<release>/<name>/component.wasm` for the release, or `<path>/component.wasm` for a store
+/// path under the kernel's root.
 fn file(inner: &Inner, name: &Name, source: &Source) -> std::result::Result<PathBuf, Ended> {
     match source {
         Source::Native => Err(Ended::Native),
@@ -580,13 +587,13 @@ fn exports(
     Ok(Exports { funcs, http })
 }
 
-/// Calls `wasi:cli/run` once where the instance exports it, and runs each job `jobs` hands over,
-/// concurrently; returns once `jobs` ends.
+/// Calls `wasi:cli/run` once if the instance exports it, and runs each job received from `jobs`
+/// concurrently. Returns once `jobs` ends.
 ///
 /// # Errors
 ///
-/// Returns an error, which ends the instance, where `wasi:cli/run` returns an error. One that
-/// returns `ok` has finished, and the instance serves on.
+/// Returns an error, which ends the instance, if `wasi:cli/run` returns an error. If it returns
+/// `ok`, it has finished, and the instance continues serving.
 async fn serve(
     accessor: &Accessor<State>,
     exports: &Exports,
@@ -625,7 +632,8 @@ async fn serve(
     }
 }
 
-/// Answers `request` with the instance's `wasi:http/handler`, where it exports one.
+/// Handles `request` with the instance's `wasi:http/handler` and returns the response, or
+/// `404 Not Found` if the instance does not export one.
 async fn answer(
     accessor: &Accessor<State>,
     proxy: Option<Arc<Proxy>>,
@@ -638,7 +646,7 @@ async fn answer(
     let prepared = accessor.with(|mut store| {
         Prepared::new(store.as_context_mut(), &proxy, request, State::http, sender)
     });
-    // A request refused before the guest sees it is answered through `sender`.
+    // A request rejected before the guest sees it is answered through `sender`.
     if let Ok(prepared) = prepared {
         drop(prepared.run(accessor, std::future::pending::<()>()).await);
     }
@@ -655,8 +663,8 @@ mod tests {
 
     use super::*;
 
-    /// Returns `site` as the canonical declaration states it, and stated again with twice its
-    /// memory.
+    /// Returns `site` as declared in the canonical declaration, and a second declaration of it
+    /// with twice its memory.
     fn site() -> (Component, Component) {
         let mut components = declaration().components;
         let site = components

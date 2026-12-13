@@ -1,14 +1,14 @@
-//! `locket:declaration@3`: the whole system as stated, signed by the locket's key.
+//! `locket:declaration@3`: the configuration of the whole system, signed by the locket's key.
 //!
 //! A [`Declaration`] is `locket.toml` and the worlds, evaluated and built: every host, every
-//! component, every topic, and what each component may reach. The `locket` command publishes it
-//! as [`Signed`] ([`Signed::sign`]); every kernel applies the newest whose signature the locket's
-//! key made and whose serial is above the one it holds ([`Signed::open`]).
+//! component, every topic, and what each component may access. The `locket` command publishes it
+//! as [`Signed`] ([`Signed::sign`]); every kernel applies the latest declaration that is signed by
+//! the locket's key and whose serial is greater than the one it has stored ([`Signed::open`]).
 //!
-//! The routes are a pure function of it. A component's [`World`] lists the interfaces it imports
-//! and exports; [`route`] binds an import to the one component that exports it, and [`admits`]
-//! says whether a principal may send a request of an interface to a component. Every kernel
-//! decides by these and nothing else.
+//! The routes are computed from the declaration alone. A component's [`World`] lists the
+//! interfaces it imports and exports; [`route`] binds an import to the single component that
+//! exports it, and [`admits`] returns whether a principal may send a request for an interface to
+//! a component. Every kernel makes routing and admission decisions with these functions only.
 //!
 //! [`route`]: Declaration::route
 //! [`admits`]: Declaration::admits
@@ -30,24 +30,24 @@ use crate::{
     Event, Hostname, Name, ParseError, Placement, Principal, Result, Retention, TopicName, nix,
 };
 
-/// The declaration as published: its encoding, and the locket's key's signature of it.
+/// The declaration as published: its encoding, and the signature of it by the locket's key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Signed {
     /// The encoding of the [`Declaration`].
     pub declaration: Vec<u8>,
-    /// The locket's key's signature of `declaration`.
+    /// The signature of `declaration` by the locket's key.
     pub signature: Vec<u8>,
 }
 
-/// The prefix of every message the locket's key signs, so its signature over a declaration signs
-/// nothing else.
+/// The prefix of every declaration message that the locket's key signs, so that a signature of
+/// a declaration cannot be valid for any other message.
 const SIGNED: &[u8] = b"locket 2026-12-08 declaration";
 
 impl Signed {
     /// Returns `declaration` as published: its encoding, and the locket's signature of it.
     ///
-    /// The signature is the locket seed's over the encoding behind a prefix the locket's key signs
-    /// nothing else under. [`Signed::open`] on the locket's id checks it.
+    /// The locket seed signs the encoding preceded by a prefix that the locket's key uses for no
+    /// other message. [`Signed::open`] with the locket's id verifies it.
     #[must_use]
     pub fn sign(declaration: &Declaration, locket: &Seed<Locket>) -> Signed {
         let declaration = crate::encode(declaration);
@@ -58,18 +58,18 @@ impl Signed {
         }
     }
 
-    /// Returns the message the locket's key signs for the declaration whose encoding is
+    /// Returns the message that the locket's key signs for the declaration whose encoding is
     /// `declaration`: the prefix, then the encoding.
     fn message(declaration: &[u8]) -> Vec<u8> {
         [SIGNED, declaration].concat()
     }
 
-    /// Returns the declaration it holds, where the locket whose id is `locket` signed it.
+    /// Returns the contained declaration, if the locket whose id is `locket` signed it.
     ///
     /// # Errors
     ///
-    /// Returns [`identity::Error::Signature`] where the signature is not the locket's over the
-    /// encoding, and [`identity::Error::Decode`] where the encoding is no declaration.
+    /// Returns [`identity::Error::Signature`] if the signature is not the locket's signature of
+    /// the encoding, and [`identity::Error::Decode`] if the encoding is not a declaration.
     pub fn open(&self, locket: &Id<Locket>) -> Result<Declaration, identity::Error> {
         let signature = <[u8; 64]>::try_from(self.signature.as_slice())
             .map_err(|_| identity::Error::Signature)?;
@@ -89,56 +89,59 @@ impl Event for Signed {
     fn key(&self) {}
 }
 
-/// The whole system as stated: hosts, components, topics, and through the components' worlds the
-/// routes.
+/// The configuration of the whole system: hosts, components, topics, and, through the
+/// components' worlds, the routes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Declaration {
     /// The locket's name.
     pub locket: Name,
-    /// One more than the declaration it replaces.
+    /// The serial of the declaration it replaces, plus one.
     pub serial: u64,
     /// Each host, by name.
     pub hosts: BTreeMap<Name, Host>,
-    /// The hosts of the role `log`, which keep the log, in the order the locket's file states
-    /// them: the first begins the log, and Raft elects which leads.
+    /// The hosts with the role `log`, which store the log, in the order listed in the locket's
+    /// file. The first one starts the log, and Raft elects the leader.
     pub logs: Vec<Name>,
-    /// The hosts of the role `object`, which keep the objects the log names, in the order the
-    /// locket's file states them.
+    /// The hosts with the role `object`, which store the objects referenced by the log, in the
+    /// order listed in the locket's file.
     pub objects: Vec<Name>,
-    /// The builders, in the order the locket's file states them: the first of a platform
-    /// realises each derivation of that platform ([`Declaration::builds`]).
+    /// The builders, in the order listed in the locket's file. The first builder for a platform
+    /// realises each derivation for that platform ([`Declaration::builds`]).
     pub builders: Vec<Name>,
-    /// The edges, in order: the hosts the locket's hostnames point at, whose components that import
-    /// `wasi:http/handler` listen on the ports the hosts' [`hostnames`](Host::hostnames) states.
+    /// The edges, in order: the hosts that the locket's hostnames point to. Their components that
+    /// import `wasi:http/handler` listen on the ports specified by the hosts'
+    /// [`hostnames`](Host::hostnames).
     pub edges: Vec<Name>,
     /// Each component, by name.
     pub components: BTreeMap<Name, Component>,
-    /// Each topic, and what it keeps. A container is a topic.
+    /// Each topic, with its retention. A container is a topic.
     pub topics: BTreeMap<TopicName, Retention>,
 }
 
 /// A machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Host {
-    /// Who it is on the wire: the public half of its endpoint's key, which the key derives.
+    /// The host's identity on the wire: the public half of its endpoint key, derived from the
+    /// root key.
     pub id: Id<identity::Host>,
-    /// What it runs on.
+    /// The platform that the host runs on.
     pub platform: Platform,
-    /// The system its modules evaluate to, which `nixos` or `nix-darwin` fetches and switches it
-    /// to. `None` for a host that runs its image as it is.
+    /// The system that the host's modules evaluate to, which `nixos` or `nix-darwin` fetches and
+    /// switches the host to. `None` for a host that runs its image unchanged.
     pub system: Option<Built>,
-    /// What makes the machine. `None` for a machine that exists.
+    /// The provider that creates the machine, or `None` for an existing machine.
     pub machine: Option<Machine>,
-    /// Where it keeps objects, as a host of the role `object`: a vendor's bucket; `None` for its
-    /// disk, under the kernel's state.
+    /// Where the host stores objects, as a host with the role `object`: a vendor's bucket, or
+    /// `None` for its disk, under the kernel's state.
     pub objects: Option<Objects>,
-    /// The hostnames its modules serve, as nix states them of its system: each hostname's public
-    /// ports, on which the edges serve it, and the port of this host each reaches.
+    /// The hostnames that the host's modules serve, as configured in nix for its system: the
+    /// public ports of each hostname, on which the edges serve it, mapped to the port on this
+    /// host that each one forwards to.
     pub hostnames: BTreeMap<Hostname, BTreeMap<u16, u16>>,
 }
 
 impl Host {
-    /// Returns the ports of this host its [`hostnames`](Host::hostnames) reaches.
+    /// Returns the ports on this host that its [`hostnames`](Host::hostnames) forward to.
     pub fn reached(&self) -> BTreeSet<u16> {
         self.hostnames
             .values()
@@ -147,22 +150,23 @@ impl Host {
     }
 }
 
-/// A vendor's bucket a host keeps its objects in, and how it reaches it: a token of the host's
-/// `object` for `audience`, exchanged at the vendor, as its provider's `access` states it.
+/// A vendor's bucket in which a host stores its objects, and how the host accesses it: with a
+/// token of the host's `object` for `audience`, exchanged at the vendor, as returned by its
+/// provider's `access`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Objects {
-    /// The bucket in its vendor's URL scheme: `gs://acme-home-exeter-objects`.
+    /// The bucket in the vendor's URL scheme, such as `gs://acme-home-exeter-objects`.
     pub url: String,
-    /// The audience of the host's tokens, which the vendor's exchange admits.
+    /// The audience of the host's tokens, which the vendor's token exchange accepts.
     pub audience: String,
 }
 
-/// A store path and the derivation that makes it: a host's system, or an app.
+/// A store path and the derivation that builds it: a host's system, or an app.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 pub struct Built {
     /// The store path.
     pub path: nix::StorePath,
-    /// The derivation that makes it.
+    /// The derivation that builds the store path.
     pub derivation: nix::Derivation,
 }
 
@@ -180,7 +184,7 @@ pub enum Platform {
 }
 
 impl Platform {
-    /// Returns the platform's name in nix.
+    /// Returns the nix name of the platform.
     pub const fn as_str(self) -> &'static str {
         match self {
             Platform::Aarch64Linux => "aarch64-linux",
@@ -191,7 +195,7 @@ impl Platform {
 }
 
 impl fmt::Display for Platform {
-    /// Writes the platform's name in nix: `aarch64-linux`.
+    /// Writes the nix name of the platform, such as `aarch64-linux`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
@@ -200,11 +204,11 @@ impl fmt::Display for Platform {
 impl FromStr for Platform {
     type Err = ParseError;
 
-    /// Parses the platform's name in nix.
+    /// Parses the nix name of a platform.
     ///
     /// # Errors
     ///
-    /// Returns [`ParseError`] for a name that is no platform's.
+    /// Returns [`ParseError`] if the name is not the name of a platform.
     fn from_str(text: &str) -> Result<Platform, ParseError> {
         [
             Platform::Aarch64Linux,
@@ -222,48 +226,49 @@ impl FromStr for Platform {
     }
 }
 
-/// What makes a host's machine: a component that exports `locket:machine/provider`, the account
-/// it makes the machine in, and the settings it makes the machine by.
+/// The provider that creates a host's machine: a component that exports
+/// `locket:machine/provider`, the account in which it creates the machine, and the settings it
+/// creates the machine with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Machine {
-    /// The component: `google-cloud`, `hypervisor`.
+    /// The component, such as `google-cloud` or `hypervisor`.
     pub provider: Name,
-    /// The account: a file's stem under `accounts/<provider>/`, or, for a guest, the host it
-    /// runs on, its `host`.
+    /// The account: the stem of a file under `accounts/<provider>/`, or, for a guest, the `host`
+    /// it runs on.
     pub account: String,
-    /// The provider's settings for the machine, as a TOML inline table: the table `locket.toml`
-    /// states under the provider's name less its `account`, which the provider alone reads; or,
-    /// for a guest, its [`Guest`](crate::provider::machine::Guest).
+    /// The provider's settings for the machine, as a TOML inline table: the table that
+    /// `locket.toml` configures under the provider's name, without its `account`, and which only
+    /// the provider reads; or, for a guest, its [`Guest`](crate::provider::machine::Guest).
     pub settings: String,
 }
 
-/// A component: what a kernel runs, where, and what it may reach.
+/// A component: what a kernel runs, on which hosts, and what it may access.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Component {
-    /// What it runs as.
+    /// The code that the component runs.
     pub source: Source,
-    /// The interfaces it imports and exports.
+    /// The interfaces that the component imports and exports.
     pub world: World,
-    /// The hosts it runs on, one instance each.
+    /// The hosts that the component runs on, one instance on each.
     pub hosts: Vec<Name>,
-    /// The hostnames it serves through `reverse-proxy`.
+    /// The hostnames that the component serves through `reverse-proxy`.
     pub hostnames: Vec<Hostname>,
-    /// Its settings, which it reads through `wasi:config`.
+    /// The component's settings, which it reads through `wasi:config`.
     pub settings: BTreeMap<String, Setting>,
-    /// What its imports reach.
+    /// What the component's imports may access.
     pub grants: Grants,
-    /// The most memory an instance of it holds, in bytes. A native component holds the kernel's,
-    /// and states 0.
+    /// The maximum memory of an instance, in bytes. A native component uses the kernel's memory
+    /// and specifies 0.
     pub memory: u64,
 }
 
 impl Component {
-    /// Returns whether it runs on `host`.
+    /// Returns whether the component runs on `host`.
     pub fn runs_on(&self, host: &str) -> bool {
         self.hosts.iter().any(|placed| placed == host)
     }
 
-    /// Returns the store path and derivation of its WebAssembly, where it is an app.
+    /// Returns the store path and derivation of the component's WebAssembly, if it is an app.
     pub fn built(&self) -> Option<&Built> {
         match &self.source {
             Source::Store(built) => Some(built),
@@ -272,28 +277,28 @@ impl Component {
     }
 }
 
-/// The file of a component's WebAssembly in its directory: `<release>/<name>/` of the release, or
-/// its store path.
+/// The name of a component's WebAssembly file in its directory: `<release>/<name>/` in the
+/// release, or its store path.
 pub const WASM: &str = "component.wasm";
 
-/// What a component runs as.
+/// The code that a component runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Source {
-    /// Native code linked into the kernel, named in [`native`](crate::native).
+    /// Native code linked into the kernel, listed in [`native`](crate::native).
     Native,
-    /// WebAssembly of the kernel's own release: `<release>/<name>/component.wasm`.
+    /// WebAssembly from the kernel's own release: `<release>/<name>/component.wasm`.
     Release,
-    /// WebAssembly in the host's store: `<path>/component.wasm`, an app.
+    /// WebAssembly in the host's store: `<path>/component.wasm`, for an app.
     Store(Built),
 }
 
-/// A component's world: the interfaces it imports and exports, each as WIT names it, with its
-/// version: `wasi:http/handler@0.3.2`, `locket:log/log@1.0.0`.
+/// A component's world: the interfaces it imports and exports, each as named in WIT with its
+/// version, such as `wasi:http/handler@0.3.2` or `locket:log/log@1.0.0`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct World {
-    /// The interfaces it imports.
+    /// The imported interfaces.
     pub imports: Vec<String>,
-    /// The interfaces it exports.
+    /// The exported interfaces.
     pub exports: Vec<String>,
 }
 
@@ -302,16 +307,16 @@ pub struct World {
 pub enum Setting {
     /// A value.
     Value(String),
-    /// A secret, sealed to each host of the component it reaches, by the host's name: the
-    /// encoding of `identity::Sealed`, under the host's seed, with the component's name and the
-    /// setting's as its two parts of associated data. On a host it does not reach, the component
-    /// lacks the setting.
+    /// A secret, sealed to each of the component's hosts that may read it, keyed by host name.
+    /// Each entry is the encoding of `identity::Sealed`, under the host's seed, with the
+    /// component's name and the setting's name as the two parts of associated data. On a host
+    /// without an entry, the component does not have the setting.
     Sealed(BTreeMap<Name, Vec<u8>>),
 }
 
 impl Setting {
     /// Returns `value`, the setting `setting` of the component `component`, sealed to the host
-    /// whose seed is `host`: the bytes [`Setting::Sealed`] holds for the host.
+    /// whose seed is `host`: the bytes that [`Setting::Sealed`] contains for the host.
     ///
     /// # Examples
     ///
@@ -335,14 +340,14 @@ impl Setting {
             .encode()
     }
 
-    /// Returns the value [`Setting::seal`] sealed to the host whose seed is `host`, as the
+    /// Returns the value that [`Setting::seal`] sealed to the host whose seed is `host`, as the
     /// setting `setting` of the component `component`.
     ///
     /// # Errors
     ///
-    /// Returns [`identity::Error::Decode`] where `sealed` is no sealed value, and
-    /// [`identity::Error::Open`] where it does not open under `host`, `component` and `setting`, or
-    /// opens to bytes that are not UTF-8.
+    /// Returns [`identity::Error::Decode`] if `sealed` is not a sealed value, and
+    /// [`identity::Error::Open`] if it does not open under `host`, `component` and `setting`, or
+    /// if the opened bytes are not UTF-8.
     pub fn open(
         host: &Seed<identity::Host>,
         component: &str,
@@ -355,51 +360,52 @@ impl Setting {
     }
 }
 
-/// Returns the associated data a setting is sealed under: the component's name, then the
-/// setting's, each a part of its own.
+/// Returns the associated data under which a setting is sealed: the component's name, then the
+/// setting's name, each as a separate part.
 fn associated<'a>(component: &'a str, setting: &'a str) -> [&'a [u8]; 2] {
     [component.as_bytes(), setting.as_bytes()]
 }
 
-/// What a component's imports reach, each port of `sockets` a `P`. An import with no grant
-/// reaches nothing.
+/// What a component's imports may access, with each port of `sockets` of type `P`. An import
+/// without a grant has no access.
 ///
-/// `component.toml` states it as its table `grants`, each mode and use as its word, and each port
-/// as the file's own type; the declaration holds each port as its number.
+/// `component.toml` configures it as the table `grants`, with each mode and use as a word, and
+/// each port in the file's own type; the declaration stores each port as a number.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Grants<P = u16> {
-    /// `wasi:filesystem`: paths of the host, each read or written.
+    /// `wasi:filesystem`: paths on the host, each with read or write access.
     #[serde_as(as = "BTreeMap<_, IfIsHumanReadable<DisplayFromStr>>")]
     pub filesystem: BTreeMap<String, Mode>,
-    /// `wasi:filesystem`: a directory of the component's own, at `/state`, which its host keeps.
+    /// `wasi:filesystem`: a private directory of the component at `/state`, which its host
+    /// persists.
     pub state: bool,
     /// `wasi:sockets`.
     pub sockets: Sockets<P>,
-    /// `wasi:http/client`: the authorities it sends requests to, each over `https`, at its port or
-    /// at 443 where it states none.
+    /// `wasi:http/client`: the authorities that the component sends requests to, each over
+    /// `https`, at the specified port or at 443 if none is specified.
     #[serde_as(as = "Vec<DisplayFromStr>")]
     pub http: Vec<Authority>,
-    /// `locket:proc`: the programs it runs, by name.
+    /// `locket:proc`: the programs that the component runs, by name.
     pub proc: Vec<String>,
-    /// The names of the P-256 keys it holds itself, each sealed to each of its hosts as the setting
-    /// of its name, PKCS #8 in PEM: the key `locket:identity` signs with by that name. A key is
-    /// held where a library it uses signs only with a key in memory; every other signature is
-    /// `locket:identity`'s.
+    /// The names of the P-256 keys that the component keeps itself. Each key is sealed to each of
+    /// its hosts as the setting with the key's name, as PKCS #8 in PEM, and is the key that
+    /// `locket:identity` signs with for that name. A component keeps a key only if a library it
+    /// uses can sign only with a key in memory; `locket:identity` creates every other signature.
     pub keys: Vec<String>,
-    /// `locket:identity`: the audiences it asks tokens for.
+    /// `locket:identity`: the audiences that the component requests tokens for.
     pub audiences: Vec<String>,
-    /// `locket:log`: the topics it reads or writes.
+    /// `locket:log`: the topics that the component reads or writes.
     #[serde_as(as = "BTreeMap<_, IfIsHumanReadable<DisplayFromStr>>")]
     pub topics: BTreeMap<TopicName, Mode>,
-    /// `locket:blobstore`: the containers it reads or writes.
+    /// `locket:blobstore`: the containers that the component reads or writes.
     #[serde_as(as = "BTreeMap<_, IfIsHumanReadable<DisplayFromStr>>")]
     pub containers: BTreeMap<TopicName, Mode>,
 }
 
 impl<P> Default for Grants<P> {
-    /// Returns the grants of nothing.
+    /// Returns grants that allow no access.
     fn default() -> Grants<P> {
         Grants {
             filesystem: BTreeMap::new(),
@@ -416,7 +422,7 @@ impl<P> Default for Grants<P> {
 }
 
 impl<P: Schema> Schema for Grants<P> {
-    /// The shape the derive writes, each authority of `http` as its text.
+    /// The schema that the derive would generate, with each authority of `http` as its text.
     const SCHEMA: &'static NamedType = &NamedType {
         name: "Grants",
         ty: &DataModelType::Struct(&[
@@ -461,8 +467,8 @@ impl<P: Schema> Schema for Grants<P> {
 }
 
 impl<P> Grants<P> {
-    /// Returns whether the grants let the component reach `topic` so: one it reads it may read,
-    /// and one it writes it may read and write. A container is a topic.
+    /// Returns whether the grants allow the component to access `topic` with mode `how`. A read
+    /// grant allows reading, and a write grant allows reading and writing. A container is a topic.
     pub fn uses(&self, topic: &TopicName, how: Mode) -> bool {
         [self.topics.get(topic), self.containers.get(topic)]
             .into_iter()
@@ -471,17 +477,17 @@ impl<P> Grants<P> {
     }
 }
 
-/// How a component reaches a path, a topic or a container.
+/// The access mode of a component to a path, a topic or a container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Mode {
-    /// It reads.
+    /// Read access.
     Read,
-    /// It reads and writes.
+    /// Read and write access.
     Write,
 }
 
 impl fmt::Display for Mode {
-    /// Writes the mode as a verb: `read`, `write`.
+    /// Writes the mode as a verb, `read` or `write`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Mode::Read => "read",
@@ -493,7 +499,7 @@ impl fmt::Display for Mode {
 impl FromStr for Mode {
     type Err = ParseError;
 
-    /// Parses the mode as [`Display`](fmt::Display) writes it.
+    /// Parses a mode in the form written by [`Display`](fmt::Display).
     ///
     /// # Errors
     ///
@@ -507,24 +513,26 @@ impl FromStr for Mode {
     }
 }
 
-/// What `wasi:sockets` reaches, each port a `P`.
+/// What `wasi:sockets` may access, with each port of type `P`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Sockets<P = u16> {
-    /// The TCP ports it listens on for any address: each derives a rule of its hosts' firewalls.
+    /// The TCP ports that the component listens on for any address. Each one adds a rule to the
+    /// firewall of its hosts.
     pub listen: Vec<P>,
-    /// The TCP ports it listens on for the loopback address alone: none derives a firewall rule.
+    /// The TCP ports that the component listens on for the loopback address only. These add no
+    /// firewall rule.
     pub loopback: Vec<P>,
-    /// The addresses it connects to, each `host:port`.
+    /// The addresses that the component connects to, each as `host:port`.
     pub connect: Vec<String>,
-    /// The ports of the hosts' [`hostnames`](Host::hostnames): on an edge, it listens on each
-    /// public port any host states; on any host, it connects to each port of the loopback address
-    /// its own host's hostnames reach.
+    /// The ports of the hosts' [`hostnames`](Host::hostnames): on an edge, the component listens
+    /// on each public port that any host specifies; on any host, it connects to each loopback
+    /// port that its own host's hostnames forward to.
     pub hostnames: bool,
 }
 
 impl<P> Default for Sockets<P> {
-    /// Returns the sockets of nothing.
+    /// Returns sockets that allow no access.
     fn default() -> Sockets<P> {
         Sockets {
             listen: Vec::new(),
@@ -536,8 +544,9 @@ impl<P> Default for Sockets<P> {
 }
 
 impl Declaration {
-    /// Returns whether it supersedes the declaration of serial `held`, or none: whether a host
-    /// that holds that one applies it. A declaration supersedes one of a lower serial alone.
+    /// Returns whether this declaration supersedes the declaration with serial `held`, or no
+    /// declaration if `held` is `None`, that is, whether a host that has stored that declaration
+    /// applies this one. A declaration supersedes only a declaration with a lower serial.
     pub fn supersedes(&self, held: Option<u64>) -> bool {
         held.is_none_or(|held| self.serial > held)
     }
@@ -551,8 +560,8 @@ impl Declaration {
             .collect()
     }
 
-    /// Returns the components a route may bind `component`'s import of `interface` to: those that
-    /// export it, where `component`'s world imports it.
+    /// Returns the components to which a route may bind the import of `interface` by
+    /// `component`: the components that export it, if `component`'s world imports it.
     fn routes(&self, component: &str, interface: &str) -> Vec<&str> {
         let imports = |component: &Component| lists(&component.world.imports, interface);
         if self.components.get(component).is_some_and(imports) {
@@ -562,11 +571,12 @@ impl Declaration {
         }
     }
 
-    /// Returns the one component that serves `interface` to `component`, whose world imports it.
+    /// Returns the single component that serves `interface` to `component`, whose world imports
+    /// it.
     ///
-    /// Returns `None` where the world does not import it, or where no component or several
-    /// export it: several are chosen among by a request's name, an event's topic or a
-    /// provider's resource.
+    /// Returns `None` if the world does not import it, or if no component or several components
+    /// export it. Among several exporters, the choice is made by a request's name, an event's
+    /// topic or a provider's resource.
     pub fn route(&self, component: &str, interface: &str) -> Option<&str> {
         match self.routes(component, interface)[..] {
             [exporter] => Some(exporter),
@@ -574,10 +584,11 @@ impl Declaration {
         }
     }
 
-    /// Returns the host that serves a request for `component` sent from `from`: `from` where it
-    /// runs there; else its first host of `from`'s platform; else its first.
+    /// Returns the host that serves a request for `component` sent from `from`: `from` if the
+    /// component runs there, otherwise the component's first host with the platform of `from`,
+    /// otherwise its first host.
     ///
-    /// Returns `None` for a component no host runs.
+    /// Returns `None` for a component that no host runs.
     pub fn host<'a>(&'a self, component: &str, from: &'a str) -> Option<&'a str> {
         let component = self.components.get(component)?;
         if component.runs_on(from) {
@@ -592,7 +603,8 @@ impl Declaration {
         same.or(component.hosts.first()).map(Name::as_str)
     }
 
-    /// Returns what `host` holds in its store: its system and each app placed on it.
+    /// Returns the store paths that `host` needs in its store: its system and each app assigned
+    /// to it.
     pub fn holds<'a>(&'a self, host: &str) -> impl Iterator<Item = &'a Built> {
         let system = self.hosts.get(host).and_then(|host| host.system.as_ref());
         let apps = self
@@ -603,8 +615,8 @@ impl Declaration {
         system.into_iter().chain(apps)
     }
 
-    /// Returns what the builder `host` makes: each [`Built`] the declaration states whose
-    /// derivation builds on a platform `host` is the first builder of.
+    /// Returns the store paths that the builder `host` builds: each [`Built`] in the declaration
+    /// whose derivation builds on a platform for which `host` is the first builder.
     pub fn builds<'a>(&'a self, host: &str) -> impl Iterator<Item = &'a Built> {
         let first = |platform: Platform| {
             self.builders
@@ -623,17 +635,18 @@ impl Declaration {
             .filter(move |built| seen.insert(&built.path))
     }
 
-    /// Returns whether the declaration places `placement`'s component on its host.
+    /// Returns whether the declaration assigns the component of `placement` to its host.
     pub fn places(&self, placement: &Placement) -> bool {
         self.components
             .get(placement.component.as_str())
             .is_some_and(|component| component.runs_on(&placement.host))
     }
 
-    /// Returns whether `principal` may send a request of `interface` to the component `target`.
+    /// Returns whether `principal` may send a request for `interface` to the component `target`.
     ///
-    /// The operator may send any. A component may, where the declaration places it, its world
-    /// imports `interface`, and `target` exports it: where a route binds its import to `target`.
+    /// The operator may send any request. A component may send it if the declaration assigns the
+    /// component to its host, its world imports `interface`, and `target` exports it, that is, if
+    /// a route binds its import to `target`.
     pub fn admits(&self, principal: &Principal, target: &str, interface: &str) -> bool {
         match principal {
             Principal::Operator => true,
@@ -646,7 +659,8 @@ impl Declaration {
         }
     }
 
-    /// Returns whether the component placed at `placement` is granted to reach `topic` so.
+    /// Returns whether the component at `placement` is assigned to its host and has a grant to
+    /// access `topic` with mode `how`.
     pub fn uses(&self, placement: &Placement, topic: &TopicName, how: Mode) -> bool {
         self.places(placement)
             && self
@@ -655,8 +669,8 @@ impl Declaration {
                 .is_some_and(|component| component.grants.uses(topic, how))
     }
 
-    /// Returns whether `principal` is granted to reach `topic` so: the operator every topic, a
-    /// component as [`Declaration::uses`] states.
+    /// Returns whether `principal` may access `topic` with mode `how`: the operator may access
+    /// every topic, and a component as determined by [`Declaration::uses`].
     pub fn grants(&self, principal: &Principal, topic: &TopicName, how: Mode) -> bool {
         match principal {
             Principal::Operator => true,
@@ -664,17 +678,17 @@ impl Declaration {
         }
     }
 
-    /// Returns whether `principal` may append `put`, where it is granted its topic. Of one of
-    /// locket's own topics, a put's value is its topic's event and its key the event's own, and
-    /// a removal has no value; the operator writes any key, a component a key its host may
-    /// write by the rule of the topic's event ([`Event::writes`]). Any put of another topic is
-    /// written.
+    /// Returns whether `principal` may append `put`, given that it has a grant for the put's
+    /// topic. For one of locket's own topics, a put's value must be the topic's event and its key
+    /// the event's key, and a removal has no value; the operator may write any key, and a
+    /// component only a key that its host may write under the rule of the topic's event
+    /// ([`Event::writes`]). A put to any other topic is allowed.
     pub fn writes(&self, principal: &Principal, put: &Put) -> bool {
         let host = principal.placement().map(|placement| &placement.host);
         crate::writes(self, host, put)
     }
 
-    /// Returns every container a component is granted.
+    /// Returns every container that any component has a grant for.
     pub fn containers(&self) -> BTreeSet<&TopicName> {
         self.components
             .values()
@@ -683,11 +697,12 @@ impl Declaration {
     }
 
     /// Returns where a request for the DNS name `name`, sent from the host `from`, is delivered:
-    /// to the component whose `hostnames` hold it, on `from` where it runs there and else on its
-    /// first host; or, for a name of a host's [`hostnames`](Host::hostnames), to the component on
-    /// that host whose world imports and exports `wasi:http/handler`.
+    /// to the component whose `hostnames` contain it, on `from` if it runs there and otherwise on
+    /// its first host; or, for a name in a host's [`hostnames`](Host::hostnames), to the
+    /// component on that host whose world imports and exports `wasi:http/handler`.
     ///
-    /// Returns `None` for a name nothing serves, or a name of a host that runs no such component.
+    /// Returns `None` for a name that nothing serves, or for a name of a host that runs no such
+    /// component.
     pub fn named(&self, name: &str, from: &str) -> Option<Placement> {
         let app = self
             .components
@@ -716,8 +731,9 @@ impl Declaration {
     }
 
     /// Returns whether `principal` may send a request for the DNS name `name` through its
-    /// imported `wasi:http/handler`: any that imports it, for a component's name; for a name of
-    /// a host's [`hostnames`](Host::hostnames), the component it is delivered to, on an edge, alone.
+    /// imported `wasi:http/handler`. For a component's name, any principal that imports it may.
+    /// For a name in a host's [`hostnames`](Host::hostnames), only the component that the name is
+    /// delivered to, on an edge, may.
     pub fn admits_name(&self, principal: &Principal, name: &str) -> bool {
         let networked = self
             .hosts
@@ -735,8 +751,8 @@ impl Declaration {
                 .is_some_and(|placement| placement.component == sender.component)
     }
 
-    /// Returns the public ports the hosts' [`hostnames`](Host::hostnames) states, on which the edges
-    /// serve them.
+    /// Returns the public ports specified by the hosts' [`hostnames`](Host::hostnames), on which
+    /// the edges serve them.
     pub fn public(&self) -> BTreeSet<u16> {
         self.hosts
             .values()
@@ -744,12 +760,12 @@ impl Declaration {
             .collect()
     }
 
-    /// Returns the hosts that keep the log, the first leading.
+    /// Returns the hosts that store the log, with the first one starting it.
     pub fn logs(&self) -> Vec<&str> {
         self.logs.iter().map(Name::as_str).collect()
     }
 
-    /// Returns the hosts that keep the objects the log names.
+    /// Returns the hosts that store the objects referenced by the log.
     pub fn objects(&self) -> Vec<&str> {
         self.objects.iter().map(Name::as_str).collect()
     }
@@ -779,12 +795,12 @@ mod tests {
         text.parse().expect("a name")
     }
 
-    /// Returns the seed of the locket `home` under the root seed of the simulation of `seed`.
+    /// Returns the seed of the locket `home` under the root seed of the simulation with `seed`.
     fn locket(seed: u8) -> Seed<Locket> {
         crate::test::root(seed.into()).child(&name("home"))
     }
 
-    /// The hostname `guest`'s modules serve, on the public ports 25 and 443.
+    /// The hostname that the modules of `guest` serve, on the public ports 25 and 443.
     const MAIL: Hostname = Hostname::from_static("mail.example.org");
 
     #[test]
@@ -821,8 +837,8 @@ mod tests {
     /// The component that handles `wasi:http/handler`, on `cloud` and `guest`.
     const PROXY: Name = Name::from_static("reverse-proxy");
 
-    /// Returns the canonical declaration with `guest`'s modules serving [`MAIL`] from its ports
-    /// 10025 and 10443, and [`PROXY`].
+    /// Returns the canonical declaration with the modules of `guest` serving [`MAIL`] from its
+    /// ports 10025 and 10443, and with [`PROXY`].
     fn declaration() -> Declaration {
         let mut declaration = crate::test::declaration();
         let guest = declaration.hosts.get_mut(&GUEST).expect("the guest");
@@ -1013,7 +1029,8 @@ mod tests {
         })
     }
 
-    /// Returns the put of `value` as `key` of `topic`: its removal where there is none.
+    /// Returns the put of `value` as `key` of `topic`, or the removal of `key` if `value` is
+    /// `None`.
     fn put(topic: &TopicName, key: &str, value: Option<Vec<u8>>) -> Put {
         Put {
             topic: topic.clone(),
@@ -1188,7 +1205,7 @@ mod tests {
         }
     }
 
-    /// Returns the declaration of the locket `home` with `serial`, which states nothing else.
+    /// Returns the declaration of the locket `home` with `serial` and no other contents.
     fn empty(serial: u64) -> Declaration {
         Declaration {
             locket: name("home"),
@@ -1204,8 +1221,8 @@ mod tests {
     }
 
     proptest! {
-        // A locket's signature over one declaration opens under its own id alone, and over that
-        // declaration alone.
+        // A locket's signature of a declaration verifies only under that locket's id, and only
+        // for that declaration.
         #[test]
         fn a_declaration_opens_under_its_locket_alone(
             seed in any::<u8>(),

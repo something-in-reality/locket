@@ -1,10 +1,11 @@
-//! A component's settings, as its `wasi:config/store` carries them.
+//! A component's settings, as provided through its `wasi:config/store`.
 //!
-//! A [`Setting::Sealed`] holds, for each host the setting reaches, the value sealed to that host's
-//! seed ([`Setting::seal`]), bound to the component's name and the setting's; on a kernel it does
-//! not reach, the component lacks the setting. Beside its own, a component reads
-//! [`schema::setting::LOCKET`] and [`schema::setting::LOCKET_ID`]; on a host's kernel also
-//! [`schema::setting::HOST`], and [`schema::setting::RELAY`] where the locket states a relay.
+//! A [`Setting::Sealed`] contains, for each host the setting is sealed to, the value sealed to
+//! that host's seed ([`Setting::seal`]) and bound to the names of the component and the setting.
+//! On a kernel the setting is not sealed to, the component does not have the setting. In addition
+//! to its own settings, a component can read [`schema::setting::LOCKET`] and
+//! [`schema::setting::LOCKET_ID`]. On a host's kernel it can also read [`schema::setting::HOST`],
+//! and [`schema::setting::RELAY`] if the locket configures a relay.
 
 use schema::Name;
 use schema::declaration::{Component, Declaration, Setting};
@@ -12,10 +13,10 @@ use wasmtime_wasi_config::WasiConfigVariables;
 
 use crate::inner::Identity;
 
-/// Why a component's settings are not given.
+/// An error that prevents a component's settings from being provided.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    /// A sealed setting does not open under this host's seed.
+    /// A sealed setting cannot be opened with this host's seed.
     #[error("failed to decrypt setting `{setting}`")]
     Open {
         setting: String,
@@ -24,12 +25,13 @@ pub(crate) enum Error {
     },
 }
 
-/// Returns the settings of the component `name`, as `component` states them, on the kernel
-/// `identity` is: each value, and on a host each sealed setting that reaches the host, opened.
+/// Returns the settings of the component `name`, as declared by `component`, on the kernel
+/// identified by `identity`: each plain value, and on a host each sealed setting for that host,
+/// opened.
 ///
 /// # Errors
 ///
-/// Returns why a sealed setting does not open.
+/// Returns [`Error::Open`] if a sealed setting cannot be opened.
 pub(crate) fn variables(
     identity: &Identity,
     declaration: &Declaration,

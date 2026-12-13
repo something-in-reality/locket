@@ -5,28 +5,28 @@ use std::path::PathBuf;
 /// The result of an `identity` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// What `identity` refuses.
+/// The error type for `identity` operations.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The text is not a value of the type it was parsed as: a name or an id.
+    /// The text is not a valid value of the type it was parsed as, a name or an id.
     #[error("invalid `{found}`: expected {expected}")]
     Value {
         /// The type and its grammar.
         expected: &'static str,
-        /// The text offered.
+        /// The text that was parsed.
         found: String,
-        /// What iroh's parse refused, for an id.
+        /// The error from iroh's parser, for an id.
         source: Option<iroh_base::KeyParsingError>,
     },
-    /// The root seed file does not hold a seed.
+    /// The root seed file does not contain a seed.
     ///
-    /// The message names the file alone.
+    /// The message names only the file.
     #[error("invalid key in `{}`: expected 64 hex characters", path.display())]
     Seed {
         /// The file the seed was read from.
         path: PathBuf,
     },
-    /// The text does not write a seed.
+    /// The text is not a valid seed.
     ///
     /// The message does not repeat the text.
     #[error("invalid key: expected 64 hex characters")]
@@ -37,10 +37,10 @@ pub enum Error {
     /// The sealed bytes fail authentication under this seed and associated data.
     #[error("failed to decrypt sealed data")]
     Open,
-    /// The signature is not the key's over the message.
+    /// The signature is not a valid signature of the message by the key.
     #[error("failed to verify signature")]
     Signature,
-    /// Another version of locket wrote the bytes.
+    /// The bytes were written by another version of locket.
     #[error("unsupported version {found} of {format}: expected {expected}")]
     Version {
         /// The format the bytes were read as.
@@ -50,8 +50,8 @@ pub enum Error {
         /// The version this locket reads.
         expected: u32,
     },
-    /// The credential is another level's: a component's read as a host's, or a host's as a
-    /// component's.
+    /// The credential is of another level: a component credential read as a host credential, or
+    /// the reverse.
     #[error("expected a `{expected}` credential, found `{found}`")]
     Level {
         /// The level the credential is of.
@@ -59,12 +59,12 @@ pub enum Error {
         /// The level it was read as.
         expected: &'static str,
     },
-    /// The bytes are not the canonical encoding of a value: no value encodes to them.
+    /// The bytes are not the canonical encoding of any value.
     #[error("failed to decode {format}")]
     Decode {
         /// The format the bytes were read as.
         format: &'static str,
-        /// What postcard refused.
+        /// The error from postcard.
         source: postcard::Error,
     },
     /// An I/O error.
@@ -72,22 +72,23 @@ pub enum Error {
     Io(#[from] std::io::Error),
 }
 
-/// Why 24 words are not a root key's BIP-39 mnemonic.
+/// The reason a list of words is not the BIP-39 mnemonic of a root key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Mnemonic {
-    /// A key is 24 words.
+    /// The number of words is not 24.
     #[error("expected 24 words, found {found}")]
     Count {
-        /// The words given.
+        /// The number of words given.
         found: usize,
     },
-    /// A word is not on the BIP-39 English list.
+    /// A word is not in the BIP-39 English word list.
     #[error("word {position} is not in the BIP-39 English word list")]
     Unknown {
-        /// The word's place among the words, from 1.
+        /// The position of the word, starting at 1.
         position: usize,
     },
-    /// The last word does not match the others: a word is mistyped or out of place.
+    /// The checksum in the last word does not match the others: a word is mistyped or out of
+    /// order.
     #[error("checksum mismatch: a word is mistyped or out of order")]
     Checksum,
 }

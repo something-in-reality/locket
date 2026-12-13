@@ -1,11 +1,12 @@
-//! Where a connection to a port of the edge goes: a pure function of the declaration, the
-//! edge's host, its ports and the locket's relay.
+//! The destination of each connection to a port of the edge, computed as a pure function of the
+//! declaration, the edge's host, its ports and the locket's relay.
 //!
-//! The edge listens on its HTTPS port, its HTTP port and each public port a host's `hostnames`
-//! state. A port one hostname states is that hostname's, and its connections are carried
-//! untouched. A port several hostnames state, and the HTTPS port, is read as far as its
-//! ClientHello's name: an app's hostname is terminated, the relay's is passed to the relay's
-//! loopback address, and a module's is carried; a hostname the port does not serve is refused.
+//! The edge listens on its HTTPS port, its HTTP port and each public port listed in a host's
+//! `hostnames`. A port listed by only one hostname belongs to that hostname, and its connections
+//! are forwarded unchanged. On a port listed by several hostnames, and on the HTTPS port, each
+//! connection is read up to the name in its ClientHello. An app's hostname is terminated, the
+//! relay's is passed to the relay's loopback address, and a module's is forwarded; a hostname the
+//! port does not serve is rejected.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -15,23 +16,24 @@ use locket::schema::{Hostname, Name};
 
 use crate::edge::Ports;
 
-/// Where a connection for a name goes.
+/// The destination of a connection for a name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Target {
-    /// TLS terminated here, each request handed to the imported `wasi:http/handler`: an app's
-    /// name.
+    /// An app's name: TLS is terminated here and each request is sent to the imported
+    /// `wasi:http/handler`.
     Terminated,
-    /// Passed, bytes untouched, to the relay's loopback address.
+    /// The connection is passed, with its bytes unchanged, to the relay's loopback address.
     Relay(SocketAddr),
-    /// A module's name of this host: a PROXY header, then the bytes, to the loopback `port`.
+    /// A module's name on this host: a PROXY header, then the bytes, are sent to the loopback
+    /// `port`.
     Local {
         /// The name.
         name: String,
-        /// The port of this host it reaches.
+        /// The port on this host that the name maps to.
         port: u16,
     },
-    /// A module's name of another host: a `CONNECT` of `name:port` through the imported
-    /// `wasi:http/handler`, which the host's own `reverse-proxy` answers.
+    /// A module's name on another host: a `CONNECT` for `name:port` is sent through the imported
+    /// `wasi:http/handler`, and that host's `reverse-proxy` responds to it.
     Remote {
         /// The name.
         name: String,
@@ -43,13 +45,13 @@ pub(crate) enum Target {
 /// How a port of the edge chooses a connection's target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Dispatch<'a> {
-    /// The port is one name's: every connection goes to its target.
+    /// The port belongs to one name, and every connection goes to that name's target.
     One(&'a Target),
-    /// The port is read as far as its ClientHello's name: each name to its target.
+    /// Each connection is read up to the name in its ClientHello and goes to that name's target.
     Named(&'a BTreeMap<String, Target>),
 }
 
-/// The targets of each port of the edge, by name.
+/// The targets of each port of the edge, keyed by name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Routes {
     https: u16,
@@ -57,9 +59,9 @@ pub(crate) struct Routes {
 }
 
 impl Routes {
-    /// Returns the routes of the edge on `host`, listening on `ports`, of `declaration`: each
-    /// app's hostname and the relay `relay`, at its loopback address, on the HTTPS port; each of
-    /// a host's `hostnames` on each public port it states.
+    /// Returns the routes of `declaration` for the edge on `host`, listening on `ports`. Each
+    /// app's hostname, and the relay `relay` at its loopback address, are routed on the HTTPS
+    /// port; each entry of a host's `hostnames` is routed on each public port it lists.
     pub(crate) fn new(
         declaration: Option<&Declaration>,
         host: &Name,
@@ -112,12 +114,14 @@ impl Routes {
         }
     }
 
-    /// Returns the ports listened on beside the HTTP port: the HTTPS port and each public port.
+    /// Returns the ports to listen on in addition to the HTTP port: the HTTPS port and each
+    /// public port.
     pub(crate) fn ports(&self) -> BTreeSet<u16> {
         self.ports.keys().copied().collect()
     }
 
-    /// Returns how `port` chooses a connection's target; `None` for a port no name states.
+    /// Returns how `port` chooses a connection's target, or `None` for a port that no name
+    /// lists.
     pub(crate) fn dispatch(&self, port: u16) -> Option<Dispatch<'_>> {
         let named = self.ports.get(&port)?;
         match named.values().collect::<Vec<_>>()[..] {
@@ -126,7 +130,8 @@ impl Routes {
         }
     }
 
-    /// Returns the names this edge holds a certificate of: each it terminates, and the relay's.
+    /// Returns the names this edge needs a certificate for: each name it terminates, and the
+    /// relay's name.
     pub(crate) fn certified(&self) -> BTreeSet<Hostname> {
         let https = self.ports.get(&self.https).into_iter().flatten();
         https
@@ -135,7 +140,8 @@ impl Routes {
             .collect()
     }
 
-    /// Returns whether this edge terminates `name` and hands its requests on: an app's name.
+    /// Returns whether this edge terminates `name` and forwards its requests, as for an app's
+    /// name.
     pub(crate) fn terminates(&self, name: &str) -> bool {
         let https = self.ports.get(&self.https);
         let target = https.and_then(|https| https.get(&name.to_ascii_lowercase()));

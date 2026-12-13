@@ -1,7 +1,7 @@
-//! A host's credential on the disk a provider makes: the file [`CREDENTIAL`] of the disk's ESP,
-//! systemd's credential `locket` where systemd keeps credentials on the ESP, which the host's
-//! unit loads. A provider writes it as the disk's bytes pass ([`Stamp`]); a person who brings a
-//! machine installs the same file.
+//! A host's credential on the disk a provider creates: the file [`CREDENTIAL`] on the disk's ESP,
+//! which systemd reads as the credential `locket` and the host's unit loads. A provider writes it
+//! as the disk's bytes pass through ([`Stamp`]); a person who sets up a machine themselves
+//! installs the same file.
 
 use std::collections::BTreeMap;
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};

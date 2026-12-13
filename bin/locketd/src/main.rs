@@ -1,8 +1,9 @@
-//! `locketd`: the program a host runs, its kernel until a signal ends it.
+//! `locketd`: the program a host runs. It runs the host's kernel until a signal stops it.
 //!
-//! Its endpoint binds the UDP port `--port` names, or any port. Its release is the directory `LOCKET_COMPONENTS` names, as
-//! built or else as set. Once the kernel has started, it tells systemd it is ready (`READY=1`),
-//! where systemd runs it. A failure prints `error:` and its chain on one line, and exits 1.
+//! The endpoint binds the UDP port given by `--port`, or any port. The release is the directory
+//! named by `LOCKET_COMPONENTS`, taken from the build if set there, otherwise from the
+//! environment. Once the kernel has started, it notifies systemd that it is ready (`READY=1`) if
+//! systemd runs it. On failure it prints `error:` and the error chain on one line, and exits 1.
 
 use std::io;
 use std::path::PathBuf;
@@ -21,38 +22,38 @@ struct Arguments {
     /// The host's credential.
     #[arg(long)]
     credential: PathBuf,
-    /// The directory of each component's state and the kernel's own.
+    /// The directory that stores the state of each component and of the kernel.
     #[arg(long)]
     state: PathBuf,
-    /// The UDP port the host's endpoint binds on IPv4, which its firewall opens; any where
-    /// unnamed.
+    /// The UDP port the host's endpoint binds on IPv4, which the host's firewall opens; any port
+    /// if not given.
     #[arg(long)]
     port: Option<u16>,
 }
 
-/// What the program fails at.
+/// An error that stops the program.
 #[derive(Debug, thiserror::Error)]
 enum Failure {
-    /// The release is named neither at build time nor in the environment.
+    /// The release is set neither at build time nor in the environment.
     #[error("`LOCKET_COMPONENTS` is not set")]
     Release,
-    /// The credential does not read.
+    /// The credential cannot be read.
     #[error("failed to read credential at `{}`", path.display())]
     Credential {
         path: PathBuf,
         #[source]
         source: identity::Error,
     },
-    /// The endpoint does not bind.
+    /// The endpoint fails to bind.
     #[error("failed to bind the endpoint")]
     Endpoint(#[source] net::Error),
-    /// The kernel does not start.
+    /// The kernel fails to start.
     #[error("failed to start the kernel")]
     Start(#[source] kernel::Error),
-    /// systemd is not told the kernel is ready.
+    /// Notifying systemd that the kernel is ready fails.
     #[error("failed to notify systemd")]
     Ready(#[source] io::Error),
-    /// The signals are not watched.
+    /// Installing the signal handlers fails.
     #[error("failed to install signal handlers")]
     Signal(#[source] io::Error),
 }
@@ -72,8 +73,8 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Runs the kernel of the host whose credential is the file `arguments.credential`, its state
-/// under `arguments.state`, until SIGINT or SIGTERM.
+/// Runs the kernel of the host whose credential is in the file `arguments.credential`, with its
+/// state under `arguments.state`, until SIGINT or SIGTERM.
 async fn run(arguments: Arguments) -> Result<(), Failure> {
     let release = option_env!("LOCKET_COMPONENTS")
         .map(PathBuf::from)

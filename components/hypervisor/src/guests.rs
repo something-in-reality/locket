@@ -1,5 +1,5 @@
-//! The Mac's guests, as one request reaches them: the guests' directory, a `wasi:filesystem`
-//! grant.
+//! Access to the Mac's guests for a single request, through the guests' directory granted by
+//! `wasi:filesystem`.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -19,7 +19,8 @@ use wasip3::wit_bindgen::StreamReader;
 
 use crate::guest::{self, DISK, Found, OWNER, PART};
 
-/// The Mac, for one request: its guests' directory, at its path, and the locket's id.
+/// The Mac, for a single request: its guests' directory and that directory's path, and the
+/// locket's id.
 #[derive(Debug)]
 pub(crate) struct Mac {
     guests: Descriptor,
@@ -32,7 +33,7 @@ impl Mac {
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] where the directory is not granted.
+    /// [`Error::Reject`] if the directory is not granted.
     pub(crate) fn new(guests: String, locket: Id<Locket>) -> Result<Mac> {
         Ok(Mac {
             guests: locket::filesystem::directory(&guests)?,
@@ -41,8 +42,8 @@ impl Mac {
         })
     }
 
-    /// Returns each guest's files, as they are read: each host whose file or directory the
-    /// guests' directory holds.
+    /// Returns the files of each guest as read, for each host that has a file or directory in the
+    /// guests' directory.
     async fn found(&self) -> Result<Vec<Found>> {
         let mut hosts: Vec<String> = (entries(&self.guests, "the guests").await?)
             .into_iter()
@@ -68,12 +69,12 @@ impl Mac {
         Ok(found)
     }
 
-    /// Returns each guest, with whether the locket made it.
+    /// Returns each guest, with whether the locket created it.
     async fn held(&self) -> Result<Vec<Held<Machine>>> {
         Ok(guest::held(&self.found().await?, &self.locket))
     }
 
-    /// Returns the host of each guest the locket made.
+    /// Returns the host of each guest the locket created.
     pub(crate) async fn hosts(&self) -> Result<Vec<String>> {
         let held = self.held().await?.into_iter();
         Ok(held
@@ -82,8 +83,7 @@ impl Mac {
             .collect())
     }
 
-    /// Writes `machine`'s guest file in place of the one there, and returns the guest as it then
-    /// holds.
+    /// Replaces `machine`'s guest file, and returns the guest as configured by the new file.
     async fn place(&self, machine: &Machine) -> Result<Machine> {
         let file = guest::file(machine, &self.path)?;
         let name = guest::file_name(&machine.host);
@@ -91,10 +91,11 @@ impl Mac {
         Ok(guest::machine(machine.host.clone(), guest::settings(&file)))
     }
 
-    /// Makes the guest `machine` from `image`: its directory, with the locket's owner text; its
-    /// file; and then its disk, the image decompressed with its credential on its ESP
-    /// ([`Stamp`]), written beside its place and renamed there once whole, so the hypervisor never
-    /// boots part of one. Returns the guest as the Mac then holds it.
+    /// Creates the guest `machine` from `image`: first its directory, containing the locket's
+    /// owner text; then its file; then its disk, which is the decompressed image with its
+    /// credential on its ESP ([`Stamp`]). The disk is written next to its final path and renamed
+    /// once complete, so the hypervisor never boots a partial disk. Returns the guest as it then
+    /// exists on the Mac.
     async fn make(&self, machine: &Machine, image: StreamReader<u8>) -> Result<Machine> {
         let host = &machine.host;
         let mut image = Image::new(image).await?;
@@ -128,7 +129,7 @@ impl Mac {
         Ok(made)
     }
 
-    /// Deletes the guest `host`: its file, then its directory with all it holds.
+    /// Deletes the guest `host`: its file, then its directory and everything in it.
     async fn delete(&self, host: &str) -> Result<()> {
         let name = guest::file_name(host);
         match self.guests.unlink_file_at(name.clone()).await {
@@ -141,7 +142,8 @@ impl Mac {
         Ok(())
     }
 
-    /// Writes `bytes` as the file `path`, written beside it and renamed there once whole.
+    /// Writes `bytes` to the file `path`, through a temporary file next to it that is renamed
+    /// once complete.
     async fn replace(&self, path: &str, bytes: Vec<u8>) -> Result<()> {
         let part = format!("{path}{PART}");
         let file = create(&self.guests, &part).await?;
@@ -157,8 +159,8 @@ impl Mac {
     }
 }
 
-/// The Mac's guests: each made from the image its request carries, changed by its file, made
-/// again where its platform changes, and deleted with its directory.
+/// The Mac's guests. Each is created from the image in its request, changed by rewriting its file,
+/// recreated if its platform changes, and deleted along with its directory.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Guests;
 
@@ -195,7 +197,7 @@ impl Kind for Guests {
     }
 }
 
-/// Opens `path` of `directory` to write, made empty.
+/// Opens `path` in `directory` for writing, creating it or truncating it to empty.
 async fn create(directory: &Descriptor, path: &str) -> Result<Descriptor> {
     let opened = directory
         .open_at(
@@ -208,7 +210,7 @@ async fn create(directory: &Descriptor, path: &str) -> Result<Descriptor> {
     opened.map_err(|code| failed(&format!("open `{path}`"), code))
 }
 
-/// Returns the entries of `directory`, which `what` names.
+/// Returns the entries of `directory`; `what` describes the directory in errors.
 async fn entries(directory: &Descriptor, what: &str) -> Result<Vec<DirectoryEntry>> {
     let (entries, end) = directory.read_directory();
     let entries = entries.collect().await;
@@ -217,7 +219,7 @@ async fn entries(directory: &Descriptor, what: &str) -> Result<Vec<DirectoryEntr
     Ok(entries)
 }
 
-/// Returns whether `directory` holds `path`.
+/// Returns whether `path` exists in `directory`.
 async fn exists(directory: &Descriptor, path: &str) -> Result<bool> {
     match directory.stat_at(PathFlags::empty(), path.to_owned()).await {
         Ok(_) => Ok(true),
@@ -226,7 +228,7 @@ async fn exists(directory: &Descriptor, path: &str) -> Result<bool> {
     }
 }
 
-/// Returns the bytes of the file `path` of `directory`, or `None` where it holds none.
+/// Returns the bytes of the file `path` in `directory`, or `None` if it does not exist.
 async fn read(directory: &Descriptor, path: &str) -> Result<Option<Vec<u8>>> {
     let opened = directory
         .open_at(
@@ -248,7 +250,7 @@ async fn read(directory: &Descriptor, path: &str) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-/// Writes `bytes` at `offset` of `file`.
+/// Writes `bytes` to `file` at `offset`.
 async fn write(file: &Descriptor, offset: u64, bytes: Vec<u8>) -> Result<()> {
     let (mut writer, reader) = wasip3::wit_stream::new::<u8>();
     let done = file.write_via_stream(reader, offset);
@@ -265,7 +267,7 @@ async fn write(file: &Descriptor, offset: u64, bytes: Vec<u8>) -> Result<()> {
     Ok(())
 }
 
-/// Removes `path` of `directory`, a directory, with all it holds.
+/// Removes the directory `path` in `directory`, and everything in it.
 fn remove(directory: &Descriptor, path: String) -> Pin<Box<dyn Future<Output = Result<()>> + '_>> {
     Box::pin(async move {
         let listed = directory

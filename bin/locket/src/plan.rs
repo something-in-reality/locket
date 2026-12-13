@@ -1,12 +1,13 @@
-//! [`Plan`]: what a deploy changes, as a person reads it before consent, and the providers'
-//! changes it applies on consent.
+//! [`Plan`]: the changes a deploy will make, shown to the person before consent, and the
+//! providers' changes it applies after consent.
 //!
-//! A plan is the declaration's changes from the one the hosts run, every grant, each provider's
-//! plan of what the files state of its accounts, the hostnames whose records wait for a machine
-//! to be made or a host to be handed the declaration, each store path a builder makes, and the
-//! Mac brought in. A machine provider whose host holds no declaration is not asked before
-//! consent: what the declaration states of its account is the consent, and it is
-//! [`Awaiting`] the hand of its host. Its [`Display`](fmt::Display) is what a person reads.
+//! A plan contains the declaration's changes from the one the hosts run, every grant, each
+//! provider's plan for the resources the files configure in its accounts, the hostnames whose
+//! records wait for a machine to be created or a host to receive the declaration, each store
+//! path a builder will build, and the Mac to install. A machine provider whose host has no
+//! declaration is not asked before consent. Consent covers the machines the declaration
+//! configures in its account, and the account is [`Awaiting`] until its host receives the
+//! declaration. The plan's [`Display`](fmt::Display) output is what the person reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -27,12 +28,12 @@ use serde::Deserialize as _;
 use crate::line::{Line, Mark, counted};
 use crate::operator::{ASK, ask, send};
 
-/// A provider's account, as the command asks it: the vendor's component, and the account.
+/// A provider's account, as the command addresses it: the vendor's component and the account.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Asked {
-    /// The vendor, whose provider is the component of its name.
+    /// The vendor; its provider is the component with the same name.
     pub(crate) provider: Name,
-    /// The account, with its file's text.
+    /// The account, with the text of its file.
     pub(crate) account: providers::Account,
 }
 
@@ -43,8 +44,8 @@ impl fmt::Display for Asked {
     }
 }
 
-/// Returns each account of `accounts`, each vendor's files by account, whose vendor's component
-/// of `command` exports `interface`, with its file's text.
+/// Returns each account in `accounts` (each vendor's files, keyed by account) whose vendor's
+/// component in `command` exports `interface`, with the text of its file.
 pub(crate) fn accounts(
     command: &BTreeMap<Name, Component>,
     accounts: &BTreeMap<Name, BTreeMap<String, String>>,
@@ -74,32 +75,33 @@ pub(crate) fn accounts(
         .collect()
 }
 
-/// An account's plan of what is stated of it, or why its provider answered none.
+/// An account's plan for the resources configured in it, or the error its provider returned
+/// instead.
 #[derive(Debug, Clone)]
 pub(crate) struct Planned<S> {
     /// The account.
     pub(crate) asked: Asked,
-    /// What is stated of it.
+    /// The resources configured in it.
     pub(crate) stated: S,
-    /// Its provider's plan, or why it answered none.
+    /// The provider's plan, or the error it returned instead.
     pub(crate) plan: schema::Result<Vec<Change>>,
 }
 
-/// The providers the operator's kernel asks: its kernel, the components it runs, and the
-/// accounts the files state.
+/// The providers the operator's kernel asks: the kernel, the components it runs, and the
+/// accounts configured in the files.
 #[derive(Clone, Copy)]
 pub(crate) struct Providers<'a> {
     /// The operator's kernel.
     pub(crate) kernel: &'a Kernel,
     /// The components it runs.
     pub(crate) command: &'a BTreeMap<Name, Component>,
-    /// Each vendor's accounts, each account's file by its name.
+    /// Each vendor's accounts, mapping each account's name to its file.
     pub(crate) accounts: &'a BTreeMap<Name, BTreeMap<String, String>>,
 }
 
 impl Providers<'_> {
-    /// Returns the host whose component is the provider of `asked`: none where the command's own
-    /// kernel runs it, or else the host its account names.
+    /// Returns the host that runs the provider of `asked`: `None` if the operator's kernel runs
+    /// it, otherwise the host named by its account.
     fn host(&self, asked: &Asked) -> Option<Name> {
         if self.command.contains_key(&asked.provider) {
             None
@@ -108,7 +110,7 @@ impl Providers<'_> {
         }
     }
 
-    /// Returns the answer of the provider of `asked` to `request`.
+    /// Returns the response of the provider of `asked` to `request`.
     async fn ask<R: Request + Clone>(
         &self,
         asked: &Asked,
@@ -118,7 +120,7 @@ impl Providers<'_> {
         ask(self.kernel, host.as_ref(), &asked.provider, request, ASK).await
     }
 
-    /// Returns the plan of each account of `stated` of what is stated of it.
+    /// Returns the plan of each account in `stated` for the resources configured in it.
     pub(crate) async fn plan<S: Stated>(&self, stated: Vec<(Asked, S)>) -> Vec<Planned<S>> {
         let mut plans = Vec::with_capacity(stated.len());
         for (asked, stated) in stated {
@@ -133,7 +135,7 @@ impl Providers<'_> {
         plans
     }
 
-    /// Returns the account of `provider` named `account`, with its file's text.
+    /// Returns the account of `provider` named `account`, with the text of its file.
     fn asked(&self, provider: &Name, account: &str) -> Asked {
         let file = (self.accounts.get(provider)).and_then(|files| files.get(account));
         Asked {
@@ -145,9 +147,9 @@ impl Providers<'_> {
         }
     }
 
-    /// Returns each account of a machine provider, with the machines `machines` states of it:
-    /// each account of each vendor whose component of the command exports
-    /// `locket:machine/provider`, and each account `machines` names.
+    /// Returns each machine provider account with the machines `machines` configures in it. The
+    /// accounts are those of every vendor whose component in the command exports
+    /// `locket:machine/provider`, and every account named in `machines`.
     fn machines(
         &self,
         machines: &BTreeMap<Name, BTreeMap<String, Vec<machine::Machine>>>,
@@ -167,9 +169,9 @@ impl Providers<'_> {
         stated.into_iter().collect()
     }
 
-    /// Returns each account of a bucket provider, with the buckets `buckets` states of it: each
-    /// account of each vendor whose component of the command exports `locket:bucket/provider`,
-    /// and each account `buckets` names.
+    /// Returns each bucket provider account with the buckets `buckets` configures in it. The
+    /// accounts are those of every vendor whose component in the command exports
+    /// `locket:bucket/provider`, and every account named in `buckets`.
     fn buckets(
         &self,
         buckets: &BTreeMap<Name, BTreeMap<String, Vec<bucket::Bucket>>>,
@@ -189,8 +191,8 @@ impl Providers<'_> {
         stated.into_iter().collect()
     }
 
-    /// Returns what each bucket's writer needs to write it, of each account of `buckets` that
-    /// states one, and each account whose provider answered none, with why.
+    /// Returns the access each bucket's writer needs, for each account in `buckets` that
+    /// configures a bucket, and each account whose provider returned an error, with the error.
     async fn access(
         &self,
         buckets: &[(Asked, Vec<bucket::Bucket>)],
@@ -210,7 +212,7 @@ impl Providers<'_> {
         (accessed, unaccessed)
     }
 
-    /// Returns each zone of `addressed` with the records it holds for it.
+    /// Returns each zone in `addressed` with its records.
     pub(crate) fn zones(&self, addressed: &Addressed) -> Vec<(Asked, Vec<dns::Record>)> {
         let zones = addressed.records.iter().flat_map(|(provider, zones)| {
             (zones.iter()).map(move |(zone, records)| (self.asked(provider, zone), records.clone()))
@@ -218,8 +220,8 @@ impl Providers<'_> {
         zones.collect()
     }
 
-    /// Returns the addresses of each host whose machine the account of one of `asked` lists, and
-    /// each account whose list failed, with why.
+    /// Returns the addresses of each host whose machine is listed by one of the accounts in
+    /// `asked`, and each account whose listing failed, with the error.
     pub(crate) async fn listed<'a>(
         &self,
         asked: impl Iterator<Item = &'a Asked>,
@@ -243,9 +245,9 @@ impl Providers<'_> {
         (addresses, unlisted)
     }
 
-    /// Has the provider of `planned`'s account plan it again and make `change`, sending the
-    /// streams `streams` makes with each attempt of the request, and writes the outcome to `out`;
-    /// returns whether it was made.
+    /// Asks the provider of `planned`'s account to plan again and apply `change`, sending the
+    /// streams returned by `streams` with each attempt of the request. Writes the outcome to
+    /// `out` and returns whether the change was applied.
     ///
     /// # Errors
     ///
@@ -277,24 +279,24 @@ impl Providers<'_> {
     }
 }
 
-/// A machine provider's account whose host holds no declaration, so its provider cannot answer
-/// until the host is handed one: the machines the declaration states of it, each of which the
-/// person consents to make.
+/// A machine provider's account whose host has no declaration, so its provider cannot respond
+/// until the host receives one. Contains the machines the declaration configures in the account,
+/// each of which the person consents to create.
 #[derive(Debug, Clone)]
 pub(crate) struct Awaiting {
     /// The account.
     pub(crate) asked: Asked,
     /// The host its provider runs on.
     pub(crate) host: Name,
-    /// The machines stated of it.
+    /// The machines configured in it.
     pub(crate) stated: Vec<machine::Machine>,
 }
 
-/// Returns the plan of the account `asked` of `plans`.
+/// Returns the plan in `plans` for the account `asked`.
 ///
 /// # Panics
 ///
-/// Panics where `plans` holds no plan of `asked`.
+/// Panics if `plans` contains no plan for `asked`.
 pub(crate) fn of<'p, S>(plans: &'p [Planned<S>], asked: &Asked) -> &'p Planned<S> {
     plans
         .iter()
@@ -302,9 +304,9 @@ pub(crate) fn of<'p, S>(plans: &'p [Planned<S>], asked: &Asked) -> &'p Planned<S
         .expect("a step's account is one of the plan's")
 }
 
-/// Returns each host's addresses observed: as its kernel's status holds them in `held`, over that
-/// as its kernel answered the declaration handed to it in `answered`, and over that as its
-/// machine's provider lists them in `listed`.
+/// Returns each host's known addresses. Addresses from its machine's provider in `listed` take
+/// precedence over those from its kernel's response to the declaration in `answered`, which take
+/// precedence over those from its kernel's status in `held`.
 pub(crate) fn addresses(
     held: &BTreeMap<Name, Vec<String>>,
     answered: &BTreeMap<Name, Vec<String>>,
@@ -315,65 +317,65 @@ pub(crate) fn addresses(
     layers.collect()
 }
 
-/// The inputs of a plan beside its providers: the declaration, what the deploy read of the
-/// files, and what it observed of the hosts.
+/// The inputs of a plan other than its providers: the declaration, the files the deploy read,
+/// and the state it read from the hosts.
 pub(crate) struct Stating<'a> {
     /// The declaration the hosts run; `None` before the locket's first deploy.
     pub(crate) running: Option<&'a Declaration>,
-    /// What the files state.
+    /// The declaration computed from the files.
     pub(crate) declared: &'a manifest::Declared,
-    /// What the key derives for the declaration.
+    /// The keys derived for the declaration.
     pub(crate) keys: &'a manifest::Keys,
-    /// The files, which state the records of the hostnames from the hosts' addresses.
+    /// The files, which compute the hostnames' records from the hosts' addresses.
     pub(crate) manifest: &'a Manifest<'a>,
-    /// Each host's addresses, as its kernel's status holds them.
+    /// Each host's addresses, from its kernel's status.
     pub(crate) held: BTreeMap<Name, Vec<String>>,
-    /// The Mac this deploy brings in.
+    /// The Mac this deploy installs.
     pub(crate) bring_in: Option<Name>,
-    /// The hosts that hold a declaration, as each answered.
+    /// The hosts that responded with a stored declaration.
     pub(crate) holding: BTreeSet<Name>,
 }
 
-/// What a deploy changes, as a person reads it before consent.
+/// The changes a deploy will make, shown to the person before consent.
 #[derive(Debug, Clone)]
 pub(crate) struct Plan {
-    /// What a person reads of the files.
+    /// The notes from the files, shown to the person.
     pub(crate) notes: Vec<Note>,
     /// The declaration the hosts run; `None` before the locket's first deploy.
     pub(crate) running: Option<Declaration>,
-    /// The declaration.
+    /// The new declaration.
     pub(crate) declaration: Declaration,
     /// Each machine provider's plan.
     pub(crate) machines: Vec<Planned<Vec<machine::Machine>>>,
-    /// Each machine provider's account whose host holds no declaration, asked its plan once the
-    /// host is handed one.
+    /// Each machine provider account whose host has no declaration; its plan is requested after
+    /// the host receives one.
     pub(crate) awaiting: Vec<Awaiting>,
     /// Each bucket provider's plan.
     pub(crate) buckets: Vec<Planned<Vec<bucket::Bucket>>>,
-    /// Each account whose buckets' access its provider did not answer, with why.
+    /// Each account whose provider returned an error for its buckets' access, with the error.
     pub(crate) unaccessed: Vec<(Asked, schema::Error)>,
-    /// Each DNS provider's plan, of each zone.
+    /// Each DNS provider's plan, one per zone.
     pub(crate) records: Vec<Planned<Vec<dns::Record>>>,
     /// Each account's plan.
     pub(crate) accounts: Vec<Planned<()>>,
-    /// Each account whose machines did not list, with why.
+    /// Each account whose machines could not be listed, with the error.
     pub(crate) unlisted: Vec<(Asked, schema::Error)>,
-    /// The hostnames whose records wait for their edge: for its machine to be made, or for it to
-    /// be handed the declaration.
+    /// The hostnames whose records wait for their edge, either for its machine to be created or
+    /// for it to receive the declaration.
     pub(crate) pending: Vec<Pending>,
-    /// The Mac this deploy brings in.
+    /// The Mac this deploy installs.
     pub(crate) bring_in: Option<Name>,
 }
 
 impl Plan {
-    /// Returns the plan of `stating`, each provider asked through `providers`, but a machine
-    /// provider whose host holds no declaration, which is [`Awaiting`]. The hostnames of an edge
-    /// whose machine a plan makes, or of which no address is observed, are pending.
+    /// Returns the plan for `stating`, asking each provider through `providers`, except a
+    /// machine provider whose host has no declaration, which is [`Awaiting`]. The hostnames of
+    /// an edge whose machine the plan creates, or that has no known address, are pending.
     ///
     /// # Errors
     ///
-    /// Returns [`manifest::Error`] where the records of the hostnames are refused, or the
-    /// buckets' access does not fill the declaration.
+    /// Returns [`manifest::Error`] if the hostnames' records are rejected, or the buckets' access
+    /// does not complete the declaration.
     pub(crate) async fn ask(
         providers: Providers<'_>,
         stating: &Stating<'_>,
@@ -427,23 +429,23 @@ impl Plan {
         })
     }
 
-    /// Returns each host whose machine a plan creates or replaces, with its account and the
-    /// change that makes it.
+    /// Returns each host whose machine the plan creates or replaces, with its account and the
+    /// change that creates it.
     #[must_use]
     pub(crate) fn makes(&self) -> BTreeMap<Name, (&Asked, &Change)> {
         makes(&self.machines)
     }
 
-    /// Returns the platform of the NixOS host whose machine `change` makes: the platform whose
-    /// image the change is sent with. `None` for a change that makes no machine of a NixOS host.
+    /// Returns the platform of the NixOS host whose machine `change` creates, which is the
+    /// platform of the image sent with the change. Returns `None` if the change does not create
+    /// a NixOS host's machine.
     #[must_use]
     pub(crate) fn image(&self, change: &Change) -> Option<Platform> {
         let platform = self.declaration.hosts.get(&made(change)?)?.platform;
         (Class::from(platform) == Class::Nixos).then_some(platform)
     }
 
-    /// Returns whether the declaration states anything but its serial differently from the one
-    /// the hosts run.
+    /// Returns whether the declaration differs from the one the hosts run, ignoring the serial.
     #[must_use]
     pub(crate) fn declares(&self) -> bool {
         !self
@@ -452,7 +454,7 @@ impl Plan {
             .is_some_and(|running| same(running, &self.declaration))
     }
 
-    /// Returns the account awaiting its host that states the machine of `host`.
+    /// Returns the account, waiting for its host, that configures the machine of `host`.
     #[must_use]
     pub(crate) fn awaits(&self, host: &Name) -> Option<&Awaiting> {
         let states = |awaiting: &&Awaiting| {
@@ -461,9 +463,9 @@ impl Plan {
         self.awaiting.iter().find(states)
     }
 
-    /// Returns whether the plan changes something: the declaration, a provider's account, a
-    /// machine awaiting its provider's host, a record that waits for a machine, or the Mac brought
-    /// in.
+    /// Returns whether the plan changes anything: the declaration, a provider's account, a
+    /// machine waiting for its provider's host, a record waiting for a machine, or the Mac to
+    /// install.
     #[must_use]
     pub(crate) fn changes(&self) -> bool {
         let planned =
@@ -481,7 +483,8 @@ impl Plan {
             || self.bring_in.is_some()
     }
 
-    /// Returns whether a provider answered no plan, or no list of its machines.
+    /// Returns whether a provider failed to return a plan, a bucket access, or a list of its
+    /// machines.
     #[must_use]
     pub(crate) fn failed(&self) -> bool {
         let failed = |plan: &schema::Result<Vec<Change>>| plan.is_err();
@@ -493,7 +496,7 @@ impl Plan {
             || self.accounts.iter().any(|planned| failed(&planned.plan))
     }
 
-    /// Returns the question a person consents to the plan by, naming each machine it deletes or
+    /// Returns the confirmation question for the plan, naming each machine it deletes or
     /// replaces.
     #[must_use]
     pub(crate) fn question(&self) -> String {
@@ -520,10 +523,10 @@ impl Plan {
 }
 
 impl fmt::Display for Plan {
-    /// Writes the plan, a line each: the notes of the files; the declaration's changes and every
-    /// grant; each provider's changes, or why it answered none; each machine awaiting its
-    /// provider's host; each record that waits for its
-    /// edge; each store path a builder makes; and the Mac brought in.
+    /// Writes the plan, one item per line: the notes from the files, the declaration's changes
+    /// and every grant, each provider's changes or its error, each machine waiting for its
+    /// provider's host, each record waiting for its edge, each store path a builder will build,
+    /// and the Mac to install.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut lines: Vec<Line> = self
             .notes
@@ -582,7 +585,7 @@ impl fmt::Display for Plan {
     }
 }
 
-/// Returns a line for each change of `planned`, or one of why its provider answered none.
+/// Returns a line for each change in `planned`, or one line with its provider's error.
 pub(crate) fn planned<S>(planned: &Planned<S>) -> Vec<Line> {
     let account = planned.asked.to_string();
     match &planned.plan {
@@ -606,8 +609,8 @@ pub(crate) fn planned<S>(planned: &Planned<S>) -> Vec<Line> {
     }
 }
 
-/// Returns the line printed after `change` is applied in the account `asked`: a status line
-/// where it was made, a note where the provider left it, an error where it failed.
+/// Returns the line printed after `change` is applied in the account `asked`: a status line if
+/// it was applied, a note if the provider left the resource unchanged, or an error if it failed.
 fn outcome(asked: &Asked, change: &Change, outcome: &Outcome) -> Line {
     let resource = change.resource();
     let subject = format!("{} {} in {asked}", resource.kind, resource.name);
@@ -626,7 +629,7 @@ fn outcome(asked: &Asked, change: &Change, outcome: &Outcome) -> Line {
     }
 }
 
-/// Returns the error line of `change` in the account `asked`, which failed with `error`.
+/// Returns the error line for `change` in the account `asked`, which failed with `error`.
 fn unapplied(asked: &Asked, change: &Change, error: &dyn fmt::Display) -> Line {
     let verb = match change {
         Change::Create(_) => "create",
@@ -642,7 +645,7 @@ fn unapplied(asked: &Asked, change: &Change, error: &dyn fmt::Display) -> Line {
 }
 
 /// Returns each host whose machine one of `machines` creates or replaces, with its account and
-/// the change that makes it.
+/// the change that creates it.
 fn makes(machines: &[Planned<Vec<machine::Machine>>]) -> BTreeMap<Name, (&Asked, &Change)> {
     let planned =
         (machines.iter()).filter_map(|planned| Some((&planned.asked, planned.plan.as_ref().ok()?)));
@@ -660,7 +663,7 @@ fn made(change: &Change) -> Option<Name> {
     }
 }
 
-/// Returns whether `a` and `b` state the same, whatever their serials.
+/// Returns whether `a` and `b` are equal, ignoring their serials.
 fn same(a: &Declaration, b: &Declaration) -> bool {
     Declaration {
         serial: b.serial,
@@ -668,8 +671,8 @@ fn same(a: &Declaration, b: &Declaration) -> bool {
     } == *b
 }
 
-/// Returns a line for each store path of `declaration` a builder makes, that `running` does not
-/// state: each host's system and each app's output, with the derivation and its platform.
+/// Returns a line for each store path in `declaration` that a builder builds and `running` does
+/// not contain: each host's system and each app's output, with the derivation and its platform.
 fn builds(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line> {
     let stated = |declaration: &Declaration| -> BTreeMap<String, Built> {
         let systems = (declaration.hosts.iter()).filter_map(|(host, stated)| {
@@ -701,9 +704,9 @@ fn builds(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line>
         .collect()
 }
 
-/// Returns the changes from `running`, the declaration the hosts run, if any, to `declaration`:
-/// each host, component and topic new, removed or changed, by name, the hosts of each role where
-/// they change, and how many are unchanged. Serials are not compared.
+/// Returns the changes from `running`, the declaration the hosts run (if any), to `declaration`:
+/// each host, component and topic added, removed or changed, by name; the hosts of each role
+/// that changed; and the number unchanged. Serials are not compared.
 fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line> {
     let none = empty(declaration);
     let running = running.unwrap_or(&none);
@@ -762,9 +765,10 @@ fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line
     lines
 }
 
-/// Returns a line for each hostname a host serves that is new, changed or removed from `running`
-/// to `declaration`: the hostname, its host, and each public port to the port of the host it
-/// reaches, `hostname mail.example.org on exeter: 25 → 10025, 443 → 10443`.
+/// Returns a line for each hostname served by a host that is added, changed or removed from
+/// `running` to `declaration`. The line shows the hostname, its host, and each public port
+/// mapped to the host's port:
+/// `hostname mail.example.org on exeter: 25 → 10025, 443 → 10443`.
 fn hostnames(running: &Declaration, declaration: &Declaration) -> Vec<Line> {
     let served = |held: &Declaration| -> BTreeMap<(Hostname, Name), BTreeMap<u16, u16>> {
         held.hosts
@@ -801,7 +805,7 @@ fn hostnames(running: &Declaration, declaration: &Declaration) -> Vec<Line> {
     lines
 }
 
-/// Returns a declaration of the locket of `like` that states nothing.
+/// Returns an empty declaration for the locket of `like`, with the same roles.
 fn empty(like: &Declaration) -> Declaration {
     Declaration {
         locket: like.locket.clone(),
@@ -816,8 +820,8 @@ fn empty(like: &Declaration) -> Declaration {
     }
 }
 
-/// Pushes to `lines` a line for each of `new` the `old` lacks, each of `old` the `new` lacks,
-/// and each that differs, by name; returns how many are equal.
+/// Pushes to `lines` a line for each entry, by name, that is only in `new`, only in `old`, or
+/// differs between them. Returns the number of equal entries.
 fn compare<K: Ord + fmt::Display, T: PartialEq>(
     kind: &str,
     old: &BTreeMap<K, T>,
@@ -908,7 +912,7 @@ fn placement(component: &Component) -> String {
     }
 }
 
-/// Returns a topic's retention as a person reads it.
+/// Returns a topic's retention as display text.
 fn retention(retention: &Retention) -> String {
     match retention {
         Retention::Forever => "kept forever".to_owned(),
@@ -917,8 +921,8 @@ fn retention(retention: &Retention) -> String {
     }
 }
 
-/// Returns a line for each WebAssembly component of `declaration` and what its imports reach:
-/// new where `running` lacks it, changed where its grants differ.
+/// Returns a line for each WebAssembly component in `declaration` with its grants, marked new
+/// if `running` does not have the component and changed if its grants differ.
 fn grants(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line> {
     let webassembly = declaration
         .components
@@ -940,7 +944,7 @@ fn grants(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line>
         .collect()
 }
 
-/// Returns `grants` as a list of each kind and what it grants, or `none`.
+/// Returns `grants` as a list of each kind of grant and its values, or `none` if it is empty.
 fn reached(grants: &Grants) -> String {
     let mode = |mode: &Mode| match mode {
         Mode::Read => "read",

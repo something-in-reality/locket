@@ -1,8 +1,8 @@
 //! The server's TLS: rustls on aws-lc-rs, the certificate of each name, and the TLS-ALPN-01
 //! challenge certificate (RFC 8737) of each name being validated, for a ClientHello that offers
-//! `acme-tls/1`. A ClientHello of any other name is refused in the handshake. Each certificate's
-//! key, and each challenge certificate's, is the component's key named by the name ([`Named`]),
-//! which signs through `locket:identity`.
+//! `acme-tls/1`. A ClientHello for any other name is rejected in the handshake. The key of each
+//! certificate and of each challenge certificate is the component's key named by the hostname
+//! ([`Named`]), which signs through `locket:identity`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -22,26 +22,27 @@ use crate::{Error, order};
 /// The ALPN protocol of TLS-ALPN-01.
 pub(crate) const ACME_TLS: &[u8] = b"acme-tls/1";
 
-/// A certificate served, and what it was made from.
+/// The served certificate of each name, with the input it was created from.
 type Served<T> = BTreeMap<String, (T, Arc<CertifiedKey>)>;
 
-/// The certificate of each name, by its chain, and the challenge certificate of each name being
-/// validated, by its digest.
+/// The certificate of each name, with its chain, and the challenge certificate of each name being
+/// validated, with its digest.
 #[derive(Debug, Default)]
 struct Held {
     named: Served<String>,
     challenges: Served<[u8; 32]>,
 }
 
-/// What port 443 serves: [`Held`], which the controller replaces as the topic changes.
+/// The certificates served on port 443: a [`Held`], which the controller replaces as the topic
+/// changes.
 #[derive(Debug, Default)]
 pub(crate) struct Certificates(Mutex<Held>);
 
 impl Certificates {
-    /// Serves each chain of `serve` for its name, answers for each name of `answer` the
-    /// challenge whose key authorization's digest it names, each with the key named by its name,
-    /// and serves nothing else. A chain that cannot be served leaves the name's chain served
-    /// before; each is returned with why.
+    /// Serves each chain in `serve` for its name, and for each name in `answer` responds to the
+    /// challenge with the given key authorization digest, each with the key named by the name.
+    /// Serves nothing else. If a chain cannot be served, the chain previously served for that
+    /// name is kept; each such name is returned with the error.
     pub(crate) fn hold(
         &self,
         serve: &BTreeMap<Hostname, String>,
@@ -79,8 +80,8 @@ impl Certificates {
     }
 }
 
-/// Returns what `served` holds for `name` where it was made from `from`, or else what `make`
-/// makes.
+/// Returns the entry in `served` for `name` if it was created from `from`, otherwise the result
+/// of `make`.
 fn made<T: PartialEq + Clone>(
     served: &Served<T>,
     name: &str,
@@ -112,7 +113,8 @@ impl ResolvesServerCert for Certificates {
     }
 }
 
-/// Returns the provider every connection's TLS takes: rustls's aws-lc-rs provider.
+/// Returns the crypto provider used for the TLS of every connection: rustls's aws-lc-rs
+/// provider.
 pub(crate) fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
@@ -122,7 +124,7 @@ pub(crate) fn provider() -> Arc<CryptoProvider> {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Tls`] where the provider supports none of the protocol versions.
+/// Returns [`Error::Tls`] if the provider supports none of the protocol versions.
 pub(crate) fn config(certificates: Arc<Certificates>) -> Result<Arc<ServerConfig>, Error> {
     let mut config = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()?
@@ -136,8 +138,8 @@ pub(crate) fn config(certificates: Arc<Certificates>) -> Result<Arc<ServerConfig
 ///
 /// # Errors
 ///
-/// Returns [`Error::Tls`] where the chain is not PEM, and [`Error::Unsigned`] where `key` is
-/// not its certificate's.
+/// Returns [`Error::Tls`] if the chain is not PEM, and [`Error::Unsigned`] if `key` does not
+/// match its certificate.
 fn certified(chain: &str, key: Named) -> Result<Arc<CertifiedKey>, Error> {
     let chain = CertificateDer::pem_slice_iter(chain.as_bytes())
         .collect::<Result<Vec<_>, _>>()
@@ -147,12 +149,12 @@ fn certified(chain: &str, key: Named) -> Result<Arc<CertifiedKey>, Error> {
     Ok(Arc::new(certified))
 }
 
-/// Returns the TLS-ALPN-01 certificate of `name`: self-signed with `key`, carrying `digest`, the
+/// Returns the TLS-ALPN-01 certificate for `name`, self-signed with `key`, with `digest`, the
 /// SHA-256 digest of the key authorization, in its `acmeIdentifier` extension.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Order`] where `name` is not a DNS name.
+/// Returns [`Error::Order`] if `name` is not a DNS name.
 fn challenge(name: &str, digest: &[u8; 32], key: Named) -> Result<Arc<CertifiedKey>, Error> {
     let mut params = rcgen::CertificateParams::new(vec![name.to_owned()])
         .map_err(order("challenge certificate"))?;
@@ -160,8 +162,8 @@ fn challenge(name: &str, digest: &[u8; 32], key: Named) -> Result<Arc<CertifiedK
     let certificate = params
         .self_signed(&key)
         .map_err(order("challenge certificate"))?;
-    // The certificate is self-signed with `key`, and its critical `acmeIdentifier` is one webpki
-    // does not parse, so the pair is made without `CertifiedKey::keys_match`'s check of it.
+    // The certificate is self-signed with `key`, and webpki does not parse its critical
+    // `acmeIdentifier` extension, so the pair is created without `CertifiedKey::keys_match`.
     Ok(Arc::new(CertifiedKey::new(
         vec![certificate.der().clone()],
         Arc::new(key),

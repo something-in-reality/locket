@@ -1,4 +1,4 @@
-//! A component's `component.toml`: what it requires, and, for a component of locket's release,
+//! A component's `component.toml`: its requirements and, for a component of locket's release,
 //! where it runs and its settings.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,7 +18,7 @@ use crate::{Error, Role, parse};
 ///
 /// ```toml
 /// memory = "64 MiB"
-/// runs = ["nixos", "darwin", "command"]   # a component of locket's release alone
+/// runs = ["nixos", "darwin", "command"]   # only for a component of locket's release
 ///
 /// [settings]                              # values, each a string
 /// port = "5000"
@@ -27,9 +27,9 @@ use crate::{Error, Role, parse};
 /// filesystem = { "/var/lib/site" = "read", "uploads" = "write" }
 /// state = true
 /// sockets = { listen = [8080], loopback = ["port"], connect = ["127.0.0.1:5432"] }
-/// http = ["api.example.org"]             # over https, at 443 or the port it states: `host:port`
+/// http = ["api.example.org"]             # over https, on 443 or the port given as `host:port`
 /// proc = ["git"]
-/// keys = ["account-key"]                 # held in memory where a library signs with none other
+/// keys = ["account-key"]                 # kept in memory, for a library that signs no other way
 /// topics = { "verify:proof" = "read", "verify:request" = "write" }
 /// containers = { "verify:proofs" = "read" }
 ///
@@ -37,44 +37,44 @@ use crate::{Error, Role, parse};
 /// retention = "30 days"                   # a period, or `forever`; or `compact = true`
 /// ```
 ///
-/// A `filesystem` grant names a path, or a setting in place of one: the directory the setting
-/// holds. A port of `sockets`' `listen` and `loopback` is a number, or the name of a setting that
-/// holds one ([`Port`]).
+/// A `filesystem` grant names a path, or a setting whose value is the directory. A port in the
+/// `listen` and `loopback` lists of `sockets` is a number, or the name of a setting whose value
+/// is a port ([`Port`]).
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Component {
-    /// The most memory an instance of it holds, in bytes, stated as a size: `64 MiB`.
+    /// The maximum memory of an instance, in bytes, written as a size such as `64 MiB`.
     #[serde(deserialize_with = "memory")]
     pub memory: u64,
-    /// Where a component of locket's release runs; none for an app, which `locket.toml` places.
+    /// Where a component of locket's release runs. Empty for an app, which `locket.toml` places.
     #[serde(default)]
     pub runs: BTreeSet<Place>,
-    /// Its settings, each a value.
+    /// The component's settings, each with its value.
     #[serde(default)]
     pub settings: BTreeMap<String, String>,
-    /// What its imports reach, as the file states it: [`Component::grants`] resolves the
-    /// settings it names.
+    /// The resources its imports can reach, as written in the file. [`Component::grants`]
+    /// resolves the settings these name.
     #[serde(default)]
     pub grants: Grants<Port>,
-    /// Each topic it produces, and what the topic keeps.
+    /// Each topic the component produces, with the topic's retention.
     #[serde(default, deserialize_with = "topics")]
     pub topics: BTreeMap<TopicName, Retention>,
 }
 
 /// Where a component of locket's release runs: on each host of a class or a role, on each host
-/// whose modules serve a hostname, or in the command's kernel.
+/// whose modules serve a hostname, or in the operator's kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, DeserializeFromStr)]
 pub enum Place {
     /// Each host of the class.
     Class(Class),
-    /// Each host of the role.
+    /// Each host with the role.
     Role(Role),
-    /// The command's kernel.
+    /// The operator's kernel.
     Command,
-    /// The command's kernel, where `accounts/<component>/` states an account.
+    /// The operator's kernel, if `accounts/<component>/` contains an account.
     Account,
-    /// Each host whose modules serve a hostname on a port: `locket.hostnames`.
+    /// Each host whose modules serve a hostname on a port, through `locket.hostnames`.
     Hostnames,
 }
 
@@ -113,7 +113,7 @@ impl fmt::Display for Place {
     }
 }
 
-/// The class of a host's system, by its platform: NixOS or nix-darwin.
+/// The class of a host's system, determined by its platform: NixOS or nix-darwin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Class {
     /// `nixos`.
@@ -155,13 +155,13 @@ impl fmt::Display for Class {
     }
 }
 
-/// A port of a `sockets` grant as `component.toml` states it: a number, or the name of a setting
-/// that holds one.
+/// A port of a `sockets` grant as written in `component.toml`: a number, or the name of a
+/// setting whose value is a port.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Port {
     /// The port.
     Number(u16),
-    /// The setting that holds the port.
+    /// The setting whose value is the port.
     Setting(String),
 }
 
@@ -199,25 +199,25 @@ impl<'de> Deserialize<'de> for Port {
     }
 }
 
-/// What a component's source states of it: its world, from its `world.wit`, and its
+/// The settings that a component's source declares: its world, from its `world.wit`, and its
 /// `component.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stated {
-    /// Its world.
+    /// The component's world.
     pub world: World,
-    /// Its `component.toml`.
+    /// The component's `component.toml`.
     pub component: Component,
 }
 
 impl Component {
-    /// The file's name beside a component's `world.wit`.
+    /// The name of the file next to a component's `world.wit`.
     pub const FILE: &'static str = "component.toml";
 
     /// The memory of an app whose flake has no `component.toml`.
     pub const MEMORY: u64 = 64 << 20;
 
-    /// Returns what an app whose flake has no `component.toml` requires: [`Component::MEMORY`],
-    /// and no grant, setting or topic.
+    /// Returns the requirements of an app whose flake has no `component.toml`:
+    /// [`Component::MEMORY`], and no grants, settings or topics.
     #[must_use]
     pub fn unstated() -> Component {
         Component {
@@ -229,14 +229,14 @@ impl Component {
         }
     }
 
-    /// Returns the grants of the component `component`, whose settings are `settings`: each
-    /// `filesystem` grant that names a setting in place of a path granted the directory the
-    /// setting holds, and each port of [`sockets`](Component::sockets) the port it states.
+    /// Returns the grants of the component `component`, whose settings are `settings`. Each
+    /// `filesystem` grant that names a setting instead of a path grants the directory in the
+    /// setting's value, and each port of [`sockets`](Component::sockets) is resolved to a number.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unset`] for a setting a grant names that `settings` lacks, and
-    /// [`Error::Port`] for a port's setting that holds no port.
+    /// Returns [`Error::Unset`] if a grant names a setting missing from `settings`, and
+    /// [`Error::Port`] if a port's setting does not contain a port.
     ///
     /// # Examples
     ///
@@ -281,13 +281,13 @@ impl Component {
         })
     }
 
-    /// Returns what the `sockets` grant of the component `component`, whose settings are
-    /// `settings`, reaches: each port as it states it, or as the setting it names holds it.
+    /// Returns the sockets granted to the component `component`, whose settings are `settings`.
+    /// Each port is the number written in the grant, or the value of the setting it names.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unset`] for a setting a port names that `settings` lacks, and
-    /// [`Error::Port`] for one that holds no port.
+    /// Returns [`Error::Unset`] if a port names a setting missing from `settings`, and
+    /// [`Error::Port`] if that setting does not contain a port.
     pub fn sockets(
         &self,
         component: &Name,
@@ -325,7 +325,7 @@ impl FromStr for Component {
     /// # Errors
     ///
     /// Returns [`Error::Syntax`] for text that is not TOML, and [`Error::Value`] naming the first
-    /// key whose value the grammar refuses or that the file does not know.
+    /// key that is unknown or whose value the grammar rejects.
     ///
     /// # Examples
     ///
@@ -341,8 +341,8 @@ impl FromStr for Component {
     }
 }
 
-/// Returns the value of the setting `name` of the component `component`, whose settings are
-/// `settings`, which a grant names.
+/// Returns the value of the setting `name`, named by a grant of the component `component`, whose
+/// settings are `settings`.
 fn value<'a>(
     component: &Name,
     settings: &'a BTreeMap<String, String>,
@@ -355,7 +355,7 @@ fn value<'a>(
     value.map(String::as_str)
 }
 
-/// Reads a component's `memory`: a size, in bytes.
+/// Reads a component's `memory`, a size, as a number of bytes.
 fn memory<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     let text = String::deserialize(deserializer)?;
     let size = text
@@ -364,12 +364,12 @@ fn memory<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     Ok(size.as_u64())
 }
 
-/// Reads a component's `topics`: each topic it produces, and its retention: `retention`, a
-/// period or `forever`, or `compact = true`, one of the two.
+/// Reads a component's `topics`: each topic it produces, with its retention. A topic sets exactly
+/// one of `retention`, a period or `forever`, and `compact = true`.
 fn topics<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<BTreeMap<TopicName, Retention>, D::Error> {
-    /// A topic as the file states it.
+    /// A topic as written in the file.
     #[serde_as]
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]

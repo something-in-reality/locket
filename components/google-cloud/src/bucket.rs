@@ -1,10 +1,11 @@
-//! A host's bucket as a Cloud Storage bucket: its name, its location and storage class, the
-//! bucket the project holds, and its creation's body.
+//! A host's bucket as a Cloud Storage bucket: its name, location and storage class, the existing
+//! bucket in the project, and the request body that creates it.
 //!
 //! The bucket `<name>` of the host `<host>` is `<project>-<locket>-<host>-<name>`, in the
-//! location and of the default storage class its project's file states (`buckets`), each in
-//! Cloud Storage's names. Its location is fixed when it is made. It is labelled with the locket's
-//! id; a staging bucket, which is also labelled with a host, is none of the locket's buckets.
+//! location and with the default storage class configured in the project's file (`buckets`),
+//! both written as Cloud Storage names them. Its location is fixed when it is created. It is
+//! labelled with the locket's id; a staging bucket, which is also labelled with a host, is not one
+//! of the locket's buckets.
 
 use locket::schema::provider::Resource;
 use locket::schema::provider::bucket::{Bucket, BucketAccess, KIND};
@@ -16,10 +17,10 @@ use crate::cost::Buckets;
 use crate::machine::{HOST, LOCKET, Locket};
 use crate::wire;
 
-/// The storage class of a bucket whose project's file states none.
+/// The storage class of a bucket if the project's file does not configure one.
 const STANDARD: &str = "STANDARD";
 
-/// A Cloud Storage bucket, as stated and as held: its name, its location and its default storage
+/// A Cloud Storage bucket, as configured or as it exists: its name, location and default storage
 /// class, in upper case as Cloud Storage writes them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stored {
@@ -28,12 +29,12 @@ pub(crate) struct Stored {
     pub(crate) class: String,
 }
 
-/// Returns the bucket `bucket` is in the project `project`, for the locket `locket`, whose file
-/// states `buckets`.
+/// Returns the Cloud Storage bucket for `bucket` in the project `project`, for the locket
+/// `locket`, whose file configures `buckets`.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] where the project's file states no `buckets`.
+/// [`Error::Reject`] if the project's file has no `buckets`.
 pub(crate) fn stated(
     bucket: &Bucket,
     project: &str,
@@ -54,8 +55,8 @@ pub(crate) fn stated(
     })
 }
 
-/// Returns `held`, a bucket the project holds, and whether `locket` made it: labelled with its id
-/// and with no host, as a staging bucket is.
+/// Returns `held`, a bucket that exists in the project, and whether `locket` created it: whether
+/// it is labelled with the locket's id and has no host label, as a staging bucket has.
 pub(crate) fn held(held: &wire::Bucket, locket: &Locket) -> Held<Stored> {
     Held {
         thing: Stored {
@@ -67,7 +68,7 @@ pub(crate) fn held(held: &wire::Bucket, locket: &Locket) -> Held<Stored> {
     }
 }
 
-/// Returns `bucket` as a plan shows it: the kind `bucket`, its name, and its location and storage
+/// Returns `bucket` as a plan shows it: the kind `bucket`, its name, its location and its storage
 /// class.
 pub(crate) fn resource(bucket: &Stored) -> Resource {
     Resource {
@@ -80,13 +81,13 @@ pub(crate) fn resource(bucket: &Stored) -> Resource {
     }
 }
 
-/// Returns the body of the change of the bucket `from`, as the project holds it, to `to`: its
-/// default storage class.
+/// Returns the request body that changes the bucket `from`, as it exists in the project, to `to`.
+/// Only the default storage class changes.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] where `to` states another location, which a bucket keeps from when it is
-/// made.
+/// [`Error::Reject`] if `to` has a different location. A bucket's location is fixed when it is
+/// created.
 pub(crate) fn change(from: &Stored, to: &Stored) -> Result<Value> {
     if from.location != to.location {
         return Err(Error::Reject(format!(
@@ -100,10 +101,11 @@ pub(crate) fn change(from: &Stored, to: &Stored) -> Result<Value> {
 /// Google's Security Token Service, which exchanges a host's token for an access token.
 const EXCHANGE: &str = "https://sts.googleapis.com/v1/token";
 
-/// Returns what the writer of `bucket` needs to write `stored`, the Cloud Storage bucket it is in
-/// the project numbered `number`, for `locket`: its URL, the audience of the locket's pool's
-/// provider ([`pool`](crate::pool)), and an `external_account` credential that exchanges the
-/// token `secrets` keeps in the bucket's directory as `token`.
+/// Returns the access that the writer of `bucket` needs to write `stored`, the Cloud Storage
+/// bucket for it in the project numbered `number`, for `locket`. This is the bucket's URL, the
+/// audience of the provider in the locket's pool ([`pool`](crate::pool)), and an
+/// `external_account` credential that exchanges the token that `secrets` stores in the bucket's
+/// directory as `token`.
 pub(crate) fn access(
     bucket: &Bucket,
     stored: &Stored,
@@ -134,8 +136,8 @@ pub(crate) fn access(
     }
 }
 
-/// Returns the body of the creation of `bucket` in `locket`: labelled with the locket's id, its
-/// objects reached by IAM alone.
+/// Returns the request body that creates `bucket` in `locket`. The bucket is labelled with the
+/// locket's id, and its objects are accessible only through IAM.
 pub(crate) fn insert(bucket: &Stored, locket: &Locket) -> Value {
     json!({
         "name": bucket.name,

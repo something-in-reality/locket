@@ -1,15 +1,15 @@
-//! What a builder does, as pure functions of the declaration and the builds it reads: the command
-//! that realises a derivation, whether a path its store lacks is built ([`next`]), and how a
-//! request for that path is answered ([`answer`]).
+//! The decisions of a builder, as pure functions of the declaration and the builds it reads: the
+//! command that realises a derivation, whether a path missing from its store is built ([`next`]),
+//! and how a request for that path is answered ([`answer`]).
 
 use locket::schema::declaration::{Built, Declaration};
 use locket::schema::nix::{Build, BuildError, BuildStage, Derivation, Due, StorePath, due};
 
-/// The prefix of the links of [`ROOTS`](nix_store::store::ROOTS) that root what a builder made.
+/// The prefix of the links in [`ROOTS`](nix_store::store::ROOTS) that root a builder's outputs.
 pub(crate) const BUILT: &str = "built";
 
-/// Returns the arguments of `nix` that realise every output of `derivation`, substituting what it
-/// needs from nix's own substituters.
+/// Returns the `nix` arguments that realise every output of `derivation`, fetching its
+/// dependencies from nix's own substituters.
 pub(crate) fn arguments(derivation: &Derivation) -> Vec<String> {
     let head = ["build", "--no-link"].map(str::to_owned);
     head.into_iter()
@@ -17,24 +17,25 @@ pub(crate) fn arguments(derivation: &Derivation) -> Vec<String> {
         .collect()
 }
 
-/// What a builder does of a store path its store lacks, as [`next`] decides it.
+/// The action a builder takes for a store path missing from its store, as decided by [`next`].
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Act<'a> {
-    /// Nothing: the builder does not make it.
+    /// Does nothing, because the builder does not build the path.
     Unmade,
-    /// Nothing: its build of the declaration's serial failed so, which stands until a declaration
-    /// of a newer serial.
+    /// Does nothing, because the build for the declaration's serial failed with this error. The
+    /// failure remains until a declaration with a newer serial.
     Failed(&'a BuildError),
-    /// Begins its build of the declaration's serial: publishes it `Building`, then realises it.
+    /// Starts the build for the declaration's serial: publishes it as `Building`, then realises it.
     Begin,
-    /// Resumes its build of the declaration's serial, which has not ended.
+    /// Resumes the build for the declaration's serial, which has not finished.
     Resume,
 }
 
-/// Returns what a builder does under `declaration` of a store path its store lacks, `built` being
-/// how it makes the path, `None` where it does not, and `last` the newest build of `built`'s
-/// derivation: as [`due`] states of `last`, where a build that ended `Ok` is begun again, as the
-/// store lacks what it made.
+/// Returns the action a builder takes under `declaration` for a store path missing from its
+/// store. `built` describes how the builder builds the path, or is `None` if it does not, and
+/// `last` is the newest build of `built`'s derivation. The action follows what [`due`] returns
+/// for `last`, except that a build that ended `Ok` is started again, because the store no longer
+/// has its output.
 pub(crate) fn next<'a>(
     declaration: &Declaration,
     built: Option<&Built>,
@@ -51,9 +52,9 @@ pub(crate) fn next<'a>(
     }
 }
 
-/// Returns why the builder does not serve `path`, which its store lacks and of which it does
-/// `act`: `retry` while it is being built, and `reject` where its build failed or the builder
-/// does not make it.
+/// Returns the error for a request for `path`, which is missing from the builder's store and for
+/// which the builder takes `act`: `retry` while the path is being built, and `reject` if its
+/// build failed or the builder does not build it.
 pub(crate) fn answer(act: &Act<'_>, path: &StorePath) -> locket::schema::Error {
     use locket::schema::Error::{Reject, Retry};
     match act {
@@ -63,7 +64,7 @@ pub(crate) fn answer(act: &Act<'_>, path: &StorePath) -> locket::schema::Error {
     }
 }
 
-/// Returns how the builder `host` makes `path` under `declaration`; `None` where it does not.
+/// Returns how the builder `host` builds `path` under `declaration`, or `None` if it does not.
 pub(crate) fn making<'a>(
     declaration: &'a Declaration,
     host: &str,
@@ -83,7 +84,7 @@ mod tests {
 
     use super::*;
 
-    /// Returns why a build fails.
+    /// Returns a build error.
     fn failure() -> BuildError {
         BuildError::Exited(Exited {
             program: "nix".to_owned(),
@@ -92,7 +93,7 @@ mod tests {
         })
     }
 
-    /// Returns the build of `made` of `serial` at `stage`.
+    /// Returns the build of `made` for `serial` at `stage`.
     fn build(made: &Built, serial: u64, stage: BuildStage) -> Build {
         Build {
             derivation: made.derivation.path.clone(),

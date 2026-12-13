@@ -1,10 +1,11 @@
-//! Objects: content in the store of a host of the role `object`, named by its BLAKE3 hash.
+//! Objects: content in the store of a host with the role `object`, named by its BLAKE3 hash.
 //!
-//! `object` serves `locket:blobstore` on every host. A container is a topic, and an object an
-//! event of it, by the object's name, whose value is an [`Object`]: its content's hash, which
-//! names it in the store ([`Object::key`]) and verifies it as it is read, and its size. A host of
-//! the role `object` keeps the content the log names; any other host reads and writes it through
-//! one, as [`Read`] and [`Write`] of `locket:object/object`.
+//! `object` serves `locket:blobstore` on every host. A container is a topic, and an object is an
+//! event of that topic, keyed by the object's name, whose value is an [`Object`]: the hash of its
+//! content, which names the content in the store ([`Object::key`]) and verifies it when read, and
+//! its size. A host with the role `object` stores the content referenced by the log; any other
+//! host reads and writes content through such a host, with the [`Read`] and [`Write`] requests of
+//! `locket:object/object`.
 
 use std::fmt;
 use std::str::FromStr;
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ParseError;
 
-/// The interface of an `object` host's store, as a world names it.
+/// The interface of the store of an `object` host, as a world names it.
 pub const INTERFACE: &str = "locket:object/object@1.0.0";
 
 /// The BLAKE3 hash of an object's content.
@@ -52,25 +53,25 @@ impl FromStr for Hash {
     }
 }
 
-/// The content an object's name is bound to: the value of a container's event.
+/// The content bound to an object's name: the value of an event of a container.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema,
 )]
 pub struct Object {
     /// The BLAKE3 hash of the content.
     pub hash: Hash,
-    /// The content's length in bytes.
+    /// The length of the content in bytes.
     pub size: u64,
 }
 
 impl Object {
-    /// Returns the key the content is kept by in a store: `blake3/<hash>`.
+    /// Returns the key under which a store keeps the content: `blake3/<hash>`.
     pub fn key(&self) -> String {
         key(&self.hash)
     }
 }
 
-/// Returns the key the content whose hash is `hash` is kept by in a store: `blake3/<hash>`.
+/// Returns the key under which a store keeps the content with hash `hash`: `blake3/<hash>`.
 pub fn key(hash: &Hash) -> String {
     format!("blake3/{hash}")
 }

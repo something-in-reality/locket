@@ -1,9 +1,10 @@
-//! [`Google`]'s credentials and Cloud Storage's XML API: OAuth 2.0's token endpoint exchanges a
-//! JWT the service account's key signs (RFC 7523) for an access token of the service account; a
-//! pool's provider admits each token its keys sign for its audience, the Security Token Service
-//! exchanges such a token for an access token of its subject's principal, and the XML API reads
-//! and writes the objects of a bucket whose policy grants that principal
-//! `roles/storage.objectAdmin`.
+//! The credentials of [`Google`] and Cloud Storage's XML API.
+//!
+//! The OAuth 2.0 token endpoint exchanges a JWT signed by the service account's key (RFC 7523)
+//! for an access token of the service account. A pool's provider accepts each token signed by its
+//! keys for its audience, and the Security Token Service exchanges such a token for an access
+//! token of the principal of its subject. The XML API reads and writes the objects of a bucket
+//! whose policy grants that principal `roles/storage.objectAdmin`.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -28,19 +29,19 @@ use super::{
     service_account,
 };
 
-/// The grant of a JWT assertion (RFC 7523 section 2.1).
+/// The grant type of a JWT assertion (RFC 7523 section 2.1).
 const JWT_BEARER: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 
-/// The longest an assertion may be valid for, from its issue to its expiry.
+/// The maximum validity of an assertion in seconds, from its issue time to its expiry.
 const LIFETIME: u64 = 3600;
 
-/// Returns the principal an access token of the service account names.
+/// Returns the principal of an access token of the service account.
 pub(super) fn service_account_principal() -> String {
     format!("serviceAccount:{}", service_account())
 }
 
-/// Returns Google's answer to a request without an access token it issued for the principal the
-/// API admits.
+/// Returns Google's response to a request that lacks an access token issued by Google for the
+/// principal the API accepts.
 pub(super) fn unauthenticated() -> http::Response<Bytes> {
     let message = "Request had invalid authentication credentials. Expected OAuth 2 access \
                    token, login cookie or other valid authentication credential.";
@@ -50,7 +51,7 @@ pub(super) fn unauthenticated() -> http::Response<Bytes> {
     )
 }
 
-/// Returns OAuth 2.0's refusal of a grant, `error`, for `description`.
+/// Returns the OAuth 2.0 error `error` rejecting a grant, with `description`.
 fn ungranted(error: &str, description: &str) -> http::Response<Bytes> {
     answer(
         StatusCode::BAD_REQUEST,
@@ -58,24 +59,24 @@ fn ungranted(error: &str, description: &str) -> http::Response<Bytes> {
     )
 }
 
-/// The role a bucket's policy grants a principal that reads and writes its objects.
+/// The role that a bucket's policy grants to a principal to read and write its objects.
 const OBJECT_ADMIN: &str = "roles/storage.objectAdmin";
 
-/// When the XML API states each object was last modified, in a header's form.
+/// The last-modified time the XML API reports for every object, in header format.
 const MODIFIED: &str = "Thu, 01 Jan 2026 00:00:00 GMT";
 
-/// When the XML API states each object was last modified, in a listing's form.
+/// The last-modified time the XML API reports for every object, in listing format.
 const LISTED: &str = "2026-01-01T00:00:00.000Z";
 
-/// The header of a copy's source: `<bucket>/<object>`, percent-encoded.
+/// The header that names a copy's source as a percent-encoded `<bucket>/<object>`.
 const COPY_SOURCE: &str = "x-goog-copy-source";
 
-/// The prefix of the name of each workload identity pool of the project, as IAM names it.
+/// Returns the prefix of the IAM name of each workload identity pool of the project.
 fn pools() -> String {
     format!("projects/{NUMBER}/locations/global/workloadIdentityPools")
 }
 
-/// Returns `request`'s query, by name.
+/// Returns the query parameters of `request`, by name.
 fn query(request: &http::Request<Bytes>) -> BTreeMap<String, String> {
     let query = request.uri().query().unwrap_or_default();
     url::form_urlencoded::parse(query.as_bytes())
@@ -83,7 +84,7 @@ fn query(request: &http::Request<Bytes>) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Returns the answer of a long-running operation of IAM, done, whose response is `held`.
+/// Returns a completed IAM long-running operation whose response is `held`.
 fn done(held: &Value) -> http::Response<Bytes> {
     let name = held["name"].as_str().unwrap_or_default();
     answer(
@@ -92,7 +93,7 @@ fn done(held: &Value) -> http::Response<Bytes> {
     )
 }
 
-/// Returns Google's answer that `what` exists already.
+/// Returns Google's response for a resource `what` that already exists.
 fn conflict(what: &str) -> http::Response<Bytes> {
     answer(
         StatusCode::CONFLICT,
@@ -100,8 +101,8 @@ fn conflict(what: &str) -> http::Response<Bytes> {
     )
 }
 
-/// Returns IAM's refusal of a pool's provider whose OIDC issuer is no HTTPS URL, as Google
-/// states `oidc.issuerUri`; `None` where `provider` states one.
+/// Returns IAM's error for a pool provider whose OIDC issuer is not an HTTPS URL, as Google
+/// documents `oidc.issuerUri`. Returns `None` if `provider` has an HTTPS issuer.
 fn unissued(provider: &Value) -> Option<http::Response<Bytes>> {
     let issuer = provider["oidc"]["issuerUri"].as_str().unwrap_or_default();
     let https = url::Url::parse(issuer).is_ok_and(|url| url.scheme() == "https");
@@ -111,7 +112,7 @@ fn unissued(provider: &Value) -> Option<http::Response<Bytes>> {
     (!https).then(|| answer(StatusCode::BAD_REQUEST, &error))
 }
 
-/// Returns the Security Token Service's refusal of an exchange, for `description`.
+/// Returns the Security Token Service's error rejecting an exchange, with `description`.
 fn refused(description: &str) -> http::Response<Bytes> {
     answer(
         StatusCode::BAD_REQUEST,
@@ -119,7 +120,7 @@ fn refused(description: &str) -> http::Response<Bytes> {
     )
 }
 
-/// Returns the XML API's error `code` of `status`.
+/// Returns the XML API's error `code` with `status`.
 fn failed(status: StatusCode, code: &str) -> http::Response<Bytes> {
     let mut response = http::Response::new(Bytes::from(format!(
         "<?xml version='1.0' encoding='UTF-8'?><Error><Code>{code}</Code></Error>"
@@ -128,7 +129,7 @@ fn failed(status: StatusCode, code: &str) -> http::Response<Bytes> {
     response
 }
 
-/// Returns an answer of `status` whose body is `value` as XML.
+/// Returns a response with `status` whose body is `value` serialized as XML.
 fn xml(status: StatusCode, value: &impl Serialize) -> http::Response<Bytes> {
     let text = quick_xml::se::to_string(value).expect("the answer serializes as XML");
     let mut response = http::Response::new(Bytes::from(text));
@@ -136,7 +137,7 @@ fn xml(status: StatusCode, value: &impl Serialize) -> http::Response<Bytes> {
     response
 }
 
-/// Returns the entity tag of `content`: its SHA-256 in hex, quoted.
+/// Returns the entity tag of `content`: the first 16 bytes of its SHA-256 in hex, quoted.
 fn tag(content: &[u8]) -> String {
     let hash = digest(&SHA256, content);
     let hex: String = hash.as_ref()[..16]
@@ -146,7 +147,7 @@ fn tag(content: &[u8]) -> String {
     format!("\"{hex}\"")
 }
 
-/// Returns `response` with the header `name` of `value`.
+/// Returns `response` with the header `name` set to `value`.
 fn with(
     mut response: http::Response<Bytes>,
     name: header::HeaderName,
@@ -157,7 +158,7 @@ fn with(
     response
 }
 
-/// A bucket's listing of the XML API.
+/// An XML API bucket listing.
 #[derive(Serialize)]
 #[serde(rename = "ListBucketResult", rename_all = "PascalCase")]
 struct Listing {
@@ -167,7 +168,7 @@ struct Listing {
     contents: Vec<Listed>,
 }
 
-/// An object of a [`Listing`].
+/// An object in a [`Listing`].
 #[derive(Serialize)]
 #[serde(rename_all = "PascalCase")]
 struct Listed {
@@ -178,7 +179,7 @@ struct Listed {
     e_tag: String,
 }
 
-/// The answer of a multipart upload begun.
+/// The response to starting a multipart upload.
 #[derive(Serialize)]
 #[serde(rename = "InitiateMultipartUploadResult", rename_all = "PascalCase")]
 struct Initiated {
@@ -187,21 +188,21 @@ struct Initiated {
     upload_id: String,
 }
 
-/// The request that completes a multipart upload: the parts, in order.
+/// The request that completes a multipart upload, listing the parts in order.
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Completion {
     part: Vec<Part>,
 }
 
-/// A part a [`Completion`] names.
+/// A part listed in a [`Completion`].
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Part {
     part_number: u32,
 }
 
-/// The answer of a multipart upload completed.
+/// The response to completing a multipart upload.
 #[derive(Serialize)]
 #[serde(rename = "CompleteMultipartUploadResult", rename_all = "PascalCase")]
 struct Completed {
@@ -212,10 +213,10 @@ struct Completed {
 }
 
 impl Google {
-    /// Answers a request of OAuth 2.0's token endpoint at `now`: a JWT bearer grant whose
-    /// assertion the service account's key signs RS256, issued by the service account for the
-    /// endpoint with a scope, and valid at `now` for at most an hour, is exchanged for an access
-    /// token of the service account.
+    /// Responds to a request to the OAuth 2.0 token endpoint at `now`. A JWT bearer grant is
+    /// exchanged for an access token of the service account if its assertion is signed with
+    /// RS256 by the service account's key, issued by the service account for the endpoint with a
+    /// scope, and valid at `now` for at most an hour.
     pub(super) fn assertion(
         &mut self,
         request: &http::Request<Bytes>,
@@ -265,8 +266,9 @@ impl Google {
         )
     }
 
-    /// Answers a request of Workload Identity Federation's API of the project: a pool and its
-    /// providers made, read, changed and deleted, each change an operation done at once.
+    /// Responds to a request to the project's Workload Identity Federation API, which creates,
+    /// reads, updates and deletes a pool and its providers. Each change returns an operation
+    /// that is already complete.
     pub(super) fn iam(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
         let path = request.uri().path().to_owned();
         let below = format!("/v1/projects/{PROJECT}/locations/global/workloadIdentityPools");
@@ -353,9 +355,9 @@ impl Google {
         }
     }
 
-    /// Answers a token exchange of the Security Token Service (RFC 8693): a JWT a pool's provider
-    /// admits, for the provider's audience, is exchanged for an access token of the principal of
-    /// its subject in the pool.
+    /// Responds to a Security Token Service token exchange (RFC 8693). A JWT that a pool's
+    /// provider accepts for the provider's audience is exchanged for an access token of the
+    /// principal of its subject in the pool.
     pub(super) fn exchange(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
         let form: BTreeMap<String, String> = url::form_urlencoded::parse(request.body())
             .into_owned()
@@ -393,7 +395,7 @@ impl Google {
         )
     }
 
-    /// Returns the policy of `bucket`, which grants nothing until one is set.
+    /// Returns the policy of `bucket`. Until a policy is set, it grants nothing.
     pub(super) fn policy(&self, bucket: &str) -> Value {
         self.iam.get(bucket).cloned().unwrap_or_else(|| {
             json!({
@@ -405,8 +407,8 @@ impl Google {
         })
     }
 
-    /// Returns whether `request` bears an access token of a principal `bucket`'s policy grants its
-    /// objects.
+    /// Returns whether `request` carries an access token of a principal that the policy of
+    /// `bucket` grants access to its objects.
     fn grants(&self, request: &http::Request<Bytes>, bucket: &str) -> bool {
         let bearer = request.headers().get(header::AUTHORIZATION);
         let bearer = bearer.and_then(|value| value.to_str().ok());
@@ -425,8 +427,9 @@ impl Google {
         })
     }
 
-    /// Answers a request of Cloud Storage's XML API, `/<bucket>/<object>`: a bucket's listing,
-    /// and an object written whole or in parts, copied, read whole or in a range, and deleted.
+    /// Responds to a request to Cloud Storage's XML API at `/<bucket>/<object>`. It supports
+    /// listing a bucket, and writing an object whole or in parts, copying it, reading it whole or
+    /// as a range, and deleting it.
     pub(super) fn xml(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
         let path = request.uri().path().trim_start_matches('/');
         let (bucket, object) = path.split_once('/').unwrap_or((path, ""));
@@ -526,7 +529,7 @@ impl Google {
         }
     }
 
-    /// Answers the listing of each object of `bucket` whose name begins with `prefix`.
+    /// Returns the listing of each object in `bucket` whose name begins with `prefix`.
     fn listing(&self, bucket: &str, prefix: &str) -> http::Response<Bytes> {
         let contents: Vec<Listed> = (self.objects.iter())
             .filter(|((held, name), _)| held == bucket && name.starts_with(prefix))
@@ -546,7 +549,7 @@ impl Google {
         xml(StatusCode::OK, &listing)
     }
 
-    /// Answers a read of the object `key`: whole, or the range `request` names.
+    /// Responds to a read of the object `key`, either whole or the range given in `request`.
     fn read(
         &self,
         request: &http::Request<Bytes>,
@@ -590,8 +593,8 @@ impl Google {
     }
 }
 
-/// Returns the claims of `assertion` where it is a JWT whose header states RS256 and whose
-/// signature the public key of [`SERVICE_ACCOUNT_KEY`] verifies.
+/// Returns the claims of `assertion` if it is a JWT whose header specifies RS256 and whose
+/// signature is verified by the public key of [`SERVICE_ACCOUNT_KEY`].
 fn signed(assertion: &str) -> Option<Value> {
     let mut parts = assertion.split('.');
     let (header, claims, signature) = (parts.next()?, parts.next()?, parts.next()?);
@@ -614,9 +617,9 @@ fn signed(assertion: &str) -> Option<Value> {
     read(claims)
 }
 
-/// Returns the subject of `token` where `provider` admits it for `audience`: a JWT whose key
-/// its JWKS holds by the token's `kid`, whose ES256 signature that key verifies, whose issuer is
-/// the provider's, and whose audience is `audience`.
+/// Returns the subject of `token` if `provider` accepts it for `audience`. The token must be a
+/// JWT whose `kid` names a key in the provider's JWKS, whose ES256 signature that key verifies,
+/// whose issuer is the provider's issuer, and whose audience is `audience`.
 fn admitted(provider: &Value, audience: &str, token: &str) -> Option<String> {
     let mut parts = token.split('.');
     let (header, claims, signature) = (parts.next()?, parts.next()?, parts.next()?);

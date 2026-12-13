@@ -1,4 +1,4 @@
-//! [`Seed`] and the keys it derives.
+//! [`Seed`] and the keys derived from it.
 
 use std::fmt;
 #[cfg(unix)]
@@ -17,21 +17,22 @@ use crate::sealed::Sealed;
 
 /// 32 secret bytes at level `L` of the hierarchy, zeroized on drop.
 ///
-/// Every persistent key in a locket derives from one `Seed<Root>` by BLAKE3 `derive_key`. A seed
-/// derives:
+/// Every persistent key in a locket is derived from one `Seed<Root>` with BLAKE3 `derive_key`. A
+/// seed derives:
 ///
-/// - the seeds of the next level, by [`Name`] ([`Seed::child`]);
+/// - the seeds of the next level, one for each [`Name`] ([`Seed::child`]);
 /// - one ed25519 endpoint key ([`Seed::endpoint_key`]), whose public half is [`Seed::id`];
-/// - one P-256 key of its principal's tokens ([`Seed::p256_key`]), and one P-256 key by each
-///   name ([`Seed::named_p256_key`]);
+/// - one P-256 key that signs its principal's tokens ([`Seed::p256_key`]), and one P-256 key for
+///   each name ([`Seed::named_p256_key`]);
 /// - one AES-256-SIV key ([`Seed::seal`], [`Seed::open`]).
 ///
-/// Each key derives under a context of the seed's level, so equal bytes at two levels hold
-/// distinct keys. Derivation is one-way: no seed is computable from its children or keys.
+/// Each key is derived under a context specific to the seed's level, so the same bytes at two
+/// levels give distinct keys. Derivation is one-way: a seed cannot be computed from its children
+/// or its keys.
 ///
-/// A seed is neither `Clone` nor `Serialize`. Its bytes leave the crate only in a
-/// [`Credential`](crate::Credential), a new root seed file ([`Seed::create_new`]), the root's words
-/// ([`Seed::words`]). `Debug` names its level alone.
+/// A seed implements neither `Clone` nor `Serialize`. Its bytes leave the crate only in a
+/// [`Credential`](crate::Credential), a new root seed file ([`Seed::create_new`]), or the root's
+/// words ([`Seed::words`]). `Debug` writes only its level.
 ///
 /// # Examples
 ///
@@ -73,8 +74,8 @@ impl<L: Level> Seed<L> {
         }
     }
 
-    /// Returns the seed whose 32 bytes `text` writes as 64 hex characters, around which
-    /// whitespace is ignored.
+    /// Returns the seed whose 32 bytes are written in `text` as 64 hex characters, ignoring
+    /// surrounding whitespace.
     ///
     /// # Examples
     ///
@@ -89,26 +90,26 @@ impl<L: Level> Seed<L> {
     ///
     /// # Errors
     ///
-    /// [`Error::Hex`] if `text` is not 64 hex characters.
+    /// Returns [`Error::Hex`] if `text` is not 64 hex characters.
     pub fn from_hex(text: &str) -> Result<Self> {
         let mut bytes = Zeroizing::new([0; 32]);
         hex::decode_to_slice(text.trim_ascii(), bytes.as_mut_slice()).map_err(|_| Error::Hex)?;
         Ok(Seed::new(bytes))
     }
 
-    /// Returns the seed's bytes.
+    /// Returns the bytes of the seed.
     pub(crate) fn as_bytes(&self) -> &[u8; 32] {
         &self.bytes
     }
 
-    /// Returns the file [`Seed::read`] read the seed from, or `None` for a generated or derived
-    /// seed.
+    /// Returns the file that [`Seed::read`] read the seed from, or `None` for a generated or
+    /// derived seed.
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 
-    /// Returns the seed's ed25519 endpoint key.
+    /// Returns the ed25519 endpoint key of the seed.
     ///
     /// # Examples
     ///
@@ -124,11 +125,11 @@ impl<L: Level> Seed<L> {
         SecretKey::from_bytes(&derive(L::ENDPOINT_KEY, &[self.bytes.as_slice()]))
     }
 
-    /// Returns the seed's id, the public half of [`Seed::endpoint_key`].
+    /// Returns the id of the seed, the public half of [`Seed::endpoint_key`].
     ///
     /// # Examples
     ///
-    /// A locket seed computes the id of every host it derives:
+    /// A locket seed can compute the id of every host derived from it:
     ///
     /// ```
     /// use identity::{Root, Seed};
@@ -144,12 +145,13 @@ impl<L: Level> Seed<L> {
         Id::new(self.endpoint_key().public())
     }
 
-    /// Returns the seed's P-256 key: the key its principal's OIDC tokens are signed with, whose
-    /// public half an identity provider is given.
+    /// Returns the P-256 key of the seed: the key that signs its principal's OIDC tokens, and
+    /// whose public half is given to an identity provider.
     ///
-    /// Its secret scalar is the first derivation under its own context, of the seed's level's
-    /// context, the seed and a round byte from 0, that is a scalar of the curve, nonzero and below
-    /// its order. No [`Seed::named_p256_key`] is this key.
+    /// The secret scalar is derived under a dedicated context from the context of the seed's
+    /// level, the seed and a round byte. The round byte counts up from 0, and the first output
+    /// that is a valid scalar of the curve, nonzero and below its order, is the key. No
+    /// [`Seed::named_p256_key`] is equal to this key.
     ///
     /// # Examples
     ///
@@ -166,13 +168,14 @@ impl<L: Level> Seed<L> {
         self.p256(P256_KEY, &[])
     }
 
-    /// Returns the seed's P-256 key named `name`: the key its principal signs with by that name,
-    /// an ACME account's or a certificate's.
+    /// Returns the P-256 key of the seed named `name`: the key that the principal signs with for
+    /// that name, such as the key of an ACME account or a certificate.
     ///
-    /// Its secret scalar is the first derivation under a context of its own, apart from
-    /// [`Seed::p256_key`]'s, of the seed's level's context, the seed, the length of `name` as 8
-    /// bytes little-endian, `name`, and a round byte from 0, that is a scalar of the curve, nonzero
-    /// and below its order. No name derives the key of the principal's tokens.
+    /// The secret scalar is derived under a dedicated context, distinct from that of
+    /// [`Seed::p256_key`], from the context of the seed's level, the seed, the length of `name` as
+    /// 8 bytes little-endian, `name`, and a round byte. The round byte counts up from 0, and the
+    /// first output that is a valid scalar of the curve, nonzero and below its order, is the key.
+    /// No name derives the key that signs the principal's tokens.
     ///
     /// # Examples
     ///
@@ -194,9 +197,9 @@ impl<L: Level> Seed<L> {
         self.p256(NAMED_P256_KEY, &[&length, name.as_bytes()])
     }
 
-    /// Returns the P-256 key whose secret scalar is the first derivation under `context`, of the
-    /// level's context, the seed, `material` and a round byte from 0, that is a scalar of the
-    /// curve.
+    /// Returns the P-256 key whose secret scalar is the first valid scalar of the curve derived
+    /// under `context` from the level's context, the seed, `material` and a round byte counting
+    /// up from 0.
     fn p256(&self, context: &'static str, material: &[&[u8]]) -> p256::ecdsa::SigningKey {
         (0..=u8::MAX)
             .find_map(|round| {
@@ -214,8 +217,8 @@ impl<L: Level> Seed<L> {
 
     /// Seals `plaintext` under this seed, binding each part of `aad` as associated data.
     ///
-    /// Each part is one RFC 5297 header, so `[a, b]` and `[ab]` bind different data. Sealing is
-    /// deterministic: the same seed, parts and plaintext seal to the same value.
+    /// Each part is a separate RFC 5297 header, so `[a, b]` and `[ab]` are different associated
+    /// data. Sealing is deterministic: the same seed, parts and plaintext give the same value.
     ///
     /// # Examples
     ///
@@ -233,17 +236,17 @@ impl<L: Level> Seed<L> {
     ///
     /// # Panics
     ///
-    /// Panics when `aad` has more than 126 parts, the limit of RFC 5297's S2V.
+    /// Panics if `aad` has more than 126 parts, the limit of S2V in RFC 5297.
     #[must_use]
     pub fn seal(&self, aad: &[&[u8]], plaintext: &[u8]) -> Sealed {
         Sealed::seal(&self.sealing_key(), aad, plaintext)
     }
 
-    /// Opens `sealed` with `aad`, returning the plaintext zeroized on drop.
+    /// Opens `sealed` with `aad` and returns the plaintext, which is zeroized on drop.
     ///
     /// # Examples
     ///
-    /// A locket seals for one host, and that host's seed opens it:
+    /// A locket seals a value for one host, and only that host's seed opens it:
     ///
     /// ```
     /// use identity::{Root, Seed};
@@ -259,12 +262,12 @@ impl<L: Level> Seed<L> {
     ///
     /// # Errors
     ///
-    /// [`Error::Open`] if `sealed` fails authentication under this seed and `aad`.
+    /// Returns [`Error::Open`] if `sealed` fails authentication under this seed and `aad`.
     pub fn open(&self, aad: &[&[u8]], sealed: &Sealed) -> Result<Zeroizing<Vec<u8>>> {
         sealed.open(&self.sealing_key(), aad)
     }
 
-    /// Returns this seed's 64-byte AES-256-SIV key.
+    /// Returns the 64-byte AES-256-SIV key of this seed.
     fn sealing_key(&self) -> Zeroizing<[u8; 64]> {
         derive(L::SEALING_KEY, &[self.bytes.as_slice()])
     }
@@ -274,8 +277,8 @@ impl<L: Parent> Seed<L> {
     /// Derives the child seed named `name`.
     ///
     /// The child is BLAKE3 `derive_key` under [`Parent::CONTEXT`] of the seed's 32 bytes followed
-    /// by the name. The fixed seed length makes each (seed, name) pair a distinct input; the
-    /// context separates levels.
+    /// by the name. Because the seed has a fixed length, each (seed, name) pair is a distinct
+    /// input, and the context separates the levels.
     ///
     /// # Examples
     ///
@@ -299,19 +302,20 @@ impl<L: Parent> Seed<L> {
 
 // Every key, id and sealed value derives from these bytes.
 
-/// The BLAKE3 `derive_key` context of a component's seed, which its host derives by the
+/// The BLAKE3 `derive_key` context of a component's seed, which the host derives from the
 /// component's name.
 const COMPONENT: &str = "locket 2026-12-04 unit seed";
 
-/// The context of a seed's P-256 key, which signs its principal's tokens, beside its level's.
+/// The context of a seed's P-256 key, which signs its principal's tokens. The level's context
+/// is also part of the input.
 const P256_KEY: &str = "locket 2026-12-11 p256 key";
 
-/// The context of a seed's named P-256 keys, beside its level's.
+/// The context of a seed's named P-256 keys. The level's context is also part of the input.
 const NAMED_P256_KEY: &str = "locket 2026-12-12 named p256 key";
 
 impl Seed<Locket> {
-    /// Returns the locket's signature of `message`: ed25519 by its endpoint key, which its id
-    /// verifies ([`Id::verify`]).
+    /// Returns the locket's ed25519 signature of `message` by its endpoint key, which the
+    /// locket's id verifies ([`Id::verify`]).
     ///
     /// # Examples
     ///
@@ -332,10 +336,10 @@ impl Seed<Locket> {
 impl Seed<Host> {
     /// Derives the seed of the component named `name`, which this host runs.
     ///
-    /// The component's seed is BLAKE3 `derive_key` under its own context of the host seed's 32
-    /// bytes followed by the name, so the command computes a component's id from the root seed as
-    /// it computes the host's, and the component, holding its own seed alone, derives nothing of
-    /// its host's.
+    /// The component's seed is BLAKE3 `derive_key` under a dedicated context of the host seed's
+    /// 32 bytes followed by the name. The command can therefore compute a component's id from the
+    /// root seed in the same way as a host's id, and a component, which has only its own seed,
+    /// cannot derive any of its host's keys.
     ///
     /// # Examples
     ///
@@ -353,8 +357,8 @@ impl Seed<Host> {
         Seed::new(self.derived(COMPONENT, name.as_str()))
     }
 
-    /// Returns the 32 bytes the host derives by `name` under `context`, one context per kind of
-    /// value it derives by name.
+    /// Returns the 32 bytes that the host derives from `name` under `context`. Each kind of value
+    /// derived from a name has its own context.
     fn derived(&self, context: &'static str, name: &str) -> Zeroizing<[u8; 32]> {
         derive(context, &[self.bytes.as_slice(), name.as_bytes()])
     }
@@ -377,7 +381,7 @@ impl Seed<Root> {
     ///
     /// # Panics
     ///
-    /// Panics when the operating system's random source fails.
+    /// Panics if the operating system's random source fails.
     #[must_use]
     pub fn generate() -> Self {
         let mut bytes = Zeroizing::new([0; 32]);
@@ -389,8 +393,9 @@ impl Seed<Root> {
     /// Generates a root seed and writes it to a new file at `path`: 64 hex characters and a
     /// newline, mode 0600.
     ///
-    /// As with [`File::create_new`](std::fs::File::create_new), an existing file at `path` is
-    /// refused and left unchanged. The file and its directory entry are synced before returning.
+    /// As with [`File::create_new`](std::fs::File::create_new), an existing file at `path` causes
+    /// an error and is left unchanged. The file and its directory entry are synced before this
+    /// function returns.
     ///
     /// # Examples
     ///
@@ -408,12 +413,12 @@ impl Seed<Root> {
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] if the file cannot be written, of kind
+    /// Returns [`Error::Io`] if the file cannot be written, with kind
     /// [`AlreadyExists`](std::io::ErrorKind::AlreadyExists) if a file exists at `path`.
     ///
     /// # Panics
     ///
-    /// Panics when the operating system's random source fails.
+    /// Panics if the operating system's random source fails.
     #[cfg(unix)]
     pub fn create_new(path: impl AsRef<Path>) -> Result<Self> {
         let seed = Self::generate();
@@ -421,7 +426,7 @@ impl Seed<Root> {
         Ok(seed)
     }
 
-    /// Writes the seed to a new file at `path`, as [`Seed::create_new`] does.
+    /// Writes the seed to a new file at `path`, in the same way as [`Seed::create_new`].
     ///
     /// # Examples
     ///
@@ -440,7 +445,7 @@ impl Seed<Root> {
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] if the file cannot be written, of kind
+    /// Returns [`Error::Io`] if the file cannot be written, with kind
     /// [`AlreadyExists`](std::io::ErrorKind::AlreadyExists) if a file exists at `path`.
     #[cfg(unix)]
     pub fn write_new(&self, path: impl AsRef<Path>) -> Result<()> {
@@ -463,7 +468,7 @@ impl Seed<Root> {
         Ok(())
     }
 
-    /// Returns the seed as 24 BIP-39 English words, separated by spaces: its 32 bytes as the
+    /// Returns the seed as 24 BIP-39 English words separated by spaces, with its 32 bytes as the
     /// mnemonic's entropy, followed by the checksum.
     ///
     /// # Examples
@@ -493,8 +498,8 @@ impl Seed<Root> {
         words
     }
 
-    /// Returns the seed of the 24 BIP-39 English `words` [`Seed::words`] writes, separated by
-    /// ASCII whitespace.
+    /// Returns the seed of 24 BIP-39 English `words`, as returned by [`Seed::words`], separated
+    /// by ASCII whitespace.
     ///
     /// # Examples
     ///
@@ -513,9 +518,9 @@ impl Seed<Root> {
     ///
     /// # Errors
     ///
-    /// [`Error::Mnemonic`]: [`Mnemonic::Count`] for a number of words other than 24, whether or not
-    /// they are a shorter BIP-39 phrase, [`Mnemonic::Unknown`] for a word the list lacks and
-    /// [`Mnemonic::Checksum`] for words whose checksum fails.
+    /// Returns [`Error::Mnemonic`] with [`Mnemonic::Count`] if there are not exactly 24 words,
+    /// even if they are a valid shorter BIP-39 phrase, [`Mnemonic::Unknown`] if a word is not in
+    /// the list, and [`Mnemonic::Checksum`] if the checksum does not match.
     pub fn from_words(words: &str) -> Result<Self> {
         let found = words.split_ascii_whitespace().count();
         if found != 24 {
@@ -545,8 +550,8 @@ impl Seed<Root> {
         Ok(Seed::new(bytes))
     }
 
-    /// Reads the root seed in the file at `path`: 64 hex characters, surrounding ASCII whitespace
-    /// ignored.
+    /// Reads the root seed from the file at `path`: 64 hex characters, ignoring surrounding ASCII
+    /// whitespace.
     ///
     /// # Examples
     ///
@@ -565,7 +570,8 @@ impl Seed<Root> {
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] if the file cannot be read, and [`Error::Seed`] if it does not hold a seed.
+    /// Returns [`Error::Io`] if the file cannot be read, and [`Error::Seed`] if it does not
+    /// contain a seed.
     pub fn read(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         let contents = Zeroizing::new(fs_err::read(path)?);
@@ -582,7 +588,7 @@ impl Seed<Root> {
 }
 
 impl<L: Level> fmt::Debug for Seed<L> {
-    /// Writes the level and elides the bytes: `Seed<Host> { .. }`.
+    /// Writes the level and omits the bytes: `Seed<Host> { .. }`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Seed<{}> {{ .. }}", L::NAME)
     }
@@ -591,7 +597,7 @@ impl<L: Level> fmt::Debug for Seed<L> {
 /// Returns `N` bytes of BLAKE3 `derive_key` output under `context` for the concatenation of
 /// `material`.
 ///
-/// The hasher and the output reader, which hold copies of `material`, are zeroized on drop.
+/// The hasher and the output reader, which contain copies of `material`, are zeroized on drop.
 fn derive<const N: usize>(context: &'static str, material: &[&[u8]]) -> Zeroizing<[u8; N]> {
     let mut hasher = Zeroizing::new(blake3::Hasher::new_derive_key(context));
     for part in material {
@@ -626,7 +632,8 @@ mod tests {
     }
 
     proptest! {
-        // Siblings, cousins, one name at two depths, and the root each have their own endpoint.
+        // Siblings, cousins, the same name at two depths, and the root each have a distinct
+        // endpoint.
         #[test]
         fn derivation_separates_paths(
             root in any::<[u8; 32]>(),
@@ -647,8 +654,8 @@ mod tests {
             prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
         }
 
-        // A seed's endpoint key, the two halves of its sealing key and each child differ: the
-        // context alone separates the endpoint and sealing keys, whose input is the seed itself.
+        // A seed's endpoint key, the two halves of its sealing key and its child all differ. The
+        // endpoint and sealing keys have the same input, the seed, and differ only by context.
         #[test]
         fn derivation_separates_keys_and_children(seed in any::<[u8; 32]>(), name in fixture::name()) {
             let seed = fixture::seed::<Root>(seed);
@@ -661,8 +668,8 @@ mod tests {
             prop_assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), keys.len());
         }
 
-        // A host's components each have their own endpoint, apart from the host's: the
-        // component's seed derives under a context of its own.
+        // Each component of a host has a distinct endpoint, which also differs from the host's,
+        // because the component's seed is derived under a dedicated context.
         #[test]
         fn derivation_separates_a_hosts_components(
             seed in any::<[u8; 32]>(),
@@ -679,8 +686,8 @@ mod tests {
             prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
         }
 
-        // One parent's bytes and one name derive a distinct child at each level: the level's
-        // context is the only input that differs.
+        // The same parent bytes and name derive a distinct child at each level, although the
+        // level's context is the only input that differs.
         #[test]
         fn derivation_separates_levels(parent in any::<[u8; 32]>(), name in fixture::name()) {
             let ids: [PublicKey; 2] = [
@@ -692,7 +699,7 @@ mod tests {
     }
 
     proptest! {
-        // Any 32 bytes are 24 words and read back as the bytes.
+        // Any 32 bytes encode as 24 words and decode back to the same bytes.
         #[test]
         fn words_round_trip(bytes in any::<[u8; 32]>()) {
             let root = fixture::seed::<Root>(bytes);
@@ -701,8 +708,9 @@ mod tests {
         }
     }
 
-    // The ids are computed by Python's `blake3` and `cryptography` from the known-answer root: they
-    // pin each level's seed context and endpoint key context, so no edit re-keys a host.
+    // The ids were computed with Python's `blake3` and `cryptography` from the known-answer root.
+    // They pin the seed context and endpoint key context of each level, so that no change can
+    // re-key a host.
     #[test]
     fn each_level_derives_its_known_id() {
         let locket = fixture::known_root().child(&name("dev"));
@@ -721,16 +729,16 @@ mod tests {
         );
     }
 
-    /// Returns the public half of `key` as its JWK's `x` and `y`.
+    /// Returns the public half of `key` as the `x` and `y` of its JWK.
     fn coordinates(key: &p256::ecdsa::SigningKey) -> (String, String) {
         let jwk: serde_json::Value = serde_json::from_str(&crate::jwk(key)).expect("a JWK");
         let coordinate = |name: &str| jwk[name].as_str().expect("a coordinate").to_owned();
         (coordinate("x"), coordinate("y"))
     }
 
-    // The coordinates are computed by Python's `blake3` and `cryptography` from the known-answer
-    // root: they pin the named key's context and encoding of its name, so no edit re-keys a
-    // certificate or an account.
+    // The coordinates were computed with Python's `blake3` and `cryptography` from the
+    // known-answer root. They pin the named key's context and the encoding of its name, so that
+    // no change can re-key a certificate or an account.
     #[test]
     fn a_named_key_derives_its_known_public_half() {
         let host = fixture::known_root()
@@ -771,8 +779,8 @@ mod tests {
     }
 
     proptest! {
-        // A named key derives under a context of its own, so no name gives the key the
-        // principal's tokens are signed with.
+        // A named key is derived under a dedicated context, so no name gives the key that signs
+        // the principal's tokens.
         #[test]
         fn no_name_gives_the_token_key(seed in any::<[u8; 32]>(), name in ".{0,64}") {
             let component = fixture::seed::<Component>(seed);

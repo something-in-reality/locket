@@ -1,10 +1,11 @@
-//! The native components a kernel runs, each by its concrete type: `log`, `object`, `proc`, on a
-//! host `ssh`, and `kernel` itself; and the requests to them, by the target's name.
+//! The native components a kernel runs, each as its concrete type: `log`, `object`, `proc`,
+//! `ssh` on a host, and `kernel` itself. Also the dispatch of requests to them by target name.
 //!
-//! `log`, `object` and `proc` serve their interfaces to an instance that imports them, linked into
-//! its store ([`State`](crate::state::State)). `kernel` and `ssh` handle requests: `kernel` is
-//! handed declarations and asked for the one it keeps ([`own`]); `ssh` opens a session
-//! ([`ssh`]). Any other native component, declared with no code, handles none.
+//! `log`, `object` and `proc` provide their interfaces to an instance that imports them, linked
+//! into the instance's store ([`State`](crate::state::State)). `kernel` and `ssh` handle
+//! requests: `kernel` receives declarations and returns the one it has stored ([`own`]), and
+//! `ssh` opens a session ([`ssh`]). Any other native component, declared without code, handles
+//! no requests.
 
 use std::sync::Arc;
 
@@ -29,8 +30,8 @@ pub(crate) struct Natives {
 }
 
 impl Natives {
-    /// Returns the state of the native component `name`: `log`'s, its store's; any other's,
-    /// [`State::Running`], as it is linked into the kernel.
+    /// Returns the state of the native component `name`. For `log`, this is the state of its
+    /// store. For any other, it is [`State::Running`], since it is linked into the kernel.
     pub(crate) fn state(&self, name: &str) -> State {
         match name {
             native::LOG => self.log.state().borrow().clone(),
@@ -39,12 +40,12 @@ impl Natives {
     }
 }
 
-/// Answers `message`, the values of `request` to a native component of `inner`, which
-/// `principal` sent and `inner` admitted.
+/// Handles `message`, the values of `request` to a native component of `inner`, which
+/// `principal` sent and `inner` admitted, and returns the response.
 ///
 /// # Errors
 ///
-/// Returns the handler's error, and [`Error::Reject`] where the target handles no such request.
+/// Returns the handler's error, or [`Error::Reject`] if the target does not handle the request.
 pub(crate) async fn handle(
     inner: &Inner,
     principal: &Principal,

@@ -1,29 +1,29 @@
 //! The verification tool's contract: the WIT package `verify:prover@1.0.0` under `wit/`, the
 //! proofs on `verify:proofs@1`, and the transcripts in the container `verify:transcripts@1`.
 //!
-//! A workload is proved by its hash chain: BLAKE3 applied `steps` times, from the hash of the
-//! workload's name. The proof is the chain's transcript, its state after every [`INTERVAL`]th step
-//! and after the last ([`transcript`]), so that a verifier checks each segment from the state
-//! before it, in any order ([`verify`]).
+//! A workload is proved by its hash chain: BLAKE3 applied `steps` times, starting from the hash
+//! of the workload's name. The proof is the chain's transcript, which contains the state after
+//! every [`INTERVAL`]th step and after the last step ([`transcript`]). A verifier can check each
+//! segment from the state before it, in any order ([`verify`]).
 //!
-//! `wit/` also holds the packages the tool's worlds use, as links to the contract's: a
-//! component's `deps` is `wit/`.
+//! `wit/` also contains the packages used by the tool's worlds, as links to the contract's
+//! packages, so a component's `deps` is `wit/`.
 
 use locket::schema::object::Hash;
 use locket::schema::{Event, Schema, TopicName};
 use serde::{Deserialize, Serialize};
 
-/// The container of transcripts, each the object `<workload>.bin`.
+/// The container of transcripts, each stored as the object `<workload>.bin`.
 pub const TRANSCRIPTS: TopicName = TopicName::from_static("verify:transcripts@1");
 
-/// A workload's proof: `prover` publishes it once the transcript is written.
+/// A workload's proof, published by `prover` once the transcript is written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Proof {
     /// The workload's name.
     pub workload: String,
-    /// The steps of its hash chain.
+    /// The number of steps in its hash chain.
     pub steps: u32,
-    /// The transcript's object in [`TRANSCRIPTS`].
+    /// The name of the transcript's object in [`TRANSCRIPTS`].
     pub transcript: String,
 }
 
@@ -36,11 +36,11 @@ impl Event for Proof {
     }
 }
 
-/// The steps between two states of a transcript.
+/// The number of steps between two states in a transcript.
 pub const INTERVAL: u32 = 64;
 
 /// Returns the transcript of `steps` steps of `workload`'s hash chain: the chain's state after
-/// every [`INTERVAL`]th step and after the last, 32 bytes each.
+/// every [`INTERVAL`]th step and after the last step, 32 bytes each.
 ///
 /// # Examples
 ///
@@ -62,8 +62,8 @@ pub fn transcript(workload: &str, steps: u32) -> Vec<u8> {
     transcript
 }
 
-/// Returns whether `transcript` is the transcript of `steps` steps of `workload`'s hash chain:
-/// each of its states follows from the one before it.
+/// Returns whether `transcript` is the transcript of `steps` steps of `workload`'s hash chain,
+/// that is, whether each of its states follows from the previous one.
 pub fn verify(workload: &str, steps: u32, transcript: &[u8]) -> bool {
     if transcript.len() != segments(steps) * 32 {
         return false;

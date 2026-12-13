@@ -1,9 +1,12 @@
-//! What a host of the role `object` keeps: the content any event the log holds of a container the
-//! declaration grants names, fetched from another host of the role where it lacks it; and nothing
-//! else once no event has named it for [`HELD`](crate::HELD) of the kernel's clock, counted from
-//! the first collection that found it unnamed. What the log holds of a container is its
-//! retention's; content an older event names is kept while the log holds that event. What a
-//! collection fetches and deletes is [`Unnamed::fold`]'s, a function of what it observed.
+//! The content a host with the role `object` keeps.
+//!
+//! The host keeps the content named by any event in the log for a container that the declaration
+//! grants, and fetches that content from another host with the role if it is missing. It deletes
+//! all other content once no event has named it for [`HELD`](crate::HELD) of the kernel's clock,
+//! counted from the first collection that found it unnamed. The container's retention determines
+//! which of its events the log contains; content named by an older event is kept while the log
+//! contains that event. [`Unnamed::fold`] decides what a collection fetches and deletes, as a
+//! function of what the collection observed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -23,11 +26,11 @@ use tokio::time::MissedTickBehavior;
 use crate::content::Chunks;
 use crate::{COLLECT, Error, HELD, Shared};
 
-/// The prefixes of the keys a store holds: content by its hash, and writes in flight.
+/// The prefixes of the keys in a store: content by its hash, and writes in progress.
 const PREFIXES: [&str; 2] = ["blake3", "staging"];
 
-/// Brings this host's store to what the log names at each declaration and each [`COLLECT`],
-/// where it is of the role `object`. Ends once the component is dropped.
+/// Reconciles this host's store with the content the log names, at each declaration and every
+/// [`COLLECT`], if the host has the role `object`. Returns when the component is dropped.
 pub(crate) async fn keep(
     shared: Weak<Shared>,
     mut declarations: watch::Receiver<Option<Arc<schema::declaration::Declaration>>>,
@@ -57,27 +60,27 @@ pub(crate) async fn keep(
     }
 }
 
-/// One thing a collection does to a host's store.
+/// A single change that a collection applies to a host's store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Change {
-    /// Fetches the content from another host of the role `object`.
+    /// Fetches the content from another host with the role `object`.
     Fetch(Object),
     /// Deletes the key.
     Delete(String),
 }
 
-/// Each key a store holds that no event names, and when a collection first found it so.
+/// Each key in a store that no event names, and the time a collection first found it unnamed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Unnamed(BTreeMap<String, Duration>);
 
 impl Unnamed {
-    /// Folds in a collection at `now` of the kernel's clock, over the content the log's events
-    /// name and the keys the store holds: returns what it fetches and deletes.
+    /// Folds in a collection at `now` of the kernel's clock, given the content named by the log's
+    /// events and the keys in the store, and returns the fetches and deletions to perform.
     ///
-    /// Each named key the store lacks is fetched. Each held key no event names is counted from
-    /// the collection that first found it so, and deleted at each collection [`HELD`] or more
-    /// after that one while the store holds it. The fetches come first, then the deletions, each
-    /// in the order of their keys.
+    /// Each named key missing from the store is fetched. Each stored key that no event names is
+    /// counted from the collection that first found it unnamed, and is deleted at every
+    /// collection [`HELD`] or more after that one while the store still contains it. The fetches
+    /// come first, then the deletions, each in key order.
     fn fold(
         &mut self,
         named: &BTreeMap<String, Object>,
@@ -99,8 +102,8 @@ impl Unnamed {
     }
 }
 
-/// Fetches the content the log names that the store lacks, and deletes what it holds that no
-/// event has named for [`HELD`], as `unnamed` counts it.
+/// Fetches the content the log names that is missing from the store, and deletes stored content
+/// that no event has named for [`HELD`], as counted by `unnamed`.
 async fn kept(shared: &Shared, unnamed: &mut Unnamed) -> Result<(), Error> {
     let declaration = shared.declaration().ok_or(Error::Undeclared)?;
     let mut named: BTreeMap<String, Object> = BTreeMap::new();
@@ -126,8 +129,8 @@ async fn kept(shared: &Shared, unnamed: &mut Unnamed) -> Result<(), Error> {
     Ok(())
 }
 
-/// Returns the object each event the log holds of `container` names: every event, not each key's
-/// newest alone, read up to the first bookmark.
+/// Returns the object named by each event the log contains for `container`, read up to the first
+/// bookmark. This includes every event, not only the newest event of each key.
 async fn objects(shared: &Shared, container: &TopicName) -> Result<Vec<Object>, Error> {
     let every = Subscription::<Object, Log>::new(&shared.log, container, None, Start::All);
     let stood = async { every.await?.stood().await };
@@ -136,7 +139,7 @@ async fn objects(shared: &Shared, container: &TopicName) -> Result<Vec<Object>, 
     Ok(objects.collect())
 }
 
-/// Brings `object`'s content into this host's store from another host of the role `object`.
+/// Copies `object`'s content into this host's store from another host with the role `object`.
 async fn fetched(shared: &Shared, object: &Object) -> Result<(), Error> {
     let read = shared.read(object, (0, object.size)).await?;
     let chunks: Chunks = tokio_util::io::ReaderStream::new(read).boxed();

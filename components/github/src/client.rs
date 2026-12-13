@@ -14,13 +14,13 @@ use crate::wire;
 /// GitHub's REST API.
 const API: &str = "https://api.github.com/";
 
-/// The version of GitHub's REST API every request names.
+/// The version of GitHub's REST API that every request specifies.
 const VERSION: &str = "2022-11-28";
 
-/// The most objects one page of a list holds.
+/// The number of objects requested per page of a list.
 const PER_PAGE: &str = "100";
 
-/// GitHub's API, reached with a token.
+/// A client for GitHub's API, authenticated with a token.
 pub(crate) struct Client {
     token: String,
 }
@@ -31,7 +31,8 @@ impl fmt::Debug for Client {
     }
 }
 
-/// Returns the URL of the page after the one whose `Link` header is `link`, where it names one.
+/// Returns the URL of the next page named by the `Link` header `link`, or `None` if it names
+/// none.
 fn next(link: &str) -> Option<String> {
     link.split(',').find_map(|part| {
         let (url, relation) = part.split_once(';')?;
@@ -45,12 +46,13 @@ fn next(link: &str) -> Option<String> {
 }
 
 impl Client {
-    /// Returns the client of the token `token`.
+    /// Creates a client that authenticates with the token `token`.
     pub(crate) fn new(token: String) -> Client {
         Client { token }
     }
 
-    /// Sends `method` to `url` with `body` as JSON, and returns the answer, whatever its status.
+    /// Sends `method` to `url` with `body` as JSON, and returns the response regardless of its
+    /// status.
     async fn send(&self, method: Method, url: &str, body: Option<&Value>) -> Result<Answer> {
         let body = body.map_or_else(Bytes::new, provider::http::json);
         let mut request = provider::http::request(method, url, &self.token, body)?;
@@ -71,12 +73,12 @@ impl Client {
         format!("{API}{route}")
     }
 
-    /// Sends `method` to `route` with `body` as JSON, and returns the answer: `null` where it
-    /// holds no body.
+    /// Sends `method` to `route` with `body` as JSON, and returns the decoded response, or `null`
+    /// if the response has no body.
     ///
     /// # Errors
     ///
-    /// The failure an answer of an error stands for.
+    /// The failure that an error response represents.
     pub(crate) async fn call<T: DeserializeOwned>(
         &self,
         method: Method,
@@ -92,7 +94,7 @@ impl Client {
         answer.json()
     }
 
-    /// Returns the object at `route`, or `None` where GitHub holds none.
+    /// Returns the object at `route`, or `None` if it does not exist on GitHub.
     pub(crate) async fn find<T: DeserializeOwned>(&self, route: &str) -> Result<Option<T>> {
         let answer = self.send(Method::GET, &Client::url(route), None).await?;
         if answer.status == StatusCode::NOT_FOUND {
@@ -119,8 +121,8 @@ impl Client {
         Ok(items)
     }
 
-    /// Changes the visibility of the repository at `route` to `visibility`; one it holds
-    /// already is changed.
+    /// Changes the visibility of the repository at `route` to `visibility`. If the repository
+    /// already has that visibility, the change counts as applied.
     pub(crate) async fn visibility(&self, route: &str, visibility: &Value) -> Result<()> {
         let body = serde_json::json!({ "visibility": visibility });
         let answer = self

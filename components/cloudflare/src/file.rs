@@ -1,16 +1,17 @@
-//! A zone's file, `accounts/cloudflare/<zone>.toml`: its settings and its bot management, the
-//! things they state, and the body of a change of the bot management.
+//! A zone's file, `accounts/cloudflare/<zone>.toml`: its settings and bot management, the things
+//! they declare, and the request body for a change to the bot management.
 //!
 //! ```toml
 //! settings = { ssl = "strict", always_use_https = "on" }
 //! bot-management = { fight_mode = false, ai_training = "block" }
 //! ```
 //!
-//! A setting is the thing `setting <id>`, its state the value the file states, by Cloudflare's
-//! id and in its JSON. The bot management is the thing `bot-management <zone>`, its state the
-//! fields the file states, of those Cloudflare's reference names writable, each with the values
-//! it lists ([`BotManagement`]). Each exists with its zone: neither is made or deleted, and one
-//! the file does not state is neither read nor changed.
+//! A setting is the thing `setting <id>`, keyed by Cloudflare's id. Its state is the value the
+//! file configures, in Cloudflare's JSON. The bot management is the thing
+//! `bot-management <zone>`. Its state is the fields the file configures, limited to those
+//! Cloudflare's reference documents as writable, each with the values the reference lists
+//! ([`BotManagement`]). Both exist as long as the zone does: neither is created or deleted, and
+//! one that the file does not configure is neither read nor changed.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -31,10 +32,10 @@ pub(crate) const BOT_MANAGEMENT: &str = "bot-management";
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct File {
-    /// The settings, by Cloudflare's id, each its value.
+    /// The value of each setting, keyed by Cloudflare's id.
     #[serde(default)]
     settings: BTreeMap<String, Value>,
-    /// The bot management's fields; none where the file states none.
+    /// The bot management fields, or `None` if the file configures none.
     bot_management: Option<BotManagement>,
 }
 
@@ -45,14 +46,14 @@ impl FromStr for File {
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] naming what the grammar refuses.
+    /// [`Error::Reject`] naming the part of the text that the grammar rejects.
     fn from_str(text: &str) -> Result<File> {
         toml::from_str(text).map_err(|error| Error::Reject(format!("invalid zone file: {error}")))
     }
 }
 
 impl File {
-    /// Returns the things the file states of the zone `zone`: each setting, then the bot
+    /// Returns the things the file declares for the zone `zone`: each setting, then the bot
     /// management.
     pub(crate) fn stated(&self, zone: &str) -> Vec<Resource> {
         let settings = self
@@ -68,8 +69,8 @@ impl File {
     }
 }
 
-/// `bot-management`: the fields of a zone's bot management Cloudflare's reference names
-/// writable, by its names, each with the values it lists. A field left out is kept as held.
+/// `bot-management`: the fields of a zone's bot management that Cloudflare's reference documents
+/// as writable, with the reference's names and values. An omitted field keeps its current value.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BotManagement {
@@ -130,19 +131,19 @@ pub(crate) struct BotManagement {
     /// Super Bot Fight Mode's action on verified bots.
     #[serde(skip_serializing_if = "Option::is_none")]
     sbfm_verified_bots: Option<SbfmVerifiedBots>,
-    /// Bot Management's move to each new detection model.
+    /// Whether Bot Management switches to each new detection model automatically.
     #[serde(skip_serializing_if = "Option::is_none")]
     auto_update_model: Option<bool>,
     /// Bot Management's cookie on end-user devices.
     #[serde(skip_serializing_if = "Option::is_none")]
     bm_cookie_enabled: Option<bool>,
-    /// Bot Management's session score tracking, suppressed.
+    /// Whether Bot Management's session score tracking is suppressed.
     #[serde(skip_serializing_if = "Option::is_none")]
     suppress_session_score: Option<bool>,
 }
 
-/// `ai_agents`: the action on each personal AI agent Cloudflare names. An agent left out is kept
-/// as held.
+/// `ai_agents`: the action on each personal AI agent that Cloudflare lists. An omitted agent
+/// keeps its current action.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AiAgents {
@@ -219,7 +220,7 @@ pub(crate) enum SbfmVerifiedBots {
     Block,
 }
 
-/// Returns the bot management Cloudflare holds as `held`, without the fields it holds null.
+/// Returns the bot management `held`, as stored by Cloudflare, without its null fields.
 pub(crate) fn bot_management(held: Value) -> Value {
     match held {
         Value::Object(mut fields) => {
@@ -230,9 +231,10 @@ pub(crate) fn bot_management(held: Value) -> Value {
     }
 }
 
-/// Returns the fields a change of the bot management from `from` to `to`, as the file states
-/// each, puts to a zone whose bot management holds `held`: each field that changes, and of an
-/// object, the members `to` states laid over those `held` holds.
+/// Returns the fields to send for a change of the bot management from `from` to `to`, both as
+/// the file configures them, to a zone whose current bot management is `held`. The result
+/// contains each field that changes. For an object field, it contains the members of `held`
+/// overlaid with the members configured in `to`.
 pub(crate) fn put(held: &Value, from: &Value, to: &Value) -> Value {
     let Value::Object(to) = to else {
         return to.clone();

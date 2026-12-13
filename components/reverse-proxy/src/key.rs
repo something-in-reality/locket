@@ -1,17 +1,18 @@
 //! The keys of `reverse-proxy`.
 //!
-//! The key of each certificate it orders and serves is `locket:identity`'s, named by the
-//! certificate's hostname ([`Named`]): rustls's [`SigningKey`](rustls::sign::SigningKey) and
-//! rcgen's [`SigningKey`](rcgen::SigningKey) sign through `locket:identity`'s `sign`, so no
-//! certificate's private key is in the component.
+//! The key of each certificate the component orders and serves is a `locket:identity` key named
+//! by the certificate's hostname ([`Named`]). rustls's
+//! [`SigningKey`](rustls::sign::SigningKey) and rcgen's [`SigningKey`](rcgen::SigningKey) sign
+//! through `locket:identity`'s `sign`, so no certificate's private key is in the component.
 //!
-//! Two keys it holds in memory, each its grant `keys` names and the command seals to its host as
-//! the setting of the key's name ([`held`]), the key `locket:identity` signs with by that name:
+//! The component keeps two keys in memory. Each is listed in its grant's `keys`, and the command
+//! seals it to the component's host as the setting with the key's name ([`held`]); it is the same
+//! key `locket:identity` signs with under that name:
 //!
-//! - [`ACCOUNT`], the ACME account's: instant-acme 0.8 signs an account's requests only with
-//!   a key it makes from PKCS #8 in memory, and has no external signer. Where it gains one, the
-//!   account signs through `locket:identity` and the setting goes.
-//! - [`RELAY`], the relay's certificate's: `iroh-relay`, a program of the host, reads the key
+//! - [`ACCOUNT`], the ACME account key. instant-acme 0.8 signs an account's requests only with a
+//!   key it creates from PKCS #8 in memory, and does not support an external signer. If it adds
+//!   one, the account will sign through `locket:identity` and the setting will be removed.
+//! - [`RELAY`], the relay certificate's key. `iroh-relay`, a program on the host, reads the key
 //!   it terminates TLS with from a file, which the component writes.
 
 use std::sync::Arc;
@@ -27,28 +28,28 @@ use rustls::{SignatureAlgorithm, SignatureScheme};
 use crate::Error;
 use crate::bindings::locket::identity::identity;
 
-/// The setting, and the name of the key, of the ACME account.
+/// The setting name, and key name, of the ACME account key.
 pub(crate) const ACCOUNT: &str = "account-key";
 
-/// The setting, and the name of the key, of the relay's certificate.
+/// The setting name, and key name, of the relay certificate's key.
 pub(crate) const RELAY: &str = "relay-key";
 
 /// The scheme every key of the component signs with: ECDSA over P-256 with SHA-256.
 const SCHEME: SignatureScheme = SignatureScheme::ECDSA_NISTP256_SHA256;
 
-/// The private key the setting `name` holds, PKCS #8 in PEM.
+/// Returns the private key stored in the setting `name`, as PKCS #8 in PEM.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Locket`] where the setting is absent, and [`Error::Order`] where it holds no
-/// key.
+/// Returns [`Error::Locket`] if the setting is absent, and [`Error::Order`] if it does not contain
+/// a key.
 pub(crate) fn held(name: &str) -> Result<rcgen::KeyPair, Error> {
     let pem: String = setting(name)?;
     rcgen::KeyPair::from_pem(&pem).map_err(crate::order("held key"))
 }
 
-/// A P-256 key of the component's that `locket:identity` holds, by its name: its public half as
-/// SEC1 and as a SubjectPublicKeyInfo, and its signatures, ECDSA over SHA-256 in DER.
+/// A P-256 key of the component, stored by `locket:identity` under a name. It provides the public
+/// key as SEC1 and as a SubjectPublicKeyInfo, and signatures as ECDSA over SHA-256 in DER.
 #[derive(Debug, Clone)]
 pub(crate) struct Named {
     name: String,
@@ -59,12 +60,13 @@ pub(crate) struct Named {
 }
 
 impl Named {
-    /// Returns the component's key named `name`, its public half asked of `locket:identity`.
+    /// Returns the component's key named `name`, requesting its public key from
+    /// `locket:identity`.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Locket`] where `locket:identity` answers an error, and [`Error::Order`]
-    /// where its answer is no P-256 JWK.
+    /// Returns [`Error::Locket`] if `locket:identity` returns an error, and [`Error::Order`] if
+    /// its response is not a P-256 JWK.
     pub(crate) fn new(name: &str) -> Result<Named, Error> {
         let jwk = identity::key(name).map_err(locket::schema::Error::from)?;
         let public = public(&jwk)?;
@@ -84,12 +86,13 @@ impl Named {
         })
     }
 
-    /// Returns the signature of `message` by the key: `locket:identity`'s `r` and `s`, as DER.
+    /// Signs `message` with the key and returns the signature: the `r` and `s` returned by
+    /// `locket:identity`, encoded as DER.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Locket`] where `locket:identity` answers an error, and [`Error::Order`]
-    /// where its answer is no ES256 signature.
+    /// Returns [`Error::Locket`] if `locket:identity` returns an error, and [`Error::Order`] if
+    /// its response is not an ES256 signature.
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
         let signed = identity::sign(&self.name, message).map_err(locket::schema::Error::from)?;
         let signature = Signature::from_slice(&signed).map_err(crate::order("signature"))?;
@@ -97,11 +100,11 @@ impl Named {
     }
 }
 
-/// Returns the P-256 public key the JWK `jwk` states (RFC 7518 §6.2.1).
+/// Returns the P-256 public key encoded in the JWK `jwk` (RFC 7518 §6.2.1).
 ///
 /// # Errors
 ///
-/// Returns [`Error::Order`] where `jwk` is no JWK of a point of P-256.
+/// Returns [`Error::Order`] if `jwk` is not a JWK of a P-256 point.
 fn public(jwk: &str) -> Result<p256::PublicKey, Error> {
     let unread = || std::io::Error::other("no JWK of a P-256 key");
     let jwk: serde_json::Value = serde_json::from_str(jwk).map_err(crate::order("named key"))?;
@@ -134,8 +137,8 @@ impl rustls::sign::SigningKey for Named {
 }
 
 impl rustls::sign::Signer for Named {
-    /// Returns the signature of `message`, or the failure as [`rustls::Error::Other`]: the
-    /// edge's own, which ends the handshake.
+    /// Returns the signature of `message`, or the failure as [`rustls::Error::Other`], which
+    /// marks it as the edge's failure and ends the handshake.
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rustls::Error> {
         let other = |error| rustls::Error::Other(rustls::OtherError(Arc::new(error)));
         Named::sign(self, message).map_err(other)

@@ -1,9 +1,11 @@
-//! The key, the root seed, in the machine's key file ([`Machine::key`]): `locket key export`
-//! prints it as 24 words, for a copy on paper, and `locket key import` restores it from them. The
-//! words are printed to a terminal alone and read from one without echo, so they reach no log,
-//! pipe or file; a key is never replaced. `locket new` makes the key where there is none
-//! ([`ensure`]). `locket key credential` writes a host's credential, which the key derives, for a
-//! machine that exists: one no provider makes and stamps.
+//! The key (the root seed), stored in the machine's key file ([`Machine::key`]).
+//!
+//! `locket key export` prints the key as 24 words for a paper copy, and `locket key import`
+//! restores it from those words. The words are only printed to a terminal and are read from a
+//! terminal without echo, so they never reach a log, pipe or file. An existing key is never
+//! replaced. `locket new` creates the key if none exists ([`ensure`]). `locket key credential`
+//! writes a host's credential, derived from the key, for an existing machine that no provider
+//! creates and stamps.
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -20,18 +22,18 @@ use crate::{Exit, HostRef, Machine};
 ///
 /// # Errors
 ///
-/// Returns an error where the file does not read or holds no key.
+/// Returns an error if the file cannot be read or does not contain a key.
 pub(crate) fn read(machine: &Machine) -> Result<Seed<Root>> {
     let path = &machine.key.clone()?;
     Seed::<Root>::read(path).with_context(|| format!("failed to read key `{}`", path.display()))
 }
 
-/// Makes the key of `machine` in a new file where there is none, and writes its path and id to
-/// the terminal; leaves one there as it is.
+/// Creates the key of `machine` in a new file if none exists, and writes its path and id to the
+/// terminal. An existing key is left unchanged.
 ///
 /// # Errors
 ///
-/// Returns an error where the path does not read, or the file does not write.
+/// Returns an error if the path cannot be checked or the file cannot be written.
 pub(crate) fn ensure(machine: &Machine) -> Result<()> {
     let path = &machine.key.clone()?;
     let held = path
@@ -50,15 +52,16 @@ pub(crate) fn ensure(machine: &Machine) -> Result<()> {
     Ok(())
 }
 
-/// Writes the credential of the host `host`, of the locket of the files `within` finds, which the
-/// key of `machine` derives, to a new file at `path` of its working directory, readable by its
-/// owner alone: on the locket's relay, as a provider writes it for a machine it makes. A person
-/// installs it at [`Credential::PATH`], on the ESP of a NixOS host it brings.
+/// Writes the credential of `host` in the locket found by `within`, derived from the key of
+/// `machine`, to a new file at `path` relative to the machine's working directory. Only the
+/// file's owner can read it. The credential uses the locket's relay, as a provider writes it for
+/// a machine the provider creates. A person installs it at [`Credential::PATH`], on the ESP of a
+/// NixOS host they set up themselves.
 ///
 /// # Errors
 ///
-/// Returns the errors of the files, an error where the locket states no host `host`, and an I/O
-/// error, of kind [`AlreadyExists`](io::ErrorKind::AlreadyExists) where a file is at `path`.
+/// Returns an error if the files cannot be read or the locket declares no host `host`, and an
+/// I/O error of kind [`AlreadyExists`](io::ErrorKind::AlreadyExists) if a file exists at `path`.
 pub(crate) async fn credential(
     machine: &Machine,
     within: &Within,
@@ -97,12 +100,12 @@ pub(crate) async fn credential(
     Ok(Exit::Converged)
 }
 
-/// Writes the words of the key of `machine` to `out`, where its terminal shows standard output,
-/// as rows of numbered words, and its id to standard error.
+/// Writes the words of the key of `machine` to `out` as rows of numbered words, if standard
+/// output is a terminal, and writes the key's id to standard error.
 ///
 /// # Errors
 ///
-/// Returns an error where standard output is no terminal, or the key does not read.
+/// Returns an error if standard output is not a terminal or the key cannot be read.
 pub(crate) fn export(machine: &Machine, out: &mut (dyn Write + Send)) -> Result<Exit> {
     let terminal = machine.terminal.is_terminal().then_some(out);
     let id = words(&machine.key.clone()?, terminal)?;
@@ -114,13 +117,13 @@ pub(crate) fn export(machine: &Machine, out: &mut (dyn Write + Send)) -> Result<
     Ok(Exit::Converged)
 }
 
-/// Restores the key of `machine` from the words typed at its terminal, without echo, where no
-/// key is.
+/// Restores the key of `machine` from words typed at its terminal without echo, if no key
+/// exists.
 ///
 /// # Errors
 ///
-/// Returns an error where a key is at the key's path, standard input is no terminal, the words
-/// are no key, or the file does not write.
+/// Returns an error if a key already exists at the key's path, standard input is not a
+/// terminal, the words are not a valid key, or the file cannot be written.
 pub(crate) async fn import(machine: &Machine) -> Result<Exit> {
     let path = &machine.key.clone()?;
     let held = path
@@ -146,8 +149,8 @@ pub(crate) async fn import(machine: &Machine) -> Result<Exit> {
     Ok(Exit::Converged)
 }
 
-/// Writes the words of the key at `path` to `out`, which is a terminal, as rows of numbered
-/// words; returns its id.
+/// Writes the words of the key at `path` to the terminal `out` as rows of numbered words, and
+/// returns the key's id. Returns an error if `out` is `None`, meaning it is not a terminal.
 fn words(path: &Path, out: Option<&mut (dyn Write + Send)>) -> Result<Id<Root>> {
     let Some(out) = out else {
         bail!("refusing to print the key's words: standard output is not a terminal");
@@ -159,7 +162,7 @@ fn words(path: &Path, out: Option<&mut (dyn Write + Send)>) -> Result<Id<Root>> 
     Ok(key.id())
 }
 
-/// The words of a key on each line of [`rows`].
+/// The number of words on each line of [`rows`].
 const ROW: usize = 6;
 
 /// Returns `words`, separated by spaces, as lines of [`ROW`] words numbered from 1.

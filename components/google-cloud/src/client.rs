@@ -1,5 +1,5 @@
-//! Google's APIs, called with the service account's access token: Compute Engine's, Cloud
-//! Storage's and BigQuery's JSON APIs, and Cloud Storage's resumable upload.
+//! Calls to Google's APIs with the service account's access token: the JSON APIs of Compute
+//! Engine, Cloud Storage and BigQuery, and Cloud Storage's resumable upload.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -23,7 +23,7 @@ pub(crate) const STORAGE: &str = "https://storage.googleapis.com/storage/v1/";
 /// Cloud Storage's upload API.
 const UPLOAD: &str = "https://storage.googleapis.com/upload/storage/v1/";
 
-/// The project's APIs, reached as the service account.
+/// A client of the project's APIs, authenticated as the service account.
 pub(crate) struct Client {
     project: String,
     key: Key,
@@ -39,7 +39,7 @@ impl fmt::Debug for Client {
 }
 
 impl Client {
-    /// Returns the client of `project` as the service account of `key`.
+    /// Creates a client of `project` that authenticates as the service account of `key`.
     pub(crate) fn new(project: String, key: Key) -> Client {
         Client {
             project,
@@ -53,12 +53,13 @@ impl Client {
         &self.project
     }
 
-    /// Returns the URL of `path` of the project in Compute Engine's API.
+    /// Returns the URL of the project's `path` in Compute Engine's API.
     pub(crate) fn compute(&self, path: &str) -> String {
         format!("{COMPUTE}projects/{}/{path}", self.project)
     }
 
-    /// Returns the service account's access token, exchanged once.
+    /// Returns the service account's access token. The token is obtained on the first call and
+    /// reused afterwards.
     async fn token(&self) -> Result<String> {
         if let Some(token) = self.token.borrow().clone() {
             return Ok(token);
@@ -85,18 +86,18 @@ impl Client {
         Ok(token.access_token)
     }
 
-    /// Sends `method` to `url` with `body` as JSON, and returns the answer, whatever its status.
+    /// Sends `method` to `url` with `body` as JSON, and returns the response, whatever its status.
     async fn send(&self, method: Method, url: &str, body: Option<&Value>) -> Result<Answer> {
         let body = body.map_or_else(Bytes::new, provider::http::json);
         let request = provider::http::request(method, url, &self.token().await?, body)?;
         provider::http::send(request).await
     }
 
-    /// Sends `method` to `url` with `body` as JSON, and returns the answer.
+    /// Sends `method` to `url` with `body` as JSON, and returns the parsed response.
     ///
     /// # Errors
     ///
-    /// The failure an answer of an error stands for.
+    /// The failure that corresponds to an error response.
     pub(crate) async fn call<T: DeserializeOwned>(
         &self,
         method: Method,
@@ -109,7 +110,7 @@ impl Client {
             .json()
     }
 
-    /// Returns the object at `url`, or `None` where it is absent.
+    /// Returns the object at `url`, or `None` if it does not exist.
     pub(crate) async fn find<T: DeserializeOwned>(&self, url: &str) -> Result<Option<T>> {
         let answer = self.send(Method::GET, url, None).await?;
         if answer.status == StatusCode::NOT_FOUND {
@@ -118,7 +119,7 @@ impl Client {
         answer.success(wire::reason)?.json().map(Some)
     }
 
-    /// Deletes `url`, which is deleted already where it is absent.
+    /// Deletes `url`. Succeeds if it does not exist.
     pub(crate) async fn remove(&self, url: &str) -> Result<()> {
         let answer = self.send(Method::DELETE, url, None).await?;
         if answer.status != StatusCode::NOT_FOUND {
@@ -127,11 +128,11 @@ impl Client {
         Ok(())
     }
 
-    /// Sends `method` to `url` with `body`, and waits for the operation it begins to end.
+    /// Sends `method` to `url` with `body`, and waits for the resulting operation to finish.
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] with the errors the operation ended with.
+    /// [`Error::Reject`] with the errors reported by the finished operation.
     pub(crate) async fn operate(
         &self,
         method: Method,
@@ -141,8 +142,8 @@ impl Client {
         self.done(self.call(method, url, body).await?).await
     }
 
-    /// Deletes the Compute Engine object at `url`, waiting for its operation to end; an absent
-    /// object is deleted already.
+    /// Deletes the Compute Engine object at `url` and waits for the operation to finish. Succeeds
+    /// if the object does not exist.
     pub(crate) async fn delete(&self, url: &str) -> Result<()> {
         let answer = self.send(Method::DELETE, url, None).await?;
         if answer.status == StatusCode::NOT_FOUND {
@@ -151,11 +152,11 @@ impl Client {
         self.done(answer.success(wire::reason)?.json()?).await
     }
 
-    /// Waits for `operation` to end, through Compute Engine's `wait` of it.
+    /// Waits for `operation` to finish, using Compute Engine's `wait` method.
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] with the errors the operation ended with.
+    /// [`Error::Reject`] with the errors reported by the finished operation.
     async fn done(&self, mut operation: Operation) -> Result<()> {
         while operation.status != Operation::DONE {
             let path = operation
@@ -171,8 +172,8 @@ impl Client {
             .map_or(Ok(()), |failure| Err(Error::Reject(failure)))
     }
 
-    /// Returns each object of the list at `url`, page by page: `items` of each page, read by
-    /// `page`.
+    /// Returns every object in the list at `url`, reading it page by page. `page` extracts the
+    /// items and the next page token from each page.
     async fn pages<P: DeserializeOwned, T>(
         &self,
         url: &str,
@@ -195,7 +196,7 @@ impl Client {
         }
     }
 
-    /// Returns the project's instances, of every zone.
+    /// Returns the project's instances in every zone.
     pub(crate) async fn instances(&self) -> Result<Vec<Instance>> {
         let url = self.compute("aggregated/instances?returnPartialSuccess=true");
         self.pages(&url, |page: AggregatedInstances| {
@@ -209,7 +210,7 @@ impl Client {
         .await
     }
 
-    /// Returns the project's reserved addresses, of every region.
+    /// Returns the project's reserved addresses in every region.
     pub(crate) async fn addresses(&self) -> Result<Vec<wire::Address>> {
         let url = self.compute("aggregated/addresses?returnPartialSuccess=true");
         self.pages(&url, |page: wire::AggregatedAddresses| {
@@ -223,7 +224,7 @@ impl Client {
         .await
     }
 
-    /// Returns the project's disks, of every zone.
+    /// Returns the project's disks in every zone.
     pub(crate) async fn disks(&self) -> Result<Vec<wire::Disk>> {
         let url = self.compute("aggregated/disks?returnPartialSuccess=true");
         self.pages(&url, |page: wire::AggregatedDisks| {
@@ -237,7 +238,7 @@ impl Client {
         .await
     }
 
-    /// Returns the project's resource policies, of every region.
+    /// Returns the project's resource policies in every region.
     pub(crate) async fn policies(&self) -> Result<Vec<wire::ResourcePolicy>> {
         let url = self.compute("aggregated/resourcePolicies?returnPartialSuccess=true");
         self.pages(&url, |page: wire::AggregatedPolicies| {
@@ -287,8 +288,7 @@ impl Client {
         .await
     }
 
-    /// Begins the resumable upload of the object `object` of the bucket `bucket`, of
-    /// `media_type`.
+    /// Begins a resumable upload of the object `object`, of `media_type`, to the bucket `bucket`.
     pub(crate) async fn upload(
         &self,
         bucket: &str,
@@ -330,7 +330,7 @@ impl Client {
     }
 }
 
-/// A resumable upload: its session, and the bytes sent of it.
+/// A resumable upload: its session URL and the number of bytes sent.
 pub(crate) struct Upload {
     session: String,
     sent: u64,
@@ -345,11 +345,11 @@ impl fmt::Debug for Upload {
 }
 
 impl Upload {
-    /// The size every chunk of an upload but its last is a multiple of.
+    /// The size of which every chunk of an upload, except the last, must be a multiple.
     pub(crate) const QUANTUM: usize = 256 << 10;
 
-    /// Sends the upload's next `bytes`, not empty: a multiple of [`Upload::QUANTUM`] where they
-    /// are not its last, and its last where `last`.
+    /// Sends the upload's next `bytes`, which must not be empty. Unless `last` is set, their
+    /// length must be a multiple of [`Upload::QUANTUM`]; if `last` is set, they end the upload.
     pub(crate) async fn put(&mut self, bytes: Vec<u8>, last: bool) -> Result<()> {
         let end = self.sent + bytes.len() as u64;
         let total = if last { end.to_string() } else { "*".into() };

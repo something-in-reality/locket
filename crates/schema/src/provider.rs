@@ -1,23 +1,25 @@
-//! The values of the providers' interfaces, generated from their WIT, and the request of each of
-//! their functions.
+//! The values of the provider interfaces, generated from their WIT, and the request type of each
+//! of their functions.
 //!
-//! Every provider's interface names the [`Account`] a request reaches, and plans and applies in
-//! the shared [`Change`] and [`Outcome`] of `locket:provider/types`, each over a [`Resource`], a
-//! thing an account holds as a plan shows it. A plan reads an account and returns the changes
-//! that make it hold what is stated; an apply plans again and makes the one change consented to
-//! where the plan still holds it. `locket:machine/provider`'s apply carries, as the request's one
-//! stream, the image a change that makes a machine makes its disk from, and an empty stream for
-//! any other change. `locket:machine/provider` ([`machine`]), `locket:dns/provider`
-//! ([`dns`]), `locket:bucket/provider` ([`bucket`]) and `locket:account/provider` ([`account`])
-//! each plan and apply what they state, its [`Stated`]; `locket:machine/provider` also
-//! lists the machines it made ([`machine::Machines`]), `locket:bucket/provider` what a bucket's
-//! writers need ([`bucket::Access`]), and `locket:cost/provider` ([`cost`]) answers what an
-//! account was charged.
+//! Every provider interface takes the [`Account`] that a request targets, and its plans and
+//! applies use the shared [`Change`] and [`Outcome`] of `locket:provider/types`, each describing a
+//! [`Resource`]: an object in an account, as a plan shows it. A plan reads an account and returns
+//! the changes that would bring it in line with the declaration; an apply plans again and applies
+//! the one consented change if the new plan still contains it. The apply of
+//! `locket:machine/provider` carries, as the request's single stream, the image from which a
+//! change that creates a machine creates its disk, and an empty stream for any other change.
+//! `locket:machine/provider` ([`machine`]), `locket:dns/provider` ([`dns`]),
+//! `locket:bucket/provider` ([`bucket`]) and `locket:account/provider` ([`account`]) each plan
+//! and apply their declared resources, described by [`Stated`]. `locket:machine/provider` also
+//! lists the machines it created ([`machine::Machines`]), `locket:bucket/provider` returns what a
+//! bucket's writers need ([`bucket::Access`]), and `locket:cost/provider` ([`cost`]) returns what
+//! an account was charged.
 //!
-//! Each package's values are its interface `types`, which its `provider` uses: wit-bindgen
-//! generates them here once, serde-derived, and a component that exports the interface takes
-//! them through its bindings' `with`. A value's postcard is the value the kernel carries. The
-//! request of each function is generated from the WIT by the crate's build.
+//! The values of each package are defined in its interface `types`, which its `provider` uses.
+//! wit-bindgen generates them once here, with serde derives, and a component that exports the
+//! interface reuses them through the `with` option of its bindings. The kernel carries each value
+//! as its postcard encoding. The crate's build script generates the request type of each
+//! function from the WIT.
 
 use std::fmt;
 use std::str::FromStr;
@@ -25,7 +27,7 @@ use std::str::FromStr;
 use crate::native::Request;
 use crate::{ParseError, declaration};
 
-/// wit-bindgen's types of the interfaces `types` of `locket:provider`, `locket:machine`,
+/// The wit-bindgen types of the `types` interfaces of `locket:provider`, `locket:machine`,
 /// `locket:dns`, `locket:bucket` and `locket:cost`.
 #[allow(
     missing_docs,
@@ -74,20 +76,21 @@ pub(crate) mod bindings {
 
 pub use bindings::locket::provider::types::{Account, Change, Outcome, Resource, Update};
 
-/// What an interface of a provider states of an account, and its requests that plan and apply
-/// it: the machines, the records or the buckets, or `()` for `locket:account/provider`, whose
-/// account's file states what it holds.
+/// The resources that a provider interface declares for an account, and the requests that plan
+/// and apply them: the machines, the records or the buckets, or `()` for
+/// `locket:account/provider`, whose account file specifies the contents of the account.
 pub trait Stated: Clone {
-    /// The interface's `plan`: the changes that make the account hold what is stated.
+    /// The interface's `plan`: the changes that would bring the account in line with the
+    /// declared resources.
     type Plan: Request<Response = Vec<Change>> + Clone;
-    /// The interface's `apply`: plans again and makes the change consented to where the plan
-    /// holds it.
+    /// The interface's `apply`: plans again and applies the consented change if the new plan
+    /// contains it.
     type Apply: Request<Response = Outcome> + Clone;
 
     /// Returns the plan of `self` in `account`.
     fn plan(self, account: Account) -> Self::Plan;
 
-    /// Returns the apply of `self` in `account`, making `consented`.
+    /// Returns the apply of `self` in `account`, which applies `consented`.
     fn apply(self, account: Account, consented: Change) -> Self::Apply;
 }
 
@@ -164,22 +167,22 @@ impl Stated for () {
     }
 }
 
-/// `locket:machine/provider`: the machines hosts run on.
+/// `locket:machine/provider`: the machines that hosts run on.
 pub mod machine {
     pub use super::bindings::locket::machine::types::{Held, Machine, Platform, Ports};
 
-    /// The kind of a machine, as a plan names it.
+    /// The kind of a machine in a plan.
     pub const KIND: &str = "machine";
 
-    /// A guest of a host of the locket, as its machine's settings state it: locket's grammar of
-    /// a machine made on a host, `{ host, memory, disk }`, less the host, which is the machine's
-    /// account. Its settings are this as a TOML inline table.
+    /// A guest of a host of the locket, as specified in its machine's settings. This is locket's
+    /// format for a machine created on a host, `{ host, memory, disk }`, without the host, which
+    /// is the machine's account. The settings contain this value as a TOML inline table.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     pub struct Guest {
-        /// Its memory, in bytes.
+        /// The memory, in bytes.
         pub memory: u64,
-        /// Its disk's size, in bytes.
+        /// The size of the disk, in bytes.
         pub disk: u64,
     }
 
@@ -219,35 +222,35 @@ pub mod machine {
 pub mod dns {
     pub use super::bindings::locket::dns::types::{Kind, Record};
 
-    /// The kind of a record, as a plan names it.
+    /// The kind of a record in a plan.
     pub const KIND: &str = "record";
 
     include!(concat!(env!("OUT_DIR"), "/dns.rs"));
 }
 
-/// `locket:bucket/provider`: the buckets of object storage hosts' services write.
+/// `locket:bucket/provider`: the object storage buckets that the services of hosts write to.
 pub mod bucket {
     pub use super::bindings::locket::bucket::types::{Bucket, BucketAccess};
 
-    /// The kind of a bucket, as a plan names it.
+    /// The kind of a bucket in a plan.
     pub const KIND: &str = "bucket";
 
     include!(concat!(env!("OUT_DIR"), "/bucket.rs"));
 }
 
-/// `locket:account/provider`: an account, kept as its file states it.
+/// `locket:account/provider`: an account, kept in line with its file.
 pub mod account {
     include!(concat!(env!("OUT_DIR"), "/account.rs"));
 }
 
-/// `locket:cost/provider`: what an account was charged.
+/// `locket:cost/provider`: the charges of an account.
 pub mod cost {
     pub use super::bindings::locket::cost::types::{Charge, Month};
 
     include!(concat!(env!("OUT_DIR"), "/cost.rs"));
 
     impl Month {
-        /// Returns the amount of every charge of the month, in millionths of its currency's unit.
+        /// Returns the sum of all charges of the month, in millionths of the currency's unit.
         pub fn total(&self) -> i64 {
             self.charges.iter().map(|charge| charge.micros).sum()
         }
@@ -255,7 +258,7 @@ pub mod cost {
 }
 
 impl From<declaration::Platform> for machine::Platform {
-    /// Returns the platform as the interfaces carry it.
+    /// Returns the platform as represented in the interfaces.
     fn from(platform: declaration::Platform) -> machine::Platform {
         match platform {
             declaration::Platform::Aarch64Linux => machine::Platform::Aarch64Linux,
@@ -266,7 +269,7 @@ impl From<declaration::Platform> for machine::Platform {
 }
 
 impl From<machine::Platform> for declaration::Platform {
-    /// Returns the platform as the declaration states it.
+    /// Returns the platform as represented in the declaration.
     fn from(platform: machine::Platform) -> declaration::Platform {
         match platform {
             machine::Platform::Aarch64Linux => declaration::Platform::Aarch64Linux,
@@ -277,14 +280,14 @@ impl From<machine::Platform> for declaration::Platform {
 }
 
 impl fmt::Display for machine::Platform {
-    /// Writes the platform's name in nix: `aarch64-linux`.
+    /// Writes the nix name of the platform, such as `aarch64-linux`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(&declaration::Platform::from(*self), f)
     }
 }
 
 impl dns::Kind {
-    /// Each type, in the order of its WIT `enum`.
+    /// Every record type, in the order of the WIT `enum`.
     pub const ALL: [dns::Kind; 9] = [
         dns::Kind::A,
         dns::Kind::Aaaa,
@@ -297,7 +300,7 @@ impl dns::Kind {
         dns::Kind::Txt,
     ];
 
-    /// Returns the type's name: `A`, `AAAA`, `MX`.
+    /// Returns the name of the record type, such as `A`, `AAAA` or `MX`.
     pub const fn as_str(self) -> &'static str {
         match self {
             dns::Kind::A => "A",
@@ -314,7 +317,7 @@ impl dns::Kind {
 }
 
 impl fmt::Display for dns::Kind {
-    /// Writes the type's name.
+    /// Writes the name of the record type.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
@@ -323,7 +326,7 @@ impl fmt::Display for dns::Kind {
 impl FromStr for dns::Kind {
     type Err = ParseError;
 
-    /// Parses a type's name, as [`dns::Kind::as_str`] writes it.
+    /// Parses the name of a record type, as returned by [`dns::Kind::as_str`].
     fn from_str(s: &str) -> Result<dns::Kind, ParseError> {
         dns::Kind::ALL
             .into_iter()
@@ -333,14 +336,14 @@ impl FromStr for dns::Kind {
 }
 
 impl fmt::Display for dns::Record {
-    /// Writes the record as a zone file's line without its TTL: `example.org MX 10 mail.example.org`.
+    /// Writes the record as a zone file line without the TTL: `example.org MX 10 mail.example.org`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {} {}", self.name, self.kind, self.value)
     }
 }
 
 impl fmt::Display for Resource {
-    /// Writes what the thing is, its name and its state: `setting ssl "strict"`.
+    /// Writes the kind, name and state of the resource, such as `setting ssl "strict"`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {}", self.kind, self.name)?;
         if !self.state.is_empty() {
@@ -351,8 +354,9 @@ impl fmt::Display for Resource {
 }
 
 impl fmt::Display for Change {
-    /// Writes `+` and the thing made, `~` and the thing as held and as stated, `±` and the thing
-    /// replaced as held and as stated, or `-` and the thing removed.
+    /// Writes `+` and the created resource, `~` and the resource as it exists and as declared,
+    /// `±` and the replaced resource as it exists and as declared, or `-` and the removed
+    /// resource.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Change::Create(resource) => write!(f, "+ {resource}"),
@@ -364,7 +368,8 @@ impl fmt::Display for Change {
 }
 
 impl fmt::Display for Outcome {
-    /// Writes `made` and the thing, `deleted`, `left` and why, or `failed` and why.
+    /// Writes `made` and the resource, `deleted`, `left` and the reason, or `failed` and the
+    /// reason.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Outcome::Made(resource) => write!(f, "made {resource}"),
@@ -376,8 +381,8 @@ impl fmt::Display for Outcome {
 }
 
 impl Change {
-    /// Returns the thing the change makes, or deletes: the stated one, or the held one of a
-    /// deletion.
+    /// Returns the resource that the change creates, updates or deletes: the declared resource,
+    /// or the existing resource for a deletion.
     pub fn resource(&self) -> &Resource {
         match self {
             Change::Create(resource) | Change::Delete(resource) => resource,
@@ -386,12 +391,13 @@ impl Change {
     }
 }
 
-/// Returns the changes that make an account holding `held` of what the locket owns hold
-/// `stated`.
+/// Returns the changes that turn an account whose resources owned by the locket are `held` into
+/// one whose resources are `stated`.
 ///
-/// A thing is its kind and its name: a held thing of a stated one's name is updated to it, unless
-/// their states are equal, and a held thing of no stated name is deleted. Each stated thing is
-/// paired first with a held thing of its name and state, so of several things of one name only
+/// A resource is identified by its kind and name. An existing resource with the name of a
+/// declared one is updated to it, unless their states are equal, and an existing resource whose
+/// name is not declared is deleted. Each declared resource is first paired with an existing
+/// resource of the same name and state, so among several resources with the same name, only
 /// those that differ change. The changes follow the order of `stated`, then of `held`.
 ///
 /// # Examples
@@ -437,7 +443,7 @@ pub fn diff(stated: Vec<Resource>, held: Vec<Resource>) -> Vec<Change> {
     changes
 }
 
-/// Returns whether `a` and `b` are one thing: of one kind and one name.
+/// Returns whether `a` and `b` are the same resource, with the same kind and name.
 fn named(a: &Resource, b: &Resource) -> bool {
     a.kind == b.kind && a.name == b.name
 }

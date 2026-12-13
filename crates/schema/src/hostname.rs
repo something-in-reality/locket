@@ -1,4 +1,4 @@
-//! [`Hostname`]: a name in DNS that a locket serves or gives records.
+//! [`Hostname`], a DNS name that a locket serves or publishes records for.
 
 use std::borrow::{Borrow, Cow};
 use std::fmt;
@@ -11,19 +11,19 @@ use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::ParseError;
 
-/// The longest hostname, in bytes: RFC 1035's 255 octets of a name on the wire, less its length
-/// octets.
+/// The maximum length of a hostname, in bytes: the 255 octets that RFC 1035 allows for a name on
+/// the wire, minus its length octets.
 const MAX_LEN: usize = 253;
 
-/// The longest label: RFC 1035's limit.
+/// The maximum length of a label, as specified by RFC 1035.
 const MAX_LABEL: usize = 63;
 
 /// A domain name, written without its trailing dot: labels of lowercase letters, digits, `-` and
 /// `_`, each of 1 to 63 bytes, not beginning or ending with `-`, joined by `.`, at most 253 bytes.
 ///
-/// `_` admits the service labels records are named by (RFC 8552), as `_dmarc.example.org`. A
-/// hostname is lowercase: names compare without case. It is written and read as its text, and
-/// its postcard is a string's. Deserializing parses.
+/// `_` allows the service labels used to name records (RFC 8552), such as `_dmarc.example.org`. A
+/// hostname is lowercase because names compare case-insensitively. It is written and read as its
+/// text, and is encoded in postcard as a string. Deserializing parses the text.
 ///
 /// # Examples
 ///
@@ -48,14 +48,14 @@ impl Hostname {
     ///
     /// # Panics
     ///
-    /// Panics where `name` is not a hostname: at compile time in a constant.
+    /// Panics if `name` is not a hostname. In a constant, this is a compile-time error.
     #[must_use]
     pub const fn from_static(name: &'static str) -> Hostname {
         assert!(is_hostname(name.as_bytes()), "a hostname is a domain name");
         Hostname(Cow::Borrowed(name))
     }
 
-    /// Returns the hostname's text.
+    /// Returns the text of the hostname.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -99,7 +99,7 @@ impl FromStr for Hostname {
     ///
     /// # Errors
     ///
-    /// Returns [`ParseError`] where the text is not a hostname.
+    /// Returns [`ParseError`] if the text is not a hostname.
     fn from_str(text: &str) -> Result<Hostname, ParseError> {
         Hostname::try_from(text.to_owned())
     }
@@ -108,11 +108,11 @@ impl FromStr for Hostname {
 impl TryFrom<String> for Hostname {
     type Error = ParseError;
 
-    /// Parses a hostname, keeping the text it parsed.
+    /// Parses a hostname, reusing the parsed `String`.
     ///
     /// # Errors
     ///
-    /// Returns [`ParseError`] where the text is not a hostname.
+    /// Returns [`ParseError`] if the text is not a hostname.
     fn try_from(text: String) -> Result<Hostname, ParseError> {
         if is_hostname(text.as_bytes()) {
             Ok(Hostname(Cow::Owned(text)))
@@ -142,8 +142,8 @@ impl AsRef<str> for Hostname {
     }
 }
 
-/// Indexes a `BTreeMap<Hostname, _>` by `&str`. `Eq`, `Ord` and `Hash` agree with `str`'s, as
-/// `Borrow` requires.
+/// Allows indexing a `BTreeMap<Hostname, _>` by `&str`. `Eq`, `Ord` and `Hash` agree with those
+/// of `str`, as `Borrow` requires.
 impl Borrow<str> for Hostname {
     fn borrow(&self) -> &str {
         &self.0
@@ -170,6 +170,6 @@ impl fmt::Display for Hostname {
 }
 
 impl Schema for Hostname {
-    /// A string's: a hostname is written as its text.
+    /// The schema of a string, because a hostname is written as its text.
     const SCHEMA: &'static NamedType = String::SCHEMA;
 }

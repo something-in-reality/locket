@@ -1,15 +1,15 @@
-//! What a project was charged, as its billing account's detailed usage cost export to BigQuery
-//! holds it.
+//! The charges to a project, as recorded in the detailed usage cost export of its billing account
+//! to BigQuery.
 //!
 //! The project's file, `accounts/google-cloud/<project>.toml`, names the export's dataset:
-//! `billing-export = "<project>.<dataset>"`; a project whose file names none has no cost read. A
-//! read is one query of the export's tables
-//! `gcp_billing_export_resource_v1_<billing account>`, of the current and the previous invoice
-//! month, after credits, by service and currency, and stores nothing. The query runs as a job of
-//! the dataset's project, which the service account needs BigQuery Job User on, and reads the
-//! dataset, which it needs BigQuery Data Viewer on. It reads the partitions of usage from the
-//! start of the month before the previous one, so usage reported late into either invoice month
-//! is counted, and is billed for at most [`BILLED`] bytes.
+//! `billing-export = "<project>.<dataset>"`. If the file names no dataset, no cost is read for the
+//! project. A read is one query of the export's tables
+//! `gcp_billing_export_resource_v1_<billing account>` for the current and the previous invoice
+//! month, after credits, by service and currency; it stores nothing. The query runs as a job in
+//! the dataset's project, on which the service account needs BigQuery Job User, and reads the
+//! dataset, on which it needs BigQuery Data Viewer. It reads the usage partitions from the start
+//! of the month before the previous one, so that usage reported late into either invoice month
+//! is counted, and it is billed for at most [`BILLED`] bytes.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -28,14 +28,15 @@ use crate::wire::{QueryResults, Row};
 /// BigQuery's API.
 const BIGQUERY: &str = "https://bigquery.googleapis.com/bigquery/v2/";
 
-/// The most bytes one read's query is billed for: 1 GiB, past which BigQuery fails the query.
+/// The maximum number of bytes billed for one read's query: 1 GiB. BigQuery fails a query that
+/// would exceed it.
 const BILLED: &str = "1073741824";
 
 /// How long one call waits for the query to finish, in milliseconds.
 const WAIT: u32 = 30_000;
 
-/// A project's file, `accounts/google-cloud/<project>.toml`: the dataset its billing account
-/// exports its cost to, and where the buckets of hosts' services are made.
+/// A project's file, `accounts/google-cloud/<project>.toml`: the dataset to which its billing
+/// account exports its cost, and where the buckets of hosts' services are created.
 ///
 /// ```toml
 /// billing-export = "acme-infra.billing"
@@ -44,20 +45,22 @@ const WAIT: u32 = 30_000;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct File {
-    /// The dataset its billing account exports its cost to.
+    /// The dataset to which the billing account exports the project's cost.
     billing_export: Option<Dataset>,
-    /// Where the project makes the buckets hosts' services write; none where it makes none.
+    /// Where the project creates the buckets that hosts' services write, or `None` if it creates
+    /// none.
     pub(crate) buckets: Option<Buckets>,
 }
 
 /// `buckets`: the location of the buckets of hosts' services, a region or multi-region, and
-/// their default storage class, each in Cloud Storage's names; `STANDARD` where none is stated.
+/// their default storage class, both as Cloud Storage names them. The storage class is
+/// `STANDARD` if none is configured.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct Buckets {
-    /// Their location.
+    /// The buckets' location.
     pub(crate) location: String,
-    /// Their default storage class.
+    /// The buckets' default storage class.
     pub(crate) storage_class: Option<String>,
 }
 
@@ -68,7 +71,7 @@ impl FromStr for File {
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] naming what the grammar refuses.
+    /// [`Error::Reject`] naming the part of the file that is malformed.
     fn from_str(text: &str) -> Result<File> {
         toml::from_str(text)
             .map_err(|error| Error::Reject(format!("invalid project file: {error}")))
@@ -78,9 +81,9 @@ impl FromStr for File {
 /// A BigQuery dataset: `<project>.<dataset>`.
 #[derive(Debug, Clone, PartialEq, Eq, DeserializeFromStr)]
 pub(crate) struct Dataset {
-    /// The project that holds it, which the query runs as a job of.
+    /// The project that contains the dataset, in which the query runs as a job.
     project: String,
-    /// Its name in the project.
+    /// The dataset's name in the project.
     dataset: String,
 }
 
@@ -112,9 +115,9 @@ impl fmt::Display for Dataset {
     }
 }
 
-/// Returns the body of the query of the cost of `project` in `dataset`'s export, by invoice month,
-/// service and currency, after credits, of the current and the previous invoice month, which
-/// Cloud Billing counts in Pacific time.
+/// Returns the request body of the query for the cost of `project` in the export in `dataset`,
+/// by invoice month, service and currency, after credits, for the current and the previous
+/// invoice month. Cloud Billing counts invoice months in Pacific time.
 fn query(dataset: &Dataset, project: &str) -> Value {
     let query = format!(
         "SELECT invoice.month, service.description, currency, \
@@ -142,8 +145,8 @@ fn query(dataset: &Dataset, project: &str) -> Value {
     })
 }
 
-/// Returns `text`, a decimal number, in millionths, rounded half away from zero; `None` where it
-/// is no decimal number or out of range.
+/// Returns `text`, a decimal number, in millionths, rounded half away from zero. Returns `None`
+/// if `text` is not a decimal number or is out of range.
 fn micros(text: &str) -> Option<i64> {
     let (negative, digits) = match text.strip_prefix('-') {
         Some(digits) => (true, digits),
@@ -171,12 +174,14 @@ fn micros(text: &str) -> Option<i64> {
     Some(if negative { -value } else { value })
 }
 
-/// Returns the months `rows` charge, each row the invoice month as `YYYYMM`, the service, the
-/// currency and the amount: newest first, each month's charges the highest first.
+/// Returns the monthly charges in `rows`, newest month first, with each month's charges sorted
+/// highest first. Each row contains the invoice month as `YYYYMM`, the service, the currency and
+/// the amount.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] for a row that is not four cells, or whose amount is no decimal number.
+/// [`Error::Reject`] for a row that does not have four cells, or whose amount is not a decimal
+/// number.
 fn months(rows: Vec<Row>) -> Result<Vec<Month>> {
     let mut months: BTreeMap<(String, String), Vec<Charge>> = BTreeMap::new();
     for row in rows {
@@ -207,15 +212,15 @@ fn months(rows: Vec<Row>) -> Result<Vec<Month>> {
     Ok(months.collect())
 }
 
-/// Returns what `project` was charged in its current and previous invoice months, as the export
-/// its file `file` names holds it, read through `client`: the query as a job of the dataset's
-/// project, then its results' further pages, waiting for it to finish. Returns `None` where the
-/// file names no export.
+/// Returns the charges to `project` in its current and previous invoice months, as recorded in
+/// the export named by its file `file`, read through `client`. Runs the query as a job in the
+/// dataset's project, waits for it to finish, then reads the further pages of its results.
+/// Returns `None` if the file names no export.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] where BigQuery refuses the query, and [`Error::Retry`] where it cannot
-/// answer now.
+/// [`Error::Reject`] if BigQuery rejects the query, and [`Error::Retry`] if BigQuery cannot
+/// respond now.
 pub(crate) async fn cost(
     client: &Client,
     project: &str,

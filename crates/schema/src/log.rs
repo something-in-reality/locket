@@ -1,15 +1,16 @@
-//! What the log holds, is asked to append, and yields: a [`Record`] at an [`Offset`]; a [`Put`],
-//! conditional on [`When`], and the [`Conflict`] of one whose condition does not hold; and an
-//! [`Item`] of a subscription from a [`Start`], which a [`Table`] folds.
+//! The values that the log stores, accepts for appending, and yields: a [`Record`] at an
+//! [`Offset`]; a [`Put`], conditional on [`When`], and the [`Conflict`] of a put whose condition
+//! does not hold; and an [`Item`] of a subscription from a [`Start`], which a [`Table`] folds.
 //!
-//! [`Log`] is the log's two verbs, `append` and `subscribe`, as one principal reaches it: the
-//! crate `log` implements it in a kernel, and the crate `locket` through `locket:log` in a
-//! component. Over it, a [`Topic`] is one of locket's topics read and written as its event's
-//! type; a [`Subscription`] is the topic as it stands and then as it changes, which a [`Table`]
-//! folds; and [`Followed`] is a subscription with the table it folds.
+//! [`Log`] is the log's two operations, `append` and `subscribe`, as seen by one principal: the
+//! crate `log` implements it in a kernel, and the crate `locket` implements it through
+//! `locket:log` in a component. On top of it, a [`Topic`] is one of locket's topics, read and
+//! written as its event type; a [`Subscription`] is the current state of the topic followed by
+//! its changes, which a [`Table`] folds; and [`Followed`] is a subscription together with the
+//! table it folds.
 //!
-//! An event of one of locket's topics is put by [`Put::set`], [`Put::publish`] and
-//! [`Put::delete`], and read back as its type by [`Record::decode`].
+//! An event of one of locket's topics is written with [`Put::set`], [`Put::publish`] and
+//! [`Put::delete`], and read back as its type with [`Record::decode`].
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -26,31 +27,32 @@ mod topic;
 
 pub use topic::{Followed, Subscription, Topic};
 
-/// The log's two verbs, as one principal reaches it: every append is its author's, every read
-/// admitted by its author's grants.
+/// The log's two operations, as seen by one principal: every append is authored by that
+/// principal, and every read is admitted by the principal's grants.
 ///
-/// An append answers once and classes its failure. Every read waits for the log and resumes
-/// itself: a subscription, and a key's newest event, its fold to the first bookmark; it fails
-/// only where the log refuses it for good. A caller that needs a deadline states it at its call.
+/// An append returns once and classifies its failure. Every read waits for the log and resumes
+/// on its own; this applies to a subscription and to reading a key's latest event, which folds
+/// the topic up to the first bookmark. A read fails only if the log rejects it permanently. A
+/// caller that needs a deadline sets one on its call.
 pub trait Log {
-    /// Why the log did not do what it was asked.
+    /// The reason the log did not perform the requested operation.
     type Error: From<Error>;
 
-    /// The items of a subscription a `log` host admitted: the events the topic holds, a
-    /// bookmark, then each batch appended and its bookmark. Across the loss of a `log` host the
-    /// subscription is resumed after the last item yielded, with no item repeated. It ends after
-    /// the first failure that does not pass, which it yields.
+    /// The items of a subscription that a `log` host admitted: the events in the topic, a
+    /// bookmark, then each appended batch followed by its bookmark. If a `log` host is lost, the
+    /// subscription resumes after the last yielded item, without repeating any item. It ends
+    /// after the first non-transient failure, which it yields.
     type Items: Stream<Item = Result<Item, Self::Error>> + Unpin;
 
-    /// Appends `puts`, every one or none, at consecutive offsets, and returns the first; or the
-    /// conflict of the first put whose condition does not hold.
+    /// Appends all of `puts` or none of them, at consecutive offsets, and returns the offset of
+    /// the first; otherwise returns the conflict of the first put whose condition does not hold.
     fn append(
         &self,
         puts: Vec<Put>,
     ) -> impl Future<Output = Result<Result<Offset, Conflict>, Self::Error>>;
 
-    /// Subscribes to `topic`, or to its key `key` alone, from `start`, and returns its items once
-    /// a `log` host admits it, waiting while none answers.
+    /// Subscribes to `topic`, or only to its key `key`, from `start`, and returns the items once
+    /// a `log` host admits the subscription, waiting while no host responds.
     fn subscribe(
         &self,
         topic: &TopicName,
@@ -58,34 +60,34 @@ pub trait Log {
         start: Start,
     ) -> impl Future<Output = Result<Self::Items, Self::Error>>;
 
-    /// Reports `error`, an event of `topic` before `end` whose value is not its topic's type,
-    /// which a [`Table`] folded as no value.
+    /// Reports `error` for an event of `topic` before `end` whose value is not of the topic's
+    /// type, and which a [`Table`] folded as no value.
     fn undecodable(topic: &TopicName, end: Offset, error: &postcard::Error);
 }
 
-/// Why a [`Topic`] or a [`Subscription`] failed on its own side of the [`Log`].
+/// The reason a [`Topic`] or a [`Subscription`] failed on its own side of the [`Log`].
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The subscription has ended: it yielded the failure that ended it.
+    /// The subscription has ended, after yielding the failure that ended it.
     #[error("subscription ended")]
     Ended,
-    /// An append that stated no condition was answered with a conflict.
+    /// An append without a condition received a conflict.
     #[error("unconditional append conflicted")]
     Conflict(Conflict),
-    /// An event's value is not postcard of its topic's type.
+    /// An event's value is not the postcard encoding of its topic's type.
     #[error("event does not match its topic's type")]
     Decode(#[source] postcard::Error),
 }
 
 impl Transient for Error {
-    /// Nothing the typed topic refuses passes.
+    /// No error from the typed topic is transient.
     fn is_transient(&self) -> bool {
         false
     }
 }
 
-/// A position in the log: one sequence across every topic, from zero. A topic's offsets
-/// therefore have gaps.
+/// A position in the log: a single sequence across all topics, starting at zero. The offsets of
+/// one topic therefore have gaps.
 #[derive(
     Debug,
     Clone,
@@ -107,7 +109,7 @@ impl Offset {
     ///
     /// # Panics
     ///
-    /// Panics past 2^64 events.
+    /// Panics if the log exceeds 2^64 events.
     #[must_use]
     pub fn next(self) -> Offset {
         Offset(
@@ -136,20 +138,22 @@ impl fmt::Display for Offset {
     }
 }
 
-/// One record of the log, its value a `V`: the bytes appended, or a topic's event decoded.
+/// One record of the log, with a value of type `V`: the appended bytes, or a decoded event of a
+/// topic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Record<V = Vec<u8>> {
-    /// The topic it is on.
+    /// The topic of the record.
     pub topic: TopicName,
-    /// Its position in the log.
+    /// The position of the record in the log.
     pub offset: Offset,
-    /// The key it is the value of: the empty key for an event published with none.
+    /// The key of the record: the empty key for an event published without one.
     pub key: String,
-    /// The value; `None` removes the key.
+    /// The value, or `None` to remove the key.
     pub value: Option<V>,
-    /// Who appended it, as the kernel names them.
+    /// The principal that appended the record, as named by the kernel.
     pub author: Principal,
-    /// The log's time in milliseconds since the Unix epoch, never less than the event before.
+    /// The log's time in milliseconds since the Unix epoch, never less than that of the previous
+    /// event.
     pub time: u64,
 }
 
@@ -158,7 +162,7 @@ impl Record {
     ///
     /// # Errors
     ///
-    /// Returns postcard's error where the value is not postcard of a `V`.
+    /// Returns postcard's error if the value is not the postcard encoding of a `V`.
     pub fn decode<V: DeserializeOwned>(self) -> Result<Record<V>, postcard::Error> {
         let value = self.value.as_deref().map(crate::decode).transpose()?;
         Ok(Record {
@@ -177,16 +181,16 @@ impl Record {
 pub struct Put {
     /// The topic to append to.
     pub topic: TopicName,
-    /// The key the event is the value of: the empty key for an event published with none.
+    /// The key of the event: the empty key for an event published without one.
     pub key: String,
-    /// The value; `None` removes the key.
+    /// The value, or `None` to remove the key.
     pub value: Option<Vec<u8>>,
-    /// What the key's newest event must be for the batch to be appended.
+    /// The condition that the key's latest event must meet for the batch to be appended.
     pub when: Option<When>,
 }
 
 impl Put {
-    /// Returns the put of `event` as its key's newest, on `E`'s topic.
+    /// Returns the put of `event` as the latest event of its key, on the topic of `E`.
     pub fn set<E: crate::Event>(event: &E) -> Put
     where
         E::Key: fmt::Display,
@@ -199,8 +203,8 @@ impl Put {
         }
     }
 
-    /// Returns the put of `event` on `E`'s topic, whose events have no key: an event of the
-    /// empty key.
+    /// Returns the put of `event` on the topic of `E`, whose events have no key, as an event of
+    /// the empty key.
     pub fn publish<E: crate::Event<Key = ()>>(event: &E) -> Put {
         Put {
             topic: E::TOPIC,
@@ -210,7 +214,7 @@ impl Put {
         }
     }
 
-    /// Returns the put of the removal of `key` on `E`'s topic.
+    /// Returns a put that removes `key` on the topic of `E`.
     pub fn delete<E: crate::Event>(key: &E::Key) -> Put
     where
         E::Key: fmt::Display,
@@ -223,7 +227,7 @@ impl Put {
         }
     }
 
-    /// Returns the put, appended only while `when` holds of its key's newest event.
+    /// Returns the put, to be appended only if `when` holds for its key's latest event.
     #[must_use]
     pub fn when(self, when: When) -> Put {
         Put {
@@ -233,51 +237,51 @@ impl Put {
     }
 }
 
-/// What a conditional event requires of its key's newest event, as the log stood before its
-/// batch.
+/// The condition that a conditional event places on its key's latest event, evaluated against
+/// the log before its batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum When {
-    /// The key holds no event, or its newest removes it.
+    /// The key has no event, or its latest event removes it.
     Absent,
-    /// The key's newest event is at this offset.
+    /// The key's latest event is at this offset.
     At(Offset),
 }
 
-/// Why a batch was not appended: one put's condition did not hold.
+/// The reason a batch was not appended: the condition of one put did not hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Conflict {
-    /// The put, by its place in the batch.
+    /// The position of the put in the batch.
     pub index: u32,
-    /// The offset of its key's newest event; `None` where the key holds none.
+    /// The offset of the latest event of the put's key, or `None` if the key has none.
     pub newest: Option<Offset>,
 }
 
-/// The events a subscription begins with.
+/// The events that a subscription starts with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
 pub enum Start {
-    /// Every event the topic holds, then every event appended, in order.
+    /// Every event in the topic, then every appended event, in order.
     All,
-    /// The newest event of each key the topic holds, in order, then each event appended, less
-    /// any that a newer event of its key, read in the same batch, replaces.
+    /// The latest event of each key in the topic, in order, then each appended event, except an
+    /// event that is replaced by a newer event of its key read in the same batch.
     Newest,
 }
 
-/// What a subscription yields, an event's value a `V`.
+/// An item that a subscription yields, with event values of type `V`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Item<V = Vec<u8>> {
     /// An event of the topic.
     Event(Record<V>),
-    /// Every event of the subscription before this offset has been yielded. One follows the
-    /// events the topic held when the subscription was admitted, and one each batch read after;
-    /// each is at or above the one before.
+    /// Every event of the subscription before this offset has been yielded. One bookmark
+    /// follows the events that the topic contained when the subscription was admitted, and one
+    /// follows each batch read after that; each is at or above the previous one.
     Bookmark(Offset),
 }
 
-/// A topic folded to the newest event of each key, each value a `V`: what a subscription's
-/// items leave, applied in order.
+/// A topic folded to the latest event of each key, with values of type `V`: the result of
+/// applying a subscription's items in order.
 ///
-/// A removal unbinds its key. A value that is no `V` binds its key to no value and keeps its
-/// offset, so the fold is a function of the topic alone.
+/// A removal unbinds its key. A value that is not a valid `V` binds its key to no value and keeps
+/// its offset, so the fold depends only on the topic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table<V> {
     newest: BTreeMap<String, Record<V>>,
@@ -296,45 +300,47 @@ impl<V> Default for Table<V> {
 }
 
 impl<V> Table<V> {
-    /// Returns the newest event of `key`, where it binds a value.
+    /// Returns the latest event of `key`, if it binds a value.
     pub fn get(&self, key: &str) -> Option<&Record<V>> {
         self.newest.get(key).filter(|event| event.value.is_some())
     }
 
-    /// Returns each key that binds a value and its newest event, in the keys' order.
+    /// Returns each key that binds a value, with its latest event, in key order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Record<V>)> {
         let bound = self.newest.iter();
         let bound = bound.filter(|(_, event)| event.value.is_some());
         bound.map(|(key, event)| (key.as_str(), event))
     }
 
-    /// Returns what a put of `key` requires for the key to be as the table holds it: its newest
-    /// event at the offset folded, or absent where the table holds none.
+    /// Returns the condition that a put of `key` needs so that it applies only if the key is
+    /// unchanged from the table: its latest event at the folded offset, or absent if the table
+    /// has no event for the key.
     pub fn when(&self, key: &str) -> When {
         let newest = self.newest.get(key);
         newest.map_or(When::Absent, |event| When::At(event.offset))
     }
 
-    /// Returns the offset every item folded is before: the one after the last event, or the
-    /// last bookmark's.
+    /// Returns the offset that every folded item is before: the offset after the last event, or
+    /// the offset of the last bookmark.
     pub fn end(&self) -> Offset {
         self.end
     }
 
-    /// Returns whether a bookmark is folded: the table has held its topic as it stood.
+    /// Returns whether a bookmark has been folded, meaning the table has contained the complete
+    /// state of its topic at some point.
     pub fn caught_up(&self) -> bool {
         self.caught_up
     }
 }
 
 impl<V: DeserializeOwned> Table<V> {
-    /// Folds `item` in, and returns whether it is a bookmark: the table then holds its topic as
-    /// it stood before the bookmark's offset.
+    /// Folds `item` into the table, and returns whether it is a bookmark, in which case the
+    /// table contains the state of its topic before the bookmark's offset.
     ///
     /// # Errors
     ///
-    /// Returns postcard's error where the item is an event whose value is not postcard of a
-    /// `V`. The event is folded: its key is bound to no value.
+    /// Returns postcard's error if the item is an event whose value is not the postcard encoding
+    /// of a `V`. The event is still folded, and its key is bound to no value.
     pub fn apply(&mut self, item: Item) -> Result<bool, postcard::Error> {
         let event = match item {
             Item::Bookmark(offset) => {
@@ -375,7 +381,8 @@ mod tests {
     use crate::test::{CLOUD, GUEST, declaration, status};
     use crate::{Event as _, Name};
 
-    /// Returns the event of `host`'s status at `offset`: `value`, or its removal.
+    /// Returns the status event of `host` at `offset`, with `value`, or a removal if `value` is
+    /// `None`.
     fn event(offset: u64, host: &Name, value: Option<Vec<u8>>) -> Item {
         Item::Event(Record {
             topic: Status::TOPIC,
@@ -436,8 +443,8 @@ mod tests {
         assert_eq!(table.end(), Offset::from(4));
     }
 
-    // A `log` host keeps each put in its Raft log and each record in its store, and sends both
-    // to the other hosts.
+    // A `log` host stores each put in its Raft log and each record in its store, and sends both
+    // to the other hosts, so these schemas are pinned.
     #[test]
     fn schemas() {
         expect![[r#"

@@ -1,13 +1,13 @@
-//! A host's objects in a vendor's bucket: Cloud Storage, reached with an access token Google's
-//! Security Token Service exchanges for an OIDC ID token of the host's `object` (workload
-//! identity federation, RFC 8693).
+//! A host's objects in a vendor bucket on Cloud Storage, accessed with an access token that
+//! Google's Security Token Service issues in exchange for an OIDC ID token of the host's `object`
+//! (workload identity federation, RFC 8693).
 //!
-//! Every request, the store's and the exchange's, is sent through the kernel's sender, as a
-//! component's `wasi:http/client` request is ([`Kernel::send`]): `object_store`'s
-//! [`HttpConnector`] is [`Sender`]. `object_store`'s Cloud Storage builder reads no
-//! `external_account` credential, so the exchange is a [`CredentialProvider`] of its own: it asks
-//! its kernel for a token for the bucket's audience, exchanges it, and holds the access token
-//! until a minute before it expires.
+//! Every request, both to the store and to the exchange, is sent through the kernel's sender, in
+//! the same way as a component's `wasi:http/client` request ([`Kernel::send`]). [`Sender`] is the
+//! [`HttpConnector`] for `object_store`. `object_store`'s Cloud Storage builder does not read
+//! `external_account` credentials, so the exchange is a separate [`CredentialProvider`]. It
+//! requests a token for the bucket's audience from the kernel, exchanges it, and caches the
+//! access token until one minute before it expires.
 
 use std::fmt;
 use std::pin::Pin;
@@ -33,21 +33,22 @@ use wasmtime_wasi_http::WasiBody;
 
 use crate::Kernel;
 
-/// Google's Security Token Service: RFC 8693's token exchange.
+/// The endpoint of Google's Security Token Service, which implements the RFC 8693 token exchange.
 const EXCHANGE: &str = "https://sts.googleapis.com/v1/token";
 
-/// The scope of the access token: Cloud Storage's, read and written.
+/// The scope of the access token: read and write access to Cloud Storage.
 const SCOPE: &str = "https://www.googleapis.com/auth/devstorage.read_write";
 
 /// How long before its expiry an access token is exchanged again.
 const EARLY: Duration = Duration::from_secs(60);
 
-/// Returns the store of the bucket `objects` states, reached through `kernel`'s sender with
-/// tokens of `kernel`'s `object`.
+/// Returns the store for the bucket that `objects` configures, accessed through `kernel`'s sender
+/// with tokens of `kernel`'s `object`.
 ///
 /// # Errors
 ///
-/// Returns `object_store`'s error where the bucket's URL is no bucket of a vendor it reaches.
+/// Returns `object_store`'s error if the bucket's URL is not a bucket of a vendor that
+/// `object_store` supports.
 pub(crate) fn store(
     objects: &Objects,
     kernel: Arc<dyn Kernel>,
@@ -67,7 +68,7 @@ pub(crate) fn store(
     Ok(Arc::new(store))
 }
 
-/// The kernel's sender, as `object_store` sends through it.
+/// The kernel's sender, adapted for `object_store` to send requests through.
 #[derive(Clone)]
 struct Sender(Arc<dyn Kernel>);
 
@@ -95,9 +96,9 @@ impl HttpService for Sender {
     }
 }
 
-/// Returns the failure of a request the kernel's sender did not answer, as `object_store`
-/// retries it: a connection that failed is retried, a request that timed out is where it is
-/// idempotent, and nothing else is.
+/// Converts the error of a request that the kernel's sender did not complete into the kind of
+/// error that `object_store` uses to decide on retries. A failed connection is retried, a request
+/// that timed out is retried if it is idempotent, and no other failure is retried.
 fn failed(error: wasmtime_wasi_http::Error) -> HttpError {
     use wasmtime_wasi_http::Error;
 
@@ -117,8 +118,8 @@ fn failed(error: wasmtime_wasi_http::Error) -> HttpError {
     HttpError::new(kind, error)
 }
 
-/// A response's body, which `object_store` holds as [`Sync`]: its frames are polled through
-/// `&mut`, and the lock is taken only to read its state.
+/// A response body wrapped to be [`Sync`], as `object_store` requires. Its frames are polled
+/// through `&mut`, and the lock is taken only to read its state.
 struct Shared(Mutex<WasiBody>);
 
 impl Body for Shared {
@@ -151,7 +152,8 @@ struct Exchange {
     audience: String,
     /// The kernel's sender.
     client: HttpClient,
-    /// The access token held, and when it is exchanged again, by the kernel's monotonic clock.
+    /// The cached access token, and the time of the kernel's monotonic clock at which it is
+    /// exchanged again.
     held: Mutex<Option<(Arc<GcpCredential>, Duration)>>,
 }
 
@@ -163,33 +165,33 @@ impl fmt::Debug for Exchange {
     }
 }
 
-/// What the exchange answers.
+/// The response of the exchange.
 #[derive(Deserialize)]
 struct Exchanged {
     access_token: String,
     expires_in: u64,
 }
 
-/// Why an exchange failed.
+/// The reason an exchange failed.
 #[derive(Debug, thiserror::Error)]
 enum Refused {
-    /// The request was not answered.
+    /// The request received no response.
     #[error("token exchange failed")]
     Sent(#[source] HttpError),
-    /// The exchange answered a status other than success.
+    /// The exchange responded with a status other than success.
     #[error("token exchange returned {0}")]
     Status(http::StatusCode),
-    /// The exchange's answer is not an access token.
+    /// The exchange's response is not an access token.
     #[error("failed to decode token exchange response")]
     Decode(#[source] serde_json::Error),
-    /// The kernel issues the host no token.
+    /// The kernel did not issue a token for the host.
     #[error("failed to get the host's token")]
     Unissued(#[source] schema::Error),
 }
 
 impl Exchange {
-    /// Exchanges a token of the host's for an access token, and returns it with when it is
-    /// exchanged again.
+    /// Exchanges one of the host's tokens for an access token, and returns the access token with
+    /// the time at which it is exchanged again.
     async fn exchange(&self) -> Result<(Arc<GcpCredential>, Duration), Refused> {
         let token = self
             .kernel

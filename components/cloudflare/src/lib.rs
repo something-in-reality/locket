@@ -1,19 +1,20 @@
-//! `cloudflare`: publishes the locket's DNS records in a Cloudflare zone, and holds each zone the
-//! locket states to its file.
+//! `cloudflare`: publishes the locket's DNS records in a Cloudflare zone, and keeps each zone the
+//! locket configures in line with its file.
 //!
-//! It exports `locket:dns/provider` and `locket:account/provider`. Its account is a zone,
-//! `accounts/cloudflare/<zone>.toml`, found by its name; locket makes and deletes none. It
-//! reaches Cloudflare's API through `wasi:http/client`, granted the hosts `component.toml` states, with its setting
-//! [`TOKEN`], an API token with Zone Read and DNS Write on each zone the locket names, and Zone
-//! Settings Write and Bot Management Write on a zone whose file states either.
+//! The component exports `locket:dns/provider` and `locket:account/provider`. Its account is a
+//! zone, `accounts/cloudflare/<zone>.toml`, looked up by name; locket never creates or deletes a
+//! zone. The component calls Cloudflare's API through `wasi:http/client`, which is granted the
+//! hosts listed in `component.toml`. It authenticates with the setting [`TOKEN`], an API token
+//! with Zone Read and DNS Write on each zone the locket names, and Zone Settings Write and Bot
+//! Management Write on a zone whose file configures either.
 //!
-//! A DNS record of a zone is one whose name is the zone's or ends with it; its TTL is automatic
-//! and Cloudflare does not proxy it. A record the provider makes carries the locket's
-//! [mark](provider::owner), of its id, the setting `locket-id`, as its comment: the records whose
-//! comment is the mark, alone or followed by a host's name, are the ones a plan holds, and a
-//! stated record whose type and name a record without it holds is refused.
+//! A DNS record belongs to a zone if its name equals the zone's name or ends with it. Its TTL is
+//! automatic and Cloudflare does not proxy it. Each record the provider creates has the locket's
+//! [mark](provider::owner), derived from the setting `locket-id`, as its comment. A plan manages
+//! the records whose comment is the mark, alone or followed by a host's name. A declared record is
+//! rejected if a record without the mark already has the same type and name.
 //!
-//! A zone's file states the zone's settings and its bot management.
+//! A zone's file configures the zone's settings and its bot management.
 
 use bindings::exports::locket::account::provider::Guest as Accounts;
 use bindings::exports::locket::dns::provider::Guest as Records;
@@ -32,10 +33,10 @@ mod file;
 mod wire;
 mod zone;
 
-/// The setting that holds the API token.
+/// The setting that contains the API token.
 pub(crate) const TOKEN: &str = "token";
 
-/// The component: it exports `locket:dns/provider` and `locket:account/provider`.
+/// The component, which exports `locket:dns/provider` and `locket:account/provider`.
 struct Component;
 
 impl Records for Component {
@@ -76,11 +77,11 @@ impl Accounts for Component {
     }
 }
 
-/// Returns each of `records` in its canonical form, once.
+/// Returns `records` in canonical form, without duplicates.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`](locket::schema::Error::Reject) where a record's data is not of its type.
+/// [`Error::Reject`](locket::schema::Error::Reject) if a record's data does not match its type.
 fn canonical(records: &[Record]) -> Result<Vec<Record>> {
     let mut canonical: Vec<Record> = Vec::with_capacity(records.len());
     for record in records {
@@ -92,7 +93,7 @@ fn canonical(records: &[Record]) -> Result<Vec<Record>> {
     Ok(canonical)
 }
 
-/// Returns the zone `account`, as the settings reach it.
+/// Returns the zone named by `account`, accessed with the configured settings.
 fn zone(account: &Account) -> Result<Zone> {
     Ok(Zone::new(
         setting(TOKEN)?,
@@ -101,7 +102,7 @@ fn zone(account: &Account) -> Result<Zone> {
     ))
 }
 
-/// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Component`].
+/// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Component`].
 mod bindings {
     #![allow(unsafe_code)]
 

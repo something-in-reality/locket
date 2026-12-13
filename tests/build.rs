@@ -1,15 +1,16 @@
-//! Writes the values and requests of the kernel's guests' interfaces, from their WIT, as
-//! `schema`'s build writes locket's own.
+//! Generates the values and requests for the interfaces of the test guests from their WIT, the
+//! same way `schema`'s build script generates locket's own.
 //!
-//! Each guest of `tests/guests` with a `wit` directory is resolved with its `deps`. Each function
-//! of an interface of the guests' own packages, any but `wasi:` and `locket:`, is a struct named
-//! for the function, whose fields are its parameters in order, a unit struct where it has none,
-//! and its `impl Request`: the interface, the function, and the `ok` of its result as the
-//! response. A `stream` or a `future` is carried beside the value, and is neither a field nor in
-//! a response. Each record, variant and enum those functions carry is a serde type of the same
-//! shape, in the module of its interface: `wasi:sockets/types`'s `error-code` is
-//! `wasi::sockets::types::ErrorCode`. `locket:component/types`'s `error` is [`schema::Error`].
-//! Everything is written to `guests.rs` in `OUT_DIR`, as nested modules.
+//! Each guest in `tests/guests` that has a `wit` directory is resolved together with its `deps`.
+//! Each function in an interface of the guests' own packages (any namespace except `wasi:` and
+//! `locket:`) becomes a struct named after the function, with the parameters as fields in order,
+//! or a unit struct if it has none. The struct implements `Request` with the interface, the
+//! function, and the `ok` type of the function's result as the response. A `stream` or a
+//! `future` is passed alongside the value, and is neither a field nor part of a response. Each
+//! record, variant and enum used by those functions becomes a serde type of the same shape, in
+//! the module for its interface: `error-code` in `wasi:sockets/types` becomes
+//! `wasi::sockets::types::ErrorCode`. `error` in `locket:component/types` maps to
+//! [`schema::Error`]. The output is written to `guests.rs` in `OUT_DIR`, as nested modules.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -18,13 +19,14 @@ use std::path::{Path, PathBuf};
 use heck::{ToSnakeCase, ToUpperCamelCase};
 use wit_parser::{Docs, Function, InterfaceId, Resolve, Type, TypeDefKind, TypeId, TypeOwner};
 
-/// The namespaces of the packages whose interfaces are the guests' imports, not their own.
+/// The namespaces of packages whose interfaces the guests import rather than define.
 const IMPORTED: [&str; 2] = ["wasi", "locket"];
 
-/// The error every function of a component's interface answers, which is `schema`'s.
+/// The error type returned by every function of a component's interface, which maps to
+/// `schema`'s.
 const ERROR: (&str, &str, &str) = ("locket:component/types@1.0.0", "error", "schema::Error");
 
-/// The items of each module, by its path and then by the item's name.
+/// The items of each module, keyed by module path and then by item name.
 type Modules = BTreeMap<Vec<String>, BTreeMap<String, String>>;
 
 fn main() {
@@ -69,7 +71,7 @@ struct Writer<'a> {
 }
 
 impl Writer<'_> {
-    /// Returns whether `interface` is of a guest's own package.
+    /// Returns whether `interface` belongs to a guest's own package.
     fn own(&self, interface: InterfaceId) -> bool {
         let interface = &self.resolve.interfaces[interface];
         let Some(package) = interface.package else {
@@ -92,7 +94,7 @@ impl Writer<'_> {
         ]
     }
 
-    /// Adds `code` as the item `name` of `module`, where it is not yet.
+    /// Adds `code` as the item `name` of `module`, unless that item already exists.
     fn add(&mut self, module: Vec<String>, name: String, code: String) {
         self.modules
             .entry(module)
@@ -110,8 +112,8 @@ impl Writer<'_> {
         }
     }
 
-    /// Returns the name of the struct of a call of `function` of `interface`, and the struct and
-    /// its `impl Request`.
+    /// Returns the name of the struct for a call to `function` of `interface`, and the code of
+    /// the struct and its `impl Request`.
     fn request(&mut self, interface: InterfaceId, function: &Function) -> (String, String) {
         let resolve = self.resolve;
         let id = resolve.id_of(interface).expect("an interface of a package");
@@ -146,8 +148,8 @@ impl Writer<'_> {
         (name, code)
     }
 
-    /// Returns the Rust type of a WIT value; `None` for a `stream` or a `future`, which is carried
-    /// beside the value, and for a tuple of them alone.
+    /// Returns the Rust type of a WIT value. Returns `None` for a `stream` or a `future`, which
+    /// is passed alongside the value, and for a tuple that contains only those.
     fn rust(&mut self, ty: &Type) -> Option<String> {
         Some(match ty {
             Type::Bool => "bool".to_owned(),
@@ -223,13 +225,13 @@ impl Writer<'_> {
         })
     }
 
-    /// Returns the Rust type of `ty`, which is no `stream` or `future`.
+    /// Returns the Rust type of `ty`, which must not be a `stream` or `future`.
     fn value(&mut self, ty: &Type) -> String {
         self.rust(ty)
             .expect("a stream or a future is carried beside a value, not in one")
     }
 
-    /// Returns the definition of the record, variant or enum `id`, as `name`.
+    /// Returns the definition of the record, variant or enum `id`, named `name`.
     fn definition(&mut self, id: TypeId, name: &str) -> String {
         let def = &self.resolve.types[id];
         let owner = match def.owner {
@@ -267,12 +269,12 @@ impl Writer<'_> {
     }
 }
 
-/// The derives of every type written.
+/// The derives of every generated type.
 const DERIVES: &str = "#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, \
                        serde::Deserialize, postcard_schema::Schema)]\n";
 
-/// Returns the struct `name` of `fields`, each its name, its type and its docs; a unit struct
-/// where there are none.
+/// Returns the struct `name` with `fields`, each given as its name, type and docs. Returns a unit
+/// struct if `fields` is empty.
 fn structure(name: &str, fields: &[(String, String, Docs)]) -> String {
     let mut code = DERIVES.to_owned();
     if fields.is_empty() {
@@ -298,7 +300,7 @@ fn structure(name: &str, fields: &[(String, String, Docs)]) -> String {
     code
 }
 
-/// Returns the enum `name` of `cases`, each its name, its payload and its docs.
+/// Returns the enum `name` with `cases`, each given as its name, payload and docs.
 fn enumeration(name: &str, cases: &[(String, Option<String>, Docs)]) -> String {
     let mut code = DERIVES.to_owned();
     writeln!(code, "pub enum {name} {{").expect("a string is written");
@@ -319,7 +321,7 @@ fn enumeration(name: &str, cases: &[(String, Option<String>, Docs)]) -> String {
     code
 }
 
-/// Returns the field of the WIT name `name`, escaped where it is a keyword of Rust.
+/// Returns the Rust field name for the WIT name `name`, escaped if it is a Rust keyword.
 fn field(name: &str) -> String {
     let name = name.to_snake_case();
     let keywords = [
@@ -351,7 +353,7 @@ fn indented(code: &str) -> String {
     code.lines().map(|line| format!("    {line}\n")).collect()
 }
 
-/// Writes the module of each path of `modules` below `path`, nested, into `written`.
+/// Writes the modules of `modules` below `path` into `written`, nested by path.
 fn write_modules(modules: &Modules, path: &mut Vec<String>, written: &mut String) {
     if let Some(items) = modules.get(path.as_slice()) {
         for code in items.values() {

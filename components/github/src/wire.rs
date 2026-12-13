@@ -1,4 +1,4 @@
-//! GitHub's REST API, as far as owners, organizations, memberships and repositories.
+//! The parts of GitHub's REST API used for owners, organizations, memberships and repositories.
 
 use provider::http::Reason;
 use serde::{Deserialize, Deserializer};
@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::file::Role;
 
-/// An error answer's message and the messages of its errors.
+/// The message of an error response, and the messages of its errors.
 #[derive(Debug, Deserialize)]
 struct Failure {
     message: String,
@@ -14,7 +14,8 @@ struct Failure {
     errors: Vec<Value>,
 }
 
-/// Returns what one of an answer's `errors` says: its text, its message, or its field and code.
+/// Returns the description of one entry of a response's `errors`: its text, its message, or its
+/// field and code.
 fn detail(error: &Value) -> Option<String> {
     match error {
         Value::String(text) => Some(text.clone()),
@@ -30,8 +31,8 @@ fn detail(error: &Value) -> Option<String> {
     }
 }
 
-/// Returns the reason of an error answer's `body`: its message, with its errors' where it has
-/// any. A rate limit, primary or secondary, is transient.
+/// Returns the reason in the body `body` of an error response: its message, followed by its
+/// errors if it has any. A rate limit, primary or secondary, is transient.
 pub(crate) fn reason(body: &[u8]) -> Option<Reason> {
     let failure: Failure = serde_json::from_slice(body).ok()?;
     let details: Vec<String> = failure.errors.iter().filter_map(detail).collect();
@@ -44,8 +45,8 @@ pub(crate) fn reason(body: &[u8]) -> Option<Reason> {
     Some(Reason { message, transient })
 }
 
-/// Returns whether `body`, GitHub's answer of 422 to a change of a repository's visibility, says
-/// the repository holds that visibility already.
+/// Returns whether `body`, GitHub's 422 response to a change of a repository's visibility, says
+/// that the repository already has that visibility.
 pub(crate) fn unchanged(body: &[u8]) -> bool {
     reason(body).is_some_and(|reason| {
         reason
@@ -55,14 +56,14 @@ pub(crate) fn unchanged(body: &[u8]) -> bool {
     })
 }
 
-/// Returns the `T` a field holds, or its default where GitHub holds `null` or leaves it out.
+/// Returns the `T` in a field, or `T`'s default if GitHub returns `null` or omits the field.
 fn or_default<'de, T: Deserialize<'de> + Default, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
-/// A user, or an owner, as GitHub answers it.
+/// A user or an owner, as returned by GitHub.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct User {
     pub(crate) login: String,
@@ -71,13 +72,13 @@ pub(crate) struct User {
 }
 
 impl User {
-    /// Returns whether GitHub holds the owner as an organization.
+    /// Returns whether the owner is an organization on GitHub.
     pub(crate) fn is_organization(&self) -> bool {
         self.kind.as_deref() == Some("Organization")
     }
 }
 
-/// An organization as GitHub answers it, in the fields locket sets.
+/// An organization as returned by GitHub, limited to the fields locket sets.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Organization {
     #[serde(default, deserialize_with = "or_default")]
@@ -105,9 +106,9 @@ pub(crate) struct Organization {
 }
 
 impl Organization {
-    /// Returns the organization's settings as GitHub holds them, by its names: a string or flag
-    /// held as `null` is `""` or `false`. The internal-repositories flag exists on an enterprise
-    /// plan only, and off it is not held.
+    /// Returns the organization's settings as GitHub stores them, with GitHub's field names. A
+    /// string or flag that is `null` becomes `""` or `false`. The internal-repositories flag
+    /// exists only on an enterprise plan, and is omitted on any other plan.
     pub(crate) fn state(&self) -> Value {
         let mut state = json!({
             "name": self.name,
@@ -128,13 +129,13 @@ impl Organization {
     }
 }
 
-/// A membership as GitHub answers it.
+/// A membership as returned by GitHub.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Membership {
     pub(crate) role: Role,
 }
 
-/// A repository as GitHub answers it, in the fields locket reads.
+/// A repository as returned by GitHub, limited to the fields locket reads.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Repository {
     pub(crate) name: String,
@@ -148,9 +149,10 @@ pub(crate) struct Repository {
 }
 
 impl Repository {
-    /// Returns the repository's settings as GitHub holds them, by its names: `description` as
-    /// `""` where it holds none, and `visibility` as `private` states it where it names none. A
-    /// field the answer lacks is not held.
+    /// Returns the repository's settings as GitHub stores them, with GitHub's field names.
+    /// `description` is `""` if the repository has none, and `visibility` is derived from
+    /// `private` if the response does not include it. A field missing from the response is
+    /// omitted.
     pub(crate) fn state(&self) -> Value {
         let visibility = self.visibility.clone().or(match self.private {
             Some(true) => Some("private".to_owned()),

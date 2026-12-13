@@ -1,20 +1,20 @@
-//! `secrets`: the opener, which places its host's secrets as files for the host's services and
+//! `secrets`: the opener, which writes the host's secrets as files for the host's services and
 //! users.
 //!
-//! It exports `locket:secrets/opener`, so the `locket` command gives it, as its settings, each
-//! secret its host's modules read, the kernel opening each sealed to the host. Run each time it
-//! starts, it writes each setting as a file at the setting's name, a relative path, in the one
-//! directory it is granted: a service's secret at `<name>`, a user's at `<user>/<name>`. It
-//! writes only a file whose content differs from the setting's, and removes every other file
-//! there ([`plan`]), so a run that changes no setting changes no file. A file is written whole
-//! before it takes its name.
-//! The kernel starts it again when a declaration changes its settings, so the directory holds
-//! those of the newest.
+//! It exports `locket:secrets/opener`, so the `locket` command passes it, as its settings, each
+//! secret that the host's modules read; the kernel opens each secret sealed to the host. Each time
+//! it starts, it writes each setting as a file in the single directory it is granted, at the
+//! setting's name, which is a relative path: a service's secret at `<name>`, a user's at
+//! `<user>/<name>`. It writes a file only if its content differs from the setting's value, and
+//! removes every other file in the directory ([`plan`]), so a run that changes no setting changes
+//! no file. Each file is written completely before it is renamed to its final name.
+//! The kernel restarts it when a declaration changes its settings, so the directory contains the
+//! settings of the newest declaration.
 //!
-//! Its setting [`TOKENS`] names the files it keeps fresh tokens in, each a line of the file's
-//! path and the audience of its token: a bucket's services exchange the token at the bucket's
-//! vendor (workload identity federation). It writes each, then again each [`REFRESH`], as
-//! `locket:identity` signs them for it; its grant names each audience.
+//! Its setting [`TOKENS`] lists the files in which it keeps fresh tokens, one line per file with
+//! the file's path and the audience of its token. A bucket's services exchange the token with the
+//! bucket's vendor (workload identity federation). It writes each token, then rewrites it every
+//! [`REFRESH`], with tokens signed by `locket:identity`; its grant lists each audience.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -29,21 +29,21 @@ use wasip3::filesystem::types::{
     Descriptor, DescriptorFlags, DescriptorType, ErrorCode, OpenFlags, PathFlags,
 };
 
-/// The setting that names the files of tokens: a line of each file's path and its audience.
+/// The setting that lists the token files, one line per file with its path and audience.
 pub(crate) const TOKENS: &str = "tokens";
 
-/// How often each token is written again: twice in its hour.
+/// How often each token is rewritten: twice during its one-hour lifetime.
 pub(crate) const REFRESH: Duration = Duration::from_secs(30 * 60);
 
-/// The wait before a token not signed is asked for again.
+/// How long to wait before requesting a token again after signing failed.
 const AGAIN: Duration = Duration::from_secs(30);
 
-/// Returns the files of tokens `setting` names, each its path and its audience.
+/// Returns the token files listed in `setting`, each as its path and audience.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] where a line is not a path and an audience, or the path names no
-/// file.
+/// Returns [`Error::Reject`] if a line is not a path followed by an audience, or if the path does
+/// not name a file.
 pub(crate) fn tokens(setting: &str) -> Result<Vec<(String, String)>> {
     setting
         .lines()
@@ -58,24 +58,24 @@ pub(crate) fn tokens(setting: &str) -> Result<Vec<(String, String)>> {
         .collect()
 }
 
-/// What a run does to the directory.
+/// The changes a run applies to the directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Plan {
-    /// Each file to write, by its path, and its content.
+    /// The files to write, keyed by path, with their content.
     pub(crate) writes: BTreeMap<String, String>,
-    /// Each file to remove, by its path.
+    /// The paths of the files to remove.
     pub(crate) removals: BTreeSet<String>,
 }
 
-/// Returns what places `settings` in a directory that holds the files `present`, each by its path
-/// below the directory with its content: a file of each setting but the kernel's and
-/// [`TOKENS`], the files of tokens `kept`, and no other. A setting whose file holds its value
-/// already is not written.
+/// Returns the plan that writes `settings` into a directory containing the files `present`, keyed
+/// by their path below the directory, with their content. Afterwards the directory contains a file
+/// for each setting except the kernel's settings and [`TOKENS`], the token files `kept`, and no
+/// other files. A setting whose file already contains its value is not written.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] where a setting's name is no relative path of plain names: one of
-/// its names empty, beginning with `.`, or holding NUL.
+/// Returns [`Error::Reject`] if a setting's name is not a relative path of plain names, that is,
+/// if one of its components is empty, starts with `.`, or contains NUL.
 pub(crate) fn plan(
     settings: impl IntoIterator<Item = (String, String)>,
     present: BTreeMap<String, Vec<u8>>,
@@ -98,8 +98,8 @@ pub(crate) fn plan(
     Ok(Plan { writes, removals })
 }
 
-/// Checks that `name` is a relative path of plain names, none of which a write passes out of the
-/// directory through.
+/// Checks that `name` is a relative path of plain names, so that a write to it cannot leave the
+/// directory.
 fn file(name: &str) -> Result<()> {
     let plain = |part: &str| !part.is_empty() && !part.starts_with('.') && !part.contains('\0');
     if name.split('/').all(plain) {
@@ -111,8 +111,8 @@ fn file(name: &str) -> Result<()> {
     }
 }
 
-/// Returns the path a file is written at before it takes the path `name`: beside it, its name
-/// preceded by `.` and followed by `.new`.
+/// Returns the temporary path at which a file is written before it is renamed to `name`. The
+/// temporary file is in the same directory, with `.` prepended and `.new` appended to its name.
 fn written(name: &str) -> String {
     match name.rsplit_once('/') {
         Some((directory, file)) => format!("{directory}/.{file}.new"),
@@ -150,7 +150,7 @@ impl Guest for Secrets {
     }
 }
 
-/// Writes a fresh token in each file of `tokens`.
+/// Writes a fresh token to each file in `tokens`.
 async fn refresh(tokens: &[(String, String)]) -> Result<()> {
     let directory = directory()?;
     for (path, audience) in tokens {
@@ -160,7 +160,7 @@ async fn refresh(tokens: &[(String, String)]) -> Result<()> {
     Ok(())
 }
 
-/// Places the settings in the directory, keeping the files of tokens `kept`.
+/// Writes the settings to the directory, keeping the token files `kept`.
 async fn place(kept: &BTreeSet<String>) -> Result<()> {
     let directory = directory()?;
     let plan = plan(store::get_all()?, files(&directory).await?, kept)?;
@@ -174,7 +174,7 @@ async fn place(kept: &BTreeSet<String>) -> Result<()> {
     Ok(())
 }
 
-/// Returns the one directory the component is granted.
+/// Returns the single directory the component is granted.
 fn directory() -> Result<Descriptor> {
     let mut granted = preopens::get_directories().into_iter();
     match (granted.next(), granted.next()) {
@@ -185,8 +185,7 @@ fn directory() -> Result<Descriptor> {
     }
 }
 
-/// Returns each file `directory` holds, in it or in a directory below it, by its path, with its
-/// content.
+/// Returns every file in `directory` or its subdirectories, keyed by path, with its content.
 async fn files(directory: &Descriptor) -> Result<BTreeMap<String, Vec<u8>>> {
     let mut files = BTreeMap::new();
     let mut pending: Vec<(String, Option<Descriptor>)> = vec![(String::new(), None)];
@@ -222,7 +221,7 @@ async fn files(directory: &Descriptor) -> Result<BTreeMap<String, Vec<u8>>> {
     Ok(files)
 }
 
-/// Returns the content of the file at the path `name` of `directory`.
+/// Returns the content of the file at path `name` in `directory`.
 async fn read(directory: &Descriptor, name: &str) -> Result<Vec<u8>> {
     let failed = |code| failed(&format!("read `{name}`"), code);
     let file = directory
@@ -240,8 +239,8 @@ async fn read(directory: &Descriptor, name: &str) -> Result<Vec<u8>> {
     Ok(content)
 }
 
-/// Writes `content` as the file at the path `name` of `directory`, each directory above it made
-/// where it is absent: under [`written`]'s path first, then renamed.
+/// Writes `content` to the file at path `name` in `directory`, creating any missing parent
+/// directories. The content is written to the path returned by [`written`] first, then renamed.
 async fn write(directory: &Descriptor, name: &str, content: &[u8]) -> Result<()> {
     let failed = |code| failed(&format!("write `{name}`"), code);
     let parents = name.rsplit_once('/').map_or("", |(parents, _)| parents);
@@ -286,7 +285,7 @@ async fn write(directory: &Descriptor, name: &str, content: &[u8]) -> Result<()>
         .map_err(failed)
 }
 
-/// wit-bindgen's bindings of the world in `world.wit`, and the exports of [`Secrets`].
+/// The wit-bindgen bindings for the world in `world.wit`, and the exports of [`Secrets`].
 mod bindings {
     #![allow(unsafe_code)]
 

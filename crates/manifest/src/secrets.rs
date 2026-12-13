@@ -1,10 +1,11 @@
-//! The sealed files each host reads, and where each is placed on it.
+//! The sealed files each host reads, and where each is placed on the host.
 //!
-//! A host reads each of its `locket.secrets`. One with no owner is a part's that the host is:
-//! `modules/<module>/<part>/secrets/<name>.secret`. One with an owner is the owner's own,
-//! `users/<owner>/secrets/<name>.secret`, or else a part's of that name. Each is a setting of the
-//! component on the host that places sealed files, the one whose world exports
-//! `locket:secrets/opener`: by its name, or an owner's by `<owner>/<name>`.
+//! A host reads each of its `locket.secrets`. A secret with no owner is the file of a part that
+//! the host is, `modules/<module>/<part>/secrets/<name>.secret`. A secret with an owner is the
+//! owner's own file, `users/<owner>/secrets/<name>.secret`, or otherwise a part's file with that
+//! name. Each secret is a setting of the component on the host that places sealed files, which is
+//! the component whose world exports `locket:secrets/opener`. The setting is named by the
+//! secret's name, or by `<owner>/<name>` for an owner's secret.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -16,23 +17,23 @@ use crate::{
     Error, Evaluated, Files, Host, Locket, SecretFile, SecretName, Stated, UserName, declare,
 };
 
-/// A sealed file a host reads, as the setting of the component that places it.
+/// A sealed file that a host reads, as a setting of the component that places it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Secret {
     /// The host.
     pub host: Name,
-    /// The file that holds it.
+    /// The file that contains the secret.
     pub file: SecretFile,
-    /// The component on the host that places it.
+    /// The component on the host that places the secret.
     pub component: Name,
-    /// The setting it is: its name, or a user's `<user>/<name>`.
+    /// The name of the setting: the secret's name, or `<user>/<name>` for a user's secret.
     pub setting: String,
 }
 
-/// What a person reads of the files, which changes nothing.
+/// A message about the files for a person to read. A note does not affect the declaration.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Note {
-    /// The owner of a secret a host reads holds no file of it, and no part does.
+    /// Neither the owner of a secret that a host reads nor any part has a file for it.
     Unsealed {
         /// The host.
         host: Name,
@@ -46,7 +47,7 @@ pub enum Note {
 }
 
 impl fmt::Display for Note {
-    /// Writes the note as a person reads it.
+    /// Writes the note as text for a person.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Note::Unsealed { host, user, secret } => write!(
@@ -59,16 +60,17 @@ impl fmt::Display for Note {
     }
 }
 
-/// Returns each sealed file each host of `locket`, of `files`, reads as `evaluated` states,
-/// placed by the component of `release` on the host that exports
-/// `locket:secrets/opener`; and the notes of each owned secret no file holds and each file no
-/// host of any locket of `files` reads.
+/// Returns each sealed file that each host of `locket` in `files` reads, as computed by
+/// `evaluated`, placed by the component of `release` on the host that exports
+/// `locket:secrets/opener`. Also returns a note for each owned secret that no file contains and
+/// for each file that no host of any locket in `files` reads.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Unsealed`] for a secret with no owner that no part of the host holds,
-/// [`Error::SealedTwice`] for a secret several of the files it may be read from hold, and
-/// [`Error::Unopened`] for a host that reads secrets and runs no one component that places them.
+/// Returns [`Error::Unsealed`] for a secret with no owner that no part of the host contains,
+/// [`Error::SealedTwice`] for a secret contained in more than one of the files it may be read
+/// from, and [`Error::Unopened`] for a host that reads secrets but does not run exactly one
+/// component that places them.
 pub(crate) fn secrets(
     files: &Files,
     locket: &Locket,
@@ -152,8 +154,8 @@ pub(crate) fn secrets(
     Ok((secrets, notes))
 }
 
-/// Returns each file of `sealed` the host stated as `host`, which reads `read`, may read: an
-/// owner's own file of a secret, or else each part's of its name.
+/// Returns each file in `sealed` that the host declared as `host`, which reads `read`, may read:
+/// the owner's own file for a secret, or otherwise each part's file with the secret's name.
 fn reads<'a>(
     sealed: &'a BTreeSet<SecretFile>,
     host: &'a Host,
@@ -178,12 +180,12 @@ fn reads<'a>(
     })
 }
 
-/// Returns the file of a part the host `name`, stated as `host`, is that holds `secret`, of
-/// `sealed`; `None` where none does.
+/// Returns the file in `sealed` that contains `secret` and belongs to a part that the host
+/// `name`, declared as `host`, is. Returns `None` if no such file exists.
 ///
 /// # Errors
 ///
-/// Returns [`Error::SealedTwice`] where several do.
+/// Returns [`Error::SealedTwice`] if more than one such file exists.
 fn part(
     sealed: &BTreeSet<SecretFile>,
     name: &Name,
@@ -212,8 +214,8 @@ fn part(
     }
 }
 
-/// Returns the settings `secrets` are, sealed as `sealed` holds them: by component and setting,
-/// the bytes sealed to each host.
+/// Returns the settings for `secrets`, with the sealed bytes from `sealed`. The result maps each
+/// component and setting to the bytes sealed to each host.
 pub(crate) fn settings(
     secrets: &[Secret],
     sealed: &BTreeMap<(Name, String), BTreeMap<Name, Vec<u8>>>,

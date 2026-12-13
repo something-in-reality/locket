@@ -1,9 +1,9 @@
-//! Content in a store: kept by its hash ([`Object::key`]) where this host is of the role
-//! `object`, and read or written through `object` of a host of that role where it is not.
+//! Content in a store. If this host has the role `object`, content is stored by its hash
+//! ([`Object::key`]); otherwise it is read or written through `object` on a host with that role.
 //!
-//! A write streams into a staging key while its hash is taken, then is renamed to its hash's key;
-//! a whole read is verified against its hash as it streams, and ends with an error where they
-//! differ.
+//! A write streams into a staging key while its hash is computed, and is then renamed to the key
+//! of its hash. A read of the whole content is verified against its hash as it streams, and ends
+//! with an error if they differ.
 
 use std::io;
 use std::pin::Pin;
@@ -24,15 +24,16 @@ use tokio_util::io::StreamReader;
 
 use crate::{Error, Shared};
 
-/// The parts of a write in flight at once.
+/// The maximum number of parts of a write in progress at once.
 const PARTS: usize = 4;
 
-/// Bytes as a store streams them.
+/// Bytes as streamed by a store.
 pub(crate) type Chunks = BoxStream<'static, io::Result<Bytes>>;
 
 impl Shared {
-    /// Returns the `span.1` bytes of `object` from `span.0`: from this host's store where it is of
-    /// the role `object` and holds it, and else from `object` of each host of that role in turn.
+    /// Returns the `span.1` bytes of `object` starting at `span.0`. They are read from this
+    /// host's store if the host has the role `object` and the store contains the content,
+    /// otherwise from `object` on each host with that role in turn.
     pub(crate) async fn read(
         &self,
         object: &Object,
@@ -56,9 +57,10 @@ impl Shared {
         })
     }
 
-    /// Keeps `content` and returns its object: in this host's store where it is of the role
-    /// `object`, and else through `object` of the first host of that role. Where `incomplete`
-    /// receives why the content is incomplete first, nothing is kept.
+    /// Stores `content` and returns its object. The content is stored in this host's store if
+    /// the host has the role `object`, otherwise through `object` on the first host with that
+    /// role. If `incomplete` first receives a reason the content is incomplete, nothing is
+    /// stored.
     pub(crate) async fn write(
         &self,
         content: impl Stream<Item = io::Result<Bytes>> + Send + 'static,
@@ -80,8 +82,8 @@ impl Shared {
         }
     }
 
-    /// Returns the bytes `span` of `object` from this host's store, verified where whole; `None`
-    /// where it does not hold it.
+    /// Returns the bytes `span` of `object` from this host's store, verified if `span` covers the
+    /// whole content, or `None` if the store does not contain it.
     pub(crate) async fn local(
         &self,
         object: &Object,
@@ -110,7 +112,7 @@ impl Shared {
         }
     }
 
-    /// Keeps `content` in this host's store, by its hash's key, and returns its object.
+    /// Stores `content` in this host's store under the key of its hash, and returns its object.
     pub(crate) async fn keep(&self, mut content: Chunks) -> Result<Object, Error> {
         let store = self.store();
         let staged = self.staged.fetch_add(1, Ordering::Relaxed);
@@ -138,7 +140,7 @@ impl Shared {
         Ok(object)
     }
 
-    /// Returns the bytes `span` of the content `hash` from `object` of `host`.
+    /// Returns the bytes `span` of the content `hash` from `object` on `host`.
     async fn remote(
         &self,
         host: &Name,
@@ -168,7 +170,7 @@ impl Shared {
         Ok(pipe.map(|chunk| chunk.map_err(io::Error::other)).boxed())
     }
 
-    /// Keeps `content` through `object` of `host`, and returns its object.
+    /// Stores `content` through `object` on `host`, and returns its object.
     async fn send(&self, host: &Name, content: Chunks) -> Result<Object, Error> {
         let pipe: BoxStream<'static, schema::Result<Bytes>> = Box::pin(
             content.map(|chunk| chunk.map_err(|error| schema::Error::Reject(error.to_string()))),
@@ -192,8 +194,8 @@ impl Shared {
     }
 }
 
-/// Returns `chunks`, the bytes `span` of `object`, ended with an error where they are the whole
-/// content and are not the content its hash names.
+/// Returns `chunks`, the bytes `span` of `object`. If they are the whole content and do not
+/// match the object's hash, the stream ends with an error.
 fn verified(chunks: Chunks, object: &Object, (start, length): (u64, u64)) -> Chunks {
     if start != 0 || length != object.size {
         return chunks;
@@ -206,7 +208,7 @@ fn verified(chunks: Chunks, object: &Object, (start, length): (u64, u64)) -> Chu
     .boxed()
 }
 
-/// Chunks hashed as they pass, which end with an error where their hash is not `hash`.
+/// Chunks that are hashed as they pass, and that end with an error if their hash is not `hash`.
 struct Verified {
     chunks: Chunks,
     hasher: Option<blake3::Hasher>,

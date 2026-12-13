@@ -1,19 +1,20 @@
-//! What `nixos` and `nix-darwin` share in switching a host to the declaration: the round that
-//! switches it ([`switch`]) over a [`Platform`], what a switch is toward and the stage it has
-//! reached, the commands that set the system profile and read what the host runs, the host's
-//! apps rooted, and the host's switches on `locket:switch@3`.
+//! Code shared by `nixos` and `nix-darwin` for switching a host to the declaration: the round
+//! that performs the switch ([`switch`]) on a [`Platform`], the switch's target and the stage it
+//! has reached, the commands that set the system profile and read the system the host runs, the
+//! roots for the host's apps, and the host's switches on `locket:switch@3`.
 //!
-//! A switch is of a declaration's serial. A switch of an older serial that has fetched and not
-//! ended is finished first, as it changes the host; otherwise what is due of the declaration's
-//! serial is [`due`]'s: a switch of this serial that ended stands, held or rejected, until a
-//! declaration of a newer serial. A switch begins `Fetching`: the host fetches what the
-//! declaration places on it ([`Declaration::holds`]) and roots its apps, then switches
-//! to its system where the declaration states one it does not run; where it states none, the
-//! switch ends once the host has fetched.
+//! Each switch belongs to a declaration's serial. A switch at an older serial that has fetched
+//! and not ended is finished first, because it is changing the host. Otherwise, [`due`] decides
+//! what is due for the declaration's serial: a switch at this serial that has ended, whether
+//! applied or rejected, remains final until a declaration with a newer serial. A switch begins
+//! at `Fetching`: the host fetches the paths the declaration assigns to it
+//! ([`Declaration::holds`]) and adds roots for its apps, then switches to its system if the
+//! declaration configures one that the host does not run. If the declaration configures no
+//! system, the switch ends once the host has fetched.
 //!
-//! A round observes the host, takes the step a pure function of what it observed returns, and
-//! observes again, until there is none. What it observes toward a system, the steps of that
-//! platform's own, and how they are taken, are the [`Platform`]'s.
+//! A round observes the host, takes the step returned by a pure function of the observation, and
+//! observes again, until there is no step. The [`Platform`] defines what is observed for a
+//! system, the platform-specific steps, and how they are performed.
 
 use std::str::FromStr;
 use std::time::Duration;
@@ -27,49 +28,50 @@ use locket::{Followed, Process, Topic, setting, sleep};
 use crate::store;
 use crate::{Error, Result};
 
-/// The wait before a round observes again a host a unit or a job is changing.
+/// The delay before a round observes a host again while a unit or a job is changing it.
 const POLL: Duration = Duration::from_secs(5);
 
-/// What a round does next toward its target.
+/// The next action of a round toward its target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step<A> {
-    /// Nothing, until the next declaration.
+    /// Does nothing until the next declaration.
     Wait,
-    /// Nothing yet: the host is changing, and the round observes it again after a pause.
+    /// Does nothing yet: the host is changing, and the round observes it again after a pause.
     Poll,
     /// Publishes the switch at this stage.
     Publish(Stage),
-    /// Fetches what the host holds: its system and each app placed on it.
+    /// Fetches the paths assigned to the host: its system and each app placed on it.
     Fetch,
-    /// Takes the platform's own step.
+    /// Performs a platform-specific step.
     Act(A),
 }
 
-/// What a step a round took leaves it to do.
+/// What a round does after a step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Acted {
     /// Observes the host again.
     Observe,
-    /// Publishes the switch's end.
+    /// Publishes the end of the switch.
     Done(Result<(), SwitchError>),
-    /// Ends the round: the host reboots into the system.
+    /// Ends the round, because the host is rebooting into the system.
     Rebooting,
 }
 
-/// A platform a round switches a host of: what it observes of the host toward a system, what the
-/// host does next as a pure function of that, and the steps of its own, taken.
+/// A platform whose hosts a round switches. It defines what is observed of a host for a system,
+/// the host's next step as a pure function of that observation, and how its own steps are
+/// performed.
 pub trait Platform {
-    /// What a round observes of the host toward a system.
+    /// The state a round observes of the host for a system.
     type Observed;
-    /// A step of the platform's own.
+    /// A platform-specific step.
     type Act;
 
-    /// Observes the host toward `system`, the switch of `serial`, where `links` are the host's
-    /// links and `fetched` is whether the round fetched what the host holds.
+    /// Observes the host for `system`, the target of the switch at `serial`. `links` are the
+    /// host's links, and `fetched` is whether the round has fetched the host's paths.
     ///
     /// # Errors
     ///
-    /// Returns the error of a program or a file that reads the host.
+    /// Returns the error of a program or file that reads the host's state.
     fn observe(
         &mut self,
         serial: u64,
@@ -78,28 +80,28 @@ pub trait Platform {
         fetched: bool,
     ) -> impl Future<Output = Result<Self::Observed>>;
 
-    /// Returns what the host does next toward `system`, given the stage of its switch to it,
-    /// `None` where none has begun, and what is observed of the host.
+    /// Returns the host's next step toward `system`, given the stage of the switch to it (`None`
+    /// if no switch has begun) and the observed state of the host.
     fn next(
         system: &StorePath,
         stage: Option<&Stage>,
         observed: &Self::Observed,
     ) -> Step<Self::Act>;
 
-    /// Takes `act` of the switch of `serial`, and returns what it leaves the round to do; a step
-    /// that fails for good ends the switch, as [`taken`] states.
+    /// Performs `act` for the switch at `serial`, and returns what the round does next. A step
+    /// that fails permanently ends the switch, as described in [`taken`].
     ///
     /// # Errors
     ///
-    /// Returns a failure that ends the round and publishes nothing: one that may pass, and one
-    /// the platform publishes no end for.
+    /// Returns a failure that ends the round without publishing anything: a transient failure,
+    /// or one for which the platform publishes no end.
     fn act(&mut self, serial: u64, act: Self::Act) -> impl Future<Output = Result<Acted>>;
 }
 
-/// Returns what a round does next toward a target at `stage` of its switch, `None` where none
-/// has begun, `fetched` being whether the round fetched what the host holds: toward a `system`,
-/// what the platform `P` returns of what is observed; toward none, the host fetches what it
-/// holds, and then the switch ends.
+/// Returns the next step of a round toward a target whose switch is at `stage` (`None` if no
+/// switch has begun), where `fetched` is whether the round has fetched the host's paths. For a
+/// target with a `system`, returns the step platform `P` computes from the observed state. For
+/// a target with no system, the host fetches its paths, and then the switch ends.
 fn next<P: Platform>(
     stage: Option<&Stage>,
     fetched: bool,
@@ -114,12 +116,12 @@ fn next<P: Platform>(
     }
 }
 
-/// Returns what a step that ended `ended` leaves its round to do: observe the host again where
-/// it was taken, and end the switch with why where it failed for good.
+/// Returns what a round does after a step whose result is `ended`: observe the host again if the
+/// step succeeded, or end the switch with the cause if it failed permanently.
 ///
 /// # Errors
 ///
-/// Returns the failure that may pass, which ends the round.
+/// Returns a transient failure, which ends the round.
 pub fn taken(ended: Result<()>) -> Result<Acted> {
     match ended {
         Ok(()) => Ok(Acted::Observe),
@@ -128,13 +130,13 @@ pub fn taken(ended: Result<()>) -> Result<Acted> {
     }
 }
 
-/// Switches the host toward what `declaration` states of it on `platform`, until the round has
-/// no step to take.
+/// Switches the host on `platform` toward the configuration `declaration` specifies for it,
+/// until the round has no step to take.
 ///
-/// Each time, it reads the host's links, what its switch is toward and the stage it has reached;
-/// observes the host through `platform` where the target states a system; and takes the step a
-/// pure function of what it read and observed returns. Each switch it publishes is conditional
-/// on the host's newest it folded.
+/// Each iteration reads the host's links, the target of its switch and the stage reached;
+/// observes the host through `platform` if the target has a system; and takes the step returned
+/// by a pure function of what it read and observed. Each switch it publishes is conditional on
+/// the host's newest switch in the fold.
 ///
 /// # Errors
 ///
@@ -186,10 +188,10 @@ pub async fn switch<P: Platform>(mut platform: P, declaration: &Declaration) -> 
     }
 }
 
-/// The system profile: the system the host boots.
+/// The system profile, which names the system the host boots.
 pub const PROFILE: &str = "/nix/var/nix/profiles/system";
 
-/// The link to the system the host runs, which activation writes.
+/// The link to the system the host runs, written by activation.
 pub const CURRENT: &str = "/run/current-system";
 
 /// The program that resolves links.
@@ -198,23 +200,25 @@ pub const READLINK: &str = "readlink";
 /// The program that sets a profile.
 const NIX_ENV: &str = "nix-env";
 
-/// The prefix of the links of [`store::ROOTS`] that root a host's apps.
+/// The prefix of the links in [`store::ROOTS`] that are roots for a host's apps.
 const APPS: &str = "app";
 
-/// What a host's switch is toward: a declaration's serial, and the system it states.
+/// The target of a host's switch: a declaration's serial, and the system it configures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Target {
     /// The serial.
     serial: u64,
-    /// The system; `None` where the declaration states none, and the host runs its image.
+    /// The system; `None` if the declaration configures none and the host runs its image.
     system: Option<StorePath>,
 }
 
-/// Returns what `host` switches toward, given `declaration`, the host's newest switch `last`,
-/// and `links`, the systems the host runs and boots: an older switch past its fetch that has not
-/// ended; else the declaration, where a switch of its serial is due, or where one ended `Ok` and
-/// the host neither runs nor boots its system, as a machine made again runs its image. `None`
-/// where none is.
+/// Returns the target of `host`'s switch, given `declaration`, the host's newest switch `last`,
+/// and `links`, the systems the host runs and boots.
+///
+/// The target is an older switch that is past its fetch and has not ended. Otherwise it is the
+/// declaration, if a switch at its serial is due, or if one ended `Ok` but the host neither runs
+/// nor boots its system, as when a recreated machine runs its image. Returns `None` if there is
+/// no target.
 fn target(
     declaration: &Declaration,
     host: &str,
@@ -241,8 +245,8 @@ fn target(
     }
 }
 
-/// Returns whether `last` ended `Ok` toward `target`'s serial while the host neither runs nor
-/// boots `target`'s system: its switch is to be taken again.
+/// Returns whether `last` ended `Ok` at the serial of `target` while the host neither runs nor
+/// boots the system of `target`, in which case the switch must be performed again.
 fn undone(target: &Target, last: Option<&Switch>, links: &Links) -> bool {
     let ended = last.is_some_and(|last| {
         last.serial == target.serial && matches!(last.stage, Stage::Done(Ok(())))
@@ -251,7 +255,7 @@ fn undone(target: &Target, last: Option<&Switch>, links: &Links) -> bool {
     ended && target.system.as_ref().is_some_and(|system| !held(system))
 }
 
-/// Returns whether `switch` has changed what the host runs or boots and has not ended.
+/// Returns whether `switch` has changed the system the host runs or boots and has not ended.
 fn changing(switch: &Switch) -> bool {
     matches!(
         switch.stage,
@@ -259,8 +263,9 @@ fn changing(switch: &Switch) -> bool {
     )
 }
 
-/// Returns the stage of the host's switch toward `target`, where its newest switch `last` is of
-/// its serial and is not to be taken again ([`target`]); `None` where none has begun.
+/// Returns the stage of the host's switch toward `target`, if the host's newest switch `last` is
+/// at the target's serial and need not be performed again ([`target`]). Returns `None` if no
+/// switch has begun.
 fn stage<'a>(target: &Target, last: Option<&'a Switch>, links: &Links) -> Option<&'a Stage> {
     if undone(target, last, links) {
         return None;
@@ -269,8 +274,8 @@ fn stage<'a>(target: &Target, last: Option<&'a Switch>, links: &Links) -> Option
         .map(|switch| &switch.stage)
 }
 
-/// Fetches what `declaration` places on `host`, as [`store::fetch`] does, and roots each of its
-/// apps under [`APPS`], each other app's link removed.
+/// Fetches the paths `declaration` assigns to `host` with [`store::fetch`], adds a root under
+/// [`APPS`] for each of the host's apps, and removes the links of all other apps.
 ///
 /// # Errors
 ///
@@ -291,7 +296,7 @@ async fn fetch(declaration: &Declaration, host: &str) -> Result<()> {
     store::keep(APPS, &apps).await
 }
 
-/// Returns the command that sets the system profile to `system`, which the store holds.
+/// Returns the command that sets the system profile to `system`, which must be in the store.
 pub fn set_profile(system: &StorePath) -> Command {
     Command::new(
         NIX_ENV,
@@ -299,25 +304,25 @@ pub fn set_profile(system: &StorePath) -> Command {
     )
 }
 
-/// Returns the command that prints the system the host runs and the one its profile names, each
-/// link resolved whole, one per line.
+/// Returns the command that prints the system the host runs and the system its profile names,
+/// one per line, with each link fully resolved.
 fn links() -> Command {
     Command::new(READLINK, ["-f", CURRENT, PROFILE].map(str::to_owned))
 }
 
-/// The systems a host's links name.
+/// The systems named by a host's links.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Links {
-    /// The system the host runs: [`CURRENT`].
+    /// The system the host runs ([`CURRENT`]).
     pub current: StorePath,
-    /// The system the profile names, which the host boots: [`PROFILE`].
+    /// The system the profile names, which the host boots ([`PROFILE`]).
     pub profile: StorePath,
 }
 
 impl FromStr for Links {
     type Err = Error;
 
-    /// Parses what [`links`] prints.
+    /// Parses the output of [`links`].
     fn from_str(s: &str) -> Result<Links> {
         let invalid = || Error::Invalid {
             what: "links",
@@ -336,15 +341,15 @@ impl Links {
     ///
     /// # Errors
     ///
-    /// Returns the error of running [`links`], and [`Error::Invalid`] where it prints other than
-    /// two store paths.
+    /// Returns the error of running [`links`], and [`Error::Invalid`] if its output is not
+    /// exactly two store paths.
     async fn read() -> Result<Links> {
         String::from_utf8_lossy(&Process::start(links()).await?.output().await?).parse()
     }
 }
 
-/// The host's switches on `locket:switch@3`, folded as they change: its newest, which the next
-/// switch published is conditional on.
+/// The host's switches on `locket:switch@3`, folded as they change. The fold keeps the host's
+/// newest switch, on which the next published switch is conditional.
 #[derive(Debug)]
 struct Switches {
     host: Name,
@@ -352,11 +357,11 @@ struct Switches {
 }
 
 impl Switches {
-    /// Subscribes to the switches of `host`, and folds them as they stand.
+    /// Subscribes to the switches of `host`, and folds their current state.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Locket`] where the log cannot answer, or the component is not granted to
+    /// Returns [`Error::Locket`] if the log cannot respond, or the component has no grant to
     /// read `locket:switch@3`.
     async fn read(host: &Name) -> Result<Switches> {
         Ok(Switches {
@@ -365,20 +370,20 @@ impl Switches {
         })
     }
 
-    /// Returns the host's newest switch; `None` where it has none.
+    /// Returns the host's newest switch, or `None` if it has none.
     fn last(&self) -> Option<&Switch> {
         let newest = self.followed.table().get(self.host.as_str());
         newest.and_then(|event| event.value.as_ref())
     }
 
-    /// Publishes the switch toward `target` at `stage`, where the host's newest switch is
-    /// [`last`](Switches::last), and returns whether it was. `last` is then the switch published,
-    /// or, after a conflict, the host's newest as it is read again.
+    /// Publishes the switch toward `target` at `stage`, conditional on the host's newest switch
+    /// being [`last`](Switches::last), and returns whether it was published. Afterwards, `last`
+    /// is the published switch or, after a conflict, the host's newest switch as read again.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Locket`] where the log cannot take it: a `log` host is unreachable, or
-    /// the component is not granted to write `locket:switch@3`.
+    /// Returns [`Error::Locket`] if the log cannot accept it because a `log` host is unreachable,
+    /// or the component has no grant to write `locket:switch@3`.
     async fn publish(&mut self, target: &Target, stage: Stage) -> Result<bool> {
         let switch = Switch {
             host: self.host.clone(),
@@ -403,7 +408,7 @@ mod tests {
 
     use super::*;
 
-    /// A platform whose one step is its own.
+    /// A platform whose only step is its own platform-specific step.
     struct Own;
 
     impl Platform for Own {

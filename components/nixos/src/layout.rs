@@ -1,81 +1,81 @@
-//! [`Layout`]: what a NixOS system boots and mounts, as its toplevel states them in NixOS's own
-//! files: the bootspec [`BOOTSPEC`] and the fstab [`FSTAB`].
+//! [`Layout`]: what a NixOS system boots and mounts, as declared in its toplevel by NixOS's own
+//! files, the bootspec [`BOOTSPEC`] and the fstab [`FSTAB`].
 //!
-//! A system whose layout [`reboots`](Layout::reboots) against the running one's is booted into:
-//! `switch-to-configuration` loads no Linux or initrd, and a filesystem in use that the new system
-//! drops or changes does not stop.
+//! A system whose layout [`reboots`](Layout::reboots) relative to the running system's layout is
+//! switched to by rebooting, because `switch-to-configuration` does not load a new Linux kernel or
+//! initrd, and does not stop a filesystem in use that the new system removes or changes.
 
 use std::collections::BTreeMap;
 
 use nix_store::{Error, Result};
 use serde::Deserialize;
 
-/// The file of a system's toplevel that states what it boots: its bootspec (RFC 0125).
+/// The file in a system's toplevel that declares what it boots: its bootspec (RFC 0125).
 pub(crate) const BOOTSPEC: &str = "boot.json";
 
-/// The file of a system's toplevel that states what it mounts.
+/// The file in a system's toplevel that declares what it mounts.
 pub(crate) const FSTAB: &str = "etc/fstab";
 
-/// What a system boots, and what it mounts by mount point; each is empty where its toplevel does
-/// not state it.
+/// What a system boots, and what it mounts, keyed by mount point. Each is empty if the toplevel
+/// does not declare it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Layout {
     /// What the system boots.
     pub(crate) boot: Option<Boot>,
-    /// Each filesystem of the system's fstab, by its mount point.
+    /// The filesystems in the system's fstab, keyed by mount point.
     pub(crate) mounts: BTreeMap<String, Mount>,
 }
 
-/// What a system boots, as its bootspec's `org.nixos.bootspec.v1` states it: Linux's image,
-/// the initrd, and Linux's command line.
+/// What a system boots, as declared by `org.nixos.bootspec.v1` in its bootspec: the Linux image,
+/// the initrd, and the Linux command line.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Boot {
-    /// Linux's image.
+    /// The Linux image.
     pub(crate) kernel: String,
-    /// The initrd; none where the system boots without one.
+    /// The initrd, or `None` if the system boots without one.
     #[serde(default)]
     pub(crate) initrd: Option<String>,
-    /// Linux's command line, a parameter at a time.
+    /// The Linux command line, one parameter per element.
     pub(crate) kernel_params: Vec<String>,
 }
 
-/// A system's bootspec, of which [`Boot`] is read.
+/// A system's bootspec, from which [`Boot`] is read.
 #[derive(Deserialize)]
 struct Bootspec {
     #[serde(rename = "org.nixos.bootspec.v1")]
     v1: Boot,
 }
 
-/// A mount: what is mounted, its type, and its options, comma-separated, as a line of the fstab
-/// states them.
+/// A mount, as declared by a line of the fstab: what is mounted, its type, and its
+/// comma-separated options.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Mount {
-    /// The device or the directory mounted.
+    /// The device or directory that is mounted.
     pub(crate) what: String,
-    /// The filesystem's type, `none` for a bind.
+    /// The filesystem type, `none` for a bind mount.
     pub(crate) kind: String,
     /// The mount's options.
     pub(crate) options: String,
 }
 
 impl Layout {
-    /// Returns the layout a toplevel's `bootspec` ([`BOOTSPEC`]) and `fstab` ([`FSTAB`]) state;
-    /// a file `None` states none of the layout.
+    /// Returns the layout declared by a toplevel's `bootspec` ([`BOOTSPEC`]) and `fstab`
+    /// ([`FSTAB`]). A file that is `None` contributes nothing to the layout.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Invalid`] where `bootspec` is no bootspec, or a line of `fstab` states
-    /// fewer than a mount's three fields.
+    /// Returns [`Error::Invalid`] if `bootspec` is not a valid bootspec, or if a line of `fstab`
+    /// has fewer than the three fields a mount requires.
     pub(crate) fn read(bootspec: Option<&[u8]>, fstab: Option<&[u8]>) -> Result<Layout> {
         let boot = bootspec.map(boot).transpose()?;
         let mounts = fstab.map(mounts).transpose()?.unwrap_or_default();
         Ok(Layout { boot, mounts })
     }
 
-    /// Returns whether the running system `self` reaches `to` only by a reboot: `to` boots
-    /// another Linux, initrd or command line, or drops or changes a mount of `self`. A `to` that
-    /// states no boot or no mounts changes none of it.
+    /// Returns whether switching from the running system `self` to `to` requires a reboot: if
+    /// `to` boots a different Linux image, initrd or command line, or removes or changes a mount
+    /// of `self`. If `to` declares no boot or no mounts, that part is treated as unchanged.
     pub(crate) fn reboots(&self, to: &Layout) -> bool {
         let boots = to.boot.is_some() && self.boot != to.boot;
         let mounts = !to.mounts.is_empty()
@@ -84,7 +84,7 @@ impl Layout {
     }
 }
 
-/// Returns what the bootspec `json` states a system boots.
+/// Returns what a system boots, as declared by the bootspec `json`.
 fn boot(json: &[u8]) -> Result<Boot> {
     let invalid = || Error::Invalid {
         what: BOOTSPEC,
@@ -95,8 +95,8 @@ fn boot(json: &[u8]) -> Result<Boot> {
         .map_err(|_| invalid())
 }
 
-/// Returns each mount the fstab `fstab` states, by its mount point: a line's device, mount point,
-/// type and options, a comment or an empty line stating none.
+/// Returns each mount declared in `fstab`, keyed by mount point. Each line contains a device,
+/// mount point, type and options; comments and empty lines are ignored.
 fn mounts(fstab: &[u8]) -> Result<BTreeMap<String, Mount>> {
     let fstab = String::from_utf8_lossy(fstab);
     let lines = fstab.lines().map(str::trim);

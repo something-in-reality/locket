@@ -1,5 +1,5 @@
-//! The fixture locket of `nix/checks/fixture` as a deploy reads it, which the tests of each
-//! module state their rules over.
+//! The fixture locket of `nix/checks/fixture` as a deploy reads it. The tests of each module
+//! check their rules against it.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -12,11 +12,11 @@ use wit_parser::{Resolve, WorldItem, WorldKey};
 
 use crate::*;
 
-/// What nix prints of the fixture locket.
+/// The output of nix for the fixture locket.
 pub(crate) const PRINTED: &str = include_str!("../../../nix/checks/fixture/locket.json");
 
-/// The sealed files the fixture's hosts read, each where its owner or a part of its host holds
-/// it: the fixture's modules and users state them, and its directory holds none.
+/// The sealed files the fixture's hosts read, each in the directory of its owner or of a part of
+/// its host. The fixture's modules and users declare them, but its directory contains none.
 pub(crate) const SEALED: [&str; 4] = [
     "modules/base/host/secrets/sync-key.secret",
     "modules/mail/server/secrets/backup-key.secret",
@@ -24,20 +24,21 @@ pub(crate) const SEALED: [&str; 4] = [
     "users/alice/secrets/token.secret",
 ];
 
-/// The accounts: Cloudflare's zone `example.org`, and Google Cloud's `acme`, which holds
-/// exeter's bucket `backup`, as the fixture's module `mail` states it.
+/// The accounts: Cloudflare's zone `example.org`, and Google Cloud's `acme`, which contains
+/// exeter's bucket `backup` as the fixture's module `mail` configures it.
 pub(crate) const ACCOUNTS: [(&str, &str); 2] = [
     ("accounts/cloudflare/example.org.toml", ""),
     ("accounts/google-cloud/acme.toml", ""),
 ];
 
-/// The fixture locket's name, `[locket] name` of its `locket.toml`.
+/// The fixture locket's name, from `[locket] name` in its `locket.toml`.
 pub(crate) const FIXTURE: Name = Name::from_static("fixture");
 
-/// The hostname of the relay the starter states for the fixture, which issues its tokens.
+/// The hostname of the relay that the starter configures for the fixture, which issues its
+/// tokens.
 pub(crate) const RELAY: &str = "relay.example.org";
 
-/// The fixture's host of the log, the objects and the edge.
+/// The fixture's host for the log, the objects and the edge.
 pub(crate) const EXETER: Name = Name::from_static("exeter");
 
 /// The fixture's builder.
@@ -65,13 +66,13 @@ pub(crate) const HYPERVISOR: Name = Name::from_static("hypervisor");
 
 /// The fixture locket as a deploy reads it.
 pub(crate) struct Fixture {
-    /// What nix prints of it.
+    /// The output of nix for the fixture.
     pub(crate) printed: Printed,
-    /// Its files.
+    /// The fixture's files.
     pub(crate) files: Files,
-    /// What each component of the release states.
+    /// The settings of each component of the release.
     pub(crate) release: BTreeMap<Name, Stated>,
-    /// Its hosts and its app as nix evaluates them.
+    /// The fixture's hosts and app as nix evaluates them.
     pub(crate) evaluated: Evaluated,
     /// Each host's credential under the root seed of the simulation of seed 0.
     pub(crate) keys: Keys,
@@ -130,7 +131,7 @@ impl Fixture {
         self.files.lockets.get_mut(&FIXTURE).expect("the fixture")
     }
 
-    /// Returns `host` as the fixture's file states it.
+    /// Returns `host` as the fixture's file declares it.
     pub(crate) fn host(&mut self, host: &Name) -> &mut Host {
         self.locket()
             .hosts
@@ -152,13 +153,13 @@ impl Fixture {
         Manifest::new(&self.files, locket, &self.release, &self.evaluated)
     }
 
-    /// Returns the declaration the fixture states.
+    /// Returns the declaration computed from the fixture.
     pub(crate) fn declare(&self) -> Result<Declared, Error> {
         self.manifest().declare(&self.keys)
     }
 }
 
-/// Returns what each component of `components/` states: its `component.toml`, and its world.
+/// Returns the settings of each component in `components/`: its `component.toml` and its world.
 fn release() -> BTreeMap<Name, Stated> {
     let components = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../components");
     let directories = std::fs::read_dir(components).expect("the release's components");
@@ -178,8 +179,8 @@ fn release() -> BTreeMap<Name, Stated> {
         .collect()
 }
 
-/// Returns the world the `world.wit` in `directory` states, as the command's `release::world`
-/// resolves it: each import of an interface with a function, and each export.
+/// Returns the world declared by the `world.wit` in `directory`, resolved as the command's
+/// `release::world` resolves it: each imported interface that has a function, and each export.
 fn world(directory: &Path) -> World {
     let mut resolve = Resolve::default();
     let (package, _) = resolve.push_dir(directory).expect("the world resolves");

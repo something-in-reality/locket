@@ -1,37 +1,41 @@
-//! What a NixOS host does next toward a system: a pure function of the stage of the host's switch
-//! to it and of what is observed of the host.
+//! The next step a NixOS host takes toward a system, as a pure function of the stage of the
+//! host's switch to that system and of the observed state of the host.
 //!
-//! A switch is tried, confirmed by the log's acknowledgement of `Confirming` while the host runs
-//! the system, and reverted where it is not confirmed: in place by a transient timer, and booted
-//! by systemd-boot's boot counting, each entry the profile installs counted for one boot.
+//! A switch is tried, confirmed when the log acknowledges `Confirming` while the host is running
+//! the system, and reverted if it is not confirmed. An in-place switch is reverted by a transient
+//! timer; a switch by reboot is reverted by systemd-boot's boot counting, with each entry the
+//! profile installs counted for one boot.
 //!
-//! 1. `Fetching`: what the host holds is fetched, its system among it. A host that then runs the
-//!    system publishes the switch's success. A system that
-//!    changes Linux or a filesystem ([`reboots`](Observed::reboots)) is booted into:
-//!    `Rebooting` is published with the boot id the host reboots from, the profile set, the
-//!    system's counted boot entry installed, and the host rebooted. Any other system is tried in
+//! 1. `Fetching`: everything the host needs, including its system, is fetched. If the host is
+//!    then running the system, the switch's success is published. A system that
+//!    changes Linux or a filesystem ([`reboots`](Observed::reboots)) is switched to by rebooting:
+//!    `Rebooting` is published with the boot id the host reboots from, the profile is set, the
+//!    system's counted boot entry is installed, and the host reboots. Any other system is tried in
 //!    place: the transient timer [`TIMER`] is started, whose service [`REVERT`] activates the
-//!    system the profile names after the [`ConfirmTimeout`], and `Switching` is published.
+//!    system the profile points to after the [`ConfirmTimeout`], and `Switching` is published.
 //! 2. `Switching`: the system is activated with `switch-to-configuration test` in the transient
-//!    unit [`ACTIVATION`], which a restart of the kernel leaves running. An activation that fails
-//!    is reverted at once. Once the host runs the system, `Confirming` is published.
-//! 3. `Rebooting`: under the same boot id the reboot has not happened, and is done again. Under
-//!    another, the host runs the system, and `Confirming` is published; or its boot fell back,
-//!    as boot counting does for a boot never confirmed, and the profile is set back to the system
-//!    the host runs before the switch's failure is published.
-//! 4. `Confirming`: in place, the rollback's timer is stopped, the profile set, the boot entry
-//!    installed, and the switch's success published; booted, the success is published.
+//!    unit [`ACTIVATION`], which keeps running if the kernel restarts. A failed activation is
+//!    reverted immediately. Once the host is running the system, `Confirming` is published.
+//! 3. `Rebooting`: if the boot id is unchanged, the reboot has not happened, and it is performed
+//!    again. If the boot id has changed, either the host is running the system and `Confirming`
+//!    is published, or the boot fell back (as boot counting does for a boot that is never
+//!    confirmed), and the profile is set back to the running system before the switch's failure
+//!    is published.
+//! 4. `Confirming`: for an in-place switch, the rollback's timer is stopped, the profile is set,
+//!    the boot entry is installed, and the switch's success is published. For a switch by reboot,
+//!    the success is published.
 //!
-//! A counted boot that is not yet confirmed is confirmed first, in every round: [`CONFIRMED`] is
-//! started, which `locket-boot-check.service` waits for before `boot-complete.target`, after which
-//! systemd blesses the boot. Unconfirmed within its period, the check fails and the host reboots,
-//! and systemd-boot falls back to the entry before. The boot of a system a switch has booted into
-//! is confirmed once the log has acknowledged `Confirming`; any other counted boot, as a host's
-//! first boot of a system it was switched to in place, once a round has read the log.
+//! In every round, a counted boot that is not yet confirmed is confirmed first: [`CONFIRMED`] is
+//! started. `locket-boot-check.service` waits for it before `boot-complete.target`, after which
+//! systemd marks the boot as good. If it is not confirmed within its period, the check fails, the
+//! host reboots, and systemd-boot falls back to the previous entry. The boot into a system that a
+//! switch rebooted into is confirmed once the log has acknowledged `Confirming`. Any other counted
+//! boot, such as a host's first boot of a system it switched to in place, is confirmed once a
+//! round has read the log.
 //!
-//! Each step is taken from what is observed, so a component restarted at any step resumes there.
-//! A switch begins `Fetching`, as the host fetches what the declaration places on it whether or
-//! not its system changes.
+//! Each step is computed from the observed state, so a component restarted at any step resumes
+//! there. A switch starts in `Fetching`, because the host fetches what the declaration installs on
+//! it whether or not its system changes.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -41,7 +45,7 @@ use locket::schema::nix::{Stage, StorePath, SwitchError};
 use nix_store::Error;
 use nix_store::system::Step;
 
-/// The transient unit of the rollback: its timer, and the service the timer starts, which reverts.
+/// The transient unit of the rollback: its timer, and the service the timer starts to revert.
 pub(crate) const ROLLBACK: &str = "locket-rollback";
 
 /// The transient unit that activates the system under the rollback.
@@ -50,20 +54,20 @@ pub(crate) const SWITCH: &str = "locket-switch";
 /// The rollback's timer.
 pub(crate) const TIMER: &str = "locket-rollback.timer";
 
-/// The rollback's service, which activates the system the profile names.
+/// The rollback's service, which activates the system the profile points to.
 pub(crate) const REVERT: &str = "locket-rollback.service";
 
 /// The service that activates the system under the rollback.
 pub(crate) const ACTIVATION: &str = "locket-switch.service";
 
-/// The service whose start confirms a counted boot, which the host's module states.
+/// The service that confirms a counted boot when started; the host's module declares it.
 pub(crate) const CONFIRMED: &str = "locket-confirmed.service";
 
-/// The setting that holds the [`ConfirmTimeout`], in seconds. The host's module reads it as the
-/// longest `locket-boot-check.service` waits for a counted boot's confirmation.
+/// The setting that contains the [`ConfirmTimeout`], in seconds. The host's module uses it as the
+/// maximum time `locket-boot-check.service` waits for a counted boot to be confirmed.
 pub(crate) const CONFIRM_TIMEOUT: &str = "confirm-timeout";
 
-/// How long a switch, in place or booted, waits for its confirmation before it reverts.
+/// How long a switch, in place or by reboot, waits for confirmation before it reverts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ConfirmTimeout(pub(crate) Duration);
 
@@ -84,25 +88,25 @@ pub(crate) enum Unit {
     /// Not running: inactive, or not loaded.
     #[default]
     Inactive,
-    /// Running, starting or stopping; a timer waiting to elapse.
+    /// Running, starting or stopping, or a timer waiting to elapse.
     Active,
-    /// Failed, with why: the last lines it wrote, or systemd's result.
+    /// Failed. Contains the reason: the last lines it wrote, or systemd's result.
     Failed(String),
 }
 
-/// A unit as `systemctl show` describes it.
+/// A unit as described by `systemctl show`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Shown {
-    /// Its state, with systemd's result where it failed: `exit-code`, `signal`, `timeout`.
+    /// Its state, with systemd's result if it failed, such as `exit-code`, `signal` or `timeout`.
     pub(crate) unit: Unit,
-    /// The id of its newest invocation, which its lines in the journal carry.
+    /// The id of its newest invocation, which tags its lines in the journal.
     pub(crate) invocation: Option<String>,
 }
 
-/// The assessment of the boot the host runs, as `systemd-bless-boot status` prints it.
+/// The assessment of the host's current boot, as printed by `systemd-bless-boot status`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Assessment {
-    /// No boot counting is in effect: the entry booted carries no counter.
+    /// No boot counting is in effect: the booted entry has no counter.
     #[default]
     Clean,
     /// The boot is counted and not yet marked good or bad.
@@ -111,14 +115,14 @@ pub(crate) enum Assessment {
     Good,
     /// The boot was marked bad.
     Bad,
-    /// The entry booted had no tries left.
+    /// The booted entry had no tries left.
     Dirty,
 }
 
 impl FromStr for Assessment {
     type Err = Error;
 
-    /// Parses what `systemd-bless-boot status` prints.
+    /// Parses the output of `systemd-bless-boot status`.
     fn from_str(s: &str) -> Result<Assessment, Error> {
         match s.trim() {
             "clean" => Ok(Assessment::Clean),
@@ -134,19 +138,19 @@ impl FromStr for Assessment {
     }
 }
 
-/// What a round observes of the host.
+/// The state of the host that a round observes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Observed {
-    /// The system the host runs.
+    /// The system the host is running.
     pub(crate) current: StorePath,
-    /// The system the profile names, which the host boots.
+    /// The system the profile points to, which the host boots.
     pub(crate) profile: StorePath,
-    /// The boot the host runs: Linux's `/proc/sys/kernel/random/boot_id`.
+    /// The id of the host's current boot, from Linux's `/proc/sys/kernel/random/boot_id`.
     pub(crate) boot_id: String,
-    /// Whether the store holds the system switched to and its closure, as fetched this round.
+    /// Whether the store contains the target system and its closure, fetched in this round.
     pub(crate) fetched: bool,
-    /// Whether the system switched to boots another kernel, initrd or command line than the one
-    /// the host runs, or drops or changes a mount of it.
+    /// Whether the target system boots a different kernel, initrd or command line from the
+    /// running system, or removes or changes one of its mounts.
     pub(crate) reboots: bool,
     /// The rollback's timer.
     pub(crate) timer: Unit,
@@ -154,53 +158,53 @@ pub(crate) struct Observed {
     pub(crate) revert: Unit,
     /// The service that activates the system under the rollback.
     pub(crate) activation: Unit,
-    /// The assessment of the boot the host runs.
+    /// The assessment of the host's current boot.
     pub(crate) boot: Assessment,
-    /// The service whose start confirms a counted boot, [`CONFIRMED`].
+    /// The service that confirms a counted boot when started, [`CONFIRMED`].
     pub(crate) confirmed: Unit,
 }
 
-/// A step of a NixOS host's own.
+/// A step specific to a NixOS host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Act {
-    /// Resets these units, which an earlier switch left failed.
+    /// Resets these units, which an earlier switch left in the failed state.
     Reset(Vec<&'static str>),
     /// Starts the rollback's timer.
     Try,
     /// Activates the system in [`ACTIVATION`].
     Activate(StorePath),
-    /// Reverts now: starts the rollback's service and stops its timer.
+    /// Reverts immediately: starts the rollback's service and stops its timer.
     Revert,
     /// Stops the rollback's timer, so the switch no longer reverts.
     Stop,
-    /// Confirms the counted boot the host runs: starts [`CONFIRMED`].
+    /// Confirms the host's current counted boot by starting [`CONFIRMED`].
     Confirm,
     /// Sets the profile to `system` and installs its boot entry, then publishes the switch's
-    /// success; where either fails, sets the profile back to `previous` and activates it.
+    /// success. If either fails, sets the profile back to `previous` and activates it.
     Commit {
-        /// The system switched to.
+        /// The target system.
         system: StorePath,
-        /// The system the profile names.
+        /// The system the profile points to.
         previous: StorePath,
     },
-    /// Sets the profile to `system`, installs its counted boot entry and reboots; where any
+    /// Sets the profile to `system`, installs its counted boot entry and reboots. If any of these
     /// fails, sets the profile back to `previous`.
     Boot {
-        /// The system switched to.
+        /// The target system.
         system: StorePath,
-        /// The system the profile names.
+        /// The system the profile points to.
         previous: StorePath,
     },
-    /// Sets the profile back to `current`, the system the host runs, whose boot fell back, and
-    /// installs its boot entry.
+    /// Sets the profile back to `current`, the system the host is running after its boot fell
+    /// back, and installs its boot entry.
     Restore {
-        /// The system the host runs.
+        /// The system the host is running.
         current: StorePath,
     },
 }
 
-/// Returns what the host does next toward `target`, given the stage of its switch to it, `None`
-/// where none has begun, and what is observed of the host.
+/// Returns the next step the host takes toward `target`, given the stage of its switch to it
+/// (`None` if no switch has started) and the observed state of the host.
 pub(crate) fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step<Act> {
     let running = observed.current == *target;
     let booted_into = running && matches!(stage, Some(Stage::Rebooting { .. }));
@@ -249,8 +253,8 @@ fn fetching(observed: &Observed, running: bool) -> Step<Act> {
     }
 }
 
-/// Returns the step of a switch whose system `target` the host reboots into from the boot
-/// `boot_id`.
+/// Returns the step of a switch in which the host reboots from the boot `boot_id` into the
+/// system `target`.
 fn rebooting(target: &StorePath, observed: &Observed, running: bool, boot_id: &str) -> Step<Act> {
     if observed.boot_id == boot_id {
         Step::Act(Act::Boot {
@@ -297,7 +301,8 @@ fn switching(target: &StorePath, observed: &Observed, running: bool) -> Step<Act
     }
 }
 
-/// Returns the step of a switch to `target` the log has acknowledged the host running.
+/// Returns the step of a switch to `target` after the log has acknowledged that the host is
+/// running it.
 fn confirming(target: &StorePath, observed: &Observed, running: bool) -> Step<Act> {
     if let Unit::Failed(why) = &observed.revert {
         return done(Err(SwitchError::Revert {
@@ -321,8 +326,8 @@ fn done(outcome: Result<(), SwitchError>) -> Step<Act> {
     Step::Publish(Stage::Done(outcome))
 }
 
-/// Returns the step that publishes the switch's failure `error`, or the revert's where it failed
-/// too.
+/// Returns the step that publishes the switch's failure `error`, or the revert's failure if the
+/// revert also failed.
 fn failed(error: SwitchError, revert: &Unit) -> Step<Act> {
     match revert {
         Unit::Failed(why) => done(Err(SwitchError::Revert {
@@ -332,8 +337,8 @@ fn failed(error: SwitchError, revert: &Unit) -> Step<Act> {
     }
 }
 
-/// Returns each unit `systemctl show --property=Id,ActiveState,Result,InvocationID` describes in
-/// `shown`, by its name.
+/// Returns each unit described in `shown`, the output of
+/// `systemctl show --property=Id,ActiveState,Result,InvocationID`, keyed by name.
 pub(crate) fn units(shown: &str) -> BTreeMap<String, Shown> {
     let shown = shown.split("\n\n").filter_map(|block| {
         let property = |name: &str| {
@@ -361,16 +366,16 @@ mod tests {
 
     use super::*;
 
-    /// The boot the host runs as each round begins.
+    /// The id of the host's boot at the start of each round.
     const BOOT: &str = "boot-1";
 
-    /// Returns the system switched to.
+    /// Returns the target system.
     fn new() -> StorePath {
         path("system-new")
     }
 
-    /// Returns what a round observes of a host that runs and boots `system-old`, holds the
-    /// system switched to, and runs no unit of a switch, in a boot not counted.
+    /// Returns the observed state of a host that runs and boots `system-old`, has the target
+    /// system in its store, and is running none of a switch's units, in an uncounted boot.
     fn observed() -> Observed {
         Observed {
             current: path("system-old"),

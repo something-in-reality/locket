@@ -1,26 +1,26 @@
-//! A locket's files as types, and the declaration they state.
+//! Types for a locket's files, and the declaration computed from them.
 //!
-//! Nix reads the locket's files once: the attribute `locket` of the locket's flake ([`Printed`])
-//! holds each locket's file as nix read it, and each host as its configuration evaluates. The
-//! files ([`Files`]) are those lockets ([`Locket`]), the vendors' accounts under `accounts/`, and
-//! the names of the sealed files ([`SecretFile`]). Each component's `component.toml` is a
-//! [`Component`]. A vendor's account file is handed to its provider as it is: `manifest` knows no
-//! vendor. A host's system installs its [`HostFile`] of its locket, which the command reads on
-//! a machine that holds none of the files.
+//! Nix reads the locket's files once. The attribute `locket` of the locket's flake ([`Printed`])
+//! contains each locket's file as nix read it, and each host as its configuration evaluates. The
+//! files ([`Files`]) consist of those lockets ([`Locket`]), the vendors' accounts under
+//! `accounts/`, and the names of the sealed files ([`SecretFile`]). Each component's
+//! `component.toml` is parsed as a [`Component`]. A vendor's account file is passed to its
+//! provider unchanged, so `manifest` does not know about any vendor. A host's system installs the
+//! [`HostFile`] of its locket, which the command reads on a machine that has none of the files.
 //!
-//! The decisions are pure functions of the files and what was observed, each refusing with an
-//! [`Error`]:
+//! The decisions are pure functions of the files and the observed state, and each returns an
+//! [`Error`] on failure:
 //!
 //! - [`apps`]: each app of a locket, built on the first platform of a builder.
-//! - [`command`]: the components the command's own kernel runs.
-//! - [`Manifest`]: a locket's files as nix evaluated them, and what they state:
-//!   [`secrets`](Manifest::secrets), the sealed files each host reads, each the setting of the
-//!   component on it that places them, which the command seals to that host;
-//!   [`declare`](Manifest::declare), the [`Declaration`](schema::declaration::Declaration),
-//!   stated once: each host's system and each app as a store path and the derivation that makes
-//!   it, the machines each vendor must hold, and the [`Note`]s of the files; and
-//!   [`records`](Manifest::records), the DNS records of the hostnames, each by the vendor whose
-//!   zone holds it.
+//! - [`command`]: the components that the operator's kernel runs.
+//! - [`Manifest`]: a locket's files as nix evaluated them, with the values computed from them.
+//!   [`secrets`](Manifest::secrets) returns the sealed files each host reads, each as the setting
+//!   of the component on that host that places them; the command seals them to that host.
+//!   [`declare`](Manifest::declare) computes the
+//!   [`Declaration`](schema::declaration::Declaration) once, with each host's system and each app
+//!   as a store path and the derivation that builds it, the machines each vendor must provide,
+//!   and the [`Note`]s of the files. [`records`](Manifest::records) returns the DNS records of
+//!   the hostnames, each assigned to the vendor whose zone contains it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,8 +49,9 @@ pub use records::{Addressed, Pending};
 pub use secret::{SecretFile, SecretName, UserName};
 pub use secrets::{Note, Secret};
 
-/// The locket `locket` of `files`, its hosts and apps as nix evaluated them (`evaluated`), with
-/// what each component of locket's release states (`release`): the decisions its files state.
+/// The locket `locket` of `files`, with its hosts and apps as nix evaluated them (`evaluated`)
+/// and the settings of each component of locket's release (`release`). Its methods compute the
+/// decisions specified by the files.
 #[derive(Debug, Clone, Copy)]
 pub struct Manifest<'a> {
     files: &'a Files,
@@ -60,8 +61,8 @@ pub struct Manifest<'a> {
 }
 
 impl<'a> Manifest<'a> {
-    /// Returns the manifest of the locket `locket` of `files`, as `evaluated` states its hosts
-    /// and apps, with `release`, what each component of locket's release states.
+    /// Creates the manifest of the locket `locket` of `files`, with its hosts and apps from
+    /// `evaluated` and the settings of each component of locket's release from `release`.
     #[must_use]
     pub fn new(
         files: &'a Files,
@@ -82,29 +83,29 @@ impl<'a> Manifest<'a> {
     ///
     /// # Errors
     ///
-    /// Returns the refusals of the files' secrets.
+    /// Returns an error if the files' secrets are invalid.
     pub fn secrets(&self) -> Result<(Vec<Secret>, Vec<Note>), Error> {
         secrets::secrets(self.files, self.locket, self.release, self.evaluated)
     }
 
-    /// Returns the declaration the files state, with the machines and buckets each vendor must
-    /// hold, its hosts keyed by `keys`.
+    /// Returns the declaration specified by the files, with the machines and buckets each vendor
+    /// must provide, and its hosts keyed by `keys`.
     ///
     /// # Errors
     ///
-    /// Returns the refusal of what the files state that cannot be applied.
+    /// Returns an error if the files specify something that cannot be applied.
     pub fn declare(&self, keys: &Keys) -> Result<Declared, Error> {
         declare::declare(self.files, self.locket, self.release, self.evaluated, keys)
     }
 
-    /// Returns the DNS records of the hostnames, each pointing at each edge from the addresses
-    /// `addresses` holds of it; an edge `awaited` holds, whose addresses are not yet observed, is
+    /// Returns the DNS records of the hostnames, each pointing at each edge's addresses in
+    /// `addresses`. A record for an edge in `awaited`, whose addresses are not yet observed, is
     /// pending.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unaddressed`] for a name no edge has a public address of or is awaited,
-    /// and [`Error::Unzoned`] for a record no zone holds.
+    /// Returns [`Error::Unaddressed`] for a name with no edge that has a public address or is
+    /// awaited, and [`Error::Unzoned`] for a record that no zone contains.
     pub fn records(
         &self,
         addresses: &BTreeMap<Name, Vec<String>>,
@@ -146,7 +147,7 @@ fn json<T: DeserializeOwned>(value: &serde_json::Value, file: &str) -> Result<T,
         .map_err(|error| refused(file, error.path(), error.inner().to_string()))
 }
 
-/// Returns the refusal of the key at `path` of the file `file`, for `message`.
+/// Returns the error for the key at `path` in the file `file`, with `message`.
 fn refused(file: &str, path: &serde_path_to_error::Path, message: String) -> Error {
     let path = path.to_string();
     Error::Value {

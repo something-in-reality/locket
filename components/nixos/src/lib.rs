@@ -1,17 +1,17 @@
-//! `nixos`: switches a NixOS host to the system the declaration states, with a rollback that
-//! reverts a switch not confirmed, and confirms each counted boot of the host.
+//! `nixos`: switches a NixOS host to the system configured in the declaration, with a rollback
+//! that reverts an unconfirmed switch, and confirms each counted boot of the host.
 //!
-//! Its `wasi:cli/run` subscribes to `locket:declaration@3` ([`nix_store::reconcile`]), and for
-//! each declaration that becomes the newest switches the host as [`system::switch`] does, on the
-//! platform [`Nixos`]. It observes the host: the systems its links name, its boot id and the
-//! assessment of its boot, the rollback's units and the one that confirms a counted boot, and
-//! the layouts of the system it runs and of the one switched to; takes the step [`switch::next`]
-//! returns through `proc`; and observes again, until there is none. A step that fails for good is
-//! the switch's failure, published with what the program wrote last. A switch first fetches what
-//! the declaration places on the host, from nix's substituters and then the builder: a fetch that
-//! may pass is taken again after a backoff, the switch still `Fetching`, and a builder's refusal
-//! ends it. A confirmation that fails ends the round and publishes nothing: the boot it would
-//! have confirmed falls back.
+//! Its `wasi:cli/run` subscribes to `locket:declaration@3` ([`nix_store::reconcile`]). For each
+//! declaration that becomes the newest, it switches the host with [`system::switch`] on the
+//! platform [`Nixos`]. It observes the host (the systems its links point to, its boot id and the
+//! assessment of its boot, the rollback's units and the unit that confirms a counted boot, and the
+//! layouts of the running system and the target system), performs the step returned by
+//! [`switch::next`] through `proc`, and observes again, until no step remains. A step that fails
+//! permanently fails the switch, which is published with the last output of the program. A switch
+//! first fetches what the declaration installs on the host, from nix's substituters and then the
+//! builder. A fetch that fails transiently is retried after a backoff, with the switch still
+//! `Fetching`, and a rejection from the builder ends the switch. A failed confirmation ends the
+//! round without publishing anything, so the boot it would have confirmed falls back.
 //!
 //! Its setting [`CONFIRM_TIMEOUT`] is the confirm timeout.
 
@@ -36,13 +36,13 @@ use crate::switch::{
     SWITCH, Shown, TIMER, Unit,
 };
 
-/// The directory of the store, which the component's grant reads.
+/// The directory of the store; the component's grant allows reading it.
 const STORE: &str = "/nix/store";
 
-/// The directory of Linux's random numbers, which the component's grant reads.
+/// The directory of Linux's random number interface; the component's grant allows reading it.
 const RANDOM: &str = "/proc/sys/kernel/random";
 
-/// The file of [`RANDOM`] that holds the boot's id.
+/// The file in [`RANDOM`] that contains the boot id.
 const BOOT_ID: &str = "boot_id";
 
 /// The component: it exports `wasi:cli/run`.
@@ -56,13 +56,13 @@ impl run::Guest for Component {
     }
 }
 
-/// Switches the host toward the system `declaration` states, until it has no step to take.
+/// Switches the host to the system configured in `declaration`, until no step remains.
 async fn round(declaration: Arc<Declaration>) -> Result<()> {
     let period: ConfirmTimeout = setting(CONFIRM_TIMEOUT)?;
     system::switch(Nixos { period }, &declaration).await
 }
 
-/// NixOS, as a round switches a host of it: under the rollback's [`ConfirmTimeout`].
+/// The NixOS platform used by a round to switch a host, with the rollback's [`ConfirmTimeout`].
 struct Nixos {
     /// How long a switch waits for its confirmation before it reverts.
     period: ConfirmTimeout,
@@ -114,13 +114,13 @@ impl Platform for Nixos {
     }
 }
 
-/// Runs `command` to its exit.
+/// Runs `command` until it exits.
 async fn ran(command: locket::proc::proc::Command) -> Result<()> {
     Process::start(command).await?.output().await?;
     Ok(())
 }
 
-/// Reverts now: starts the rollback's service, then stops its timer.
+/// Reverts immediately: starts the rollback's service, then stops its timer.
 async fn revert() -> Result<()> {
     for command in command::revert() {
         ran(command).await?;
@@ -140,14 +140,14 @@ async fn boot(target: &StorePath) -> Result<()> {
     ran(command::reboot()).await
 }
 
-/// Returns the outcome of a commit or a boot that ended `ended`. Where it failed for good, sets
-/// the profile back to `previous`, installs its boot entry, and where `activate`, activates it,
-/// each skipping `previous`'s checks; the outcome is then why it failed, and why that failed where
-/// it did.
+/// Returns the outcome of a commit or boot whose result is `ended`. If it failed permanently,
+/// sets the profile back to `previous`, installs its boot entry, and, if `activate` is true,
+/// activates it, skipping `previous`'s checks each time. The outcome is then the reason the commit
+/// or boot failed, or the reason the restore failed if it did.
 ///
 /// # Errors
 ///
-/// Returns the failure of `ended` that may pass.
+/// Returns the error of `ended` if it is transient.
 async fn undone(
     ended: Result<()>,
     previous: &StorePath,
@@ -173,9 +173,9 @@ async fn undone(
     }))
 }
 
-/// Observes the host: the systems its `links` name, its boot, the rollback's units and the one
-/// that confirms a counted boot, and whether `target` reboots; `fetched` is whether this round
-/// fetched what the host holds.
+/// Observes the host: the systems its `links` point to, its boot, the rollback's units and the
+/// unit that confirms a counted boot, and whether switching to `target` requires a reboot.
+/// `fetched` is whether this round fetched everything the host needs.
 async fn observe(target: &StorePath, links: Links, fetched: bool) -> Result<Observed> {
     let Links { current, profile } = links;
     let shown = Process::start(command::show()).await?.output().await?;
@@ -201,7 +201,8 @@ async fn observe(target: &StorePath, links: Links, fetched: bool) -> Result<Obse
     })
 }
 
-/// Returns the unit `shown`, failed with the last lines its invocation wrote where it wrote any.
+/// Returns the unit `shown`. A failed unit carries the last lines its invocation wrote, if it
+/// wrote any.
 async fn failure(shown: Shown) -> Result<Unit> {
     match shown {
         Shown {
@@ -219,8 +220,8 @@ async fn failure(shown: Shown) -> Result<Unit> {
     }
 }
 
-/// Returns whether the host reaches `target` from the system it runs only by a reboot, as their
-/// layouts state; a file the store lacks states none of a layout.
+/// Returns whether switching from the running system to `target` requires a reboot, according
+/// to their layouts. A layout file missing from the store contributes nothing to the layout.
 async fn reboots(target: &StorePath) -> Result<bool> {
     let files = Process::start(command::layouts(target))
         .await?
@@ -251,11 +252,11 @@ async fn reboots(target: &StorePath) -> Result<bool> {
     }
 }
 
-/// Returns the boot the host runs.
+/// Returns the id of the host's current boot.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Invalid`] where the kernel states none.
+/// Returns [`Error::Invalid`] if the kernel does not provide one.
 async fn boot_id() -> Result<String> {
     let read = locket::filesystem::read(RANDOM, BOOT_ID).await?;
     let read = read.map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned());
@@ -266,7 +267,7 @@ async fn boot_id() -> Result<String> {
         })
 }
 
-/// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Component`].
+/// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Component`].
 mod bindings {
     #![allow(unsafe_code)]
 

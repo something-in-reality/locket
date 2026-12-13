@@ -1,20 +1,21 @@
-//! `hypervisor`: makes, changes and deletes a Mac's guests.
+//! `hypervisor`: creates, changes and deletes a Mac's guests.
 //!
-//! It runs on each Mac and exports `locket:machine/provider`; a guest's account is the Mac it
-//! runs on, its `host`, and its settings its memory and disk
-//! ([`Guest`](locket::schema::provider::machine::Guest)), from which it writes the hypervisor's
-//! own guest file, with the Mac's home shared and sound out and in. It reaches the Mac's
-//! hypervisor through the guests' directory, which its setting [`GUESTS`] names and its
-//! `wasi:filesystem` grant writes, where a guest is its hypervisor's file, `<host>.toml`, and
-//! its directory, `<host>/` ([`guest`]). The Mac's system runs the hypervisor of each guest
-//! whose disk exists.
+//! It runs on each Mac and exports `locket:machine/provider`. A guest's account is the Mac it
+//! runs on (its `host`), and its settings are its memory and disk
+//! ([`Guest`](locket::schema::provider::machine::Guest)). From these it writes the hypervisor's
+//! own guest file, with the Mac's home directory shared and sound output and input enabled. It
+//! controls the Mac's hypervisor through the guests' directory, which is named by its setting
+//! [`GUESTS`] and writable through its `wasi:filesystem` grant. In that directory a guest consists
+//! of the hypervisor's file, `<host>.toml`, and its directory, `<host>/` ([`guest`]). The Mac's
+//! system runs the hypervisor for each guest whose disk exists.
 //!
-//! A guest is made from the image its request carries: its directory, with the locket's
-//! [owner](provider::owner) text, of its id, the setting `locket-id`; its file; and its disk,
-//! the image decompressed with its credential written on its ESP ([`provider::disk::Stamp`]). A
-//! change of its memory or disk replaces its file, which the hypervisor applies while the guest
-//! runs or at its next start; a change of its platform makes it again. A guest is deleted with
-//! its file and its directory. A guest has no address.
+//! A guest is created from the image in its request. The component creates the guest's
+//! directory, containing the locket's [owner](provider::owner) text for the locket's id (the
+//! setting `locket-id`); the guest's file; and the guest's disk, which is the decompressed image
+//! with its credential written on its ESP ([`provider::disk::Stamp`]). A change to its memory or
+//! disk replaces its file, which the hypervisor applies while the guest is running or at its next
+//! start; a change to its platform recreates it. Deleting a guest deletes its file and its
+//! directory. A guest has no address.
 
 use bindings::exports::locket::machine::provider::Guest;
 use locket::component::types;
@@ -29,7 +30,7 @@ use crate::guests::{Guests, Mac};
 mod guest;
 mod guests;
 
-/// The setting that names the guests' directory, which `component.toml` states.
+/// The setting that names the guests' directory, configured in `component.toml`.
 const GUESTS: &str = "guests";
 
 /// The component: it exports `locket:machine/provider`.
@@ -62,7 +63,7 @@ impl Guest for Component {
     }
 }
 
-/// Returns the Mac the settings name: its guests' directory, and the locket's id.
+/// Returns the Mac configured by the settings: its guests' directory and the locket's id.
 fn mac() -> Result<Mac> {
     Mac::new(
         setting(GUESTS)?,
@@ -70,7 +71,7 @@ fn mac() -> Result<Mac> {
     )
 }
 
-/// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Component`].
+/// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Component`].
 mod bindings {
     #![allow(unsafe_code)]
 

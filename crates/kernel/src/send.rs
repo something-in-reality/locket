@@ -1,10 +1,11 @@
-//! [`SystemInternet`]: a name resolved by the system's resolver, and a request sent to the
-//! address the kernel checked over HTTP/1.1, and over TLS with rustls's default provider,
-//! aws-lc-rs, verifying the request's host by the Mozilla roots `webpki-roots` carries.
+//! [`SystemInternet`]: resolves names with the system's resolver, and sends a request to the
+//! address the kernel checked, over HTTP/1.1. Over TLS it uses rustls's default provider,
+//! aws-lc-rs, and verifies the request's host against the Mozilla roots in `webpki-roots`.
 //!
-//! `connect_timeout` covers the TCP connect, the TLS handshake and the HTTP handshake;
-//! `first_byte_timeout` the wait for the response's head; `between_bytes_timeout` each wait for
-//! the next of the response's frames. Each is ten minutes where the request states none.
+//! `connect_timeout` covers the TCP connect, the TLS handshake and the HTTP handshake.
+//! `first_byte_timeout` covers the wait for the response's head, and `between_bytes_timeout`
+//! each wait for the response's next frame. Each defaults to ten minutes if the request does not
+//! specify it.
 
 use std::future::{Future, poll_fn};
 use std::io;
@@ -28,10 +29,10 @@ use wasmtime_wasi_http::{Error, RequestOptions};
 
 use crate::web::{HttpRequest, HttpResponse, Internet, Io};
 
-/// The longest a request waits at each step where its options state no timeout.
+/// The maximum time a request waits at each step if its options specify no timeout.
 const TIMEOUT: Duration = Duration::from_secs(600);
 
-/// The TLS configuration of every request: the Mozilla roots, no client certificate.
+/// The TLS configuration of every request: the Mozilla roots and no client certificate.
 static TLS: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.into(),
@@ -43,11 +44,11 @@ static TLS: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
     )
 });
 
-/// A connection's stream: TCP, or TLS over it.
+/// A connection's stream: TCP, or TLS over TCP.
 trait Stream: AsyncRead + AsyncWrite + Send + Sync + Unpin + 'static {}
 impl<T> Stream for T where T: AsyncRead + AsyncWrite + Send + Sync + Unpin + 'static {}
 
-/// The kernel's own [`Internet`]: the system's resolver, and a connection over TCP.
+/// The kernel's own [`Internet`]: the system's resolver and connections over TCP.
 pub(crate) struct SystemInternet;
 
 impl Internet for SystemInternet {
@@ -75,8 +76,8 @@ impl Internet for SystemInternet {
     }
 }
 
-/// Sends `request` with `options` over a connection to `address`; returns the response, and the
-/// future of the connection's I/O, which ends with the error the connection failed with, if any.
+/// Sends `request` with `options` over a connection to `address`. Returns the response and a
+/// future that drives the connection's I/O and completes with the connection's error, if any.
 ///
 /// # Errors
 ///
@@ -118,7 +119,8 @@ async fn send(
     let (mut sender, connection) = tokio::time::timeout(connect_timeout, connect)
         .await
         .map_err(|_| Error::ConnectionTimeout)??;
-    // The request's head names its path alone: the scheme and the authority are a proxy's.
+    // The request's head contains only the path. The scheme and authority are only sent to a
+    // proxy.
     *request.uri_mut() = Uri::builder()
         .path_and_query(
             request
@@ -133,7 +135,7 @@ async fn send(
             .await
             .map_err(|_| Error::ConnectionReadTimeout)?
             .map_err(Error::from)?;
-        // tokio refuses an interval of zero.
+        // tokio rejects an interval of zero.
         let between = between_bytes_timeout.max(Duration::from_nanos(1));
         let mut timer = tokio::time::interval(between);
         timer.reset();
@@ -171,11 +173,11 @@ async fn send(
     Ok((response, io))
 }
 
-/// Returns the name `host` is verified as: an IP address, or a DNS name.
+/// Returns the server name to verify `host` against: an IP address or a DNS name.
 ///
 /// # Errors
 ///
-/// [`Error::HttpRequestUriInvalid`] where it is neither.
+/// [`Error::HttpRequestUriInvalid`] if `host` is neither.
 fn server_name(host: &str) -> Result<ServerName<'static>, Error> {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     if let Ok(address) = host.parse::<IpAddr>() {
@@ -184,7 +186,7 @@ fn server_name(host: &str) -> Result<ServerName<'static>, Error> {
     ServerName::try_from(host.to_owned()).map_err(|_| Error::HttpRequestUriInvalid)
 }
 
-/// A response's body, which fails where no frame arrives within its timer's period.
+/// A response's body, which fails if no frame arrives within its timer's period.
 struct Incoming {
     incoming: hyper::body::Incoming,
     timer: tokio::time::Interval,

@@ -1,7 +1,7 @@
-//! `locket:identity`: each component's tokens, signed by the P-256 key of its principal, and its
-//! keys and signatures by name, each a P-256 key its seed derives by the name under a context of
-//! its own, so no name gives the tokens' key ([`Signer`]); and `object`'s tokens for its
-//! exchange ([`Objects`]).
+//! `locket:identity`: each component's tokens, signed with the P-256 key of its principal, and
+//! its named keys and signatures ([`Signer`]). Each named key is a P-256 key derived from the
+//! component's seed and the name under a separate context, so no name yields the tokens' key.
+//! Also `object`'s tokens for its exchange ([`Objects`]).
 
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -21,8 +21,8 @@ use crate::state::State;
 use crate::web;
 use crate::wire::Head;
 
-/// The seed a component's named keys derive from: its own on a host, and the locket's on the
-/// operator's kernel, whose components act as the operator.
+/// The seed a component's named keys are derived from: the component's own seed on a host, and
+/// the locket's seed on the operator's kernel, whose components act as the operator.
 enum Named {
     Component(Seed<Component>),
     Operator(Arc<Seed<Locket>>),
@@ -38,25 +38,25 @@ impl Named {
     }
 }
 
-/// What a principal signs with, and states of itself: the P-256 key of its tokens, the seed of
-/// its named keys, its tokens' issuer, its principal as their subject, and the audiences it may
-/// ask tokens for.
+/// The keys and claims a principal signs with: the P-256 key for its tokens, the seed of its
+/// named keys, the tokens' issuer, the principal as the tokens' subject, and the audiences it may
+/// request tokens for.
 pub(crate) struct Signer {
     key: Arc<SigningKey>,
     named: Arc<Named>,
-    /// The locket's relay as [`identity::issuer`] states it; `None` where the host's credential
-    /// names no relay, and on the operator's kernel, which issues no token.
+    /// The locket's relay as formatted by [`identity::issuer`]. `None` if the host's credential
+    /// configures no relay, and on the operator's kernel, which issues no tokens.
     issuer: Option<String>,
     subject: String,
-    /// The audiences its grant names; `None` for any.
+    /// The audiences listed in the component's grant, or `None` for any audience.
     audiences: Option<Vec<String>>,
-    /// The kernel's clock, whose wall time a token is issued at.
+    /// The kernel's clock, whose wall time is a token's issue time.
     clock: Clock,
 }
 
 impl Signer {
-    /// Returns the signer of the component `name` of `inner`, which asks tokens for `audiences`
-    /// alone where named.
+    /// Returns the signer of the component `name` of `inner`, which may request tokens only for
+    /// `audiences` if it is `Some`.
     pub(crate) fn new(inner: &Inner, name: &Name, audiences: Option<Vec<String>>) -> Signer {
         Signer {
             audiences,
@@ -64,8 +64,8 @@ impl Signer {
         }
     }
 
-    /// Returns the signer of the component `name` of the kernel `identity` is, which asks tokens
-    /// for any audience, issued by `clock`'s wall time.
+    /// Returns the signer of the component `name` on the kernel identified by `identity`, which
+    /// may request tokens for any audience, issued at `clock`'s wall time.
     pub(crate) fn of(identity: &Identity, name: &Name, clock: Clock) -> Signer {
         let (named, issuer) = match identity {
             Identity::Host(credential) => (
@@ -84,11 +84,11 @@ impl Signer {
         }
     }
 
-    /// Returns its OIDC ID token for `audience`, issued now.
+    /// Returns the principal's OIDC ID token for `audience`, issued now.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] where it has no issuer: the locket states no relay.
+    /// Returns [`Error::Reject`] if there is no issuer because the locket configures no relay.
     pub(crate) fn token(&self, audience: &str) -> schema::Result<String> {
         let unissued = || Error::Reject("no `relay` configured to issue tokens".into());
         let issuer = self.issuer.clone().ok_or_else(unissued)?;
@@ -98,16 +98,16 @@ impl Signer {
     }
 }
 
-/// Defines `locket:identity/identity` in `linker`, over each importer's [`Signer`].
+/// Defines `locket:identity/identity` in `linker`, backed by each importer's [`Signer`].
 ///
 /// # Errors
 ///
-/// Returns wasmtime's error where the interface is defined already.
+/// Returns wasmtime's error if the interface is already defined.
 pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> {
     served::add_to_linker::<State, Served>(linker, |state: &mut State| &state.identity)
 }
 
-/// `locket:identity/identity` as bindgen links it: over the importer's [`Signer`].
+/// `locket:identity/identity` as linked by bindgen, backed by the importer's [`Signer`].
 struct Served;
 
 impl HasData for Served {
@@ -116,7 +116,7 @@ impl HasData for Served {
 
 impl served::Host for &Signer {}
 
-/// What a function of `locket:identity` answers.
+/// The return type of a function of `locket:identity`.
 type Answer<T> = wasmtime::Result<Result<T, Failed>>;
 
 impl<T> served::HostWithStore<T> for Served {
@@ -146,10 +146,10 @@ impl<T> served::HostWithStore<T> for Served {
     }
 }
 
-/// The kernel as `object` reaches it: a request to `object` of another host, `object`'s own
-/// tokens, and the kernel's sender to the internet.
+/// The kernel functions available to `object`: requests to `object` on another host, `object`'s
+/// own tokens, and the kernel's internet sender.
 pub(crate) struct Objects {
-    /// The kernel, once it is made.
+    /// The kernel, once it is created.
     pub(crate) inner: Arc<OnceLock<Weak<Inner>>>,
     pub(crate) signer: Signer,
     pub(crate) internet: Arc<dyn web::Internet>,

@@ -1,15 +1,16 @@
-//! The process's one engine, the stores of its instances, and the components it has compiled, by
-//! hash.
+//! The process's single engine, the stores of its instances, and the components it has compiled,
+//! keyed by hash.
 //!
-//! Every kernel of a process shares the engine, and a component compiled once while any of them
-//! runs it. The engine keeps each compilation in wasmtime's cache on disk: under the directory
-//! `CACHE_DIRECTORY` names, as systemd's `CacheDirectory=` sets it, and else under wasmtime's
-//! default, the user's cache directory.
+//! Every kernel in a process shares the engine, and a component is compiled once as long as any
+//! kernel is running it. The engine stores each compilation in wasmtime's on-disk cache, under the
+//! directory named by `CACHE_DIRECTORY` (as set by systemd's `CacheDirectory=`), otherwise under
+//! wasmtime's default, the user's cache directory.
 //!
 //! The engine's WebAssembly is interrupted at each epoch, which a thread of the process advances
 //! every [`TICK`]. An instance's store yields its worker to the runtime at each epoch, so a guest
-//! that computes without awaiting holds no worker longer than a tick; on a runtime of one thread
-//! ([`crate::ordered`]) it runs on, so no timer of the operating system orders its tasks.
+//! that computes without awaiting occupies a worker for at most one tick. On a single-threaded
+//! runtime ([`crate::ordered`]) the guest continues without yielding, so no operating system
+//! timer affects the order of its tasks.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Weak};
@@ -21,10 +22,12 @@ use schema::object::Hash;
 use wasmtime::component::Component;
 use wasmtime::{Cache, CacheConfig, Config, Engine, Store, UpdateDeadline};
 
-/// How often the engine's epoch advances: the longest a guest computes before its store yields.
+/// The interval at which the engine's epoch advances, which is the longest a guest computes
+/// before its store yields.
 const TICK: Duration = Duration::from_millis(10);
 
-/// The engine: components with the async ABI, interrupted at each epoch, its compilations cached.
+/// The engine: components use the async ABI, are interrupted at each epoch, and have their
+/// compilations cached.
 static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
     let mut config = Config::new();
     config.wasm_component_model_async(true);
@@ -58,7 +61,7 @@ static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
     engine
 });
 
-/// Each component compiled, while one of its users holds it.
+/// Each compiled component, for as long as one of its users keeps a reference to it.
 static COMPILED: LazyLock<Mutex<HashMap<Hash, Weak<Component>>>> = LazyLock::new(Mutex::default);
 
 /// Returns the engine.
@@ -66,8 +69,9 @@ pub(crate) fn engine() -> &'static Engine {
     &ENGINE
 }
 
-/// Returns a store of the engine that holds `data`. At each epoch its WebAssembly yields to the
-/// runtime and runs on at the next poll; on a runtime of one thread it runs on in place.
+/// Returns a store of the engine that contains `data`. At each epoch its WebAssembly yields to the
+/// runtime and resumes at the next poll. On a single-threaded runtime it continues without
+/// yielding.
 ///
 /// # Panics
 ///
@@ -83,11 +87,11 @@ pub(crate) fn store<T: 'static>(data: T) -> Store<T> {
     store
 }
 
-/// Returns the component `wasm`, whose hash is `hash`, compiled.
+/// Returns the compiled component `wasm`, whose hash is `hash`.
 ///
 /// # Errors
 ///
-/// Returns wasmtime's error where `wasm` is no component.
+/// Returns wasmtime's error if `wasm` is not a component.
 pub(crate) async fn compile(hash: Hash, wasm: Bytes) -> wasmtime::Result<Arc<Component>> {
     if let Some(component) = compiled(hash) {
         return Ok(component);
@@ -100,7 +104,7 @@ pub(crate) async fn compile(hash: Hash, wasm: Bytes) -> wasmtime::Result<Arc<Com
     Ok(component)
 }
 
-/// Returns the component of `hash` where a user holds it compiled.
+/// Returns the compiled component with hash `hash`, if a user still has a reference to it.
 fn compiled(hash: Hash) -> Option<Arc<Component>> {
     COMPILED.lock().get(&hash)?.upgrade()
 }

@@ -1,9 +1,9 @@
-//! `cost`: what each account cost, as its vendor's billing states it.
+//! `cost` prints the cost of each account, as reported by the vendor's billing.
 //!
-//! The operator's kernel runs the providers the files state, and each component of them that
-//! exports `locket:cost/provider` is asked the cost of each account of its vendor. A vendor with
-//! no billing API exports nothing, and its accounts are not asked. An account whose file names no
-//! billing export has no cost, which is noted and is no failure.
+//! The operator's kernel runs the providers configured in the files, and each provider component
+//! that exports `locket:cost/provider` is asked for the cost of each account of its vendor. A
+//! vendor with no billing API exports nothing, and its accounts are not queried. An account whose
+//! file configures no billing export has no cost; this is printed as a note and is not a failure.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -20,21 +20,22 @@ use crate::operator::{ASK, ask};
 use crate::plan::{Asked, accounts};
 use crate::{Address, Exit, Machine, Operator, Within, key};
 
-/// The least amount a charge is shown of, in millionths: half a cent.
+/// The smallest charge that is shown, in millionths of a unit (half a cent).
 const SHOWN: i64 = 5_000;
 
-/// Each account's cost, `None` where its file names no billing export, or why its provider
-/// answered none.
+/// The cost of each account: `None` if its file configures no billing export, or the error if
+/// its provider returned no cost.
 type Costs = Vec<(Asked, schema::Result<Option<Vec<Month>>>)>;
 
-/// Writes to `out` what each account of the locket `locket` of the files `within` finds, or the
-/// one they state, cost in its current and previous invoice month, as its provider answers it to
-/// the operator's kernel on `machine`, or that its file names no billing export. Exits failed
-/// where a provider answered none.
+/// Writes to `out` the cost of each account in the current and previous invoice months, as
+/// returned by its provider to the operator's kernel on `machine`, or a note that the account's
+/// file configures no billing export. The locket is `locket` among those found by `within`, or
+/// the one the files declare. Returns [`Exit::Failed`] if a provider returned no cost.
 ///
 /// # Errors
 ///
-/// Returns the errors of the key, the files, the release, the kernel and `out`.
+/// Returns an error if reading the key, the files or the release fails, or if the kernel or
+/// writing to `out` fails.
 pub(crate) async fn cost(
     machine: &Machine,
     within: &Within,
@@ -59,8 +60,8 @@ pub(crate) async fn cost(
     })
 }
 
-/// Returns the cost of each account of `accounts` whose vendor's component of `command` exports
-/// `locket:cost/provider`, asked of the operator's kernel `kernel`.
+/// Returns the cost of each account in `accounts` whose vendor's component in `command` exports
+/// `locket:cost/provider`, requested through the operator's kernel `kernel`.
 async fn costs(
     kernel: &Kernel,
     command: &BTreeMap<Name, Component>,
@@ -77,15 +78,15 @@ async fn costs(
     costs
 }
 
-/// Returns `micros`, millionths of a currency's unit, as money: two decimals, rounded half away
-/// from zero.
+/// Formats `micros`, in millionths of a currency unit, with two decimals, rounded half away from
+/// zero.
 fn money(micros: i64) -> String {
     let cents = (micros + micros.signum() * SHOWN) / 10_000;
     let sign = if cents < 0 { "-" } else { "" };
     format!("{sign}{}.{:02}", cents.abs() / 100, cents.abs() % 100)
 }
 
-/// One invoice month of a cost, as a line shows it.
+/// One invoice month of a cost, as shown on one line.
 struct Row<'a> {
     month: &'a str,
     currency: &'a str,
@@ -93,9 +94,9 @@ struct Row<'a> {
     charges: &'a [Charge],
 }
 
-/// Returns a line per row of `rows`, indented: the month, the currency and the total aligned,
-/// then each charge of half a cent or more with its amount; with no row,
-/// `none this invoice month or the last`.
+/// Returns an indented line for each row in `rows`, with the month, currency and aligned total,
+/// followed by each charge of half a cent or more and its amount. If `rows` is empty, returns a
+/// line saying there were no charges this invoice month or last.
 fn lines(rows: &[Row<'_>]) -> String {
     if rows.is_empty() {
         return "  no charges this invoice month or last\n".to_owned();
@@ -124,10 +125,10 @@ fn lines(rows: &[Row<'_>]) -> String {
     text
 }
 
-/// Returns what a person reads of `costs`: each account's heading, then each of its months, that
-/// its file names no billing export with the file that names one, or why its provider answered
-/// none; then, with several accounts read, a `total` heading with each month's total across them,
-/// in each currency, newest first.
+/// Returns the text printed for `costs`. Each account has a heading followed by one of: its
+/// months; a note that its file configures no billing export, naming the file to set it in; or
+/// the error its provider returned. If more than one account was read, a `total` heading follows
+/// with each month's total across those accounts, per currency, newest first.
 fn render(costs: &[(Asked, schema::Result<Option<Vec<Month>>>)]) -> String {
     let mut text = String::new();
     let mut totals: BTreeMap<(&str, &str), i64> = BTreeMap::new();

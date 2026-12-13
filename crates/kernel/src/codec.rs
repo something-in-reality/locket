@@ -1,26 +1,28 @@
-//! A [`Val`] as postcard, laid out by its [`Type`], so that a serde type of the same shape reads
-//! and writes the same bytes.
+//! Encoding of a [`Val`] as postcard, laid out according to its [`Type`], so that a serde type of
+//! the same shape reads and writes the same bytes.
 //!
-//! Each type is written as serde's data model writes its Rust counterpart: a record as a struct,
-//! a tuple as a tuple, a `list` as a sequence, a `variant`, `enum` and `result` as an enum, an
-//! `option` as an option, `flags` as the integer of its bits (as `bitflags` writes it), a `map`
-//! as a map, a fixed-length list as an array. A `stream<u8>` is written as the unit: its bytes
-//! are carried beside the value, and each is handed out in the order the type lays the value
-//! out. A `tuple<stream<u8>, future<result<_, error>>>` is a stream and the future of how it
-//! ended, handed out together. Any other `future`, a stream of other than `u8`, a resource and an
-//! `error-context` are not carried.
+//! Each type is encoded the way serde's data model encodes its Rust counterpart: a record as a
+//! struct, a tuple as a tuple, a `list` as a sequence, a `variant`, `enum` or `result` as an enum,
+//! an `option` as an option, `flags` as the integer of its bits (as `bitflags` encodes it), a
+//! `map` as a map, and a fixed-length list as an array. A `stream<u8>` is encoded as the unit
+//! value. Its bytes are carried alongside the value, and the streams are passed to the callback
+//! in the order they appear in the value's layout. A
+//! `tuple<stream<u8>, future<result<_, error>>>` is a stream and the future of how it ended,
+//! passed together. Any other `future`, a stream of an element type other than `u8`, a resource
+//! and an `error-context` cannot be carried.
 
 use serde::{Deserialize, Serialize};
 use wasmtime::component::types::{Tuple, Type};
 use wasmtime::component::{FutureAny, StreamAny, Val};
 use wasmtime::{Result, bail, ensure, format_err};
 
-/// Appends `values`, of `types`, to `bytes` as the postcard of their tuple, and hands each stream
-/// in them to `stream`, in order, with the future of its end where the value pairs it with one.
+/// Appends `values`, of `types`, to `bytes` as the postcard encoding of their tuple, and passes
+/// each stream they contain to `stream` in order, with the future of its end if the value pairs
+/// the stream with one.
 ///
 /// # Errors
 ///
-/// Returns an error where a value is not of its type, where a type is not carried, or where
+/// Returns an error if a value does not match its type, if a type cannot be carried, or if
 /// `stream` fails.
 pub(crate) fn encode(
     values: &[Val],
@@ -41,14 +43,14 @@ pub(crate) fn encode(
     Ok(())
 }
 
-/// Returns the values of `types` that `bytes` holds, the postcard of their tuple, each stream in
-/// them made by `stream`, in order. `stream` is told whether the value pairs the stream with the
-/// future of its end, and makes that future where it does.
+/// Decodes `bytes`, the postcard encoding of a tuple of values of `types`, and returns the
+/// values. Each stream in them is created by `stream`, in order. `stream` receives whether the
+/// value pairs the stream with the future of its end, and if so must also create that future.
 ///
 /// # Errors
 ///
-/// Returns an error where `bytes` is not the postcard of the values of `types`, whole, where a
-/// type is not carried, or where `stream` fails or makes no future where one is asked for.
+/// Returns an error if `bytes` is not exactly the postcard encoding of values of `types`, if a
+/// type cannot be carried, or if `stream` fails or does not create a future when one is required.
 pub(crate) fn decode(
     bytes: &[u8],
     types: &[Type],
@@ -67,12 +69,12 @@ pub(crate) fn decode(
     Ok(values)
 }
 
-/// Returns an error where `ty` or a type within it is not carried: a resource, a `future` other
-/// than a stream's end, an `error-context`, or a `stream` of other than `u8`.
+/// Returns an error if `ty` or a type within it cannot be carried: a resource, a `future` other
+/// than a stream's end, an `error-context`, or a `stream` of an element type other than `u8`.
 ///
 /// # Errors
 ///
-/// Returns the type that is not carried.
+/// Returns an error describing the type that cannot be carried.
 pub(crate) fn carried(ty: &Type) -> Result<()> {
     match ty {
         Type::Bool
@@ -138,7 +140,7 @@ pub(crate) fn is_error(ty: &Type) -> bool {
     )
 }
 
-/// Returns whether `tuple` is a stream and the future of its end:
+/// Returns whether `tuple` is a stream paired with the future of its end:
 /// `tuple<stream<u8>, future<result<_, error>>>`.
 fn is_ended(tuple: &Tuple) -> bool {
     let types: Vec<Type> = tuple.types().collect();
@@ -158,7 +160,7 @@ struct Encoder<'a> {
 }
 
 impl Encoder<'_> {
-    /// Appends the postcard of `value`.
+    /// Appends the postcard encoding of `value`.
     fn put<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
         let bytes = std::mem::take(self.bytes);
         *self.bytes = postcard::to_extend(value, bytes)?;
@@ -302,7 +304,7 @@ impl Encoder<'_> {
         }
     }
 
-    /// Appends `payload`, of `ty`, of a case.
+    /// Appends `payload`, of type `ty`, of a case.
     fn payload(&mut self, ty: Option<&Type>, payload: Option<&Val>) -> Result<()> {
         match (ty, payload) {
             (Some(ty), Some(payload)) => self.value(payload, ty),
@@ -320,7 +322,7 @@ struct Decoder<'a, 'b> {
 }
 
 impl<'a> Decoder<'a, '_> {
-    /// Reads the postcard of a `T`.
+    /// Reads the postcard encoding of a `T`.
     fn take<T: Deserialize<'a>>(&mut self) -> Result<T> {
         let (value, rest) = postcard::take_from_bytes(self.bytes)?;
         self.bytes = rest;
@@ -437,7 +439,7 @@ impl<'a> Decoder<'a, '_> {
         })
     }
 
-    /// Reads the payload of a case, of `ty`.
+    /// Reads the payload of a case, of type `ty`.
     fn payload(&mut self, ty: Option<&Type>) -> Result<Option<Box<Val>>> {
         ty.map(|ty| self.value(ty).map(Box::new)).transpose()
     }

@@ -1,8 +1,8 @@
-//! [`Release`]: the components the command is installed with.
+//! [`Release`], the set of components installed with the command.
 //!
-//! The release's directory of components holds, for each, `<name>/component.wasm` beside the
-//! `world.wit`, `deps/` and `component.toml` of its source, which state it ([`Release::stated`]):
-//! the kernel reads the WebAssembly from there.
+//! For each component, the release's components directory contains `<name>/component.wasm` next
+//! to the `world.wit`, `deps/` and `component.toml` from its source, which declare the component
+//! ([`Release::stated`]). The kernel reads the WebAssembly from there.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -16,13 +16,13 @@ use wit_parser::{PackageId, Resolve, WorldItem, WorldKey};
 /// The components the command is installed with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
-    /// The directory of the components, each `<name>/`.
+    /// The directory that contains a `<name>/` directory for each component.
     pub components: PathBuf,
 }
 
 impl Release {
-    /// Returns the name and directory of each component of the release: each directory of
-    /// `components` that holds a `component.wasm`.
+    /// Returns the name and directory of each component in the release, which is each directory
+    /// in `components` that contains a `component.wasm`.
     fn each(&self) -> Result<Vec<(Name, PathBuf)>> {
         let listed = std::fs::read_dir(&self.components)
             .with_context(|| format!("failed to read `{}`", self.components.display()))?;
@@ -44,12 +44,13 @@ impl Release {
         Ok(each)
     }
 
-    /// Returns what each component of the release states: its world and its `component.toml`.
+    /// Returns the declaration of each component in the release: its world and its
+    /// `component.toml`.
     ///
     /// # Errors
     ///
-    /// Returns an error where the directory does not read, a `world.wit` does not resolve, or a
-    /// `component.toml` does not read or parse.
+    /// Returns an error if the directory cannot be read, a `world.wit` does not resolve, or a
+    /// `component.toml` cannot be read or parsed.
     pub fn stated(&self) -> Result<BTreeMap<Name, Stated>> {
         let mut stated = BTreeMap::new();
         for (name, directory) in self.each()? {
@@ -66,12 +67,13 @@ impl Release {
     }
 }
 
-/// Returns the interfaces the one world of the package in `directory` imports and exports, as its
-/// `world.wit` and `deps/` resolve.
+/// Returns the interfaces imported and exported by the single world of the package in
+/// `directory`, as resolved from its `world.wit` and `deps/`.
 ///
 /// # Errors
 ///
-/// Returns wit-parser's error where the package does not resolve or states no one world.
+/// Returns wit-parser's error if the package does not resolve or does not declare exactly one
+/// world.
 pub(crate) fn world(directory: &Path) -> Result<World> {
     let mut resolve = Resolve::default();
     let (package, _) = resolve
@@ -81,18 +83,18 @@ pub(crate) fn world(directory: &Path) -> Result<World> {
         .with_context(|| format!("expected exactly one world in `{}`", directory.display()))
 }
 
-/// Returns the interfaces the one world of `package` of `resolve` imports and exports: each
-/// imported interface that holds a function, and each exported interface.
+/// Returns the interfaces imported and exported by the single world of `package` in `resolve`:
+/// each imported interface that has at least one function, and each exported interface.
 ///
 /// # Errors
 ///
-/// Returns wit-parser's error where the package states no one world.
+/// Returns wit-parser's error if the package does not declare exactly one world.
 fn resolved(resolve: &Resolve, package: PackageId) -> Result<World> {
     let world = resolve.select_world(&[package], None)?;
     let world = &resolve.worlds[world];
-    // An imported interface with no function is types alone: the kernel links it empty, and it is
-    // no import of the world. An export is the world's whatever it holds: it states what the
-    // component is.
+    // An imported interface with no functions contains only types: the kernel links it empty,
+    // and it is not counted as an import of the world. An exported interface is always counted,
+    // whatever it contains, because it declares what the component provides.
     let interface = |(key, item): (&WorldKey, &WorldItem)| match item {
         WorldItem::Interface { id, .. } if !resolve.interfaces[*id].functions.is_empty() => {
             Some(resolve.name_world_key(key))
@@ -115,7 +117,7 @@ mod tests {
 
     use super::resolved;
 
-    /// A package's interfaces: one of types alone, and two that each hold a function.
+    /// The interfaces of a package: one with only types, and two that each have a function.
     const INTERFACES: &str = r#"
         package test:example@1.0.0;
 
@@ -133,7 +135,8 @@ mod tests {
         }
     "#;
 
-    /// Returns the world `world` of a package of [`INTERFACES`], as [`resolved`] reads it.
+    /// Returns the world `world` of a package containing [`INTERFACES`], as read by
+    /// [`resolved`].
     fn resolve(world: &str) -> World {
         let mut resolve = Resolve::default();
         let text = format!("{INTERFACES}\n{world}");

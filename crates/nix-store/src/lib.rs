@@ -1,19 +1,19 @@
-//! What the nix components share: nix's command line and log, a store path moved between hosts
-//! as nix's own export format, and a host switched to the declaration.
+//! Code shared by the nix components: running nix and reading its log, moving store paths
+//! between hosts in nix's export format, and switching a host to the declaration.
 //!
-//! - [`store`]: the host's store through `nix-store`, as `locket:nix/store` and `locket:nix/copy`
-//!   read and add to it, what a host fetches through another's, and the links that root what a
-//!   component keeps.
-//! - [`log`]: nix's command line, and its standard error under `--log-format internal-json`: what
-//!   a build reports, and what a failure reports.
-//! - [`system`]: a host switched to the declaration: one round over each platform's own
-//!   observation, pure `next` and steps.
-//! - [`reconcile`]: a controller's `wasi:cli/run`, a round of work toward each declaration as it
-//!   becomes the newest.
+//! - [`store`]: access to the host's store through `nix-store`, used by `locket:nix/store` and
+//!   `locket:nix/copy` to read and add paths; fetching paths through another host's store; and
+//!   the links that act as GC roots for the paths a component keeps.
+//! - [`log`]: nix's command line, and parsing its standard error under
+//!   `--log-format internal-json` for build progress and failures.
+//! - [`system`]: switching a host to the declaration, as one round that combines each
+//!   platform's own observation with a pure `next` function and steps.
+//! - [`reconcile`]: a controller's `wasi:cli/run`, which runs a round of work toward each
+//!   declaration once it becomes the newest.
 //!
 //! # Examples
 //!
-//! Fetch a host's system, first from nix's substituters and then from its builder:
+//! Fetch a host's system, first from nix's substituters and then from the host's builder:
 //!
 //! ```no_run
 //! use locket::schema::nix::StorePath;
@@ -43,15 +43,16 @@ pub use error::{Error, Result};
 
 /// Reconciles toward the newest declaration for as long as the component runs.
 ///
-/// Calls `round` with each declaration the locket's key signs once it is the newest
-/// ([`declarations`]): again after each failure that may pass, as [`retry`] does, and no more
-/// once it ends. A failure that will not pass is written to standard error, as `what` having
-/// failed. A round under way is dropped once a newer declaration is published.
+/// Calls `round` with each declaration signed by the locket's key once it becomes the newest
+/// ([`declarations`]). After a transient failure, `round` is called again, as with [`retry`];
+/// once it ends, it is not called again for that declaration. A permanent failure is written
+/// to standard error as a failure of `what`. A running round is dropped once a newer
+/// declaration is published.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Locket`] where the component is not granted to read `locket:declaration`, or
-/// a newer declaration no longer grants it.
+/// Returns [`Error::Locket`] if the component has no grant to read `locket:declaration`, or a
+/// newer declaration removes that grant.
 pub async fn reconcile<F, Fut>(what: &str, round: F) -> Result<Infallible>
 where
     F: Fn(Arc<Declaration>) -> Fut,

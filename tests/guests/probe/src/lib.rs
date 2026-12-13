@@ -1,5 +1,5 @@
-//! Exports `test:probe/probe`: each function uses one import of the world and answers what the
-//! import answered, its error as the import's own type.
+//! Exports `test:probe/probe`. Each function calls one import of the world and returns the
+//! import's result, with the error in the import's own type.
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -25,20 +25,20 @@ use wasi::sockets::types::{
 };
 use wit_bindgen::{StreamReader, StreamResult};
 
-/// The world's bindings, in a module of their own: the package `locket` they name is not the
-/// crate `locket`.
+/// The world's bindings, in a separate module because the package `locket` they reference is
+/// not the crate `locket`.
 mod bindings {
     wit_bindgen::generate!({ path: "wit", world: "test:probe/guest", generate_all });
 }
 
-/// The bytes one read asks for.
+/// The number of bytes each read requests.
 const CHUNK: usize = 64 * 1024;
 
 struct Probe;
 
 bindings::export!(Probe with_types_in bindings);
 
-/// Returns `text`, an IP address and a port, as `wasi:sockets` takes it.
+/// Parses `text`, an IP address and a port, into the form `wasi:sockets` takes.
 fn address(text: &str) -> Result<IpSocketAddress, Error> {
     let address: SocketAddr = text
         .parse()
@@ -63,7 +63,7 @@ fn address(text: &str) -> Result<IpSocketAddress, Error> {
     })
 }
 
-/// Returns `address`, as `wasi:sockets` gives it, as text.
+/// Formats `address`, in the form `wasi:sockets` returns, as text.
 fn text(address: IpAddress) -> String {
     match address {
         IpAddress::Ipv4((a, b, c, d)) => Ipv4Addr::new(a, b, c, d).to_string(),
@@ -73,7 +73,7 @@ fn text(address: IpAddress) -> String {
     }
 }
 
-/// Returns a new TCP socket of the family of `address`.
+/// Returns a new TCP socket in the address family of `address`.
 fn socket(address: &IpSocketAddress) -> Result<TcpSocket, SocketError> {
     let family = match address {
         IpSocketAddress::Ipv4(_) => IpAddressFamily::Ipv4,
@@ -94,13 +94,13 @@ async fn drain(mut stream: StreamReader<u8>) -> Vec<u8> {
     }
 }
 
-/// Returns the end of an object's value whose future was dropped unwritten.
+/// Returns the end result of an object's value whose future was dropped without being written.
 fn unfinished() -> Result<(), Error> {
     Err(Error::Reject("the value is unfinished".to_owned()))
 }
 
-/// Writes `content` as the object `id`: its stream ends, and its future is `ok` where `finished`
-/// and dropped unwritten otherwise.
+/// Writes `content` as the object `id`. The stream ends, and the future is written `ok` if
+/// `finished` is true, otherwise it is dropped without being written.
 async fn write_object(id: ObjectId, content: Vec<u8>, finished: bool) -> Result<(), Error> {
     let container = blobstore::get_container(id.container).await?;
     let (mut stream, value) = wit_stream::new::<u8>();

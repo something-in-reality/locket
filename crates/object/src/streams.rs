@@ -1,8 +1,10 @@
-//! Content as `locket:blobstore` carries it, a `stream<u8>` and a `future<result<_, error>>` of how
-//! it ended, over tokio's I/O: [`ReadProducer`] writes what an [`AsyncRead`] yields into a stream a
-//! guest reads, and reports how it ended; [`Received`] hands on the value a guest writes into a
-//! future; [`content`] is a guest's bytes, which end only where its future says they are whole.
-//! A guest's bytes are written into an `AsyncWrite` by [`WriteConsumer`].
+//! Adapters between tokio's I/O and content as `locket:blobstore` transfers it: a `stream<u8>`
+//! and a `future<result<_, error>>` that reports how the stream ended.
+//!
+//! [`ReadProducer`] writes the bytes an [`AsyncRead`] yields into a stream that a guest reads,
+//! and reports how it ended. [`Received`] forwards the value a guest writes into a future.
+//! [`content`] returns a guest's bytes, which end only if its future reports that they are
+//! complete. [`WriteConsumer`] writes a guest's bytes into an `AsyncWrite`.
 
 use std::io;
 use std::pin::Pin;
@@ -20,16 +22,18 @@ use wasmtime::component::{
 
 use crate::link::Refusal;
 
-/// The bytes a read into a guest's buffer, a write from it, or a chunk of content takes at most.
+/// The maximum number of bytes in a read into a guest's buffer, a write from it, or a chunk of
+/// content.
 pub(crate) const CHUNK: usize = 64 * 1024;
 
-/// How a stream ended: `ok`, or why it is incomplete.
+/// How a stream ended: `ok`, or the reason it is incomplete.
 pub(crate) type End = Result<(), Refusal>;
 
-/// Returns the chunks `reader` yields, which end where `ended` resolves `ok`, and the receiver of
-/// why they are incomplete otherwise: a read that fails, or a writer's future that resolves `err`
-/// or is dropped. The chunks never yield an error: once incomplete they yield nothing more, and
-/// the caller drops the add that reads them, which aborts the store's import.
+/// Returns the chunks that `reader` yields, which end if `ended` resolves `ok`, and a receiver
+/// for the reason they are incomplete otherwise: a failed read, or a writer's future that
+/// resolves `err` or is dropped. The chunks never yield an error. Once they are incomplete they
+/// yield nothing more, and the caller drops the add that reads them, which aborts the store's
+/// import.
 pub(crate) fn content<R: AsyncRead + Send + 'static>(
     reader: R,
     ended: oneshot::Receiver<End>,
@@ -64,27 +68,27 @@ pub(crate) fn content<R: AsyncRead + Send + 'static>(
     (content, failed)
 }
 
-/// Returns why a read failed.
+/// Returns the reason a read failed.
 fn failure(error: io::Error) -> String {
     error.to_string()
 }
 
-/// Returns why a guest's value is incomplete, as its future resolved.
+/// Returns the reason a guest's value is incomplete, from the value its future resolved to.
 fn reason(refusal: Refusal) -> String {
     match refusal {
         Refusal::Retry(reason) | Refusal::Reject(reason) => reason,
     }
 }
 
-/// A stream's producer that reads from `R` into the reader's buffer until its end or its first
-/// error, and sends which it was.
+/// A stream producer that reads from `R` into the reader's buffer until the end or the first
+/// error, and then sends which of the two occurred.
 pub(crate) struct ReadProducer<R> {
     reader: Pin<Box<R>>,
     end: Option<oneshot::Sender<End>>,
 }
 
 impl<R> ReadProducer<R> {
-    /// Returns the producer of what `reader` yields, and the receiver of how it ended.
+    /// Returns a producer of the bytes `reader` yields, and a receiver for how it ended.
     pub(crate) fn new(reader: R) -> (Self, oneshot::Receiver<End>) {
         let (end, ended) = oneshot::channel();
         let producer = ReadProducer {
@@ -114,7 +118,7 @@ impl<D, R: AsyncRead + Send + 'static> StreamProducer<D> for ReadProducer<R> {
         destination: Destination<'a, u8, Self::Buffer>,
         finish: bool,
     ) -> Poll<wasmtime::Result<StreamResult>> {
-        // A zero-length read asks for readiness, which `AsyncRead` cannot report: it is ready.
+        // A zero-length read asks for readiness, which `AsyncRead` cannot report, so report ready.
         if destination.remaining(&mut store)? == Some(0) {
             return Poll::Ready(Ok(StreamResult::Completed));
         }
@@ -134,11 +138,11 @@ impl<D, R: AsyncRead + Send + 'static> StreamProducer<D> for ReadProducer<R> {
     }
 }
 
-/// A future's consumer that sends on the value the guest writes.
+/// A future consumer that forwards the value the guest writes.
 pub(crate) struct Received<T>(Option<oneshot::Sender<T>>);
 
 impl<T> Received<T> {
-    /// Returns the consumer, and the receiver of the value it is written.
+    /// Returns the consumer, and a receiver for the value written to it.
     pub(crate) fn new() -> (Self, oneshot::Receiver<T>) {
         let (sender, receiver) = oneshot::channel();
         (Received(Some(sender)), receiver)
@@ -166,15 +170,15 @@ impl<D, T: Lift + Send + 'static> FutureConsumer<D> for Received<T> {
     }
 }
 
-/// A stream's consumer that writes what the writer writes into `W`, flushing after each write.
-/// The writer is dropped, and so closed, once the stream ends.
+/// A stream consumer that writes the stream writer's bytes into `W`, flushing after each write.
+/// `W` is dropped, and so closed, when the stream ends.
 pub(crate) struct WriteConsumer<W> {
     writer: Pin<Box<W>>,
     flushing: bool,
 }
 
 impl<W> WriteConsumer<W> {
-    /// Returns the consumer that writes into `writer`.
+    /// Returns a consumer that writes into `writer`.
     pub(crate) fn new(writer: W) -> Self {
         WriteConsumer {
             writer: Box::pin(writer),
@@ -184,7 +188,7 @@ impl<W> WriteConsumer<W> {
 }
 
 impl<W: AsyncWrite + Send + 'static> WriteConsumer<W> {
-    /// Flushes what was written; a writer that fails drops the stream.
+    /// Flushes the bytes written so far. If the writer fails, the stream is dropped.
     fn poll_flush(
         &mut self,
         cx: &mut Context<'_>,
@@ -223,7 +227,8 @@ impl<D, W: AsyncWrite + Send + 'static> StreamConsumer<D> for WriteConsumer<W> {
         }
         let mut source = source.as_direct(store);
         let bytes = source.remaining()?;
-        // A zero-length write asks for readiness, which `AsyncWrite` cannot report: it is ready.
+        // A zero-length write asks for readiness, which `AsyncWrite` cannot report, so report
+        // ready.
         if bytes.is_empty() {
             return Poll::Ready(Ok(StreamResult::Completed));
         }

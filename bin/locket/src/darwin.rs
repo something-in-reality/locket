@@ -1,13 +1,13 @@
-//! A Mac brought in: `deploy` run on a Mac that the files name as a host, whose kernel has never
-//! published its status, makes it that host.
+//! Installing locket on a Mac: running `deploy` on a Mac that the files list as a host, and whose
+//! kernel has never published a status, installs that host on it.
 //!
-//! [`brought_in`] decides it, a pure function of the files, the [`Machine`] and the hosts that
-//! have published their status. On the deploy's consent, [`bring_in`] builds the host's system
-//! here, then as root through `sudo` writes the host's credential where the kernel's daemon reads
-//! it ([`Credential::DARWIN_PATH`]), sets the system profile and activates the system
-//! ([`commands`]), each program run through the machine's programs. The activation loads the
-//! launchd daemon `locket`, which starts the kernel with the credential; the declaration is handed
-//! to it as to any host that keeps none.
+//! [`brought_in`] decides this as a pure function of the files, the [`Machine`] and the hosts
+//! that have published a status. Once the deploy is confirmed, [`bring_in`] builds the host's
+//! system on this machine, then, as root through `sudo`, writes the host's credential to the path
+//! the kernel's daemon reads it from ([`Credential::DARWIN_PATH`]), sets the system profile and
+//! activates the system ([`commands`]). Each program runs through the machine's programs. The
+//! activation loads the launchd daemon `locket`, which starts the kernel with the credential; the
+//! kernel then receives the declaration like any host that has none stored.
 
 use std::collections::BTreeSet;
 
@@ -22,16 +22,17 @@ use crate::deploy::Refusal;
 use crate::line::Line;
 use crate::nix::{self, program};
 
-/// The system profile a Mac boots and runs.
+/// The system profile that a Mac boots and runs.
 const PROFILE: &str = "/nix/var/nix/profiles/system";
 
-/// Returns the host of `locket` that the machine named `machine`, of nix's system `system`, is
-/// brought in as: the host of its name, a Mac a person brings, which `reported`, the hosts whose
-/// kernel has published its status, lacks. `None` where `locket` states no such host.
+/// Returns the host of `locket` to install on the machine named `machine`, whose nix system is
+/// `system`. This is the host with the machine's name, if it is a Mac that a person provides and
+/// it is not in `reported`, the set of hosts whose kernel has published a status. Returns `None`
+/// if `locket` declares no such host.
 ///
 /// # Errors
 ///
-/// Returns [`Refusal::Platform`] where `system` is not the platform the files state of that
+/// Returns [`Refusal::Platform`] if `system` is not the platform the files configure for that
 /// host.
 pub(crate) fn brought_in<'a>(
     locket: &'a Locket,
@@ -58,9 +59,10 @@ pub(crate) fn brought_in<'a>(
     Ok(Some(name))
 }
 
-/// Returns the commands that bring this Mac in on `system`, each as root through `sudo`: the
-/// host's credential written from standard input at [`Credential::DARWIN_PATH`], in a directory
-/// root alone reads; the system profile set to `system`; and `system` activated.
+/// Returns the commands that install `system` on this Mac, each run as root through `sudo`. The
+/// first writes the host's credential from standard input to [`Credential::DARWIN_PATH`], in a
+/// directory only root can read. The second sets the system profile to `system`, and the third
+/// activates `system`.
 #[must_use]
 pub(crate) fn commands(system: &StorePath) -> [Command; 3] {
     let write = [
@@ -85,12 +87,12 @@ pub(crate) fn commands(system: &StorePath) -> [Command; 3] {
     ]
 }
 
-/// Activates `system` on `machine` under `credential`: runs each of [`commands`] through the
-/// machine's programs, with the credential on the standard input of the first.
+/// Activates `system` on `machine` with `credential`, running each of [`commands`] through the
+/// machine's programs and passing the credential on the standard input of the first.
 ///
 /// # Errors
 ///
-/// Returns nix's error where a program does not start or exits unsuccessfully.
+/// Returns a [`nix::Error`] if a program fails to start or exits unsuccessfully.
 pub(crate) async fn activate(
     machine: &Machine,
     system: &StorePath,
@@ -103,7 +105,8 @@ pub(crate) async fn activate(
     Ok(())
 }
 
-/// Returns the line printed once `host` is installed on this Mac with `system`, or failed to be.
+/// Returns the line printed after `host` is installed on this Mac with `system`, or after the
+/// installation fails.
 pub(crate) fn installed(host: &Name, installed: &Result<StorePath, nix::Error>) -> Line {
     match installed {
         Ok(system) => Line::status("Installed", format!("{host} on this Mac ({system})")),
@@ -126,7 +129,7 @@ mod tests {
     use super::brought_in;
     use crate::Refusal;
 
-    /// The canonical locket's `locket.toml`, in which `laptop` is a Mac a person brings.
+    /// The canonical locket's `locket.toml`, in which `laptop` is a Mac that a person provides.
     const LOCKET: &str = schema::test::FILE;
 
     #[test]

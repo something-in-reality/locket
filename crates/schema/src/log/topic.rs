@@ -1,5 +1,5 @@
-//! [`Topic`], [`Subscription`] and [`Followed`]: a topic of the log as its event's type, over
-//! any [`Log`].
+//! [`Topic`], [`Subscription`] and [`Followed`]: a topic of the log, typed by its event, on top
+//! of any [`Log`].
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -12,10 +12,10 @@ use serde::de::DeserializeOwned;
 use super::{Conflict, Error, Item, Log, Offset, Put, Record, Start, Table, When};
 use crate::{Event, TopicName};
 
-/// `E`'s topic, as `L` reaches it: its events read and written as `E`s.
+/// The topic of `E`, accessed through `L`, with its events read and written as `E`s.
 ///
-/// The author's grant names the topic and whether it writes it; the `log` host refuses what the
-/// grant does not state.
+/// The author's grant names the topic and whether the author may write it; the `log` host
+/// rejects any operation that the grant does not allow.
 pub struct Topic<E, L> {
     log: L,
     event: PhantomData<fn() -> E>,
@@ -45,7 +45,7 @@ impl<E, L: Default> Default for Topic<E, L> {
 }
 
 impl<E, L> From<L> for Topic<E, L> {
-    /// Returns `E`'s topic, as `log` reaches it.
+    /// Returns the topic of `E`, accessed through `log`.
     fn from(log: L) -> Self {
         Topic {
             log,
@@ -55,7 +55,7 @@ impl<E, L> From<L> for Topic<E, L> {
 }
 
 impl<E, L: Default> Topic<E, L> {
-    /// Returns `E`'s topic, as the log `L` is by default reached.
+    /// Returns the topic of `E`, accessed through the default value of the log `L`.
     #[must_use]
     pub fn new() -> Topic<E, L> {
         Topic::default()
@@ -63,12 +63,12 @@ impl<E, L: Default> Topic<E, L> {
 }
 
 impl<E: Event, L: Log> Topic<E, L> {
-    /// Returns the newest event of the empty key, where it holds a value: the newest event of a
-    /// topic whose events have no key.
+    /// Returns the latest event of the empty key, if it has a value. This is the latest event of
+    /// a topic whose events have no key.
     ///
     /// # Errors
     ///
-    /// As [`Topic::get`].
+    /// Returns the same errors as [`Topic::get`].
     pub async fn newest(&self) -> Result<Option<Record<E>>, L::Error>
     where
         E: Event<Key = ()>,
@@ -76,12 +76,13 @@ impl<E: Event, L: Log> Topic<E, L> {
         self.read("").await
     }
 
-    /// Returns the newest event of `key`, where it holds a value: a subscription to the key,
-    /// read to its first bookmark. It waits for the log, as every read does.
+    /// Returns the latest event of `key`, if it has a value, by subscribing to the key and
+    /// reading up to the first bookmark. Like every read, it waits for the log.
     ///
     /// # Errors
     ///
-    /// The log's refusal of the subscription; [`Error::Decode`] where the value is no `E`.
+    /// Returns the log's error if it rejects the subscription, and [`Error::Decode`] if the value
+    /// is not a valid `E`.
     pub async fn get(&self, key: &E::Key) -> Result<Option<Record<E>>, L::Error>
     where
         E::Key: fmt::Display,
@@ -89,12 +90,12 @@ impl<E: Event, L: Log> Topic<E, L> {
         self.read(&key.to_string()).await
     }
 
-    /// Publishes `event` as its key's newest, and returns its offset.
+    /// Publishes `event` as the latest event of its key, and returns its offset.
     ///
     /// # Errors
     ///
-    /// The log's refusal of the append, or its failure to answer, where the event may still
-    /// have been appended.
+    /// Returns the log's error if it rejects the append, or if it fails to respond, in which case
+    /// the event may still have been appended.
     pub async fn set(&self, event: &E) -> Result<Offset, L::Error>
     where
         E::Key: fmt::Display,
@@ -102,12 +103,13 @@ impl<E: Event, L: Log> Topic<E, L> {
         self.put(Put::set(event)).await
     }
 
-    /// Publishes `event` as its key's newest while `when` holds of the key's newest event, and
-    /// returns its offset; or the conflict, which names the offset of the key's newest event.
+    /// Publishes `event` as the latest event of its key if `when` holds for the key's latest
+    /// event, and returns its offset; otherwise returns the conflict, which contains the offset of
+    /// the key's latest event.
     ///
     /// # Errors
     ///
-    /// As [`Topic::set`].
+    /// Returns the same errors as [`Topic::set`].
     pub async fn set_when(
         &self,
         event: &E,
@@ -123,7 +125,7 @@ impl<E: Event, L: Log> Topic<E, L> {
     ///
     /// # Errors
     ///
-    /// As [`Topic::set`].
+    /// Returns the same errors as [`Topic::set`].
     pub async fn publish(&self, event: &E) -> Result<Offset, L::Error>
     where
         E: Event<Key = ()>,
@@ -135,7 +137,7 @@ impl<E: Event, L: Log> Topic<E, L> {
     ///
     /// # Errors
     ///
-    /// As [`Topic::set`].
+    /// Returns the same errors as [`Topic::set`].
     pub async fn delete(&self, key: &E::Key) -> Result<Offset, L::Error>
     where
         E::Key: fmt::Display,
@@ -143,20 +145,22 @@ impl<E: Event, L: Log> Topic<E, L> {
         self.put(Put::delete::<E>(key)).await
     }
 
-    /// Subscribes to the topic from `start`, once a `log` host admits it.
+    /// Subscribes to the topic from `start`, and returns once a `log` host admits the
+    /// subscription.
     ///
     /// # Errors
     ///
-    /// The log's refusal of the subscription.
+    /// Returns the log's error if it rejects the subscription.
     pub async fn subscribe(&self, start: Start) -> Result<Subscription<E, L>, L::Error> {
         Subscription::new(&self.log, &E::TOPIC, None, start).await
     }
 
-    /// Subscribes to `key` alone of the topic from `start`, once a `log` host admits it.
+    /// Subscribes to only `key` of the topic from `start`, and returns once a `log` host admits
+    /// the subscription.
     ///
     /// # Errors
     ///
-    /// As [`Topic::subscribe`].
+    /// Returns the same errors as [`Topic::subscribe`].
     pub async fn subscribe_key(
         &self,
         key: &E::Key,
@@ -168,20 +172,20 @@ impl<E: Event, L: Log> Topic<E, L> {
         Subscription::new(&self.log, &E::TOPIC, Some(&key.to_string()), start).await
     }
 
-    /// Subscribes to the topic, and folds it as it stands.
+    /// Subscribes to the topic, and folds its current state.
     ///
     /// # Errors
     ///
-    /// As [`Topic::subscribe`], and as [`Subscription::changed`].
+    /// Returns the errors of [`Topic::subscribe`] and of [`Subscription::changed`].
     pub async fn follow(&self) -> Result<Followed<E, L>, L::Error> {
         Followed::new(self.subscribe(Start::Newest).await?).await
     }
 
-    /// Subscribes to `key` alone of the topic, and folds it as it stands.
+    /// Subscribes to only `key` of the topic, and folds its current state.
     ///
     /// # Errors
     ///
-    /// As [`Topic::follow`].
+    /// Returns the same errors as [`Topic::follow`].
     pub async fn follow_key(&self, key: &E::Key) -> Result<Followed<E, L>, L::Error>
     where
         E::Key: fmt::Display,
@@ -189,13 +193,13 @@ impl<E: Event, L: Log> Topic<E, L> {
         Followed::new(self.subscribe_key(key, Start::Newest).await?).await
     }
 
-    /// Appends `put`, which states no condition, and returns its offset.
+    /// Appends `put`, which has no condition, and returns its offset.
     async fn put(&self, put: Put) -> Result<Offset, L::Error> {
         let appended = self.log.append(vec![put]).await?;
         appended.map_err(|conflict| Error::Conflict(conflict).into())
     }
 
-    /// Returns the newest event of `key`, where it holds a value.
+    /// Returns the latest event of `key`, if it has a value.
     async fn read(&self, key: &str) -> Result<Option<Record<E>>, L::Error> {
         let topic = E::TOPIC;
         let newest = Subscription::<E, L>::new(&self.log, &topic, Some(key), Start::Newest);
@@ -207,12 +211,12 @@ impl<E: Event, L: Log> Topic<E, L> {
     }
 }
 
-/// A subscription to a topic whose values are `V`s: each [`Item`] of it, a [`Stream`], which
-/// [`Subscription::changed`] folds into a [`Table`]. Across the loss of a `log` host it is
-/// resumed with no item repeated; dropped, it ends.
+/// A subscription to a topic with values of type `V`: a [`Stream`] of its [`Item`]s, which
+/// [`Subscription::changed`] folds into a [`Table`]. If a `log` host is lost, the subscription
+/// resumes without repeating any item; when dropped, it ends.
 ///
-/// It is cancel safe: the read of an item outlives the call that began it, so a call dropped
-/// before it returns loses no item, and the next call takes the item up.
+/// It is cancel safe: the read of an item outlives the call that started it, so a call dropped
+/// before it returns loses no item, and the next call continues with that item.
 pub struct Subscription<V, L: Log> {
     topic: TopicName,
     items: L::Items,
@@ -236,12 +240,12 @@ impl<V, L: Log> Stream for Subscription<V, L> {
 }
 
 impl<V, L: Log> Subscription<V, L> {
-    /// Subscribes to `topic`, or to its key `key` alone, from `start`, once a `log` host of
-    /// `log` admits it.
+    /// Subscribes to `topic`, or only to its key `key`, from `start`, and returns once a `log`
+    /// host of `log` admits the subscription.
     ///
     /// # Errors
     ///
-    /// The log's refusal of the subscription.
+    /// Returns the log's error if it rejects the subscription.
     pub async fn new(
         log: &L,
         topic: &TopicName,
@@ -255,21 +259,22 @@ impl<V, L: Log> Subscription<V, L> {
         })
     }
 
-    /// Returns the next item, once the topic holds one.
+    /// Returns the next item, once the topic has one.
     ///
     /// # Errors
     ///
-    /// The failure that ends the subscription; [`Error::Ended`] once it has ended.
+    /// Returns the failure that ends the subscription, and [`Error::Ended`] after it has ended.
     async fn item(&mut self) -> Result<Item, L::Error> {
         self.items.next().await.unwrap_or(Err(Error::Ended.into()))
     }
 
-    /// Returns each event before the next bookmark: from the start, the topic as it stood when
-    /// the subscription was admitted. Dropped before it returns, it loses the events read.
+    /// Returns each event before the next bookmark. Called first, it returns the state of the
+    /// topic when the subscription was admitted. If dropped before it returns, the events it has
+    /// read are lost.
     ///
     /// # Errors
     ///
-    /// As [`Subscription::changed`].
+    /// Returns the same errors as [`Subscription::changed`].
     pub async fn stood(&mut self) -> Result<Vec<Record>, L::Error> {
         let mut events = Vec::new();
         while let Item::Event(event) = self.item().await? {
@@ -280,14 +285,15 @@ impl<V, L: Log> Subscription<V, L> {
 }
 
 impl<V: DeserializeOwned, L: Log> Subscription<V, L> {
-    /// Folds each item into `table` up to the next bookmark: `table` then holds the topic as it
-    /// stood. An event whose value is no `V` is folded as [`Table::apply`] folds it, and reported
-    /// by [`Log::undecodable`]. A call dropped before it returns leaves `table` with the items
-    /// folded so far, and a later call folds on to the bookmark.
+    /// Folds each item into `table` up to the next bookmark, after which `table` contains the
+    /// state of the topic at that bookmark. An event whose value is not a valid `V` is folded as
+    /// [`Table::apply`] folds it, and reported with [`Log::undecodable`]. If a call is dropped
+    /// before it returns, `table` keeps the items folded so far, and a later call continues
+    /// folding up to the bookmark.
     ///
     /// # Errors
     ///
-    /// The failure that ends the subscription; [`Error::Ended`] once it has ended.
+    /// Returns the failure that ends the subscription, and [`Error::Ended`] after it has ended.
     pub async fn changed(&mut self, table: &mut Table<V>) -> Result<(), L::Error> {
         loop {
             match table.apply(self.item().await?) {
@@ -298,12 +304,13 @@ impl<V: DeserializeOwned, L: Log> Subscription<V, L> {
         }
     }
 
-    /// Folds each item into `table` until its end is past `offset`: `table` then holds the event
-    /// appended at `offset`, or a newer one of its key, where the subscription yields its key.
+    /// Folds each item into `table` until its end is past `offset`. If the subscription includes
+    /// the key of the event appended at `offset`, `table` then contains that event or a newer
+    /// event of its key.
     ///
     /// # Errors
     ///
-    /// As [`Subscription::changed`].
+    /// Returns the same errors as [`Subscription::changed`].
     pub async fn reach(&mut self, table: &mut Table<V>, offset: Offset) -> Result<(), L::Error> {
         while table.end() <= offset {
             self.changed(table).await?;
@@ -312,7 +319,7 @@ impl<V: DeserializeOwned, L: Log> Subscription<V, L> {
     }
 }
 
-/// A subscription and the [`Table`] it folds: a topic as it stands, kept current.
+/// A subscription and the [`Table`] it folds: the current state of a topic, kept up to date.
 pub struct Followed<V, L: Log> {
     subscription: Subscription<V, L>,
     table: Table<V>,
@@ -328,11 +335,12 @@ impl<V, L: Log> fmt::Debug for Followed<V, L> {
 }
 
 impl<V: DeserializeOwned, L: Log> Followed<V, L> {
-    /// Folds `subscription` to its next bookmark: the table as the topic stands.
+    /// Folds `subscription` up to its next bookmark, so that the table contains the current
+    /// state of the topic.
     ///
     /// # Errors
     ///
-    /// As [`Subscription::changed`].
+    /// Returns the same errors as [`Subscription::changed`].
     pub async fn new(mut subscription: Subscription<V, L>) -> Result<Followed<V, L>, L::Error> {
         let mut table = Table::default();
         subscription.changed(&mut table).await?;
@@ -342,27 +350,27 @@ impl<V: DeserializeOwned, L: Log> Followed<V, L> {
         })
     }
 
-    /// Returns the table: the topic as it stood at the last bookmark folded, or past it.
+    /// Returns the table: the state of the topic at the last folded bookmark, or later.
     pub fn table(&self) -> &Table<V> {
         &self.table
     }
 
-    /// Folds the subscription into the table to its next bookmark: returns once the topic has
-    /// changed. Cancel safe, as [`Subscription::changed`] is.
+    /// Folds the subscription into the table up to its next bookmark, and returns once the topic
+    /// has changed. Cancel safe, like [`Subscription::changed`].
     ///
     /// # Errors
     ///
-    /// As [`Subscription::changed`].
+    /// Returns the same errors as [`Subscription::changed`].
     pub async fn changed(&mut self) -> Result<(), L::Error> {
         self.subscription.changed(&mut self.table).await
     }
 
-    /// Folds the subscription into the table until its end is past `offset`, as
-    /// [`Subscription::reach`] does.
+    /// Folds the subscription into the table until its end is past `offset`, in the same way as
+    /// [`Subscription::reach`].
     ///
     /// # Errors
     ///
-    /// As [`Subscription::changed`].
+    /// Returns the same errors as [`Subscription::changed`].
     pub async fn reach(&mut self, offset: Offset) -> Result<(), L::Error> {
         self.subscription.reach(&mut self.table, offset).await
     }
@@ -383,8 +391,8 @@ mod tests {
     use crate::test::{CLOUD, GUEST, declaration, status};
     use crate::{Principal, encode};
 
-    /// A log in memory: each append is held, and a subscription yields the topic as it stands,
-    /// a bookmark, and then ends.
+    /// A log in memory: each append is stored, and a subscription yields the current state of
+    /// the topic and a bookmark, and then ends.
     #[derive(Debug, Default)]
     struct Memory {
         events: Mutex<Vec<Record>>,
@@ -431,7 +439,7 @@ mod tests {
         fn undecodable(_: &TopicName, _: Offset, _: &postcard::Error) {}
     }
 
-    /// Returns the event of `status` at `offset`, as a subscription yields it.
+    /// Returns the event of `status` at `offset`, as yielded by a subscription.
     fn event(offset: u64, status: &Status) -> Item {
         Item::Event(Record {
             topic: Status::TOPIC,

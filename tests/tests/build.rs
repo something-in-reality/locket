@@ -1,5 +1,6 @@
-//! Building: `nix` on the first builder of each platform realises what the declaration states,
-//! publishes each build on `locket:build`, and serves its store to the hosts that fetch from it.
+//! Building: `nix` on the first builder of each platform realises what the declaration
+//! specifies, publishes each build on `locket:build`, and serves its store to the hosts that
+//! fetch from it.
 
 use std::assert_matches;
 use std::collections::BTreeMap;
@@ -17,10 +18,10 @@ use tests::{Exit, LOCKET, Sim, Verb, each_seed};
 /// The component that builds, as the release names it.
 const NIX: Name = Name::from_static("nix");
 
-/// The prefix of the links of nix's roots that root what a builder made: `nix`'s `BUILT`.
+/// The prefix of the nix root links that keep a builder's outputs alive: `nix`'s `BUILT`.
 const BUILT: &str = "built";
 
-/// The directory of locket's roots of the collector: `nix-store`'s `ROOTS`.
+/// The directory of locket's garbage-collector roots: `nix-store`'s `ROOTS`.
 const ROOTS: &str = "/nix/var/nix/gcroots/locket";
 
 /// Returns `locket deploy --yes`.
@@ -39,19 +40,18 @@ fn nix(host: Name) -> Placement {
     }
 }
 
-/// Changes a module of `host`, deploys, and returns `host`'s switch of the declaration it
-/// signed.
+/// Changes a module of `host`, deploys, and returns `host`'s switch to the signed declaration.
 ///
 /// # Panics
 ///
-/// Panics where the deploy does not converge.
+/// Panics if the deploy does not converge.
 async fn switch(sim: &Sim, host: &Name) -> Switch {
     sim.nix().change(host);
     sim.deploy().await;
     sim.ended::<Switch>(host, sim.declaration().serial).await
 }
 
-/// Returns each build the log holds, in order.
+/// Returns each build in the log, in order.
 async fn builds(sim: &Sim) -> Vec<Build> {
     let records = sim.records(&Build::TOPIC).await.into_iter();
     let builds = records.filter_map(|record| record.decode::<Build>().ok()?.value);

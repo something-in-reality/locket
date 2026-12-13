@@ -8,15 +8,15 @@ use identity::EndpointId;
 /// The result of a `net` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// What `net` refuses or fails at.
+/// An error returned by a `net` operation.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The endpoint cannot bind its UDP port.
     #[error("failed to bind UDP port {port}")]
     Bind {
-        /// The port: 0 for any the system picks.
+        /// The port, or 0 for any port the system picks.
         port: u16,
-        /// What binding failed at.
+        /// The cause of the failure.
         #[source]
         source: Box<iroh::endpoint::BindError>,
     },
@@ -25,47 +25,48 @@ pub enum Error {
     Connect {
         /// The peer.
         peer: EndpointId,
-        /// What the connection failed at.
+        /// The cause of the failure.
         #[source]
         source: Arc<iroh::endpoint::ConnectError>,
     },
-    /// A connection to a peer was not made within its bound.
+    /// A connection to a peer was not established within the time limit.
     #[error("timed out connecting to `{peer}` after {bound:?}")]
     TimedOut {
         /// The peer.
         peer: EndpointId,
-        /// The bound.
+        /// The time limit.
         bound: Duration,
     },
-    /// The peer refused the connection: it holds this endpoint no member.
+    /// The peer rejected the connection because this endpoint is not one of its members.
     #[error("`{peer}` refused the connection")]
     Refused {
         /// The peer.
         peer: EndpointId,
     },
-    /// The network does not reach the peer.
+    /// The peer cannot be reached over the network.
     #[error("`{peer}` is unreachable")]
     Unreachable {
         /// The peer.
         peer: EndpointId,
     },
-    /// The connection, or a stream of it, was cut before its end.
+    /// The connection, or one of its streams, was cut before it ended.
     #[error("connection lost")]
     Cut(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// A message's bytes, its streams, or a chunk of a stream, are past their limit.
+    /// A message's bytes, its number of streams, or a chunk of a stream exceeded its limit.
     #[error("exceeded the limit of {limit} bytes or streams")]
     Limit {
         /// The limit.
         limit: usize,
     },
-    /// The bytes a peer sent are not a frame of a message.
+    /// The bytes a peer sent are not a valid message frame.
     #[error("invalid frame")]
     Decode(#[source] postcard::Error),
 }
 
 impl schema::Transient for Error {
-    /// Returns whether the operation may succeed if tried again as it is: the peer was not
-    /// reached or refused the connection, as its members may change, or the connection was cut.
+    /// Returns whether the operation may succeed if retried unchanged: true if the peer was not
+    /// reached, if it rejected the connection (its members may change), or if the connection was
+    /// cut.
     fn is_transient(&self) -> bool {
         match self {
             Error::Connect { .. }
@@ -79,7 +80,7 @@ impl schema::Transient for Error {
 }
 
 impl Error {
-    /// Returns the error of a connection or a stream cut by `source`.
+    /// Returns the error for a connection or stream that was cut by `source`.
     pub(crate) fn cut(source: impl std::error::Error + Send + Sync + 'static) -> Error {
         Error::Cut(Box::new(source))
     }

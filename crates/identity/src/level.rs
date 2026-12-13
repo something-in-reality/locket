@@ -3,9 +3,9 @@
 /// A level of the seed hierarchy: [`Root`], [`Locket`], [`Host`] or [`Component`].
 ///
 /// The trait is sealed: these four types are its only implementors. A [`Seed`](crate::Seed) and an
-/// [`Id`](crate::Id) carry their level as a type parameter.
+/// [`Id`](crate::Id) take their level as a type parameter.
 pub trait Level: private::Sealed {
-    /// The level's name, as `Debug` writes it: `Host`.
+    /// The name of the level, as formatted by `Debug`, such as `Host`.
     const NAME: &'static str;
 }
 
@@ -41,20 +41,21 @@ pub trait Parent: Level {
     const CONTEXT: &'static str;
 }
 
-/// The root level: the seed of whoever runs `locket`, which derives every locket.
+/// The root level: the seed of the operator who runs `locket`, from which every locket seed is
+/// derived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Root {}
 
-/// The locket level: the locket's seed, which derives its hosts.
+/// The locket level: the seed of a locket, from which the seeds of its hosts are derived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Locket {}
 
-/// The host level: one machine's seed, whose endpoint key is the host's endpoint.
+/// The host level: the seed of one machine, whose endpoint key is the host's endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Host {}
 
-/// The component level: the seed of a component a host runs, which the host derives by the
-/// component's name ([`Seed::component`](crate::Seed::component)).
+/// The component level: the seed of a component that a host runs, which the host derives from
+/// the component's name ([`Seed::component`](crate::Seed::component)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Component {}
 
@@ -87,7 +88,7 @@ impl Parent for Locket {
 
 /// The sealed supertrait of [`Level`].
 pub(crate) mod private {
-    /// The sealed supertrait of [`Level`](super::Level), with each level's key contexts.
+    /// The sealed supertrait of [`Level`](super::Level), with the key contexts of each level.
     pub trait Sealed {
         /// The context of a seed's ed25519 endpoint key.
         const ENDPOINT_KEY: &'static str;

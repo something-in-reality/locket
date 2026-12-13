@@ -1,4 +1,4 @@
-//! The locket's files as types: `locket.toml` or each `chain/<name>.toml` as nix read it, the
+//! Types for the locket's files: `locket.toml` or each `chain/<name>.toml` as nix read it, the
 //! accounts under `accounts/`, and the names of the sealed files.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,13 +16,14 @@ use serde_with::{DeserializeFromStr, DisplayFromStr, serde_as};
 
 use crate::{Error, Read, SecretFile, UserName};
 
-/// The locket's files: each locket the directory states, each vendor's accounts, and each sealed
-/// file.
+/// The locket's files: each locket the directory declares, each vendor's accounts, and each
+/// sealed file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Files {
-    /// Each locket, by name: the one of `locket.toml`, or each of a chain.
+    /// Each locket, keyed by name: the locket of `locket.toml`, or each locket of a chain.
     pub lockets: BTreeMap<Name, Locket>,
-    /// Each vendor's accounts, by the vendor, each account's file by the account's name.
+    /// Each vendor's accounts, keyed by vendor, with each account's file keyed by the account's
+    /// name.
     pub accounts: BTreeMap<Name, BTreeMap<String, String>>,
     /// Each sealed file.
     pub sealed: BTreeSet<SecretFile>,
@@ -32,8 +33,8 @@ pub struct Files {
 ///
 /// ```toml
 /// [locket]
-/// name  = "home"               # the locket's; a chain's file is named by its stem instead
-/// relay = "relay.example.org"  # optional: the hostname the locket's relay is served at
+/// name  = "home"               # the locket's name; a chain's file is named by its stem
+/// relay = "relay.example.org"  # optional: the hostname at which the locket's relay is served
 ///
 /// [hosts.exeter]
 /// platform = "aarch64-linux"
@@ -49,65 +50,66 @@ pub struct Files {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Locket {
-    /// The locket's name, by which its key derives.
+    /// The locket's name, from which its key is derived.
     pub name: Name,
-    /// Its file's path in the locket's directory.
+    /// The path of the locket's file in the locket's directory.
     pub file: String,
-    /// The relay every host's endpoint uses beside iroh's, at the hostname the file states;
-    /// `None` for iroh's alone.
+    /// The relay that every host's endpoint uses in addition to iroh's, at the hostname given in
+    /// the file, or `None` to use only iroh's.
     pub relay: Option<RelayUrl>,
-    /// Each host, by name.
+    /// Each host, keyed by name.
     pub hosts: BTreeMap<Name, Host>,
-    /// Each app, by name.
+    /// Each app, keyed by name.
     pub apps: BTreeMap<Name, App>,
 }
 
-/// A host as the locket's file states it.
+/// A host as declared in the locket's file.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Host {
-    /// Nix's system.
+    /// The nix system string.
     #[serde_as(as = "DisplayFromStr")]
     pub platform: Platform,
-    /// The provider that makes its machine, the account it makes it in, and its settings for it:
-    /// `{ <vendor> = { account, <settings>... } }`, or for a guest of a host of the locket
-    /// `{ <vendor> = { host, memory, disk } }`; `None` for a machine a person brings.
+    /// The provider that creates the host's machine, the account it is created in, and the
+    /// provider's settings for it: `{ <vendor> = { account, <settings>... } }`, or
+    /// `{ <vendor> = { host, memory, disk } }` for a guest of a host of the locket. `None` for a
+    /// machine that a person provides.
     #[serde(default, deserialize_with = "machine")]
     pub machine: Option<Machine>,
-    /// Its roles.
+    /// The host's roles.
     pub roles: BTreeSet<Role>,
-    /// The parts it is.
+    /// The parts the host is.
     pub modules: Vec<Part>,
-    /// Its users, each `users/<user>/`.
+    /// The host's users, each from `users/<user>/`.
     pub users: Vec<UserName>,
-    /// Where it keeps objects, as a host of the role `object`: a vendor's bucket,
-    /// `objects = { <vendor> = { account, bucket } }`; `None` for its disk.
+    /// Where a host with the role `object` stores objects: a vendor's bucket, as
+    /// `objects = { <vendor> = { account, bucket } }`, or `None` for its disk.
     #[serde(default, deserialize_with = "objects")]
     pub objects: Option<Objects>,
 }
 
-/// The bucket a host of the role `object` keeps its objects in.
+/// The bucket in which a host with the role `object` stores its objects.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Objects {
-    /// The vendor whose provider makes it.
+    /// The vendor whose provider creates the bucket.
     pub vendor: Name,
-    /// The account of the vendor it is made in.
+    /// The vendor's account in which the bucket is created.
     pub account: String,
-    /// Its name on the host.
+    /// The bucket's name on the host.
     pub bucket: String,
 }
 
-/// What a host is to the locket.
+/// The function of a host in the locket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, DeserializeFromStr)]
 pub enum Role {
-    /// It keeps the log.
+    /// The host stores the log.
     Log,
-    /// It keeps the objects the log names.
+    /// The host stores the objects that the log names.
     Object,
-    /// It realises the derivations of its platform.
+    /// The host realises the derivations of its platform.
     Builder,
-    /// It is reachable from the internet: it serves the locket's hostnames.
+    /// The host is reachable from the internet and serves the locket's hostnames.
     Edge,
 }
 
@@ -138,18 +140,18 @@ impl fmt::Display for Role {
     }
 }
 
-/// An entry of a host's `modules`: `<module>/<part>`, the part of `modules/<module>/`, or
-/// `<module>`, each part of it.
+/// An entry of a host's `modules`: `<module>/<part>` for one part of `modules/<module>/`, or
+/// `<module>` for every part of it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, DeserializeFromStr)]
 pub struct Part {
     /// The module.
     pub module: Name,
-    /// The part; `None` for each part of the module.
+    /// The part, or `None` for every part of the module.
     pub part: Option<Name>,
 }
 
 impl Part {
-    /// Returns whether the entry takes the part `part` of the module `module`.
+    /// Returns whether the entry includes the part `part` of the module `module`.
     #[must_use]
     pub fn takes(&self, module: &Name, part: &Name) -> bool {
         &self.module == module && self.part.as_ref().is_none_or(|taken| taken == part)
@@ -186,19 +188,20 @@ impl fmt::Display for Part {
     }
 }
 
-/// An app as the locket's file places it.
+/// An app as placed by the locket's file.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct App {
-    /// Its flake reference: it follows the reference's branch unless the reference pins a revision.
+    /// The app's flake reference. The app follows the reference's branch unless the reference
+    /// pins a revision.
     pub source: String,
-    /// The hosts it runs on, one instance each.
+    /// The hosts the app runs on, with one instance on each.
     pub hosts: Vec<Name>,
-    /// The hostnames it serves.
+    /// The hostnames the app serves.
     pub hostnames: Vec<Hostname>,
 }
 
-/// A locket's file as it states it.
+/// A locket's file as written.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stated {
@@ -221,28 +224,28 @@ struct Table {
 }
 
 impl Files {
-    /// The file of a locket that is no chain's.
+    /// The file of a locket that is not part of a chain.
     pub const LOCKET: &'static str = "locket.toml";
 
-    /// The directory of a chain's lockets.
+    /// The directory that contains a chain's lockets.
     pub const CHAIN: &'static str = "chain";
 
-    /// The directory of the vendors' accounts.
+    /// The directory that contains the vendors' accounts.
     pub const ACCOUNTS: &'static str = "accounts";
 
-    /// Returns the locket's files: `lockets`, each locket's file as nix read it, by the name nix
-    /// gave it; `accounts`, each account's file by its path in the locket's directory
-    /// (`accounts/<vendor>/<account>.toml`), as its text; and `sealed`, the path of each sealed
-    /// file.
+    /// Returns the locket's files, parsed from `lockets`, each locket's file as nix read it,
+    /// keyed by the name nix gave it; `accounts`, the text of each account's file, keyed by its
+    /// path in the locket's directory (`accounts/<vendor>/<account>.toml`); and `sealed`, the path
+    /// of each sealed file.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Lockets`] for no locket, or `locket.toml` beside a chain; [`Error::Value`]
-    /// for a file its grammar refuses; [`Error::Named`] for a chain's file that states a name, or
-    /// `locket.toml` whose name is not the one nix gave it; [`Error::Unknown`] for a path of no
-    /// file of the locket; [`Error::Unaccounted`] for a machine whose account is no file under
-    /// `accounts/<vendor>/` and no host of its locket; and [`Error::Grammar`] for a sealed file at
-    /// no place of one.
+    /// Returns [`Error::Lockets`] if there is no locket, or if `locket.toml` exists alongside a
+    /// chain; [`Error::Value`] for a file its grammar rejects; [`Error::Named`] for a chain's file
+    /// that sets a name, or a `locket.toml` whose name differs from the one nix gave it;
+    /// [`Error::Unknown`] for a path that is not a file of the locket; [`Error::Unaccounted`] for
+    /// a machine whose account is neither a file under `accounts/<vendor>/` nor a host of its
+    /// locket; and [`Error::Grammar`] for a sealed file at a path where no sealed file belongs.
     pub fn parse<'a>(
         lockets: &BTreeMap<String, Read>,
         accounts: impl IntoIterator<Item = (&'a str, &'a str)>,
@@ -280,12 +283,12 @@ impl Files {
         })
     }
 
-    /// Returns the locket `name`, or, where `name` is `None`, the one locket the files state.
+    /// Returns the locket `name`, or, if `name` is `None`, the only locket the files declare.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NoLocket`] where the files state no locket `name`, and
-    /// [`Error::Several`] where `name` is `None` and the files state several.
+    /// Returns [`Error::NoLocket`] if the files declare no locket `name`, and
+    /// [`Error::Several`] if `name` is `None` and the files declare more than one locket.
     pub fn locket(&self, name: Option<&Name>) -> Result<&Locket, Error> {
         match name {
             Some(name) => self
@@ -304,12 +307,12 @@ impl Files {
 }
 
 impl Locket {
-    /// Returns the locket nix read as `read` and named `name`: `locket.toml`, named by its
-    /// `[locket] name`, or a chain's file, by its stem.
+    /// Returns the locket that nix read as `read` and named `name`. A `locket.toml` is named by
+    /// its `[locket] name`, and a chain's file by its stem.
     ///
     /// # Errors
     ///
-    /// As [`Files::parse`].
+    /// Returns the same errors as [`Files::parse`].
     pub fn parse(name: &str, read: &Read) -> Result<Locket, Error> {
         let file = read.file.as_str();
         let stated: Stated = crate::json(&read.stated, file)?;
@@ -333,7 +336,7 @@ impl Locket {
         })
     }
 
-    /// Checks that each machine's account is a file of its vendor's under `accounts`, or a host
+    /// Checks that each machine's account is either a file of its vendor in `accounts` or a host
     /// of the locket.
     fn accounted(&self, accounts: &BTreeMap<Name, BTreeMap<String, String>>) -> Result<(), Error> {
         for (host, stated) in &self.hosts {
@@ -355,7 +358,7 @@ impl Locket {
         Ok(())
     }
 
-    /// Returns the hosts of the role `role`, by name.
+    /// Returns the names of the hosts with the role `role`.
     pub fn with(&self, role: Role) -> impl Iterator<Item = &Name> {
         let hosts = self.hosts.iter();
         hosts
@@ -364,11 +367,11 @@ impl Locket {
     }
 }
 
-/// Returns the relay served at the hostname `name`, which the key `key` of the file `file` states.
+/// Returns the relay served at the hostname `name`, given by the key `key` of the file `file`.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Value`] where `name` is no hostname.
+/// Returns [`Error::Value`] if `name` is not a hostname.
 pub(crate) fn relay(name: &str, file: &str, key: &str) -> Result<RelayUrl, Error> {
     format!("https://{name}/")
         .parse()
@@ -379,8 +382,8 @@ pub(crate) fn relay(name: &str, file: &str, key: &str) -> Result<RelayUrl, Error
         })
 }
 
-/// Reads a host's `machine`: one provider, and its [`Made`]: the account and the settings, kept
-/// as the text of a TOML inline table.
+/// Reads a host's `machine`, which names one provider with its [`Made`]: the account and the
+/// settings, which are kept as the text of a TOML inline table.
 fn machine<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Machine>, D::Error> {
     let stated = BTreeMap::<Name, Made>::deserialize(deserializer)?;
     let mut providers = stated.into_iter();
@@ -400,18 +403,18 @@ const ACCOUNT: &str = "account";
 /// The key of a machine's table that names the host a guest runs on.
 const HOST: &str = "host";
 
-/// A vendor's table of a host's `machine`: where it states `host`, a guest of that host, of
-/// locket's grammar ([`Guested`]); else the account the vendor makes the machine in, its
-/// `account`, and the rest of the table, the vendor's settings.
+/// A vendor's table in a host's `machine`. If the table sets `host`, it describes a guest of
+/// that host in locket's grammar ([`Guested`]). Otherwise `account` is the account the vendor
+/// creates the machine in, and the rest of the table contains the vendor's settings.
 struct Made {
-    /// The account: the vendor's, or the host a guest runs on.
+    /// The account: the vendor's account, or the host a guest runs on.
     account: String,
-    /// The settings, as a TOML inline table: the vendor's, or the guest's [`Guest`].
+    /// The settings as a TOML inline table: the vendor's settings, or the guest's [`Guest`].
     settings: String,
 }
 
-/// A guest as `locket.toml` states it: the host it runs on, its memory and its disk's size. Any
-/// other key is refused by name.
+/// A guest as declared in `locket.toml`: the host it runs on, its memory and its disk's size. Any
+/// other key is rejected by name.
 #[serde_as]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -452,7 +455,7 @@ impl<'de> Deserialize<'de> for Made {
     }
 }
 
-/// Reads a host's `objects`: one vendor, and its account and bucket.
+/// Reads a host's `objects`: one vendor, with its account and bucket.
 fn objects<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Objects>, D::Error> {
     /// A vendor's table of `objects`.
     #[derive(Deserialize)]
@@ -585,7 +588,7 @@ mod tests {
         };
         assert_eq!(Files::parse(&printed.lockets, [], []), Err(unaccounted));
     }
-    /// Returns the files of the fixture with the machine of `mac` stated as `machine`.
+    /// Returns the files of the fixture with the machine of `mac` set to `machine`.
     fn guested(machine: serde_json::Value) -> Result<Files, Error> {
         let mut printed = Fixture::new().printed;
         let fixture = printed.lockets.get_mut("fixture").expect("the fixture");

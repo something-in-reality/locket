@@ -1,5 +1,6 @@
-//! The command: `deploy` states the declaration, shows the plan, changes nothing before consent,
-//! and follows every host to the declaration; `status` reads the hosts from the log.
+//! The command: `deploy` computes the declaration, shows the plan, changes nothing before the
+//! operator consents, and follows every host until it runs the declaration; `status` reads the
+//! hosts from the log.
 
 use std::assert_matches;
 use std::time::Duration;
@@ -16,17 +17,18 @@ use schema::{Event as _, Name, Placement};
 use serde_json::json;
 use tests::{Exit, LOCKET, Op, Refusal, Sim, Verb, each_seed, expect};
 
-/// The canonical locket's hosts, as `LOCKET` states them.
+/// The canonical locket's hosts, as `LOCKET` lists them.
 const HOSTS: [Name; 3] = [LAPTOP, GUEST, CLOUD];
 
-/// The design's ten minutes: a deploy that sees nothing move for them ends unfinished.
+/// The ten minutes from the design: a deploy that sees no progress for this long ends
+/// unfinished.
 const TEN_MINUTES: Duration = Duration::from_secs(600);
 
-/// The canonical project `acme`'s file, `accounts/google-cloud/acme.toml`, stating where it makes
-/// a host's buckets.
+/// The file of the canonical project `acme`, `accounts/google-cloud/acme.toml`, which configures
+/// where the project creates a host's buckets.
 const BUCKETS: &str = "[buckets]\nlocation = \"australia-southeast1\"\n";
 
-/// The canonical locket with the relay `relay.example.org`, which issues the tokens a bucket's
+/// The canonical locket with the relay `relay.example.org`, which issues the tokens that bucket
 /// access is federated from.
 const RELAYED: &str = r#"
 [locket]
@@ -58,7 +60,7 @@ hosts = ["cloud"]
 hostnames = ["example.org"]
 "#;
 
-/// The canonical locket with its edge, `cloud`, a machine a person brings.
+/// The canonical locket with its edge, `cloud`, on a machine that a person provides.
 const BROUGHT: &str = r#"
 [locket]
 name = "test"
@@ -121,7 +123,7 @@ hosts = ["cloud"]
 hostnames = ["example.org"]
 "#;
 
-/// A locket of a Mac, `laptop`, and its guest, `vm`, which the Mac's hypervisor makes.
+/// A locket of a Mac, `laptop`, and its guest, `vm`, which the Mac's hypervisor creates.
 const GUESTED: &str = r#"
 [locket]
 name = "test"
@@ -140,7 +142,7 @@ modules = ["base"]
 users = []
 "#;
 
-/// Returns `locket deploy`, with `--yes` where `yes` is true.
+/// Returns `locket deploy`, with `--yes` if `yes` is true.
 fn deploy(yes: bool) -> Verb {
     Verb::Deploy { locket: None, yes }
 }
@@ -153,8 +155,8 @@ fn kernel(host: Name) -> Placement {
     }
 }
 
-/// What is outside the locket, as a deploy changes it: each vendor's writes, each declaration
-/// the log holds, and the operations of each host's machine.
+/// The state outside the locket that a deploy changes: each vendor's writes, each declaration in
+/// the log, and the operations on each host's machine.
 type Outside = ([Vec<(Method, String)>; 3], Vec<Record>, [Vec<Op>; 3]);
 
 /// Returns what is outside the locket of `sim`.

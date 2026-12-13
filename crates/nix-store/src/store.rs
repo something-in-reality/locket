@@ -1,10 +1,12 @@
-//! The host's nix store through `nix-store`, as `locket:nix/store` reads it and `locket:nix/copy`
-//! adds to it, and what a host fetches through another host's ([`fetch`]).
+//! Access to the host's nix store through `nix-store`, used by `locket:nix/store` to read it and
+//! by `locket:nix/copy` to add to it, and fetching paths through another host's store
+//! ([`fetch`]).
 //!
-//! A builder's `nix` exports `locket:nix/store` over [`requisites`], [`missing`] and [`export`],
-//! and `locket:nix/copy` over [`import`]. A host fetches what it lacks first from nix's own substituters ([`substitute`]),
-//! then the rest from the store `locket:nix/store` reaches, as `nix-store --export` writes it.
-//! A component keeps what it must hold as links of [`ROOTS`] ([`root`], [`roots`], [`unroot`]),
+//! A builder's `nix` component exports `locket:nix/store` using [`requisites`], [`missing`] and
+//! [`export`], and `locket:nix/copy` using [`import`]. A host fetches the paths it lacks first
+//! from nix's own substituters ([`substitute`]), then the rest from the store that
+//! `locket:nix/store` connects to, in the format `nix-store --export` writes.
+//! A component keeps the paths it needs as links in [`ROOTS`] ([`root`], [`roots`], [`unroot`]),
 //! each named by the component's prefix and the path's hash part.
 
 use locket::filesystem::{directory, failed};
@@ -41,42 +43,42 @@ mod bindings {
     });
 }
 
-/// wit-bindgen's bindings of `locket:nix/store`, as a component that imports it calls it.
+/// The wit-bindgen bindings for calling `locket:nix/store` from a component that imports it.
 pub use bindings::locket::nix;
 
 /// The program that queries, exports and imports the store.
 pub const NIX_STORE: &str = "nix-store";
 
-/// The directory of nix's roots, which the grant of a component that roots names.
+/// The directory of nix's GC roots. The grant of a component that adds roots names it.
 pub const GCROOTS: &str = "/nix/var/nix/gcroots";
 
-/// The directory of [`GCROOTS`] that holds locket's roots, by its name there.
+/// The name of the directory in [`GCROOTS`] that contains locket's roots.
 const LOCKET: &str = "locket";
 
-/// The directory of locket's roots: a link per kept store path.
+/// The directory of locket's roots, with one link per kept store path.
 pub const ROOTS: &str = "/nix/var/nix/gcroots/locket";
 
-/// The most paths one command names.
+/// The maximum number of paths passed to one command.
 const BATCH: usize = 1024;
 
-/// Returns the command that runs [`NIX_STORE`] with `arguments`, its log written as
+/// Returns the command that runs [`NIX_STORE`] with `arguments`, with the log written as
 /// `internal-json`, which a [`Child`] reads.
 pub fn nix_store(arguments: impl IntoIterator<Item = String>) -> Command {
     let options = ["--log-format", "internal-json"].map(str::to_owned);
     Command::new(NIX_STORE, options.into_iter().chain(arguments))
 }
 
-/// Returns the command of `operation` on `paths`.
+/// Returns the command that performs `operation` on `paths`.
 fn on(operation: &[&str], paths: &[StorePath]) -> Command {
     let operation = operation.iter().map(|&word| word.to_owned());
     nix_store(operation.chain(paths.iter().map(ToString::to_string)))
 }
 
-/// Returns the store paths `stdout` prints, one per line.
+/// Parses the store paths printed in `stdout`, one per line.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Invalid`] for a line that is no store path.
+/// Returns [`Error::Invalid`] for a line that is not a store path.
 pub fn paths(stdout: &[u8]) -> Result<Vec<StorePath>> {
     String::from_utf8_lossy(stdout)
         .lines()
@@ -90,13 +92,13 @@ pub fn paths(stdout: &[u8]) -> Result<Vec<StorePath>> {
         .collect()
 }
 
-/// Returns the closure of `paths`: each path and every path it refers to, directly or not, each
-/// once.
+/// Returns the closure of `paths`: each path and every path it refers to, directly or
+/// indirectly, without duplicates.
 ///
 /// # Errors
 ///
-/// Returns the error of `nix-store --query --requisites`: [`Error::Exited`] for a path the store
-/// does not hold.
+/// Returns the error of `nix-store --query --requisites`, which is [`Error::Exited`] for a path
+/// not in the store.
 pub async fn requisites(paths: &[StorePath]) -> Result<Vec<StorePath>> {
     let mut closure = Vec::new();
     for batch in paths.chunks(BATCH) {
@@ -108,7 +110,7 @@ pub async fn requisites(paths: &[StorePath]) -> Result<Vec<StorePath>> {
     Ok(closure)
 }
 
-/// Returns those of `paths` the store does not hold.
+/// Returns the paths in `paths` that are not in the store.
 ///
 /// # Errors
 ///
@@ -122,8 +124,8 @@ pub async fn missing(paths: &[StorePath]) -> Result<Vec<StorePath>> {
     Ok(missing)
 }
 
-/// Substitutes those of `paths` nix's own substituters hold, each with its closure, and passes
-/// over the rest.
+/// Substitutes the paths in `paths` that nix's own substituters have, each with its closure, and
+/// skips the rest.
 ///
 /// # Errors
 ///
@@ -135,8 +137,8 @@ pub async fn substitute(paths: &[StorePath]) -> Result<()> {
     Ok(())
 }
 
-/// Returns `paths`, each after the paths it refers to, as `nix-store --export` writes them, and
-/// the program writing them, which its caller waits for.
+/// Returns `paths` in the format `nix-store --export` writes, each after the paths it refers to,
+/// and the program writing them, which the caller must wait for.
 ///
 /// # Errors
 ///
@@ -146,13 +148,13 @@ pub async fn export(paths: &[StorePath]) -> Result<(StreamReader<u8>, Child)> {
     Ok((stdout, child))
 }
 
-/// Adds each store object of `content`, as `nix-store --export` wrote it, that the store does not
-/// hold.
+/// Adds each store object in `content`, written by `nix-store --export`, that is not already in
+/// the store.
 ///
 /// # Errors
 ///
-/// Returns the error of `nix-store --import`: [`Error::Exited`] where `content` ends before its
-/// last object, or one refers to a path the store does not hold.
+/// Returns the error of `nix-store --import`, which is [`Error::Exited`] if `content` ends before
+/// its last object, or an object refers to a path not in the store.
 pub async fn import(content: StreamReader<u8>) -> Result<()> {
     let (child, stdout) = Child::fed(nix_store(["--import".to_owned()]), content).await?;
     let printed: JoinHandle<Vec<u8>> = wit_bindgen::spawn_local(stdout.collect());
@@ -161,15 +163,15 @@ pub async fn import(content: StreamReader<u8>) -> Result<()> {
     Ok(())
 }
 
-/// Brings `paths` and their closures into the host's store: what nix's own substituters hold
-/// from them, and the rest from the store `locket:nix/store` reaches, as it exports them.
+/// Adds `paths` and their closures to the host's store. Paths that nix's own substituters have
+/// are substituted, and the rest are exported by the store that `locket:nix/store` connects to.
 ///
 /// # Errors
 ///
-/// Returns the reached store's refusal, which ends the fetch; [`Error::Locket`] with
-/// [`Retry`](locket::schema::Error::Retry) where it does not answer now or its export ends with
-/// `retry`; and [`Error::Fetch`] where the host's store does not take what it fetches. Each
-/// but the refusal is transient.
+/// Returns the remote store's rejection, which ends the fetch; [`Error::Locket`] with
+/// [`Retry`](locket::schema::Error::Retry) if the remote store cannot respond now or its export
+/// ends with `retry`; and [`Error::Fetch`] if the host's store fails to add the fetched paths.
+/// Every error except the rejection is transient.
 pub async fn fetch(paths: &[StorePath]) -> Result<()> {
     let local = |error: Error| match error {
         error @ Error::Locket(_) => error,
@@ -203,16 +205,17 @@ pub async fn fetch(paths: &[StorePath]) -> Result<()> {
     imported.map_err(local)
 }
 
-/// Returns `paths` as `locket:nix/store` carries them.
+/// Returns `paths` as strings, the form `locket:nix/store` uses.
 fn strings(paths: &[StorePath]) -> Vec<String> {
     paths.iter().map(ToString::to_string).collect()
 }
 
-/// Roots `path` as the link `name` of [`ROOTS`], so nix's collector keeps it and its closure.
+/// Adds `path` as a root, the link `name` in [`ROOTS`], so nix's garbage collector keeps it and
+/// its closure.
 ///
 /// # Errors
 ///
-/// Returns the error of making [`ROOTS`] where it is absent, and of
+/// Returns the error of creating [`ROOTS`] if it does not exist, and the error of
 /// `nix-store --realise --add-root`.
 pub async fn root(name: &str, path: &StorePath) -> Result<()> {
     match directory(GCROOTS)?
@@ -231,7 +234,7 @@ pub async fn root(name: &str, path: &StorePath) -> Result<()> {
     Ok(())
 }
 
-/// Returns the name of each link of [`ROOTS`]; none where it is absent.
+/// Returns the name of each link in [`ROOTS`], or an empty list if it does not exist.
 ///
 /// # Errors
 ///
@@ -247,11 +250,12 @@ pub async fn roots() -> Result<Vec<String>> {
     Ok(listed.into_iter().map(|entry| entry.name).collect())
 }
 
-/// Removes the link `name` of [`ROOTS`], so nix's collector may delete what it held.
+/// Removes the link `name` from [`ROOTS`], so nix's garbage collector may delete the path it
+/// kept.
 ///
 /// # Errors
 ///
-/// Returns the error of removing it; none where it is absent.
+/// Returns the error of removing the link. A missing link is not an error.
 pub async fn unroot(name: &str) -> Result<()> {
     let Some(roots) = opened().await? else {
         return Ok(());
@@ -262,8 +266,9 @@ pub async fn unroot(name: &str) -> Result<()> {
     }
 }
 
-/// Brings the links of [`ROOTS`] named `<prefix>-<hash part>` to `stated`: roots each stated path
-/// not yet rooted, and removes each link of `prefix` no stated path names.
+/// Updates the links in [`ROOTS`] named `<prefix>-<hash part>` to match `stated`. Adds a root
+/// for each path in `stated` that has none, and removes each link with `prefix` that names no
+/// path in `stated`.
 ///
 /// # Errors
 ///
@@ -291,7 +296,7 @@ pub async fn keep(prefix: &str, stated: &[StorePath]) -> Result<()> {
     Ok(())
 }
 
-/// Opens [`ROOTS`]; `None` where it is absent.
+/// Opens [`ROOTS`], or returns `None` if it does not exist.
 async fn opened() -> Result<Option<Descriptor>> {
     let opened = directory(GCROOTS)?
         .open_at(

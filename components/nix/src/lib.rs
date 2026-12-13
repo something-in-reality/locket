@@ -1,21 +1,23 @@
-//! `nix`: makes what the declaration states of its builder's platforms, and serves its store.
+//! `nix`: builds the store paths that the declaration assigns to this builder's platforms, and
+//! serves its store.
 //!
-//! Its `wasi:cli/run` subscribes to `locket:declaration@3` ([`nix_store::reconcile`]), and for
-//! each declaration that becomes the newest takes each store path the builder makes
-//! ([`Declaration::builds`]) that its store lacks, in turn, as [`build::next`] decides of the
-//! path's newest build on `locket:build@2`: a build of the declaration's serial that failed
-//! stands; one under way is resumed; any other is begun, one that ended `Ok` among them, since
-//! the store lacks what it made, as a builder made again does. Each build it publishes is
-//! conditional on the one it read. It realises the derivation with nix's own substituters
-//! ([`build::arguments`]), roots the output, and publishes the build's end: done, or why it
-//! failed. Then the links of [`ROOTS`](nix_store::store::ROOTS) it owns are brought to what it
-//! makes, so nix's collector may delete what no declaration needs.
+//! Its `wasi:cli/run` subscribes to `locket:declaration@3` ([`nix_store::reconcile`]). For each
+//! declaration that becomes the newest, it goes through the store paths this builder builds
+//! ([`Declaration::builds`]) that are missing from its store, one at a time, and acts on each as
+//! [`build::next`] decides from the path's newest build on `locket:build@2`. A failed build of the
+//! declaration's serial is left as it is. A build in progress is resumed. Any other build is
+//! started, including one that ended `Ok`, because the store no longer has its output (as happens
+//! when a builder is recreated). Each build it publishes is conditional on the one it read. It
+//! realises the derivation with nix's own substituters ([`build::arguments`]), roots the output,
+//! and publishes the result of the build: done, or the reason it failed. It then updates the links
+//! it owns in [`ROOTS`](nix_store::store::ROOTS) to match what it builds, so that nix's garbage
+//! collector can delete paths that no declaration needs.
 //!
-//! It exports `locket:nix/store` over its host's store: a path its store lacks is answered as
-//! [`build::answer`] states under the newest declaration ([`locket::declaration`]), `retry`
-//! while it is being built or no declaration is held, and `reject` once its build failed. It
-//! exports `locket:nix/copy`, which no component imports, so the operator alone adds to its
-//! store.
+//! It exports `locket:nix/store` over the host's store. A request for a path missing from the
+//! store is answered as [`build::answer`] decides under the newest declaration
+//! ([`locket::declaration`]): `retry` while the path is being built or if no declaration has been
+//! received, and `reject` once its build has failed. It also exports `locket:nix/copy`, which no
+//! component imports, so only the operator can add to the store.
 
 mod build;
 
@@ -46,8 +48,8 @@ impl run::Guest for Nix {
     }
 }
 
-/// Makes each store path `declaration` states of this builder that its store lacks, and roots
-/// what it makes.
+/// Builds each store path that `declaration` assigns to this builder and that is missing from
+/// its store, and roots the outputs.
 async fn round(declaration: Arc<Declaration>) -> Result<()> {
     let host: Name = setting(locket::schema::setting::HOST)?;
     let made: Vec<&Built> = declaration.builds(&host).collect();
@@ -67,9 +69,9 @@ async fn round(declaration: Arc<Declaration>) -> Result<()> {
     store::keep(BUILT, &kept).await
 }
 
-/// Makes `built`, which the store lacks, for `declaration` as [`build::next`] decides of its
-/// newest build, and publishes the build's end, each build conditional on the newest read or
-/// published.
+/// Builds `built`, which is missing from the store, for `declaration` as [`build::next`] decides
+/// from its newest build, and publishes the result. Each build is published conditional on the
+/// newest one read or published.
 async fn make(declaration: &Declaration, built: &Built) -> Result<()> {
     let builds = Topic::<Build>::new();
     let derivation = &built.derivation.path;
@@ -151,8 +153,8 @@ impl copy::Guest for Nix {
     }
 }
 
-/// Returns why this builder does not serve `paths` now, where its store lacks one, as
-/// [`build::answer`] states under the newest declaration.
+/// Returns an error explaining why this builder cannot serve `paths` now, if one of them is
+/// missing from its store, as [`build::answer`] decides under the newest declaration.
 async fn serves(paths: &[StorePath]) -> std::result::Result<(), Error> {
     let lacking = store::missing(paths).await.map_err(answered)?;
     let Some(path) = lacking.first() else {
@@ -171,12 +173,12 @@ async fn serves(paths: &[StorePath]) -> std::result::Result<(), Error> {
     Err(build::answer(&act, path).into())
 }
 
-/// Returns `error` as a request answers it.
+/// Converts `error` into the error a request returns.
 fn answered(error: nix_store::Error) -> Error {
     locket::schema::Error::from(error).into()
 }
 
-/// Returns the end of an export whose program's end was not written.
+/// Returns the result of an export whose program ended without writing its result.
 fn cut() -> std::result::Result<(), Error> {
     Err(locket::schema::Error::Retry("export ended early".into()).into())
 }
@@ -188,12 +190,12 @@ fn parsed(paths: Vec<String>) -> std::result::Result<Vec<StorePath>, Error> {
     parsed.map_err(Error::from)
 }
 
-/// Returns `paths` as `locket:nix/store` carries them.
+/// Returns `paths` as strings, the form `locket:nix/store` uses.
 fn strings(paths: Vec<StorePath>) -> Vec<String> {
     paths.into_iter().map(|path| path.0).collect()
 }
 
-/// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Nix`].
+/// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Nix`].
 mod bindings {
     #![allow(unsafe_code)]
 

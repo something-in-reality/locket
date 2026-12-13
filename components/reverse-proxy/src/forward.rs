@@ -1,11 +1,12 @@
-//! What `reverse-proxy` does to a request on its way to the handler of its name. The request
-//! keeps its authority and its credentials as they came.
+//! The changes `reverse-proxy` applies to a request before sending it to the handler for its
+//! name. The request keeps its original authority and credentials.
 
 use http::header::{self, HeaderMap, HeaderName};
 use http::uri::{Authority, PathAndQuery, Scheme};
 use http::{Request, Uri};
 
-/// The headers of one connection, which a forwarded request does not carry (RFC 9110 §7.6.1).
+/// The connection-specific headers, which are removed from a forwarded request (RFC 9110
+/// §7.6.1).
 static HOP_BY_HOP: [HeaderName; 7] = [
     header::CONNECTION,
     HeaderName::from_static("keep-alive"),
@@ -16,8 +17,8 @@ static HOP_BY_HOP: [HeaderName; 7] = [
     HeaderName::from_static("http2-settings"),
 ];
 
-/// Returns the authority `request` is for, in lowercase: its URI's, as HTTP/2's `:authority`
-/// gives it, or else its `Host` header's.
+/// Returns the authority of `request`, in lowercase: the URI's authority, as set from HTTP/2's
+/// `:authority`, or otherwise the `Host` header.
 fn authority<B>(request: &Request<B>) -> Option<Authority> {
     let authority = match request.uri().authority() {
         Some(authority) => authority.as_str(),
@@ -26,10 +27,11 @@ fn authority<B>(request: &Request<B>) -> Option<Authority> {
     authority.to_ascii_lowercase().parse().ok()
 }
 
-/// Returns `request` as the handler of its name takes it: to the `https` URL of its authority
-/// and path, without a `Host` header or the headers of the client's connection.
+/// Returns `request` in the form the handler for its name expects: addressed to the `https` URL
+/// of its authority and path, without a `Host` header or the client's connection-specific
+/// headers.
 ///
-/// Returns `None` where the request names no authority.
+/// Returns `None` if the request has no authority.
 pub(crate) fn forwarded<B>(mut request: Request<B>) -> Option<Request<B>> {
     let authority = authority(&request)?;
     *request.uri_mut() = https(authority, request.uri().path_and_query());
@@ -39,8 +41,8 @@ pub(crate) fn forwarded<B>(mut request: Request<B>) -> Option<Request<B>> {
     Some(request)
 }
 
-/// Returns the URL to redirect a request on port 80 to: its `https` URL, at its name without the
-/// port.
+/// Returns the URL to redirect a request on port 80 to: its `https` URL, at its host name without
+/// the port.
 pub(crate) fn secure<B>(request: &Request<B>) -> Option<Uri> {
     let authority = authority(request)?;
     let host = authority.host().parse().ok()?;
@@ -59,8 +61,8 @@ fn https(authority: Authority, path: Option<&PathAndQuery>) -> Uri {
     Uri::from_parts(parts).expect("a scheme, an authority and a path make a URI")
 }
 
-/// Removes the headers of one connection from `headers`: those [`HOP_BY_HOP`] lists and those
-/// its `Connection` header names.
+/// Removes the connection-specific headers from `headers`: those listed in [`HOP_BY_HOP`] and
+/// those named by the `Connection` header.
 fn strip(headers: &mut HeaderMap) {
     let named: Vec<HeaderName> = headers
         .get_all(header::CONNECTION)

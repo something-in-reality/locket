@@ -1,5 +1,6 @@
-//! What an instance of a component reaches: its store's [`State`], built from its grants, with
-//! the context of each native it may import; and the linker of its imports.
+//! The resources an instance of a component can access: its store's [`State`], built from its
+//! grants, with the context of each native component it may import, and the linker for its
+//! imports.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -29,47 +30,48 @@ use crate::inner::Inner;
 use crate::signer::{self, Signer};
 use crate::{engine, link, names, proc, web};
 
-/// What an instance's store holds: its WASI context within its grants, the table its resources
-/// live in, a native component's among them, and the context of each native component it may
-/// import, within its grants: what the native's host functions reach.
+/// The contents of an instance's store: its WASI context, limited by its grants; the table that
+/// contains its resources, including those of native components; and the context of each native
+/// component it may import, limited by its grants, which determines what the native component's
+/// host functions can access.
 pub(crate) struct State {
     wasi: WasiCtx,
     pub(crate) table: ResourceTable,
     http: WasiHttpCtx,
-    /// The hooks of `wasi:http/client`: the hosts its grant names.
+    /// The hooks of `wasi:http/client`, which allow the hosts listed in the grant.
     client: web::Client,
     /// The hooks of an imported `wasi:http/handler`: the kernel, which routes by name.
     router: web::Router,
     config: WasiConfigVariables,
-    /// What `log` reaches: the log as the component reaches it, held to its grant by the `log`
-    /// host.
+    /// The log available to `log`: the log as accessed by the component, which the `log` host
+    /// limits to the component's grant.
     pub(crate) log: log::Log,
-    /// What `object` reaches: the containers its grant names.
+    /// The context of `object`: the containers listed in the grant.
     pub(crate) object: object::Context,
-    /// What `locket:identity` signs with: the component's key, within its grant's audiences.
+    /// The signer of `locket:identity`: the component's key, limited to its grant's audiences.
     pub(crate) identity: Signer,
-    /// What `proc` reaches: the programs its grant names.
+    /// The context of `proc`: the programs listed in the grant.
     pub(crate) proc: proc::Granted,
-    /// What `wasi:sockets` connects to: the addresses its `connect` grant states, and those the
-    /// names it states resolved to.
+    /// The addresses `wasi:sockets` can connect to: the addresses listed in the `connect` grant,
+    /// and the addresses its names resolved to.
     connects: Connects,
     pub(crate) memory: Memory,
 }
 
-/// Why an instance's state is not made.
+/// An error that prevents an instance's state from being created.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    /// A directory of a `filesystem` grant does not open.
+    /// A directory of a `filesystem` grant cannot be opened.
     #[error("failed to open granted directory `{path}`")]
     Grant {
         path: String,
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// The component's state directory is not made, or does not open.
+    /// The component's state directory cannot be created or opened.
     #[error("failed to open the state directory")]
     State(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// A sealed setting does not open.
+    /// A sealed setting cannot be opened.
     #[error(transparent)]
     Setting(#[from] crate::setting::Error),
 }
@@ -83,12 +85,12 @@ impl fmt::Debug for State {
 }
 
 impl State {
-    /// Returns the state of the `generation`th instance of the component `name`, which
-    /// `component` states in `declaration`, on `inner`'s host.
+    /// Returns the state of the `generation`th instance of the component `name`, declared as
+    /// `component` in `declaration`, on `inner`'s host.
     ///
     /// # Errors
     ///
-    /// Returns why a grant's directory does not open, or a sealed setting does not.
+    /// Returns an error if a grant's directory or a sealed setting cannot be opened.
     pub(crate) fn new(
         inner: &Arc<Inner>,
         declaration: &Declaration,
@@ -104,8 +106,9 @@ impl State {
             component: name.clone(),
         });
         inner.clock.give(&mut wasi);
-        // On a runtime of one thread each file operation runs in place, ordered with every other
-        // task; on any other, on tokio's blocking threads, wasmtime-wasi's default.
+        // On a single-threaded runtime, each file operation runs in place, ordered with every
+        // other task. On any other runtime, it runs on tokio's blocking threads, which is
+        // wasmtime-wasi's default.
         wasi.allow_blocking_current_thread(crate::ordered());
         let seed = random(&inner.seed, &inner.host, name, generation);
         wasi.secure_random(StdRng::from_seed(seed));
@@ -161,12 +164,13 @@ impl State {
         })
     }
 
-    /// Returns what `wasi:sockets/ip-name-lookup` resolves through.
+    /// Returns the [`Connects`] that `wasi:sockets/ip-name-lookup` resolves names through.
     fn connects(&mut self) -> &Connects {
         &self.connects
     }
 
-    /// Returns the view of `wasi:http` a request through the imported `wasi:http/handler` takes.
+    /// Returns the view of `wasi:http` used by a request through the imported
+    /// `wasi:http/handler`.
     pub(crate) fn routed(&mut self) -> WasiHttpCtxView<'_> {
         WasiHttpCtxView {
             ctx: &mut self.http,
@@ -190,7 +194,7 @@ impl WasiView for State {
     }
 }
 
-/// `wasi:http/types` and `wasi:http/client`, whose requests take the client's hooks.
+/// `wasi:http/types` and `wasi:http/client`, whose requests use the client's hooks.
 impl WasiHttpView for State {
     fn http(&mut self) -> WasiHttpCtxView<'_> {
         WasiHttpCtxView {
@@ -201,21 +205,23 @@ impl WasiHttpView for State {
     }
 }
 
-/// The interface the kernel serves each component its identity through, as [`names::is`] reads
-/// it.
+/// The interface through which the kernel provides each component its identity, in the form
+/// [`names::is`] expects.
 const IDENTITY_NAME: &str = "locket:identity/identity";
 
-/// Returns the linker of the imports of `component`, the component `name` of `declaration` on
-/// `inner`'s host: an interface of types alone linked empty, each other import in its world or of
-/// a package served with no grant, a `wasi:` interface but `wasi:http/handler` the kernel's
-/// (`wasi:sockets/ip-name-lookup` its own, which resolves the names a `connect` grant states), one
-/// `log`, `object` or `proc` exports, or `locket:identity`, linked to that native, and any other
-/// linked to its route.
+/// Returns the linker for the imports of `component`, the component `name` of `declaration` on
+/// `inner`'s host. An interface that contains only types is linked as an empty instance. Every
+/// other import must be in the component's world or belong to a package provided without a
+/// grant. A `wasi:` interface other than `wasi:http/handler` is linked to the kernel's
+/// implementation, which for `wasi:sockets/ip-name-lookup` is the kernel's own and resolves the
+/// names listed in a `connect` grant. An interface exported by `log`, `object` or `proc`, or
+/// `locket:identity`, is linked to that native component. Any other import is linked to its
+/// route.
 ///
 /// # Errors
 ///
-/// Returns an error where an import is not in its world, no one component exports it, or it
-/// cannot be defined.
+/// Returns an error if an import is not in the component's world, no single component exports
+/// it, or it cannot be defined.
 pub(crate) fn linker(
     inner: &Arc<Inner>,
     declaration: &Declaration,
@@ -287,9 +293,10 @@ pub(crate) fn linker(
     Ok(linker)
 }
 
-/// Grants `wasi:sockets` the TCP ports `grants` listens on, for any address or for the loopback
-/// address alone, and the addresses `connects` reaches; and, where it grants the hosts'
-/// `hostnames`, the ports the declaration `inner` applies states, as each use is checked.
+/// Allows `wasi:sockets` to listen on the TCP ports listed in `grants`, on any address or only on
+/// the loopback address, and to connect to the addresses `connects` allows. If `grants` grants
+/// the hosts' `hostnames`, also allows the ports specified by the declaration `inner` applies,
+/// which are read each time a use is checked.
 fn sockets(wasi: &mut WasiCtxBuilder, grants: &Grants, connects: Connects, inner: Weak<Inner>) {
     let Sockets {
         listen,
@@ -326,9 +333,9 @@ fn sockets(wasi: &mut WasiCtxBuilder, grants: &Grants, connects: Connects, inner
     });
 }
 
-/// Returns what the hosts' `hostnames` grant a component of `inner`'s host, by the declaration
-/// it applies: the public ports it listens on, where the host is an edge, and the ports of the
-/// loopback address it connects to, which its own host's hostnames reach.
+/// Returns the ports that the hosts' `hostnames` grant gives a component on `inner`'s host,
+/// according to the declaration `inner` applies: the public ports it listens on, if the host is
+/// an edge, and the loopback ports it connects to, which its own host's hostnames reach.
 fn networked(inner: &Weak<Inner>) -> (BTreeSet<u16>, BTreeSet<u16>) {
     let Some(inner) = inner.upgrade() else {
         return (BTreeSet::new(), BTreeSet::new());
@@ -349,25 +356,26 @@ fn networked(inner: &Weak<Inner>) -> (BTreeSet<u16>, BTreeSet<u16>) {
     (public, reached)
 }
 
-/// What a socket check answers: whether the use of an address is granted.
+/// The result of a socket check: whether the use of an address is granted.
 type Check = Pin<Box<dyn Future<Output = bool> + Send + Sync>>;
 
-/// What a component's `connect` grant reaches: each host it states, an address or a DNS name,
-/// with its port; and the addresses each name last resolved to that it [`reaches`](web::reaches),
-/// as the component's own lookup resolved it. Clones share what was resolved.
+/// The destinations a component's `connect` grant allows: each listed host, an address or a DNS
+/// name, with its port, and the addresses each name last resolved to that the name
+/// [`reaches`](web::reaches), as resolved by the component's own lookup. Clones share the
+/// resolved addresses.
 #[derive(Clone)]
 pub(crate) struct Connects {
-    /// Each host and port the grant states, `host:port`; a statement of no port states nothing.
+    /// Each host and port listed in the grant as `host:port`. An entry without a port is ignored.
     granted: Arc<[(String, u16)]>,
-    /// The addresses each name of `granted` last resolved to that it reaches.
+    /// For each name in `granted`, the addresses it last resolved to that it reaches.
     resolved: Arc<Mutex<BTreeMap<String, Vec<IpAddr>>>>,
-    /// What a name is resolved through.
+    /// The resolver for names.
     internet: Arc<dyn web::Internet>,
 }
 
 impl Connects {
-    /// Returns what `connect`, a grant's `host:port` statements, reaches, its names resolved
-    /// through `internet`.
+    /// Returns the destinations allowed by `connect`, a grant's `host:port` entries, with names
+    /// resolved through `internet`.
     fn new(connect: &[String], internet: Arc<dyn web::Internet>) -> Connects {
         let granted = connect.iter().filter_map(|stated| {
             let (host, port) = stated.rsplit_once(':')?;
@@ -386,14 +394,15 @@ impl Connects {
         connects(&self.granted, &self.resolved.lock(), address)
     }
 
-    /// Returns the addresses `name` resolves to: an address, itself; a name the grant states, the
-    /// addresses the internet resolves it to that it [`reaches`](web::reaches), which a
-    /// connection then reaches.
+    /// Returns the addresses `name` resolves to. An address resolves to itself. A name listed in
+    /// the grant resolves to the addresses the internet returns for it that it
+    /// [`reaches`](web::reaches), and a connection is then allowed to those addresses.
     ///
     /// # Errors
     ///
-    /// Returns [`LookupError::AccessDenied`] where the grant states no such name or it reaches
-    /// none of its addresses, and [`LookupError::NameUnresolvable`] where it does not resolve.
+    /// Returns [`LookupError::AccessDenied`] if the grant does not list the name or the name
+    /// reaches none of its addresses, and [`LookupError::NameUnresolvable`] if it does not
+    /// resolve.
     async fn resolve(&self, name: &str) -> Result<Vec<IpAddr>, LookupError> {
         let bare = name.trim_start_matches('[').trim_end_matches(']');
         if let Ok(address) = bare.parse::<IpAddr>() {
@@ -420,10 +429,10 @@ impl Connects {
     }
 }
 
-/// Returns whether a connection to `address` is granted by `granted`, each host and port a
-/// `connect` grant states, where `resolved` holds the addresses each name last resolved to that it
-/// reaches: a statement of `address`'s port whose host is `address`, or a name that resolved to
-/// it.
+/// Returns whether a connection to `address` is allowed by `granted`, the hosts and ports listed
+/// in a `connect` grant, given that `resolved` contains, for each name, the addresses it last
+/// resolved to that it reaches. A connection is allowed if an entry has `address`'s port and
+/// either its host is `address` or it is a name that resolved to `address`.
 fn connects(
     granted: &[(String, u16)],
     resolved: &BTreeMap<String, Vec<IpAddr>>,
@@ -437,7 +446,8 @@ fn connects(
     })
 }
 
-/// `wasi:sockets/ip-name-lookup` as the kernel serves it: over an instance's [`Connects`].
+/// The kernel's implementation of `wasi:sockets/ip-name-lookup`, backed by an instance's
+/// [`Connects`].
 struct Lookup;
 
 impl HasData for Lookup {
@@ -457,7 +467,7 @@ impl<T> ip_name_lookup::HostWithStore<T> for Lookup {
     }
 }
 
-/// Returns the seed of the randomness of the `generation`th instance of `name` on `host`, from
+/// Returns the randomness seed of the `generation`th instance of `name` on `host`, derived from
 /// the kernel's `seed`.
 fn random(seed: &[u8; 32], host: &str, name: &str, generation: u64) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new_derive_key("locket 2026-12-11 component randomness");
@@ -469,20 +479,21 @@ fn random(seed: &[u8; 32], host: &str, name: &str, generation: u64) -> [u8; 32] 
     hasher.finalize().into()
 }
 
-/// The bytes a table's element holds in wasmtime: a pointer's worth.
+/// The size of a table element in wasmtime, in bytes: the size of a pointer.
 const ELEMENT: usize = size_of::<usize>();
 
-/// The memory an instance holds, in bytes, bounded by its declared `memory` across its linear
-/// memories and its tables, each table's element [`ELEMENT`] bytes. A growth wasmtime allows and
-/// then fails stays counted.
+/// The memory an instance uses, in bytes, across its linear memories and its tables, limited by
+/// its declared `memory`. Each table element counts as [`ELEMENT`] bytes. A growth that the
+/// limiter allows but wasmtime then fails to perform remains counted.
 pub(crate) struct Memory {
     limit: usize,
     used: usize,
 }
 
 impl Memory {
-    /// Grows one memory or table of `current` bytes to `desired`, where `maximum`, its own bound,
-    /// and the limit allow it; returns whether they do.
+    /// Grows one memory or table from `current` bytes to `desired` bytes if both `maximum`, the
+    /// memory's or table's own limit, and the instance's limit allow it. Returns whether the
+    /// growth is allowed.
     fn grow(&mut self, current: usize, desired: usize, maximum: Option<usize>) -> bool {
         let used = self.used.saturating_sub(current).saturating_add(desired);
         if used > self.limit || maximum.is_some_and(|maximum| desired > maximum) {
@@ -514,7 +525,7 @@ impl ResourceLimiter for Memory {
     }
 }
 
-/// A component's standard error, each line of which the kernel takes as a diagnostic.
+/// A component's standard error, each line of which the kernel records as a diagnostic.
 struct Diagnostics {
     inner: Weak<Inner>,
     component: Name,
@@ -536,11 +547,11 @@ impl StdoutStream for Diagnostics {
     }
 }
 
-/// The longest line of standard error, in bytes; a longer one is taken in parts.
+/// The maximum length of a line of standard error, in bytes. A longer line is split into parts.
 const LONGEST_LINE: usize = 4096;
 
-/// A writer of a component's standard error, which hands the kernel each whole line it is
-/// written.
+/// A writer for a component's standard error, which sends each complete line written to it to
+/// the kernel.
 struct Lines {
     inner: Weak<Inner>,
     component: Name,
@@ -549,7 +560,7 @@ struct Lines {
 }
 
 impl Lines {
-    /// Hands the kernel the line written so far, and begins the next.
+    /// Sends the line written so far to the kernel, and starts the next line.
     fn send(&mut self) {
         let line = std::mem::take(&mut self.line);
         let line = String::from_utf8_lossy(&line);
@@ -604,7 +615,7 @@ mod tests {
         text.parse().expect("a socket address")
     }
 
-    /// The statements of a grant of the address `127.0.0.1:7843` and the name
+    /// The entries of a grant of the address `127.0.0.1:7843` and the name
     /// `db.example.org:5432`.
     fn granted() -> Vec<(String, u16)> {
         vec![

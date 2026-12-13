@@ -1,12 +1,13 @@
-//! The locket's workload identity pool in a project, and each bucket's binding of its writer:
-//! where a writer's own token is exchanged for access to its bucket.
+//! The locket's workload identity pool in a project, and the binding of each bucket's writer to
+//! the bucket. A writer exchanges its own token through the pool for access to its bucket.
 //!
-//! The pool is `locket-<id>`, the locket's id in z-base-32 cut to Google's 32 characters of a
-//! pool's id, described with the locket as its owner. Its one OIDC provider, `locket`, admits the
-//! tokens of the issuer the buckets name, each signed by a key of their writers' JWKS, and maps
-//! `google.subject` to a token's subject. A bucket's writer holds `roles/storage.objectAdmin` on
-//! the bucket as the principal of its subject in the pool. The pool is stated while the project
-//! holds a bucket of the locket, and its keys change as the writers do.
+//! The pool is `locket-<id>`, where the locket's id in z-base-32 is truncated to the 32
+//! characters Google allows in a pool's id; its description names the locket as its owner. Its
+//! only OIDC provider, `locket`, accepts tokens from the issuer named by the buckets, each signed
+//! by a key in the writers' JWKS, and maps `google.subject` to the token's subject. A bucket's
+//! writer has `roles/storage.objectAdmin` on the bucket as the principal of its subject in the
+//! pool. The pool is declared while the project contains a bucket of the locket, and its keys
+//! change as the writers change.
 
 use std::collections::BTreeMap;
 
@@ -28,20 +29,20 @@ pub(crate) const POOL: &str = "pool";
 /// The kind of a writer's binding to its bucket, as a plan names it.
 pub(crate) const BINDING: &str = "binding";
 
-/// The pool's provider: its writers' tokens' issuer.
+/// The name of the pool's provider, which represents the issuer of the writers' tokens.
 pub(crate) const PROVIDER: &str = "locket";
 
-/// The role a writer holds on its bucket.
+/// The role a writer has on its bucket.
 const ROLE: &str = "roles/storage.objectAdmin";
 
 /// Workload Identity Federation's API.
 const IAM: &str = "https://iam.googleapis.com/v1/";
 
-/// The most characters of a pool's id.
+/// The maximum number of characters in a pool's id.
 const LONGEST: usize = 32;
 
-/// Returns the id of the workload identity pool of `locket`: `locket-` and its id in z-base-32,
-/// cut to [`LONGEST`] characters.
+/// Returns the id of the workload identity pool of `locket`: `locket-` followed by the locket's
+/// id in z-base-32, truncated to [`LONGEST`] characters.
 pub(crate) fn id(locket: &Locket) -> String {
     let mut id = format!("locket-{}", locket.label());
     id.truncate(LONGEST);
@@ -56,8 +57,8 @@ pub(crate) fn audience(number: &str, locket: &Locket) -> String {
     )
 }
 
-/// The locket's pool, as stated and as held: its id, its provider's issuer, and its provider's
-/// keys, each JWK by its `kid`.
+/// The locket's pool, as declared or as it exists: its id, the issuer of its provider, and the
+/// keys of its provider, each JWK keyed by its `kid`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pool {
     pub(crate) id: String,
@@ -65,12 +66,12 @@ pub(crate) struct Pool {
     pub(crate) keys: BTreeMap<String, String>,
 }
 
-/// Returns the pool `buckets` state for `locket`: none where there is no bucket.
+/// Returns the pool that `buckets` require for `locket`, or no pool if `buckets` is empty.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] where a bucket's key is no JWK with a `kid`, or the buckets name more than
-/// one issuer.
+/// [`Error::Reject`] if a bucket's key is not a JWK with a `kid`, or if the buckets name more
+/// than one issuer.
 pub(crate) fn stated(buckets: &[Bucket], locket: &Locket) -> Result<Vec<Pool>> {
     let Some(first) = buckets.first() else {
         return Ok(Vec::new());
@@ -102,15 +103,16 @@ fn kid(key: &str) -> Result<String> {
         .ok_or_else(|| Error::Reject("missing `kid` in a writer's key".to_owned()))
 }
 
-/// A writer's binding to its bucket, as stated and as held: the bucket in Cloud Storage, and the
-/// writer's subject.
+/// A writer's binding to its bucket, as declared or as it exists: the bucket in Cloud Storage and
+/// the writer's subject.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Binding {
     pub(crate) bucket: String,
     pub(crate) subject: String,
 }
 
-/// Returns the binding of each of `buckets`' writer to its bucket in Cloud Storage, `stored`.
+/// Returns the binding of the writer of each of `buckets` to the matching Cloud Storage bucket in
+/// `stored`.
 pub(crate) fn bindings(buckets: &[Bucket], stored: &[Stored]) -> Vec<Binding> {
     let pairs = buckets.iter().zip(stored);
     pairs
@@ -121,8 +123,7 @@ pub(crate) fn bindings(buckets: &[Bucket], stored: &[Stored]) -> Vec<Binding> {
         .collect()
 }
 
-/// Returns the principal of the subject `subject` of `locket`'s pool in the project numbered
-/// `number`.
+/// Returns the principal of `subject` in the pool of `locket` in the project numbered `number`.
 fn principal(number: &str, locket: &Locket, subject: &str) -> String {
     format!(
         "principal://iam.googleapis.com/projects/{number}/locations/global/workloadIdentityPools/{}/subject/{subject}",
@@ -130,7 +131,7 @@ fn principal(number: &str, locket: &Locket, subject: &str) -> String {
     )
 }
 
-/// Returns the URL of `locket`'s pool in `project`.
+/// Returns the URL of the locket's pool in `project`.
 fn pool_url(project: &Project) -> String {
     format!(
         "{IAM}projects/{}/locations/global/workloadIdentityPools/{}",
@@ -144,7 +145,7 @@ fn provider_url(project: &Project) -> String {
     format!("{}/providers/{PROVIDER}", pool_url(project))
 }
 
-/// Returns the body of the pool's provider of `pool`.
+/// Returns the request body of the provider of `pool`.
 fn provider_body(pool: &Pool) -> Value {
     let keys: Vec<Value> = pool
         .keys
@@ -160,11 +161,11 @@ fn provider_body(pool: &Pool) -> Value {
     })
 }
 
-/// Waits for the operation `operation` of Workload Identity Federation's API to end.
+/// Waits for `operation`, an operation of Workload Identity Federation's API, to finish.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] with the error it ended with.
+/// [`Error::Reject`] with the error reported by the finished operation.
 async fn done(project: &Project, mut operation: Value) -> Result<()> {
     while !operation["done"].as_bool().unwrap_or(false) {
         let name = operation["name"].as_str().unwrap_or_default().to_owned();
@@ -185,7 +186,7 @@ async fn done(project: &Project, mut operation: Value) -> Result<()> {
     }
 }
 
-/// The project's workload identity pool of the locket, with its provider.
+/// The locket's workload identity pool in the project, with its provider.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Pools;
 
@@ -277,12 +278,12 @@ impl Kind for Pools {
     }
 }
 
-/// The project's bindings of each bucket's writer to its bucket.
+/// The bindings in the project of each bucket's writer to its bucket.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Bindings;
 
 impl Bindings {
-    /// Returns the policy of `bucket`, or `None` where the project holds no bucket of its name.
+    /// Returns the policy of `bucket`, or `None` if the project has no bucket with that name.
     async fn policy(project: &Project, bucket: &str) -> Result<Option<Value>> {
         project
             .client()
@@ -290,7 +291,8 @@ impl Bindings {
             .await
     }
 
-    /// Sets `bucket`'s policy to `policy` with `member` held by [`ROLE`], or not.
+    /// Updates the policy of `bucket` so that `member` has [`ROLE`] if `held` is true, and does
+    /// not have it otherwise.
     async fn bind(project: &Project, bucket: &str, member: &str, held: bool) -> Result<()> {
         let mut policy = Bindings::policy(project, bucket)
             .await?
@@ -336,8 +338,8 @@ impl Kind for Bindings {
         }
     }
 
-    /// Lists the bindings of the buckets `stated` names; the project's number is asked only
-    /// where one is named.
+    /// Lists the bindings of the buckets named in `stated`. The project's number is requested
+    /// only if `stated` names at least one bucket.
     async fn list(project: &Project, stated: &[Binding]) -> Result<Vec<Held<Binding>>> {
         let mut buckets: Vec<&str> = stated
             .iter()

@@ -1,11 +1,11 @@
-//! A `stream<u8>` of a store, and the `future<result<_, error>>` of how it ended, as a `BoxStream`;
-//! a `BoxStream` as such a stream and future of a store; and a `stream<u8>` written into tokio's
+//! Conversions between a store's `stream<u8>`, with the `future<result<_, error>>` of how it
+//! ended, and a `BoxStream`, in both directions; and a `stream<u8>` written into tokio's
 //! [`AsyncWrite`] ([`WriteConsumer`]).
 //!
-//! `out_of` hands a stream's bytes to a consumer that sends them on a bounded channel, and the
-//! future's value to an end: the pipe yields the bytes until the stream ends, then the end. `into`
-//! makes a stream whose producer writes the pipe's bytes, and a future that resolves to how the
-//! pipe ended once the stream has ended.
+//! `out_of` passes a stream's bytes to a consumer that sends them on a bounded channel, and the
+//! future's value to an end consumer. The resulting pipe yields the bytes until the stream ends,
+//! then the end. `into` creates a stream whose producer writes the pipe's bytes, and a future
+//! that resolves to how the pipe ended once the stream has ended.
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -25,22 +25,22 @@ use wasmtime::{AsContextMut, StoreContextMut};
 use crate::bindings::component::types::Error as Failed;
 use futures::stream::BoxStream;
 
-/// The bytes a write into a store carries at most.
+/// The maximum number of bytes in one write into a store.
 pub(crate) const CAPACITY: usize = 64 * 1024;
 
-/// The chunks a pipe holds in flight beyond the one each side holds.
+/// The number of chunks a pipe buffers in flight, in addition to the one each side has.
 const DEPTH: usize = 1;
 
-/// The value of a stream's end, as a store holds it.
+/// The value of a stream's end, as represented in a store.
 type Ended = Result<(), Failed>;
 
-/// Returns the bytes of `stream`, a `stream<u8>` of `store`, ended as `end` resolves where the
-/// stream has one, and cleanly where it has none.
+/// Returns the bytes of `stream`, a `stream<u8>` of `store`. The result ends as `end` resolves if
+/// `end` is given, and cleanly otherwise.
 ///
 /// # Errors
 ///
-/// Returns an error where `stream` is not a `stream<u8>` of `store`, or `end` not a
-/// `future<result<_, error>>` of it.
+/// Returns an error if `stream` is not a `stream<u8>` of `store`, or `end` is not a
+/// `future<result<_, error>>` of `store`.
 pub(crate) fn out_of<S: AsContextMut>(
     mut store: S,
     stream: StreamAny,
@@ -70,12 +70,12 @@ pub(crate) fn out_of<S: AsContextMut>(
     ))
 }
 
-/// Returns a `stream<u8>` of `store` whose bytes are `pipe`'s, and, where `ended`, the
+/// Returns a `stream<u8>` of `store` that yields `pipe`'s bytes and, if `ended` is true, the
 /// `future<result<_, error>>` of how the pipe ended.
 ///
 /// # Errors
 ///
-/// Returns an error where the store holds no more streams or futures.
+/// Returns an error if the store has no room for more streams or futures.
 pub(crate) fn into<S: AsContextMut>(
     mut store: S,
     pipe: BoxStream<'static, schema::Result<Bytes>>,
@@ -102,17 +102,17 @@ pub(crate) fn into<S: AsContextMut>(
     Ok((stream, Some(end)))
 }
 
-/// A stream's producer that writes a pipe's bytes into the reader's buffer and, at the pipe's
-/// end, sends how it ended.
+/// A stream producer that writes a pipe's bytes into the reader's buffer and, when the pipe
+/// ends, sends how it ended.
 struct Producer {
     pipe: BoxStream<'static, schema::Result<Bytes>>,
-    /// The bytes of the pipe not yet written.
+    /// The pipe's bytes that have not been written yet.
     held: Bytes,
     end: Option<oneshot::Sender<Ended>>,
 }
 
 impl Producer {
-    /// Sends `ended`, and ends the stream.
+    /// Sends `ended` and ends the stream.
     fn end(&mut self, ended: Ended) -> Poll<wasmtime::Result<StreamResult>> {
         if let Some(end) = self.end.take() {
             drop(end.send(ended));
@@ -141,7 +141,7 @@ impl<D> StreamProducer<D> for Producer {
                 Poll::Pending => return Poll::Pending,
             }
         }
-        // A zero-length read asks for readiness: bytes are held.
+        // A zero-length read checks for readiness, and bytes are available.
         if destination.remaining(&mut store)? == Some(0) {
             return Poll::Ready(Ok(StreamResult::Completed));
         }
@@ -156,8 +156,8 @@ impl<D> StreamProducer<D> for Producer {
     }
 }
 
-/// A stream's consumer that sends what the writer writes on a bounded channel; the channel ends
-/// once the writer drops its end.
+/// A stream consumer that sends the writer's bytes on a bounded channel. The channel ends once
+/// the writer drops its end.
 struct Consumer(mpsc::Sender<Bytes>);
 
 impl<D> StreamConsumer<D> for Consumer {
@@ -178,7 +178,7 @@ impl<D> StreamConsumer<D> for Consumer {
         }
         let mut source = source.as_direct(store);
         let bytes = source.remaining()?;
-        // A zero-length write asks for readiness: the channel has room.
+        // A zero-length write checks for readiness, and the channel has room.
         if bytes.is_empty() {
             return Poll::Ready(Ok(StreamResult::Completed));
         }
@@ -192,7 +192,7 @@ impl<D> StreamConsumer<D> for Consumer {
     }
 }
 
-/// A future's consumer that sends the end the writer writes.
+/// A future consumer that sends the end value the writer writes.
 struct End(Option<oneshot::Sender<Ended>>);
 
 impl<D> FutureConsumer<D> for End {
@@ -214,8 +214,8 @@ impl<D> FutureConsumer<D> for End {
     }
 }
 
-/// A stream's consumer that writes what the writer writes into `W`, flushing after each write.
-/// The writer is dropped, and so closed, once the stream ends.
+/// A stream consumer that writes the stream's bytes into `W`, flushing after each write. The
+/// writer is dropped, and therefore closed, once the stream ends.
 pub(crate) struct WriteConsumer<W> {
     writer: Pin<Box<W>>,
     flushing: bool,
@@ -230,7 +230,7 @@ impl<W> std::fmt::Debug for WriteConsumer<W> {
 }
 
 impl<W> WriteConsumer<W> {
-    /// Returns the consumer that writes into `writer`.
+    /// Returns a consumer that writes into `writer`.
     pub(crate) fn new(writer: W) -> Self {
         WriteConsumer {
             writer: Box::pin(writer),
@@ -240,7 +240,7 @@ impl<W> WriteConsumer<W> {
 }
 
 impl<W: AsyncWrite + Send + 'static> WriteConsumer<W> {
-    /// Flushes what was written; a writer that fails drops the stream.
+    /// Flushes the written bytes. If the writer fails, the stream is dropped.
     fn poll_flush(
         &mut self,
         cx: &mut Context<'_>,
@@ -279,7 +279,8 @@ impl<D, W: AsyncWrite + Send + 'static> StreamConsumer<D> for WriteConsumer<W> {
         }
         let mut source = source.as_direct(store);
         let bytes = source.remaining()?;
-        // A zero-length write asks for readiness, which `AsyncWrite` cannot report: it is ready.
+        // A zero-length write checks for readiness, which `AsyncWrite` cannot report, so report
+        // ready.
         if bytes.is_empty() {
             return Poll::Ready(Ok(StreamResult::Completed));
         }

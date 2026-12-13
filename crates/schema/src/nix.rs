@@ -1,12 +1,13 @@
-//! nix's values and topics: a store path, the derivation that makes it, a builder's [`Build`] of a
-//! derivation, a host's [`Switch`] to the declaration, and the rule both follow ([`due`]).
+//! The nix values and topics: a store path, the derivation that builds it, a builder's [`Build`]
+//! of a derivation, a host's [`Switch`] to the declaration, and the rule that both follow
+//! ([`due`]).
 //!
-//! The declaration names each system and app as a store path and its derivation
-//! ([`Built`](crate::declaration::Built)). The first builder of a derivation's platform realises
-//! it and publishes its [`Build`] on `locket:build@2`; each host fetches what it holds through
-//! `locket:nix/store` and publishes its [`Switch`] on `locket:switch@3`. Each is of the serial of
-//! the declaration that stated it, and the serial is the attempt: a build or a switch that ended
-//! is not begun again for its serial.
+//! The declaration lists each system and app as a store path and its derivation
+//! ([`Built`](crate::declaration::Built)). The first builder for a derivation's platform realises
+//! it and publishes its [`Build`] on `locket:build@2`; each host fetches its store paths through
+//! `locket:nix/store` and publishes its [`Switch`] on `locket:switch@3`. Each event carries the
+//! serial of the declaration that specified the work, and the serial identifies the attempt: a
+//! build or a switch that has ended is not started again for the same serial.
 
 use std::fmt;
 use std::str::FromStr;
@@ -20,7 +21,7 @@ use crate::{Event, Name, ParseError, Result, TopicName};
 /// The interface of a nix store, as a world names it.
 pub const STORE: &str = "locket:nix/store@2.0.0";
 
-/// The interface of a nix store that takes store objects copied to it, as a world names it.
+/// The interface of a nix store that accepts store objects copied to it, as a world names it.
 pub const COPY: &str = "locket:nix/copy@2.0.0";
 
 /// A store path: `/nix/store/<digest>-<name>`.
@@ -28,8 +29,8 @@ pub const COPY: &str = "locket:nix/copy@2.0.0";
 pub struct StorePath(pub String);
 
 impl StorePath {
-    /// Returns its hash part: the `<digest>` of `/nix/store/<digest>-<name>`; empty for a path
-    /// that is not of `/nix/store`.
+    /// Returns the hash part: the `<digest>` of `/nix/store/<digest>-<name>`, or an empty string
+    /// for a path outside `/nix/store`.
     pub fn hash_part(&self) -> &str {
         let name = self.0.strip_prefix("/nix/store/").unwrap_or_default();
         name.split_once('-').map_or(name, |(digest, _)| digest)
@@ -45,7 +46,7 @@ impl fmt::Display for StorePath {
 impl FromStr for StorePath {
     type Err = ParseError;
 
-    /// Parses a path of a store object: `/nix/store/` and one name.
+    /// Parses the path of a store object: `/nix/store/` followed by a single name.
     fn from_str(s: &str) -> Result<StorePath, ParseError> {
         let named = |name: &str| !name.is_empty() && !name.contains('/');
         if s.strip_prefix("/nix/store/").is_some_and(named) {
@@ -59,33 +60,34 @@ impl FromStr for StorePath {
 /// A derivation, and the platform it builds on.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 pub struct Derivation {
-    /// Its store path: `/nix/store/<digest>-<name>.drv`.
+    /// The store path of the derivation: `/nix/store/<digest>-<name>.drv`.
     pub path: StorePath,
-    /// Its `system`: the first builder of this platform realises it.
+    /// The derivation's `system`: the first builder for this platform realises it.
     pub platform: Platform,
 }
 
-/// A builder's build of a derivation, for the declaration of `serial`. `nix` publishes it.
+/// A builder's build of a derivation, for the declaration with `serial`. Published by `nix`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Build {
-    /// The derivation's store path.
+    /// The store path of the derivation.
     pub derivation: StorePath,
-    /// The serial of the declaration it is built for.
+    /// The serial of the declaration that the build is for.
     pub serial: u64,
-    /// How far it is.
+    /// The stage of the build.
     pub stage: BuildStage,
 }
 
-/// How far a build is.
+/// The stage of a build.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum BuildStage {
-    /// The builder realises the derivation.
+    /// The builder is realising the derivation.
     Building,
-    /// The build ended: `Ok` where the builder holds the output, rooted, or why it failed.
+    /// The build ended: `Ok` if the builder has the output and a GC root for it, otherwise the
+    /// reason it failed.
     Done(Result<(), BuildError>),
 }
 
-/// A program that exited with a status other than 0, and what it wrote last to standard error.
+/// A program that exited with a nonzero status, and the last output it wrote to standard error.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
 #[error(
     "`{program}` exited with status {status}{}",
@@ -94,33 +96,33 @@ pub enum BuildStage {
 pub struct Exited {
     /// The program.
     pub program: String,
-    /// Its exit status: 128 and the signal's number where a signal ended it.
+    /// The exit status, or 128 plus the signal number if a signal terminated the program.
     pub status: i32,
-    /// The last lines it wrote to standard error: nix's error messages, and any other line.
+    /// The last lines written to standard error: nix's error messages, and any other lines.
     pub output: String,
 }
 
-/// Why a build failed.
+/// The reason a build failed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
 pub enum BuildError {
-    /// nix, or a program the build ran, failed.
+    /// nix, or a program run by the build, failed.
     #[error(transparent)]
     Exited(Exited),
-    /// nix printed what does not parse.
+    /// nix printed output that does not parse.
     #[error("invalid {what}: `{printed}`")]
     Unreadable {
-        /// What it should have printed.
+        /// The kind of value expected in the output.
         what: String,
-        /// What it printed.
+        /// The output.
         printed: String,
     },
-    /// A request of the build was refused: the handler's report.
+    /// A request made by the build was rejected, with the handler's report.
     #[error("{0}")]
     Rejected(String),
 }
 
 impl Build {
-    /// Returns it as an attempt of its serial.
+    /// Returns the build as an attempt at its serial.
     pub fn attempt(&self) -> Attempt {
         Attempt {
             serial: self.serial,
@@ -137,66 +139,66 @@ impl Event for Build {
         self.derivation.clone()
     }
 
-    /// Returns whether `host` builds the derivation `key`: it is the first builder of the
-    /// platform of a derivation the declaration states ([`Declaration::builds`]).
+    /// Returns whether `host` builds the derivation `key`, that is, whether it is the first
+    /// builder for the platform of a derivation in the declaration ([`Declaration::builds`]).
     fn writes(declaration: &Declaration, host: &Name, key: &StorePath) -> bool {
         (declaration.builds(host)).any(|built| built.derivation.path == *key)
     }
 }
 
-/// A host's switch to the declaration of `serial`: what it holds fetched, then its system
-/// switched to. `nixos` and `nix-darwin` publish it at each stage.
+/// A host's switch to the declaration with `serial`: the host fetches its store paths, then
+/// switches to its system. `nixos` and `nix-darwin` publish it at each stage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Switch {
     /// The host.
     pub host: Name,
-    /// The serial of the declaration it switches to.
+    /// The serial of the declaration that the host is switching to.
     pub serial: u64,
-    /// The system it switches to; `None` where the declaration states none, and the host runs
-    /// its image.
+    /// The system that the host is switching to, or `None` if the declaration does not specify
+    /// one and the host runs its image.
     pub system: Option<StorePath>,
-    /// How far it is.
+    /// The stage of the switch.
     pub stage: Stage,
 }
 
-/// How far a switch is.
+/// The stage of a switch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Stage {
-    /// The host fetches what it holds: its system and each app placed on it, first from nix's
-    /// substituters, then from the builder.
+    /// The host is fetching its store paths: its system and each app assigned to it, first from
+    /// nix's substituters, then from the builder.
     Fetching,
-    /// The host activates the system.
+    /// The host is activating the system.
     Switching,
-    /// The host reboots into the system, which changes Linux or a filesystem.
+    /// The host is rebooting into the system, because the system changes Linux or a filesystem.
     Rebooting {
-        /// The boot the host reboots from: Linux's `/proc/sys/kernel/random/boot_id`.
+        /// The boot that the host is rebooting from: Linux's `/proc/sys/kernel/random/boot_id`.
         boot_id: String,
     },
-    /// The host waits for the switch to be confirmed, and reverts it where it is not.
+    /// The host is waiting for the switch to be confirmed, and reverts it if it is not.
     Confirming,
-    /// The switch ended: `Ok` where the host runs the declaration, or why it does not.
+    /// The switch ended: `Ok` if the host runs the declaration, otherwise the reason it does not.
     Done(Result<(), SwitchError>),
 }
 
-/// Why a switch ended without the host running the system switched to.
+/// The reason a switch ended without the host running the new system.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
 pub enum SwitchError {
-    /// A program of the switch failed.
+    /// A program run by the switch failed.
     #[error(transparent)]
     Exited(Exited),
-    /// A program printed what does not parse.
+    /// A program printed output that does not parse.
     #[error("invalid {what}: `{printed}`")]
     Unreadable {
-        /// What it should have printed.
+        /// The kind of value expected in the output.
         what: String,
-        /// What it printed.
+        /// The output.
         printed: String,
     },
-    /// A request of the switch was refused: the handler's report.
+    /// A request made by the switch was rejected, with the handler's report.
     #[error("{0}")]
     Rejected(String),
-    /// The system's activation failed, and the system before was restored: systemd's or
-    /// launchd's result.
+    /// The activation of the system failed, and the previous system was restored. Contains
+    /// the result reported by systemd or launchd.
     #[error("activation failed: {result}")]
     Activation {
         /// The result the service manager reported.
@@ -205,14 +207,14 @@ pub enum SwitchError {
     /// The switch was not confirmed within the confirm timeout, and was reverted.
     #[error("switch not confirmed before the timeout; reverted")]
     Unconfirmed,
-    /// The host runs `current`, not the system switched to: its boot fell back, or it activated
-    /// and runs another.
+    /// The host runs `current` instead of the new system: its boot fell back, or it activated
+    /// the system but runs another.
     #[error("host is running `{current}` instead")]
     Runs {
-        /// The system the host runs.
+        /// The system that the host runs.
         current: StorePath,
     },
-    /// The revert failed, so the host may run neither system: systemd's result.
+    /// The revert failed, so the host may run neither system. Contains systemd's result.
     #[error("revert failed: {result}")]
     Revert {
         /// The result the service manager reported.
@@ -221,7 +223,7 @@ pub enum SwitchError {
 }
 
 impl Switch {
-    /// Returns it as an attempt of its serial.
+    /// Returns the switch as an attempt at its serial.
     pub fn attempt(&self) -> Attempt {
         Attempt {
             serial: self.serial,
@@ -238,37 +240,39 @@ impl Event for Switch {
         self.host.clone()
     }
 
-    /// Returns whether `host` is the host `key` names: a host's switch is its own.
+    /// Returns whether `host` is the host named by `key`: a host may only write its own switch.
     fn writes(_: &Declaration, host: &Name, key: &Name) -> bool {
         host == key
     }
 }
 
-/// The last attempt at work a declaration states: its serial, and whether it ended.
+/// The last attempt at work specified by a declaration: its serial, and whether it ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Attempt {
-    /// The serial of the declaration it was made for.
+    /// The serial of the declaration that the attempt was made for.
     pub serial: u64,
-    /// Whether it ended, held or rejected.
+    /// Whether the attempt ended, either successfully or rejected.
     pub ended: bool,
 }
 
-/// What is due for work a declaration states.
+/// The next step for work specified by a declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Due {
-    /// A new attempt, of the declaration's serial.
+    /// Start a new attempt at the declaration's serial.
     Begin,
-    /// The attempt of the declaration's serial, which has not ended.
+    /// Resume the attempt at the declaration's serial, which has not ended.
     Resume,
-    /// Nothing: the attempt of the declaration's serial ended, whether it held or was rejected.
+    /// Nothing: the attempt at the declaration's serial ended, either successfully or rejected.
     Done,
 }
 
-/// Returns what is due for work the declaration of `serial` states, given its last attempt.
+/// Returns the next step for work specified by the declaration with `serial`, given the last
+/// attempt.
 ///
-/// An attempt of an older serial, or none, is followed by a new one; one of this serial not
-/// ended is resumed; one of this serial ended stands, until a declaration of a newer serial. A
-/// transient failure inside an attempt is retried, and never ends it.
+/// If there is no attempt or the attempt is for an older serial, a new attempt begins. An attempt
+/// at this serial that has not ended is resumed. An attempt at this serial that has ended is final
+/// until a declaration with a newer serial. A transient failure within an attempt is retried and
+/// never ends the attempt.
 ///
 /// # Examples
 ///

@@ -9,31 +9,32 @@ use serde::Deserialize;
 use crate::Error;
 use crate::files::relay;
 
-/// A host's host file: the locket's name, the host's, and the locket's relay, the
-/// public half of the host's credential. The host's system installs it at [`HostFile::PATH`],
-/// where the command reads it on a machine that holds none of the locket's files.
+/// A host's host file: the locket's name, the host's name, the locket's relay, and the public
+/// half of the host's credential. The host's system installs it at [`HostFile::PATH`], where the
+/// command reads it on a machine that has none of the locket's files.
 ///
 /// ```toml
 /// locket = "home"
 /// host   = "laptop"
-/// relay  = "relay.example.org"  # where the locket states one
+/// relay  = "relay.example.org"  # if the locket configures one
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostFile {
-    /// The locket's name, by which its key derives.
+    /// The locket's name, from which its key is derived.
     pub locket: Name,
     /// The host's name.
     pub host: Name,
-    /// The relay every host's endpoint uses beside iroh's; `None` for iroh's alone.
+    /// The relay that every host's endpoint uses in addition to iroh's, or `None` to use only
+    /// iroh's.
     pub relay: Option<RelayUrl>,
 }
 
 impl HostFile {
-    /// The path a host's system installs its host file at.
+    /// The path at which a host's system installs its host file.
     pub const PATH: &'static str = "/etc/locket/host.toml";
 }
 
-/// A host file as TOML states it.
+/// A host file as written in TOML.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stated {
@@ -50,8 +51,8 @@ impl FromStr for HostFile {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Syntax`] for text that is not TOML, and [`Error::Value`] for a key the
-    /// host file does not know or a value its grammar refuses, the relay's a DNS name.
+    /// Returns [`Error::Syntax`] for text that is not TOML, and [`Error::Value`] for an unknown
+    /// key or a value its grammar rejects. The relay's value must be a DNS name.
     fn from_str(text: &str) -> Result<HostFile, Error> {
         let Stated {
             locket,

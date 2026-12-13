@@ -1,11 +1,12 @@
-//! [`Machine`]: a host's machine as `nixos` and `nix-darwin` act on it.
+//! [`Machine`]: a host's machine, as operated on by `nixos` and `nix-darwin`.
 //!
-//! The machine runs a system and its profile names one, which it boots. It answers the programs
-//! a switch runs: `readlink` of the system's links, `nix-env` of the profile, systemd's
-//! `systemd-run`, `systemctl`, `journalctl` and `systemd-bless-boot` on NixOS, and `launchctl` of
-//! the activation's job on a Mac. systemd's units are modelled as the switch names them; the
-//! rollback's timer elapses on tokio's clock. Each change is an [`Op`]. An invocation of other
-//! operands than a switch gives exits unsuccessfully, as the program refuses what it does not know.
+//! The machine runs a system, and its profile names the system it boots. It runs the programs a
+//! switch invokes: `readlink` on the system's links, `nix-env` on the profile, systemd's
+//! `systemd-run`, `systemctl`, `journalctl` and `systemd-bless-boot` on NixOS, and `launchctl` on
+//! the activation job on a Mac. systemd's units are modelled under the names the switch uses; the
+//! rollback timer elapses on tokio's clock. Each change is recorded as an [`Op`]. An invocation
+//! with operands other than the ones a switch passes exits unsuccessfully, as the real program
+//! rejects arguments it does not recognize.
 
 use std::path::Path;
 use std::sync::{Arc, Weak};
@@ -25,31 +26,31 @@ const CURRENT: &str = "/run/current-system";
 /// The profile a host boots.
 const PROFILE: &str = "/nix/var/nix/profiles/system";
 
-/// The unit that reverts a switch nobody confirmed, as its timer and its service.
+/// The name of the timer and service that revert an unconfirmed switch.
 const ROLLBACK: &str = "locket-rollback";
 
-/// The rollback's timer.
+/// The rollback timer.
 const TIMER: &str = "locket-rollback.timer";
 
-/// The rollback's service.
+/// The rollback service.
 const REVERT: &str = "locket-rollback.service";
 
 /// The unit an activation runs in.
 const ACTIVATION: &str = "locket-switch.service";
 
-/// The unit started once a boot is confirmed.
+/// The unit started after a boot is confirmed.
 const CONFIRMED: &str = "locket-confirmed.service";
 
 /// The transient unit that installs a system's boot entry.
 const BOOT: &str = "locket-boot";
 
-/// The units `systemctl` is asked of.
+/// The units that `systemctl` is invoked on.
 const UNITS: [&str; 4] = [TIMER, REVERT, ACTIVATION, CONFIRMED];
 
-/// The properties `systemctl show` prints of a unit.
+/// The properties of a unit that `systemctl show` prints.
 const SHOWN: &str = "--property=Id,ActiveState,Result,InvocationID";
 
-/// The options of `systemd-run` it takes besides `--unit=` and `--on-active=`.
+/// The options that `systemd-run` accepts in addition to `--unit=` and `--on-active=`.
 const OPTIONS: [&str; 7] = [
     "--timer-property=RemainAfterElapse=no",
     "--service-type=exec",
@@ -63,51 +64,51 @@ const OPTIONS: [&str; 7] = [
 /// The service target of nix-darwin's activation job.
 const JOB: &str = "system/org.nixos.locket-activate";
 
-/// The file nix-darwin's activation job writes its output to, under the host's root.
+/// The file that nix-darwin's activation job writes its output to, relative to the host's root.
 const OUTPUT: &str = "var/log/locket/activate.log";
 
-/// What a failing activation writes last.
+/// The last line a failing activation writes.
 pub const FAILURE: &str = "error: the unit `sshd.service` failed to start";
 
-/// What changed a machine.
+/// A change applied to a machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
     /// The profile was set to the system.
     Profile(StorePath),
-    /// The system was activated: it runs it.
+    /// The system was activated and is now running.
     Activated(StorePath),
-    /// The rollback's timer was armed, to elapse after the duration.
+    /// The rollback timer was armed to elapse after the duration.
     Armed(Duration),
-    /// The rollback's timer was stopped before it elapsed.
+    /// The rollback timer was stopped before it elapsed.
     Disarmed,
-    /// The rollback reverted the machine to the system its profile names.
+    /// The rollback reverted the machine to the system named by its profile.
     Reverted(StorePath),
     /// A boot entry was installed for the system.
     Installed(StorePath),
     /// The machine was told to reboot.
     Rebooted,
-    /// The boot it runs was confirmed.
+    /// The current boot was confirmed.
     Confirmed,
 }
 
-/// What a machine runs.
+/// The systems a machine runs and boots.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
-    /// The system it runs.
+    /// The system that is running.
     pub current: StorePath,
-    /// The system its profile names, which it boots.
+    /// The system named by the profile, which the machine boots.
     pub profile: StorePath,
-    /// The system an activation activates, while it runs.
+    /// The system being activated, while an activation is running.
     pub activating: Option<StorePath>,
-    /// Whether the boot it runs was confirmed.
+    /// Whether the current boot was confirmed.
     pub confirmed: bool,
-    /// How many times it has booted since it was made.
+    /// The number of times the machine has booted since it was created.
     pub boots: u32,
-    /// The id of the boot it runs: Linux's `/proc/sys/kernel/random/boot_id`.
+    /// The id of the current boot, as in Linux's `/proc/sys/kernel/random/boot_id`.
     pub boot_id: String,
 }
 
-/// The state of the activation's unit.
+/// The state of the activation unit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Activation {
     #[default]
@@ -116,31 +117,31 @@ enum Activation {
     Failed,
 }
 
-/// What a machine holds.
+/// The mutable state of a machine.
 #[derive(Debug)]
 struct Held {
     state: State,
     activation: Activation,
-    /// The system the activation's unit activates.
+    /// The system that the activation unit activates.
     activating: StorePath,
     /// Whether an activation waits for [`Machine::finish`].
     holding: bool,
-    /// Whether an activation fails, writing [`FAILURE`].
+    /// Whether an activation fails and writes [`FAILURE`].
     failing: bool,
-    /// The rollback's timer, while it is armed.
+    /// The rollback timer, while it is armed.
     timer: Option<AbortOnDropHandle<()>>,
-    /// Whether the boot it runs is counted, from an entry not yet marked good.
+    /// Whether the current boot is counted, that is, booted from an entry not yet marked good.
     counted: bool,
-    /// The status nix-darwin's activation job last exited with.
+    /// The exit status of the last run of nix-darwin's activation job.
     exited: Option<i32>,
-    /// Whether it was told to reboot and has not booted since.
+    /// Whether the machine was told to reboot and has not booted since.
     rebooting: bool,
-    /// Whether a counted boot fails, falling back to the entry blessed before it.
+    /// Whether a counted boot fails and falls back to the previously blessed entry.
     failing_boots: bool,
     ops: Vec<Op>,
 }
 
-/// A host's machine. Clones share it.
+/// A host's machine. Clones share the same state.
 #[derive(Clone)]
 pub struct Machine {
     host: Name,
@@ -163,8 +164,7 @@ fn boot_id(boots: u32) -> String {
 }
 
 impl Machine {
-    /// Returns the machine of `host`, which runs and boots `system`, from a boot no counter
-    /// counts.
+    /// Creates the machine of `host`, which runs and boots `system` from an uncounted boot.
     pub(crate) fn new(host: Name, system: StorePath, hosts: Weak<Hosts>) -> Machine {
         let state = State {
             current: system.clone(),
@@ -194,7 +194,7 @@ impl Machine {
         }
     }
 
-    /// Returns what it runs.
+    /// Returns the machine's state.
     #[must_use]
     pub fn state(&self) -> State {
         let held = self.held.lock();
@@ -204,58 +204,61 @@ impl Machine {
         }
     }
 
-    /// Returns each operation that changed it, in order; an observation is none.
+    /// Returns each operation that changed the machine, in order. Operations that only read
+    /// state are not included.
     #[must_use]
     pub fn ops(&self) -> Vec<Op> {
         self.held.lock().ops.clone()
     }
 
-    /// Holds each activation started from now until [`Machine::finish`].
+    /// Pauses each activation started from now on until [`Machine::finish`] is called.
     pub fn hold(&self) {
         self.held.lock().holding = true;
     }
 
-    /// Ends the activation held, and holds none after.
+    /// Ends the paused activation, and stops pausing later ones.
     pub fn finish(&self) {
         let mut held = self.held.lock();
         held.holding = false;
         end(&mut held);
     }
 
-    /// Fails each activation from now, writing [`FAILURE`].
+    /// Makes each activation from now on fail and write [`FAILURE`].
     pub fn fail(&self) {
         self.held.lock().failing = true;
     }
 
-    /// Boots the system its profile names from its counted entry, and starts the host's kernel
-    /// again: where its counted boots fail ([`Machine::fail_boots`]), the system it ran.
+    /// Boots the system named by the profile from its counted entry, and restarts the host's
+    /// kernel. If counted boots fail ([`Machine::fail_boots`]), boots the system that was running
+    /// instead.
     pub async fn boot(&self) {
         reboot(&mut self.held.lock());
         self.restart().await;
     }
 
-    /// Fails each counted boot from now: systemd-boot falls back to the entry blessed before it,
-    /// and the machine runs the system it ran, its profile unchanged.
+    /// Makes each counted boot from now on fail. systemd-boot falls back to the previously
+    /// blessed entry, and the machine runs the system it was running, with its profile
+    /// unchanged.
     pub fn fail_boots(&self) {
         self.held.lock().failing_boots = true;
     }
 
-    /// Stops and starts the host's kernel, under the boot's id.
+    /// Stops and starts the host's kernel with the current boot id.
     async fn restart(&self) {
         if let Some(hosts) = self.hosts.upgrade() {
             hosts.reboot(&self.host).await;
         }
     }
 
-    /// Activates `system` as a Mac's own `activate` does: it runs it.
+    /// Activates `system` as a Mac's `activate` script does, so that the machine runs it.
     pub(crate) fn activated(&self, system: StorePath) {
         let mut held = self.held.lock();
         held.state.current = system.clone();
         held.ops.push(Op::Activated(system));
     }
 
-    /// Boots the system its profile names from its counted entry where it was told to reboot and
-    /// has not booted since; returns whether it booted.
+    /// Boots the system named by the profile from its counted entry if the machine was told to
+    /// reboot and has not booted since. Returns whether it booted.
     pub(crate) fn rebooting(&self) -> bool {
         let mut held = self.held.lock();
         let rebooting = std::mem::take(&mut held.rebooting);
@@ -265,7 +268,7 @@ impl Machine {
         rebooting
     }
 
-    /// Runs `program` with `words` as the machine does; `root` is the host's root.
+    /// Runs `program` with the arguments `words` on the machine. `root` is the host's root.
     pub(crate) fn run(&self, program: &str, words: &[&str], root: &Path) -> Output {
         let mut held = self.held.lock();
         match (program, words) {
@@ -359,8 +362,8 @@ impl Machine {
         }
     }
 
-    /// Runs `systemd-run` with `words`: the rollback's timer, an activation, or a boot entry's
-    /// installation.
+    /// Runs `systemd-run` with `words`, which starts the rollback timer, an activation, or the
+    /// installation of a boot entry.
     fn transient(&self, held: &mut Held, words: &[&str]) -> Output {
         let refused = || Output::failed("systemd-run: an invocation not modelled", 1);
         let [options @ .., switch, action] = words else {
@@ -425,7 +428,7 @@ impl Machine {
     }
 }
 
-/// Reverts `held` to the system its profile names, as the rollback's service does; the timer
+/// Reverts `held` to the system named by its profile, as the rollback service does. The timer
 /// stays armed until it elapses or is stopped.
 fn revert(held: &mut Held) {
     let profile = held.state.profile.clone();
@@ -433,7 +436,8 @@ fn revert(held: &mut Held) {
     held.ops.push(Op::Reverted(profile));
 }
 
-/// Ends the activation: the machine runs the system activated, which failed where it fails.
+/// Ends the running activation. The machine then runs the activated system, unless activations
+/// are set to fail, in which case the activation is marked failed.
 fn end(held: &mut Held) {
     if held.activation != Activation::Running {
         return;
@@ -448,8 +452,8 @@ fn end(held: &mut Held) {
     held.ops.push(Op::Activated(system));
 }
 
-/// Boots `held` into the system its profile names from its counted entry; where its counted boots
-/// fail, into the system it ran, from the entry blessed before.
+/// Boots `held` into the system named by its profile from its counted entry. If counted boots
+/// fail, boots the system that was running from the previously blessed entry instead.
 fn reboot(held: &mut Held) {
     if held.failing_boots {
         booted(held, false);
@@ -459,7 +463,7 @@ fn reboot(held: &mut Held) {
     booted(held, true);
 }
 
-/// Starts a boot of `held`, `counted` or not, with no transient unit.
+/// Starts a boot of `held`, counted if `counted` is true, with no transient units.
 fn booted(held: &mut Held, counted: bool) {
     held.timer = None;
     held.activation = Activation::Inactive;
@@ -469,8 +473,8 @@ fn booted(held: &mut Held, counted: bool) {
     held.state.boot_id = boot_id(held.state.boots);
 }
 
-/// Returns what `systemctl show` prints of the rollback's units, the activation's and the one that
-/// confirms a counted boot.
+/// Returns the output of `systemctl show` for the rollback units, the activation unit and the
+/// unit that confirms a counted boot.
 fn shown(held: &Held) -> String {
     let timer = if held.timer.is_some() {
         "active"

@@ -1,24 +1,28 @@
-//! A host's machine as a Compute Engine instance: the names and labels of what makes it, what the
-//! project holds of it, its creation's body, its snapshot schedule, and how a plan shows it.
+//! A host's machine as a Compute Engine instance: the names and labels of its resources, the
+//! resources that exist in the project, the request body that creates it, its snapshot schedule,
+//! and how a plan shows it.
 //!
-//! A machine's settings are [`Settings`]: its zone, its machine type, the size of its boot disk,
-//! its image's where none is stated, and its boot disk's snapshot schedule. Its instance is
-//! `<locket>-<host>`, labelled with the locket's id, the host and the platform. Its boot disk is
-//! made from the image `<locket>-<host>-boot`, imported from the image the request that makes it
-//! carries and deleted once the instance is made. It is on the locket's network, `<locket>`, in
-//! auto mode with an MTU of 1500, which carries the locket's owner text as its description: it is
-//! made before the locket's first machine and deleted after its last. Its ports are admitted from anywhere by the firewall rule `<locket>-<host>` of the locket's
-//! network, which targets the instance's tag of that name and carries the locket's owner text as its
-//! description. Its external address is the static address `<locket>-<host>` of its zone's
-//! region, premium tier, which carries the locket's owner text as its description: it is reserved before
-//! the instance is made and released after it is deleted, so a machine made again keeps its
-//! address. Its snapshot schedule is the resource policy `<locket>-<host>` of its zone's region,
-//! which carries the locket's owner text as its description: it is made after the instance, attached to
-//! its boot disk, and deleted after it; it snapshots from midnight UTC, labels each snapshot with
-//! the locket's id and the host, and deletes each once it is kept its period. A change of zone or
-//! platform replaces the instance: the old one is deleted before the new one is made, as the
-//! address is on one instance at a time, and the address is kept where the region is; its machine
-//! type, a larger disk, its snapshot schedule and its ports change in place.
+//! A machine's settings are [`Settings`]: its zone, its machine type, the size of its boot disk
+//! (the image's size if none is configured), and the snapshot schedule of its boot disk. Its
+//! instance is `<locket>-<host>`, labelled with the locket's id, the host and the platform. Its
+//! boot disk is created from the image `<locket>-<host>-boot`, which is imported from the image
+//! sent with the creating request and deleted once the instance is created. The instance is on
+//! the locket's network, `<locket>`, in auto mode with an MTU of 1500, whose description is the
+//! locket's owner text; the network is created before the locket's first machine and deleted
+//! after its last. The machine's ports are admitted from any address by the firewall rule
+//! `<locket>-<host>` on the locket's network, which targets the instance's tag of the same name
+//! and whose description is the locket's owner text. Its external address is the static,
+//! premium-tier address `<locket>-<host>` in the region of its zone, whose description is the
+//! locket's owner text. The address is reserved before the instance is created and released after
+//! it is deleted, so a re-created machine keeps its address. Its snapshot schedule is the resource
+//! policy `<locket>-<host>` in the region of its zone, whose description is the locket's owner
+//! text. The policy is created after the instance, attached to its boot disk, and deleted after
+//! the instance. It takes snapshots starting at midnight UTC, labels each snapshot with the
+//! locket's id and the host, and deletes each snapshot after its retention period. A change of
+//! zone or platform replaces the instance. The old instance is deleted before the new one is
+//! created, because the address can be on only one instance at a time, and the address is kept
+//! if the region is unchanged. The machine type, a larger disk, the snapshot schedule and the
+//! ports change in place.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,14 +37,14 @@ use serde_json::{Value, json};
 use crate::settings::{Schedule, Settings, Zone};
 use crate::wire::{Address, Bucket, Disk, Firewall, Image, Instance, Network, ResourcePolicy};
 
-/// The label of what the locket makes, holding its id in z-base-32.
+/// The label on the resources the locket creates. Its value is the locket's id in z-base-32.
 pub(crate) const LOCKET: &str = "locket";
 
 /// The MTU of the locket's network.
 const MTU: u16 = 1500;
 
-/// The locket the provider makes things for: its name, which names them, and its id, which marks
-/// and labels them.
+/// The locket for which the provider creates resources: its name, which is used in the
+/// resources' names, and its id, which is used in their owner text and labels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Locket {
     pub(crate) name: String,
@@ -48,7 +52,7 @@ pub(crate) struct Locket {
 }
 
 impl Locket {
-    /// Returns the locket's owner text, a description of what it makes.
+    /// Returns the locket's owner text, used as the description of the resources it creates.
     pub(crate) fn owner(&self) -> String {
         provider::owner(&self.id)
     }
@@ -58,69 +62,70 @@ impl Locket {
         description.is_some_and(|description| provider::is_owner(description, &self.id))
     }
 
-    /// Returns the value of the label [`LOCKET`] of what the locket makes: its id in
+    /// Returns the value of the label [`LOCKET`] on the resources the locket creates: its id in
     /// z-base-32.
     pub(crate) fn label(&self) -> String {
         self.id.to_z32()
     }
 
-    /// Returns whether `labels` hold the label [`LOCKET`] with the locket's id.
+    /// Returns whether `labels` contain the label [`LOCKET`] with the locket's id.
     pub(crate) fn labels(&self, labels: &BTreeMap<String, String>) -> bool {
         labels.get(LOCKET) == Some(&self.label())
     }
 }
 
-/// The label of an instance, of a staging bucket and of a snapshot, holding the host it is of.
+/// The label on an instance, a staging bucket or a snapshot whose value is the host it belongs
+/// to.
 pub(crate) const HOST: &str = "locket-host";
 
-/// The label of an instance holding its platform.
+/// The label on an instance whose value is its platform.
 const PLATFORM: &str = "locket-platform";
 
-/// The machine series whose disks are Hyperdisk, which take no Persistent Disk.
+/// The machine series whose disks are Hyperdisk; these series do not support Persistent Disk.
 const HYPERDISK: [&str; 9] = ["c4", "c4a", "c4d", "n4", "n4a", "n4d", "m4", "x4", "h4d"];
 
-/// When a snapshot schedule's cycle starts, in UTC.
+/// The start time of a snapshot schedule's cycle, in UTC.
 const START: &str = "00:00";
 
-/// The status of an image that disks may be made from.
+/// The status of an image from which disks can be created.
 const READY: &str = "READY";
 
-/// What the project holds that makes the locket's machines, as it lists them.
+/// The project's resources that make up the locket's machines, as the project lists them.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Listed {
-    /// The project's id, which names its staging buckets.
+    /// The project's id, which is part of the names of its staging buckets.
     pub(crate) project: String,
-    /// Its instances, of every zone.
+    /// The project's instances in every zone.
     pub(crate) instances: Vec<Instance>,
-    /// Its firewall rules.
+    /// The project's firewall rules.
     pub(crate) firewalls: Vec<Firewall>,
-    /// Its reserved addresses, of every region.
+    /// The project's reserved addresses in every region.
     pub(crate) addresses: Vec<Address>,
-    /// Its disks, of every zone.
+    /// The project's disks in every zone.
     pub(crate) disks: Vec<Disk>,
-    /// Its resource policies, of every region.
+    /// The project's resource policies in every region.
     pub(crate) policies: Vec<ResourcePolicy>,
-    /// Its networks.
+    /// The project's networks.
     pub(crate) networks: Vec<Network>,
-    /// Its images.
+    /// The project's images.
     pub(crate) images: Vec<Image>,
-    /// Its Cloud Storage buckets, staging buckets among them.
+    /// The project's Cloud Storage buckets, including staging buckets.
     pub(crate) buckets: Vec<Bucket>,
 }
 
-/// One request, or one upload, that makes a host's machine what is stated.
+/// One request or upload that brings a host's machine toward its declared state.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Step {
-    /// Makes the locket's network, of this body ([`auto_network`]).
+    /// Creates the locket's network with this body ([`auto_network`]).
     MakeNetwork(Value),
-    /// Reserves the host's external address in `region`, of this body ([`reservation`]).
+    /// Reserves the host's external address in `region` with this body ([`reservation`]).
     Reserve { region: String, body: Value },
-    /// Releases the external address `name` of `region`.
+    /// Releases the external address `name` in `region`.
     Release { region: String, name: String },
-    /// Makes the host's staging bucket, of this body ([`staging_bucket`]).
+    /// Creates the host's staging bucket with this body ([`staging_bucket`]).
     MakeBucket(Value),
-    /// Uploads the image the request carries to `bucket`, and imports it as the boot image `name`
-    /// of `architecture`.
+    /// Uploads the image sent with the request to `bucket`, and imports it as the boot image
+    /// `name` for `architecture`.
     ImportBoot {
         name: String,
         bucket: String,
@@ -133,38 +138,38 @@ pub(crate) enum Step {
         settings: Settings,
         boot: String,
     },
-    /// Stops the instance `name` of `zone`.
+    /// Stops the instance `name` in `zone`.
     Stop { zone: Zone, name: String },
-    /// Sets the machine type of the instance `name` of `zone`, which is stopped.
+    /// Sets the machine type of the stopped instance `name` in `zone`.
     SetMachineType {
         zone: Zone,
         name: String,
         machine_type: String,
     },
-    /// Starts the instance `name` of `zone`.
+    /// Starts the instance `name` in `zone`.
     Start { zone: Zone, name: String },
-    /// Deletes the instance `name` of `zone`, and the disks it deletes with it.
+    /// Deletes the instance `name` in `zone`, together with the disks deleted along with it.
     DeleteInstance { zone: Zone, name: String },
-    /// Grows the disk `name` of `zone` to `gib` GiB.
+    /// Grows the disk `name` in `zone` to `gib` GiB.
     Resize { zone: Zone, name: String, gib: u64 },
-    /// Makes the firewall rule of this body ([`firewall`]).
+    /// Creates the firewall rule with this body ([`firewall`]).
     MakeRule(Value),
     /// Changes the firewall rule `name` to this body ([`firewall`]).
     ChangeRule { name: String, body: Value },
     /// Deletes the firewall rule `name`.
     DeleteRule(String),
-    /// Makes the snapshot schedule of this body in `region` ([`schedule`]).
+    /// Creates the snapshot schedule with this body in `region` ([`schedule`]).
     MakeSchedule { region: String, body: Value },
-    /// Changes the snapshot schedule at `policy`, its path below the project, by this body
+    /// Changes the snapshot schedule at `policy`, its path below the project, with this body
     /// ([`reschedule`]).
     ChangeSchedule { policy: String, body: Value },
-    /// Attaches the snapshot schedule at `policy` to the disk `disk` of `zone`.
+    /// Attaches the snapshot schedule at `policy` to the disk `disk` in `zone`.
     Attach {
         zone: Zone,
         disk: String,
         policy: String,
     },
-    /// Detaches the snapshot schedule at `policy` from the disk `disk` of `zone`.
+    /// Detaches the snapshot schedule at `policy` from the disk `disk` in `zone`.
     Detach {
         zone: Zone,
         disk: String,
@@ -180,15 +185,15 @@ pub(crate) enum Step {
     DeleteNetwork(String),
 }
 
-/// Returns the name of `host`'s staging bucket in `project`, in the locket `locket`:
+/// Returns the name of the staging bucket of `host` in `project`, in the locket `locket`:
 /// `<project>-<locket>-<host>`.
 pub(crate) fn staging(project: &str, locket: &str, host: &str) -> String {
     format!("{project}-{locket}-{host}")
 }
 
-/// Returns the body of the creation of `host`'s staging bucket `name` in `region`, in `locket`:
-/// labelled with the locket's id and the host, its objects reached by IAM alone and kept no time
-/// once deleted.
+/// Returns the request body that creates the staging bucket `name` of `host` in `region`, in
+/// `locket`. The bucket is labelled with the locket's id and the host, its objects are
+/// accessible only through IAM, and deleted objects are not retained.
 pub(crate) fn staging_bucket(locket: &Locket, host: &str, name: &str, region: &str) -> Value {
     json!({
         "name": name,
@@ -202,16 +207,16 @@ pub(crate) fn staging_bucket(locket: &Locket, host: &str, name: &str, region: &s
     })
 }
 
-/// Returns whether making `stated` makes an instance: the project holds none of its host, or
-/// holds one of another zone or platform.
+/// Returns whether applying `stated` creates an instance: whether the project has no instance for
+/// its host, or has one in another zone or of another platform.
 fn makes(stated: &Machine, listed: &Listed, locket: &Locket) -> bool {
     let mut held = machines(listed, locket).into_iter();
     let held = held.find(|held| held.host == stated.host);
     held.is_none_or(|held| replaced(&held, stated))
 }
 
-/// Returns `import`, preceded by the deletion of the image `held` where the project holds it not
-/// ready, and no step where it holds it ready.
+/// Returns `import`, preceded by the deletion of the image `held` if it exists but is not ready.
+/// Returns no step if the image exists and is ready.
 fn imported(held: Option<&Image>, import: Step) -> Vec<Step> {
     match held {
         Some(image) if image.status.as_deref() == Some(READY) => Vec::new(),
@@ -220,8 +225,8 @@ fn imported(held: Option<&Image>, import: Step) -> Vec<Step> {
     }
 }
 
-/// Returns the steps, in order, that make the machine of `host` in a project that holds
-/// `listed` what `stated` states, or delete it where `stated` is `None`.
+/// Returns the steps, in order, that bring the machine of `host`, in a project whose resources
+/// are `listed`, to the state declared by `stated`, or that delete it if `stated` is `None`.
 ///
 /// What the locket holds of the host and `stated` does not keep is deleted first: the instance
 /// where it is deleted or replaced; each snapshot schedule but the one of a kept instance that
@@ -236,8 +241,9 @@ fn imported(held: Option<&Image>, import: Step) -> Vec<Step> {
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] where `stated` is no machine Compute Engine runs, its disk shrinks, or the
-/// project holds a thing of its names the locket did not make ([`check`]).
+/// [`Error::Reject`] if `stated` is not a machine that Compute Engine can run, if its disk would
+/// shrink, or if the project has a resource with one of its names that the locket did not create
+/// ([`check`]).
 pub(crate) fn steps(
     host: &str,
     stated: Option<&Machine>,
@@ -434,20 +440,20 @@ pub(crate) fn steps(
     Ok(steps)
 }
 
-/// Returns the name of `host`'s instance, boot disk, firewall rule, address and snapshot schedule
-/// in the locket `locket`: `<locket>-<host>`.
+/// Returns the name shared by the instance, boot disk, firewall rule, address and snapshot
+/// schedule of `host` in the locket `locket`: `<locket>-<host>`.
 pub(crate) fn instance(locket: &str, host: &str) -> String {
     format!("{locket}-{host}")
 }
 
-/// Returns the path below its project of the network of the locket `locket`:
+/// Returns the path of the network of the locket `locket`, relative to its project:
 /// `global/networks/<locket>`.
 pub(crate) fn network(locket: &str) -> String {
     format!("global/networks/{locket}")
 }
 
-/// Returns the body of the creation of `locket`'s network: in auto mode, which makes a subnet in
-/// each region, with an MTU of [`MTU`], owned as the locket's.
+/// Returns the request body that creates the network of `locket`: in auto mode, which creates a
+/// subnet in each region, with an MTU of [`MTU`], and the locket's owner text as its description.
 pub(crate) fn auto_network(locket: &Locket) -> Value {
     json!({
         "name": locket.name,
@@ -457,7 +463,8 @@ pub(crate) fn auto_network(locket: &Locket) -> Value {
     })
 }
 
-/// Returns whether `locket` made `network`: it carries the locket's owner text.
+/// Returns whether `locket` created `network`, that is, whether its description is the locket's
+/// owner text.
 pub(crate) fn networked(network: &Network, locket: &Locket) -> bool {
     locket.marks(network.description.as_deref())
 }
@@ -467,11 +474,11 @@ pub(crate) fn boot(locket: &str, host: &str) -> String {
     format!("{locket}-{host}-boot")
 }
 
-/// Returns Compute Engine's name of `platform`'s architecture.
+/// Returns Compute Engine's name for the architecture of `platform`.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] for a platform Compute Engine does not run.
+/// [`Error::Reject`] for a platform that Compute Engine does not run.
 pub(crate) fn architecture(platform: Platform) -> Result<&'static str> {
     match platform {
         Platform::Aarch64Linux => Ok("ARM64"),
@@ -498,33 +505,33 @@ pub(crate) fn last(link: &str) -> &str {
     link.rsplit('/').next().unwrap_or(link)
 }
 
-/// Returns a resource policy's path below its project, `regions/<region>/resourcePolicies/<name>`,
-/// from a link to it.
+/// Returns the path of a resource policy relative to its project,
+/// `regions/<region>/resourcePolicies/<name>`, from a link to it.
 fn path(link: &str) -> &str {
     link.find("regions/").map_or(link, |start| &link[start..])
 }
 
-/// Returns `machine`'s settings, in a platform Compute Engine runs.
+/// Returns the settings of `machine`, checking that its platform is one Compute Engine runs.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] naming what is not: what the grammar of [`Settings`] refuses, or the
-/// platform.
+/// [`Error::Reject`] naming the problem: a part of the settings that [`Settings`] does not
+/// accept, or the platform.
 pub(crate) fn stated(machine: &Machine) -> Result<Settings> {
     architecture(machine.platform)?;
     settings(machine)
 }
 
-/// Returns `machine`'s settings, as its table states them in their grammar ([`Settings`]).
+/// Parses the settings of `machine` from its table ([`Settings`]).
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] naming the machine and what the grammar refuses.
+/// [`Error::Reject`] naming the machine and the part of the table that is malformed.
 pub(crate) fn settings(machine: &Machine) -> Result<Settings> {
     provider::table(&format!("machine `{}`", machine.host), &machine.settings)
 }
 
-/// Returns `ports`, each protocol's sorted and without repeats.
+/// Returns `ports` with each protocol's ports sorted and deduplicated.
 fn sorted(ports: &Ports) -> Ports {
     let each = |ports: &[u16]| {
         let mut ports = ports.to_vec();
@@ -538,8 +545,7 @@ fn sorted(ports: &Ports) -> Ports {
     }
 }
 
-/// Returns the ports `firewall` admits, of single ports of TCP and UDP: none where there is no
-/// rule.
+/// Returns the single TCP and UDP ports that `firewall` admits, or no ports if there is no rule.
 fn admitted(firewall: Option<&Firewall>) -> Ports {
     let of = |protocol: &str| {
         let allowed = firewall
@@ -556,8 +562,8 @@ fn admitted(firewall: Option<&Firewall>) -> Ports {
     })
 }
 
-/// Returns the body of the firewall rule of `locket`'s network that admits `machine`'s ports from
-/// anywhere, or `None` where it admits none.
+/// Returns the request body of the firewall rule on the locket's network that admits the ports of
+/// `machine` from any address, or `None` if the machine has no ports.
 pub(crate) fn firewall(machine: &Machine, locket: &Locket) -> Option<Value> {
     let ports = sorted(&machine.ports);
     let allowed: Vec<Value> = [("tcp", &ports.tcp), ("udp", &ports.udp)]
@@ -582,22 +588,25 @@ pub(crate) fn firewall(machine: &Machine, locket: &Locket) -> Option<Value> {
     })
 }
 
-/// Returns whether `locket` made `instance`: it carries the locket's label.
+/// Returns whether `locket` created `instance`, that is, whether it has the locket's label.
 pub(crate) fn ours(instance: &Instance, locket: &Locket) -> bool {
     locket.labels(&instance.labels)
 }
 
-/// Returns whether `locket` made `firewall`: it carries the locket's owner text.
+/// Returns whether `locket` created `firewall`, that is, whether its description is the locket's
+/// owner text.
 pub(crate) fn owned(firewall: &Firewall, locket: &Locket) -> bool {
     locket.marks(firewall.description.as_deref())
 }
 
-/// Returns whether `locket` reserved `address`: it carries the locket's owner text.
+/// Returns whether `locket` reserved `address`, that is, whether its description is the locket's
+/// owner text.
 pub(crate) fn reserved(address: &Address, locket: &Locket) -> bool {
     locket.marks(address.description.as_deref())
 }
 
-/// Returns whether `locket` made `policy`: it carries the locket's owner text.
+/// Returns whether `locket` created `policy`, that is, whether its description is the locket's
+/// owner text.
 pub(crate) fn scheduled(policy: &ResourcePolicy, locket: &Locket) -> bool {
     locket.marks(policy.description.as_deref())
 }
@@ -608,7 +617,7 @@ pub(crate) fn attached(disk: &Disk, policy: &ResourcePolicy) -> bool {
     disk.resource_policies.iter().any(|held| path(held) == link)
 }
 
-/// Returns the body of the reservation of `host`'s external address in `locket`.
+/// Returns the request body that reserves the external address of `host` in `locket`.
 pub(crate) fn reservation(locket: &Locket, host: &str) -> Value {
     json!({
         "name": instance(&locket.name, host),
@@ -618,8 +627,8 @@ pub(crate) fn reservation(locket: &Locket, host: &str) -> Value {
     })
 }
 
-/// Returns the path of `host`'s snapshot schedule in `zone`'s region, in the locket `locket`, as
-/// a disk's request to attach or detach it names it.
+/// Returns the path of the snapshot schedule of `host` in the region of `zone`, in the locket
+/// `locket`, in the form used by a disk's request to attach or detach it.
 pub(crate) fn policy(locket: &str, host: &str, zone: &Zone) -> String {
     format!(
         "regions/{}/resourcePolicies/{}",
@@ -628,8 +637,8 @@ pub(crate) fn policy(locket: &str, host: &str, zone: &Zone) -> String {
     )
 }
 
-/// Returns `schedule` as a resource policy's `snapshotSchedulePolicy` states its cycle and its
-/// retention: daily for a schedule of a day, and hourly otherwise.
+/// Returns the cycle and retention of `schedule` in the format of a resource policy's
+/// `snapshotSchedulePolicy`. The cycle is daily for a schedule of one day, and hourly otherwise.
 fn cycle(schedule: Schedule) -> Value {
     let cycle = match schedule.hours() {
         24 => json!({ "dailySchedule": { "daysInCycle": 1, "startTime": START } }),
@@ -644,8 +653,9 @@ fn cycle(schedule: Schedule) -> Value {
     })
 }
 
-/// Returns the body of the creation of `host`'s snapshot schedule `schedule` in `locket`: owned
-/// as the locket's, its snapshots labelled with the locket's id and the host.
+/// Returns the request body that creates the snapshot schedule `schedule` of `host` in `locket`.
+/// Its description is the locket's owner text, and its snapshots are labelled with the locket's
+/// id and the host.
 pub(crate) fn schedule(locket: &Locket, host: &str, schedule: Schedule) -> Value {
     let mut policy = cycle(schedule);
     policy["snapshotProperties"] = json!({ "labels": { LOCKET: locket.label(), HOST: host } });
@@ -656,13 +666,13 @@ pub(crate) fn schedule(locket: &Locket, host: &str, schedule: Schedule) -> Value
     })
 }
 
-/// Returns the body of the change of a snapshot schedule's cycle and retention to `schedule`.
+/// Returns the request body that changes a snapshot schedule's cycle and retention to `schedule`.
 pub(crate) fn reschedule(schedule: Schedule) -> Value {
     json!({ "snapshotSchedulePolicy": cycle(schedule) })
 }
 
-/// Returns the schedule `policy` holds, where it holds one of whole hours dividing a day or a
-/// day, each snapshot kept whole days.
+/// Returns the schedule configured in `policy`, if its cycle is a whole number of hours that
+/// divides a day, or a day, and it keeps each snapshot for a whole number of days.
 pub(crate) fn held_schedule(policy: &ResourcePolicy) -> Option<Schedule> {
     let held = policy.snapshot_schedule_policy.as_ref()?;
     let cycle = held.schedule.as_ref()?;
@@ -680,9 +690,9 @@ pub(crate) fn held_schedule(policy: &ResourcePolicy) -> Option<Schedule> {
     Schedule::new(every, keep).ok()
 }
 
-/// Returns the machine `instance` is, where `locket` made it, with the ports the locket's rule of
-/// `listed` admits it, the snapshot schedule of the locket's attached to its boot disk, and no
-/// credential.
+/// Returns the machine that `instance` represents, if `locket` created it. The machine has the
+/// ports that the locket's rule in `listed` admits for it, the locket's snapshot schedule
+/// attached to its boot disk, and no credential.
 pub(crate) fn held(instance: &Instance, locket: &Locket, listed: &Listed) -> Option<Machine> {
     if !ours(instance, locket) {
         return None;
@@ -727,7 +737,7 @@ pub(crate) fn held(instance: &Instance, locket: &Locket, listed: &Listed) -> Opt
     })
 }
 
-/// Returns each machine `locket` made of `listed`, as the project holds it.
+/// Returns each machine in `listed` that `locket` created, as it exists in the project.
 pub(crate) fn machines(listed: &Listed, locket: &Locket) -> Vec<Machine> {
     let instances = listed.instances.iter();
     instances
@@ -735,7 +745,8 @@ pub(crate) fn machines(listed: &Listed, locket: &Locket) -> Vec<Machine> {
         .collect()
 }
 
-/// Returns each machine `locket` made of `listed`, with the addresses the project assigned it.
+/// Returns each machine in `listed` that `locket` created, with the addresses the project
+/// assigned to it.
 pub(crate) fn addressed(listed: &Listed, locket: &Locket) -> Vec<machines::Held> {
     let instances = listed.instances.iter();
     let ours = instances.filter(|instance| ours(instance, locket));
@@ -749,7 +760,7 @@ pub(crate) fn addressed(listed: &Listed, locket: &Locket) -> Vec<machines::Held>
 }
 
 /// Returns the addresses of `instance`: its external IPv4 and IPv6 addresses, then its internal
-/// one.
+/// address.
 pub(crate) fn addresses(instance: &Instance) -> Vec<String> {
     let interfaces = &instance.network_interfaces;
     let external = interfaces.iter().flat_map(|interface| {
@@ -769,15 +780,15 @@ pub(crate) fn addresses(instance: &Instance) -> Vec<String> {
     external.chain(internal).collect()
 }
 
-/// Returns whether the instance of `from` is replaced to make it `to`: its zone or its platform
-/// differs.
+/// Returns whether changing `from` to `to` replaces the instance, that is, whether the zone or
+/// the platform differs.
 pub(crate) fn replaced(from: &Machine, to: &Machine) -> bool {
     let zone = |machine: &Machine| settings(machine).ok().map(|settings| settings.zone);
     zone(from) != zone(to) || from.platform != to.platform
 }
 
-/// Returns `machine` as a plan shows it: the kind `machine`, its host, and its platform, its
-/// settings as their grammar writes them, and its ports, sorted.
+/// Returns `machine` as a plan shows it: the kind `machine`, its host, and a state consisting of
+/// its platform, its settings in their canonical form, and its sorted ports.
 pub(crate) fn resource(machine: &Machine) -> Resource {
     let table = settings(machine).map_or_else(
         |_| machine.settings.clone(),
@@ -798,8 +809,8 @@ pub(crate) fn resource(machine: &Machine) -> Resource {
     }
 }
 
-/// Returns `held`, a machine the project holds, as `stated` reads it: with no disk where `stated`
-/// states none.
+/// Returns `held`, a machine that exists in the project, in the form of `stated`: without a disk
+/// size if `stated` configures none.
 pub(crate) fn as_stated(held: &Machine, stated: &Machine) -> Machine {
     let (Ok(mut held_settings), Ok(stated_settings)) = (settings(held), settings(stated)) else {
         return held.clone();
@@ -813,13 +824,13 @@ pub(crate) fn as_stated(held: &Machine, stated: &Machine) -> Machine {
     }
 }
 
-/// Checks that `locket` may make `stated` in a project that holds `listed`.
+/// Checks that `locket` can create `stated` in a project whose resources are `listed`.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] where a stated machine's settings are not a machine's ([`stated`]), or the
-/// project holds the locket's network, or an instance, a firewall rule, an address or a snapshot
-/// schedule of a stated machine's name, that the locket did not make.
+/// [`Error::Reject`] if a declared machine's settings are invalid ([`stated`]), or if the project
+/// has a network with the locket's name, or an instance, firewall rule, address or snapshot
+/// schedule with a declared machine's name, that the locket did not create.
 pub(crate) fn check(stated: &[Machine], listed: &Listed, locket: &Locket) -> Result<()> {
     for machine in stated {
         self::stated(machine)?;
@@ -917,7 +928,7 @@ mod tests {
     /// The project of each listing.
     const PROJECT: &str = "acme";
 
-    /// The host of the machine stated.
+    /// The host of the declared machine.
     const FORGE: &str = "forge";
 
     /// The name of the machine's instance, disk, address, rule and schedule: `<locket>-<host>`.
@@ -932,7 +943,7 @@ mod tests {
     /// The path of the machine's snapshot schedule in `us-central1`.
     const POLICY: &str = "regions/us-central1/resourcePolicies/test-forge";
 
-    /// The project's link in Compute Engine's API, which each listed link begins with.
+    /// The project's link in Compute Engine's API, which is the prefix of each listed link.
     const LINK: &str = "https://www.googleapis.com/compute/v1/projects/acme";
 
     /// A machine in `us-central1-a`, snapshotted daily.
@@ -951,8 +962,8 @@ mod tests {
         }
     }
 
-    /// Returns the machine of `forge`, of `aarch64-linux`, whose table is `settings`, admitting
-    /// TCP's port 22.
+    /// Returns the `aarch64-linux` machine of `forge` with the table `settings`, admitting TCP
+    /// port 22.
     fn forge(settings: &str) -> Machine {
         Machine {
             host: FORGE.to_owned(),
@@ -966,7 +977,7 @@ mod tests {
         }
     }
 
-    /// Returns `value` read as the API's type `T`.
+    /// Returns `value` parsed as the API type `T`.
     fn wire<T: DeserializeOwned>(value: Value) -> T {
         serde_json::from_value(value).expect("a listed object")
     }
@@ -976,15 +987,15 @@ mod tests {
         zone.parse().expect("a zone")
     }
 
-    /// Returns the image `name` the locket labelled, of `status`.
+    /// Returns the image `name`, labelled by the locket, with the status `status`.
     fn labelled(name: &str, status: &str) -> Image {
         let labels = json!({ LOCKET: locket().label() });
         wire(json!({ "name": name, "labels": labels, "status": status }))
     }
 
-    /// Returns what a project holds once `machine` is made in it: the locket's network, and the
-    /// machine's address, instance, boot disk, firewall rule and snapshot schedule, each as the
-    /// body that made it states it.
+    /// Returns the resources a project contains once `machine` is created in it: the locket's
+    /// network, and the machine's address, instance, boot disk, firewall rule and snapshot
+    /// schedule, each as configured by the request body that created it.
     fn made(machine: &Machine) -> Listed {
         let locket = locket();
         let settings = settings(machine).expect("the machine's settings");
@@ -1038,7 +1049,7 @@ mod tests {
         }
     }
 
-    /// Returns the import of the machine's boot image through its staging bucket.
+    /// Returns the step that imports the machine's boot image through its staging bucket.
     fn import_boot() -> Step {
         Step::ImportBoot {
             name: BOOT.to_owned(),
@@ -1067,7 +1078,7 @@ mod tests {
         made.concat().into_iter().chain(unstaged).collect()
     }
 
-    /// Returns the steps that make and attach the daily snapshot schedule of the machine in
+    /// Returns the steps that create and attach the daily snapshot schedule of the machine in
     /// `zone`.
     fn scheduled_daily(zone: &str) -> Vec<Step> {
         let settings = settings(&forge(DAILY)).expect("the machine's settings");

@@ -7,13 +7,13 @@ use bytes::Bytes;
 use futures::stream::BoxStream;
 use tokio::io::{AsyncRead, AsyncWrite};
 
-/// One message between two endpoints: its value, and the bytes of each stream it carries in
-/// the order the value lays them out. On the wire the value is bytes.
+/// A message between two endpoints: a value, and the bytes of each stream it carries, in the
+/// order the value refers to them. On the wire the value is encoded as bytes.
 ///
-/// A stream yields its bytes in order, and ends clean where it yields no more, and with the
-/// error it yields last otherwise. A writer's own error reaches the reader as it is; a
-/// transport's failure is [`schema::Error::Retry`] where [`Error::is_transient`] holds, and
-/// [`schema::Error::Reject`] otherwise.
+/// A stream yields its bytes in order. It ends cleanly if it yields no more items, and otherwise
+/// ends with the last error it yields. An error from the writer reaches the reader unchanged. A
+/// transport failure becomes [`schema::Error::Retry`] if [`Error::is_transient`] returns true,
+/// and [`schema::Error::Reject`] otherwise.
 ///
 /// [`Error::is_transient`]: schema::Transient::is_transient
 pub struct Message<T = Vec<u8>> {
@@ -24,7 +24,7 @@ pub struct Message<T = Vec<u8>> {
 }
 
 impl<T> From<T> for Message<T> {
-    /// Returns the message of `value`, with no stream.
+    /// Returns a message containing `value` and no streams.
     fn from(value: T) -> Message<T> {
         Message {
             value,
@@ -42,11 +42,11 @@ impl<T: fmt::Debug> fmt::Debug for Message<T> {
     }
 }
 
-/// A stream of bytes each way between two endpoints, of a protocol beside messages.
+/// A bidirectional byte stream between two endpoints, for a protocol other than messages.
 pub struct BiStream {
-    /// What this side writes. Dropping it ends what the peer reads.
+    /// The half this side writes to. Dropping it ends the peer's read half.
     pub send: Pin<Box<dyn AsyncWrite + Send + Sync>>,
-    /// What the peer writes.
+    /// The half that receives what the peer writes.
     pub recv: Pin<Box<dyn AsyncRead + Send + Sync>>,
 }
 

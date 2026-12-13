@@ -1,15 +1,14 @@
-//! The operator on a [`Machine`]: where it finds a locket ([`Within`]), how it reaches one
-//! ([`Address`]), and its kernel ([`Operator`]), which observes the hosts and the log and learns
-//! from them the declaration [`Running`] ([`running`]). A declaration is handed to a host by
-//! [`hand`] alone.
+//! The operator on a [`Machine`]. [`Within`] finds a locket, [`Address`] reaches it, and
+//! [`Operator`] runs the operator's kernel, which reads the hosts and the log to find the
+//! [`Running`] declaration ([`running`]). Only [`hand`] sends a declaration to a host.
 //!
-//! A request the operator's kernel sends is sent again with backoff while it is answered `retry`
-//! ([`ask`]), and an operation of the log while its error is transient ([`retried`]); a read of
-//! the log by its subscriptions is given [`REACH`] to answer ([`reached`]).
+//! A request from the operator's kernel is retried with backoff while the response is `retry`
+//! ([`ask`]), and a log operation is retried while its error is transient ([`retried`]). A read
+//! of the log through its subscriptions has [`REACH`] to complete ([`reached`]).
 //!
 //! The operator's kernel keeps its blob store in memory for every subcommand, so any number of
-//! commands run at once; a deploy alone takes the lock of the locket's state ([`Operator::lock`]),
-//! one deploy at a time.
+//! commands can run at once. Only a deploy takes the lock on the locket's state
+//! ([`Operator::lock`]), so one deploy runs at a time.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -30,39 +29,38 @@ use crate::Machine;
 use crate::deploy::Refusal;
 use crate::files::Directory;
 
-/// How long each host is given to answer which declaration it keeps.
+/// How long each host has to report which declaration it stores.
 const ASKED: Duration = Duration::from_secs(10);
 
-/// How long a host is given to take a declaration handed to it, where its machine is not being
-/// made.
+/// How long a host has to accept a declaration sent to it, if its machine is not being created.
 pub(crate) const HANDED: Duration = Duration::from_secs(10);
 
-/// How long a request answered `retry` is sent again for.
+/// How long a request is retried while the response is `retry`.
 pub(crate) const ASK: Duration = Duration::from_secs(120);
 
-/// How long the log is given to answer.
+/// How long the log has to respond.
 const REACH: Duration = Duration::from_secs(30);
 
-/// The backoff between the attempts of a request answered `retry`, and of an operation of the
-/// log that failed for now.
+/// The backoff between attempts of a request whose response is `retry`, and of a log operation
+/// that failed with a transient error.
 pub(crate) const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_millis(50))
     .with_max_delay(Duration::from_secs(2))
     .without_max_times();
 
-/// The file of a locket's state whose lock a deploy holds.
+/// The file in a locket's state that a deploy locks.
 const LOCK: &str = "lock";
 
-/// Where a command finds the locket: the directory `-C` names, or else the working directory,
-/// each resolved by the command that reads it.
+/// Where a command finds the locket: the directory passed with `-C`, otherwise the working
+/// directory. The command that reads it resolves it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Within {
-    /// The directory `-C` names, as typed. `deploy`, `diff` and `cost` read the locket's
-    /// files in it or else the working directory, or the nearest directory above that holds them;
-    /// `status`, `logs` and `ssh` read them where it is named, and else this machine's host
-    /// file, as the host's system installs it.
+    /// The directory passed with `-C`, as typed. `deploy`, `diff` and `cost` read the locket's
+    /// files from it (otherwise from the working directory), or from the nearest directory above
+    /// that contains them. `status`, `logs` and `ssh` read the files from it if it is given,
+    /// otherwise this machine's host file, as the host's system installs it.
     named: Option<PathBuf>,
-    /// The working directory, which a relative `named` is under.
+    /// The working directory, which a relative `named` is resolved against.
     working: PathBuf,
 }
 
@@ -76,19 +74,19 @@ pub(crate) struct Opened {
 }
 
 impl Opened {
-    /// Returns the locket's seed, which `root` derives by its name.
+    /// Returns the locket's seed, derived from `root` by the locket's name.
     #[must_use]
     pub(crate) fn seed(&self, root: &Seed<Root>) -> Seed<Locket> {
         root.child(&self.locket.name)
     }
 
-    /// Returns the files of `directory`, whose lockets' files nix read as `lockets`, and the
-    /// locket `locket` of them, or the one they state.
+    /// Returns the files of `directory`, whose lockets nix has read as `lockets`, and the locket
+    /// named `locket` in them, or the only one they declare if `locket` is `None`.
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`Directory::read`], and [`Refusal::Manifest`] where the files
-    /// state no such locket.
+    /// Returns the errors of [`Directory::read`], and [`Refusal::Manifest`] if the files do not
+    /// declare such a locket.
     pub(crate) fn read(
         directory: &Path,
         lockets: &BTreeMap<String, manifest::Read>,
@@ -104,8 +102,8 @@ impl Opened {
 }
 
 impl Within {
-    /// Returns where a command finds the locket: the directory `named`, as `-C` names it, or else
-    /// `working`.
+    /// Returns where a command finds the locket: the directory `named`, as passed with `-C`,
+    /// otherwise `working`.
     pub(crate) fn new(named: Option<PathBuf>, working: &Path) -> Within {
         Within {
             named,
@@ -117,15 +115,15 @@ impl Within {
     ///
     /// # Errors
     ///
-    /// Returns an error where the directory does not resolve.
+    /// Returns an error if the directory cannot be resolved.
     pub(crate) fn directory(&self) -> Result<PathBuf> {
         let typed = self.named.as_deref().unwrap_or(Path::new("."));
         std::fs::canonicalize(self.working.join(typed))
             .with_context(|| format!("failed to resolve `{}`", typed.display()))
     }
 
-    /// Returns the directory of the locket's files: the nearest of the directory and those above
-    /// it that holds them, or the directory itself.
+    /// Returns the directory of the locket's files: the nearest of the directory and its
+    /// ancestors that contains them, otherwise the directory itself.
     ///
     /// # Errors
     ///
@@ -135,12 +133,12 @@ impl Within {
         Ok(Directory::nearest(&path).unwrap_or(&path).to_owned())
     }
 
-    /// Returns the files of the locket `locket`, or the one they state, as nix reads the lockets'
-    /// files on `machine` and evaluates no host.
+    /// Returns the files of the locket `locket`, or of the only locket they declare, as read by
+    /// nix on `machine` without evaluating any host.
     ///
     /// # Errors
     ///
-    /// Returns [`Refusal::Nix`] where nix refuses the files, and the errors of [`Opened::read`].
+    /// Returns [`Refusal::Nix`] if nix rejects the files, and the errors of [`Opened::read`].
     pub(crate) async fn opened(&self, machine: &Machine, locket: Option<&Name>) -> Result<Opened> {
         let directory = self.files()?;
         let lockets = machine
@@ -151,14 +149,14 @@ impl Within {
         Opened::read(&directory, &lockets, locket)
     }
 
-    /// Returns what `status`, `logs` and `ssh` reach the locket `locket` by: where `-C` names
-    /// the locket's files, the files; else `machine`'s host file.
+    /// Returns the address `status`, `logs` and `ssh` use to reach the locket `locket`: from the
+    /// locket's files if `-C` is given, otherwise from `machine`'s host file.
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`Within::opened`] where `-C` names the files; else
-    /// [`Refusal::Unfound`] where the machine is no host of a locket, [`Refusal::Foreign`] where
-    /// `locket` is another, and the errors of reading the host file.
+    /// Returns the errors of [`Within::opened`] if `-C` is given. Otherwise returns
+    /// [`Refusal::Unfound`] if the machine is not a host of any locket, [`Refusal::Foreign`] if
+    /// `locket` names a different locket, and the errors of reading the host file.
     pub(crate) async fn address(
         &self,
         machine: &Machine,
@@ -179,21 +177,21 @@ impl Within {
     }
 }
 
-/// What the operator's kernel reaches a locket by: the locket's name, by which the key derives the
-/// locket's seed; its relay, which the kernel's endpoint homes on beside iroh's; and the hosts it
-/// asks for the declaration each keeps.
+/// The address the operator's kernel uses to reach a locket: the locket's name, from which the
+/// key derives the locket's seed; its relay, which the kernel's endpoint uses as its home relay
+/// alongside iroh's; and the hosts it asks for their stored declarations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Address {
     /// The locket's name.
     pub(crate) locket: Name,
-    /// The locket's relay; `None` for iroh's alone.
+    /// The locket's relay; `None` to use only iroh's.
     pub(crate) relay: Option<RelayUrl>,
-    /// The hosts asked for the declaration each keeps.
+    /// The hosts asked for their stored declarations.
     pub(crate) hosts: Vec<Name>,
 }
 
 impl From<&manifest::Locket> for Address {
-    /// Returns how the locket's files reach it: asking each host they state.
+    /// Returns the address from the locket's files, which asks each host they list.
     fn from(locket: &manifest::Locket) -> Address {
         Address {
             locket: locket.name.clone(),
@@ -204,7 +202,7 @@ impl From<&manifest::Locket> for Address {
 }
 
 impl From<HostFile> for Address {
-    /// Returns how a host of the locket reaches it by its host file: asking itself.
+    /// Returns the address from a host's host file, which asks only that host.
     fn from(file: HostFile) -> Address {
         Address {
             locket: file.locket,
@@ -214,23 +212,23 @@ impl From<HostFile> for Address {
     }
 }
 
-/// The declaration the hosts run: the newest the locket signed that a host, the operator's
-/// kernel or the log holds.
+/// The declaration the hosts run: the newest declaration signed by the locket that a host, the
+/// operator's kernel or the log has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Running {
-    /// The declaration, signed.
+    /// The signed declaration.
     pub(crate) signed: Signed,
-    /// What it declares.
+    /// The opened declaration.
     pub(crate) declaration: Declaration,
-    /// What the log held of `locket:declaration` as it was observed, on which a publish is
-    /// conditional ([`after`]); `None` where the log did not answer.
+    /// The contents of `locket:declaration` in the log when it was read, on which a publish is
+    /// conditional ([`after`]); `None` if the log did not respond.
     pub(crate) logged: Option<Logged>,
-    /// Whether the log's newest holds this declaration; `false` where a deploy handed it to the
-    /// hosts and did not publish it, or the log did not answer.
+    /// Whether the newest event in the log contains this declaration; `false` if a deploy sent
+    /// it to the hosts without publishing it, or the log did not respond.
     pub(crate) published: bool,
 }
 
-/// The operator of one locket on a machine: the key, how the locket is reached, and the machine.
+/// The operator of one locket on a machine: the root key, the locket's address, and the machine.
 #[derive(Debug)]
 pub(crate) struct Operator<'a> {
     root: &'a Seed<Root>,
@@ -239,7 +237,7 @@ pub(crate) struct Operator<'a> {
 }
 
 impl<'a> Operator<'a> {
-    /// Returns the operator of the locket `address` reaches, whose key is `root`, on `machine`.
+    /// Returns the operator on `machine` of the locket at `address`, with the root key `root`.
     #[must_use]
     pub(crate) fn new(
         root: &'a Seed<Root>,
@@ -253,7 +251,7 @@ impl<'a> Operator<'a> {
         }
     }
 
-    /// Returns the locket's seed, which the key derives by its name.
+    /// Returns the locket's seed, derived from the root key by the locket's name.
     #[must_use]
     pub(crate) fn seed(&self) -> Seed<Locket> {
         self.root.child(&self.address.locket)
@@ -265,13 +263,13 @@ impl<'a> Operator<'a> {
         self.machine
     }
 
-    /// Returns the directories of the operator's kernel of the locket: the machine's root, and
-    /// its state that of the locket's name.
+    /// Returns the directories of the operator's kernel for the locket: the machine's root, and
+    /// a state directory named after the locket inside the machine's state directory.
     ///
     /// # Errors
     ///
-    /// Returns [`Unset::State`](crate::machine::Unset::State) where the machine states no
-    /// directory of state.
+    /// Returns [`Unset::State`](crate::machine::Unset::State) if the machine has no state
+    /// directory configured.
     fn directories(&self) -> Result<Directories> {
         let state = self.machine.state.clone()?;
         Ok(Directories {
@@ -280,13 +278,13 @@ impl<'a> Operator<'a> {
         })
     }
 
-    /// Starts the operator's kernel, running `components` of the release, each directory their
-    /// `filesystem` grants name made under its root. Its blob store is in memory, and it takes no
-    /// lock.
+    /// Starts the operator's kernel running `components` of the release, after creating each
+    /// directory named by their `filesystem` grants under the machine's root. The kernel's blob
+    /// store is in memory, and it takes no lock.
     ///
     /// # Errors
     ///
-    /// Returns the errors of the machine's release and directories, of making a granted
+    /// Returns the errors of the machine's release and directories, of creating a granted
     /// directory, of the endpoint and of the kernel.
     pub(crate) async fn kernel(&self, components: BTreeMap<Name, Component>) -> Result<Kernel> {
         let release = self.machine.release.clone()?;
@@ -307,13 +305,13 @@ impl<'a> Operator<'a> {
         builder.start().await.context("failed to start the kernel")
     }
 
-    /// Takes the lock of the locket's state, which a deploy holds while it runs; returns the
-    /// file, which holds the lock until it is dropped.
+    /// Locks the locket's state for the duration of a deploy. Returns the locked file; the lock
+    /// is released when the file is dropped.
     ///
     /// # Errors
     ///
-    /// Returns [`Refusal::Locked`] where another deploy holds it, and an error where the file
-    /// does not open.
+    /// Returns [`Refusal::Locked`] if another deploy has the lock, and an error if the file
+    /// cannot be opened.
     pub(crate) fn lock(&self) -> Result<std::fs::File> {
         let state = self.directories()?.state;
         std::fs::create_dir_all(&state)
@@ -336,20 +334,21 @@ impl<'a> Operator<'a> {
         }
     }
 
-    /// Returns the declaration the hosts run, and the serial of the one each host that answers
-    /// keeps, as [`running`] decides them from what is observed; it hands no host a declaration.
+    /// Returns the declaration the hosts run, and the serial of the declaration each responding
+    /// host stores, as computed by [`running`]. It does not send a declaration to any host.
     ///
-    /// Each host of the address is asked, at once, for the one it keeps. Where the operator's
-    /// kernel or a host keeps one, the log's newest is read, `kernel` having taken the newest
-    /// they keep so as to reach the log's hosts; a log that does not answer, as where too few of
-    /// its hosts hold a declaration to begin it, is observed so. Then `kernel` takes the running
-    /// declaration, by which it routes what the command sends after. `None` where none is kept:
-    /// the locket's first deploy.
+    /// All hosts of the address are asked concurrently for their stored declaration. If the
+    /// operator's kernel or a host has one, `kernel` first declares the newest of them so it can
+    /// reach the log's hosts, and then reads the newest event in the log. A log that does not
+    /// respond, for example because too few of its hosts have a declaration to start it, is
+    /// recorded as such. `kernel` then declares the running declaration, which it uses to route
+    /// the command's later requests. Returns `None` if no declaration is stored, which is the
+    /// case on the locket's first deploy.
     ///
     /// # Errors
     ///
-    /// Returns [`Refusal::Unreachable`] where no host answers and the log does not answer, or
-    /// the log refuses the read, and the kernel's refusal of a declaration.
+    /// Returns [`Refusal::Unreachable`] if neither any host nor the log responds, or if the log
+    /// rejects the read, and the kernel's error if it rejects a declaration.
     pub(crate) async fn running(
         &self,
         kernel: &Kernel,
@@ -377,8 +376,8 @@ impl<'a> Operator<'a> {
         Ok((running, serials))
     }
 
-    /// Returns the declaration each host of the address that answers within [`ASKED`] keeps, or
-    /// none.
+    /// Returns the stored declaration, if any, of each host of the address that responds within
+    /// [`ASKED`].
     async fn kept(&self, kernel: &Kernel) -> BTreeMap<Name, Option<Signed>> {
         let component = Name::from_static(native::KERNEL);
         let asked = self.address.hosts.iter().map(|host| {
@@ -394,21 +393,21 @@ impl<'a> Operator<'a> {
     }
 }
 
-/// What the log holds of `locket:declaration`.
+/// The newest event of `locket:declaration` in the log.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Logged {
-    /// The offset of its newest event; `None` where it holds none.
+    /// The offset of the newest event; `None` if the topic is empty.
     pub(crate) after: Option<Offset>,
-    /// The declaration that event holds.
+    /// The declaration in that event.
     pub(crate) signed: Option<Signed>,
 }
 
-/// Returns what the log holds of `locket:declaration` now, read through `kernel` within
+/// Returns the current newest event of `locket:declaration`, read through `kernel` within
 /// [`REACH`].
 ///
 /// # Errors
 ///
-/// Returns the log's error, transient where it does not answer.
+/// Returns the log's error, which is transient if the log does not respond.
 pub(crate) async fn logged(kernel: &Kernel) -> std::result::Result<Logged, log::Error> {
     let declarations = kernel.log().topic::<Signed>();
     let newest = reached(declarations.newest()).await?;
@@ -418,11 +417,14 @@ pub(crate) async fn logged(kernel: &Kernel) -> std::result::Result<Logged, log::
     })
 }
 
-/// Returns the declaration the hosts run, and the serial of the one each host of `answers`
-/// keeps, or none: of the declarations the locket whose id is `id` signed, the one `held`, the
-/// operator's kernel's, then each host's of `answers`, then `logged`'s, each taken where it
-/// supersedes the one taken before. `logged` is `None` where the log did not answer, and the
-/// running declaration is then the newest of the others, unpublished. `None` where there is none.
+/// Returns the declaration the hosts run, and the serial of the declaration (if any) each host in
+/// `answers` stores.
+///
+/// Only declarations signed by the locket with id `id` are considered, in this order: `held`
+/// (the operator kernel's), each host's in `answers`, then `logged`'s. Each replaces the current
+/// choice if it supersedes it. `logged` is `None` if the log did not respond; the running
+/// declaration is then the newest of the others, marked unpublished. Returns `None` if there is
+/// no declaration.
 pub(crate) fn running(
     id: &Id<Locket>,
     held: Option<Signed>,
@@ -458,14 +460,15 @@ pub(crate) fn running(
     (running, serials.collect())
 }
 
-/// Returns what publishing `running` is conditional on, `logged` being what the log holds of
-/// `locket:declaration`, read before: its newest event, or none, where `running` supersedes the
-/// declaration it holds; `None` where it holds `running`, which is published.
+/// Returns the condition for publishing `running`, given `logged`, the newest event of
+/// `locket:declaration` read earlier. If `running` supersedes the logged declaration, the
+/// condition is that event's offset, or that the topic is empty. Returns `None` if the log
+/// already contains `running`, which is then published.
 ///
 /// # Errors
 ///
-/// Returns [`Refusal::Superseded`] where the log holds another declaration `running` does not
-/// supersede.
+/// Returns [`Refusal::Superseded`] if the log contains a different declaration that `running`
+/// does not supersede.
 pub(crate) fn after(
     id: &Id<Locket>,
     running: &Running,
@@ -482,20 +485,19 @@ pub(crate) fn after(
     Ok(Some(logged.after.map_or(When::Absent, When::At)))
 }
 
-/// Has `kernel` take the declaration `running`, by which it routes the requests the command
-/// sends.
+/// Declares `running` to `kernel`, which uses it to route the command's requests.
 ///
 /// # Errors
 ///
-/// Returns the kernel's refusal of it.
+/// Returns an error if the kernel rejects the declaration.
 fn route(kernel: &Kernel, running: &Running) -> Result<()> {
     (kernel.declare(running.signed.clone()))
         .map_err(|error| anyhow!(error).context("kernel rejected the declaration"))
 }
 
-/// Hands each of `hosts` the signed declaration `signed`, at once, each sent again with backoff
-/// while it answers `retry` for the time `within` gives it. Returns each host that took it, with
-/// the IP addresses its kernel's endpoint holds, as it answered.
+/// Sends the signed declaration `signed` to all of `hosts` concurrently, retrying each with
+/// backoff while it responds `retry`, for the duration `within` returns for that host. Returns
+/// each host that accepted it, with the IP addresses of its kernel's endpoint from its response.
 pub(crate) async fn hand(
     kernel: &Kernel,
     hosts: &[Name],
@@ -518,9 +520,9 @@ pub(crate) async fn hand(
     handed.into_iter().flatten().collect()
 }
 
-/// Returns the response of the component `component` of the kernel of `host`, or of `kernel`
-/// itself where `host` is `None`, to `request`, sent again with [`BACKOFF`] while it is answered
-/// `retry` until `within` has passed.
+/// Sends `request` to the component `component` on the kernel of `host`, or on `kernel` itself
+/// if `host` is `None`, and returns the response. The request is retried with [`BACKOFF`] while
+/// the response is `retry`, until `within` has passed.
 ///
 /// # Errors
 ///
@@ -536,9 +538,10 @@ pub(crate) async fn ask<R: Request + Clone>(
     send(kernel, host, component, message, within).await
 }
 
-/// Returns the response of the component `component` of the kernel of `host`, or of `kernel`
-/// itself where `host` is `None`, to the request `message` makes for each attempt, sent again
-/// with [`BACKOFF`] while it is answered `retry` until `within` has passed.
+/// Sends the request built by `message` to the component `component` on the kernel of `host`,
+/// or on `kernel` itself if `host` is `None`, and returns the response. `message` is called for
+/// each attempt. The request is retried with [`BACKOFF`] while the response is `retry`, until
+/// `within` has passed.
 ///
 /// # Errors
 ///
@@ -567,7 +570,8 @@ pub(crate) async fn send<R: Request>(
         .await
 }
 
-/// Returns what `read`, a read of the log by its subscriptions, returns within [`REACH`].
+/// Returns the result of `read`, a read of the log through its subscriptions, if it completes
+/// within [`REACH`].
 ///
 /// # Errors
 ///
@@ -582,12 +586,13 @@ pub(crate) async fn reached<T>(
     }
 }
 
-/// Returns what `operation` returns once it is not a transient error of the log, calling it
-/// again with [`BACKOFF`] for [`REACH`]: an append.
+/// Calls `operation`, such as an append, and retries it with [`BACKOFF`] for up to [`REACH`]
+/// while it returns a transient log error. Returns its first other result.
 ///
 /// # Errors
 ///
-/// Returns the log's error that is not transient, or the last one once [`REACH`] has passed.
+/// Returns the first log error that is not transient, or the last error once [`REACH`] has
+/// passed.
 pub(crate) async fn retried<T, F>(
     operation: impl FnMut() -> F,
 ) -> std::result::Result<T, log::Error>
@@ -629,7 +634,7 @@ mod tests {
         (declaration, signed)
     }
 
-    /// Returns a log whose newest event, at offset 7, holds `signed`.
+    /// Returns a log whose newest event, at offset 7, contains `signed`.
     fn logged(signed: &Signed) -> Logged {
         Logged {
             after: Some(7.into()),

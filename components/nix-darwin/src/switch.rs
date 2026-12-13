@@ -1,60 +1,61 @@
-//! What a Mac does next toward a system: a pure function of the stage of its switch to it and of
-//! what is observed of the Mac.
+//! The next step a Mac takes toward a system, as a pure function of the stage of its switch to
+//! that system and of the observed state of the Mac.
 //!
-//! A switch does what `darwin-rebuild switch` does, with no rollback: `Fetching`, what the Mac
-//! holds is fetched, its system among it; `Switching`, the profile is set to the system and the
-//! launchd job [`LABEL`] started, which runs the profile's `activate` apart from the kernel; once
-//! the job has exited, the outcome is published: the Mac runs the system, or why it does not. A
-//! switch whose round did not start the job, as after a restart of the component, starts it
-//! again. A switch begins `Fetching`; a Mac that runs the system once it has fetched, as one
-//! `deploy` brought in, publishes that it runs it.
+//! A switch does what `darwin-rebuild switch` does, without rollback. In `Fetching`, everything
+//! the Mac needs, including its system, is fetched. In `Switching`, the profile is set to the
+//! system and the launchd job [`LABEL`] is started; the job runs the profile's `activate`
+//! separately from the kernel. Once the job has exited, the outcome is published: either the Mac
+//! is running the system, or the reason it is not. If the current round did not start the job,
+//! as after a restart of the component, it starts the job again. A switch starts in `Fetching`;
+//! if the Mac is already running the system once fetching is done, as on a Mac that `deploy`
+//! installed, the switch publishes that it is running it.
 //!
-//! A Mac has no rollback: nix-darwin counts no boot, and nothing reverts an activation. A failed
-//! activation leaves the profile naming the system switched to, and the Mac as far as `activate`
-//! changed it before it failed; the switch's failure is published with
-//! the job's last lines, and the Mac changes again only at a switch to another system.
+//! A Mac has no rollback: nix-darwin does not count boots, and nothing reverts an activation. A
+//! failed activation leaves the profile pointing at the new system, and the Mac in whatever state
+//! `activate` left it when it failed. The switch's failure is published with
+//! the job's last lines, and the Mac changes again only on a switch to another system.
 
 use locket::schema::nix::{Stage, StorePath, SwitchError};
 use nix_store::system::Step;
 
-/// The label of the launchd job that runs the activation of the system the profile names.
+/// The label of the launchd job that activates the system the profile points to.
 pub(crate) const LABEL: &str = "org.nixos.locket-activate";
 
 /// The state of the activation's launchd job, as `launchctl print` describes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum Job {
-    /// Not running, its last run exited 0, or it has not run.
+    /// Not running, and either its last run exited with 0 or it has never run.
     #[default]
     Ended,
     /// Running.
     Running,
-    /// Not running, its last run exited with another status, with why: the last lines it wrote,
-    /// or its status.
+    /// Not running, and its last run exited with a nonzero status. Contains the reason: the last
+    /// lines it wrote, or its status.
     Failed(String),
 }
 
-/// What a round observes of the Mac.
+/// The state of the Mac that a round observes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Observed {
-    /// The system the Mac runs.
+    /// The system the Mac is running.
     pub(crate) current: StorePath,
-    /// Whether the store holds the system switched to and its closure, as fetched this round.
+    /// Whether the store contains the target system and its closure, fetched in this round.
     pub(crate) fetched: bool,
-    /// Whether this round started the activation of the system switched to.
+    /// Whether this round started the activation of the target system.
     pub(crate) activated: bool,
     /// The activation's job.
     pub(crate) job: Job,
 }
 
-/// A step of a Mac's own.
+/// A step specific to a Mac.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Act {
     /// Sets the profile to this system and starts the activation's job.
     Activate(StorePath),
 }
 
-/// Returns what the Mac does next toward `target`, given the stage of its switch to it, `None`
-/// where none has begun, and what is observed of the Mac.
+/// Returns the next step the Mac takes toward `target`, given the stage of its switch to it
+/// (`None` if no switch has started) and the observed state of the Mac.
 pub(crate) fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step<Act> {
     let running = observed.current == *target;
     match stage {
@@ -79,7 +80,7 @@ pub(crate) fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observe
     }
 }
 
-/// Returns the state of the job `launchctl print` describes in `printed`.
+/// Returns the state of the job described by the `launchctl print` output `printed`.
 pub(crate) fn job(printed: &str) -> Job {
     let property = |name: &str| {
         printed
@@ -104,13 +105,14 @@ mod tests {
 
     use super::*;
 
-    /// Returns the system switched to.
+    /// Returns the target system.
     fn new() -> StorePath {
         path("system-new")
     }
 
-    /// Returns what a round observes of a Mac that runs `system-old`, holds the system switched
-    /// to, and whose round has not started the activation, which does not run.
+    /// Returns the observed state of a Mac that is running `system-old` and has the target
+    /// system in its store, where the round has not started the activation and the activation is
+    /// not running.
     fn observed() -> Observed {
         Observed {
             current: path("system-old"),

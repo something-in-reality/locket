@@ -1,6 +1,7 @@
-//! A component and its world: what it imports is linked within the world the declaration states,
-//! what every component has needs no grant, its instance is bounded by its memory,
-//! `wasi:cli/run` is called as its instance starts, and an app of WASI alone runs unchanged.
+//! A component and its world: its imports are linked within the world the declaration specifies,
+//! the interfaces every component has need no grant, its instance is bounded by its memory,
+//! `wasi:cli/run` is called when its instance starts, and an app that uses only WASI runs
+//! unchanged.
 
 use std::assert_matches;
 use std::collections::BTreeMap;
@@ -15,15 +16,15 @@ use schema::{Name, Placement};
 use tests::guests::test::probe::probe::{Allocate, Arguments, Now, Random, Settings};
 use tests::{LOCKET, Sim, each_seed};
 
-/// The directory the guest `run` appends a line to at each run, as `tests/guests/run` states,
-/// below a host's root.
+/// The directory, below a host's root, where the guest `run` appends a line on each run, as
+/// defined in `tests/guests/run`.
 const DATA: &str = "data";
 
-/// The memory a test bounds the probe's instance by: room for the instance and for [`HELD`], not
-/// for twice it.
+/// The memory limit a test sets on the probe's instance. It has room for the instance and for
+/// [`HELD`], but not for twice [`HELD`].
 const MEMORY: u64 = 16 << 20;
 
-/// The memory a test has the probe hold within [`MEMORY`].
+/// The memory a test has the probe allocate within [`MEMORY`].
 const HELD: u64 = 4 << 20;
 
 /// An interface of `wasi:filesystem` the probe imports.
@@ -32,7 +33,7 @@ const PREOPENS: &str = "wasi:filesystem/preopens@0.3.2";
 /// Another interface of `wasi:filesystem` the probe imports.
 const DESCRIPTORS: &str = "wasi:filesystem/types@0.3.2";
 
-/// The `component.toml` of an app that states its memory alone.
+/// The `component.toml` of an app that configures only its memory.
 const PLAIN: &str = "memory = \"64 MiB\"\n";
 
 /// The `component.toml` of the guest `run`, granted to write `/data`.
@@ -43,7 +44,7 @@ memory = "64 MiB"
 filesystem = { "/data" = "write" }
 "#;
 
-/// Returns `locket.toml` of the canonical locket with the app `name` of the flake
+/// Returns the `locket.toml` of the canonical locket with the app `name` of the flake
 /// `github:test/<source>` on `guest`.
 fn with_app(name: &str, source: &str) -> String {
     format!(
@@ -60,7 +61,7 @@ fn placed(component: &str) -> Placement {
 }
 
 /// Starts the canonical locket with the app `probe` on `guest`, whose `component.toml` is
-/// `component`; returns the simulation and the probe.
+/// `component`. Returns the simulation and the probe.
 async fn probed(component: &str) -> (Sim, Placement) {
     let sim = Sim::builder(&with_app("probe", "probe"))
         .app("github:test/probe", "probe", component)
@@ -69,7 +70,7 @@ async fn probed(component: &str) -> (Sim, Placement) {
     (sim, placed("probe"))
 }
 
-/// Returns the state of `placement` in its host's status once `holds` is true of it.
+/// Returns the state of `placement` in its host's status once `holds` returns true for it.
 async fn state(sim: &Sim, placement: &Placement, holds: impl Fn(&State) -> bool) -> State {
     sim.until(async || {
         let status = sim.host(&placement.host).status();
@@ -79,8 +80,8 @@ async fn state(sim: &Sim, placement: &Placement, holds: impl Fn(&State) -> bool)
     .await
 }
 
-/// Hands `guest` the running declaration at the next serial with the probe's world edited by
-/// `edit`: a world its `world.wit` does not state.
+/// Sends `guest` the running declaration at the next serial, with the probe's world edited by
+/// `edit` into a world that its `world.wit` does not declare.
 async fn unstated_world(sim: &Sim, probe: &Placement, edit: impl FnOnce(&mut World)) {
     let signed = sim.unstated(|declaration: &mut Declaration| {
         declaration.serial += 1;
@@ -169,9 +170,9 @@ fn an_instance_is_bounded_by_its_memory() {
     });
 }
 
-/// Starts the canonical locket with the app `run` on `guest`, of the flake `github:test/run`
-/// and, stated beside it, `github:test/run-again`, each the guest `run` granted `/data`, which
-/// the host's disk holds.
+/// Starts the canonical locket with the app `run` on `guest`, from the flake `github:test/run`,
+/// with `github:test/run-again` also configured. Each flake is the guest `run` granted `/data`,
+/// which exists on the host's disk.
 async fn running() -> Sim {
     let sim = Sim::builder(&with_app("run", "run"))
         .app("github:test/run", "run", RUNS)
@@ -185,7 +186,8 @@ async fn running() -> Sim {
     sim
 }
 
-/// Returns the bytes of `guest`'s `/data/runs`: a line each run of the guest `run`.
+/// Returns the contents of `guest`'s `/data/runs`, which has one line for each run of the guest
+/// `run`.
 fn runs(sim: &Sim) -> Option<Vec<u8>> {
     sim.host(&GUEST).files(DATA).remove(Path::new("runs"))
 }

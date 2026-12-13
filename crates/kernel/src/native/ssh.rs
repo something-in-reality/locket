@@ -1,6 +1,6 @@
-//! The native component `ssh`: each [`Open`] answered with one `sshd -i`, run through the
-//! kernel's programs, whose standard input is the request's stream and whose standard output is
-//! the response's.
+//! The native component `ssh`, which handles each [`Open`] by running one `sshd -i` through the
+//! kernel's programs. sshd's standard input is the request's stream and its standard output is
+//! the response's stream.
 
 use schema::native::Request as _;
 use schema::ssh::Open;
@@ -9,14 +9,14 @@ use schema::{Error, Principal, Result};
 use crate::wire::Head;
 use crate::{Command, Message, Proc, message};
 
-/// Starts `sshd -i` of `server` through `proc` for the session `principal` opens with `message`,
-/// the values of `request`, fed the request's stream; answers with its standard output, which
-/// ends with an error where sshd exits other than with status 0.
+/// Starts the `sshd -i` of `server` through `proc` for the session that `principal` opens with
+/// `message`, the values of `request`, with the request's stream as its input. Responds with
+/// sshd's standard output, which ends with an error if sshd exits with a status other than 0.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] where the request is not [`Open`] or carries no stream, and
-/// [`Error::Retry`] where sshd does not start.
+/// Returns [`Error::Reject`] if the request is not [`Open`] or has no stream, and
+/// [`Error::Retry`] if sshd fails to start.
 pub(crate) fn open(
     server: &::ssh::Server,
     proc: &dyn Proc,

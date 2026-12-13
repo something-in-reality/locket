@@ -1,13 +1,16 @@
-//! [`Nix`]: nix, as the command runs it on its machine, through the machine's programs.
+//! [`Nix`]: nix, run by the command on its machine through the machine's programs.
 //!
-//! The command reads of nix what only the locket's files and this machine's store hold: the
-//! attribute `locket` of the locket's flake, evaluated once ([`Nix::evaluate`]), or its lockets'
-//! files alone ([`Nix::lockets`]); each app's flake, locked, evaluated on the platform it is built
-//! on, and read from the store ([`Nix::app`]); and the derivations a builder lacks, as
-//! `nix-store --export` writes their closure ([`Nix::requisites`], [`Nix::export`]). It builds a
-//! Mac's system where it brings the Mac in ([`Nix::build`]), realises the base image the flake
-//! states of a platform where a machine of it is made ([`Nix::image`]), and locks the flake's
-//! inputs again ([`Nix::update`]).
+//! The command uses nix to read what only the locket's files and this machine's store contain:
+//! - the attribute `locket` of the locket's flake, evaluated once ([`Nix::evaluate`]), or only
+//!   the files of its lockets ([`Nix::lockets`]);
+//! - each app's flake, locked, evaluated on the platform it is built on, and read from the store
+//!   ([`Nix::app`]);
+//! - the derivations a builder is missing, as `nix-store --export` writes their closure
+//!   ([`Nix::requisites`], [`Nix::export`]).
+//!
+//! It also builds a Mac's system when installing locket on the Mac ([`Nix::build`]), realises
+//! the base image that the flake specifies for a platform when a machine of that platform is
+//! created ([`Nix::image`]), and relocks the flake's inputs ([`Nix::update`]).
 
 use std::collections::BTreeMap;
 use std::io;
@@ -27,95 +30,95 @@ use tokio_util::io::ReaderStream;
 
 use crate::release;
 
-/// The most lines of a program's standard error its failure carries.
+/// The maximum number of lines of a program's standard error included in its failure.
 const LINES: usize = 10;
 
-/// The arguments of nix's feature flags, before each command's own.
+/// The arguments for nix's feature flags, which precede each command's own arguments.
 const FEATURES: [&str; 2] = ["--extra-experimental-features", "nix-command flakes"];
 
-/// Why nix did not answer.
+/// An error returned when running nix fails.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// A program did not start, or its streams did not read or write.
+    /// A program did not start, or reading or writing its streams failed.
     #[error("failed to run `{command}`")]
     Run {
         /// The command.
         command: String,
-        /// Why.
+        /// The underlying error.
         #[source]
         source: io::Error,
     },
     /// A program exited unsuccessfully.
     #[error(transparent)]
     Exited(#[from] Exited),
-    /// A program printed what does not parse.
+    /// A program printed output that does not parse.
     #[error("expected {what} from `{command}`, found `{printed}`")]
     Printed {
         /// The command.
         command: String,
-        /// What it should have printed.
+        /// The kind of output expected.
         what: &'static str,
-        /// What it printed.
+        /// The output it printed.
         printed: String,
     },
-    /// An app's source is no package of one world.
+    /// An app's source is not a package with exactly one world.
     #[error("no world found in the source of `{reference}`")]
     World {
         /// The app's flake reference.
         reference: String,
-        /// Why.
+        /// The underlying error.
         #[source]
         source: anyhow::Error,
     },
 }
 
-/// nix, run through the programs of the machine the command runs on.
+/// nix, run through the programs of the machine that the command runs on.
 #[derive(Clone, Copy)]
 pub(crate) struct Nix<'a> {
     /// The machine's programs.
     pub(crate) proc: &'a dyn Proc,
-    /// The machine's root, under which a store path it prints is read.
+    /// The machine's root, under which the store paths that nix prints are read.
     pub(crate) root: &'a Path,
 }
 
 impl Nix<'_> {
-    /// Returns the attribute `locket` of the flake in `directory`, which nix evaluates once:
-    /// each locket's file and each host's configuration.
+    /// Returns the attribute `locket` of the flake in `directory`, evaluated once by nix: each
+    /// locket's file and each host's configuration.
     ///
     /// # Errors
     ///
-    /// Returns the error of nix, or [`Error::Printed`] where what it prints does not parse.
+    /// Returns nix's error, or [`Error::Printed`] if its output does not parse.
     pub(crate) async fn evaluate(self, directory: &Path) -> Result<Printed, Error> {
         let flake = format!("{}#locket", directory.display());
         self.json(nix(["eval", "--json", flake.as_str()])).await
     }
 
-    /// Returns each locket's file of the flake in `directory`, as nix reads it, and evaluates
-    /// no host.
+    /// Returns the file of each locket in the flake in `directory`, as nix reads it, without
+    /// evaluating any host.
     ///
     /// # Errors
     ///
-    /// As [`Nix::evaluate`].
+    /// Same as [`Nix::evaluate`].
     pub(crate) async fn lockets(self, directory: &Path) -> Result<BTreeMap<String, Read>, Error> {
         let flake = format!("{}#locket.lockets", directory.display());
         self.json(nix(["eval", "--json", flake.as_str()])).await
     }
 
-    /// Returns the app of `source`: its flake locked to the revision its reference names now,
-    /// the output and derivation of its package `default` on its platform, and the world and the
-    /// `component.toml` of its source in the store.
+    /// Returns the app of `source`: its flake locked to the revision its reference currently
+    /// points to, the output and derivation of its package `default` on its platform, and the
+    /// world and `component.toml` of its source in the store.
     ///
     /// # Errors
     ///
-    /// Returns the error of nix, [`Error::Printed`] where what it prints does not parse, and
-    /// [`Error::World`] where the source states no one world.
+    /// Returns nix's error, [`Error::Printed`] if its output does not parse, and
+    /// [`Error::World`] if the source does not declare exactly one world.
     pub(crate) async fn app(self, source: &Source) -> Result<Flake, Error> {
-        /// What `nix flake metadata --json` prints that the command reads.
+        /// The part of the output of `nix flake metadata --json` that the command reads.
         #[derive(Deserialize)]
         struct Metadata {
             url: String,
         }
-        /// What `nix flake prefetch --json` prints that the command reads.
+        /// The part of the output of `nix flake prefetch --json` that the command reads.
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Prefetched {
@@ -174,7 +177,7 @@ impl Nix<'_> {
     ///
     /// # Errors
     ///
-    /// Returns the error of nix, or [`Error::Printed`] for a line that is no store path.
+    /// Returns nix's error, or [`Error::Printed`] for a line that is not a store path.
     pub(crate) async fn requisites(self, paths: &[StorePath]) -> Result<Vec<StorePath>, Error> {
         let arguments = ["--query", "--requisites"].into_iter().map(str::to_owned);
         let arguments = arguments.chain(paths.iter().map(ToString::to_string));
@@ -192,13 +195,13 @@ impl Nix<'_> {
         parsed.collect()
     }
 
-    /// Returns `paths` of this machine's store, each after the paths it refers to, as
-    /// `nix-store --export` writes them: a stream that ends with an error where the program
-    /// exits unsuccessfully.
+    /// Returns `paths` from this machine's store, each after the paths it refers to, as
+    /// `nix-store --export` writes them. The stream ends with an error if the program exits
+    /// unsuccessfully.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Run`] where the program does not start.
+    /// Returns [`Error::Run`] if the program does not start.
     pub(crate) fn export(
         self,
         paths: &[StorePath],
@@ -240,19 +243,19 @@ impl Nix<'_> {
     ///
     /// # Errors
     ///
-    /// Returns the error of nix, or [`Error::Printed`] where it prints no store path.
+    /// Returns nix's error, or [`Error::Printed`] if it does not print a store path.
     pub(crate) async fn build(self, derivation: &Derivation) -> Result<StorePath, Error> {
         let output = format!("{}^out", derivation.path);
         let command = nix(["build", "--no-link", "--print-out-paths", output.as_str()]);
         self.path(command).await
     }
 
-    /// Realises the base image of `platform` the flake in `directory` states, its package
-    /// `image`, in this machine's store, and returns its directory.
+    /// Realises the base image for `platform` specified by the flake in `directory`, its
+    /// package `image`, in this machine's store, and returns its directory.
     ///
     /// # Errors
     ///
-    /// Returns the error of nix, or [`Error::Printed`] where it prints no store path.
+    /// Returns nix's error, or [`Error::Printed`] if it does not print a store path.
     pub(crate) async fn image(
         self,
         directory: &Path,
@@ -268,12 +271,12 @@ impl Nix<'_> {
         self.path(command).await
     }
 
-    /// Locks again the inputs `inputs` of the flake in `directory`, every input where it is
+    /// Relocks the inputs `inputs` of the flake in `directory`, or every input if `inputs` is
     /// empty.
     ///
     /// # Errors
     ///
-    /// Returns the error of nix.
+    /// Returns nix's error.
     pub(crate) async fn update(self, directory: &Path, inputs: &[String]) -> Result<(), Error> {
         let flake = directory.display().to_string();
         let arguments = ["flake", "update"].into_iter().map(str::to_owned);
@@ -286,7 +289,7 @@ impl Nix<'_> {
         self.run(command, &[]).await.map(drop)
     }
 
-    /// Returns what `command` prints, parsed as JSON.
+    /// Returns the output of `command`, parsed as JSON.
     async fn json<T: DeserializeOwned>(self, command: Command) -> Result<T, Error> {
         let shown = shown(&command);
         let printed = self.run(command, &[]).await?;
@@ -310,24 +313,24 @@ impl Nix<'_> {
         })
     }
 
-    /// Runs `command` to its end, `input` written to its standard input; returns what it wrote
-    /// to standard output.
+    /// Runs `command` to completion with `input` written to its standard input, and returns its
+    /// standard output.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Run`] where it does not start, and [`Error::Exited`] where it exits
+    /// Returns [`Error::Run`] if it does not start, and [`Error::Exited`] if it exits
     /// unsuccessfully, with the last lines it wrote to standard error.
     pub(crate) async fn run(self, command: Command, input: &[u8]) -> Result<Vec<u8>, Error> {
         run(self.proc, command, input).await
     }
 }
 
-/// Runs `command` through `proc` to its end, `input` written to its standard input; returns what
-/// it wrote to standard output.
+/// Runs `command` through `proc` to completion with `input` written to its standard input, and
+/// returns its standard output.
 ///
 /// # Errors
 ///
-/// As [`Nix::run`].
+/// Same as [`Nix::run`].
 pub(crate) async fn run(proc: &dyn Proc, command: Command, input: &[u8]) -> Result<Vec<u8>, Error> {
     let shown = shown(&command);
     let failed = |source: io::Error| Error::Run {
@@ -363,7 +366,7 @@ pub(crate) async fn run(proc: &dyn Proc, command: Command, input: &[u8]) -> Resu
     Ok(out)
 }
 
-/// Returns the last [`LINES`] lines of `written` that hold anything.
+/// Returns the last [`LINES`] non-blank lines of `written`.
 fn last(written: &[u8]) -> String {
     let written = String::from_utf8_lossy(written);
     let lines: Vec<&str> = written
@@ -373,7 +376,7 @@ fn last(written: &[u8]) -> String {
     lines[lines.len().saturating_sub(LINES)..].join("\n")
 }
 
-/// Returns `command` as a person reads it.
+/// Returns `command` formatted for display.
 fn shown(command: &Command) -> String {
     let words = std::iter::once(&command.program).chain(&command.arguments);
     words.map(String::as_str).collect::<Vec<_>>().join(" ")

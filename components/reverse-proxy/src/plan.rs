@@ -1,13 +1,14 @@
-//! What the edge does next: a pure function of the declaration, the topics of certificates and
-//! orders as folded, the edge's host and the time.
+//! The edge's next actions, computed as a pure function of the declaration, the folded
+//! certificates and orders topics, the edge's host and the time.
 //!
-//! The edge serves its own certificate of each name it serves, and removes its certificate of a
-//! name it no longer serves. It orders a name it holds no certificate of, or whose certificate
-//! has a third of its validity left, once no order holds the name: an order holds its name from
-//! its newest event's log time, for [`LEASE`] while in flight and for [`wait`] of its attempt once
-//! it failed, and whether it is taken again is [`due`] of its attempt. An order whose author is no
-//! edge of the declaration holds nothing, and its challenge is not answered. Every edge answers
-//! the challenge of each order that holds a name it serves.
+//! The edge serves its own certificate for each name it serves, and removes its certificate for
+//! each name it no longer serves. It orders a certificate for a name it has no certificate for,
+//! or whose certificate has a third of its validity left, once no order claims the name. An order
+//! claims its name from the log time of its newest event: for [`LEASE`] while in flight, and for
+//! [`wait`] of its attempt after it failed; [`due`] of its attempt decides whether it is taken
+//! again. An order whose author is not an edge of the declaration claims nothing, and its
+//! challenge is not answered. Every edge responds to the challenge of each order that claims a
+//! name it serves.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -18,38 +19,40 @@ use locket::schema::log::{Record, Table, When};
 use locket::schema::nix::{Due, due};
 use locket::schema::{Event as _, Hostname, Name};
 
-/// How long an order in flight holds its name, from its newest event's log time.
+/// How long an order in flight claims its name, from the log time of its newest event.
 pub(crate) const LEASE: Duration = Duration::from_secs(15 * 60);
 
-/// How long an edge gives an order before it records it failed: less than [`LEASE`], so a
-/// failure is recorded while the order still holds its name.
+/// How long an edge allows an order to run before recording it as failed. It is less than
+/// [`LEASE`], so the failure is recorded while the order still claims its name.
 pub(crate) const ORDERING: Duration = Duration::from_secs(10 * 60);
 
-/// How long the first failed order of a name holds it; each failure in a row after doubles it,
-/// up to [`LONGEST`].
+/// How long the first failed order for a name claims it; each consecutive failure after that
+/// doubles the time, up to [`LONGEST`].
 const FIRST: Duration = Duration::from_secs(15 * 60);
 
-/// The longest a failed order holds its name.
+/// The longest time a failed order claims its name.
 const LONGEST: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// What the edge does next.
+/// The edge's next actions.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Plan {
-    /// The chain of each name the edge serves its own certificate of.
+    /// The chain of each name for which the edge serves its own certificate.
     pub(crate) serve: BTreeMap<Hostname, String>,
-    /// The digest of the challenge of each name the edge answers.
+    /// The challenge digest of each name whose challenge the edge responds to.
     pub(crate) answer: BTreeMap<Hostname, [u8; 32]>,
-    /// The order of each name the edge takes: the event to append, while its condition holds.
+    /// The order for each name the edge takes: the event to append, and the condition under
+    /// which to append it.
     pub(crate) take: Vec<(Order, When)>,
-    /// The edge's certificates of names it no longer serves.
+    /// The edge's certificates for names it no longer serves.
     pub(crate) remove: Vec<Key>,
-    /// When a decision changes with the time alone, in milliseconds since the Unix epoch.
+    /// The time at which a decision changes with no other input, in milliseconds since the Unix
+    /// epoch.
     pub(crate) wake: Option<u64>,
 }
 
-/// Returns what the edge on `host` does at `now`, in milliseconds since the Unix epoch, where it
-/// serves `names`, as `declaration` states them, and the topics are as `certificates` and
-/// `orders` fold them.
+/// Returns the plan of the edge on `host` at `now`, in milliseconds since the Unix epoch, given
+/// that it serves `names` as configured by `declaration`, and given the topics as folded into
+/// `certificates` and `orders`.
 pub(crate) fn plan(
     declaration: &Declaration,
     names: &BTreeSet<Hostname>,
@@ -104,13 +107,14 @@ pub(crate) fn plan(
     plan
 }
 
-/// Returns whether `held`'s author is a component on an edge of `declaration`.
+/// Returns whether the author of `held` is a component on an edge of `declaration`.
 fn edges(declaration: &Declaration, held: &Record<Order>) -> bool {
     let author = held.author.placement();
     author.is_some_and(|author| declaration.edges.contains(&author.host))
 }
 
-/// Returns the order `held` and when it stops holding its name, where it holds it at `now`.
+/// Returns the order in `held` and the time its claim on its name ends, if it claims the name at
+/// `now`.
 fn holds(held: &Record<Order>, now: u64) -> Option<(&Order, u64)> {
     let order = held.value.as_ref()?;
     let held_for = match &order.stage {
@@ -130,7 +134,7 @@ fn holds(held: &Record<Order>, now: u64) -> Option<(&Order, u64)> {
     }
 }
 
-/// Returns how long the failed order of `attempt` holds its name: [`FIRST`], doubled with each
+/// Returns how long a failed order at `attempt` claims its name: [`FIRST`], doubled for each
 /// attempt after the first, up to [`LONGEST`].
 fn wait(attempt: u64) -> Duration {
     let doublings = u32::try_from(attempt.saturating_sub(1)).unwrap_or(u32::MAX);
@@ -143,8 +147,8 @@ fn milliseconds(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Returns when the first certificate of `chain` has a third of its validity left, in
-/// milliseconds since the Unix epoch; `None` where it is not a certificate as PEM.
+/// Returns the time at which the first certificate in `chain` has a third of its validity left,
+/// in milliseconds since the Unix epoch, or `None` if it is not a PEM certificate.
 fn renewal(chain: &str) -> Option<u64> {
     let (_, pem) = x509_parser::pem::parse_x509_pem(chain.as_bytes()).ok()?;
     let certificate = pem.parse_x509().ok()?;
@@ -164,7 +168,7 @@ mod tests {
 
     use super::*;
 
-    /// The time of the tests: the start of 2026-01-01, in milliseconds.
+    /// The current time in the tests: the start of 2026-01-01, in milliseconds.
     const NOW: u64 = 1_767_225_600_000;
 
     /// A minute, in milliseconds.
@@ -186,7 +190,7 @@ mod tests {
         })
     }
 
-    /// Returns the table of `events`, each at its offset, by its author, at its time.
+    /// Returns a table of `events`, each with the given offset, author and time.
     fn table<E: Event>(events: &[(u64, Principal, u64, E)]) -> Table<E>
     where
         E::Key: std::fmt::Display,
@@ -206,10 +210,10 @@ mod tests {
         table
     }
 
-    /// A day of the calendar: its year, month and day.
+    /// A calendar date: year, month and day.
     type Day = (i32, u8, u8);
 
-    /// Returns a chain of one certificate of [`HOSTNAME`], valid from the start of `from` to the
+    /// Returns a chain of one certificate for [`HOSTNAME`], valid from the start of `from` to the
     /// start of `to`.
     fn chain(from: Day, to: Day) -> String {
         let mut params = rcgen::CertificateParams::new(vec![HOSTNAME.to_string()]).expect("a name");
@@ -219,7 +223,7 @@ mod tests {
         params.self_signed(&key).expect("signed").pem()
     }
 
-    /// Returns `host`'s certificate of [`HOSTNAME`], valid from `from` to `to`.
+    /// Returns a certificate of `host` for [`HOSTNAME`], valid from `from` to `to`.
     fn certificate(host: &Name, from: Day, to: Day) -> Certificate {
         Certificate {
             host: host.clone(),
@@ -228,7 +232,7 @@ mod tests {
         }
     }
 
-    /// Returns the order of [`HOSTNAME`] of `attempt` at `stage`.
+    /// Returns an order for [`HOSTNAME`] at `attempt` and `stage`.
     fn order(attempt: u64, stage: OrderStage) -> Order {
         Order {
             name: HOSTNAME,
@@ -237,7 +241,7 @@ mod tests {
         }
     }
 
-    /// Returns the plan of the edge on `host` serving [`HOSTNAME`] at `now`.
+    /// Returns the plan at `now` of the edge on `host`, which serves [`HOSTNAME`].
     fn planned(
         host: &Name,
         certificates: &Table<Certificate>,
@@ -248,7 +252,7 @@ mod tests {
         plan(&edged(), &names, host, certificates, orders, now)
     }
 
-    /// The digest of the challenges of the tests.
+    /// The challenge digest used in the tests.
     const DIGEST: [u8; 32] = [7; 32];
 
     #[test]
@@ -338,7 +342,7 @@ mod tests {
         );
     }
 
-    /// Returns the period `topic` keeps an event for, in milliseconds.
+    /// Returns the retention period of `topic`, in milliseconds.
     fn kept(topic: &locket::schema::TopicName) -> u64 {
         let kept = (locket::schema::retention().into_iter())
             .find_map(|(kept, retention)| (kept == *topic).then_some(retention));

@@ -1,28 +1,31 @@
-//! The native component `object`: a host's objects on `object_store`, served to components
-//! through `locket:blobstore` ([`add_to_linker`]).
+//! The native component `object`, which stores a host's objects with `object_store` and serves
+//! them to components through `locket:blobstore` ([`add_to_linker`]).
 //!
-//! A container is a topic of the log, and an object an event of it: the key is the object's name,
-//! the value the postcard of an [`Object`], its content's hash and size. The content is kept by
-//! its hash ([`Object::key`]) in the store of each host of the role `object`: its disk, under the
-//! kernel's state, or the vendor's bucket the declaration states for it
-//! ([`Host::objects`](schema::declaration::Host::objects)), reached with a token of its own
+//! A container is a topic of the log, and an object is an event in that topic. The event's key is
+//! the object's name, and its value is the postcard encoding of an [`Object`], which contains the
+//! content's hash and size. The content is stored by its hash ([`Object::key`]) in the store of
+//! each host with the role `object`. That store is the host's disk, under the kernel's state, or
+//! the vendor bucket that the declaration configures for the host
+//! ([`Host::objects`](schema::declaration::Host::objects)), accessed with the host's own token
 //! exchanged at the vendor.
 //!
-//! Writing an object keeps its content as it streams and, where it ends whole and its future
-//! resolves `ok`, appends the event with the writer as its author. Reading one streams its
-//! content, verified against its hash where it is read whole. A host of the role `object` reads
-//! and writes its own store; any other reads and writes through `object` of a host of that role,
-//! as the requests [`Read`](schema::object::Read) and [`Write`](schema::object::Write) the kernel
-//! delivers, and keeps nothing. Removing, copying and moving objects append events and move no
-//! bytes.
+//! Writing an object stores its content as it streams. If the stream ends complete and the
+//! write's future resolves `ok`, the event is appended with the writer as its author. Reading an
+//! object streams its content, verified against its hash if the whole object is read. A host with
+//! the role `object` reads and writes its own store. Any other host stores nothing, and reads and
+//! writes through `object` on a host with that role, as the requests
+//! [`Read`](schema::object::Read) and [`Write`](schema::object::Write) that the kernel delivers.
+//! Removing, copying and moving objects append events and do not move any bytes.
 //!
-//! A component reaches only the containers its grant states: `Read`, or `Write`, which also reads.
+//! A component can access only the containers listed in its grant: `Read`, or `Write`, which
+//! also allows reading.
 //!
-//! A host of the role `object` keeps what the log names: at each declaration and each
-//! `COLLECT`, the content any event the log holds of a container the declaration grants names,
-//! fetched from another host of the role where it lacks it, and nothing else once no event has
-//! named it for `HELD` of the kernel's clock, seven days: content written and not yet named, or
-//! named only by events the log no longer holds.
+//! A host with the role `object` keeps the content that the log refers to. At each declaration
+//! and every `COLLECT`, it keeps the content named by any event in the log for a container that
+//! the declaration grants, and fetches that content from another host with the role if it is
+//! missing. It deletes all other content once no event has named it for `HELD` (seven days) of
+//! the kernel's clock: content that was written but not yet named, or that is named only by
+//! events the log no longer contains.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -62,26 +65,27 @@ mod link;
 mod objects;
 mod streams;
 
-/// How often a host of the role `object` brings its store to what the log names.
+/// How often a host with the role `object` reconciles its store with the content the log names.
 pub(crate) const COLLECT: Duration = Duration::from_hours(1);
 
-/// How long content no event names is kept: seven days.
+/// How long content that no event names is kept: seven days.
 pub(crate) const HELD: Duration = Duration::from_hours(7 * 24);
 
-/// Where a host keeps its objects where the declaration states no bucket for it.
+/// Where a host stores its objects if the declaration configures no bucket for it.
 #[derive(Debug, Clone)]
 pub enum Room {
     /// On disk, in the directory.
     Disk(PathBuf),
-    /// In memory, in the store, which its clones share.
+    /// In memory, in the given store, which is shared by its clones.
     Memory(InMemory),
 }
 
-/// What `object` needs of its kernel: its clock, a request to `object` of another host, a token
-/// of its own, and a request to the internet, sent as the kernel sends every request to it.
+/// The services `object` requires from its kernel: a clock, requests to `object` on another
+/// host, its own tokens, and requests to the internet, sent the same way the kernel sends every
+/// internet request.
 pub trait Kernel: Send + Sync + 'static {
-    /// Returns the time of the kernel's monotonic clock: tokio's time since the kernel started,
-    /// which `object`'s timers wait on.
+    /// Returns the time of the kernel's monotonic clock, which is tokio's time since the kernel
+    /// started. `object`'s timers wait on this clock.
     fn now(&self) -> Duration;
 
     /// Sends `request` to its host on the internet through the kernel's sender, and returns the
@@ -89,7 +93,7 @@ pub trait Kernel: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returns the sender's error where the request is not answered.
+    /// Returns the sender's error if the request receives no response.
     fn send(
         &self,
         request: http::Request<wasmtime_wasi_http::WasiBody>,
@@ -98,12 +102,12 @@ pub trait Kernel: Send + Sync + 'static {
         Result<http::Response<wasmtime_wasi_http::WasiBody>, wasmtime_wasi_http::Error>,
     >;
 
-    /// Sends `message`, the call of `function` of `locket:object/object`, to `object` of `host`,
+    /// Sends `message`, a call of `function` of `locket:object/object`, to `object` on `host`,
     /// and returns the response.
     ///
     /// # Errors
     ///
-    /// Returns the handler's error, and [`schema::Error::Retry`] where `host` is not reached.
+    /// Returns the handler's error, or [`schema::Error::Retry`] if `host` cannot be reached.
     fn request(
         &self,
         host: &Name,
@@ -111,38 +115,40 @@ pub trait Kernel: Send + Sync + 'static {
         message: Message,
     ) -> BoxFuture<'static, schema::Result<Message>>;
 
-    /// Returns an OIDC ID token of this kernel's `object` for `audience`, or why none is issued.
+    /// Returns an OIDC ID token for this kernel's `object` with the audience `audience`, or an
+    /// error that explains why no token was issued.
     fn token(&self, audience: &str) -> schema::Result<String>;
 }
 
-/// The native component `object` of one kernel. Clones share the component.
+/// The native component `object` of one kernel. Clones share the same component.
 #[derive(Debug, Clone)]
 pub struct Component {
     shared: Arc<Shared>,
-    /// Its task: the keeping of what the log names on a host of the role `object`; aborted once
-    /// the last clone is dropped.
+    /// The task that keeps the content the log names on a host with the role `object`. It is
+    /// aborted when the last clone is dropped.
     _keep: Arc<AbortOnDropHandle<()>>,
 }
 
-/// The store a host keeps its objects in, and the bucket it was made for; `None` for its room.
+/// The store in which a host keeps its objects, and the bucket the store was created for, or
+/// `None` if the store is the host's [`Room`].
 struct Held {
     bucket: Option<Bucket>,
     store: Arc<dyn ObjectStore>,
 }
 
-/// What a [`Component`], its task and the objects of each of its importers share.
+/// The state shared by a [`Component`], its task, and the objects of each of its importers.
 pub(crate) struct Shared {
-    /// The host of its kernel; `None` for the operator's.
+    /// The host of the kernel, or `None` for the operator's kernel.
     host: Option<Name>,
-    /// The log, as `object` of the host, or the operator, reaches it.
+    /// The log, as accessed by `object` on the host or by the operator.
     log: Log,
-    /// Where it keeps objects where the declaration states no bucket.
+    /// Where objects are stored if the declaration configures no bucket.
     room: Room,
     kernel: Arc<dyn Kernel>,
     /// The declaration the kernel applies.
     declaration: watch::Sender<Option<Arc<Declaration>>>,
     held: Mutex<Held>,
-    /// The writes staged so far, which name each staging key.
+    /// The number of writes staged so far, used to name each staging key.
     staged: AtomicU64,
 }
 
@@ -159,7 +165,7 @@ impl fmt::Debug for Shared {
 ///
 /// # Errors
 ///
-/// Returns the store's error where its directory is not made.
+/// Returns the store's error if its directory cannot be created.
 fn roomed(room: &Room) -> object_store::Result<Arc<dyn ObjectStore>> {
     Ok(match room {
         Room::Disk(directory) => {
@@ -179,12 +185,12 @@ impl Shared {
         self.declaration.borrow().clone()
     }
 
-    /// Returns the store this host keeps its objects in.
+    /// Returns the store in which this host keeps its objects.
     pub(crate) fn store(&self) -> Arc<dyn ObjectStore> {
         self.held.lock().store.clone()
     }
 
-    /// Returns whether this host is of the role `object`.
+    /// Returns whether this host has the role `object`.
     pub(crate) fn keeper(&self) -> bool {
         let (Some(host), Some(declaration)) = (&self.host, self.declaration()) else {
             return false;
@@ -192,7 +198,7 @@ impl Shared {
         declaration.objects.contains(host)
     }
 
-    /// Returns each host of the role `object` but this one, in the declaration's order.
+    /// Returns each host with the role `object` other than this one, in the declaration's order.
     pub(crate) fn others(&self) -> Vec<Name> {
         let Some(declaration) = self.declaration() else {
             return Vec::new();
@@ -206,14 +212,14 @@ impl Shared {
 }
 
 impl Component {
-    /// Returns `object` of the kernel of `host`, `None` for the operator's: its objects events of
-    /// `log`, whose author is its own principal, kept in `room` where the declaration states no
-    /// bucket for its host, and reaching another host's `object` and its own tokens through
-    /// `kernel`.
+    /// Returns the `object` component of the kernel of `host`, or of the operator's kernel if
+    /// `host` is `None`. Its objects are events of `log` authored by the component's own
+    /// principal, stored in `room` if the declaration configures no bucket for the host. It
+    /// reaches `object` on other hosts, and obtains its own tokens, through `kernel`.
     ///
     /// # Errors
     ///
-    /// Returns the error of making `room`'s directory.
+    /// Returns the error from creating `room`'s directory.
     ///
     /// # Panics
     ///
@@ -245,8 +251,8 @@ impl Component {
         })
     }
 
-    /// Brings the component to `declaration`: the hosts of the role `object`, and the store of
-    /// this host, its bucket where the declaration states one.
+    /// Updates the component to `declaration`: the hosts with the role `object`, and this host's
+    /// store, which is its bucket if the declaration configures one.
     pub fn apply(&self, declaration: &Arc<Declaration>) {
         let stated = self.shared.host.as_ref().and_then(|host| {
             let host = declaration.hosts.get(host)?;
@@ -279,8 +285,8 @@ impl Component {
             .send_replace(Some(declaration.clone()));
     }
 
-    /// Returns the context of an importer that acts as `author`, granted `containers`: what
-    /// [`add_to_linker`]'s host functions reach.
+    /// Returns the context of an importer that acts as `author` and is granted `containers`. The
+    /// host functions of [`add_to_linker`] operate on this context.
     #[must_use]
     pub fn context(&self, author: Principal, containers: BTreeMap<TopicName, Mode>) -> Context {
         Context(Objects {
@@ -290,13 +296,14 @@ impl Component {
         })
     }
 
-    /// Answers `message`, the call of `function` of `locket:object/object`, which the kernel
-    /// admits by the declaration.
+    /// Handles `message`, a call of `function` of `locket:object/object` that the kernel has
+    /// admitted according to the declaration.
     ///
     /// # Errors
     ///
-    /// Returns [`schema::Error::Reject`] where this host is not of the role `object`, or the request is none of the interface's;
-    /// [`schema::Error::Retry`] where the content is not held here yet, or the store fails.
+    /// Returns [`schema::Error::Reject`] if this host does not have the role `object`, or if the
+    /// request is not a function of the interface. Returns [`schema::Error::Retry`] if the
+    /// content is not stored here yet, or if the store fails.
     pub async fn handle(&self, function: &str, message: Message) -> schema::Result<Message> {
         if !self.shared.keeper() {
             return Err(schema::Error::Reject(
@@ -345,8 +352,8 @@ impl Component {
     }
 }
 
-/// What an importer's host functions reach: the containers its grant states, read and written as
-/// its principal.
+/// The state that an importer's host functions operate on: the containers listed in its grant,
+/// read and written as its principal.
 #[derive(Clone)]
 pub struct Context(pub(crate) Objects);
 

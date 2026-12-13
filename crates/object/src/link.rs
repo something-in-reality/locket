@@ -1,5 +1,5 @@
-//! `locket:blobstore` as bindgen links it for one importer: `types`, `container` and `blobstore`
-//! over the importer's [`Objects`].
+//! The bindgen linking of `locket:blobstore` for one importer: the interfaces `types`,
+//! `container` and `blobstore`, implemented over the importer's [`Objects`].
 
 use schema::declaration::Mode;
 use wasmtime::component::{
@@ -34,7 +34,7 @@ use bindings::locket::blobstore::types::{
 use bindings::locket::blobstore::{blobstore, container, types};
 pub(crate) use bindings::locket::component::types::Error as Refusal;
 
-/// A container a component holds: its name.
+/// A container opened by a component, identified by its name.
 #[allow(
     unreachable_pub,
     reason = "bindgen re-exports the resource types it is given"
@@ -43,11 +43,12 @@ pub struct Container {
     name: String,
 }
 
-/// What a function of `locket:blobstore` answers: a value, or `locket:component`'s `error`.
+/// The return value of a function of `locket:blobstore`: a value, or `locket:component`'s
+/// `error`.
 type Answer<T> = wasmtime::Result<Result<T, Refusal>>;
 
-/// Returns `answer` as a function of `locket:blobstore` answers it: its error, `retry` where it
-/// is transient and `reject` otherwise, with its causes as text.
+/// Converts `answer` to the return value of a function of `locket:blobstore`. An error becomes
+/// `retry` if it is transient and `reject` otherwise, with its causes as text.
 fn answer<T>(answer: Result<T, Error>) -> Answer<T> {
     Ok(answer.map_err(|error| match schema::Error::from(error) {
         schema::Error::Retry(reason) => Refusal::Retry(reason),
@@ -55,12 +56,12 @@ fn answer<T>(answer: Result<T, Error>) -> Answer<T> {
     }))
 }
 
-/// Defines `locket:blobstore`'s three interfaces in `linker`, over the [`View`] `get` returns of
-/// an importer's store.
+/// Defines the three interfaces of `locket:blobstore` in `linker`, over the [`View`] that `get`
+/// returns for an importer's store.
 ///
 /// # Errors
 ///
-/// Returns wasmtime's error where an interface is defined already.
+/// Returns wasmtime's error if an interface is already defined.
 pub fn add_to_linker<T: Send + 'static>(
     linker: &mut Linker<T>,
     get: fn(&mut T) -> View<'_>,
@@ -70,14 +71,14 @@ pub fn add_to_linker<T: Send + 'static>(
     blobstore::add_to_linker::<T, Served>(linker, get)
 }
 
-/// `locket:blobstore` as bindgen links it: over an importer's [`View`].
+/// The bindgen data marker for `locket:blobstore`, whose data is an importer's [`View`].
 struct Served;
 
 impl HasData for Served {
     type Data<'a> = View<'a>;
 }
 
-/// What a host function of `object` reaches in an importer's store: its resources, and its
+/// The parts of an importer's store that a host function of `object` uses: its resources and its
 /// [`Context`].
 #[derive(Debug)]
 pub struct View<'a> {
@@ -86,8 +87,8 @@ pub struct View<'a> {
 }
 
 impl<'a> View<'a> {
-    /// Returns the view of an importer's store whose resources are `table`, and whose context
-    /// is `context`.
+    /// Returns a view of an importer's store with the resources `table` and the context
+    /// `context`.
     pub fn new(table: &'a mut ResourceTable, context: &'a Context) -> View<'a> {
         View {
             table,
@@ -96,7 +97,7 @@ impl<'a> View<'a> {
     }
 }
 
-/// Returns the importer's objects and the name of `container`, which the instance holds.
+/// Returns the importer's objects and the name of `container`, a resource of the instance.
 fn held<T>(
     accessor: &Accessor<T, Served>,
     container: &Resource<Container>,
@@ -159,7 +160,7 @@ impl<T> blobstore::HostWithStore<T> for Served {
     }
 }
 
-/// Returns the container `name`, where the importer is granted it.
+/// Returns the container `name`, if the importer is granted it.
 fn open<T>(accessor: &Accessor<T, Served>, name: String) -> Answer<Resource<Container>> {
     accessor.with(|mut access| {
         let view = access.get();
@@ -184,7 +185,7 @@ impl container::HostContainer for View<'_> {
 impl container::Host for View<'_> {}
 
 impl<T> container::HostContainerWithStore<T> for Served {
-    /// A container is stated by the declaration and has no time of creation: its `created-at`
+    /// A container is declared by the declaration and has no creation time, so its `created-at`
     /// is 0.
     async fn info(
         accessor: &Accessor<T, Self>,

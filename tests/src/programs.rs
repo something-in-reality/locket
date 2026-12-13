@@ -1,10 +1,11 @@
-//! [`Programs`]: a machine's programs as its stand-ins answer them.
+//! [`Programs`]: the programs of a machine, run by stand-ins.
 //!
-//! `nix` and `nix-store` are [`Nix`](crate::Nix)'s, on the machine's store; the programs of a
-//! switch are its [`Machine`](crate::machine::Machine)'s; `sshd -i` of a configuration echoes its
-//! standard input; and, on the machine the command runs on, `sudo` writes the host's credential,
-//! sets the Mac's profile and activates its system. Any other program is not found, and an
-//! invocation a stand-in does not model exits unsuccessfully, as the real program refuses it.
+//! `nix` and `nix-store` are run by [`Nix`](crate::Nix) against the machine's store; the programs
+//! of a switch are run by the machine's [`Machine`](crate::machine::Machine); `sshd -i` with a
+//! configuration echoes its standard input; and, on the machine the command runs on, `sudo`
+//! writes the host's credential, sets the Mac's profile and activates its system. Any other
+//! program is not found, and an invocation that a stand-in does not model exits unsuccessfully,
+//! as the real program would reject it.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,14 +19,14 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::hosts::Hosts;
 
-/// What a program writes and the status it exits with.
+/// The output of a program and its exit status.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Output {
-    /// Its standard output.
+    /// The program's standard output.
     pub(crate) stdout: Vec<u8>,
-    /// Its standard error.
+    /// The program's standard error.
     pub(crate) stderr: Vec<u8>,
-    /// Its exit status.
+    /// The program's exit status.
     pub(crate) status: i32,
 }
 
@@ -48,8 +49,9 @@ impl Output {
     }
 }
 
-/// The programs of the machine `machine`: a host's, or the one the command runs on, which is the
-/// Mac of that name where the locket states one. Its store's files are under `root`.
+/// The programs of `machine`, which is either a host or the machine the command runs on; the
+/// latter is the Mac of that name if the locket declares one. The files of the machine's store
+/// are under `root`.
 pub(crate) struct Programs {
     pub(crate) machine: Name,
     pub(crate) root: PathBuf,
@@ -139,8 +141,8 @@ async fn run(
     }
 }
 
-/// Runs `sshd` with `arguments`: one connection on its standard streams of a configuration,
-/// `-i -e -f <config>`, echoed.
+/// Runs `sshd` with `arguments`. The only modelled invocation is `-i -e -f <config>`, which
+/// serves one connection on the standard streams by echoing its input.
 fn sshd_i(arguments: &[String], stdin: Vec<u8>) -> Output {
     match arguments {
         [i, e, f, _] if i == "-i" && e == "-e" && f == "-f" => Output::ok(stdin),
@@ -148,7 +150,7 @@ fn sshd_i(arguments: &[String], stdin: Vec<u8>) -> Output {
     }
 }
 
-/// Writes `content` to `file`, its directory made, as root's shell does.
+/// Writes `content` to `file` as root's shell does, creating its directory first.
 fn write(file: &Path, content: &[u8]) -> Output {
     let written = file
         .parent()

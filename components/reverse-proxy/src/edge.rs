@@ -1,21 +1,21 @@
-//! The listeners, on every address of both families: the HTTPS port, the HTTP port, and each
-//! public port the routes hold ([`Routes`]). A connection goes where its port's routes send it:
-//! terminated, its TLS served as HTTP/1.1 or HTTP/2 by the ALPN negotiated and each request
-//! handed to the imported `wasi:http/handler`; passed untouched to the relay; carried to a
-//! module's port of this host behind a PROXY header; or carried to another host by `CONNECT`.
-//! A ClientHello that offers `acme-tls/1` for a name this edge holds a certificate of is
-//! answered here. The HTTP port redirects each request to HTTPS.
+//! The listeners, on every IPv4 and IPv6 address: the HTTPS port, the HTTP port, and each public
+//! port in the routes ([`Routes`]). A connection is handled as its port's routes specify. It is
+//! terminated, with TLS served as HTTP/1.1 or HTTP/2 according to the negotiated ALPN and each
+//! request sent to the imported `wasi:http/handler`; passed unchanged to the relay; forwarded to
+//! a module's port on this host behind a PROXY header; or forwarded to another host by `CONNECT`.
+//! A ClientHello that offers `acme-tls/1` for a name this edge has a certificate for is answered
+//! here. The HTTP port redirects each request to HTTPS.
 //!
-//! A port another socket holds is listened on again after a wait, by `locket::retry`. The edge
-//! holds at most [`CONNECTIONS`] connections, and accepts the next once one ends. A connection
-//! read as far as its ClientHello or terminated has [`HANDSHAKE`] to complete its handshake;
-//! once terminated, HTTP/1.1 has [`IDLE`] to send each request's head, the first and each after,
-//! and HTTP/2 is closed where it does not answer a ping sent after [`IDLE`] without a frame.
-//! A request terminated is handed on only for a name the edge terminates, and never as
-//! `CONNECT`: a connection is carried to a module's port by [`carry`] alone.
+//! If another socket is using a port, listening is retried after a wait, by `locket::retry`. The
+//! edge keeps at most [`CONNECTIONS`] connections open, and accepts the next one once one ends. A
+//! connection that is read up to its ClientHello, or terminated, has [`HANDSHAKE`] to complete
+//! its handshake. Once terminated, HTTP/1.1 has [`IDLE`] to send the head of each request,
+//! including the first, and HTTP/2 is closed if it does not answer a ping sent after [`IDLE`]
+//! without a frame. A terminated request is forwarded only for a name the edge terminates, and
+//! never as `CONNECT`; only [`carry`] forwards a connection to a module's port.
 //!
-//! A connection that fails by the edge or its upstream writes one line to standard error
-//! ([`Error::Connection`]); one that ends by what its client did writes none ([`Error::Client`]).
+//! A connection that fails on the edge or upstream writes one line to standard error
+//! ([`Error::Connection`]); a connection ended by the client writes nothing ([`Error::Client`]).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -53,25 +53,27 @@ use crate::timer::{Clock, within};
 use crate::tls::ACME_TLS;
 use crate::{connect, forward, proxy};
 
-/// The most connections the edge holds at once. Its memory, 256 MiB, holds a TLS session and
-/// HTTP/1.1's buffer of [`BUFFER`] for each; HTTP/2 buffers [`BUFFER`] of each response a client
-/// is slow to read, and what hyper's windows admit of its requests.
+/// The maximum number of connections the edge keeps open at once. Its 256 MiB of memory fits a
+/// TLS session and an HTTP/1.1 buffer of [`BUFFER`] for each; HTTP/2 buffers up to [`BUFFER`] of
+/// each response that a client reads slowly, plus as much of its requests as hyper's flow-control
+/// windows allow.
 const CONNECTIONS: usize = 1024;
 
-/// The most an HTTP/1.1 connection buffers of a request: its head, and what is read ahead.
+/// The maximum number of bytes of a request that an HTTP/1.1 connection buffers: its head, and
+/// any data read ahead.
 const BUFFER: usize = 64 * 1024;
 
-/// How long a connection has to complete its TLS handshake, its ClientHello read first.
+/// How long a connection has to complete its TLS handshake, including reading the ClientHello.
 const HANDSHAKE: Duration = Duration::from_secs(10);
 
-/// How long an HTTP/1.1 connection has to send each request's head, and how long HTTP/2 may be
-/// without a frame before it is pinged.
+/// How long an HTTP/1.1 connection has to send the head of each request, and how long an HTTP/2
+/// connection may go without a frame before it is pinged.
 const IDLE: Duration = Duration::from_secs(30);
 
-/// The body of a response `reverse-proxy` sends.
+/// The body of a response sent by `reverse-proxy`.
 type Body = UnsyncBoxBody<Bytes, String>;
 
-/// The ports of the edge's own: HTTPS, and HTTP, which redirects to HTTPS.
+/// The edge's own ports: HTTPS, and HTTP, which redirects to HTTPS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Ports {
     /// The port of HTTPS.
@@ -80,23 +82,23 @@ pub(crate) struct Ports {
     pub(crate) http: u16,
 }
 
-/// What every connection is served by.
+/// The server that handles every connection.
 #[derive(Debug)]
 pub(crate) struct Edge {
     config: Arc<ServerConfig>,
     ports: Ports,
     routes: RefCell<Rc<Routes>>,
-    /// The listening of each port, on both families, by the port.
+    /// The listener task of each port, on IPv4 and IPv6, keyed by port.
     listening: RefCell<BTreeMap<u16, AbortHandle>>,
-    /// A permit of each connection held, of [`CONNECTIONS`].
+    /// One permit per open connection, out of [`CONNECTIONS`].
     held: Arc<Semaphore>,
-    /// Takes why a listener ended.
+    /// Receives the reason a listener ended.
     ended: UnboundedSender<Error>,
 }
 
 impl Edge {
-    /// Returns the edge on `ports` that terminates TLS by `config`, and tells `ended` why a
-    /// listener ended.
+    /// Creates an edge on `ports` that terminates TLS with `config`, and sends the reason a
+    /// listener ended to `ended`.
     pub(crate) fn new(
         config: Arc<ServerConfig>,
         ports: Ports,
@@ -112,8 +114,8 @@ impl Edge {
         }
     }
 
-    /// Serves `routes`: listens on the HTTP port and each port they hold, on every address of
-    /// both families, and stops listening on each port they no longer hold.
+    /// Serves `routes`: listens on the HTTP port and each port in `routes`, on every IPv4 and IPv6
+    /// address, and stops listening on each port no longer in `routes`.
     pub(crate) fn route(self: &Rc<Self>, routes: Routes) {
         let mut wanted = routes.ports();
         wanted.insert(self.ports.http);
@@ -142,8 +144,9 @@ impl Edge {
         }
     }
 
-    /// Listens on `port` on every address of both families, again after a wait while another
-    /// socket holds it, and serves each connection accepted until a listener ends; returns why.
+    /// Listens on `port` on every IPv4 and IPv6 address, retrying after a wait while another
+    /// socket uses it, and serves each accepted connection until a listener ends. Returns the
+    /// reason the listener ended.
     async fn listen(self: Rc<Self>, port: u16) -> Error {
         let what = format!("listening on port {port}");
         let bound = locket::retry(&what, Error::is_transient, || {
@@ -158,8 +161,8 @@ impl Edge {
         futures::future::select(v4, v6).await.factor_first().0
     }
 
-    /// Serves each connection `listener` accepts on `port`, each as a task of its own, once the
-    /// edge holds fewer than [`CONNECTIONS`], until the listener ends.
+    /// Serves each connection that `listener` accepts on `port` as a separate task, accepting only
+    /// while the edge has fewer than [`CONNECTIONS`] open, until the listener ends.
     async fn accept(self: Rc<Self>, mut listener: Listener, port: u16) -> Error {
         loop {
             let held = Arc::clone(&self.held).acquire_owned().await;
@@ -182,7 +185,7 @@ impl Edge {
         Error::connection(format!("listener on port {port} ended"))
     }
 
-    /// Serves `tcp`, a connection to `port`, where the routes send it.
+    /// Serves `tcp`, a connection to `port`, as the routes specify.
     async fn serve(self: Rc<Self>, mut tcp: Tcp, port: u16) -> Result<(), Error> {
         if port == self.ports.http {
             return http(tcp).await;
@@ -201,14 +204,14 @@ impl Edge {
             Some(Target::Terminated) => self.terminate(tcp, routes).await,
             Some(Target::Relay(_)) if hello.challenge => self.terminate(tcp, routes).await,
             Some(target) => carry(tcp, target).await,
-            // A name the port does not serve is refused: in the handshake on the HTTPS port.
+            // A name the port does not serve is rejected; on the HTTPS port, in the handshake.
             None if port == self.ports.https => self.terminate(tcp, routes).await,
             None => Ok(()),
         }
     }
 
-    /// Terminates the TLS of `tcp` and serves its requests for the names `routes` terminates, or
-    /// answers the TLS-ALPN-01 challenge its handshake asks for.
+    /// Terminates TLS on `tcp` and serves its requests for the names that `routes` terminates, or
+    /// responds to the TLS-ALPN-01 challenge requested in its handshake.
     async fn terminate(self: Rc<Self>, tcp: Tcp, routes: Rc<Routes>) -> Result<(), Error> {
         let accept = TlsAcceptor::from(Arc::clone(&self.config))
             .accept(tcp)
@@ -216,8 +219,8 @@ impl Edge {
         let mut tls = match within(HANDSHAKE, accept).await.map_err(Error::client)? {
             Ok(tls) => tls,
             Err((error, mut tcp)) => {
-                // Sends the handshake's alert, which `tcp` holds as a write in flight; the refusal
-                // ends the connection however the alert goes.
+                // Sends the handshake's alert, which `tcp` has as a pending write; the connection
+                // ends whether or not the alert is sent.
                 drop(tcp.shutdown().await);
                 return Err(refused(error));
             }
@@ -228,7 +231,7 @@ impl Edge {
             async move { Ok::<_, Infallible>(forward(request, &routes).await) }
         });
         match alpn.as_deref() {
-            // The handshake is the challenge's answer, however the connection closes after it.
+            // The handshake itself answers the challenge, however the connection closes after it.
             Some(ACME_TLS) => {
                 drop(tls.shutdown().await);
                 Ok(())
@@ -248,8 +251,8 @@ impl Edge {
     }
 }
 
-/// Carries `tcp` to `target`: untouched to the relay, behind a PROXY header to a module's port
-/// of this host, or by `CONNECT` to another host.
+/// Forwards `tcp` to `target`: unchanged to the relay, behind a PROXY header to a module's port
+/// on this host, or by `CONNECT` to another host.
 async fn carry(tcp: Tcp, target: &Target) -> Result<(), Error> {
     let (peer, reached) = (tcp.peer(), tcp.local());
     let addresses = || -> Result<(SocketAddr, SocketAddr), Error> {
@@ -274,8 +277,9 @@ async fn carry(tcp: Tcp, target: &Target) -> Result<(), Error> {
     }
 }
 
-/// Hands `request` to the imported `wasi:http/handler`, its body streamed both ways, and
-/// returns its response: `405` for `CONNECT`, and `421` for a name `routes` does not terminate.
+/// Sends `request` to the imported `wasi:http/handler`, streaming bodies in both directions, and
+/// returns the response. Returns `405` for `CONNECT`, and `421` for a name that `routes` does not
+/// terminate.
 async fn forward(request: http::Request<Incoming>, routes: &Routes) -> Response<Body> {
     if request.method() == Method::CONNECT {
         return answer(StatusCode::METHOD_NOT_ALLOWED);
@@ -305,18 +309,20 @@ async fn handle(
     http_from_wasi_response(handler::handle(request).await?)
 }
 
-/// What a ClientHello states: its name, in lowercase, and whether it offers `acme-tls/1`.
+/// The contents of a ClientHello: its server name, in lowercase, and whether it offers
+/// `acme-tls/1`.
 struct Hello {
     name: Option<String>,
     challenge: bool,
 }
 
-/// Reads `tcp` as far as its ClientHello, puts the bytes read back, and returns what it states.
+/// Reads `tcp` up to the end of its ClientHello, puts the read bytes back, and returns the
+/// ClientHello's contents.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Client`] where the connection fails or ends first, or what it sends is no
-/// ClientHello rustls takes.
+/// Returns [`Error::Client`] if the connection fails or ends first, or if the data it sends is
+/// not a ClientHello that rustls accepts.
 async fn hello(tcp: &mut Tcp) -> Result<Hello, Error> {
     let (mut acceptor, mut read, mut chunk) = (Acceptor::default(), Vec::new(), [0; 4096]);
     let accepted = loop {
@@ -347,13 +353,14 @@ async fn hello(tcp: &mut Tcp) -> Result<Hello, Error> {
     })
 }
 
-/// Splices `client` to `address`, both ways, after sending `header` to it.
+/// Copies data between `client` and `address` in both directions, after sending `header` to
+/// `address`.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Connection`] where `address` is unreachable or does not take `header`, and
-/// [`Error::Client`] where either end fails once both are connected: what a client sends can end
-/// the module's end as it ends its own.
+/// Returns [`Error::Connection`] if `address` is unreachable or does not accept `header`, and
+/// [`Error::Client`] if either end fails after both are connected, because data sent by a client
+/// can close the module's end as well as its own.
 async fn splice(mut client: Tcp, address: SocketAddr, header: &[u8]) -> Result<(), Error> {
     let unreachable = |source| Error::connection(format!("{address} unreachable: {source}"));
     let mut upstream = Tcp::connect(address).await.map_err(unreachable)?;
@@ -386,8 +393,8 @@ async fn http(tcp: Tcp) -> Result<(), Error> {
     connection.await.map_err(served)
 }
 
-/// Returns HTTP/1.1's server: each request's head within [`IDLE`], buffering at most
-/// [`BUFFER`].
+/// Returns an HTTP/1.1 server builder that requires each request's head within [`IDLE`] and
+/// buffers at most [`BUFFER`].
 fn http1() -> http1::Builder {
     let mut builder = http1::Builder::new();
     builder
@@ -397,11 +404,11 @@ fn http1() -> http1::Builder {
     builder
 }
 
-/// Listens on `port` on the unspecified address of each family.
+/// Listens on `port` on the unspecified IPv4 and IPv6 addresses.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Listen`] where either cannot be listened on.
+/// Returns [`Error::Listen`] if either address cannot be listened on.
 fn bind(port: u16) -> Result<[Listener; 2], Error> {
     let listen = |ip: std::net::IpAddr| {
         Listener::bind(SocketAddr::new(ip, port)).map_err(|source| Error::Listen { port, source })
@@ -412,9 +419,10 @@ fn bind(port: u16) -> Result<[Listener; 2], Error> {
     ])
 }
 
-/// Returns the error of a TLS handshake tokio-rustls refused with `error`: [`Error::Connection`]
-/// where rustls failed with [`rustls::Error::Other`], as the edge's signer
-/// ([`Named`](crate::key::Named)) and its crypto provider fail, and [`Error::Client`] otherwise.
+/// Classifies `error`, from a TLS handshake that tokio-rustls rejected. Returns
+/// [`Error::Connection`] if rustls failed with [`rustls::Error::Other`], which is how the edge's
+/// signer ([`Named`](crate::key::Named)) and its crypto provider fail, and [`Error::Client`]
+/// otherwise.
 fn refused(error: io::Error) -> Error {
     let cause = error.get_ref().and_then(|cause| cause.downcast_ref());
     if matches!(cause, Some(rustls::Error::Other(_))) {
@@ -424,9 +432,9 @@ fn refused(error: io::Error) -> Error {
     }
 }
 
-/// Returns the error of a connection hyper served: [`Error::Connection`] where hyper classes it
-/// its user's ([`hyper::Error::is_user`]), the handler's response body failing or ending short,
-/// and [`Error::Client`] otherwise.
+/// Classifies `error`, from a connection served by hyper. Returns [`Error::Connection`] if hyper
+/// classifies it as a user error ([`hyper::Error::is_user`]), such as the handler's response body
+/// failing or ending early, and [`Error::Client`] otherwise.
 fn served(error: hyper::Error) -> Error {
     if error.is_user() {
         Error::connection(error)
@@ -443,7 +451,7 @@ fn answer(status: StatusCode) -> Response<Body> {
     response
 }
 
-/// hyper's executor for HTTP/2's streams: tasks of the component.
+/// The executor hyper uses for HTTP/2 streams, which spawns them as tasks of the component.
 #[derive(Debug, Clone, Copy)]
 struct Spawn;
 
@@ -463,7 +471,7 @@ mod tests {
 
     use super::*;
 
-    /// Returns tokio-rustls's error of a handshake rustls ended with `error`.
+    /// Returns the error tokio-rustls reports for a handshake that rustls ended with `error`.
     fn handshake(error: rustls::Error) -> io::Error {
         io::Error::new(io::ErrorKind::InvalidData, error)
     }

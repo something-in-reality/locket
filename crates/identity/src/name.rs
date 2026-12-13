@@ -1,4 +1,4 @@
-//! [`Name`]: the DNS label a locket, a host or a component is named by.
+//! [`Name`], the DNS label that names a locket, a host or a component.
 
 use std::borrow::{Borrow, Cow};
 use std::fmt;
@@ -11,21 +11,21 @@ use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::error::{Error, Result};
 
-/// The longest label: RFC 1035's limit.
+/// The maximum length of a label, as specified by RFC 1035.
 const MAX_LEN: usize = 63;
 
-/// What a [`Name`] is, as its refusal states.
+/// The description of a valid [`Name`] in a parse error.
 const EXPECTED: &str = "a DNS label of lowercase letters, digits and `-`, beginning and ending \
                         with a letter or digit, at most 63 characters";
 
 /// A DNS label: lowercase letters, digits and dashes, beginning and ending on a letter or a digit,
-/// at most 63 characters. A locket, each host and each component is named by one.
+/// at most 63 characters. It names a locket, a host or a component.
 ///
-/// The grammar is a host name label per RFC 1123 section 2.1, so `012` is a name, restricted to
-/// lowercase: host names compare without case, and a name's bytes are key material. systemd's
-/// `hostname_is_valid` and NixOS's `networking.hostName` accept every `Name`.
+/// The grammar is the host name label of RFC 1123 section 2.1, so `012` is a name, restricted to
+/// lowercase: host names compare case-insensitively, and the bytes of a name are key material.
+/// systemd's `hostname_is_valid` and NixOS's `networking.hostName` accept every `Name`.
 ///
-/// It is written and read as its text, and its postcard is a string's. Deserializing parses.
+/// A name is written and read as text, and encoded in postcard as a string. Deserializing parses.
 ///
 /// # Examples
 ///
@@ -48,7 +48,7 @@ impl Name {
     ///
     /// # Panics
     ///
-    /// Panics where `label` is not a DNS label: at compile time in a constant.
+    /// Panics if `label` is not a DNS label. In a constant, this is a compile-time error.
     ///
     /// # Examples
     ///
@@ -101,7 +101,7 @@ impl FromStr for Name {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Value`] where the text is not a name.
+    /// Returns [`Error::Value`] if the text is not a name.
     fn from_str(text: &str) -> Result<Name> {
         Name::try_from(text.to_owned())
     }
@@ -110,11 +110,11 @@ impl FromStr for Name {
 impl TryFrom<String> for Name {
     type Error = Error;
 
-    /// Parses a DNS label, keeping the text it parsed.
+    /// Parses a DNS label, reusing the parsed `String`.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Value`] where the text is not a name.
+    /// Returns [`Error::Value`] if the text is not a name.
     fn try_from(text: String) -> Result<Name> {
         if is_label(text.as_bytes()) {
             Ok(Name(Cow::Owned(text)))
@@ -155,8 +155,8 @@ impl fmt::Display for Name {
     }
 }
 
-/// Indexes a `BTreeMap<Name, _>` or `HashSet<Name>` by `&str`. `Eq`, `Ord` and `Hash` agree with
-/// `str`'s, as `Borrow` requires.
+/// Allows indexing a `BTreeMap<Name, _>` or `HashSet<Name>` by `&str`. `Eq`, `Ord` and `Hash`
+/// agree with those of `str`, as `Borrow` requires.
 impl Borrow<str> for Name {
     fn borrow(&self) -> &str {
         &self.0
@@ -176,7 +176,7 @@ impl PartialEq<&str> for Name {
 }
 
 impl Schema for Name {
-    /// A string's: a name is written as its text.
+    /// The schema of a string, because a name is written as its text.
     const SCHEMA: &'static NamedType = String::SCHEMA;
 }
 
@@ -189,7 +189,7 @@ mod tests {
 
     use super::*;
 
-    /// Returns `value`'s postcard.
+    /// Returns the postcard encoding of `value`.
     fn encode<T: serde::Serialize + ?Sized>(value: &T) -> Vec<u8> {
         postcard::to_allocvec(value).expect("postcard encodes to a vector")
     }
@@ -197,8 +197,8 @@ mod tests {
     /// The DNS label grammar as a proptest regex.
     const LABEL: &str = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
 
-    // Labels that break the grammar in one place: empty, a leading dash, a trailing dash, a
-    // character outside the alphabet, or a length past `MAX_LEN`.
+    // Labels that violate the grammar in one way: empty, a leading dash, a trailing dash, a
+    // character outside the alphabet, or a length over `MAX_LEN`.
     fn invalid() -> impl Strategy<Value = String> {
         let outside = any::<char>().prop_filter("a character outside the alphabet", |c| {
             !(c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
@@ -249,7 +249,7 @@ mod tests {
             prop_assert!(matches!(parsed, Err(Error::Value { .. })), "{text:?} parsed as {parsed:?}");
         }
 
-        // A name's postcard is its text's, and decoding parses.
+        // A name has the same postcard encoding as its text, and decoding parses the text.
         #[test]
         fn a_name_decodes_as_it_encodes(text in LABEL, refused in invalid()) {
             let name: Name = text.parse().expect("a DNS label");

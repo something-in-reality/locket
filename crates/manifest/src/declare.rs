@@ -1,5 +1,5 @@
-//! The declaration the files state, with what nix evaluated and what the key derives; what each
-//! provider must hold; and the components the command's own kernel runs.
+//! The declaration computed from the files, nix's evaluation and the keys derived from the root
+//! key; the resources each provider must provide; and the components the operator's kernel runs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,47 +14,48 @@ use schema::{Hostname, Name, Retention, TopicName, native, setting};
 use crate::secrets::{self, Note};
 use crate::{Class, Component, Error, Evaluated, Evaluation, Files, Locket, Place, Role, Stated};
 
-/// What the key derives for a declaration: each host's credential, and each sealed file a host
-/// reads ([`secrets`](crate::secrets())), sealed to that host, by the component that places it
-/// and its setting, the bytes sealed to each host.
+/// The keys derived from the root key for a declaration: each host's credential, and each sealed
+/// file a host reads ([`secrets`](crate::secrets())), sealed to that host. The sealed files are
+/// keyed by the component that places them and its setting, and contain the bytes sealed to each
+/// host.
 #[derive(Debug, Default)]
 pub struct Keys {
-    /// Each host's credential: the host's id is its seed's, and a provider stamps it into the
-    /// machine it makes.
+    /// Each host's credential. The host's id is derived from its seed, and a provider writes the
+    /// credential into the machine it creates.
     pub credentials: BTreeMap<Name, Credential<identity::Host>>,
-    /// Each sealed file a host reads, sealed to it.
+    /// Each sealed file a host reads, sealed to that host.
     pub sealed: BTreeMap<(Name, String), BTreeMap<Name, Vec<u8>>>,
 }
 
-/// What the declaration states, with the machines each vendor must hold and what a person reads
-/// of the files.
+/// The declaration, with the machines each vendor must provide and the notes about the files
+/// for a person to read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declared {
     /// The declaration.
     pub declaration: Declaration,
-    /// The machines each vendor's provider must hold, by the vendor, then by the account.
+    /// The machines each vendor's provider must provide, keyed by vendor and then by account.
     pub machines: BTreeMap<Name, BTreeMap<String, Vec<machine::Machine>>>,
-    /// The buckets each vendor's provider must hold, by the vendor, then by the account.
+    /// The buckets each vendor's provider must provide, keyed by vendor and then by account.
     pub buckets: BTreeMap<Name, BTreeMap<String, Vec<bucket::Bucket>>>,
-    /// What a person reads of the files.
+    /// The notes about the files for a person to read.
     pub notes: Vec<Note>,
 }
 
 /// An app's flake to evaluate: its flake reference, and the platform it is built on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
-    /// Its flake reference.
+    /// The flake reference.
     pub reference: String,
-    /// The platform a builder builds it on.
+    /// The platform on which a builder builds the app.
     pub platform: Platform,
 }
 
-/// Returns each app of `locket` to evaluate, by name: its flake, built on the first platform, in
-/// [`Platform`]'s order, of a builder.
+/// Returns each app of `locket` to evaluate, keyed by name. Each app's flake is built on the
+/// first platform of a builder, in [`Platform`]'s order.
 ///
 /// # Errors
 ///
-/// Returns [`Error::NoBuilder`] where the locket has apps and no builder.
+/// Returns [`Error::NoBuilder`] if the locket has apps but no builder.
 pub fn apps(locket: &Locket) -> Result<BTreeMap<Name, Source>, Error> {
     let builders = platforms(locket);
     let mut apps = BTreeMap::new();
@@ -75,10 +76,10 @@ fn platforms(locket: &Locket) -> BTreeSet<Platform> {
     builders.map(|name| locket.hosts[name].platform).collect()
 }
 
-/// Returns the components the command's own kernel runs, which no declaration states: each
-/// component of `release` that lists `command`, and each that lists `account` where `files` state
-/// an account of its name, its vendor, with the vendor's token of `tokens` as its setting
-/// `token`.
+/// Returns the components that the operator's kernel runs, which no declaration contains. These
+/// are each component of `release` that lists `command`, and each that lists `account` if
+/// `files` contain an account of the vendor it is named after. A component receives its vendor's
+/// token from `tokens` as its setting `token`.
 ///
 /// # Errors
 ///
@@ -116,16 +117,17 @@ pub fn command(
     Ok(command)
 }
 
-/// Returns whether the component `name` of the release, stated as `stated`, runs in the
-/// command's kernel: where it lists `command`, or `account` and `files` state an account of it.
+/// Returns whether the component `name` of the release, declared as `stated`, runs in the
+/// operator's kernel. It does if it lists `command`, or if it lists `account` and `files`
+/// contain an account for it.
 fn commands(files: &Files, name: &Name, stated: &Stated) -> bool {
     let runs = &stated.component.runs;
     runs.contains(&Place::Command)
         || (runs.contains(&Place::Account) && files.accounts.contains_key(name))
 }
 
-/// Returns what `evaluated` states of each host of `locket`, by the host's name; a host it lacks
-/// is absent.
+/// Returns the evaluation in `evaluated` of each host of `locket`, keyed by the host's name. A
+/// host missing from `evaluated` is omitted.
 pub(crate) fn evaluations<'a>(
     locket: &'a Locket,
     evaluated: &'a Evaluated,
@@ -136,8 +138,9 @@ pub(crate) fn evaluations<'a>(
         .collect()
 }
 
-/// Returns the hostnames the modules of the host `evaluation` states serve, as the declaration
-/// states them: each with ports, its public ports, and the port of the host each reaches.
+/// Returns the hostnames served by the modules of the host described by `evaluation`, in the
+/// form the declaration uses: each hostname with ports, mapping each public port to the port of
+/// the host it reaches.
 fn network(evaluation: &Evaluation) -> BTreeMap<Hostname, BTreeMap<u16, u16>> {
     let served = evaluation.served();
     served
@@ -145,9 +148,9 @@ fn network(evaluation: &Evaluation) -> BTreeMap<Hostname, BTreeMap<u16, u16>> {
         .collect()
 }
 
-/// Returns the hosts of `locket` each component of `release` runs on, by its `runs`: each host
-/// of a class or a role it lists, and, where it lists `hostnames`, each host whose modules serve
-/// a hostname on a port, as `evaluations` states them.
+/// Returns the hosts of `locket` that each component of `release` runs on, according to its
+/// `runs`: each host of a class or a role it lists and, if it lists `hostnames`, each host whose
+/// modules serve a hostname on a port according to `evaluations`.
 pub(crate) fn placements(
     locket: &Locket,
     release: &BTreeMap<Name, Stated>,
@@ -174,27 +177,28 @@ pub(crate) fn placements(
         .collect()
 }
 
-/// Returns the declaration the locket `locket` of `files` states, with `release`, what each
-/// component of locket's release states, `evaluated`, what nix states of the hosts and the apps,
-/// and `keys`; with the machines each vendor must hold, and the notes of the files. Its serial is
-/// 0: the command gives it the one after the declaration running, which it learns from the hosts.
+/// Returns the declaration of the locket `locket` of `files`, computed with `release` (the
+/// settings of each component of locket's release), `evaluated` (nix's output for the hosts and
+/// the apps) and `keys`. Also returns the machines each vendor must provide and the notes about
+/// the files. The declaration's serial is 0; the command replaces it with the serial after the
+/// running declaration's, which it learns from the hosts.
 ///
-/// Each host is stated with its system as `evaluated` states it, a store path and the derivation
-/// that makes it; one `evaluated` lacks runs its image, states no hostname, and reads no sealed
-/// file. A component of the release runs on each host its `runs` places it on. An app runs where
-/// `locket.toml` places it, from its build's output. Each native component runs on every host. A
-/// hostname of a module's `locket.hostnames` with ports is its host's
+/// Each host is declared with its system from `evaluated`, as a store path and the derivation
+/// that builds it. A host missing from `evaluated` runs its image, serves no hostname, and reads
+/// no sealed file. A component of the release runs on each host that its `runs` places it on. An
+/// app runs from its build's output where `locket.toml` places it. Each native component runs on
+/// every host. A hostname with ports in a module's `locket.hostnames` is one of its host's
 /// [`hostnames`](declaration::Host::hostnames), which the edges serve.
 ///
 /// # Errors
 ///
-/// Returns [`Error::NoLogs`] where no host is of the role `log`, [`Error::Unbuildable`] for a
-/// host whose platform has no builder, [`Error::Reserved`] for an app named as a component of
-/// locket, [`Error::Runs`] for an app whose `component.toml` states `runs`, the errors of
-/// [`networks`] for the hostnames served, [`Error::StatedTwice`] for a topic stated twice,
-/// [`Error::Settled`] for a setting locket gives, [`Error::Unset`] and [`Error::Port`] for a
-/// grant of a setting that holds nothing or no port, the errors of
-/// [`secrets`](crate::secrets()), [`Error::Unkeyed`] for a host `keys` has no credential of,
+/// Returns [`Error::NoLogs`] if no host has the role `log`, [`Error::Unbuildable`] for a host
+/// whose platform has no builder, [`Error::Reserved`] for an app with the name of a component of
+/// locket, [`Error::Runs`] for an app whose `component.toml` sets `runs`, the errors of
+/// [`networks`] for the served hostnames, [`Error::StatedTwice`] for a topic declared twice,
+/// [`Error::Settled`] for a setting that locket provides, [`Error::Unset`] and [`Error::Port`]
+/// for a grant of a setting that has no value or no port, the errors of
+/// [`secrets`](crate::secrets()), [`Error::Unkeyed`] for a host with no credential in `keys`,
 /// [`Error::Unprovided`] for a machine whose vendor no component provides, and the errors of
 /// [`routed`].
 pub(crate) fn declare(
@@ -319,8 +323,8 @@ pub(crate) fn declare(
                     vendor: vendor.clone(),
                 });
             }
-            // The vendor's firewall admits what an edge's own firewall admits, and nothing to any
-            // other host.
+            // For an edge, the vendor's firewall admits the same ports as the edge's own firewall.
+            // For any other host, it admits nothing.
             let ports = match evaluation {
                 Some(evaluation) if host.roles.contains(&Role::Edge) => evaluation.firewall.clone(),
                 _ => machine::Ports {
@@ -382,18 +386,18 @@ pub(crate) fn declare(
     })
 }
 
-/// Returns each bucket the hosts of `locket` write, by its vendor and its account: each of a
-/// host's `locket.buckets`, which the component on it that places sealed files writes, and the
-/// bucket a host of the role `object` keeps its objects in, which `object` writes. Each names its
-/// writer, the JWK of the writer's P-256 key, and the issuer of its tokens, the locket's relay as
-/// [`identity::issuer`] states it.
+/// Returns each bucket that the hosts of `locket` write, keyed by its vendor and its account.
+/// These are each bucket in a host's `locket.buckets`, written by the component on the host that
+/// places sealed files, and the bucket in which a host with the role `object` stores its objects,
+/// written by `object`. Each bucket names its writer, the JWK of the writer's P-256 key, and the
+/// issuer of its tokens, which is the locket's relay as computed by [`identity::issuer`].
 ///
 /// # Errors
 ///
 /// Returns [`Error::Unprovided`] for a bucket whose vendor no component provides,
-/// [`Error::Unopened`] for a host with buckets and no one component that places sealed files,
-/// [`Error::BucketTwice`] for a bucket a host states twice, and [`Error::Unissued`] where a host
-/// writes a bucket and the locket states no relay.
+/// [`Error::Unopened`] for a host that has buckets but not exactly one component that places
+/// sealed files, [`Error::BucketTwice`] for a bucket a host configures twice, and
+/// [`Error::Unissued`] if a host writes to a bucket and the locket declares no relay.
 fn buckets(
     files: &Files,
     locket: &Locket,
@@ -501,21 +505,21 @@ fn buckets(
     Ok(buckets)
 }
 
-/// The setting of the component that places sealed files that names the files of tokens it keeps
-/// fresh: a line of each file's path and its audience.
+/// The setting of the component that places sealed files that lists the token files it keeps
+/// fresh, with one line per file giving its path and its audience.
 const TOKENS: &str = "tokens";
 
-/// Returns the declaration of `declared` with what its buckets' providers answered each bucket's
-/// writer needs, `accessed`: the bucket of a host of the role `object` as the host's
-/// [`objects`](declaration::Host::objects); each other as settings of the component that writes
-/// it, sealed to its host by `keys`: `buckets/<name>/url`, `buckets/<name>/environment`, a line
-/// `KEY=value` each, and each file the vendor names, with a line of [`TOKENS`] naming the
-/// bucket's `token` and its audience, which that component's grant admits. An answer of no stated
-/// bucket is passed over.
+/// Returns the declaration of `declared` with `accessed`, the access that the buckets' providers
+/// returned for each bucket's writer. The bucket of a host with the role `object` becomes the
+/// host's [`objects`](declaration::Host::objects). Every other bucket becomes settings of the
+/// component that writes it, sealed to its host with `keys`: `buckets/<name>/url`,
+/// `buckets/<name>/environment` with one `KEY=value` line per variable, and each file the vendor
+/// names. A line in [`TOKENS`] names the bucket's `token` and its audience, and the component's
+/// grant admits that audience. An access for a bucket that is not declared is skipped.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Unkeyed`] for a host `keys` has no credential of.
+/// Returns [`Error::Unkeyed`] for a host with no credential in `keys`.
 pub fn accessed(
     declared: &Declared,
     keys: &Keys,
@@ -607,14 +611,15 @@ fn seal(component: &mut declaration::Component, setting: String, host: Name, sea
     }
 }
 
-/// Seals to each host of the component `name`, `component`, each key its grant `keys` names, as
-/// the setting of the key's name: the component's P-256 key of that name on the host, which
-/// `locket:identity` signs with by the name, as PKCS #8 in PEM.
+/// Seals each key named by the `keys` grant of the component `name` (`component`) to each of
+/// its hosts, as the setting with the key's name. The value is the component's P-256 key with
+/// that name on the host, which `locket:identity` signs with under that name, encoded as PKCS #8
+/// in PEM.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Settled`] for a key named as a setting the component states, and
-/// [`Error::Unkeyed`] for a host `keys` has no credential of.
+/// Returns [`Error::Settled`] for a key with the name of a setting the component already sets,
+/// and [`Error::Unkeyed`] for a host with no credential in `keys`.
 fn hold(name: &Name, component: &mut declaration::Component, keys: &Keys) -> Result<(), Error> {
     for key in component.grants.keys.clone() {
         if component.settings.contains_key(&key) {
@@ -639,15 +644,15 @@ fn hold(name: &Name, component: &mut declaration::Component, keys: &Keys) -> Res
     Ok(())
 }
 
-/// The setting of a provider that holds its vendor's token.
+/// The setting of a provider that contains its vendor's token.
 const TOKEN: &str = "token";
 
-/// Returns the component `name`, stated as `stated`, run as `source`, on `hosts`, with the
+/// Returns the component `name`, declared as `stated`, run from `source` on `hosts`, with the
 /// settings `values` and the sealed settings `sealed`.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Settled`] for a setting the kernel gives, and the errors of
+/// Returns [`Error::Settled`] for a setting that the kernel provides, and the errors of
 /// [`Component::grants`].
 fn placed(
     name: &Name,
@@ -684,20 +689,20 @@ fn placed(
     })
 }
 
-/// The port of HTTP, which the edge's redirect to HTTPS holds.
+/// The HTTP port, which the edge uses for its redirect to HTTPS.
 const HTTP: u16 = 80;
 
-/// Checks the hostnames the locket's apps and its hosts' modules serve, as `evaluations` states
-/// the hosts': each is served once, the edges serve them, and the records of each are not of
-/// its reference.
+/// Checks the hostnames that the locket's apps and its hosts' modules serve, with the hosts as
+/// `evaluations` describes them. Each hostname must be served once, the edges must serve them,
+/// and no module may declare an address record for a served hostname.
 ///
 /// # Errors
 ///
-/// Returns [`Error::ServedTwice`] for a hostname two apps, two hosts' modules, or an app and a
-/// module serve; [`Error::Edgeless`] for a module's hostname served on a port, or the locket's
-/// relay, where no host is an edge; [`Error::Redirected`] for a module's hostname served on port
-/// 80, which the edge's redirect holds; and [`Error::Addressed`] for an `A` or `AAAA` record a
-/// module states of a hostname something serves.
+/// Returns [`Error::ServedTwice`] for a hostname served by two apps, two hosts' modules, or an
+/// app and a module; [`Error::Edgeless`] for a module's hostname served on a port, or the
+/// locket's relay, if no host is an edge; [`Error::Redirected`] for a module's hostname served on
+/// port 80, which the edge uses for its redirect; and [`Error::Addressed`] for an `A` or `AAAA`
+/// record that a module declares for a served hostname.
 fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Result<(), Error> {
     let apps = locket.apps.values().flat_map(|app| app.hostnames.iter());
     let modules: Vec<(&Hostname, &BTreeMap<u16, u16>)> = evaluations
@@ -733,17 +738,17 @@ fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Resu
     Ok(())
 }
 
-/// Returns whether each component of `declaration` is placed, routed and granted as the kernel
-/// can apply it. A WebAssembly component's import of a package's interface is routed to the one
-/// component that exports it; the kernel serves every other `wasi:` interface, and a native
+/// Checks that each component of `declaration` is placed, routed and granted in a way the kernel
+/// can apply. A WebAssembly component's import of a package's interface is routed to the single
+/// component that exports it. The kernel serves every other `wasi:` interface, and a native
 /// component may have no exporter to send to.
 ///
 /// # Errors
 ///
-/// [`Error::UnknownHost`] for a component on a host the declaration does not state,
-/// [`Error::Unrouted`] for an import no one component exports, [`Error::UnknownTopic`] for a
-/// grant of a topic the declaration does not state, and [`Error::Unhandled`] for a grant to
-/// watch a topic whose handler the component does not export.
+/// [`Error::UnknownHost`] for a component on a host that the declaration does not contain,
+/// [`Error::Unrouted`] for an import that is not exported by exactly one component,
+/// [`Error::UnknownTopic`] for a grant of a topic that the declaration does not contain, and
+/// [`Error::Unhandled`] for a grant to watch a topic whose handler the component does not export.
 fn routed(declaration: &Declaration) -> Result<(), Error> {
     for (name, component) in &declaration.components {
         if let Some(host) =

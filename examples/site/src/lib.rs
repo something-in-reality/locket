@@ -1,11 +1,11 @@
 //! `site`: the pages of the verification tool.
 //!
 //! `run` folds `verify:proofs@1` into the instance's table of proofs for as long as the instance
-//! runs. `/` lists the table's proofs; its form posts to `/prove`, which asks
-//! `verify:prover` for a proof and sends the person back to `/`. A form from another site is
-//! refused. `/transcript/<workload>` is the transcript of the workload's proof, streamed from
-//! `verify:transcripts@1`. A page that reads the table before it holds the topic as it stood
-//! answers `503`.
+//! runs. `/` lists the proofs in the table. Its form posts to `/prove`, which requests a proof
+//! from `verify:prover` and redirects the person back to `/`. A form from another site is
+//! rejected. `/transcript/<workload>` serves the transcript of the workload's proof, streamed
+//! from `verify:transcripts@1`. A page that reads the table before it has caught up with the
+//! topic responds with `503`.
 
 use std::convert::Infallible;
 use std::fmt::Write as _;
@@ -28,25 +28,26 @@ use verify::{Proof, TRANSCRIPTS};
 use wasip3::http::types::{ErrorCode, Fields, Request, Response};
 use wasip3::http_compat::{IncomingRequestBody, http_from_wasi_request, http_into_wasi_response};
 
-/// The path a transcript is served under, before its workload's name.
+/// The path prefix under which a transcript is served, followed by its workload's name.
 pub const TRANSCRIPT: &str = "/transcript/";
 
-/// The media type of a transcript, an object `.bin`.
+/// The media type of a transcript, which is a `.bin` object.
 pub const OCTETS: &str = "application/octet-stream";
 
-/// The longest form read, in bytes.
+/// The maximum size of a form that is read, in bytes.
 pub const LIMIT: usize = 4 * 1024;
 
-/// What every page forbids: any content but its own markup, and being framed.
+/// The content security policy of every page, which forbids all content except the page's own
+/// markup, and forbids framing.
 const POLICY: &str = "default-src 'none'; frame-ancestors 'none'";
 
-/// A response of a page.
+/// The response for a page.
 pub type Page = http::Response<Full<Bytes>>;
 
-/// Returns the workload and the steps the form `bytes` states in its fields `workload` and
-/// `steps`.
+/// Returns the workload and the number of steps from the fields `workload` and `steps` of the
+/// form `bytes`.
 ///
-/// Returns `None` where a field is missing or `steps` is not a number.
+/// Returns `None` if a field is missing or `steps` is not a number.
 pub fn form(bytes: &[u8]) -> Option<(String, u32)> {
     let (mut workload, mut steps) = (None, None);
     for (name, value) in url::form_urlencoded::parse(bytes) {
@@ -59,8 +60,8 @@ pub fn form(bytes: &[u8]) -> Option<(String, u32)> {
     Some((workload?, steps?))
 }
 
-/// Returns whether a form whose `Origin` is `origin` was sent from the site at `authority`: a
-/// request with no `Origin` was not sent by a browser from another site.
+/// Returns whether a form whose `Origin` is `origin` was sent from the site at `authority`. A
+/// request with no `Origin` was not sent by a browser from another site, so it returns `true`.
 pub fn same_origin(origin: Option<&str>, authority: &str) -> bool {
     let Some(origin) = origin else {
         return true;
@@ -76,8 +77,8 @@ pub fn same_origin(origin: Option<&str>, authority: &str) -> bool {
     !host.is_empty() && stated.eq_ignore_ascii_case(authority)
 }
 
-/// Returns the workload whose transcript `path` names: [`TRANSCRIPT`] and the workload's name,
-/// percent-encoded.
+/// Returns the workload whose transcript `path` names. Such a path is [`TRANSCRIPT`] followed by
+/// the percent-encoded workload name.
 ///
 /// Returns `None` for any other path.
 pub fn workload(path: &str) -> Option<String> {
@@ -87,7 +88,7 @@ pub fn workload(path: &str) -> Option<String> {
     Some(percent_decode_str(encoded).decode_utf8().ok()?.into_owned())
 }
 
-/// Returns the page that lists `proofs`, with the form that asks for a proof.
+/// Returns the page that lists `proofs`, with the form that requests a proof.
 pub fn proofs(proofs: &[Proof]) -> String {
     let mut body = String::new();
     if proofs.is_empty() {
@@ -125,13 +126,13 @@ pub fn proofs(proofs: &[Proof]) -> String {
     page("Proofs", &body)
 }
 
-/// Returns the page that says `text` under the title `title`.
+/// Returns the page that shows `text` under the title `title`.
 pub fn message(title: &str, text: &str) -> String {
     page(title, &format!("<p>{}</p>", escape(text)))
 }
 
-/// Returns the page of a request that `error` failed: `503` where it may succeed later, `400`
-/// where it is refused.
+/// Returns the page for a request that failed with `error`: `503` if it may succeed later, `400`
+/// if it was rejected.
 pub fn failed(error: &Error) -> Page {
     match error {
         Error::Retry(_) => {
@@ -142,7 +143,7 @@ pub fn failed(error: &Error) -> Page {
     }
 }
 
-/// Returns the response of `status` whose body is the HTML `body`.
+/// Returns a response with status `status` and the HTML `body`.
 pub fn html(status: StatusCode, body: String) -> Page {
     let mut response = http::Response::new(Full::new(Bytes::from(body)));
     *response.status_mut() = status;
@@ -159,7 +160,7 @@ pub fn html(status: StatusCode, body: String) -> Page {
     response
 }
 
-/// Returns the redirect to `location` that follows a form.
+/// Returns the redirect to `location` sent after a form is submitted.
 pub fn see_other(location: &'static str) -> Page {
     let mut response = html(StatusCode::SEE_OTHER, String::new());
     response
@@ -183,7 +184,7 @@ fn page(title: &str, body: &str) -> String {
     )
 }
 
-/// Returns `text` with the characters HTML gives meaning to replaced by their references.
+/// Returns `text` with HTML's special characters replaced by character references.
 fn escape(text: &str) -> String {
     text.chars()
         .fold(String::with_capacity(text.len()), |mut escaped, c| {
@@ -202,11 +203,11 @@ fn escape(text: &str) -> String {
 /// The proofs of `verify:proofs@1`, as `run` last folded them.
 static PROOFS: LazyLock<Mutex<Table<Proof>>> = LazyLock::new(Mutex::default);
 
-/// Returns what `read` reads of the proofs.
+/// Calls `read` on the table of proofs and returns its result.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Retry`] until the table holds the topic as it stood.
+/// Returns [`Error::Retry`] until the table has caught up with the topic.
 fn folded<T>(read: impl FnOnce(&Table<Proof>) -> T) -> Result<T> {
     let proofs = PROOFS.lock();
     if !proofs.caught_up() {
@@ -228,7 +229,7 @@ async fn follow() -> Result<Infallible> {
     }
 }
 
-/// The component: it exports `wasi:cli/run` and `wasi:http/handler`.
+/// The component, which exports `wasi:cli/run` and `wasi:http/handler`.
 struct Site;
 
 impl run::Guest for Site {
@@ -270,7 +271,7 @@ impl handler::Guest for Site {
     }
 }
 
-/// Returns every proof of `verify:proofs@1`, in their workloads' order.
+/// Returns every proof in `verify:proofs@1`, ordered by workload.
 fn listed() -> Result<Vec<Proof>> {
     folded(|table| {
         let proofs = table.iter().filter_map(|(_, proof)| proof.value.clone());
@@ -278,8 +279,8 @@ fn listed() -> Result<Vec<Proof>> {
     })
 }
 
-/// Asks for the proof the form `body` states, and answers the redirect to `/`; refuses a form of
-/// another origin.
+/// Requests the proof specified by the form `body`, and responds with a redirect to `/`. Rejects
+/// a form from another origin.
 async fn asked(parts: &Parts, body: IncomingRequestBody) -> Page {
     let origin = parts
         .headers
@@ -303,13 +304,13 @@ async fn asked(parts: &Parts, body: IncomingRequestBody) -> Page {
     }
 }
 
-/// Returns the body `body` holds, or `None` where it cannot be read or is longer than [`LIMIT`].
+/// Reads the whole of `body`, or returns `None` if it cannot be read or is longer than [`LIMIT`].
 async fn read(body: IncomingRequestBody) -> Option<Bytes> {
     Some(Limited::new(body, LIMIT).collect().await.ok()?.to_bytes())
 }
 
-/// Returns the response whose body is the transcript of `workload`'s proof, its object's stream
-/// itself; `None` where the workload has no proof.
+/// Returns a response whose body is the transcript of `workload`'s proof, streamed directly from
+/// its object, or `None` if the workload has no proof.
 async fn transcript(workload: String) -> Result<Option<Response>> {
     let proof = folded(|table| table.get(&workload).and_then(|proof| proof.value.clone()))?;
     let Some(proof) = proof else {
@@ -332,7 +333,7 @@ async fn transcript(workload: String) -> Result<Option<Response>> {
     Ok(Some(response))
 }
 
-/// wit-bindgen's bindings of the world in `world.wit`, and the exports of [`Site`].
+/// The wit-bindgen bindings for the world in `world.wit`, and the exports of [`Site`].
 mod bindings {
     #![allow(unsafe_code)]
 
