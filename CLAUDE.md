@@ -103,7 +103,7 @@ A module is plain nix. Everything it tells locket is under `locket.<attr>`:
 | Option | Meaning |
 |---|---|
 | `locket.hostnames."<hostname>"` | `{ ports = { "<port>" = <port on its host>; }; records = [ { type; value; } ]; }`: the edge forwards each port, and the DNS name gets the records |
-| `locket.secrets.<name>` | `{ owner ? null; }`, with a read-only `path` to a sealed file. A unit reads it with its own `LoadCredential` |
+| `locket.secrets.<name>` | `{ owner ? null; restartUnits ? [ ]; }`, with a read-only `path` to a sealed file. A unit reads it with its own `LoadCredential`; each unit in `restartUnits` (a launchd daemon's name on a Mac) is restarted each time the file is written |
 | `locket.buckets.<name>` | `{ vendor; account; }`, with a read-only `directory` containing the bucket's URL and credential |
 | `locket.users` | The host's users, set from the file |
 

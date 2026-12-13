@@ -18,13 +18,10 @@
 #
 # The `secrets` component writes each file of `locket.secrets` at its path below
 # `locket.secretsDirectory`, root's and listed by root alone; an owner's directory below it,
-# `<owner>`, carries a default ACL
-# giving the owner each file written there to read. A unit that loads one of them by
-# `LoadCredential=` starts once each is written (`ConditionPathExists=`), and the path unit
-# `locket-secrets-<unit>` acts on it each time one changes: through `locket-restart@<unit>` where
-# multi-user.target wants it, which starts it where its condition skipped it and restarts it
-# otherwise, and through `locket-try-restart@<unit>` where nothing starts it at boot, which
-# restarts it only while it runs.
+# `<owner>`, carries a default ACL giving the owner each file written there to read. Each time a
+# file whose `restartUnits` lists units is written, the path unit `locket-secret-<name>` starts
+# `locket-secret-<name>.service`, which restarts each of those units, or starts it where it does
+# not run.
 { self }:
 {
   config,
@@ -35,25 +32,10 @@
 let
   locket = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
   directory = config.locket.secretsDirectory;
-  paths = config.locket.secretPaths;
   owners = config.locket.secretOwners;
 
-  # The paths of `locket.secrets` the service `service` loads as credentials.
-  reads =
-    service:
-    lib.filter (path: lib.elem path paths) (
-      map (entry: lib.concatStringsSep ":" (lib.drop 1 (lib.splitString ":" entry))) (
-        lib.toList (service.serviceConfig.LoadCredential or [ ])
-      )
-    );
-
-  # The services a written secret starts or restarts: each that reads one and is no template,
-  # which has no instance to start.
-  readers = lib.filterAttrs (
-    unit: service: reads service != [ ] && !lib.hasSuffix "@" unit
-  ) config.systemd.services;
-
-  verb = service: if lib.elem "multi-user.target" service.wantedBy then "restart" else "try-restart";
+  # The files of `locket.secrets` whose writing restarts units, by name.
+  restarting = lib.filterAttrs (_: secret: secret.restartUnits != [ ]) config.locket.secrets;
 
   # The confirm timeout, the `nixos` component's setting: the longest a counted boot waits for its
   # confirmation.
@@ -73,18 +55,6 @@ in
     (import ./disk.nix { inherit self; })
     (import ./relay.nix { inherit self; })
   ];
-
-  # Each service that loads a file of `locket.secrets` starts once each is written.
-  options.systemd.services = lib.mkOption {
-    type = lib.types.attrsOf (
-      lib.types.submodule (
-        { config, ... }:
-        {
-          unitConfig.ConditionPathExists = lib.mkIf (reads config != [ ]) (reads config);
-        }
-      )
-    );
-  };
 
   config = {
     systemd.services = {
@@ -161,30 +131,24 @@ in
       };
 
     }
-    // lib.genAttrs [ "locket-restart@" "locket-try-restart@" ] (
-      unit:
-      let
-        action = lib.removeSuffix "@" (lib.removePrefix "locket-" unit);
-      in
-      {
-        description = "${action} of %i for a secret it reads";
+    // lib.mapAttrs' (
+      name: secret:
+      lib.nameValuePair "locket-secret-${name}" {
+        description = "restart of the units that read the sealed file ${name}";
         serviceConfig = {
           Type = "oneshot";
-          ExecStart = "${config.systemd.package}/bin/systemctl ${action} %i.service";
+          ExecStart = "${config.systemd.package}/bin/systemctl restart ${lib.escapeShellArgs secret.restartUnits}";
         };
       }
-    );
+    ) restarting;
 
     systemd.paths = lib.mapAttrs' (
-      unit: service:
-      lib.nameValuePair "locket-secrets-${unit}" {
+      name: secret:
+      lib.nameValuePair "locket-secret-${name}" {
         wantedBy = [ "paths.target" ];
-        pathConfig = {
-          PathChanged = reads service;
-          Unit = "locket-${verb service}@${unit}.service";
-        };
+        pathConfig.PathChanged = secret.path;
       }
-    ) readers;
+    ) restarting;
 
     systemd.tmpfiles.settings.locket = {
       ${directory}.d = {

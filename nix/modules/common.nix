@@ -13,8 +13,9 @@
 # - `locket.secrets.<name> = { }`: a sealed file the host reads, which the `secrets` component
 #   places at `locket.secrets.<name>.path`. With `owner`, the user who reads it: the user's own
 #   `users/<owner>/secrets/<name>.secret`, or else a part's of that name; without, a part's. A
-#   unit reads it by its own `LoadCredential=` (nixos.nix), a Mac's daemon by naming the path in
-#   its `WatchPaths` (darwin.nix), and either is restarted each time it changes.
+#   unit reads it by its own `LoadCredential=`. Each unit in its `restartUnits` is restarted each
+#   time the file is written: a systemd unit on NixOS (nixos.nix), a daemon of `launchd.daemons`
+#   on a Mac (darwin.nix).
 # - `locket.port`: the UDP port the host's endpoint binds.
 #
 # A key of `locket.hostnames.<hostname>.ports` that is no port's number is refused by the option's
@@ -26,8 +27,8 @@
 #   token it keeps fresh, which the vendor's exchange takes in place of a stored key.
 #
 # It states, read-only, what nixos.nix and darwin.nix read of the sealed files:
-# `locket.secretsDirectory`, the one directory the `secrets` component's grant names;
-# `locket.secretOwners`; and `locket.secretPaths`.
+# `locket.secretsDirectory`, the one directory the `secrets` component's grant names, and
+# `locket.secretOwners`.
 {
   config,
   lib,
@@ -194,13 +195,19 @@ in
                 defaultText = lib.literalExpression ''"/run/secrets/[<owner>/]<name>"'';
                 description = "Where the file is placed, root's, and its owner's to read where it has one.";
               };
+              restartUnits = mkOption {
+                type = types.listOf types.str;
+                default = [ ];
+                example = [ "mail.service" ];
+                description = "The units restarted, or started where they do not run, each time the file is written: systemd units on NixOS, the names of daemons of `launchd.daemons` on a Mac.";
+              };
             };
           }
         )
       );
       default = { };
       example = {
-        resend-key = { };
+        resend-key.restartUnits = [ "mail.service" ];
         git-token.owner = "alice";
       };
       description = "The sealed files the host reads, by name.";
@@ -226,14 +233,6 @@ in
       );
       defaultText = lib.literalMD "each `owner` of `locket.secrets`";
       description = "The users who own a file of `locket.secrets`, each of whose files is in the directory of its name below `locket.secretsDirectory`.";
-    };
-
-    secretPaths = mkOption {
-      type = types.listOf types.str;
-      readOnly = true;
-      default = lib.mapAttrsToList (_: secret: secret.path) config.locket.secrets;
-      defaultText = lib.literalMD "each `path` of `locket.secrets`";
-      description = "Where each file of `locket.secrets` is placed.";
     };
   };
 

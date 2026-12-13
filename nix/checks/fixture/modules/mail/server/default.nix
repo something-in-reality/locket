@@ -1,7 +1,7 @@
 # A mail server: the hostname `mail.example.org`, served on 25 and 443 from the host's 10025 and
-# 10443, with its MX record; the unit `mail`, started at boot, which loads the sealed file
-# `resend-key`; the bucket `backup` of Google Cloud's `acme`; and the oneshot `backup`, which nothing starts at boot, which loads the sealed
-# file `backup-key`.
+# 10443, with its MX record; the unit `mail`, which loads the sealed file `resend-key` and is
+# restarted each time it is written; the bucket `backup` of Google Cloud's `acme`; and the oneshot
+# `backup`, which loads the sealed file `backup-key` and lists no restart.
 {
   nixos =
     { config, ... }:
@@ -23,7 +23,7 @@
         account = "acme";
       };
       locket.secrets = {
-        resend-key = { };
+        resend-key.restartUnits = [ "mail.service" ];
         backup-key = { };
       };
       systemd.services.mail = {

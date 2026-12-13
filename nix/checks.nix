@@ -8,11 +8,10 @@
 #   each host's system its toplevel's store path and derivation; a host's system installs its
 #   host file; a machine's key that its vendor does not declare is refused at evaluation.
 # - `modules`: a NixOS host keeps the kernel's state and cache directories and hjem's manifest,
-#   and its pre-switch check reads what the host keeps; a unit that loads a sealed file starts once
-#   it is written, and is restarted each time it changes where multi-user.target wants it and only
-#   while it runs otherwise; a Mac's daemon that watches a sealed file is restarted each time it
-#   is written; a hostname's port that is no port's number is refused; hjem is a host's only where
-#   it has a user, and places no sealed file.
+#   and its pre-switch check reads what the host keeps; a sealed file restarts each unit its
+#   `restartUnits` lists each time it is written, on NixOS and on a Mac, and no other; a
+#   hostname's port that is no port's number is refused; hjem is a host's only where it has a
+#   user, and places no sealed file.
 #
 # The others are what a host installs, built:
 #
@@ -187,10 +186,9 @@
       };
 
       kept = map (directory: directory.dirPath) exeter.environment.persistence."/persist".directories;
-      mail = exeter.systemd.services.mail;
-      restart = exeter.systemd.paths.locket-secrets-mail.pathConfig;
-      tried = exeter.systemd.paths.locket-secrets-backup.pathConfig;
-      kickstart = mac.environment.launchDaemons."org.nixos.locket-secrets-sync.plist".text;
+      restart = exeter.systemd.paths.locket-secret-resend-key.pathConfig;
+      restarts = exeter.systemd.services.locket-secret-resend-key.serviceConfig.ExecStart;
+      kickstart = mac.environment.launchDaemons."org.nixos.locket-secret-sync-key.plist".text;
 
       modules = {
         "a NixOS host keeps the kernel's state and cache directories and, with users, hjem's manifest" = {
@@ -205,24 +203,28 @@
           held = lib.hasInfix "/home/alice/notes" exeter.system.preSwitchChecks.locket-persistence;
           got = exeter.system.preSwitchChecks.locket-persistence;
         };
-        "a unit that loads a sealed file starts once it is written, and is restarted each time it changes" =
-          {
-            held =
-              mail.unitConfig.ConditionPathExists == [ "/run/secrets/resend-key" ]
-              && restart.PathChanged == [ "/run/secrets/resend-key" ]
-              && restart.Unit == "locket-restart@mail.service";
-            got = {
-              inherit (mail) unitConfig;
-              inherit restart;
-            };
-          };
-        "a unit nothing starts at boot that loads a sealed file is restarted only while it runs" = {
-          held = tried.Unit == "locket-try-restart@backup.service";
-          got = tried;
-        };
-        "a Mac's daemon that watches a sealed file is restarted each time it is written" = {
+        "a sealed file restarts each unit its `restartUnits` lists each time it is written" = {
           held =
-            lib.hasInfix "<string>system/org.nixos.sync</string>" kickstart
+            restart.PathChanged == "/run/secrets/resend-key"
+            && lib.hasSuffix "/bin/systemctl restart mail.service" restarts;
+          got = { inherit restart restarts; };
+        };
+        "a sealed file whose `restartUnits` lists nothing restarts nothing" =
+          let
+            got = {
+              paths = lib.attrNames (
+                lib.filterAttrs (name: _: lib.hasPrefix "locket-secret-" name) exeter.systemd.paths
+              );
+              conditions = exeter.systemd.services.backup.unitConfig;
+            };
+          in
+          {
+            held = got.paths == [ "locket-secret-resend-key" ] && got.conditions == { };
+            inherit got;
+          };
+        "a Mac's daemon that a sealed file's `restartUnits` lists is restarted each time it is written" = {
+          held =
+            lib.hasInfix "<string>/bin/launchctl kickstart -k system/org.nixos.sync</string>" kickstart
             && lib.hasInfix "<string>/run/secrets/sync-key</string>" kickstart;
           got = kickstart;
         };

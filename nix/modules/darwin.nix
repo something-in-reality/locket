@@ -8,9 +8,9 @@
 # `locket.secretsDirectory`, root's and listed by root alone. It is below /run, nix-darwin's link
 # to /private/var/run, which macOS clears at boot, so the daemon makes the directory at each
 # start, before the kernel, and each owner's below it, root's, whose inherited entry gives the
-# owner each file written there to read. A daemon that names one of those paths in its
-# `WatchPaths` reads it, and the daemon `locket-secrets-<daemon>` restarts it
-# (`launchctl kickstart -k`) each time one is written, or starts it where it does not run.
+# owner each file written there to read. Each time a file whose `restartUnits` lists daemons is
+# written, the daemon `locket-secret-<name>` restarts each of them (`launchctl kickstart -k`), or
+# starts it where it does not run.
 #
 # The `nix-darwin` component switches the host's system through `proc`, with nix and launchctl
 # from the daemon's PATH. It sets the profile and starts the launchd job `locket-activate`, which
@@ -38,16 +38,10 @@ let
   secrets = config.locket.secretsDirectory;
   output = "/var/log/locket";
 
-  paths = config.locket.secretPaths;
   owners = config.locket.secretOwners;
 
-  # The paths of `locket.secrets` each daemon reads, by daemon.
-  readers = lib.filterAttrs (_: read: read != [ ]) (
-    lib.mapAttrs (
-      _: daemon:
-      lib.filter (path: lib.elem path paths) (lib.defaultTo [ ] daemon.serviceConfig.WatchPaths)
-    ) config.launchd.daemons
-  );
+  # The files of `locket.secrets` whose writing restarts daemons, by name.
+  restarting = lib.filterAttrs (_: secret: secret.restartUnits != [ ]) config.locket.secrets;
 
   # The kernel, as the launcher runs it.
   kernel = lib.escapeShellArgs [
@@ -65,27 +59,34 @@ in
   imports = [ ./common.nix ];
 
   config = {
-    # Each reader's restart, started each time a file it reads is written.
+    # Each file's restart of its daemons, started each time the file is written.
     environment.launchDaemons = lib.mapAttrs' (
-      daemon: read:
+      name: secret:
       let
-        label = "org.nixos.locket-secrets-${daemon}";
-      in
-      lib.nameValuePair "${label}.plist" {
-        text = lib.generators.toPlist { escape = true; } {
-          Label = label;
-          ProgramArguments = [
+        label = "org.nixos.locket-secret-${name}";
+        kickstart =
+          daemon:
+          lib.escapeShellArgs [
             "/bin/launchctl"
             "kickstart"
             "-k"
             "system/${config.launchd.daemons.${daemon}.serviceConfig.Label}"
           ];
-          WatchPaths = read;
+      in
+      lib.nameValuePair "${label}.plist" {
+        text = lib.generators.toPlist { escape = true; } {
+          Label = label;
+          ProgramArguments = [
+            "/bin/sh"
+            "-c"
+            (lib.concatMapStringsSep "; " kickstart secret.restartUnits)
+          ];
+          WatchPaths = [ secret.path ];
           RunAtLoad = false;
           KeepAlive = false;
         };
       }
-    ) readers;
+    ) restarting;
 
     # The support and state directories are searched by every user, as a user's sshd reads the
     # authorized key under the state directory; what the kernel writes there is its own alone.
