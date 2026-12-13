@@ -31,11 +31,11 @@ mod secrets;
 #[cfg(feature = "test-utils")]
 pub mod test;
 
-pub use component::{Class, Component, Definition, Place, Port};
+pub use component::{Class, Component, Definition, Place};
 pub use declare::{Declared, Keys, apps, command};
 pub use error::Error;
 pub use evaluated::{
-    Bucket, Evaluated, Evaluation, Flake, HostnameOption, Input, Printed, Record, System,
+    Bucket, Evaluated, Evaluation, Flake, HostnameOption, Input, Printed, Record, System, TcpOption,
 };
 pub use files::{Account, At, Files};
 pub use host_file::HostFile;

@@ -211,6 +211,8 @@ in
       kept = map (directory: directory.dirPath) exeter.environment.persistence."/persist".directories;
       restart = exeter.systemd.paths.locket-secret-resend-key.pathConfig;
       restarts = exeter.systemd.services.locket-secret-resend-key.serviceConfig.ExecStart;
+      renewal = exeter.systemd.paths."locket-certificate-mail.example.org".pathConfig;
+      renews = exeter.systemd.services."locket-certificate-mail.example.org".serviceConfig.ExecStart;
       kickstart = mac.environment.launchDaemons."org.nixos.locket-secret-sync-key.plist".text;
 
       modules = {
@@ -232,6 +234,13 @@ in
             && lib.hasSuffix "/bin/systemctl restart mail.service" restarts;
           got = { inherit restart restarts; };
         };
+        "a certificate restarts each unit its `certificate.restartUnits` lists each time its chain is written" =
+          {
+            held =
+              renewal.PathChanged == "/var/lib/locket/edge/certificates/mail.example.org/chain.pem"
+              && lib.hasSuffix "/bin/systemctl restart mail.service" renews;
+            got = { inherit renewal renews; };
+          };
         "a sealed file whose `restartUnits` lists nothing restarts nothing" =
           let
             got = {
@@ -255,8 +264,15 @@ in
           let
             got = builtins.tryEval (
               (fixture.nixosConfigurations.exeter.extendModules {
-                modules = [ { locket.hostnames."site.example.org".ports.https = 3000; } ];
-              }).config.locket.hostnames."site.example.org".ports
+                modules = [
+                  {
+                    locket.serve."site.example.org".tcp.https = {
+                      port = 3000;
+                      tls = "terminate";
+                    };
+                  }
+                ];
+              }).config.locket.serve."site.example.org".tcp
             );
           in
           {

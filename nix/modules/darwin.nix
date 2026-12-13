@@ -12,6 +12,10 @@
 # written, the daemon `locket-secret-<name>` restarts each of them (`launchctl kickstart -k`), or
 # starts it where it does not run.
 #
+# `edge` writes the certificate of each hostname of `locket.serve` below its state directory, the
+# key before the chain. Each time the chain of a hostname whose `certificate.restartUnits` lists
+# daemons is written, the daemon `locket-certificate-<hostname>` restarts each of them.
+#
 # The `nix-darwin` component switches the host's system through `proc`, with nix and launchctl
 # from the daemon's PATH. It sets the profile and starts the launchd job `locket-activate`, which
 # runs the profile's `activate` apart from the kernel, so an activation that reloads the daemon
@@ -43,6 +47,37 @@ let
   # The files of `locket.secrets` whose writing restarts daemons, by name.
   restarting = lib.filterAttrs (_: secret: secret.restartUnits != [ ]) config.locket.secrets;
 
+  # The hostnames of `locket.serve` whose certificate's writing restarts daemons, by hostname.
+  certified = lib.filterAttrs (_: served: served.certificate.restartUnits != [ ]) config.locket.serve;
+
+  # The launchd daemon `label` that restarts each daemon of `daemons` each time `path` is
+  # written (`launchctl kickstart -k`), or starts it where it does not run.
+  restarter =
+    label: daemons: path:
+    let
+      kickstart =
+        daemon:
+        lib.escapeShellArgs [
+          "/bin/launchctl"
+          "kickstart"
+          "-k"
+          "system/${config.launchd.daemons.${daemon}.serviceConfig.Label}"
+        ];
+    in
+    lib.nameValuePair "${label}.plist" {
+      text = lib.generators.toPlist { escape = true; } {
+        Label = label;
+        ProgramArguments = [
+          "/bin/sh"
+          "-c"
+          (lib.concatMapStringsSep "; " kickstart daemons)
+        ];
+        WatchPaths = [ path ];
+        RunAtLoad = false;
+        KeepAlive = false;
+      };
+    };
+
   # The kernel, as the launcher runs it.
   kernel = lib.escapeShellArgs [
     launcher
@@ -50,7 +85,7 @@ let
     "--credential"
     "${support}/locket"
     "--state"
-    "${support}/state"
+    config.locket.stateDirectory
     "--port"
     (toString config.locket.port)
   ];
@@ -59,34 +94,19 @@ in
   imports = [ ./common.nix ];
 
   config = {
-    # Each file's restart of its daemons, started each time the file is written.
-    environment.launchDaemons = lib.mapAttrs' (
-      name: secret:
-      let
-        label = "org.nixos.locket-secret-${name}";
-        kickstart =
-          daemon:
-          lib.escapeShellArgs [
-            "/bin/launchctl"
-            "kickstart"
-            "-k"
-            "system/${config.launchd.daemons.${daemon}.serviceConfig.Label}"
-          ];
-      in
-      lib.nameValuePair "${label}.plist" {
-        text = lib.generators.toPlist { escape = true; } {
-          Label = label;
-          ProgramArguments = [
-            "/bin/sh"
-            "-c"
-            (lib.concatMapStringsSep "; " kickstart secret.restartUnits)
-          ];
-          WatchPaths = [ secret.path ];
-          RunAtLoad = false;
-          KeepAlive = false;
-        };
-      }
-    ) restarting;
+    locket.stateDirectory = "${support}/state";
+
+    # Each sealed file's and each certificate's restart of its daemons, started each time the file
+    # is written.
+    environment.launchDaemons =
+      lib.mapAttrs' (
+        name: secret: restarter "org.nixos.locket-secret-${name}" secret.restartUnits secret.path
+      ) restarting
+      // lib.mapAttrs' (
+        name: served:
+        restarter "org.nixos.locket-certificate-${name}" served.certificate.restartUnits
+          served.certificate.chain
+      ) certified;
 
     # The support and state directories are searched by every user, as a user's sshd reads the
     # authorized key under the state directory; what the kernel writes there is its own alone.

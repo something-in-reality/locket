@@ -56,7 +56,7 @@ pub(crate) const HOSTNAME: Hostname = Hostname::from_static("example.org");
 /// The components of the release, each a directory of `components/`.
 pub(crate) const SECRETS: Name = Name::from_static("secrets");
 pub(crate) const NIXOS: Name = Name::from_static("nixos");
-pub(crate) const PROXY: Name = Name::from_static("reverse-proxy");
+pub(crate) const EDGE: Name = Name::from_static("edge");
 pub(crate) const CLOUDFLARE: Name = Name::from_static("cloudflare");
 pub(crate) const GOOGLE_CLOUD: Name = Name::from_static("google-cloud");
 pub(crate) const HYPERVISOR: Name = Name::from_static("hypervisor");
@@ -120,6 +120,7 @@ impl Fixture {
             keys: Keys {
                 credentials,
                 sealed: BTreeMap::new(),
+                locket: None,
             },
         }
     }

@@ -22,6 +22,11 @@
 # file whose `restartUnits` lists units is written, the path unit `locket-secret-<name>` starts
 # `locket-secret-<name>.service`, which restarts each of those units, or starts it where it does
 # not run.
+#
+# `edge` writes the certificate of each hostname of `locket.serve` below its state directory, the
+# key before the chain. Each time the chain of a hostname whose `certificate.restartUnits` lists
+# units is written, the path unit `locket-certificate-<hostname>` starts
+# `locket-certificate-<hostname>.service`, which restarts each of those units.
 { self }:
 {
   config,
@@ -36,6 +41,9 @@ let
 
   # The files of `locket.secrets` whose writing restarts units, by name.
   restarting = lib.filterAttrs (_: secret: secret.restartUnits != [ ]) config.locket.secrets;
+
+  # The hostnames of `locket.serve` whose certificate's writing restarts units, by hostname.
+  certified = lib.filterAttrs (_: served: served.certificate.restartUnits != [ ]) config.locket.serve;
 
   # The confirm timeout, the `nixos` component's setting: the longest a counted boot waits for its
   # confirmation.
@@ -57,6 +65,8 @@ in
   ];
 
   config = {
+    locket.stateDirectory = "/var/lib/locket";
+
     systemd.services = {
       locket = {
         description = "locket kernel";
@@ -140,15 +150,33 @@ in
           ExecStart = "${config.systemd.package}/bin/systemctl restart ${lib.escapeShellArgs secret.restartUnits}";
         };
       }
-    ) restarting;
-
-    systemd.paths = lib.mapAttrs' (
-      name: secret:
-      lib.nameValuePair "locket-secret-${name}" {
-        wantedBy = [ "paths.target" ];
-        pathConfig.PathChanged = secret.path;
+    ) restarting
+    // lib.mapAttrs' (
+      name: served:
+      lib.nameValuePair "locket-certificate-${name}" {
+        description = "restart of the units that read the certificate of ${name}";
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${config.systemd.package}/bin/systemctl restart ${lib.escapeShellArgs served.certificate.restartUnits}";
+        };
       }
-    ) restarting;
+    ) certified;
+
+    systemd.paths =
+      lib.mapAttrs' (
+        name: secret:
+        lib.nameValuePair "locket-secret-${name}" {
+          wantedBy = [ "paths.target" ];
+          pathConfig.PathChanged = secret.path;
+        }
+      ) restarting
+      // lib.mapAttrs' (
+        name: served:
+        lib.nameValuePair "locket-certificate-${name}" {
+          wantedBy = [ "paths.target" ];
+          pathConfig.PathChanged = served.certificate.chain;
+        }
+      ) certified;
 
     systemd.tmpfiles.settings.locket = {
       ${directory}.d = {

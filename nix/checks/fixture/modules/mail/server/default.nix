@@ -1,16 +1,24 @@
-# A mail server: the hostname `mail.example.org`, served on 25 and 443 from the host's 10025 and
-# 10443, with its MX record; the unit `mail`, which loads the sealed file `resend-key` and is
-# restarted each time it is written; the bucket `backup` of Google Cloud's `acme`; and the oneshot
-# `backup`, which loads the sealed file `backup-key` and lists no restart.
+# A mail server: the hostname `mail.example.org`, served on 25, raw, and on 443, passed through,
+# from the host's 10025 and 10443, with its MX record; the unit `mail`, which loads the sealed file
+# `resend-key` and the hostname's certificate and is restarted each time either is written; the
+# bucket `backup` of Google Cloud's `acme`; and the oneshot `backup`, which loads the sealed file
+# `backup-key` and lists no restart.
 {
   nixos =
     { config, ... }:
     {
-      locket.hostnames."mail.example.org" = {
-        ports = {
-          "25" = 10025;
-          "443" = 10443;
+      locket.serve."mail.example.org" = {
+        tcp."25" = {
+          port = 10025;
+          tls = "raw";
         };
+        tcp."443" = {
+          port = 10443;
+          tls = "passthrough";
+        };
+        certificate.restartUnits = [ "mail.service" ];
+      };
+      locket.hostnames."mail.example.org" = {
         records = [
           {
             type = "MX";
@@ -29,7 +37,11 @@
       systemd.services.mail = {
         wantedBy = [ "multi-user.target" ];
         script = "true";
-        serviceConfig.LoadCredential = [ "resend-key:${config.locket.secrets.resend-key.path}" ];
+        serviceConfig.LoadCredential = [
+          "resend-key:${config.locket.secrets.resend-key.path}"
+          "chain:${config.locket.serve."mail.example.org".certificate.chain}"
+          "key:${config.locket.serve."mail.example.org".certificate.key}"
+        ];
       };
       systemd.services.backup = {
         script = "true";

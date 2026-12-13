@@ -18,7 +18,9 @@ use bytes::Bytes;
 use futures::stream::BoxStream;
 use kernel::{Kernel, Message};
 use manifest::{Account, Class, Manifest, Note, Pending};
-use schema::declaration::{Built, Component, Declaration, Grants, Host, Mode, Platform, Source};
+use schema::declaration::{
+    Built, Component, Declaration, Forward, Grants, Host, Mode, Platform, Source,
+};
 use schema::interface::{ACCOUNT, BUCKET, MACHINE};
 use schema::native::Request;
 use schema::provider::{Change, Outcome, Resources, Update, bucket, dns, machine};
@@ -704,23 +706,26 @@ fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line
 
 /// Returns a line for each hostname served by a host that is added, changed or removed from
 /// `running` to `declaration`. The line shows the hostname, its host, and each public port
-/// mapped to the host's port:
-/// `hostname mail.example.org on exeter: 25 → 10025, 443 → 10443`.
+/// mapped to the host's port with where TLS ends, and `proxy` where a PROXY header comes first:
+/// `hostname mail.example.org on exeter: 25 → 10025 raw proxy, 993 → 1993 terminate proxy`.
 fn hostnames(running: &Declaration, declaration: &Declaration) -> Vec<Line> {
-    let served = |held: &Declaration| -> BTreeMap<(Hostname, Name), BTreeMap<u16, u16>> {
+    let served = |held: &Declaration| -> BTreeMap<(Hostname, Name), BTreeMap<u16, Forward>> {
         held.hosts
             .iter()
             .flat_map(|(host, stated)| {
-                (stated.hostnames.iter())
+                (stated.serve.iter())
                     .map(|(name, ports)| ((name.clone(), host.clone()), ports.clone()))
             })
             .collect()
     };
     let (old, new) = (served(running), served(declaration));
-    let line = |mark: Mark, (name, host): &(Hostname, Name), ports: &BTreeMap<u16, u16>| {
+    let line = |mark: Mark, (name, host): &(Hostname, Name), ports: &BTreeMap<u16, Forward>| {
         let ports: Vec<String> = ports
             .iter()
-            .map(|(port, to)| format!("{port} → {to}"))
+            .map(|(port, to)| {
+                let proxy = if to.proxy { " proxy" } else { "" };
+                format!("{port} → {} {}{proxy}", to.port, to.tls)
+            })
             .collect();
         Line::change(
             mark,
@@ -807,7 +812,7 @@ fn host_changes(old: &Host, new: &Host) -> Vec<&'static str> {
         ("platform", old.platform != new.platform),
         ("system", old.system != new.system),
         ("machine", old.machine != new.machine),
-        ("hostnames", old.hostnames != new.hostnames),
+        ("serve", old.serve != new.serve),
     ])
 }
 
@@ -892,16 +897,8 @@ fn reached(grants: &Grants) -> String {
     if grants.state {
         parts.push("state".to_owned());
     }
-    if !grants.sockets.listen.is_empty() {
-        let ports = grants.sockets.listen.iter().map(u16::to_string);
-        parts.push(format!("listen {}", listed(ports.collect())));
-    }
-    if !grants.sockets.loopback.is_empty() {
-        let ports = grants.sockets.loopback.iter().map(u16::to_string);
-        parts.push(format!("loopback {}", listed(ports.collect())));
-    }
-    if !grants.sockets.connect.is_empty() {
-        parts.push(format!("connect {}", grants.sockets.connect.join(", ")));
+    if grants.sockets {
+        parts.push("sockets".to_owned());
     }
     if !grants.http.is_empty() {
         let authorities = grants.http.iter().map(ToString::to_string);

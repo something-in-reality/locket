@@ -13,16 +13,18 @@
             23566
           ]
         },
-        "hostnames": {
-          "site.example.org": {
-            "ports": {
-              "8443": 3000
-            },
-            "records": []
-          }
-        },
+        "hostnames": {},
         "platform": "aarch64-linux",
         "secrets": {},
+        "serve": {
+          "site.example.org": {
+            "8443": {
+              "port": 3000,
+              "proxy": true,
+              "tls": "terminate"
+            }
+          }
+        },
         "system": {
           "derivation": "/nix/store/1f3i8wrbnb3wyvdcl3h3vgc5csybwkij-system-arm.drv",
           "path": "/nix/store/06s0li1kzfza8gsvnxl8dzzlp9q64d3w-system-arm"
@@ -50,7 +52,6 @@
         },
         "hostnames": {
           "_dmarc.example.org": {
-            "ports": {},
             "records": [
               {
                 "type": "TXT",
@@ -59,10 +60,6 @@
             ]
           },
           "mail.example.org": {
-            "ports": {
-              "25": 10025,
-              "443": 10443
-            },
             "records": [
               {
                 "type": "MX",
@@ -80,6 +77,20 @@
           "backup-key": null,
           "resend-key": null,
           "token": "alice"
+        },
+        "serve": {
+          "mail.example.org": {
+            "25": {
+              "port": 10025,
+              "proxy": true,
+              "tls": "raw"
+            },
+            "443": {
+              "port": 10443,
+              "proxy": true,
+              "tls": "passthrough"
+            }
+          }
         },
         "system": {
           "derivation": "/nix/store/0ds94fqary02nccndh7wf4h7nb50afws-system-exeter.drv",
@@ -99,6 +110,7 @@
           "sync-key": null,
           "token": "alice"
         },
+        "serve": {},
         "system": {
           "derivation": "/nix/store/1ckb4y43h7b5n6i701ammp7w8n1w17mn-system-mac.drv",
           "path": "/nix/store/1ic134q3gdvdrcjw5z027fa322mfpbdz-system-mac"

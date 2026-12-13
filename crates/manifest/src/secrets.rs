@@ -78,7 +78,7 @@ impl Manifest<'_> {
             evaluated,
         } = *self;
         let evaluations = declare::evaluations(locket, evaluated);
-        let placed = declare::placements(locket, release, &evaluations);
+        let placed = declare::placements(locket, release);
         let mut secrets = Vec::new();
         let mut notes = Vec::new();
         for (name, host) in &locket.hosts {

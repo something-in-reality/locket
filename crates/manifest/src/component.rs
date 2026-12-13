@@ -6,7 +6,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use bytesize::ByteSize;
-use schema::declaration::{Grants, Platform, Sockets, World};
+use schema::declaration::{Grants, Platform, World};
 use schema::{Name, Retention, TopicName};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IntoDeserializer as _};
@@ -26,7 +26,6 @@ use crate::{Error, Role, parse};
 /// [grants]
 /// filesystem = { "/var/lib/site" = "read", "uploads" = "write" }
 /// state = true
-/// sockets = { listen = [8080], loopback = ["port"], connect = ["127.0.0.1:5432"] }
 /// http = ["api.example.org"]             # over https, on 443 or the port given as `host:port`
 /// proc = ["git"]
 /// keys = ["account-key"]                 # kept in memory, for a library that signs no other way
@@ -37,9 +36,8 @@ use crate::{Error, Role, parse};
 /// retention = "30 days"                   # a period, or `forever`; or `compact = true`
 /// ```
 ///
-/// A `filesystem` grant names a path, or a setting whose value is the directory. A port in the
-/// `listen` and `loopback` lists of `sockets` is a number, or the name of a setting whose value
-/// is a port ([`Port`]).
+/// A `filesystem` grant names a path, or a setting whose value is the directory. `sockets = true`
+/// is `edge`'s alone: an app with it is refused.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,14 +55,14 @@ pub struct Component {
     /// The resources its imports can reach, as written in the file. [`Component::grants`]
     /// resolves the settings these name.
     #[serde(default)]
-    pub grants: Grants<Port>,
+    pub grants: Grants,
     /// Each topic the component produces, with the topic's retention.
     #[serde(default, deserialize_with = "topics")]
     pub topics: BTreeMap<TopicName, Retention>,
 }
 
-/// Where a component of locket's release runs: on each host of a class or a role, on each host
-/// whose modules serve a hostname, or in the operator's kernel.
+/// Where a component of locket's release runs: on each host of a class or a role, or in the
+/// operator's kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, DeserializeFromStr)]
 pub enum Place {
     /// Each host of the class.
@@ -75,8 +73,6 @@ pub enum Place {
     Command,
     /// The operator's kernel, if `accounts/<component>/` contains an account.
     Account,
-    /// Each host whose modules serve a hostname on a port, through `locket.hostnames`.
-    Hostnames,
 }
 
 impl FromStr for Place {
@@ -87,7 +83,6 @@ impl FromStr for Place {
         match text {
             "command" => Ok(Place::Command),
             "account" => Ok(Place::Account),
-            "hostnames" => Ok(Place::Hostnames),
             _ => text
                 .parse()
                 .map(Place::Class)
@@ -98,7 +93,7 @@ impl FromStr for Place {
                 .map_err(|_| {
                     Error::Grammar(format!(
                         "expected `nixos`, `darwin`, `log`, `object`, `builder`, `edge`, \
-                         `hostnames`, `command` or `account`, found `{text}`"
+                         `command` or `account`, found `{text}`"
                     ))
                 }),
         }
@@ -112,7 +107,6 @@ impl fmt::Display for Place {
             Place::Role(role) => role.fmt(f),
             Place::Command => f.write_str("command"),
             Place::Account => f.write_str("account"),
-            Place::Hostnames => f.write_str("hostnames"),
         }
     }
 }
@@ -159,50 +153,6 @@ impl fmt::Display for Class {
     }
 }
 
-/// A port of a `sockets` grant as written in `component.toml`: a number, or the name of a
-/// setting whose value is a port.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Port {
-    /// The port.
-    Number(u16),
-    /// The setting whose value is the port.
-    Setting(String),
-}
-
-impl<'de> Deserialize<'de> for Port {
-    /// Reads a port as its number, or as the name of its setting.
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Port, D::Error> {
-        /// Reads a port's number or its setting's name.
-        struct Visitor;
-
-        impl de::Visitor<'_> for Visitor {
-            type Value = Port;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a port, or the name of a setting that holds one")
-            }
-
-            fn visit_i64<E: de::Error>(self, port: i64) -> Result<Port, E> {
-                let port = u16::try_from(port)
-                    .map_err(|_| E::custom(format!("expected a port, found {port}")))?;
-                Ok(Port::Number(port))
-            }
-
-            fn visit_u64<E: de::Error>(self, port: u64) -> Result<Port, E> {
-                let port = u16::try_from(port)
-                    .map_err(|_| E::custom(format!("expected a port, found {port}")))?;
-                Ok(Port::Number(port))
-            }
-
-            fn visit_str<E: de::Error>(self, setting: &str) -> Result<Port, E> {
-                Ok(Port::Setting(setting.to_owned()))
-            }
-        }
-
-        deserializer.deserialize_any(Visitor)
-    }
-}
-
 /// The settings that a component's source declares: its world, from its `world.wit`, and its
 /// `component.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,12 +185,11 @@ impl Component {
 
     /// Returns the grants of the component `component`, whose settings are `settings`. Each
     /// `filesystem` grant that names a setting instead of a path grants the directory in the
-    /// setting's value, and each port of [`sockets`](Component::sockets) is resolved to a number.
+    /// setting's value.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unset`] if a grant names a setting missing from `settings`, and
-    /// [`Error::Port`] if a port's setting does not contain a port.
+    /// Returns [`Error::Unset`] if a grant names a setting missing from `settings`.
     ///
     /// # Examples
     ///
@@ -275,48 +224,13 @@ impl Component {
         Ok(Grants {
             filesystem,
             state: grants.state,
-            sockets: self.sockets(component, settings)?,
+            sockets: grants.sockets,
             http: grants.http.clone(),
             proc: grants.proc.clone(),
             keys: grants.keys.clone(),
             audiences: grants.audiences.clone(),
             topics: grants.topics.clone(),
             containers: grants.containers.clone(),
-        })
-    }
-
-    /// Returns the sockets granted to the component `component`, whose settings are `settings`.
-    /// Each port is the number written in the grant, or the value of the setting it names.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Unset`] if a port names a setting missing from `settings`, and
-    /// [`Error::Port`] if that setting does not contain a port.
-    pub fn sockets(
-        &self,
-        component: &Name,
-        settings: &BTreeMap<String, String>,
-    ) -> Result<Sockets, Error> {
-        let ports = |ports: &[Port]| -> Result<Vec<u16>, Error> {
-            let port = |port: &Port| match port {
-                Port::Number(port) => Ok(*port),
-                Port::Setting(name) => {
-                    let held = value(component, settings, name)?;
-                    held.parse().map_err(|_| Error::Port {
-                        component: component.clone(),
-                        setting: name.clone(),
-                        value: held.to_owned(),
-                    })
-                }
-            };
-            ports.iter().map(port).collect()
-        };
-        let stated = &self.grants.sockets;
-        Ok(Sockets {
-            listen: ports(&stated.listen)?,
-            loopback: ports(&stated.loopback)?,
-            connect: stated.connect.clone(),
-            hostnames: stated.hostnames,
         })
     }
 }
@@ -405,7 +319,7 @@ mod tests {
     use std::assert_matches;
     use std::collections::{BTreeMap, BTreeSet};
 
-    use schema::declaration::{Grants, Mode, Sockets};
+    use schema::declaration::{Grants, Mode};
     use schema::{Retention, TopicName};
 
     use crate::fixture::*;
@@ -459,37 +373,19 @@ mod tests {
     #[test]
     fn a_grant_naming_a_setting_takes_its_value() {
         let text = "memory = \"1 MiB\"\n[grants]\nfilesystem = { guests = \"write\" }\n\
-                    sockets = { listen = [\"port\"] }\n";
+                    sockets = true\n";
         let component: Component = text.parse().expect("a `component.toml`");
-        let settings = |port: &str| {
-            let guests = ("guests".to_owned(), "/var/lib/guests".to_owned());
-            BTreeMap::from([guests, ("port".to_owned(), port.to_owned())])
-        };
+        let settings = BTreeMap::from([("guests".to_owned(), "/var/lib/guests".to_owned())]);
         let granted = Grants {
             filesystem: BTreeMap::from([("/var/lib/guests".to_owned(), Mode::Write)]),
-            sockets: Sockets {
-                listen: vec![8080],
-                ..Sockets::default()
-            },
+            sockets: true,
             ..Grants::default()
         };
-        assert_eq!(
-            component.grants(&HYPERVISOR, &settings("8080")),
-            Ok(granted)
-        );
+        assert_eq!(component.grants(&HYPERVISOR, &settings), Ok(granted));
         let unset = Error::Unset {
             component: HYPERVISOR,
             setting: "guests".to_owned(),
         };
         assert_eq!(component.grants(&HYPERVISOR, &BTreeMap::new()), Err(unset));
-        let port = Error::Port {
-            component: HYPERVISOR,
-            setting: "port".to_owned(),
-            value: "eighty".to_owned(),
-        };
-        assert_eq!(
-            component.grants(&HYPERVISOR, &settings("eighty")),
-            Err(port)
-        );
     }
 }

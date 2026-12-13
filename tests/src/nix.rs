@@ -120,7 +120,8 @@ impl Nix {
         self.0.lock().locket.clone().expect("a locket")
     }
 
-    /// Edits the evaluation of `host`: its hostnames, secrets, buckets, firewall and system.
+    /// Edits the evaluation of `host`: its hostnames, served hostnames, secrets, buckets, firewall
+    /// and system.
     ///
     /// # Panics
     ///
@@ -655,6 +656,7 @@ fn evaluation<'a>(state: &'a mut State, host: &Name, platform: Platform) -> &'a 
             system: system(host, generation),
             platform,
             hostnames: BTreeMap::new(),
+            serve: BTreeMap::new(),
             secrets: BTreeMap::new(),
             buckets: BTreeMap::new(),
             firewall: Ports {

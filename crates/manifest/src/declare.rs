@@ -3,9 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use identity::Credential;
+use identity::{Credential, Seed};
 use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
 use schema::declaration::{self, Declaration, Platform, Setting};
+use schema::edge::{self, Table};
 use schema::interface::OPENER;
 use schema::provider::dns::Kind;
 use schema::provider::{bucket, machine};
@@ -17,10 +18,11 @@ use crate::{
     Place, Role,
 };
 
-/// The keys derived from the root key for a declaration: each host's credential, and each sealed
-/// file a host reads ([`secrets`](crate::secrets())), sealed to that host. The sealed files are
-/// keyed by the component that places them and its setting, and contain the bytes sealed to each
-/// host.
+/// The keys derived from the root key for a declaration: each host's credential, each sealed
+/// file a host reads ([`secrets`](crate::secrets())), sealed to that host, and the locket's seed,
+/// from which the key of each hostname's certificate and of the ACME account are derived. The
+/// sealed files are keyed by the component that places them and its setting, and contain the
+/// bytes sealed to each host.
 #[derive(Debug, Default)]
 pub struct Keys {
     /// Each host's credential. The host's id is derived from its seed, and a provider writes the
@@ -28,6 +30,8 @@ pub struct Keys {
     pub credentials: BTreeMap<Name, Credential<identity::Host>>,
     /// Each sealed file a host reads, sealed to that host.
     pub sealed: BTreeMap<(Name, String), BTreeMap<Name, Vec<u8>>>,
+    /// The locket's seed, or `None` to seal no certificate's key.
+    pub locket: Option<Seed<identity::Locket>>,
 }
 
 /// The declaration without the buckets' access, with the machines and buckets each vendor must
@@ -133,38 +137,22 @@ pub(crate) fn evaluations<'a>(
         .collect()
 }
 
-/// Returns the hostnames served by the modules of the host described by `evaluation`, in the
-/// form the declaration uses: each hostname with ports, mapping each public port to the port of
-/// the host it reaches.
-fn network(evaluation: &Evaluation) -> BTreeMap<Hostname, BTreeMap<u16, u16>> {
-    let served = evaluation.served();
-    served
-        .map(|(name, ports)| (name.clone(), ports.clone()))
-        .collect()
-}
-
 /// Returns the hosts of `locket` that each component of `release` runs on, according to its
-/// `runs`: each host of a class or a role it lists and, if it lists `hostnames`, each host whose
-/// modules serve a hostname on a port according to `evaluations`.
+/// `runs`: each host of a class or a role it lists.
 pub(crate) fn placements(
     locket: &Locket,
     release: &BTreeMap<Name, Definition>,
-    evaluations: &BTreeMap<&Name, &Evaluation>,
 ) -> BTreeMap<Name, Vec<Name>> {
     release
         .iter()
         .map(|(component, stated)| {
             let runs = &stated.component.runs;
-            let hosts = locket.hosts.iter().filter(|(name, host)| {
-                let networked = evaluations
-                    .get(name)
-                    .is_some_and(|evaluation| evaluation.served().next().is_some());
+            let hosts = locket.hosts.iter().filter(|(_, host)| {
                 runs.contains(&Place::Class(Class::from(host.platform)))
                     || host
                         .roles
                         .iter()
                         .any(|&role| runs.contains(&Place::Role(role)))
-                    || (networked && runs.contains(&Place::Hostnames))
             });
             let hosts = hosts.map(|(name, _)| name.clone()).collect();
             (component.clone(), hosts)
@@ -183,17 +171,19 @@ impl Manifest<'_> {
     /// that builds it. A host missing from `evaluated` runs its image, serves no hostname, and reads
     /// no sealed file. A component of the release runs on each host that its `runs` places it on. An
     /// app runs from its build's output where the locket's file places it. Each native component
-    /// runs on every host. A hostname with ports in a module's `locket.hostnames` is one of its host's
-    /// [`hostnames`](declaration::Host::hostnames), which the edges serve.
+    /// runs on every host. A host's `locket.serve` is its [`serve`](declaration::Host::serve),
+    /// which the edges serve. The key of each served hostname's certificate is sealed to its
+    /// holders, and the ACME account's to the orderer, as settings of `edge` ([`certify`]).
     ///
     /// # Errors
     ///
     /// Returns [`Error::NoLogs`] if no host has the role `log`, [`Error::Unbuildable`] for a host
     /// whose platform has no builder, [`Error::Reserved`] for an app with the name of a component of
-    /// locket, [`Error::Runs`] for an app whose `component.toml` sets `runs`, the errors of
-    /// [`networks`] for the served hostnames, [`Error::StatedTwice`] for a topic declared twice,
-    /// [`Error::Settled`] for a setting that locket provides, [`Error::Unset`] and [`Error::Port`]
-    /// for a grant of a setting that has no value or no port, the errors of
+    /// locket, [`Error::Runs`] for an app whose `component.toml` sets `runs`, [`Error::Sockets`]
+    /// for an app granted sockets, the errors of [`networks`] for the served hostnames,
+    /// [`Error::Served`] for hostnames that form no port table ([`Table::of`]),
+    /// [`Error::StatedTwice`] for a topic declared twice, [`Error::Settled`] for a setting that
+    /// locket provides, [`Error::Unset`] for a grant of a setting that has no value, the errors of
     /// [`secrets`](crate::secrets()), [`Error::Unkeyed`] for a host with no credential in `keys`,
     /// [`Error::Unprovided`] for a machine whose vendor no component provides, and the errors of
     /// [`routed`].
@@ -218,7 +208,7 @@ impl Manifest<'_> {
         let (secrets, mut notes) = self.secrets()?;
         let mut sealed = secrets::settings(&secrets, &keys.sealed);
         networks(locket, &evaluations)?;
-        let placements = placements(locket, release, &evaluations);
+        let placements = placements(locket, release);
         let mut topics: BTreeMap<TopicName, Retention> = schema::retention().into_iter().collect();
         let mut produce = |produced: &BTreeMap<TopicName, Retention>| -> Result<(), Error> {
             for (topic, &keep) in produced {
@@ -258,6 +248,9 @@ impl Manifest<'_> {
             };
             if !component.runs.is_empty() {
                 return Err(Error::Runs(name.clone()));
+            }
+            if component.grants.sockets {
+                return Err(Error::Sockets(name.clone()));
             }
             produce(&component.topics)?;
             let stated = Definition {
@@ -359,8 +352,8 @@ impl Manifest<'_> {
                 system: evaluation.map(|evaluation| evaluation.built()),
                 machine: configured,
                 objects: None,
-                hostnames: evaluation
-                    .map(|evaluation| network(evaluation))
+                serve: evaluation
+                    .map(|evaluation| evaluation.served())
                     .unwrap_or_default(),
             };
             hosts.insert(name.clone(), declared);
@@ -374,7 +367,7 @@ impl Manifest<'_> {
             &components,
             keys,
         )?;
-        let declaration = Declaration {
+        let mut declaration = Declaration {
             locket: locket.name.clone(),
             serial: 0,
             hosts,
@@ -385,6 +378,8 @@ impl Manifest<'_> {
             components,
             topics,
         };
+        let table = Table::of(&declaration)?;
+        certify(&mut declaration, &table, keys)?;
         routed(&declaration)?;
         notes.sort();
         let objects = (locket.hosts.iter())
@@ -706,42 +701,31 @@ fn placed(
     })
 }
 
-/// The HTTP port, which the edge uses for its redirect to HTTPS.
-const HTTP: u16 = 80;
-
 /// Checks the hostnames that the locket's apps and its hosts' modules serve, with the hosts as
-/// `evaluations` describes them. Each hostname must be served once, the edges must serve them,
-/// and no module may declare an address record for a served hostname.
+/// `evaluations` describes them: the edges must serve them, and no module may declare an address
+/// record for a served hostname. That each is served once, and how, is the port table's to
+/// check ([`Table::of`]).
 ///
 /// # Errors
 ///
-/// Returns [`Error::ServedTwice`] for a hostname served by two apps, two hosts' modules, or an
-/// app and a module; [`Error::Edgeless`] for a module's hostname served on a port, or the
-/// locket's relay, if no host is an edge; [`Error::Redirected`] for a module's hostname served on
-/// port 80, which the edge uses for its redirect; and [`Error::Addressed`] for an `A` or `AAAA`
-/// record that a module declares for a served hostname.
+/// Returns [`Error::Edgeless`] for a module's hostname, or the locket's relay, if no host is an
+/// edge; and [`Error::Addressed`] for an `A` or `AAAA` record that a module declares for a
+/// served hostname.
 fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Result<(), Error> {
     let apps = locket.apps.values().flat_map(|app| app.hostnames.iter());
-    let modules: Vec<(&Hostname, &BTreeMap<u16, u16>)> = evaluations
+    let modules: Vec<&Hostname> = evaluations
         .values()
-        .flat_map(|evaluation| evaluation.served())
+        .flat_map(|evaluation| evaluation.serve.iter())
+        .filter(|(_, ports)| !ports.is_empty())
+        .map(|(name, _)| name)
         .collect();
-    let mut served = BTreeSet::new();
-    for name in apps.chain(modules.iter().map(|(name, _)| *name)) {
-        if !served.insert(name.clone()) {
-            return Err(Error::ServedTwice(name.clone()));
-        }
-    }
-    let redirected = modules.iter().find(|(_, ports)| ports.contains_key(&HTTP));
-    if let Some((name, _)) = redirected {
-        return Err(Error::Redirected((*name).clone()));
-    }
     if locket.with(Role::Edge).next().is_none() {
-        let module = modules.first().map(|(name, _)| (*name).clone());
+        let module = modules.first().map(|name| (*name).clone());
         if let Some(name) = module.or_else(|| locket.relay.clone()) {
             return Err(Error::Edgeless(name));
         }
     }
+    let served: BTreeSet<&Hostname> = apps.chain(modules).collect();
     let records = evaluations
         .values()
         .flat_map(|evaluation| evaluation.records());
@@ -749,6 +733,59 @@ fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Resu
         if matches!(record.kind, Kind::A | Kind::Aaaa) && served.contains(name) {
             return Err(Error::Addressed(name.clone()));
         }
+    }
+    Ok(())
+}
+
+/// The component that serves the locket's hostnames and holds their certificates' keys.
+const EDGE: Name = Name::from_static("edge");
+
+/// The setting of `edge` that holds the ACME account's key, on the orderer.
+pub(crate) const ACCOUNT_KEY: &str = "account-key";
+
+/// Returns the setting of `edge` that holds the key of the certificate of `name`.
+pub(crate) fn certificate_key(name: &Hostname) -> String {
+    format!("key:{name}")
+}
+
+/// Seals, as settings of `edge`, the key of the certificate of each hostname of `table` to each
+/// of its [`holders`](edge::holders), as the setting [`certificate_key`], and the ACME account's
+/// key to the [`orderer`](edge::orderer), as the setting [`ACCOUNT_KEY`]. Each key is derived
+/// from the locket's key by its name, `certificate <hostname>` or `acme`, and is encoded as
+/// PKCS #8 in PEM. Seals nothing without the locket's key in `keys`, or without `edge`.
+///
+/// # Errors
+///
+/// Returns [`Error::Unkeyed`] for a holder with no credential in `keys`.
+fn certify(declaration: &mut Declaration, table: &Table, keys: &Keys) -> Result<(), Error> {
+    let Some(locket) = &keys.locket else {
+        return Ok(());
+    };
+    let pem = |key: p256::ecdsa::SigningKey| {
+        let pem = key.to_pkcs8_pem(LineEnding::LF);
+        pem.expect("a P-256 key encodes as PKCS #8").to_string()
+    };
+    let mut held = Vec::new();
+    for name in table.names() {
+        let key = pem(locket.named_p256_key(&format!("certificate {name}")));
+        for host in edge::holders(declaration, name) {
+            held.push((certificate_key(name), host.clone(), key.clone()));
+        }
+    }
+    if let Some(orderer) = edge::orderer(declaration) {
+        let key = pem(locket.named_p256_key("acme"));
+        held.push((ACCOUNT_KEY.to_owned(), orderer.clone(), key));
+    }
+    let Some(component) = declaration.components.get_mut(&EDGE) else {
+        return Ok(());
+    };
+    for (setting, host, key) in held {
+        let credential = keys
+            .credentials
+            .get(&host)
+            .ok_or_else(|| Error::Unkeyed(host.clone()))?;
+        let sealed = Setting::seal(credential.seed(), &EDGE, &setting, &key);
+        seal(component, setting, host, sealed);
     }
     Ok(())
 }
@@ -805,13 +842,15 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use p256::pkcs8::DecodePrivateKey as _;
-    use schema::declaration::{self, Mode, Platform, Setting, World};
+    use schema::declaration::{self, Declaration, Mode, Platform, Setting, World};
+    use schema::edge::Conflict;
     use schema::kernel::Status;
     use schema::provider::bucket::BucketAccess;
     use schema::provider::dns::Kind;
     use schema::provider::machine::Ports;
     use schema::{Event as _, Hostname, Name, Retention, TopicName, native};
 
+    use super::{ACCOUNT_KEY, certificate_key};
     use crate::fixture::*;
     use crate::*;
 
@@ -903,13 +942,14 @@ mod tests {
     fn a_hostname_is_served_once() {
         let mut apps = Fixture::new();
         let mirror = apps.locket().apps[&SITE].clone();
-        apps.locket()
-            .apps
-            .insert(Name::from_static("mirror"), mirror);
+        let name = Name::from_static("mirror");
+        apps.locket().apps.insert(name.clone(), mirror);
+        let flake = apps.evaluated.apps[&SITE].clone();
+        apps.evaluated.apps.insert(name, flake);
         let mut modules = Fixture::new();
-        let site = modules.evaluation(&ARM).hostnames["site.example.org"].clone();
-        let hostnames = &mut modules.evaluation(&MAC).hostnames;
-        hostnames.insert(Hostname::from_static("site.example.org"), site);
+        let site = modules.evaluation(&ARM).serve["site.example.org"].clone();
+        let served = &mut modules.evaluation(&MAC).serve;
+        served.insert(Hostname::from_static("site.example.org"), site);
         let mut both = Fixture::new();
         let app = both.locket().apps.get_mut(&SITE).expect("the app");
         app.hostnames
@@ -919,7 +959,7 @@ mod tests {
             (modules, Hostname::from_static("site.example.org")),
             (both, Hostname::from_static("mail.example.org")),
         ] {
-            assert_eq!(fixture.declare(), Err(Error::ServedTwice(name)));
+            assert_eq!(fixture.declare(), Err(Error::Served(Conflict::Twice(name))));
         }
     }
 
@@ -934,13 +974,24 @@ mod tests {
     #[test]
     fn no_module_serves_port_80() {
         let mut fixture = Fixture::new();
-        let site = fixture
-            .evaluation(&ARM)
-            .hostnames
-            .get_mut("site.example.org");
-        site.expect("arm's hostname").ports.insert(80, 3000);
-        let redirected = Error::Redirected(Hostname::from_static("site.example.org"));
-        assert_eq!(fixture.declare(), Err(redirected));
+        let site = fixture.evaluation(&ARM).serve.get_mut("site.example.org");
+        let ports = site.expect("arm's hostname");
+        let forward = ports[&8443];
+        ports.insert(80, forward);
+        let name = Hostname::from_static("site.example.org");
+        assert_eq!(
+            fixture.declare(),
+            Err(Error::Served(Conflict::Redirect(name)))
+        );
+    }
+
+    #[test]
+    fn an_app_granted_sockets_is_refused() {
+        let mut fixture = Fixture::new();
+        let flake = fixture.evaluated.apps.get_mut(&SITE);
+        let flake = flake.expect("the app's flake");
+        flake.component = Some("memory = \"1 MiB\"\n[grants]\nsockets = true\n".to_owned());
+        assert_eq!(fixture.declare(), Err(Error::Sockets(SITE)));
     }
 
     #[test]
@@ -1078,7 +1129,7 @@ mod tests {
             (Name::from_static("nix"), vec![ARM, EXETER, MAC]),
             (Name::from_static("nix-darwin"), vec![MAC]),
             (NIXOS, vec![ARM, EXETER]),
-            (PROXY, vec![ARM, EXETER]),
+            (EDGE, vec![ARM, EXETER, MAC]),
             (SECRETS, vec![ARM, EXETER, MAC]),
         ]);
         assert_eq!(placed, stated);
@@ -1096,7 +1147,7 @@ mod tests {
             system: None,
             machine: None,
             objects: None,
-            hostnames: BTreeMap::new(),
+            serve: BTreeMap::new(),
         };
         assert_eq!(
             declared
@@ -1134,27 +1185,35 @@ mod tests {
         assert_eq!(issuers, BTreeSet::from(["https://relay.example.org"]));
     }
 
+    /// Returns the fixture with the grant of the key `account-key` to `secrets`.
+    fn keyed() -> Fixture {
+        let mut fixture = Fixture::new();
+        let secrets = fixture.release.get_mut(&SECRETS).expect("secrets");
+        secrets.component.grants.keys = vec!["account-key".to_owned()];
+        fixture
+    }
+
     #[test]
     fn a_granted_key_is_sealed_to_each_host_as_the_key_identity_signs_with_by_its_name() {
-        let fixture = Fixture::new();
+        let fixture = keyed();
         let declared = fixture.declare().expect("the fixture's declaration");
-        let proxy = &declared
+        let secrets = &declared
             .declaration(&Keys::default(), &[])
             .expect("the declaration")
-            .components[&PROXY];
-        for key in &proxy.grants.keys {
-            let Some(Setting::Sealed(sealed)) = proxy.settings.get(key) else {
+            .components[&SECRETS];
+        for key in &secrets.grants.keys {
+            let Some(Setting::Sealed(sealed)) = secrets.settings.get(key) else {
                 panic!("`{key}` is no sealed setting");
             };
             assert_eq!(
                 sealed.keys().collect::<Vec<_>>(),
-                proxy.hosts.iter().collect::<Vec<_>>()
+                secrets.hosts.iter().collect::<Vec<_>>()
             );
             for (host, bytes) in sealed {
                 let seed = fixture.keys.credentials[host].seed();
-                let opened = Setting::open(seed, PROXY.as_str(), key, bytes).expect("it opens");
+                let opened = Setting::open(seed, SECRETS.as_str(), key, bytes).expect("it opens");
                 let held = p256::ecdsa::SigningKey::from_pkcs8_pem(&opened).expect("a P-256 key");
-                let named = seed.component(&PROXY).named_p256_key(key);
+                let named = seed.component(&SECRETS).named_p256_key(key);
                 assert_eq!(held.verifying_key(), named.verifying_key());
             }
         }
@@ -1162,18 +1221,95 @@ mod tests {
 
     #[test]
     fn a_key_is_not_named_as_a_stated_setting() {
-        let mut fixture = Fixture::new();
-        let proxy = fixture.release.get_mut(&PROXY).expect("the edge's proxy");
-        let key = proxy.component.grants.keys[0].clone();
-        proxy
+        let mut fixture = keyed();
+        let secrets = fixture.release.get_mut(&SECRETS).expect("secrets");
+        let key = secrets.component.grants.keys[0].clone();
+        secrets
             .component
             .settings
             .insert(key.clone(), "stated".to_owned());
         let settled = Error::Settled {
-            component: PROXY,
+            component: SECRETS,
             setting: key,
         };
         assert_eq!(fixture.declare(), Err(settled));
+    }
+
+    /// Returns the fixture with the locket's seed, from which the certificates' keys derive.
+    fn certified() -> (Fixture, identity::Seed<identity::Locket>) {
+        let mut fixture = Fixture::new();
+        fixture.keys.locket = Some(schema::test::root(0).child(&FIXTURE));
+        (fixture, schema::test::root(0).child(&FIXTURE))
+    }
+
+    /// Returns the setting `setting` of `edge` in `declaration`, sealed to each host.
+    fn sealed<'a>(declaration: &'a Declaration, setting: &str) -> &'a BTreeMap<Name, Vec<u8>> {
+        match declaration.components[&EDGE].settings.get(setting) {
+            Some(Setting::Sealed(sealed)) => sealed,
+            other => panic!("`{setting}` is no sealed setting: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_certificates_key_is_sealed_to_every_edge_and_the_host_that_serves_its_name() {
+        let (fixture, locket) = certified();
+        let declared = fixture.declare().expect("the fixture's declaration");
+        let declaration = declared
+            .declaration(&Keys::default(), &[])
+            .expect("the declaration");
+        let holders = |name: &str| {
+            let setting = certificate_key(&name.parse().expect("a hostname"));
+            sealed(&declaration, &setting)
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(holders("site.example.org"), [ARM, EXETER]);
+        assert_eq!(holders("mail.example.org"), [EXETER]);
+        assert_eq!(holders(HOSTNAME.as_str()), [EXETER]);
+        let setting = certificate_key(&Hostname::from_static("site.example.org"));
+        let derived = locket.named_p256_key("certificate site.example.org");
+        for (host, bytes) in sealed(&declaration, &setting) {
+            let seed = fixture.keys.credentials[host].seed();
+            let opened = Setting::open(seed, EDGE.as_str(), &setting, bytes).expect("it opens");
+            let held = p256::ecdsa::SigningKey::from_pkcs8_pem(&opened).expect("a P-256 key");
+            assert_eq!(held.verifying_key(), derived.verifying_key());
+            let other = fixture.keys.credentials[&MAC].seed();
+            assert!(Setting::open(other, EDGE.as_str(), &setting, bytes).is_err());
+        }
+    }
+
+    #[test]
+    fn the_acme_accounts_key_is_sealed_to_the_orderer_alone() {
+        let (fixture, locket) = certified();
+        let declared = fixture.declare().expect("the fixture's declaration");
+        let declaration = declared
+            .declaration(&Keys::default(), &[])
+            .expect("the declaration");
+        let account = sealed(&declaration, ACCOUNT_KEY);
+        assert_eq!(account.keys().collect::<Vec<_>>(), [&EXETER]);
+        let seed = fixture.keys.credentials[&EXETER].seed();
+        let opened = Setting::open(seed, EDGE.as_str(), ACCOUNT_KEY, &account[&EXETER]);
+        let held = p256::ecdsa::SigningKey::from_pkcs8_pem(&opened.expect("it opens"));
+        let derived = locket.named_p256_key("acme");
+        assert_eq!(
+            held.expect("a P-256 key").verifying_key(),
+            derived.verifying_key()
+        );
+    }
+
+    #[test]
+    fn without_the_lockets_seed_no_certificates_key_is_sealed() {
+        let declared = Fixture::new().declare().expect("the fixture's declaration");
+        let declaration = declared
+            .declaration(&Keys::default(), &[])
+            .expect("the declaration");
+        assert!(
+            declaration.components[&EDGE]
+                .settings
+                .values()
+                .all(|setting| matches!(setting, Setting::Value(_)))
+        );
     }
 
     #[test]
@@ -1248,7 +1384,7 @@ mod tests {
         let token = |name: &Name| run[name].settings.get("token").cloned();
         assert_eq!(
             run.keys().collect::<Vec<_>>(),
-            [&CLOUDFLARE, &deployer, &GOOGLE_CLOUD]
+            [&CLOUDFLARE, &deployer, &EDGE, &GOOGLE_CLOUD]
         );
         let value = |token: &str| Some(Setting::Value(token.to_owned()));
         assert_eq!(token(&CLOUDFLARE), value("cloudflare-token"));
@@ -1286,15 +1422,15 @@ mod tests {
     }
 
     #[test]
-    fn the_proxy_runs_on_edges_and_hosts_serving_hostnames() {
+    fn the_edge_runs_on_every_host() {
         let declared = Fixture::new().declare().expect("the fixture's declaration");
         assert_eq!(
             declared
                 .declaration(&Keys::default(), &[])
                 .expect("the declaration")
-                .components[&PROXY]
+                .components[&EDGE]
                 .hosts,
-            [ARM, EXETER]
+            [ARM, EXETER, MAC]
         );
     }
 }

@@ -1,5 +1,6 @@
 //! Errors that prevent the files from producing a declaration.
 
+use schema::edge::Conflict;
 use schema::{Hostname, Name, TopicName};
 
 use crate::{SecretFile, SecretName};
@@ -56,16 +57,14 @@ pub enum Error {
     /// may specify that.
     #[error("unexpected key `runs` in `component.toml` of app `{0}`")]
     Runs(Name),
-    /// A hostname is served twice: by two apps, two hosts' modules, or an app and a module.
-    #[error("hostname `{0}` is served more than once")]
-    ServedTwice(Hostname),
+    /// The hostnames that the apps and the hosts' modules serve do not form the edges' port
+    /// table: a hostname is served twice, on port 80, or raw on a port with another hostname.
+    #[error(transparent)]
+    Served(#[from] Conflict),
     /// A module's hostname is served on a port, or the locket declares a relay, but no host is an
     /// edge to serve it.
     #[error("hostname `{0}` needs an edge, but no host has the role `edge`")]
     Edgeless(Hostname),
-    /// A module serves a name on port 80, which the edge uses for its redirect to HTTPS.
-    #[error("hostname `{0}` uses port 80, which is reserved for the HTTPS redirect")]
-    Redirected(Hostname),
     /// A module declares an address record for a served name. A served name's addresses are
     /// those of the edges.
     #[error("hostname `{0}` is served by the edge and cannot have its own address records")]
@@ -81,16 +80,9 @@ pub enum Error {
         /// The setting.
         setting: String,
     },
-    /// A component's `sockets` grant names a setting whose value is not a port.
-    #[error("grant of `{component}` refers to setting `{setting}`, which is `{value}`, not a port")]
-    Port {
-        /// The component.
-        component: Name,
-        /// The setting.
-        setting: String,
-        /// The setting's value.
-        value: String,
-    },
+    /// An app's grant includes `sockets`, which only `edge` holds.
+    #[error("app `{0}` is granted `sockets`, which only `edge` holds")]
+    Sockets(Name),
     /// A component sets a setting that the kernel provides.
     #[error("`{component}` sets `{setting}`, which is reserved for locket")]
     Settled {

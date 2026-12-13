@@ -164,7 +164,7 @@ let
   # systems are `composed`, by host: locket's module of its class, with its name, roles, users,
   # locket and relay; on a Mac with a guest, the hypervisor on the kernel's PATH; on a guest, the
   # hypervisor's guest module; on an edge, the firewall admitting HTTP, HTTPS and every host's
-  # `locket.hostnames` ports; each part of its `modules` and of its users, refused by the module
+  # `locket.serve` public ports; each part of its `modules` and of its users, refused by the module
   # system where of another class; and, with users, hjem placing their parts' and their own
   # `home/`.
   system =
@@ -172,11 +172,11 @@ let
     let
       class = classOf host.platform;
       taken = lib.concatMap parts host.modules;
-      # The ports of every host's hostnames, which an edge serves.
+      # The public ports of every host's served hostnames, which an edge serves.
       forwarded = lib.concatMap (
         other:
-        lib.concatMap (hostname: map lib.toInt (lib.attrNames hostname.ports)) (
-          lib.attrValues other.config.locket.hostnames
+        lib.concatMap (served: map lib.toInt (lib.attrNames served.tcp)) (
+          lib.attrValues other.config.locket.serve
         )
       ) (lib.attrValues composed);
     in
@@ -261,8 +261,9 @@ let
     );
 
   # The host `host` of the locket `locket` as the command reads it: its configuration's name, its
-  # system's store path and derivation, its platform, `locket.hostnames`, each sealed file it
-  # reads with its owner, `locket.buckets`, and the ports its own firewall admits.
+  # system's store path and derivation, its platform, the records of `locket.hostnames`, the
+  # forwards of `locket.serve`, each sealed file it reads with its owner, `locket.buckets`, and the
+  # ports its own firewall admits.
   evaluated =
     locket: host:
     let
@@ -279,9 +280,14 @@ let
       };
       platform = config.nixpkgs.hostPlatform.system;
       hostnames = lib.mapAttrs (_: hostname: {
-        inherit (hostname) ports;
         records = map (record: { inherit (record) type value; }) hostname.records;
       }) config.locket.hostnames;
+      serve = lib.mapAttrs (
+        _: served:
+        lib.mapAttrs (_: forward: {
+          inherit (forward) port tls proxy;
+        }) served.tcp
+      ) config.locket.serve;
       secrets = lib.mapAttrs (_: secret: secret.owner) config.locket.secrets;
       buckets = lib.mapAttrs (_: bucket: {
         inherit (bucket) vendor account directory;

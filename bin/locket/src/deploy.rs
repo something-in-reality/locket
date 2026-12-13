@@ -263,6 +263,7 @@ impl Prepared {
             sealed: opened
                 .directory
                 .sealed(root, &opened.seed(root), &secrets)?,
+            locket: Some(opened.seed(root)),
         };
         let declared = stated.declare(&keys).map_err(Refusal::Manifest)?;
         Ok(Prepared {

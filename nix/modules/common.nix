@@ -8,8 +8,14 @@
 #
 # A module sets:
 #
-# - `locket.hostnames.<hostname>`: each port the edge serves the hostname on, forwarded to a port
-#   of the host, and the DNS records the hostname carries.
+# - `locket.hostnames.<hostname>`: the DNS records the hostname carries.
+# - `locket.serve.<hostname>`: each public port the edges serve the hostname on (`tcp.<port>`), with
+#   the port of the host's loopback it is forwarded to, where TLS ends (`terminate` at the edge,
+#   `passthrough` routed by the ClientHello's name, or `raw`, read by nothing, for a protocol that
+#   starts TLS itself), and whether a PROXY protocol version 2 header comes first. The edge of the
+#   host writes the hostname's certificate and key at `certificate.chain` and `certificate.key`,
+#   the key first, each time the certificate is renewed, and each unit in
+#   `certificate.restartUnits` is restarted when the chain is written (nixos.nix, darwin.nix).
 # - `locket.secrets.<name> = { }`: a sealed file the host reads, which the `secrets` component
 #   places at `locket.secrets.<name>.path`. With `owner`, the user who reads it: the user's own
 #   `users/<owner>/secrets/<name>.secret`, or else a part's of that name; without, a part's. A
@@ -18,8 +24,8 @@
 #   on a Mac (darwin.nix).
 # - `locket.port`: the UDP port the host's endpoint binds.
 #
-# A key of `locket.hostnames.<hostname>.ports` that is no port's number is refused by the option's
-# type, which names the hostname.
+# A key of `locket.serve.<hostname>.tcp` that is no port's number is refused by the option's type,
+# which names the hostname.
 # - `locket.buckets.<name>`: a bucket of a vendor's account the host's services write, made by the
 #   provider of `accounts/<vendor>/<account>.toml`, whose one writer is `secrets` on the host. The
 #   `secrets` component places at `locket.buckets.<name>.directory` the vendor's credential, its
@@ -28,7 +34,10 @@
 #
 # It states, read-only, what nixos.nix and darwin.nix read of the sealed files:
 # `locket.secretsDirectory`, the one directory the `secrets` component's grant names, and
-# `locket.secretOwners`.
+# `locket.secretOwners`; and `locket.proxy`, the address of the edge's proxy for host software on
+# the host's loopback, which a module points its software at to reach the internet through an
+# edge. nixos.nix and darwin.nix state `locket.stateDirectory`, the kernel's state directory, below
+# which `edge` keeps the certificates it writes.
 {
   config,
   lib,
@@ -40,6 +49,22 @@ let
 
   directory = config.locket.secretsDirectory;
   owners = config.locket.secretOwners;
+
+  # The edge's settings, from its `component.toml`.
+  edge = (lib.importTOML ../../components/edge/component.toml).settings;
+
+  # `ports`, each of whose keys is a port's number, of the hostname `name`; refused otherwise.
+  numbered =
+    name: ports:
+    let
+      unnumbered = lib.filter (
+        port: builtins.match "0|[1-9][0-9]*" port == null || !types.port.check (lib.toInt port)
+      ) (lib.attrNames ports);
+    in
+    if unnumbered == [ ] then
+      ports
+    else
+      throw "`locket.serve.\"${name}\".tcp`: expected a port's number, found `${lib.head unnumbered}`";
 
   record = types.submodule {
     options = {
@@ -101,23 +126,6 @@ in
       type = types.attrsOf (
         types.submodule {
           options = {
-            ports = mkOption {
-              type =
-                types.addCheck (types.attrsOf types.port) (
-                  ports:
-                  lib.all (port: builtins.match "0|[1-9][0-9]*" port != null && types.port.check (lib.toInt port)) (
-                    lib.attrNames ports
-                  )
-                )
-                // {
-                  description = "attribute set of port, by port number";
-                };
-              default = { };
-              example = {
-                "443" = 10443;
-              };
-              description = "Each port of the host the edge forwards the hostname to, by the port the edge serves it on.";
-            };
             records = mkOption {
               type = types.listOf record;
               default = [ ];
@@ -127,7 +135,110 @@ in
         }
       );
       default = { };
-      description = "The hostnames the host serves, or states records of.";
+      description = "The hostnames the host states records of.";
+    };
+
+    serve = mkOption {
+      type = types.attrsOf (
+        types.submodule (
+          { name, ... }:
+          {
+            options = {
+              tcp = mkOption {
+                type = types.attrsOf (
+                  types.submodule {
+                    options = {
+                      port = mkOption {
+                        type = types.port;
+                        example = 1993;
+                        description = "The port of the host's loopback address the connection is forwarded to.";
+                      };
+                      tls = mkOption {
+                        type = types.enum [
+                          "terminate"
+                          "passthrough"
+                          "raw"
+                        ];
+                        example = "terminate";
+                        description = "Where TLS ends: `terminate` at the edge, which forwards the plaintext; `passthrough` at the host's software, the edge choosing it by the ClientHello's server name; `raw` at the host's software, which starts TLS itself (SMTP's or IMAP's `STARTTLS`), the edge reading nothing, the port's only hostname.";
+                      };
+                      proxy = mkOption {
+                        type = types.bool;
+                        default = true;
+                        description = "Whether the connection begins with a PROXY protocol version 2 header carrying the client's address, and, where the edge ends TLS, its version.";
+                      };
+                    };
+                  }
+                );
+                apply = numbered name;
+                default = { };
+                example = {
+                  "25" = {
+                    port = 25;
+                    tls = "raw";
+                  };
+                  "993" = {
+                    port = 1993;
+                    tls = "terminate";
+                  };
+                };
+                description = "Each public port the edges serve the hostname on, with how they forward it to the host.";
+              };
+              certificate = {
+                restartUnits = mkOption {
+                  type = types.listOf types.str;
+                  default = [ ];
+                  example = [ "stalwart.service" ];
+                  description = "The units restarted, or started where they do not run, each time the hostname's certificate is written: systemd units on NixOS, the names of daemons of `launchd.daemons` on a Mac.";
+                };
+                chain = mkOption {
+                  type = types.str;
+                  readOnly = true;
+                  default = "${config.locket.stateDirectory}/edge/certificates/${name}/chain.pem";
+                  defaultText = lib.literalExpression ''"''${config.locket.stateDirectory}/edge/certificates/<hostname>/chain.pem"'';
+                  description = "The hostname's certificate and its issuers, as PEM, root's, which `edge` writes after the key each time the certificate is renewed.";
+                };
+                key = mkOption {
+                  type = types.str;
+                  readOnly = true;
+                  default = "${config.locket.stateDirectory}/edge/certificates/${name}/key.pem";
+                  defaultText = lib.literalExpression ''"''${config.locket.stateDirectory}/edge/certificates/<hostname>/key.pem"'';
+                  description = "The certificate's private key, PKCS #8 in PEM, root's alone, derived from the locket's key.";
+                };
+              };
+            };
+          }
+        )
+      );
+      default = { };
+      example = {
+        "mail.example.org" = {
+          tcp."25" = {
+            port = 25;
+            tls = "raw";
+          };
+          tcp."993" = {
+            port = 1993;
+            tls = "terminate";
+          };
+          certificate.restartUnits = [ "stalwart.service" ];
+        };
+      };
+      description = "The hostnames the host's modules serve through the edges, by hostname.";
+    };
+
+    stateDirectory = mkOption {
+      type = types.str;
+      readOnly = true;
+      description = "The kernel's state directory, which holds each component's own directory.";
+    };
+
+    proxy = mkOption {
+      type = types.str;
+      readOnly = true;
+      default = "127.0.0.1:${edge.proxy}";
+      defaultText = lib.literalExpression ''"127.0.0.1:<proxy>"'';
+      description = "The address of the edge's proxy for host software, HTTP `CONNECT` and SOCKS5 on the host's loopback, which reaches the internet through an edge.";
     };
 
     buckets = mkOption {

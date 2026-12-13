@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use schema::declaration::{Built, Platform, World};
+use schema::declaration::{Built, Forward, Platform, Tls, World};
 use schema::nix::{Derivation, StorePath};
 use schema::provider::dns::{self, Kind};
 use schema::provider::machine::Ports;
@@ -53,6 +53,10 @@ pub struct Evaluation {
     pub platform: Platform,
     /// The host's `locket.hostnames`, keyed by hostname.
     pub hostnames: BTreeMap<Hostname, HostnameOption>,
+    /// The host's `locket.serve`: each hostname its modules serve, with each public port on which
+    /// the edges serve it and how they forward it.
+    #[serde_as(as = "BTreeMap<_, BTreeMap<DisplayFromStr, _>>")]
+    pub serve: BTreeMap<Hostname, BTreeMap<u16, TcpOption>>,
     /// The sealed files the host reads, keyed by name, each with the user who owns it, or `None`
     /// for a part's file.
     pub secrets: BTreeMap<SecretName, Option<UserName>>,
@@ -85,17 +89,37 @@ pub struct System {
     pub derivation: StorePath,
 }
 
-/// The value of the option `locket.hostnames.<hostname>`: each port on which the edge serves the
-/// hostname, forwarded to a port of the host, and the hostname's records.
-#[serde_as]
+/// The value of the option `locket.hostnames.<hostname>`: the hostname's records.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostnameOption {
-    /// Each port of the host, keyed by the port on which the edge serves the hostname.
-    #[serde_as(as = "BTreeMap<DisplayFromStr, _>")]
-    pub ports: BTreeMap<u16, u16>,
     /// The hostname's records.
     pub records: Vec<Record>,
+}
+
+/// The value of the option `locket.serve.<hostname>.tcp.<port>`: the port of the host that the
+/// edges forward the public port to, where TLS ends, and whether a PROXY header comes first.
+#[serde_as]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TcpOption {
+    /// The port of the host's loopback address.
+    pub port: u16,
+    /// Where TLS ends: `terminate`, `passthrough` or `raw`.
+    #[serde_as(as = "DisplayFromStr")]
+    pub tls: Tls,
+    /// Whether the connection begins with a PROXY protocol version 2 header.
+    pub proxy: bool,
+}
+
+impl From<TcpOption> for Forward {
+    fn from(option: TcpOption) -> Forward {
+        Forward {
+            port: option.port,
+            tls: option.tls,
+            proxy: option.proxy,
+        }
+    }
 }
 
 /// A record that a module declares for a hostname.
@@ -138,13 +162,19 @@ impl Evaluation {
         })
     }
 
-    /// Returns each hostname the host serves on a port, with each port on which the edge serves
-    /// it and the port of the host it forwards to.
-    pub fn served(&self) -> impl Iterator<Item = (&Hostname, &BTreeMap<u16, u16>)> {
-        let served = self.hostnames.iter();
-        served
-            .filter(|(_, hostname)| !hostname.ports.is_empty())
-            .map(|(name, hostname)| (name, &hostname.ports))
+    /// Returns the host's `locket.serve` in the form the declaration contains: each hostname
+    /// with each public port and its [`Forward`].
+    #[must_use]
+    pub fn served(&self) -> BTreeMap<Hostname, BTreeMap<u16, Forward>> {
+        let forwards = |ports: &BTreeMap<u16, TcpOption>| {
+            ports
+                .iter()
+                .map(|(&public, &option)| (public, Forward::from(option)))
+                .collect()
+        };
+        (self.serve.iter())
+            .map(|(name, ports)| (name.clone(), forwards(ports)))
+            .collect()
     }
 }
 

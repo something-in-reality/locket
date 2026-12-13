@@ -70,7 +70,8 @@ impl Manifest<'_> {
         let apps = locket.apps.values().flat_map(|app| app.hostnames.iter());
         let served = evaluations
             .values()
-            .flat_map(|evaluation| evaluation.served())
+            .flat_map(|evaluation| evaluation.serve.iter())
+            .filter(|(_, ports)| !ports.is_empty())
             .map(|(name, _)| name);
         let names: BTreeSet<&Hostname> = apps.chain(served).chain(&locket.relay).collect();
         let zones: Vec<&Account> = (files.accounts.iter())
