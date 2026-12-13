@@ -1,25 +1,11 @@
 # The flake's checks, over the fixture locket in checks/fixture/ and the fixture chain in
-# checks/chain/. Two are rules that cross two modules, or a module and the locket's files, each
-# holding once it evaluates and building nothing but an empty file:
-#
-# - `evaluation`: each host is a configuration of its platform's class, by its name, or by its
-#   locket and its name where a chain states the name twice; the flake's `locket` is each locket's
-#   file as nix reads it and each host as it evaluates, as fixture/locket.json states them, with
-#   each host's system its toplevel's store path and derivation; a host's system installs its
-#   host file; a machine's key that its vendor does not declare is refused at evaluation.
-# - `modules`: a NixOS host keeps the kernel's state and cache directories and hjem's manifest,
-#   and its pre-switch check reads what the host keeps; a sealed file restarts each unit its
-#   `restartUnits` lists each time it is written, on NixOS and on a Mac, and no other; a
-#   hostname's port that is no port's number is refused; hjem is a host's only where it has a
-#   user, and places no sealed file.
-#
-# The others are what a host installs, built:
-#
-# - `package`: the package.
-# - `image`, on Linux: the fixture's base image of this platform, as lib.outputs states it.
-# - `app`: the app `locket new app` writes, built by `lib.app`, its crate `locket` this tree's and
-#   its Cargo.lock as its first build writes it, of the crates the tree's Cargo.lock names.
-{ self, ... }:
+# checks/chain/: `evaluation` and `modules`, rules that span modules or a module and the locket's
+# files, each holding once it evaluates; and what a host installs, built: `package`, `image` on
+# Linux, and `app`, the app `locket new app` writes.
+{ self, config, ... }:
+let
+  inherit (config) systems;
+in
 {
   perSystem =
     {
@@ -33,6 +19,22 @@
     let
       fixture = self.lib.outputs { self = ./checks/fixture; };
       chain = self.lib.outputs { self = ./checks/chain; };
+
+      # The locket's file `file` evaluated with the options, named `name`, or its failure.
+      configured =
+        file:
+        builtins.tryEval (
+          builtins.deepSeq
+            (lib.evalModules {
+              specialArgs.platforms = systems;
+              modules = [
+                ./options
+                { name = "name"; }
+                file
+              ];
+            }).config
+            null
+        );
 
       exeter = fixture.nixosConfigurations.exeter.config;
       mac = fixture.darwinConfigurations.mac.config;
@@ -130,24 +132,45 @@
               ];
             inherit got;
           };
-        "a machine's key that its vendor does not declare is refused at evaluation" =
+        "a key that no option declares is refused, a vendor's included" =
+          let
+            got = map (file: (configured file).success) [
+              { colour = "blue"; }
+              {
+                hosts.guest = {
+                  platform = "aarch64-linux";
+                  machine.hypervisor = {
+                    host = "mac";
+                    memory = "4GiB";
+                    disk = "20GiB";
+                    home = true;
+                  };
+                  roles = [ ];
+                  modules = [ ];
+                  users = [ ];
+                };
+              }
+            ];
+          in
+          {
+            held =
+              got == [
+                false
+                false
+              ];
+            inherit got;
+          };
+        "a chain's file that names its locket other than its file name is refused" =
           let
             got = builtins.tryEval (
-              builtins.deepSeq (import ./machine.nix { inherit lib; } "locket.toml" "guest" {
-                hypervisor = {
-                  host = "mac";
-                  memory = "4GiB";
-                  disk = "20GiB";
-                  home = true;
-                };
-              }) null
+              builtins.deepSeq (self.lib.outputs { self = ./checks/misnamed; }).locket.lockets null
             );
           in
           {
             held = !got.success;
             inherit got;
           };
-        "the flake's `locket` is each locket's file and each host as fixture/locket.json states them" = {
+        "the flake's `locket` is each locket's file and each host as fixture/locket.json has them" = {
           held = normal fixture.locket == normal (lib.importJSON ./checks/fixture/locket.json);
           got = normal fixture.locket;
         };

@@ -108,53 +108,49 @@
   },
   "lockets": {
     "fixture": {
-      "file": "locket.toml",
-      "stated": {
-        "hosts": {
-          "arm": {
-            "modules": [
-              "base/host",
-              "web/site"
-            ],
-            "platform": "aarch64-linux",
-            "roles": [
-              "builder"
-            ],
-            "users": []
-          },
-          "exeter": {
-            "modules": [
-              "base/host",
-              "mail"
-            ],
-            "platform": "x86_64-linux",
-            "roles": [
-              "log",
-              "object",
-              "edge",
-              "builder"
-            ],
-            "users": [
-              "alice"
-            ]
-          },
-          "mac": {
-            "modules": [
-              "base/host"
-            ],
-            "platform": "aarch64-darwin",
-            "roles": [
-              "builder"
-            ],
-            "users": [
-              "alice"
-            ]
-          }
+      "apps": {},
+      "hosts": {
+        "arm": {
+          "modules": [
+            "base/host",
+            "web/site"
+          ],
+          "platform": "aarch64-linux",
+          "roles": [
+            "builder"
+          ],
+          "users": []
         },
-        "locket": {
-          "name": "fixture"
+        "exeter": {
+          "modules": [
+            "base/host",
+            "mail"
+          ],
+          "platform": "x86_64-linux",
+          "roles": [
+            "log",
+            "object",
+            "edge",
+            "builder"
+          ],
+          "users": [
+            "alice"
+          ]
+        },
+        "mac": {
+          "modules": [
+            "base/host"
+          ],
+          "platform": "aarch64-darwin",
+          "roles": [
+            "builder"
+          ],
+          "users": [
+            "alice"
+          ]
         }
-      }
+      },
+      "name": "fixture"
     }
   }
 }

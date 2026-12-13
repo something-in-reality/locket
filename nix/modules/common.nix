@@ -1,7 +1,7 @@
 # What a host of either class states to locket, which nixos.nix and darwin.nix import.
 #
-# lib.outputs sets, as the locket's file states them: `locket.roles`, `locket.users`, `locket.name`
-# and `locket.relay`. A system of no locket, as the base image, has no role, no user, no name and
+# lib.outputs sets, as the locket's file configures them: `locket.roles`, `locket.users`,
+# `locket.name` and `locket.relay`. A system of no locket, as the base image, has no role, no user, no name and
 # no relay. A system of a locket installs its host file at /etc/locket/host.toml: the
 # locket's name, the host's, and the relay's where the locket states one; the `locket` command
 # reads it on a machine that holds none of the locket's files.
@@ -74,34 +74,27 @@ in
     };
 
     roles = mkOption {
-      type = types.listOf (
-        types.enum [
-          "log"
-          "object"
-          "builder"
-          "edge"
-        ]
-      );
+      type = types.listOf types.str;
       default = [ ];
-      description = "The host's roles, as the locket's file states them: `log` keeps the log, `object` keeps the objects the log names, `builder` realises the derivations of its platform, `edge` is reachable from the internet.";
+      description = "The host's roles, as its `hosts.<host>.roles` configures them.";
     };
 
     users = mkOption {
       type = types.listOf types.str;
       default = [ ];
-      description = "The host's users, as the locket's file states them, each `users/<user>/`.";
+      description = "The host's users, as its `hosts.<host>.users` configures them, each `users/<user>/`.";
     };
 
     name = mkOption {
       type = types.nullOr types.str;
       default = null;
-      description = "The locket's name: `[locket] name`, or the stem of a chain's file.";
+      description = "The locket's name, as its file's `name` configures it.";
     };
 
     relay = mkOption {
       type = types.nullOr types.str;
       default = null;
-      description = "The DNS name the locket's relay is served at, as the locket's file states it.";
+      description = "The hostname the locket's relay is served at, as its file's `relay` configures it.";
     };
 
     hostnames = mkOption {
