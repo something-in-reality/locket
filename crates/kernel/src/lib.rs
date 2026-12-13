@@ -133,13 +133,13 @@ pub const ALPNS: &[&[u8]] = &[log::ALPN];
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The kernel's state directory is not made.
-    #[error("failed to make the kernel's state directory")]
+    #[error("failed to create the kernel's state directory")]
     State(#[source] io::Error),
     /// `object`'s store does not open.
-    #[error("failed to open `object`'s store")]
+    #[error("failed to open the object store")]
     Object(#[source] io::Error),
     /// `ssh`'s files are not written.
-    #[error("failed to write `ssh`'s files")]
+    #[error("failed to write the ssh server's files")]
     Ssh(#[source] ssh::Error),
 }
 

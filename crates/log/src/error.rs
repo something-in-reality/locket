@@ -13,7 +13,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The author is not granted to reach the topic so.
-    #[error("{author} may not {how} `{topic}`")]
+    #[error("permission denied: {author} cannot {how} `{topic}`")]
     PermissionDenied {
         /// Who asked.
         author: Principal,
@@ -24,7 +24,7 @@ pub enum Error {
     },
     /// The author is granted to write the topic, and may not write the key: the topic's event
     /// binds the key to another host.
-    #[error("{author} may not write `{key}` of `{topic}`")]
+    #[error("permission denied: {author} cannot write key `{key}` of `{topic}`")]
     KeyDenied {
         /// Who asked.
         author: Principal,
@@ -35,7 +35,7 @@ pub enum Error {
     },
     /// The leader refused the request by a declaration older than the one this host holds, and
     /// may admit it once it applies this host's.
-    #[error("refused by a declaration older than serial {held}")]
+    #[error("rejected by a leader whose declaration is older than serial {held}")]
     Stale {
         /// The serial of the declaration the leader judged by; `None` where it held none.
         judged: Option<u64>,
@@ -52,10 +52,10 @@ pub enum Error {
     #[error("log host rejected the request: {0}")]
     Rejected(String),
     /// An event's value, or a log host's answer, is not postcard of the type it is read as.
-    #[error("undecodable")]
+    #[error("failed to decode")]
     Decode(#[source] postcard::Error),
     /// A store failed.
-    #[error("log store failed")]
+    #[error("log store error")]
     Store(#[source] io::Error),
 }
 

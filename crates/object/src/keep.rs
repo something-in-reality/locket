@@ -52,7 +52,7 @@ pub(crate) async fn keep(
             continue;
         }
         if let Err(error) = kept(&shared, &mut unnamed).await {
-            tracing::debug!("objects not kept: {}", schema::Report::new(&error));
+            tracing::debug!("failed to store objects: {}", schema::Report::new(&error));
         }
     }
 }

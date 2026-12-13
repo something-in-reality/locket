@@ -37,7 +37,7 @@ static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
         Ok(cache) => {
             config.cache(Some(cache));
         }
-        Err(error) => tracing::warn!("wasmtime's cache does not open: {error:#}"),
+        Err(error) => tracing::warn!("failed to open the wasmtime cache: {error:#}"),
     }
     let engine = Engine::new(&config).expect("the engine's configuration is valid");
     let ticked = engine.weak();
@@ -53,7 +53,7 @@ static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
             }
         });
     if let Err(error) = ticker {
-        tracing::warn!("the engine's epoch does not advance: {error}");
+        tracing::warn!("failed to advance the engine epoch: {error}");
     }
     engine
 });

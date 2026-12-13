@@ -70,16 +70,16 @@ pub enum State {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
 pub enum Ended {
     /// The kernel stopped.
-    #[error("the kernel stopped")]
+    #[error("kernel stopped")]
     Stopped,
     /// The component is native, and is not loaded.
-    #[error("a native component is not loaded")]
+    #[error("native component not loaded")]
     Native,
     /// The component is of the release, and the kernel has none.
-    #[error("the kernel has no release")]
+    #[error("kernel has no release")]
     Unreleased,
     /// Its WebAssembly's file does not read.
-    #[error("reading `{file}` failed: {report}")]
+    #[error("failed to read `{file}`: {report}")]
     Read {
         /// The file.
         file: String,
@@ -87,22 +87,22 @@ pub enum Ended {
         report: String,
     },
     /// Its WebAssembly is no component.
-    #[error("compiling failed: {0}")]
+    #[error("failed to compile: {0}")]
     Compile(String),
     /// An import is not linked.
-    #[error("linking failed: {0}")]
+    #[error("failed to link: {0}")]
     Link(String),
     /// Its state is not made.
-    #[error("its state is not made: {0}")]
+    #[error("failed to create state: {0}")]
     State(String),
     /// The instance does not start.
-    #[error("instantiating failed: {0}")]
+    #[error("failed to instantiate: {0}")]
     Instantiate(String),
     /// An export does not resolve.
-    #[error("its exports do not resolve: {0}")]
+    #[error("failed to resolve exports: {0}")]
     Exports(String),
     /// The instance trapped, or its `wasi:cli/run` returned an error.
-    #[error("it trapped: {0}")]
+    #[error("trapped: {0}")]
     Trap(String),
 }
 

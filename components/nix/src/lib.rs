@@ -160,7 +160,7 @@ async fn serves(paths: &[StorePath]) -> std::result::Result<(), Error> {
     };
     let host: Name = setting(locket::schema::setting::HOST)?;
     let declaration = locket::declaration()
-        .ok_or_else(|| locket::schema::Error::Retry("no declaration is held".into()))?;
+        .ok_or_else(|| locket::schema::Error::Retry("no declaration".into()))?;
     let built = build::making(&declaration, &host, path);
     let last = match built {
         Some(built) => Topic::<Build>::new().get(&built.derivation.path).await?,
@@ -178,7 +178,7 @@ fn answered(error: nix_store::Error) -> Error {
 
 /// Returns the end of an export whose program's end was not written.
 fn cut() -> std::result::Result<(), Error> {
-    Err(locket::schema::Error::Retry("the export ended unfinished".into()).into())
+    Err(locket::schema::Error::Retry("export ended early".into()).into())
 }
 
 /// Returns `paths` as store paths.

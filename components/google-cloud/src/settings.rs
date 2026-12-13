@@ -105,7 +105,7 @@ impl FromStr for Zone {
     fn from_str(text: &str) -> Result<Zone> {
         let refused = || {
             Error::Reject(format!(
-                "expected a zone, `<region>-<letter>` as `us-central1-a`, found `{text}`"
+                "expected a zone such as `us-central1-a`, found `{text}`"
             ))
         };
         let (region, letter) = text.rsplit_once('-').ok_or_else(refused)?;
@@ -169,15 +169,15 @@ impl Schedule {
         let hours = every.as_hours();
         if !(hours > 0 && DAY % hours == 0 && every == SignedDuration::from_hours(hours)) {
             return Err(Error::Reject(format!(
-                "expected snapshots every whole number of hours that divides a day, or a day, \
-                 found every `{every:#}`"
+                "expected `every` to be a whole number of hours that divides a day, or a day, \
+                 found `{every:#}`"
             )));
         }
         let days = keep.as_hours() / DAY;
         let whole = keep == SignedDuration::from_hours(days * DAY);
         if !(days > 0 && whole && u32::try_from(days).is_ok()) {
             return Err(Error::Reject(format!(
-                "expected snapshots kept a whole number of days, found keep `{keep:#}`"
+                "expected `keep` to be a whole number of days, found `{keep:#}`"
             )));
         }
         Ok(Schedule { every, keep })
@@ -202,7 +202,7 @@ impl Schedule {
 fn period(what: &str, text: &str) -> Result<SignedDuration> {
     let refused = || {
         Error::Reject(format!(
-            "expected `{what}` a period, as `1d`, found `{text}`"
+            "expected `{what}` to be a period such as `1d`, found `{text}`"
         ))
     };
     let span: Span = text.parse().map_err(|_| refused())?;

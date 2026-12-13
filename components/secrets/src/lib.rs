@@ -50,7 +50,7 @@ pub(crate) fn tokens(setting: &str) -> Result<Vec<(String, String)>> {
         .filter(|line| !line.trim().is_empty())
         .map(|line| {
             let (path, audience) = line.trim().split_once(' ').ok_or_else(|| {
-                Error::Reject(format!("`{line}` is no token's path and audience"))
+                Error::Reject(format!("expected `<path> <audience>`, found `{line}`"))
             })?;
             file(path)?;
             Ok((path.to_owned(), audience.trim().to_owned()))
@@ -105,7 +105,9 @@ fn file(name: &str) -> Result<()> {
     if name.split('/').all(plain) {
         Ok(())
     } else {
-        Err(Error::Reject(format!("setting `{name}` names no file")))
+        Err(Error::Reject(format!(
+            "setting `{name}` does not name a file"
+        )))
     }
 }
 
@@ -177,7 +179,9 @@ fn directory() -> Result<Descriptor> {
     let mut granted = preopens::get_directories().into_iter();
     match (granted.next(), granted.next()) {
         (Some((directory, _)), None) => Ok(directory),
-        _ => Err(Error::Reject("granted no one directory".into())),
+        _ => Err(Error::Reject(
+            "expected exactly one granted directory".into(),
+        )),
     }
 }
 
@@ -273,7 +277,7 @@ async fn write(directory: &Descriptor, name: &str, content: &[u8]) -> Result<()>
     let (whole, done) = futures::join!(fed, async { done.await });
     done.map_err(failed)?;
     if !whole {
-        return Err(Error::Retry(format!("`{name}` was not written whole")));
+        return Err(Error::Retry(format!("`{name}` was not fully written")));
     }
     drop(file);
     directory

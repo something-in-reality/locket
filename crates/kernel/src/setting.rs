@@ -16,7 +16,7 @@ use crate::inner::Identity;
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
     /// A sealed setting does not open under this host's seed.
-    #[error("setting `{setting}` does not open")]
+    #[error("failed to decrypt setting `{setting}`")]
     Open {
         setting: String,
         #[source]

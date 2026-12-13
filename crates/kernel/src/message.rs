@@ -13,7 +13,7 @@ use crate::Message;
 /// Returns [`Error::Reject`] where the value does not encode.
 pub(crate) fn encode<T: Serialize>(message: Message<T>) -> Result<Message> {
     let value = postcard::to_stdvec(&message.value)
-        .map_err(|error| Error::Reject(format!("the values do not encode: {error}")))?;
+        .map_err(|error| Error::Reject(format!("failed to encode values: {error}")))?;
     Ok(Message {
         value,
         streams: message.streams,

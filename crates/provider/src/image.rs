@@ -85,7 +85,7 @@ impl<S: Source> Image<S> {
         };
         while image.input.len() < HEADER && image.fill().await? {}
         if image.input.is_empty() {
-            return Err(Error::Reject("the request carries no image".into()));
+            return Err(Error::Reject("request has no image".into()));
         }
         let mut header = image.input.as_slice();
         if let Err(error) = image.decoder.init(&mut header) {
@@ -93,7 +93,7 @@ impl<S: Source> Image<S> {
         }
         image.at = image.input.len() - header.len();
         if image.size() == 0 {
-            return Err(Error::Reject("the image states no size of its disk".into()));
+            return Err(Error::Reject("image does not specify its disk size".into()));
         }
         Ok(image)
     }
@@ -132,7 +132,7 @@ impl<S: Source> Image<S> {
             while self.input.len() - self.at < BLOCK && self.fill().await? {}
             let mut block = &self.input[self.at..];
             if block.is_empty() {
-                return Err(Error::Reject("the image ends inside its frame".into()));
+                return Err(Error::Reject("image is truncated".into()));
             }
             let decoded = self
                 .decoder
@@ -161,7 +161,7 @@ impl<S: Source> Image<S> {
     /// Returns the error of an image that holds other than the bytes its frame states.
     fn sized(&self) -> Error {
         Error::Reject(format!(
-            "the image holds other than the {} bytes its frame states",
+            "image size does not match the {} bytes in its header",
             self.size()
         ))
     }
@@ -169,5 +169,5 @@ impl<S: Source> Image<S> {
 
 /// Returns the error of an image whose frame is invalid.
 fn invalid(error: impl std::fmt::Display) -> Error {
-    Error::Reject(format!("the image is invalid: {error}"))
+    Error::Reject(format!("invalid image: {error}"))
 }

@@ -136,7 +136,7 @@ pub(crate) async fn serve(
     });
     if !name.as_deref().is_some_and(&admits) {
         return Err(schema::Error::Reject(format!(
-            "a request for `{}` is not admitted",
+            "request for `{}` not admitted",
             name.unwrap_or_default()
         )));
     }
@@ -220,7 +220,7 @@ pub(crate) fn unreachable(error: schema::Error) -> Error {
             Error::DestinationUnavailable
         }
         schema::Error::Reject(reason) => {
-            tracing::debug!("routing refused: {reason}");
+            tracing::debug!("routing rejected: {reason}");
             Error::DestinationNotFound
         }
     }
@@ -404,7 +404,7 @@ pub(crate) async fn fetch(
     let (response, io) = send(internet, request, None).await?;
     tokio::spawn(async move {
         if let Err(error) = io.await {
-            tracing::debug!("a request's I/O failed: {error}");
+            tracing::debug!("request I/O failed: {error}");
         }
     });
     Ok(response)

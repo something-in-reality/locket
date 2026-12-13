@@ -132,16 +132,16 @@ fn why(state: &kernel::State) -> String {
 #[derive(Debug, thiserror::Error)]
 enum Ended {
     /// The kernel stopped.
-    #[error("the kernel stopped")]
+    #[error("kernel stopped")]
     Stopped,
     /// The component is native, and is not loaded.
-    #[error("a native component is not loaded")]
+    #[error("native component not loaded")]
     Native,
     /// The component is of the release, and the kernel has none.
-    #[error("the kernel has no release")]
+    #[error("kernel has no release")]
     Unreleased,
     /// Its WebAssembly's file does not read.
-    #[error("reading `{}` failed", file.display())]
+    #[error("failed to read `{}`", file.display())]
     Read {
         /// The file.
         file: PathBuf,
@@ -150,22 +150,22 @@ enum Ended {
         source: io::Error,
     },
     /// Its WebAssembly is no component.
-    #[error("compiling failed")]
+    #[error("failed to compile")]
     Compile(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// An import is not linked.
-    #[error("linking failed")]
+    #[error("failed to link")]
     Link(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// Its state is not made.
-    #[error("its state is not made")]
+    #[error("failed to create state")]
     State(#[from] state::Error),
     /// The instance does not start.
-    #[error("instantiating failed")]
+    #[error("failed to instantiate")]
     Instantiate(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// An export does not resolve.
-    #[error("its exports do not resolve")]
+    #[error("failed to resolve exports")]
     Exports(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The instance trapped, or its `wasi:cli/run` returned an error.
-    #[error("it trapped")]
+    #[error("trapped")]
     Trap(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 

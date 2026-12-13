@@ -42,7 +42,7 @@ const WAITS: ExponentialBuilder = ExponentialBuilder::new()
 pub(crate) fn handle(inner: &Inner, request: &Head, message: Message) -> Result<Message> {
     if request.interface != Declare::INTERFACE {
         return Err(Error::Reject(format!(
-            "`kernel` handles no `{}`",
+            "`kernel` does not handle `{}`",
             request.interface
         )));
     }
@@ -55,7 +55,9 @@ pub(crate) fn handle(inner: &Inner, request: &Head, message: Message) -> Result<
             message::encode(Message::from(addresses))
         }
         Declared::FUNCTION => message::encode(Message::from(inner.kept())),
-        function => Err(Error::Reject(format!("`kernel` has no `{function}`"))),
+        function => Err(Error::Reject(format!(
+            "`kernel` has no function `{function}`"
+        ))),
     }
 }
 
@@ -82,7 +84,7 @@ pub(crate) async fn read(
         let mut newest = match subscribed {
             Ok(newest) => Some(newest),
             Err(error) => {
-                tracing::debug!("reading the declaration failed: {error}");
+                tracing::debug!("failed to read the declaration: {error}");
                 None
             }
         };
@@ -101,7 +103,7 @@ pub(crate) async fn read(
                     apply(&inner, event);
                 }
                 Some(Ok(Item::Bookmark(_))) => {}
-                Some(Err(error)) => tracing::debug!("reading the declaration failed: {error}"),
+                Some(Err(error)) => tracing::debug!("failed to read the declaration: {error}"),
                 None => break,
             }
         }
@@ -123,7 +125,7 @@ fn apply(inner: &Weak<Inner>, event: Record) {
         && let Some(inner) = inner.upgrade()
         && let Err(error) = inner.declare(signed)
     {
-        tracing::debug!("the declaration published does not apply: {error}");
+        tracing::debug!("failed to apply the published declaration: {error}");
     }
 }
 
@@ -165,7 +167,7 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, log
                     waits = WAITS.build();
                 }
                 Err(error) => {
-                    tracing::debug!("publishing the status failed: {error}");
+                    tracing::debug!("failed to publish status: {error}");
                     retry = Some(waits.next().expect("the waits are without end"));
                 }
             }
@@ -182,7 +184,7 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, log
             Some(_) = readdressed.next() => {}
             Ok(()) = store.changed() => {}
             folded = follow(&statuses, &host, &mut logged) => if let Err(error) = folded {
-                tracing::debug!("reading the status failed: {error}");
+                tracing::debug!("failed to read status: {error}");
                 let wait = waits.next().expect("the waits are without end");
                 tokio::time::sleep(wait).await;
                 logged = None;
@@ -238,7 +240,7 @@ pub(crate) async fn publish_diagnostics(mut lines: mpsc::Receiver<Diagnostic>, l
     let diagnostics = log.topic::<Diagnostic>();
     while let Some(diagnostic) = lines.recv().await {
         if let Err(error) = diagnostics.publish(&diagnostic).await {
-            tracing::debug!("publishing a diagnostic failed: {error}");
+            tracing::debug!("failed to publish a diagnostic: {error}");
         }
     }
 }

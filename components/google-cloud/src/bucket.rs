@@ -42,7 +42,7 @@ pub(crate) fn stated(
 ) -> Result<Stored> {
     let buckets = buckets.ok_or_else(|| {
         Error::Reject(format!(
-            "the file of project `{project}` states no `buckets` for bucket `{}` of `{}`",
+            "no `buckets` in project `{project}` for bucket `{}` of `{}`",
             bucket.name, bucket.host
         ))
     })?;
@@ -90,7 +90,7 @@ pub(crate) fn resource(bucket: &Stored) -> Resource {
 pub(crate) fn change(from: &Stored, to: &Stored) -> Result<Value> {
     if from.location != to.location {
         return Err(Error::Reject(format!(
-            "bucket `{}` keeps the location it was made in",
+            "cannot change the location of bucket `{}`",
             to.name
         )));
     }

@@ -266,7 +266,10 @@ impl Component {
                     };
                 }
                 Err(error) => {
-                    tracing::warn!("objects' store not made: {}", schema::Report::new(&error));
+                    tracing::warn!(
+                        "failed to create the object store: {}",
+                        schema::Report::new(&error)
+                    );
                 }
             }
         }
@@ -309,7 +312,7 @@ impl Component {
                 let chunks = self.shared.local(&object, (read.start, length)).await;
                 let Some(chunks) = chunks? else {
                     return Err(schema::Error::Retry(format!(
-                        "content {hash} is not held here"
+                        "content {hash} is not stored here"
                     )));
                 };
                 let pipe: BoxStream<'static, schema::Result<Bytes>> =
@@ -324,7 +327,9 @@ impl Component {
             Write::FUNCTION => {
                 let _: Write = schema::decode(&message.value)?;
                 let Some(pipe) = message.streams.into_iter().next() else {
-                    return Err(schema::Error::Reject("a write carries a stream".into()));
+                    return Err(schema::Error::Reject(
+                        "expected a stream with the write".into(),
+                    ));
                 };
                 let content = pipe.map(|chunk| chunk.map_err(io::Error::other)).boxed();
                 let object = self.shared.keep(content).await?;
@@ -334,7 +339,7 @@ impl Component {
                 ))))
             }
             function => Err(schema::Error::Reject(format!(
-                "`object` handles no `{function}`"
+                "`object` has no function `{function}`"
             ))),
         }
     }

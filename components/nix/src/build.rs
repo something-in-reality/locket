@@ -57,9 +57,9 @@ pub(crate) fn next<'a>(
 pub(crate) fn answer(act: &Act<'_>, path: &StorePath) -> locket::schema::Error {
     use locket::schema::Error::{Reject, Retry};
     match act {
-        Act::Unmade => Reject(format!("`{path}` is not held")),
-        Act::Failed(error) => Reject(format!("`{path}` failed to build: {error}")),
-        Act::Begin | Act::Resume => Retry(format!("`{path}` is being built")),
+        Act::Unmade => Reject(format!("`{path}` is not in the declaration")),
+        Act::Failed(error) => Reject(format!("failed to build `{path}`: {error}")),
+        Act::Begin | Act::Resume => Retry(format!("`{path}` is still building")),
     }
 }
 

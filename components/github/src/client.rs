@@ -87,7 +87,7 @@ impl Client {
         let answer = answer.success(wire::reason)?;
         if answer.body.is_empty() {
             return serde_json::from_value(Value::Null)
-                .map_err(|_| Error::Reject(format!("{} answered no body", answer.host)));
+                .map_err(|_| Error::Reject(format!("empty response body from {}", answer.host)));
         }
         answer.json()
     }

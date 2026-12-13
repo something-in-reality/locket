@@ -49,7 +49,7 @@ impl Owner {
     async fn owner(&self) -> Result<wire::User> {
         let login = &self.login;
         let owner = self.client.find(&format!("users/{login}")).await?;
-        owner.ok_or_else(|| Error::Reject(format!("GitHub holds no owner `{login}`")))
+        owner.ok_or_else(|| Error::Reject(format!("no GitHub owner `{login}`")))
     }
 
     /// Returns the members of the organization, listed by role, and each of `stated` the lists
@@ -93,7 +93,7 @@ impl Owner {
         let token: wire::User = self.client.call(Method::GET, "user", None).await?;
         if !token.login.eq_ignore_ascii_case(login) {
             return Err(Error::Reject(format!(
-                "the token of `{}` lists no repositories of the user `{login}`",
+                "token of `{}` has no access to repositories of user `{login}`",
                 token.login
             )));
         }
@@ -172,7 +172,9 @@ impl Owner {
         match to.kind.as_str() {
             ORGANIZATION => {
                 let from = from.ok_or_else(|| {
-                    Error::Reject(format!("organization `{login}` exists with its owner"))
+                    Error::Reject(format!(
+                        "organization `{login}` cannot be deleted while its owner exists"
+                    ))
                 })?;
                 let fields = Value::Object(changed(&from, &stated));
                 let route = format!("orgs/{login}");
@@ -204,10 +206,7 @@ impl Owner {
                 let answer: wire::Repository = self.client.call(Method::GET, &route, None).await?;
                 Ok(answer.state())
             }
-            kind => Err(Error::Reject(format!(
-                "GitHub holds no {kind} `{}`",
-                to.name
-            ))),
+            kind => Err(Error::Reject(format!("no GitHub {kind} `{}`", to.name))),
         }
     }
 }
@@ -252,7 +251,7 @@ impl Kind for Things {
             REPOSITORY => format!("repos/{}/{}", owner.login, thing.name),
             _ => {
                 return Err(Error::Reject(format!(
-                    "{} `{}` is not deleted",
+                    "{} `{}` cannot be deleted",
                     thing.kind, thing.name
                 )));
             }

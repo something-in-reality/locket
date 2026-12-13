@@ -108,9 +108,7 @@ impl Mac {
         let (part, disk) = (format!("{host}/{DISK}{PART}"), format!("{host}/{DISK}"));
         let file = create(&self.guests, &part).await?;
         let stamping = |error: std::io::Error| {
-            Error::Reject(format!(
-                "failed to write the credential of `{host}`: {error}"
-            ))
+            Error::Reject(format!("failed to write credential for `{host}`: {error}"))
         };
         let mut stamp = Stamp::new(&machine.credential);
         while let Some(bytes) = image.next().await? {
@@ -262,7 +260,7 @@ async fn write(file: &Descriptor, offset: u64, bytes: Vec<u8>) -> Result<()> {
     let (whole, done) = futures::join!(fed, async { done.await });
     done.map_err(|code| failed("write a guest's file", code))?;
     if !whole {
-        return Err(Error::Retry("a guest's file was not written whole".into()));
+        return Err(Error::Retry("guest file was not fully written".into()));
     }
     Ok(())
 }

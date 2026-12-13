@@ -91,7 +91,7 @@ impl Stamp {
             Some(esp) if self.taken >= esp.end => Ok(()),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "the disk ends before its ESP does",
+                "disk ends before its ESP",
             )),
         }
     }
@@ -243,7 +243,7 @@ impl Write for Blocks {
         if length == 0 && !buf.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::WriteZero,
-                "a write past the volume's end",
+                "write past the end of the volume",
             ));
         }
         self.put(self.position, &buf[..length]);
@@ -266,7 +266,7 @@ impl Seek for Blocks {
         self.position = position.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "a seek before the volume's start",
+                "seek before the start of the volume",
             )
         })?;
         Ok(self.position)

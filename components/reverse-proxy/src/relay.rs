@@ -147,7 +147,7 @@ async fn replace(directory: &Descriptor, name: &str, bytes: Vec<u8>) -> Result<(
     let (whole, done) = futures::join!(fed, async { done.await });
     done.map_err(writing)?;
     if !whole {
-        return Err(locket::schema::Error::Retry(format!("`{name}` was not written whole")).into());
+        return Err(locket::schema::Error::Retry(format!("`{name}` was not fully written")).into());
     }
     directory
         .rename_at(part, directory, name.to_owned())

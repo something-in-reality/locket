@@ -32,13 +32,13 @@ pub enum Error {
     #[error("invalid key: expected 64 hex characters")]
     Hex,
     /// The words are not a root key.
-    #[error("invalid words for a key")]
+    #[error("invalid key words")]
     Mnemonic(#[from] Mnemonic),
     /// The sealed bytes fail authentication under this seed and associated data.
-    #[error("failed to open sealed bytes")]
+    #[error("failed to decrypt sealed data")]
     Open,
     /// The signature is not the key's over the message.
-    #[error("failed to verify the signature")]
+    #[error("failed to verify signature")]
     Signature,
     /// Another version of locket wrote the bytes.
     #[error("unsupported version {found} of {format}: expected {expected}")]
@@ -52,7 +52,7 @@ pub enum Error {
     },
     /// The credential is another level's: a component's read as a host's, or a host's as a
     /// component's.
-    #[error("credential of level `{found}`, expected `{expected}`")]
+    #[error("expected a `{expected}` credential, found `{found}`")]
     Level {
         /// The level the credential is of.
         found: String,
@@ -76,18 +76,18 @@ pub enum Error {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Mnemonic {
     /// A key is 24 words.
-    #[error("{found} words, expected 24")]
+    #[error("expected 24 words, found {found}")]
     Count {
         /// The words given.
         found: usize,
     },
     /// A word is not on the BIP-39 English list.
-    #[error("word {position} is not on the list")]
+    #[error("word {position} is not in the BIP-39 English word list")]
     Unknown {
         /// The word's place among the words, from 1.
         position: usize,
     },
     /// The last word does not match the others: a word is mistyped or out of place.
-    #[error("the words fail their checksum")]
+    #[error("checksum mismatch: a word is mistyped or out of order")]
     Checksum,
 }

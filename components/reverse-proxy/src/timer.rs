@@ -67,7 +67,7 @@ impl Drop for Alarm {
 
 /// A deadline that passed.
 #[derive(Debug, thiserror::Error)]
-#[error("deadline of {0:?} passed")]
+#[error("timed out after {0:?}")]
 pub(crate) struct Elapsed(pub(crate) Duration);
 
 /// Returns what `future` returns, where it returns within `duration`.

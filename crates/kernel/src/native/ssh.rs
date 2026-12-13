@@ -26,13 +26,13 @@ pub(crate) fn open(
 ) -> Result<Message> {
     if request.interface != Open::INTERFACE || request.function != Open::FUNCTION {
         return Err(Error::Reject(format!(
-            "`ssh` handles no `{}/{}`",
+            "`ssh` does not handle `{}/{}`",
             request.interface, request.function
         )));
     }
     let opened = message::decode::<Open>(message)?;
     let input = opened.streams.into_iter().next();
-    let input = input.ok_or_else(|| Error::Reject("a session carries a stream".into()))?;
+    let input = input.ok_or_else(|| Error::Reject("expected a stream with the session".into()))?;
     let command = Command {
         program: ::ssh::sshd().display().to_string(),
         arguments: server.arguments(),

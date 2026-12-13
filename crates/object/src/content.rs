@@ -159,7 +159,7 @@ impl Shared {
         let Some(pipe) = answered.streams.into_iter().next() else {
             return Err(Error::Remote {
                 host: host.clone(),
-                source: schema::Error::Reject("a read answers a stream".into()),
+                source: schema::Error::Reject("expected a stream in the read response".into()),
             });
         };
         if length == 0 {

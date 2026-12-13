@@ -60,8 +60,10 @@ pub(crate) async fn handle(
         }
         native::SSH => match &natives.ssh {
             Some(server) => ssh::open(server, &*natives.proc, principal, request, message),
-            None => Err(Error::Reject("this kernel runs no `ssh`".into())),
+            None => Err(Error::Reject("`ssh` is not running on this kernel".into())),
         },
-        target => Err(Error::Reject(format!("`{target}` handles no requests"))),
+        target => Err(Error::Reject(format!(
+            "`{target}` does not handle requests"
+        ))),
     }
 }

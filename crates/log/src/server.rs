@@ -534,12 +534,12 @@ impl Inner {
                 encode(&Err::<(), _>(refused))
             }
             unread => {
-                tracing::debug!(%from, ?unread, "log request unread");
+                tracing::debug!(%from, ?unread, "failed to read log request");
                 return;
             }
         };
         if let Err(error) = answers.send(answer.as_slice()).await {
-            tracing::debug!(%from, error = %error, "log answer unsent");
+            tracing::debug!(%from, error = %error, "failed to send log response");
         }
     }
 
@@ -574,7 +574,8 @@ impl Inner {
                 self.operate(&author, puts, true).await
             }
             Ok(Request::Append { author, .. }) => {
-                let refused = Failure::Rejected(format!("{from} may not ask as {author}"));
+                let refused =
+                    Failure::Rejected(format!("permission denied: {from} cannot act as {author}"));
                 encode(&Err::<(), _>(refused))
             }
             Ok(Request::Forward { author, puts }) => match self.store_host(from) {

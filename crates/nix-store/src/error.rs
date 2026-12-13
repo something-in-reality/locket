@@ -23,7 +23,7 @@ pub enum Error {
     },
     /// The host's store did not take what it fetches: a substitution or an import failed. A
     /// fetch changes nothing the host runs, so it is taken again.
-    #[error("not fetched")]
+    #[error("failed to fetch")]
     Fetch(#[source] Box<Error>),
 }
 

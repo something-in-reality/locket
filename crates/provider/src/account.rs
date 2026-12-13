@@ -25,7 +25,7 @@ pub fn resource(kind: &str, name: &str, value: &Value) -> Resource {
 pub fn state(resource: &Resource) -> Result<Value> {
     serde_json::from_str(&resource.state).map_err(|_| {
         Error::Reject(format!(
-            "the state of {} `{}` is no JSON",
+            "state of {} `{}` is not valid JSON",
             resource.kind, resource.name
         ))
     })

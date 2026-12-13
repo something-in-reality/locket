@@ -167,7 +167,7 @@ async fn request<T: Send + 'static>(
                     results[0] = Val::Result(Ok(ok));
                     return Ok(());
                 }
-                Err(error) => Error::Reject(format!("the response does not decode: {error}")),
+                Err(error) => Error::Reject(format!("failed to decode response: {error}")),
             }
         }
         Err(error) => error,
@@ -212,13 +212,13 @@ pub(crate) async fn serve<T: Send + 'static>(
     let params = match params {
         Ok(params) => params,
         Err(error) => {
-            let error = Error::Reject(format!("the request does not decode: {error}"));
+            let error = Error::Reject(format!("failed to decode request: {error}"));
             return Ok(Err(error));
         }
     };
     let results: Vec<Type> = ty.results().collect();
     let [Type::Result(answer)] = results.as_slice() else {
-        let refused = Error::Reject("the function answers other than one `result`".into());
+        let refused = Error::Reject("expected the function to return one `result`".into());
         return Ok(Err(refused));
     };
     let mut values = vec![Val::Bool(false)];
@@ -256,6 +256,6 @@ fn failed(error: Option<&Val>) -> Error {
                 _ => Error::Reject(reason),
             }
         }
-        other => Error::Reject(format!("the function failed: {other:?}")),
+        other => Error::Reject(format!("function failed: {other:?}")),
     }
 }

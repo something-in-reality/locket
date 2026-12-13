@@ -30,7 +30,7 @@ pub enum Error {
         source: Arc<iroh::endpoint::ConnectError>,
     },
     /// A connection to a peer was not made within its bound.
-    #[error("no connection to `{peer}` within {bound:?}")]
+    #[error("timed out connecting to `{peer}` after {bound:?}")]
     TimedOut {
         /// The peer.
         peer: EndpointId,
@@ -50,16 +50,16 @@ pub enum Error {
         peer: EndpointId,
     },
     /// The connection, or a stream of it, was cut before its end.
-    #[error("the connection was cut")]
+    #[error("connection lost")]
     Cut(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// A message's bytes, its streams, or a chunk of a stream, are past their limit.
-    #[error("past the limit of {limit} bytes or streams")]
+    #[error("exceeded the limit of {limit} bytes or streams")]
     Limit {
         /// The limit.
         limit: usize,
     },
     /// The bytes a peer sent are not a frame of a message.
-    #[error("the bytes are no frame")]
+    #[error("invalid frame")]
     Decode(#[source] postcard::Error),
 }
 

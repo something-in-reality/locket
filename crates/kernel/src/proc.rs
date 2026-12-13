@@ -225,7 +225,10 @@ fn run<T>(
 ) -> wasmtime::Result<Ran> {
     if !granted.programs.contains(&command.program) {
         stdin.close_with(accessor)?;
-        let refused = format!("program `{}` is not granted", command.program);
+        let refused = format!(
+            "permission denied: program `{}` is not granted",
+            command.program
+        );
         return Ok(Err(Failed::Reject(refused)));
     }
     let program = command.program.clone();

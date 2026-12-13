@@ -13,7 +13,7 @@ pub enum Error {
     #[error("host key differs from the derived key")]
     HostKey,
     /// The host refused the user key for the user.
-    #[error("user `{user}` refused")]
+    #[error("authentication rejected for user `{user}`")]
     Refused {
         /// The user.
         user: String,
@@ -28,7 +28,7 @@ pub enum Error {
     #[error("failed to read or write the terminal")]
     Terminal(#[source] std::io::Error),
     /// A command word holds a NUL byte, which no shell word can.
-    #[error("invalid command word")]
+    #[error("failed to quote command argument")]
     Quote(#[from] shlex::QuoteError),
 }
 

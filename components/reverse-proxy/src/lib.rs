@@ -99,7 +99,7 @@ const RELAY_KEY: &str = "relay-key.pem";
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
     /// The host is no longer an edge.
-    #[error("no longer an edge")]
+    #[error("host is no longer an edge")]
     Unedged,
     /// A request of locket failed: a setting, the log, or the declaration.
     #[error(transparent)]
@@ -116,7 +116,7 @@ pub(crate) enum Error {
     /// A client ended its own connection: it ended or reset it, sent what is no ClientHello, TLS
     /// or HTTP, presented a name the edge does not serve, or let a deadline pass; or a connection
     /// carried to a module's port ended, at either end, once both were connected.
-    #[error("connection ended by its client")]
+    #[error("client closed the connection")]
     Client(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// A connection failed by the edge or its upstream: a module's port or another host
     /// unreachable or refusing, the handler's response, a key that does not sign in a handshake,
@@ -124,10 +124,10 @@ pub(crate) enum Error {
     #[error("connection failed")]
     Connection(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The server's TLS cannot be configured, or a certificate chain is not PEM.
-    #[error("TLS unavailable")]
+    #[error("TLS error")]
     Tls(#[from] rustls::Error),
     /// A key does not sign for a certificate.
-    #[error("certificate refused")]
+    #[error("certificate rejected")]
     Unsigned(#[source] rustls::Error),
     /// A step of an order failed: the directory, the challenge, the request, its deadline.
     #[error("{step} failed")]
@@ -139,7 +139,7 @@ pub(crate) enum Error {
         source: Box<dyn std::error::Error + Send + Sync>,
     },
     /// Another edge took the name of an order of this edge's, whose lease ended.
-    #[error("the order of {0} was taken by another edge")]
+    #[error("another edge took the order for {0}")]
     Taken(Hostname),
 }
 

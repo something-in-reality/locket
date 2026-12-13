@@ -10,7 +10,7 @@ use schema::{Name, TopicName, Transient};
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The component's grant does not let it use the container as `mode`.
-    #[error("`{container}` is not granted to {mode}")]
+    #[error("permission denied: cannot {mode} `{container}`")]
     PermissionDenied {
         /// The container, as the component named it.
         container: String,
@@ -26,7 +26,7 @@ pub enum Error {
         name: String,
     },
     /// An object moved changed since it was read; nothing moved.
-    #[error("object `{name}` of `{container}` changed while it was moved")]
+    #[error("object `{name}` in `{container}` changed during the move")]
     Precondition {
         /// The container.
         container: TopicName,
@@ -34,7 +34,7 @@ pub enum Error {
         name: String,
     },
     /// A written value ended before it was whole.
-    #[error("the content ended before it was whole")]
+    #[error("content ended early")]
     Incomplete(#[source] io::Error),
     /// Content read is not the content its hash names.
     #[error("content {0} does not match its hash")]
@@ -48,7 +48,7 @@ pub enum Error {
         tried: Vec<(Name, schema::Error)>,
     },
     /// A request to another host's `object` failed, or was refused.
-    #[error("`object` of `{host}` failed")]
+    #[error("object store on `{host}` failed")]
     Remote {
         /// The host.
         host: Name,
@@ -57,13 +57,13 @@ pub enum Error {
         source: schema::Error,
     },
     /// The store failed.
-    #[error("the store failed")]
+    #[error("object store error")]
     Store(#[source] object_store::Error),
     /// The log failed, or refused.
-    #[error("the log failed")]
+    #[error("log error")]
     Log(#[source] log::Error),
     /// An event of a container holds no object.
-    #[error("an object's event does not decode")]
+    #[error("failed to decode object event")]
     Decode(#[source] postcard::Error),
     /// The kernel holds no declaration, or none that states a host of the role `object`.
     #[error("no declaration")]

@@ -23,7 +23,7 @@ pub fn request(method: Method, uri: &str, token: &str, body: Bytes) -> Result<Re
     request
         .header(header::AUTHORIZATION, format!("Bearer {token}"))
         .body(body)
-        .map_err(|_| Error::Reject(format!("invalid request of `{uri}`")))
+        .map_err(|_| Error::Reject(format!("invalid request to `{uri}`")))
 }
 
 /// Returns `value` as a JSON body.
@@ -116,7 +116,11 @@ impl Answer {
     ///
     /// [`Error::Reject`] where the body is not.
     pub fn json<T: DeserializeOwned>(&self) -> Result<T> {
-        serde_json::from_slice(&self.body)
-            .map_err(|error| Error::Reject(format!("undecodable answer of {}: {error}", self.host)))
+        serde_json::from_slice(&self.body).map_err(|error| {
+            Error::Reject(format!(
+                "failed to decode response from {}: {error}",
+                self.host
+            ))
+        })
     }
 }

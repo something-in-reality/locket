@@ -174,16 +174,16 @@ struct Exchanged {
 #[derive(Debug, thiserror::Error)]
 enum Refused {
     /// The request was not answered.
-    #[error("the token exchange failed")]
+    #[error("token exchange failed")]
     Sent(#[source] HttpError),
     /// The exchange answered a status other than success.
-    #[error("the token exchange answered {0}")]
+    #[error("token exchange returned {0}")]
     Status(http::StatusCode),
     /// The exchange's answer is not an access token.
-    #[error("the token exchange's answer does not decode")]
+    #[error("failed to decode token exchange response")]
     Decode(#[source] serde_json::Error),
     /// The kernel issues the host no token.
-    #[error("the host's token is not issued")]
+    #[error("failed to get the host's token")]
     Unissued(#[source] schema::Error),
 }
 

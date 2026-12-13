@@ -90,7 +90,7 @@ impl Signer {
     ///
     /// Returns [`Error::Reject`] where it has no issuer: the locket states no relay.
     pub(crate) fn token(&self, audience: &str) -> schema::Result<String> {
-        let unissued = || Error::Reject("the locket states no relay to issue tokens".into());
+        let unissued = || Error::Reject("no `relay` configured to issue tokens".into());
         let issuer = self.issuer.clone().ok_or_else(unissued)?;
         let issued = HostWallClock::now(&self.clock).as_secs();
         let claims = Claims::new(issuer, self.subject.clone(), audience.to_owned(), issued);
@@ -133,7 +133,7 @@ impl<T> served::HostWithStore<T> for Served {
                 .as_ref()
                 .is_none_or(|granted| granted.contains(&audience));
             if !granted {
-                let refused = format!("audience `{audience}` is not granted");
+                let refused = format!("permission denied: audience `{audience}` is not granted");
                 return Ok(Err(Failed::from(Error::Reject(refused))));
             }
             Ok(signer.token(&audience).map_err(Failed::from))
@@ -176,7 +176,7 @@ impl object::Kernel for Objects {
         let inner = self.inner.get().and_then(Weak::upgrade);
         let host = host.clone();
         Box::pin(async move {
-            let inner = inner.ok_or_else(|| Error::Retry("the kernel stopped".into()))?;
+            let inner = inner.ok_or_else(|| Error::Retry("kernel stopped".into()))?;
             let object = Name::from_static(native::OBJECT);
             let head = Head {
                 sender: object.clone(),

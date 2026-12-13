@@ -57,7 +57,7 @@ impl FromStr for SecretName {
         } else {
             Err(Error::Grammar(format!(
                 "invalid secret name `{text}`: expected lowercase letters, digits, dots, dashes \
-                 and underscores, from a letter or a digit"
+                 and underscores, starting with a letter or digit"
             )))
         }
     }
@@ -116,7 +116,7 @@ impl FromStr for UserName {
         } else {
             Err(Error::Grammar(format!(
                 "invalid user name `{text}`: expected lowercase letters, digits, underscores and \
-                 dashes, from a letter or an underscore, at most 32 characters"
+                 dashes, starting with a letter or underscore, at most 32 characters"
             )))
         }
     }

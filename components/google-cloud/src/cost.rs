@@ -180,7 +180,7 @@ fn micros(text: &str) -> Option<i64> {
 fn months(rows: Vec<Row>) -> Result<Vec<Month>> {
     let mut months: BTreeMap<(String, String), Vec<Charge>> = BTreeMap::new();
     for row in rows {
-        let invalid = |why: String| Error::Reject(format!("invalid row of the cost: {why}"));
+        let invalid = |why: String| Error::Reject(format!("invalid cost row: {why}"));
         let cells = <[_; 4]>::try_from(row.f)
             .map_err(|cells| invalid(format!("{} cells, not 4", cells.len())))?;
         let [month, service, currency, amount] = cells.map(|cell| cell.v.unwrap_or_default());
@@ -238,7 +238,7 @@ pub(crate) async fn cost(
     while !complete || page.is_some() {
         let job = job
             .as_ref()
-            .ok_or_else(|| Error::Reject("BigQuery answered a query with no job".into()))?;
+            .ok_or_else(|| Error::Reject("BigQuery returned no job for the query".into()))?;
         let mut url = url::Url::parse(&format!("{queries}/{}", job.job_id))
             .map_err(|_| Error::Reject(format!("invalid job `{}`", job.job_id)))?;
         {

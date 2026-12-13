@@ -67,13 +67,13 @@ pub trait Log {
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The subscription has ended: it yielded the failure that ended it.
-    #[error("the subscription has ended")]
+    #[error("subscription ended")]
     Ended,
     /// An append that stated no condition was answered with a conflict.
-    #[error("an unconditional append conflicted")]
+    #[error("unconditional append conflicted")]
     Conflict(Conflict),
     /// An event's value is not postcard of its topic's type.
-    #[error("an event is not its topic's type")]
+    #[error("event does not match its topic's type")]
     Decode(#[source] postcard::Error),
 }
 

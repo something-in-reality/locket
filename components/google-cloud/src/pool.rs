@@ -77,7 +77,7 @@ pub(crate) fn stated(buckets: &[Bucket], locket: &Locket) -> Result<Vec<Pool>> {
     };
     if let Some(other) = buckets.iter().find(|bucket| bucket.issuer != first.issuer) {
         return Err(Error::Reject(format!(
-            "buckets name the issuers `{}` and `{}`",
+            "buckets use different issuers: `{}` and `{}`",
             first.issuer, other.issuer
         )));
     }
@@ -95,11 +95,11 @@ pub(crate) fn stated(buckets: &[Bucket], locket: &Locket) -> Result<Vec<Pool>> {
 /// Returns the `kid` of the JWK `key`.
 fn kid(key: &str) -> Result<String> {
     let value: Value = serde_json::from_str(key)
-        .map_err(|error| Error::Reject(format!("a writer's key is no JWK: {error}")))?;
+        .map_err(|error| Error::Reject(format!("invalid JWK for a writer's key: {error}")))?;
     value["kid"]
         .as_str()
         .map(str::to_owned)
-        .ok_or_else(|| Error::Reject("a writer's key has no `kid`".to_owned()))
+        .ok_or_else(|| Error::Reject("missing `kid` in a writer's key".to_owned()))
 }
 
 /// A writer's binding to its bucket, as stated and as held: the bucket in Cloud Storage, and the
@@ -294,7 +294,7 @@ impl Bindings {
     async fn bind(project: &Project, bucket: &str, member: &str, held: bool) -> Result<()> {
         let mut policy = Bindings::policy(project, bucket)
             .await?
-            .ok_or_else(|| Error::Retry(format!("bucket `{bucket}` is not made yet")))?;
+            .ok_or_else(|| Error::Retry(format!("bucket `{bucket}` does not exist yet")))?;
         let bindings = policy["bindings"].as_array().cloned().unwrap_or_default();
         let mut bindings: Vec<Value> = bindings
             .into_iter()

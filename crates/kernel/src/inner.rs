@@ -319,7 +319,7 @@ impl Inner {
             && let Ok(signed) = schema::decode::<Signed>(&bytes)
             && let Err(error) = inner.declare(signed)
         {
-            tracing::warn!("the declaration kept does not apply: {error}");
+            tracing::warn!("failed to apply the stored declaration: {error}");
         }
         inner.run(inner.ruling());
         Ok((inner, published))
@@ -410,7 +410,7 @@ impl Inner {
         let declaration = Arc::new(declaration);
         let bytes = schema::encode(&signed);
         if let Err(error) = keep(&self.kept_file(), &bytes) {
-            tracing::warn!("keeping the declaration failed: {error}");
+            tracing::warn!("failed to store the declaration: {error}");
         }
         *self.kept.lock() = Some((signed, declaration.clone()));
         self.natives.log.apply(&declaration);
@@ -424,7 +424,7 @@ impl Inner {
     /// Returns the declaration `signed` holds, where the locket's key signed it.
     fn open(&self, signed: &Signed) -> Result<Declaration> {
         let declaration = signed.open(&self.identity.locket());
-        declaration.map_err(|error| Error::Reject(format!("no declaration of the locket: {error}")))
+        declaration.map_err(|error| Error::Reject(format!("invalid declaration: {error}")))
     }
 
     /// Returns what the kernel runs, and the addresses its endpoint holds.
@@ -543,7 +543,8 @@ impl Inner {
         message: Raw,
     ) -> Result<Raw> {
         let principal = self.principal(peer, &request.sender);
-        let principal = principal.ok_or_else(|| Error::Retry(format!("`{peer}` is no member")))?;
+        let principal =
+            principal.ok_or_else(|| Error::Retry(format!("`{peer}` is not a member")))?;
         self.deliver(principal, request, message).await
     }
 
@@ -581,7 +582,7 @@ impl Inner {
             return Err(undeclared());
         }
         Err(Error::Reject(format!(
-            "{principal} may not send `{interface}` to `{target}`"
+            "permission denied: {principal} cannot send `{interface}` to `{target}`"
         )))
     }
 
@@ -647,7 +648,7 @@ impl Inner {
     /// declaration admits it: a native component's handler, or an instance's export.
     async fn deliver(&self, principal: Principal, request: Head, message: Raw) -> Result<Raw> {
         if self.stopped.load(Ordering::SeqCst) {
-            return Err(Error::Retry("the kernel stopped".into()));
+            return Err(Error::Retry("kernel stopped".into()));
         }
         self.admit(&principal, &request)?;
         if self.native(&request.target) {

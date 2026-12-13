@@ -31,56 +31,54 @@ pub enum Error {
     #[error("{0}")]
     Grammar(String),
     /// A path of the files is of no file of the locket.
-    #[error("`{0}` is no file of a locket")]
+    #[error("unexpected file `{0}` in the locket's directory")]
     Unknown(String),
     /// The directory states both `locket.toml` and a chain, or neither.
-    #[error("expected `locket.toml` or a chain of `chain/<name>.toml`")]
+    #[error("expected either `locket.toml` or `chain/<name>.toml` files")]
     Lockets,
     /// `locket.toml` states no name, or a chain's file states one.
-    #[error(
-        "`{0}` names a locket the wrong way: `locket.toml` states its name, a chain's file is named by its stem"
-    )]
+    #[error("`{0}` names its locket incorrectly")]
     Named(String),
     /// The files state no locket of the name.
     #[error("no locket `{0}`")]
     NoLocket(Name),
     /// The files state several lockets, and none is named.
-    #[error("several lockets: {}", .0.iter().map(Name::as_str).collect::<Vec<_>>().join(", "))]
+    #[error("multiple lockets: {}", .0.iter().map(Name::as_str).collect::<Vec<_>>().join(", "))]
     Several(Vec<Name>),
     /// The locket states no host of the role `log`.
-    #[error("no host is of the role `log`")]
+    #[error("no host has the role `log`")]
     NoLogs,
     /// A host's platform has no builder, so its system is not built.
-    #[error("`{0}`'s platform has no builder")]
+    #[error("no builder for the platform of `{0}`")]
     Unbuildable(Name),
     /// The locket has apps, and no builder.
-    #[error("no host is a builder, so no app is built")]
+    #[error("apps are configured but no host has the role `builder`")]
     NoBuilder,
     /// An app is named as a component of locket's release, or as a native one.
-    #[error("`{0}` is a component of locket, which an app is not named as")]
+    #[error("app name `{0}` is reserved for a component of locket")]
     Reserved(Name),
     /// An app's `component.toml` states where it runs, which `locket.toml` states of an app.
-    #[error("`{0}`'s `component.toml` states `runs`, which `locket.toml` states of an app")]
+    #[error("unexpected key `runs` in `component.toml` of app `{0}`")]
     Runs(Name),
     /// A hostname is served twice: by two apps, two hosts' modules, or an app and a module.
-    #[error("the hostname `{0}` is served twice")]
+    #[error("hostname `{0}` is served more than once")]
     ServedTwice(Hostname),
     /// A module's hostname is served on a port, or the locket states a relay, and no host is an
     /// edge, which serves it.
-    #[error("`{0}` is served at the edge, and no host is an edge")]
+    #[error("hostname `{0}` needs an edge, but no host has the role `edge`")]
     Edgeless(Hostname),
     /// A module serves a name on port 80, which the edge's redirect to HTTPS holds.
-    #[error("`{0}` is served on port 80, which the edge's redirect holds")]
+    #[error("hostname `{0}` uses port 80, which is reserved for the HTTPS redirect")]
     Redirected(Hostname),
     /// A module states an address record of a name something serves, whose addresses are the
     /// edges'.
-    #[error("`{0}` is served, so its address records are the edges'")]
+    #[error("hostname `{0}` is served by the edge and cannot have its own address records")]
     Addressed(Hostname),
     /// A topic is stated twice: by two components, or by a component and locket itself.
-    #[error("the topic `{0}` is stated twice")]
+    #[error("topic `{0}` is defined more than once")]
     StatedTwice(TopicName),
     /// A component's grant names a setting that holds no value.
-    #[error("`{component}`'s grant names `{setting}`, which is not set")]
+    #[error("grant of `{component}` refers to unset setting `{setting}`")]
     Unset {
         /// The component.
         component: Name,
@@ -88,7 +86,7 @@ pub enum Error {
         setting: String,
     },
     /// A component's `sockets` grant names a setting that holds no port.
-    #[error("`{component}`'s grant names `{setting}`, which holds `{value}`, not a port")]
+    #[error("grant of `{component}` refers to setting `{setting}`, which is `{value}`, not a port")]
     Port {
         /// The component.
         component: Name,
@@ -98,7 +96,7 @@ pub enum Error {
         value: String,
     },
     /// A component states a setting the kernel gives.
-    #[error("`{component}` states `{setting}`, which locket sets")]
+    #[error("`{component}` sets `{setting}`, which is reserved for locket")]
     Settled {
         /// The component.
         component: Name,
@@ -106,9 +104,7 @@ pub enum Error {
         setting: String,
     },
     /// A unit of a host reads a sealed file no part of the host holds.
-    #[error(
-        "`{host}` reads `{secret}`, which no part of it holds: seal `modules/<module>/<part>/secrets/{secret}.secret`"
-    )]
+    #[error("secret `{secret}` read by `{host}` not found in any of its modules")]
     Unsealed {
         /// The host.
         host: Name,
@@ -116,7 +112,7 @@ pub enum Error {
         secret: SecretName,
     },
     /// A host reads a secret several of the files it may be read from hold.
-    #[error("`{host}` reads `{secret}`, which several files hold: {}", .files.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))]
+    #[error("secret `{secret}` read by `{host}` is in more than one file: {}", .files.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))]
     SealedTwice {
         /// The host.
         host: Name,
@@ -126,13 +122,13 @@ pub enum Error {
         files: Vec<SecretFile>,
     },
     /// A host reads sealed files, and no component on it places them.
-    #[error("`{0}` reads sealed files, and no component on it places them")]
+    #[error("`{0}` reads secrets but runs no component that writes them")]
     Unopened(Name),
     /// A host has no credential in what exists.
-    #[error("`{0}` has no key")]
+    #[error("no credential for `{0}`")]
     Unkeyed(Name),
     /// A host states a bucket twice: in `locket.buckets` and as its `objects`.
-    #[error("`{host}` states the bucket `{bucket}` twice")]
+    #[error("bucket `{bucket}` is configured twice on `{host}`")]
     BucketTwice {
         /// The host.
         host: Name,
@@ -140,13 +136,11 @@ pub enum Error {
         bucket: String,
     },
     /// A host writes a bucket, and the locket states no relay, which issues its writers' tokens.
-    #[error("`{0}` writes a bucket, and the locket states no relay to issue its tokens")]
+    #[error("`{0}` writes to a bucket, but the locket has no `relay` to issue its tokens")]
     Unissued(Name),
     /// A host's machine is made by a vendor no component provides: none runs where the files
     /// state an account of it.
-    #[error(
-        "`{host}`'s machine is made by `{vendor}`, which no account under `accounts/{vendor}/` provides"
-    )]
+    #[error("no account for `{vendor}`, the machine provider of `{host}`")]
     Unprovided {
         /// The host.
         host: Name,
@@ -155,9 +149,7 @@ pub enum Error {
     },
     /// A host's machine names an account that is no file under `accounts/<vendor>/` and no host
     /// of its locket.
-    #[error(
-        "`{host}`'s machine is made in `{account}`, which is no file `accounts/{vendor}/{account}.toml` and no host"
-    )]
+    #[error("unknown account `{account}` for the machine of `{host}`")]
     Unaccounted {
         /// The host.
         host: Name,
@@ -168,14 +160,14 @@ pub enum Error {
     },
     /// A DNS name's records go to no zone: no account of a vendor that publishes names is a
     /// suffix of it.
-    #[error("no zone holds `{0}`: state its zone under `accounts/<vendor>/`")]
+    #[error("no DNS zone for `{0}`")]
     Unzoned(Hostname),
     /// A name points at no host with a public address, and at none whose addresses are awaited.
-    #[error("`{0}` points at no host with a public address")]
+    #[error("hostname `{0}` points at no host with a public address")]
     Unaddressed(Hostname),
     /// A WebAssembly component imports an interface of a package that no component, or
     /// several, export.
-    #[error("`{component}` imports `{interface}`, which no one component exports")]
+    #[error("`{component}` imports `{interface}`, but no single component exports it")]
     Unrouted {
         /// The component.
         component: Name,
@@ -183,7 +175,7 @@ pub enum Error {
         interface: String,
     },
     /// A component runs on a host the locket does not state.
-    #[error("`{component}` runs on `{host}`, which is no host")]
+    #[error("`{component}` is placed on unknown host `{host}`")]
     UnknownHost {
         /// The component.
         component: Name,
@@ -191,11 +183,38 @@ pub enum Error {
         host: Name,
     },
     /// A component is granted a topic or a container the declaration does not state.
-    #[error("`{component}` is granted `{topic}`, which is no topic")]
+    #[error("`{component}` is granted unknown topic `{topic}`")]
     UnknownTopic {
         /// The component.
         component: Name,
         /// The topic.
         topic: TopicName,
     },
+}
+
+impl Error {
+    /// Returns a suggestion for fixing the files, printed after the error as `help:`.
+    #[must_use]
+    pub fn help(&self) -> Option<String> {
+        match self {
+            Error::Named(_) => Some(
+                "`locket.toml` sets `name` under `[locket]`; a chain file is named by its file stem"
+                    .to_owned(),
+            ),
+            Error::Several(_) => Some("name the locket on the command line".to_owned()),
+            Error::Unsealed { secret, .. } => Some(format!(
+                "run `locket seal modules/<module>/<part>/secrets/{secret}.secret`"
+            )),
+            Error::Unprovided { vendor, .. } => {
+                Some(format!("add an account under `accounts/{vendor}/`"))
+            }
+            Error::Unaccounted {
+                vendor, account, ..
+            } => Some(format!(
+                "add `accounts/{vendor}/{account}.toml`, or set `account` to a host of the locket"
+            )),
+            Error::Unzoned(_) => Some("add the zone's account under `accounts/<vendor>/`".to_owned()),
+            _ => None,
+        }
+    }
 }

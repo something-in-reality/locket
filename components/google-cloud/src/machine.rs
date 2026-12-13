@@ -372,7 +372,7 @@ pub(crate) fn steps(
             && stated < held
         {
             return Err(Error::Reject(format!(
-                "the disk of machine `{host}` is {held}, and a disk does not shrink"
+                "cannot shrink the disk of machine `{host}` below {held}"
             )));
         }
         if let Some(gib) = to.disk_gib().filter(|_| from.disk != to.disk) {
@@ -829,7 +829,7 @@ pub(crate) fn check(stated: &[Machine], listed: &Listed, locket: &Locket) -> Res
         && !stated.is_empty()
     {
         return Err(Error::Reject(format!(
-            "network `{network}` is held and was not made by this locket"
+            "network `{network}` exists and is not owned by this locket"
         )));
     }
     for machine in stated {
@@ -852,7 +852,7 @@ pub(crate) fn check(stated: &[Machine], listed: &Listed, locket: &Locket) -> Res
         };
         if let Some(what) = taken {
             return Err(Error::Reject(format!(
-                "{what} `{name}` is held and was not made by this locket"
+                "{what} `{name}` exists and is not owned by this locket"
             )));
         }
     }

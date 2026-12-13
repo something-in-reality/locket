@@ -28,7 +28,7 @@ pub async fn send(mut request: Request<Bytes>) -> Result<Response<Bytes>> {
         .insert(header::USER_AGENT, HeaderValue::from_static(USER_AGENT));
     let failed = |code: ErrorCode| unsent(&host, &code);
     let request = http_into_wasi_request(request.map(Full::new))
-        .map_err(|code| Error::Reject(format!("invalid request of {host}: {code:?}")))?;
+        .map_err(|code| Error::Reject(format!("invalid request to {host}: {code:?}")))?;
     let response = wasip3::http::client::send(request).await.map_err(failed)?;
     let response = http_from_wasi_response(response).map_err(failed)?;
     let (parts, body) = response.into_parts();
@@ -40,7 +40,9 @@ pub async fn send(mut request: Request<Bytes>) -> Result<Response<Bytes>> {
 /// not arrive whole: refused where the host is not granted, and to be sent again otherwise.
 fn unsent(host: &str, code: &ErrorCode) -> Error {
     match code {
-        ErrorCode::HttpRequestDenied => Error::Reject(format!("`{host}` is not granted")),
-        code => Error::Retry(format!("{host} did not answer: {code:?}")),
+        ErrorCode::HttpRequestDenied => {
+            Error::Reject(format!("permission denied: `{host}` is not granted"))
+        }
+        code => Error::Retry(format!("no response from {host}: {code:?}")),
     }
 }

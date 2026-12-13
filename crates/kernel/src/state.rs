@@ -60,14 +60,14 @@ pub(crate) struct State {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
     /// A directory of a `filesystem` grant does not open.
-    #[error("grant `{path}` does not open")]
+    #[error("failed to open granted directory `{path}`")]
     Grant {
         path: String,
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
     /// The component's state directory is not made, or does not open.
-    #[error("the state directory does not open")]
+    #[error("failed to open the state directory")]
     State(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// A sealed setting does not open.
     #[error(transparent)]
@@ -404,7 +404,7 @@ impl Connects {
             return Err(LookupError::AccessDenied);
         }
         let resolved = self.internet.resolve(&name).await.map_err(|error| {
-            tracing::debug!("resolving `{name}` failed: {error}");
+            tracing::debug!("failed to resolve `{name}`: {error}");
             LookupError::NameUnresolvable
         })?;
         let reached: Vec<IpAddr> = resolved

@@ -34,10 +34,10 @@ struct Arguments {
 #[derive(Debug, thiserror::Error)]
 enum Failure {
     /// The release is named neither at build time nor in the environment.
-    #[error("no release: `LOCKET_COMPONENTS` is not set")]
+    #[error("`LOCKET_COMPONENTS` is not set")]
     Release,
     /// The credential does not read.
-    #[error("failed to read the credential `{}`", path.display())]
+    #[error("failed to read credential at `{}`", path.display())]
     Credential {
         path: PathBuf,
         #[source]
@@ -50,10 +50,10 @@ enum Failure {
     #[error("failed to start the kernel")]
     Start(#[source] kernel::Error),
     /// systemd is not told the kernel is ready.
-    #[error("failed to tell systemd the kernel is ready")]
+    #[error("failed to notify systemd")]
     Ready(#[source] io::Error),
     /// The signals are not watched.
-    #[error("failed to watch for signals")]
+    #[error("failed to install signal handlers")]
     Signal(#[source] io::Error),
 }
 

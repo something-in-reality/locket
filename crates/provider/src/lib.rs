@@ -162,7 +162,7 @@ fn thing<'t, T>(things: &'t [(Resource, T)], resource: &Resource) -> Result<&'t 
     let found = things.iter().find(|(shown, _)| shown == resource);
     found.map(|(_, thing)| thing).ok_or_else(|| {
         Error::Reject(format!(
-            "{} `{}` is not as planned",
+            "{} `{}` changed since it was planned",
             resource.kind, resource.name
         ))
     })
@@ -196,7 +196,7 @@ fn paired<K: Kind>(
     });
     if let Some(resource) = taken {
         return Err(Error::Reject(format!(
-            "{} `{}` is held and was not made by this locket",
+            "{} `{}` exists and is not owned by this locket",
             resource.kind, resource.name
         )));
     }
@@ -356,7 +356,7 @@ async fn make<K: Kind>(
 /// ```
 pub fn table<T: DeserializeOwned>(what: &str, table: &str) -> Result<T> {
     let refused = |error: toml::de::Error| {
-        Error::Reject(format!("invalid settings of {what}: {}", error.message()))
+        Error::Reject(format!("invalid settings for {what}: {}", error.message()))
     };
     let value = toml::de::ValueDeserializer::parse(table).map_err(refused)?;
     T::deserialize(value).map_err(refused)

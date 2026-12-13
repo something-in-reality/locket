@@ -124,10 +124,10 @@ pub(crate) fn file(machine: &Machine, guests: &str) -> Result<String> {
     let host = &machine.host;
     let refused = |why: &str| Err(Error::Reject(format!("guest `{host}` {why}")));
     if host.parse::<Name>().is_err() {
-        return refused("is named by no host's name");
+        return refused("does not match a host name");
     }
     if machine.platform != Platform::Aarch64Linux {
-        return refused("is not `aarch64-linux`, the one platform of a Mac's guests");
+        return refused("must be `aarch64-linux`, the only platform for guests of a Mac");
     }
     let guest = guest(machine)?;
     let file = File {

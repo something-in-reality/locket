@@ -514,7 +514,7 @@ impl Writer {
             return Ok(());
         }
         let refused = (&mut self.written).await.and_then(std::result::Result::err);
-        let unknown = || Error::Retry("the object was not taken whole".to_owned());
+        let unknown = || Error::Retry("object was not fully stored".to_owned());
         Err(refused.map_or_else(unknown, Error::from))
     }
 
@@ -532,7 +532,7 @@ impl Writer {
         } = self;
         drop(stream);
         drop(end.write(Ok(())).await);
-        let cancelled = || Error::Retry("the write was cancelled".to_owned());
+        let cancelled = || Error::Retry("write cancelled".to_owned());
         Ok(written.await.ok_or_else(cancelled)??)
     }
 }

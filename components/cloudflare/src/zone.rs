@@ -62,7 +62,7 @@ impl Zone {
             .iter()
             .position(|held| dns::is(held, record, &self.locket));
         let found = found.ok_or_else(|| {
-            Error::Reject(format!("record `{record}` is not held as the locket's"))
+            Error::Reject(format!("record `{record}` is not owned by this locket"))
         })?;
         Ok(records.remove(found).id)
     }
@@ -106,7 +106,7 @@ impl Zone {
             }
             _ => {
                 return Err(Error::Reject(format!(
-                    "zone `{}` holds no {} `{}`",
+                    "zone `{}` has no {} `{}`",
                     self.name, to.kind, to.name
                 )));
             }
@@ -134,7 +134,7 @@ impl Kind for Records {
             .find(|record| !dns::within(&zone.name, &record.name))
         {
             return Err(Error::Reject(format!(
-                "zone `{}` holds no `{}`",
+                "zone `{}` has no `{}`",
                 zone.name, record.name
             )));
         }
@@ -174,8 +174,12 @@ impl Kind for Records {
 
 /// Returns the record Cloudflare answers it holds.
 fn made(record: &DnsRecord) -> Result<Record> {
-    dns::held(record)
-        .ok_or_else(|| Error::Reject(format!("unreadable record `{}` answered", record.name)))
+    dns::held(record).ok_or_else(|| {
+        Error::Reject(format!(
+            "failed to read record `{}` in the response",
+            record.name
+        ))
+    })
 }
 
 /// The things a zone's file states: each setting and the bot management, each of which exists
@@ -227,7 +231,7 @@ impl Kind for Things {
 
     async fn delete(_: &Zone, thing: &Resource) -> Result<()> {
         Err(Error::Reject(format!(
-            "{} `{}` exists with its zone and is not deleted",
+            "{} `{}` belongs to the zone and cannot be deleted",
             thing.kind, thing.name
         )))
     }

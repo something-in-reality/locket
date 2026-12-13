@@ -102,7 +102,7 @@ impl Client {
             .result
             .into_iter()
             .find(named)
-            .ok_or_else(|| Error::Reject(format!("the token reaches no zone `{name}`")))
+            .ok_or_else(|| Error::Reject(format!("token has no access to zone `{name}`")))
     }
 
     /// Returns the settings of the zone `zone`, by its id, as its list of them holds them.

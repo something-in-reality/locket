@@ -183,7 +183,7 @@ impl schema::log::Log for Log {
 
     /// Writes a warning of the event to the kernel's trace.
     fn undecodable(topic: &TopicName, end: Offset, error: &postcard::Error) {
-        tracing::warn!(%topic, %end, %error, "an event is not its topic's type");
+        tracing::warn!(%topic, %end, %error, "event does not match its topic's type");
     }
 }
 

@@ -203,11 +203,11 @@ pub enum SwitchError {
         result: String,
     },
     /// The switch was not confirmed within the confirm timeout, and was reverted.
-    #[error("not confirmed within the confirm timeout; reverted")]
+    #[error("switch not confirmed before the timeout; reverted")]
     Unconfirmed,
     /// The host runs `current`, not the system switched to: its boot fell back, or it activated
     /// and runs another.
-    #[error("the host runs `{current}`")]
+    #[error("host is running `{current}` instead")]
     Runs {
         /// The system the host runs.
         current: StorePath,

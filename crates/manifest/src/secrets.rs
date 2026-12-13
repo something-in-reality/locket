@@ -51,10 +51,10 @@ impl fmt::Display for Note {
         match self {
             Note::Unsealed { host, user, secret } => write!(
                 f,
-                "user `{user}` of `{host}` has no secret `{secret}`, which `locket.secrets` \
-                 names: seal `users/{user}/secrets/{secret}.secret`"
+                "secret `{secret}` of user `{user}` on `{host}` not found; run \
+                 `locket seal users/{user}/secrets/{secret}.secret`"
             ),
-            Note::Unread(file) => write!(f, "no host reads `{file}`"),
+            Note::Unread(file) => write!(f, "secret `{file}` is not read by any host"),
         }
     }
 }

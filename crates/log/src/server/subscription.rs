@@ -47,7 +47,7 @@ impl Inner {
         asked: Subscribe,
     ) -> Result<Pages, Failure> {
         if !super::vouches(from, &asked.author) {
-            let refused = format!("{from} may not ask as {}", asked.author);
+            let refused = format!("permission denied: {from} cannot act as {}", asked.author);
             return Err(Failure::Rejected(refused));
         }
         let length = asked.key.as_ref().map_or(0, String::len);

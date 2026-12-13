@@ -62,7 +62,7 @@ pub(crate) fn out_of<S: AsContextMut>(
         match ended?.await {
             Ok(Ok(())) => None,
             Ok(Err(error)) => Some(Err(error.into())),
-            Err(_) => Some(Err(Error::Retry("the stream's end was dropped".into()))),
+            Err(_) => Some(Err(Error::Retry("stream closed early".into()))),
         }
     });
     Ok(Box::pin(

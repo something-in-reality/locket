@@ -15,7 +15,7 @@ pub fn directory(path: &str) -> Result<Descriptor> {
     preopens::get_directories()
         .into_iter()
         .find_map(|(directory, granted)| (granted == path).then_some(directory))
-        .ok_or_else(|| Error::Reject(format!("`{path}` is not granted")))
+        .ok_or_else(|| Error::Reject(format!("permission denied: `{path}` is not granted")))
 }
 
 /// Returns the bytes of the file `path` of the granted directory `granted`, `path` relative to

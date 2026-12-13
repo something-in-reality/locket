@@ -318,7 +318,10 @@ impl Client {
             .get(header::LOCATION)
             .and_then(|location| location.to_str().ok());
         let session = session.ok_or_else(|| {
-            Error::Reject(format!("{} began an upload with no session", answer.host))
+            Error::Reject(format!(
+                "{} started an upload without a session",
+                answer.host
+            ))
         })?;
         Ok(Upload {
             session: session.to_owned(),
@@ -369,7 +372,7 @@ impl Upload {
             StatusCode::PERMANENT_REDIRECT if !last && accepted(&answer) => {}
             StatusCode::PERMANENT_REDIRECT => {
                 return Err(Error::Retry(format!(
-                    "{} kept part of an upload's chunk",
+                    "{} stored only part of an upload chunk",
                     answer.host
                 )));
             }
