@@ -30,7 +30,7 @@ use futures::future::FusedFuture as _;
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt as _, StreamExt as _};
 use parking_lot::Mutex;
-use schema::declaration::{Component, Declaration, Source, WASM};
+use schema::declaration::{Component, Source, WASM};
 use schema::object::Hash;
 use schema::{Error, Name, Result, kernel};
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -43,6 +43,7 @@ use wasmtime_wasi_http::handler::{Prepared, Proxy};
 use wasmtime_wasi_http::p3::bindings::Service;
 
 use crate::Message;
+use crate::assignment::Assignment;
 use crate::inner::Inner;
 use crate::state::State;
 use crate::web::{self, HttpRequest, HttpResponse};
@@ -260,10 +261,10 @@ pub(crate) struct Slot {
 }
 
 impl Slot {
-    /// Starts the task of the component `name`, declared as `component` in `declaration`.
+    /// Starts the task of the component `name` of `assignment`, declared as `component`.
     pub(crate) fn start(
         inner: &Arc<Inner>,
-        declaration: Arc<Declaration>,
+        assignment: Arc<Assignment>,
         name: &Name,
         component: Component,
     ) -> Slot {
@@ -274,7 +275,7 @@ impl Slot {
         };
         let task = Task {
             inner: Arc::downgrade(inner),
-            declaration,
+            assignment,
             name: name.clone(),
             component: component.clone(),
             shown: shown.clone(),
@@ -403,7 +404,8 @@ struct Loaded {
 /// The task of a component.
 struct Task {
     inner: Weak<Inner>,
-    declaration: Arc<Declaration>,
+    /// The assignment the component is linked by.
+    assignment: Arc<Assignment>,
     name: Name,
     component: Component,
     shown: Shown,
@@ -480,7 +482,7 @@ impl Task {
     /// Reads, compiles and links the component.
     fn load(&self) -> impl Future<Output = std::result::Result<Loaded, Ended>> + use<> {
         let inner = self.inner.clone();
-        let (name, declaration) = (self.name.clone(), self.declaration.clone());
+        let (name, assignment) = (self.name.clone(), self.assignment.clone());
         let file = match inner.upgrade() {
             Some(held) => file(&held, &name, &self.component.source),
             None => Err(Ended::Stopped),
@@ -495,7 +497,7 @@ impl Task {
                 .await
                 .map_err(|error| Ended::Compile(error.into()))?;
             let inner = inner.upgrade().ok_or(Ended::Stopped)?;
-            let linker = state::linker(&inner, &declaration, &name, &component)
+            let linker = state::linker(&inner, &assignment, &name, &component)
                 .map_err(|error| Ended::Link(error.into()))?;
             let pre = linker
                 .instantiate_pre(&component)
@@ -507,13 +509,7 @@ impl Task {
     /// Runs the `generation`th instance until it traps, or until the slot is dropped.
     async fn run(&mut self, loaded: &Loaded, generation: u64) -> std::result::Result<(), Ended> {
         let inner = self.inner.upgrade().ok_or(Ended::Stopped)?;
-        let state = State::new(
-            &inner,
-            &self.declaration,
-            &self.name,
-            &self.component,
-            generation,
-        )?;
+        let state = State::new(&inner, &self.name, &self.component, generation)?;
         drop(inner);
         let mut store = engine::store(state);
         store.limiter(|state| &mut state.memory);

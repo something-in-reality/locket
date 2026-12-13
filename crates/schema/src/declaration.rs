@@ -553,35 +553,19 @@ impl Declaration {
 
     /// Returns the components whose world exports `interface`.
     pub fn exporters(&self, interface: &str) -> Vec<&str> {
-        self.components
-            .iter()
-            .filter(|(_, component)| lists(&component.world.exports, interface))
-            .map(|(name, _)| name.as_str())
-            .collect()
+        exporters(&self.components, interface)
     }
 
     /// Returns the components to which a route may bind the import of `interface` by
-    /// `component`: the components that export it, if `component`'s world imports it.
+    /// `component` ([`routes`]).
     fn routes(&self, component: &str, interface: &str) -> Vec<&str> {
-        let imports = |component: &Component| lists(&component.world.imports, interface);
-        if self.components.get(component).is_some_and(imports) {
-            self.exporters(interface)
-        } else {
-            Vec::new()
-        }
+        routes(&self.components, component, interface)
     }
 
     /// Returns the single component that serves `interface` to `component`, whose world imports
-    /// it.
-    ///
-    /// Returns `None` if the world does not import it, or if no component or several components
-    /// export it. Among several exporters, the choice is made by a request's name, an event's
-    /// topic or a provider's resource.
+    /// it ([`route`]).
     pub fn route(&self, component: &str, interface: &str) -> Option<&str> {
-        match self.routes(component, interface)[..] {
-            [exporter] => Some(exporter),
-            _ => None,
-        }
+        route(&self.components, component, interface)
     }
 
     /// Returns the host that serves a request for `component` sent from `from`: `from` if the
@@ -768,6 +752,47 @@ impl Declaration {
     /// Returns the hosts that store the objects referenced by the log.
     pub fn objects(&self) -> Vec<&str> {
         self.objects.iter().map(Name::as_str).collect()
+    }
+}
+
+/// Returns the components of `components` whose world exports `interface`.
+fn exporters<'a>(components: &'a BTreeMap<Name, Component>, interface: &str) -> Vec<&'a str> {
+    components
+        .iter()
+        .filter(|(_, component)| lists(&component.world.exports, interface))
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
+/// Returns the components of `components` to which a route may bind the import of `interface`
+/// by `component`: the components that export it, if `component`'s world imports it.
+fn routes<'a>(
+    components: &'a BTreeMap<Name, Component>,
+    component: &str,
+    interface: &str,
+) -> Vec<&'a str> {
+    let imports = |component: &Component| lists(&component.world.imports, interface);
+    if components.get(component).is_some_and(imports) {
+        exporters(components, interface)
+    } else {
+        Vec::new()
+    }
+}
+
+/// Returns the single component of `components` that serves `interface` to `component`, whose
+/// world imports it.
+///
+/// Returns `None` if the world does not import it, or if no component or several components
+/// export it. Among several exporters, the choice is made by a request's name, an event's topic
+/// or a provider's resource.
+pub fn route<'a>(
+    components: &'a BTreeMap<Name, Component>,
+    component: &str,
+    interface: &str,
+) -> Option<&'a str> {
+    match routes(components, component, interface)[..] {
+        [exporter] => Some(exporter),
+        _ => None,
     }
 }
 

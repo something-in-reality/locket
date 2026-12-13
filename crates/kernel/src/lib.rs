@@ -18,13 +18,15 @@
 //! which runs one `sshd -i` per session through `proc`, with the keys derived from the host's seed.
 //! In addition to requests, the endpoint accepts streams of the log's protocol ([`ALPNS`]).
 //!
-//! A host's kernel ([`Kernel::host`]) runs the components the declaration assigns to its host,
-//! each acting as itself there, and publishes its status and its components' diagnostics. The
-//! operator's kernel ([`Kernel::operator`]) runs the components it is built with, routed among
-//! themselves and the native components, each acting as the operator, and writes its components'
-//! standard error to this process's standard error. Each kernel applies the newest signed
-//! declaration, whether passed to it directly or published on `locket:declaration`, and stores it
-//! on disk, so a kernel can start without the log.
+//! A kernel has two inputs: what it runs, and its membership. Its membership is the newest signed
+//! declaration it applies, whether passed to it directly or published on `locket:declaration`,
+//! which it stores on disk, so a kernel can start without the log; it decides who the kernel
+//! admits and which hosts store the log and the objects. A host's kernel ([`Kernel::host`]) also
+//! derives what it runs from that declaration: the components it assigns to the host, each acting
+//! as itself there. It publishes its status and its components' diagnostics. The operator's
+//! kernel ([`Kernel::operator`]) runs the components the command places on the operator and the
+//! native components, each acting as the operator, and writes its components' standard error to
+//! this process's standard error.
 //!
 //! # Linking a component
 //!
@@ -98,6 +100,7 @@ use schema::{Name, Result};
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime_wasi::HostWallClock;
 
+mod assignment;
 mod bindings;
 mod clock;
 mod codec;
@@ -123,6 +126,7 @@ pub use object::Room;
 pub use proc::{Proc, Process, SystemProc};
 pub use web::{HttpRequest, HttpResponse, Internet, Io};
 
+use assignment::Assignment;
 use clock::{Clock, SystemWall};
 use inner::{Identity, Inner};
 
@@ -183,13 +187,14 @@ impl Kernel {
         endpoint: net::Endpoint,
         directories: Directories,
     ) -> Builder {
-        Builder::new(Identity::Host(credential), endpoint, directories)
+        Builder::new(Identity::Host(credential), None, endpoint, directories)
     }
 
     /// Returns a builder for the operator's kernel of the locket `name`, whose key is `locket`.
-    /// The kernel runs `components`, each with its settings given as values, regardless of the
-    /// declaration. The kernel and its components act as the operator. `endpoint` must be bound
-    /// with the locket's key.
+    /// The kernel runs `components`, the components the command places on the operator, each with
+    /// its settings given as values, and the native components, whatever declaration it applies.
+    /// The declarations it applies decide only its membership. The kernel and its components act
+    /// as the operator. `endpoint` must be bound with the locket's key.
     pub fn operator(
         name: Name,
         locket: Seed<Locket>,
@@ -197,8 +202,12 @@ impl Kernel {
         endpoint: net::Endpoint,
         directories: Directories,
     ) -> Builder {
-        let identity = Identity::operator(name, locket, components.into_iter().collect());
-        Builder::new(identity, endpoint, directories)
+        let identity = Identity::Operator {
+            locket: name,
+            seed: Arc::new(locket),
+        };
+        let assignment = Assignment::new(components.into_iter().collect());
+        Builder::new(identity, Some(assignment), endpoint, directories)
     }
 
     /// Returns the kernel's endpoint id.
@@ -281,6 +290,8 @@ impl Kernel {
 #[must_use]
 pub struct Builder {
     identity: Identity,
+    /// What the kernel runs, or `None` to derive it from each declaration the kernel applies.
+    assignment: Option<Assignment>,
     endpoint: net::Endpoint,
     directories: Directories,
     release: Option<PathBuf>,
@@ -310,10 +321,18 @@ impl fmt::Debug for Builder {
 }
 
 impl Builder {
-    /// Returns a builder for the kernel identified by `identity`, with a host's defaults.
-    fn new(identity: Identity, endpoint: net::Endpoint, directories: Directories) -> Builder {
+    /// Returns a builder for the kernel identified by `identity` that runs `assignment`, or what
+    /// each declaration it applies assigns to its host if `assignment` is `None`, with a host's
+    /// defaults.
+    fn new(
+        identity: Identity,
+        assignment: Option<Assignment>,
+        endpoint: net::Endpoint,
+        directories: Directories,
+    ) -> Builder {
         Builder {
             identity,
+            assignment,
             endpoint,
             directories,
             release: None,

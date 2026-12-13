@@ -1,10 +1,11 @@
 //! [`Inner`]: a kernel's state, and the kernel's single operation: delivering a request from a
 //! principal to a component's export if the declaration admits it.
 //!
-//! A kernel runs a set of components, which act as a principal ([`Identity`]). A host's kernel
-//! derives the set from the declaration it applies and its host's name, and its components act
-//! as themselves on the host. The operator's kernel runs the components it was built with, routed
-//! among themselves and the native components, and they act as the operator.
+//! A kernel runs the components of its [`Assignment`], which act as its principal ([`Identity`]),
+//! and admits requests by its membership, the declaration it applies. A host's kernel derives its
+//! assignment from that declaration and its host's name, and its components act as themselves on
+//! the host. The operator's kernel is given its assignment, and its components act as the
+//! operator.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -16,13 +17,14 @@ use std::sync::{Arc, OnceLock, Weak};
 use futures::future::BoxFuture;
 use identity::{Credential, EndpointId, Host, Id, Locket, Seed};
 use parking_lot::Mutex;
-use schema::declaration::{Component, Declaration, Signed, Source};
+use schema::declaration::{Declaration, Signed, Source};
 use schema::interface::HTTP_HANDLER;
 use schema::kernel::{Diagnostic, State, Status};
 use schema::native;
 use schema::{Error, Name, Placement, Principal, Result};
 use tokio::sync::{Notify, mpsc, watch};
 
+use crate::assignment::{Assignment, At};
 use crate::clock::Clock;
 use crate::instance::{self, Change, Jobs, Placed, Shown, Slot};
 use crate::link::Target;
@@ -38,59 +40,21 @@ type Raw = Message<Vec<u8>>;
 /// lost and counted in the component's next diagnostic.
 const DIAGNOSTICS: usize = 256;
 
-/// The identity of a kernel: a host's kernel or the operator's kernel.
+/// The identity of a kernel: the principal its components act as, and the keys they use. A host's
+/// kernel uses its host's credential; the operator's kernel uses the locket's key.
 pub(crate) enum Identity {
     /// The kernel of the host with this credential.
     Host(Credential<Host>),
     /// The operator's kernel of the locket `locket`, using the locket's key.
     Operator {
+        /// The locket's name.
+        locket: Name,
         /// The locket's seed, shared by the signers of all its components.
         seed: Arc<Seed<Locket>>,
-        /// The components the kernel runs and the native components, as a declaration with no
-        /// hosts. The kernel routes its components' imports by this declaration.
-        own: Arc<Declaration>,
     },
 }
 
 impl Identity {
-    /// Returns the operator's identity for the locket `locket`, running `components` alongside
-    /// every native component except `ssh`, which only a host runs.
-    pub(crate) fn operator(
-        locket: Name,
-        seed: Seed<Locket>,
-        components: BTreeMap<Name, Component>,
-    ) -> Identity {
-        let natives = native::components(std::iter::empty())
-            .into_iter()
-            .filter(|(name, _, _)| name.as_str() != native::SSH);
-        let mut own = Declaration {
-            locket,
-            serial: 0,
-            hosts: BTreeMap::new(),
-            logs: Vec::new(),
-            objects: Vec::new(),
-            builders: Vec::new(),
-            edges: Vec::new(),
-            components,
-            topics: BTreeMap::new(),
-        };
-        for (name, world, grants) in natives {
-            own.components.entry(name).or_insert(Component {
-                source: Source::Native,
-                world,
-                hosts: Vec::new(),
-                hostnames: Vec::new(),
-                settings: BTreeMap::new(),
-                grants,
-                memory: 0,
-            });
-        }
-        Identity::Operator {
-            seed: Arc::new(seed),
-            own: Arc::new(own),
-        }
-    }
-
     /// Returns the principal the component `component` of this kernel acts as.
     pub(crate) fn principal(&self, component: &Name) -> Principal {
         match self {
@@ -120,13 +84,18 @@ impl Identity {
         }
     }
 
+    /// Returns the locket's name.
+    pub(crate) fn locket_name(&self) -> &Name {
+        match self {
+            Identity::Host(credential) => &credential.names().locket,
+            Identity::Operator { locket, .. } => locket,
+        }
+    }
+
     /// Returns the name in the kernel's status: the host's name, or the locket's name for the
     /// operator's kernel.
     pub(crate) fn name(&self) -> Name {
-        match self {
-            Identity::Host(credential) => credential.names().host.clone(),
-            Identity::Operator { own, .. } => own.locket.clone(),
-        }
+        self.host().unwrap_or_else(|| self.locket_name()).clone()
     }
 
     /// Returns the kernel's host, or `None` for the operator's kernel.
@@ -137,15 +106,6 @@ impl Identity {
         }
     }
 
-    /// Returns the declaration that assigns and routes the kernel's components, if there is one:
-    /// `applied` on a host, and the kernel's own declaration on the operator's kernel.
-    pub(crate) fn ruling(&self, applied: Option<Arc<Declaration>>) -> Option<Arc<Declaration>> {
-        match self {
-            Identity::Host(_) => applied,
-            Identity::Operator { own, .. } => Some(own.clone()),
-        }
-    }
-
     /// Returns the endpoint of the kernel of `host`. On a host's kernel, this is the key `applied`
     /// lists for `host`. On the operator's kernel, it is the key derived from the locket's seed
     /// and the host's name.
@@ -153,28 +113,6 @@ impl Identity {
         match self {
             Identity::Host(_) => applied?.hosts.get(host).map(|listed| listed.id.into()),
             Identity::Operator { seed, .. } => Some(seed.child(host).id().into()),
-        }
-    }
-
-    /// Returns whether `component`, as declared by the ruling declaration, runs on this kernel.
-    pub(crate) fn runs(&self, component: &Component) -> bool {
-        match self {
-            Identity::Host(credential) => component.runs_on(&credential.names().host),
-            Identity::Operator { .. } => true,
-        }
-    }
-
-    /// Returns the host on which a request to `target` is delivered: `None` for this kernel,
-    /// otherwise the host chosen by the ruling declaration.
-    pub(crate) fn place<'a>(&self, ruling: &'a Declaration, target: &str) -> Option<&'a Name> {
-        match self {
-            Identity::Host(credential) => {
-                let host = &credential.names().host;
-                let chosen = ruling.host(target, host)?;
-                let chosen = ruling.hosts.get_key_value(chosen).map(|(name, _)| name);
-                chosen.filter(|chosen| *chosen != host)
-            }
-            Identity::Operator { .. } => None,
         }
     }
 }
@@ -198,8 +136,14 @@ pub(crate) struct Inner {
     pub(crate) natives: Natives,
     /// The log, as accessed by the kernel's principal.
     pub(crate) log: log::Log,
-    /// The applied declaration.
+    /// The applied declaration, the kernel's membership: who it admits, and which hosts store
+    /// the log and the objects.
     applied: watch::Sender<Option<Arc<Declaration>>>,
+    /// What the kernel runs, and where each import of those components is delivered.
+    assignment: Mutex<Option<Arc<Assignment>>>,
+    /// The host whose assignment the kernel derives from each declaration it applies, or `None`
+    /// for a kernel given its assignment.
+    derives: Option<Name>,
     /// The stored signed declaration: the newest one received, whose serial is compared with any
     /// declaration received later.
     kept: Mutex<Option<(Signed, Arc<Declaration>)>>,
@@ -244,6 +188,7 @@ impl Inner {
     ) -> std::result::Result<(Arc<Inner>, mpsc::Receiver<Diagnostic>), crate::Error> {
         let Builder {
             identity,
+            assignment,
             endpoint,
             directories,
             release,
@@ -298,6 +243,8 @@ impl Inner {
             me: me.clone(),
             host: identity.name(),
             echoed: host.is_none(),
+            derives: host.clone().filter(|_| assignment.is_none()),
+            assignment: Mutex::new(assignment.map(Arc::new)),
             identity,
             endpoint,
             release,
@@ -324,7 +271,7 @@ impl Inner {
         {
             tracing::warn!("failed to apply the stored declaration: {error}");
         }
-        inner.run(inner.ruling());
+        inner.run(inner.assignment());
         Ok((inner, published))
     }
 
@@ -381,9 +328,9 @@ impl Inner {
         self.applied.subscribe()
     }
 
-    /// Returns the declaration that assigns and routes the kernel's components.
-    fn ruling(&self) -> Option<Arc<Declaration>> {
-        self.identity.ruling(self.declaration())
+    /// Returns what the kernel runs.
+    fn assignment(&self) -> Option<Arc<Assignment>> {
+        self.assignment.lock().clone()
     }
 
     /// Returns the stored signed declaration.
@@ -420,7 +367,11 @@ impl Inner {
         self.natives.log.apply(&declaration);
         self.natives.object.apply(&declaration);
         // The slots match the declaration before any request is admitted by it.
-        self.run(self.identity.ruling(Some(declaration.clone())));
+        if let Some(host) = &self.derives {
+            let assignment = Arc::new(Assignment::of(&declaration, host));
+            *self.assignment.lock() = Some(assignment.clone());
+            self.run(Some(assignment));
+        }
         self.applied.send_replace(Some(declaration));
         Ok(())
     }
@@ -434,11 +385,11 @@ impl Inner {
     /// Returns the kernel's status: what it runs, and its endpoint's addresses.
     pub(crate) fn status(&self) -> Status {
         let declaration = self.declaration();
-        let ruling = self.ruling();
+        let assignment = self.assignment();
         let slots = self.slots.lock();
-        let components = ruling
+        let components = assignment
             .iter()
-            .flat_map(|ruling| self.placed(ruling))
+            .flat_map(|assignment| &assignment.components)
             .map(|(name, component)| {
                 let state = match (&component.source, slots.get(name)) {
                     (Source::Native, _) => self.natives.state(name),
@@ -457,34 +408,25 @@ impl Inner {
         }
     }
 
-    /// Returns each component that `ruling`, the ruling declaration, assigns to this kernel.
-    fn placed<'a>(
-        &'a self,
-        ruling: &'a Declaration,
-    ) -> impl Iterator<Item = (&'a Name, &'a Component)> {
-        let components = ruling.components.iter();
-        components.filter(|(_, component)| self.identity.runs(component))
-    }
-
-    /// Runs the components that `ruling`, the ruling declaration, assigns to this kernel: applies
-    /// each of the [`changes`] between the WebAssembly components it assigns and those the kernel
-    /// runs.
+    /// Runs the components of `assignment`: applies each of the [`changes`] between its
+    /// WebAssembly components and those the kernel runs.
     ///
     /// [`changes`]: instance::changes
-    fn run(&self, ruling: Option<Arc<Declaration>>) {
+    fn run(&self, assignment: Option<Arc<Assignment>>) {
         if self.stopped.load(Ordering::SeqCst) {
             return;
         }
-        let (Some(me), Some(ruling)) = (self.me.upgrade(), ruling) else {
+        let (Some(me), Some(assignment)) = (self.me.upgrade(), assignment) else {
             return;
         };
-        let stated: BTreeMap<_, _> = self
-            .placed(&ruling)
+        let stated: BTreeMap<_, _> = assignment
+            .components
+            .iter()
             .filter(|(_, component)| component.source != Source::Native)
             .collect();
         let start = |name: &Name| {
             let component = stated.get(name).expect("a component started is stated");
-            Slot::start(&me, ruling.clone(), name, (*component).clone())
+            Slot::start(&me, assignment.clone(), name, (*component).clone())
         };
         let mut slots = self.slots.lock();
         let running = slots
@@ -568,9 +510,8 @@ impl Inner {
         }
     }
 
-    /// Admits `request` from `principal` if the principal is the operator, if the applied
-    /// declaration admits it, or, on the operator's kernel, if the kernel's own declaration
-    /// routes it.
+    /// Admits `request` from `principal` if the principal is the operator, or if the applied
+    /// declaration admits it.
     ///
     /// # Errors
     ///
@@ -582,10 +523,10 @@ impl Inner {
             declaration.is_some_and(|declaration| declaration.admits(principal, target, interface))
         };
         let operator = *principal == Principal::Operator;
-        if operator || admits(self.declaration()) || admits(self.ruling()) {
+        if operator || admits(self.declaration()) {
             return Ok(());
         }
-        if self.ruling().is_none() {
+        if self.declaration().is_none() {
             return Err(undeclared());
         }
         Err(Error::Reject(format!(
@@ -593,40 +534,27 @@ impl Inner {
         )))
     }
 
-    /// Returns the component to which the ruling declaration routes the import `interface` of
-    /// `sender`.
+    /// Returns the target of the import `interface` of `sender`, a component of this kernel: the
+    /// component the assignment routes it to, and the host it is delivered on, `None` for this
+    /// kernel.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] if the kernel has no declaration, and [`Error::Reject`] if no
-    /// single component serves the import.
-    pub(crate) fn target(&self, sender: &str, interface: &str) -> Result<String> {
-        let ruling = self.ruling().ok_or_else(undeclared)?;
-        let target = ruling.route(sender, interface).map(str::to_owned);
-        target.ok_or_else(|| Error::Reject(format!("no route for `{interface}` from `{sender}`")))
-    }
-
-    /// Returns the host on which a request to `target` is delivered, or `None` for this kernel.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Retry`] if the kernel has no declaration, and [`Error::Reject`] if no
-    /// host runs `target`.
-    fn place(&self, target: &str) -> Result<Option<Name>> {
-        let ruling = self.ruling().ok_or_else(undeclared)?;
-        if !ruling.components.contains_key(target) {
-            return Err(Error::Reject(format!("no component `{target}`")));
-        }
-        let here = ruling
-            .components
-            .get(target)
-            .is_some_and(|component| self.identity.runs(component));
-        if here {
-            return Ok(None);
-        }
-        let host = self.identity.place(&ruling, target);
-        let host = host.ok_or_else(|| Error::Reject(format!("no host runs `{target}`")))?;
-        Ok(Some(host.clone()))
+    /// Returns [`Error::Retry`] if the kernel has no assignment, and [`Error::Reject`] if no
+    /// single component serves the import or no host runs it.
+    pub(crate) fn target(&self, sender: &Name, interface: &str) -> Result<(Name, Option<Name>)> {
+        let assignment = self.assignment().ok_or_else(undeclared)?;
+        let route = assignment.route(sender, interface);
+        let route = route
+            .ok_or_else(|| Error::Reject(format!("no route for `{interface}` from `{sender}`")))?;
+        let host = match &route.at {
+            At::Here => None,
+            At::Host(host) => Some(host.clone()),
+            At::Nowhere => {
+                return Err(Error::Reject(format!("no host runs `{}`", route.target)));
+            }
+        };
+        Ok((route.target.clone(), host))
     }
 
     /// Sends `message` as `request` from its sender, a component of this kernel. The request is
@@ -677,7 +605,7 @@ impl Inner {
     }
 
     /// Returns whether `target` is a native component: one of the kernel's own, or a component
-    /// the ruling declaration declares as native.
+    /// the assignment declares as native.
     fn native(&self, target: &str) -> bool {
         let own = [
             native::KERNEL,
@@ -687,20 +615,19 @@ impl Inner {
             native::SSH,
         ];
         own.contains(&target)
-            || self.ruling().is_some_and(|ruling| {
-                let stated = ruling.components.get(target);
-                stated.is_some_and(|component| component.source == Source::Native)
-            })
+            || self
+                .assignment()
+                .is_some_and(|assignment| assignment.native(target))
     }
 
     /// Returns the jobs of `target`'s instance on this kernel.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] if the kernel has no declaration, and [`Error::Reject`] if the
-    /// ruling declaration does not assign `target` to this kernel.
+    /// Returns [`Error::Retry`] if the kernel has no assignment, and [`Error::Reject`] if the
+    /// assignment does not include `target`.
     fn jobs(&self, target: &str) -> Result<Jobs> {
-        self.ruling().ok_or_else(undeclared)?;
+        self.assignment().ok_or_else(undeclared)?;
         let slots = self.slots.lock();
         let placed = slots.get(target);
         placed
@@ -709,7 +636,7 @@ impl Inner {
     }
 
     /// Returns the target of the import `interface` of the component `sender` of this kernel:
-    /// the component to which the ruling declaration routes it, wherever that component runs.
+    /// the component to which the assignment routes it, wherever that component runs.
     pub(crate) fn route(&self, sender: &Name, interface: &str) -> Arc<dyn Target> {
         Arc::new(Routed {
             inner: self.me.clone(),
@@ -749,8 +676,8 @@ impl Inner {
     }
 }
 
-/// The target of an import of a component of this kernel: the component to which the ruling
-/// declaration routes the import.
+/// The target of an import of a component of this kernel: the component to which the assignment
+/// routes the import.
 struct Routed {
     inner: Weak<Inner>,
     sender: Name,
@@ -769,11 +696,10 @@ impl Target for Routed {
             let inner = inner
                 .upgrade()
                 .ok_or_else(|| Error::Retry("kernel stopped".into()))?;
-            let target = inner.target(&sender, &interface)?;
-            let host = inner.place(&target)?;
+            let (target, host) = inner.target(&sender, &interface)?;
             let head = Head {
                 sender,
-                target: target.parse()?,
+                target,
                 interface,
                 function,
             };

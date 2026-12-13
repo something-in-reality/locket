@@ -8,7 +8,7 @@
 //! and [`schema::setting::RELAY`] if the locket configures a relay.
 
 use schema::Name;
-use schema::declaration::{Component, Declaration, Setting};
+use schema::declaration::{Component, Setting};
 use wasmtime_wasi_config::WasiConfigVariables;
 
 use crate::inner::Identity;
@@ -27,14 +27,13 @@ pub(crate) enum Error {
 
 /// Returns the settings of the component `name`, as declared by `component`, on the kernel
 /// identified by `identity`: each plain value, and on a host each sealed setting for that host,
-/// opened.
+/// opened, with the locket's name and id and, on a host, the host's name and relay.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Open`] if a sealed setting cannot be opened.
 pub(crate) fn variables(
     identity: &Identity,
-    declaration: &Declaration,
     name: &Name,
     component: &Component,
 ) -> Result<WasiConfigVariables, Error> {
@@ -64,7 +63,7 @@ pub(crate) fn variables(
         };
         variables.insert(setting.as_str(), value);
     }
-    variables.insert(schema::setting::LOCKET, declaration.locket.as_str());
+    variables.insert(schema::setting::LOCKET, identity.locket_name().as_str());
     variables.insert(schema::setting::LOCKET_ID, identity.locket().to_string());
     if let Some(credential) = credential {
         variables.insert(schema::setting::HOST, credential.names().host.as_str());

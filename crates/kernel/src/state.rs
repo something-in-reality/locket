@@ -13,7 +13,7 @@ use std::task::{Context, Poll};
 use parking_lot::Mutex;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
-use schema::declaration::{Component, Declaration, Grants, Mode, Sockets, Source};
+use schema::declaration::{Component, Grants, Mode, Sockets};
 use schema::{Name, native};
 use tokio::io::AsyncWrite;
 use wasmtime::component::{Accessor, HasData, Linker, ResourceTable};
@@ -26,6 +26,7 @@ use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use wasmtime_wasi_config::{WasiConfig, WasiConfigVariables};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
+use crate::assignment::Assignment;
 use crate::inner::Inner;
 use crate::signer::{self, Signer};
 use crate::{engine, link, names, proc, web};
@@ -86,14 +87,13 @@ impl fmt::Debug for State {
 
 impl State {
     /// Returns the state of the `generation`th instance of the component `name`, declared as
-    /// `component` in `declaration`, on `inner`'s host.
+    /// `component`, on `inner`'s host.
     ///
     /// # Errors
     ///
     /// Returns an error if a grant's directory or a sealed setting cannot be opened.
     pub(crate) fn new(
         inner: &Arc<Inner>,
-        declaration: &Declaration,
         name: &Name,
         component: &Component,
         generation: u64,
@@ -151,7 +151,7 @@ impl State {
                 inner: Arc::downgrade(inner),
                 component: name.clone(),
             },
-            config: crate::setting::variables(&inner.identity, declaration, name, component)?,
+            config: crate::setting::variables(&inner.identity, name, component)?,
             log: natives.log.log(principal.clone()),
             object: natives.object.context(principal, grants.containers.clone()),
             identity: Signer::new(inner, name, Some(grants.audiences.clone())),
@@ -209,7 +209,7 @@ impl WasiHttpView for State {
 /// [`names::is`] expects.
 const IDENTITY_NAME: &str = "locket:identity/identity";
 
-/// Returns the linker for the imports of `component`, the component `name` of `declaration` on
+/// Returns the linker for the imports of `component`, the component `name` of `assignment` on
 /// `inner`'s host. An interface that contains only types is linked as an empty instance. Every
 /// other import must be in the component's world or belong to a package provided without a
 /// grant. A `wasi:` interface other than `wasi:http/handler` is linked to the kernel's
@@ -224,7 +224,7 @@ const IDENTITY_NAME: &str = "locket:identity/identity";
 /// it, or it cannot be defined.
 pub(crate) fn linker(
     inner: &Arc<Inner>,
-    declaration: &Declaration,
+    assignment: &Assignment,
     name: &Name,
     component: &wasmtime::component::Component,
 ) -> wasmtime::Result<Linker<State>> {
@@ -238,7 +238,7 @@ pub(crate) fn linker(
     ip_name_lookup::add_to_linker::<_, Lookup>(&mut linker, State::connects)?;
     wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
     wasmtime_wasi_config::add_to_linker(&mut linker, State::config)?;
-    let stated = declaration
+    let stated = assignment
         .components
         .get(name)
         .ok_or_else(|| format_err!("no component `{name}`"))?;
@@ -259,18 +259,15 @@ pub(crate) fn linker(
         if import.starts_with("wasi:") {
             continue;
         }
-        let target = declaration
+        let route = assignment
             .route(name, import)
             .ok_or_else(|| format_err!("no one component exports `{import}`"))?;
-        let source = declaration
-            .components
-            .get(target)
-            .map(|target| &target.source);
-        match (source, target) {
-            (Some(Source::Native), native::LOG | native::OBJECT | native::PROC) => {
+        let target = route.target.as_str();
+        match (route.native, target) {
+            (true, native::LOG | native::OBJECT | native::PROC) => {
                 natives.insert(target);
             }
-            (Some(Source::Native), native::KERNEL) if names::is(import, IDENTITY_NAME) => {
+            (true, native::KERNEL) if names::is(import, IDENTITY_NAME) => {
                 natives.insert(target);
             }
             _ => link::link(&mut linker, component, import, inner.route(name, import))?,
